@@ -15,7 +15,9 @@ FORM_FIELDS = {
     # FF-28-R010 PR 1: draft_attachment_ids are the private draft files the author chose, so one that goes missing holds
     # Send. They stay in the draft and are never part of POST /messages.
     "message_composer": {"subject", "body", "visibility", "horse_id", "selected_recipient_ids", "recipient_context_version",
-                         "draft_attachment_ids"},
+                         "draft_attachment_ids",
+                         # FF-28-R009 PR 2: the "ask each person to acknowledge" box, while the switch is on.
+                         "acknowledgment_required"},
     "owner_update_create": {"kind", "visibility", "body", "sensitive"},
     "owner_update_edit": {"kind", "visibility", "body", "sensitive"},
     "owner_update_review": {"review_note"},

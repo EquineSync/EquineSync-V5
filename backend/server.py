@@ -72,6 +72,8 @@ from notifications import (
 )
 from routes.notification_reads import build_router as build_notification_reads_router
 from routes.broadcast_audiences import build_router as build_broadcast_audiences_router
+from routes.manager_pulse import build_router as build_manager_pulse_router
+from routes.messages_views import build_router as build_messages_views_router
 from routes.broadcasts import build_router as build_broadcasts_router
 from routes.message_summary import build_router as build_message_summary_router
 from routes.public_leads import build_router as build_public_leads_router
@@ -672,6 +674,16 @@ api_router.include_router(
 )
 api_router.include_router(
     build_broadcasts_router(db, get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+# FF-29-R005 PR 1: barn management's pulse of current exceptions, dormant (COMMS_FEATURES=manager_pulse).
+api_router.include_router(
+    build_manager_pulse_router(db, get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+# FF-28-R001 PR 1: which Messages views the side menu offers, dormant (COMMS_FEATURES=messages_navigation).
+api_router.include_router(
+    build_messages_views_router(get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
 # FF-01-R003 (R003-3): the operating center's messages to you not yet acknowledged.

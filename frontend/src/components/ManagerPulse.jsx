@@ -1,0 +1,148 @@
+// FF-29-R005 PR 1 (COMMS_FEATURES=manager_pulse): barn management's pulse of the barn's current exceptions, on Today.
+// Each source says when it was read. Each item keeps four things apart, in words: the reader's own notice, the
+// acknowledgment (with the action taken and why, for missed care), a response, and the work itself. Reading a notice or
+// acknowledging never completes the work, so it stays here until it is done. Need help is said as it is; nothing here
+// turns it on. With the switch off the server answers 404, and for anyone else 403: the card shows nothing then.
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { api } from "../lib/api";
+import { barnTime } from "../lib/barnTime";
+import { useAuth } from "../context/AuthContext";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import SignInAgain from "./SignInAgain";
+
+const MANAGEMENT = ["admin", "barn_owner", "barn_manager"];
+const STATUS = {
+  missed: "Missed, not yet acknowledged",
+  acknowledged: "Acknowledged",
+  open: "Open, not yet acknowledged",
+  new: "New",
+  in_progress: "In progress",
+};
+const NOTICE = {
+  read: "Your notice: read",
+  unread: "Your notice: unread",
+  none: "You weren't sent a notice about this",
+  not_sent: "No notice is sent for these",
+};
+const SEVERITY = { urgent: "Urgent", attention: "Attention", info: "Info" };
+const RESPONDED = { in_progress: "in progress", note: "staff note added" };
+// Every time in the card, on the barn's clock like Today's other cards' notes (WidgetReadNote), with its date: a card
+// left open overnight never passes a day-old read off as minutes old. Without the barn's zone yet, the viewer's, named.
+const WHEN = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
+const when = (value, timezone) => barnTime(value, timezone, WHEN, "");
+const TASK = { open: "Task still open", completed: "Task done", skipped: "Task skipped", cancelled: "Task cancelled",
+  missing: "Its task no longer exists" };
+const WORK = {
+  missed_care: (item) => TASK[item.work] || `Task ${item.work}`,
+  care_alert: () => "Not closed yet",
+  owner_request: () => "Not resolved yet",
+};
+
+function Item({ item, timezone }) {
+  const ack = item.acknowledged;
+  return (
+    <li className="py-2 border-t border-equine-silver/15 text-[13px] text-equine-ink" data-testid={`manager-pulse-item-${item.id}`}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <span className="font-medium">
+          {item.title}
+          {item.horses?.length > 0 && ` · ${item.horses.join(", ")}`}
+          {item.severity && ` · ${SEVERITY[item.severity] || item.severity}`}
+        </span>
+        {item.link && (
+          <Link to={item.link} className="underline min-h-[44px] inline-flex items-center"
+            aria-label={`Open ${item.title}${item.horses?.length ? ` for ${item.horses.join(", ")}` : ""}, since ${when(item.since, timezone)}`}>Open</Link>
+        )}
+      </div>
+      <div className="text-equine-inkMuted">Since <time dateTime={item.since}>{when(item.since, timezone)}</time></div>
+      <div>{STATUS[item.status] || item.status}</div>
+      {ack && (
+        <div>
+          {`Acknowledged by ${ack.by} ${when(ack.at, timezone)}`}
+          {ack.action_taken && <div>{`Action taken: ${ack.action_taken}`}</div>}
+          {ack.reason && <div>{`Why: ${ack.reason}`}</div>}
+        </div>
+      )}
+      {item.responded && <div>{`Responded: ${RESPONDED[item.responded.how] || item.responded.how} ${when(item.responded.at, timezone)}`}</div>}
+      {item.kind === "owner_request" && !item.responded && <div>No response yet</div>}
+      <div>{NOTICE[item.notice] || item.notice}</div>
+      <div>{(WORK[item.kind] || (() => ""))(item)}</div>
+    </li>
+  );
+}
+
+function Source({ source, timezone }) {
+  const help = source.key === "need_help";
+  return (
+    <section className="mt-4" data-testid={`manager-pulse-source-${source.key}`}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-[14px] font-semibold text-equine-ink">{source.label}</h3>
+        <span className="text-[12px] text-equine-inkMuted">As of <time dateTime={source.as_of}>{when(source.as_of, timezone)}</time></span>
+      </div>
+      {source.link && (
+        <Link to={source.link} className="text-[12px] underline text-equine-ink min-h-[44px] inline-flex items-center">Open {source.label}</Link>
+      )}
+      {help ? (
+        <p className="text-[13px] text-equine-ink">
+          {source.state !== "on" ? "Need help is off. Nothing here turns it on."
+            : source.reaches_nobody ? "Need help is on, but it reaches nobody: none of its recipients can take a request now."
+            : "Need help is on."}
+        </p>
+      ) : source.items.length === 0 ? (
+        <p className="text-[13px] text-equine-inkMuted">Nothing open.</p>
+      ) : (
+        <ul>{source.items.map((item) => <Item key={item.id} item={item} timezone={timezone} />)}</ul>
+      )}
+      {/* Said plainly: Today's missed-care list holds unacknowledged misses only, and alerts and requests have no one
+          page, so nowhere shows every item past the first 200. */}
+      {source.more && <p className="text-[12px] text-equine-inkMuted">More than are shown here.</p>}
+    </section>
+  );
+}
+
+export default function ManagerPulse({ className = "", timezone }) {
+  const { user } = useAuth();
+  const allowed = MANAGEMENT.includes(user?.role);
+  const [state, setState] = useState({ phase: "loading", view: null });
+  const latest = useRef(0);
+  // A change of account, barn or role without a reload seals the card, as it seals Today: what was read is cleared, an
+  // answer still out is dropped, and this card reads nothing more. (If a 401 had hidden Today's read-once cards, Today's
+  // own lock shows them again, and a new card then reads for the new account, as the cards beside it do.)
+  const { capture, locked, requestConfig } = useOperationalContext(() => setState({ phase: "hidden", view: null }));
+  const load = useCallback(() => {
+    const scoped = capture();
+    if (!allowed || !scoped()) return;
+    const seq = ++latest.current;
+    setState((s) => ({ ...s, phase: s.view ? "refreshing" : "loading" }));
+    api.get("/manager-pulse", { ...requestConfig, timeout: 15000 })
+      .then((r) => {
+        if (seq !== latest.current || !scoped()) return;
+        if (!Array.isArray(r.data?.sources)) throw new Error("/manager-pulse did not answer with its sources");
+        setState({ phase: "loaded", view: r.data });
+      })
+      .catch((err) => {
+        if (seq !== latest.current || !scoped()) return;
+        const status = err?.response?.status;
+        // A 401 means the sign-in has ended: what was read is cleared, and it says so, as Today's other cards do.
+        if (status === 401) setState({ phase: "signedOut", view: null });
+        else setState((s) => ({ phase: status === 404 || status === 403 ? "hidden" : "failed", view: s.view }));
+      });
+  }, [allowed, capture, requestConfig]);
+  useEffect(() => { load(); return () => { latest.current += 1; }; }, [load]);
+
+  if (!allowed || locked || state.phase === "hidden") return null;
+  return (
+    <div className={`rounded-xl border border-equine-silver/20 bg-white p-4 ${className}`} data-testid="manager-pulse">
+      <h2 className="text-[16px] font-semibold text-equine-ink">Manager pulse</h2>
+      {state.phase === "loading" && <p className="text-[13px] text-equine-inkMuted" role="status">Checking…</p>}
+      {state.phase === "signedOut" && <SignInAgain testid="manager-pulse" />}
+      {state.phase === "failed" && (
+        <div role="alert" className="text-[13px] text-equine-ink mt-2">
+          The manager pulse couldn't be loaded.
+          <button type="button" className="ml-2 underline min-h-[44px]" onClick={load}>Retry</button>
+        </div>
+      )}
+      {state.view?.sources?.map((source) => <Source key={source.key} source={source} timezone={timezone} />)}
+    </div>
+  );
+}

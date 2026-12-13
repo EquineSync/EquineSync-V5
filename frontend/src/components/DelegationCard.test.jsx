@@ -354,6 +354,11 @@ const queued = (first) => {  // the first read of the list answers at once; each
   return reads;
 };
 const answered = (id = "d2") => offer({ id, status: "active", live: true, can_respond: false });
+// An answer on its way while a command (an Offer or a withdrawal) is: since the review of #1911 an accept is not sent
+// while a command is out, and a command is held while an accept is (its request, then its reads, ME_WAIT_MS at most for
+// those), so these overlaps send a decline, which reads nothing of the signed-in user.
+const declined = (id = "d2") => offer({ id, status: "declined", can_respond: false });
+const declineNow = () => { fireEvent.click(screen.getByTestId("delegation-decline-d2")); fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2")); };
 // Fails every read of the list from `from` on, and each read a failure leads to: a grant reloads the list twice, one
 // read after the other (the editor's onSuccess, then the submit's own).
 const failAll = async (reads, from, status = 503) => {
@@ -694,7 +699,7 @@ test.each([
   await screen.findByTestId("delegation-accept-d2");
   start();
   await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith(action, expect.anything()));
-  fireEvent.click(screen.getByTestId("delegation-accept-d2"));  // answered while the command is still in flight
+  declineNow();  // answered while the command is still in flight
   await waitFor(() => expect(reads).toHaveLength(2));  // the answer's read of the list
   await act(async () => { command.resolve({ data: { ok: true } }); });
   await waitFor(() => expect(reads.length).toBeGreaterThan(2));  // the command's reload overtakes it
@@ -704,9 +709,9 @@ test.each([
   const n = reads.length;
   fireEvent.click(screen.getByTestId("delegation-check-again"));
   await waitFor(() => expect(reads).toHaveLength(n + 1));
-  await act(async () => { reads[n].resolve(page([answered(), withdrawable], delegator)); });
+  await act(async () => { reads[n].resolve(page([declined(), withdrawable], delegator)); });
   expect(screen.queryByTestId("delegation-unconfirmed")).not.toBeInTheDocument();
-  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("live");
+  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("declined");
 });
 
 test.each([
@@ -732,7 +737,7 @@ test.each([
   await screen.findByTestId("delegation-accept-d2");
   start();
   await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith(action, expect.anything()));
-  fireEvent.click(screen.getByTestId("delegation-accept-d2"));  // the answer is sent while the command is in flight
+  declineNow();  // the answer is sent while the command is in flight
   await act(async () => { command.resolve({ data: { ok: true } }); });
   await waitFor(() => expect(reads.length).toBeGreaterThan(1));
   await failAll(reads, 1);  // the command's reload fails while the answer is still being sent
@@ -748,9 +753,9 @@ test.each([
   const m = reads.length;
   fireEvent.click(screen.getByTestId("delegation-check-again"));
   await waitFor(() => expect(reads).toHaveLength(m + 1));
-  await act(async () => { reads[m].resolve(page([answered(), withdrawable], delegator)); });
+  await act(async () => { reads[m].resolve(page([declined(), withdrawable], delegator)); });
   expect(screen.queryByTestId("delegation-unconfirmed")).not.toBeInTheDocument();
-  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("live");
+  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("declined");
 });
 
 test.each([["times out (408)", 408], ["is throttled (429)", 429]])(
@@ -766,7 +771,7 @@ test.each([["times out (408)", 408], ["is throttled (429)", 429]])(
     fireEvent.change(screen.getByLabelText("Reason for withdrawing the offer"), { target: { value: "Found cover" } });
     fireEvent.click(screen.getByText("Confirm withdraw"));
     await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("revoke", expect.anything()));
-    fireEvent.click(screen.getByTestId("delegation-accept-d2"));  // the answer is sent while the withdrawal is in flight
+    declineNow();  // the answer is sent while the withdrawal is in flight
     await act(async () => { command.resolve({ data: { ok: true } }); });
     await waitFor(() => expect(reads.length).toBeGreaterThan(1));
     await failAll(reads, 1, status);  // the withdrawal's reload, while the answer is still being sent
@@ -782,9 +787,9 @@ test.each([["times out (408)", 408], ["is throttled (429)", 429]])(
     const m = reads.length;
     fireEvent.click(screen.getByTestId("delegation-check-again"));
     await waitFor(() => expect(reads).toHaveLength(m + 1));
-    await act(async () => { reads[m].resolve(page([answered()], delegator)); });
+    await act(async () => { reads[m].resolve(page([declined()], delegator)); });
     expect(screen.queryByTestId("delegation-unconfirmed")).not.toBeInTheDocument();
-    expect(screen.getByTestId("delegation-d2")).toHaveTextContent("live");
+    expect(screen.getByTestId("delegation-d2")).toHaveTextContent("declined");
   });
 
 test("an offer already answered cannot be answered again while the list is read after it; another offer can", async () => {
@@ -854,7 +859,7 @@ test("an answer still being sent when the list is read successfully stays unconf
   fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
   fireEvent.click(screen.getByTestId("delegation-submit"));
   await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("grant", expect.anything()));
-  fireEvent.click(screen.getByTestId("delegation-accept-d2"));
+  declineNow();
   await act(async () => { command.resolve({ data: { ok: true } }); });
   await waitFor(() => expect(reads.length).toBeGreaterThan(1));
   await succeedAll(reads, 1, page([offer({ can_respond: true })], delegator));  // read before the answer is back
@@ -881,7 +886,7 @@ test("a read that succeeds while an answer is still being sent does not confirm 
   fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
   fireEvent.click(screen.getByTestId("delegation-submit"));
   await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("grant", expect.anything()));
-  fireEvent.click(screen.getByTestId("delegation-accept-d2"));  // the answer is on its way
+  declineNow();  // the answer is on its way
   await act(async () => { command.resolve({ data: { ok: true } }); });
   await waitFor(() => expect(reads).toHaveLength(2));
   await act(async () => { reads[1].resolve(page([offer({ can_respond: true })], delegator)); });  // the grant's first reload succeeds
@@ -891,9 +896,9 @@ test("a read that succeeds while an answer is still being sent does not confirm 
   expect(screen.getByTestId("delegation-d2")).toHaveTextContent("offered, not answered");
   await act(async () => { answer.resolve({ data: {} }); });
   await waitFor(() => expect(reads).toHaveLength(4));
-  await act(async () => { reads[3].resolve(page([answered()], delegator)); });
+  await act(async () => { reads[3].resolve(page([declined()], delegator)); });
   expect(screen.queryByTestId("delegation-unconfirmed")).not.toBeInTheDocument();
-  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("live");
+  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("declined");
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
@@ -910,7 +915,7 @@ test("an answer still being sent when the card is cleared by a refused read cann
   fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
   fireEvent.click(screen.getByTestId("delegation-submit"));
   await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("grant", expect.anything()));
-  fireEvent.click(screen.getByTestId("delegation-accept-d2"));  // the answer is on its way
+  declineNow();  // the answer is on its way
   await act(async () => { command.resolve({ data: { ok: true } }); });
   await waitFor(() => expect(reads).toHaveLength(2));
   await act(async () => { reads[1].reject({ response: { status: 403 } }); });  // the grant's first reload is refused for access
@@ -921,8 +926,8 @@ test("an answer still being sent when the card is cleared by a refused read cann
   await waitFor(() => expect(reads).toHaveLength(4));  // the answer's own read, still outstanding
   expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();
   expect(screen.getByTestId("delegation-decline-d2")).toBeDisabled();
-  await act(async () => { reads[3].resolve(page([answered()], delegator)); });
-  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("live");
+  await act(async () => { reads[3].resolve(page([declined()], delegator)); });
+  expect(screen.getByTestId("delegation-d2")).toHaveTextContent("declined");
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
@@ -940,7 +945,7 @@ test.each([["times out (408)", 408], ["is throttled (429)", 429]])(
     fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
     fireEvent.click(screen.getByTestId("delegation-submit"));
     await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("grant", expect.anything()));
-    fireEvent.click(screen.getByTestId("delegation-accept-d2"));  // the answer is on its way
+    declineNow();  // the answer is on its way
     await act(async () => { command.resolve({ data: { ok: true } }); });
     await waitFor(() => expect(reads).toHaveLength(2));
     await act(async () => { reads[1].reject({ response: { status } }); });  // the grant's first reload
@@ -953,9 +958,9 @@ test.each([["times out (408)", 408], ["is throttled (429)", 429]])(
     await waitFor(() => expect(reads).toHaveLength(4));  // the answer's own read, still outstanding
     expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();
     expect(screen.getByTestId("delegation-decline-d2")).toBeDisabled();
-    await act(async () => { reads[3].resolve(page([answered()], delegator)); });
+    await act(async () => { reads[3].resolve(page([declined()], delegator)); });
     expect(screen.queryByTestId("delegation-unconfirmed")).not.toBeInTheDocument();
-    expect(screen.getByTestId("delegation-d2")).toHaveTextContent("live");
+    expect(screen.getByTestId("delegation-d2")).toHaveTextContent("declined");
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
@@ -1505,4 +1510,289 @@ test("two overlapping reads of the signed-in user that land after the card has g
     await act(async () => {});
     expect(refreshMe()).toHaveBeenCalledTimes(2);
   } finally { jest.useRealTimers(); }
+});
+
+// The lead's follow-up to #1870 (its known limits 2 and 3). The client refuses the response to a request sent before the
+// session's identity version moved, as when a read of the signed-in user lands while an answer is on its way
+// (lib/api.js: "The response belongs to an earlier session or barn." for a response, "The request belongs to an earlier
+// session or barn." for an error). The answer may have been saved, so no toast says it failed: the card reads the
+// signed-in user (for an accept), the list and the record, and the list shows what was saved.
+// The client marks each such error (refusedOnReturn), and the card goes by that mark, not by its wording.
+const REFUSED_ON_RETURN = ["The response belongs to an earlier session or barn.", "The request belongs to an earlier session or barn."];
+const refusedOnReturn = (message) => Object.assign(new Error(message), { refusedOnReturn: true });
+test.each(REFUSED_ON_RETURN)("an accept whose response the client refused (%s) shows no failure toast, and the card still reads the signed-in user, the list and the record", async (message) => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockRejectedValue(refusedOnReturn(message));
+  render(<DelegationCard />);
+  const accept = await screen.findByTestId("delegation-accept-d2");
+  const before = listed();
+  fireEvent.click(accept);
+  await waitFor(() => expect(listed()).toBe(before + 1));
+  await waitFor(() => expect(mockReviewSource).toHaveBeenCalledTimes(1));
+  expect(refreshMe()).toHaveBeenCalledTimes(1);
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test.each(REFUSED_ON_RETURN)("a decline whose response the client refused (%s) shows no failure toast, and the card still reads the list and the record", async (message) => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockRejectedValue(refusedOnReturn(message));
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-decline-d2"));
+  const before = listed();
+  fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
+  await waitFor(() => expect(listed()).toBe(before + 1));
+  await waitFor(() => expect(mockReviewSource).toHaveBeenCalledTimes(1));
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(refreshMe()).not.toHaveBeenCalled();
+});
+
+// The client's refusals before a request is sent: nothing was saved, so the toast still says so.
+test.each([
+  "This request belongs to an earlier confirmed session.",
+  "Confirm the current signed-in session before continuing.",
+  "This saved work belongs to another session.",
+  "The queued work belongs to another active barn.",
+  "The signed-in session changed in another tab. Reload to confirm your access.",
+])("an accept the client refused to send (%s) still says it could not accept", async (message) => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockRejectedValue(new Error(message));
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not accept"));
+});
+
+// The lead's follow-up to #1870 (its known limit 2): a grant sent while the card's read of the signed-in user is out has
+// its response refused when that read lands. Offer is held from the moment an accept is sent until it is done: while its
+// request is out (the client sets no time limit on it), then while its reads are, ME_WAIT_MS at most for those.
+const offerForm = () => {
+  fireEvent.change(screen.getByTestId("delegation-to"), { target: { value: "g1" } });
+  fireEvent.click(screen.getByTestId("delegation-cap-incident:resolve"));
+  fireEvent.change(screen.getByTestId("delegation-until"), { target: { value: "2026-12-20T18:00" } });
+  fireEvent.change(screen.getByTestId("delegation-reason"), { target: { value: "Show weekend" } });
+};
+const delegatorWithAnOffer = () => listing({ acceptance_required: true, can_delegate: true, delegable_capabilities: ["incident:resolve"], delegations: [offer({ can_respond: true })] });
+
+test("Offer is held while an accept waits for its read of the signed-in user, and can be sent once that read is done", async () => {
+  delegatorWithAnOffer();
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  const me = deferred(); mockAuth.current.refreshMe.mockReturnValue(me.promise);
+  render(<DelegationCard />);
+  const accept = await screen.findByTestId("delegation-accept-d2");
+  offerForm();
+  expect(screen.getByTestId("delegation-submit")).not.toBeDisabled();
+  fireEvent.click(accept);
+  await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
+  expect(screen.getByTestId("delegation-submit")).toBeDisabled();
+  fireEvent.submit(screen.getByTestId("delegation-form"));  // as a click that lands before the render that turns it off
+  await act(async () => {});
+  expect(mockAccessExecute).not.toHaveBeenCalled();
+  await act(async () => { me.resolve({ id: "me" }); });
+  await waitFor(() => expect(screen.getByTestId("delegation-submit")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("delegation-submit"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledTimes(1));
+  expect(mockAccessExecute).toHaveBeenCalledWith("grant", expect.objectContaining({ to_user_id: "g1", reason: "Show weekend" }));
+});
+
+test("Offer is held five seconds at most for a read of the signed-in user that never answers", async () => {
+  jest.useFakeTimers();
+  try {
+    delegatorWithAnOffer();
+    api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+    mockAuth.current.refreshMe.mockReturnValue(new Promise(() => {}));  // never answers
+    render(<DelegationCard />);
+    const accept = await screen.findByTestId("delegation-accept-d2");
+    offerForm();
+    fireEvent.click(accept);
+    await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
+    await act(async () => { jest.advanceTimersByTime(4000); });
+    expect(screen.getByTestId("delegation-submit")).toBeDisabled();
+    await act(async () => { jest.advanceTimersByTime(1000); });
+    await waitFor(() => expect(screen.getByTestId("delegation-submit")).not.toBeDisabled());
+    fireEvent.click(screen.getByTestId("delegation-submit"));
+    await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledTimes(1));
+  } finally { jest.useRealTimers(); }
+});
+
+test("a decline, which reads nothing, holds no Offer while it is on its way", async () => {
+  delegatorWithAnOffer();
+  const post = deferred(); api.post.mockReturnValue(post.promise);
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-decline-d2"));
+  offerForm();
+  fireEvent.click(screen.getByTestId("delegation-decline-confirm-d2"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(screen.getByTestId("delegation-submit")).not.toBeDisabled();
+  fireEvent.click(screen.getByTestId("delegation-submit"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledTimes(1));
+  await act(async () => { post.resolve({ data: { id: "d2", status: "declined" } }); });
+});
+
+test("the card goes by the client's mark on an error it refused on return, not by the error's wording", async () => {
+  listing({ acceptance_required: true, delegations: [offer({ can_respond: true })] });
+  api.post.mockRejectedValue(refusedOnReturn("Reworded: what came back was for an earlier session."));
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(mockReviewSource).toHaveBeenCalledTimes(1));
+  expect(refreshMe()).toHaveBeenCalledTimes(1);
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+// The review of #1911: the read of the signed-in user an accept is followed by moves the session's identity version, so
+// the client refuses the response to any request still on its way when it lands. An accept and the editor's commands
+// (Offer, Confirm revoke, Confirm withdraw) are not sent together: those are held from the moment an accept is sent
+// until it is done (its request, then its reads, ME_WAIT_MS at most for those), and Accept is held while any of them is
+// on its way. A read that lands after the hold can still have a command's response refused (DelegationCard.jsx says
+// when). Clicks read this from refs, as they are when the click lands: in one act, a second click lands before the
+// render of the first.
+const deferredFailure = () => { let reject; const promise = new Promise((_, no) => { reject = no; }); return { promise, reject }; };
+
+test("Offer is held from the moment an accept is sent: an Offer in the same frame as the Accept click sends nothing", async () => {
+  delegatorWithAnOffer();
+  const post = deferred(); api.post.mockReturnValue(post.promise);
+  const me = deferred(); mockAuth.current.refreshMe.mockReturnValue(me.promise);
+  render(<DelegationCard />);
+  const accept = await screen.findByTestId("delegation-accept-d2");
+  offerForm();
+  act(() => { fireEvent.click(accept); fireEvent.submit(screen.getByTestId("delegation-form")); });
+  await act(async () => {});
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(mockAccessExecute).not.toHaveBeenCalled();
+  expect(screen.getByTestId("delegation-submit")).toBeDisabled();  // while the accept's own request is on its way
+  await act(async () => { post.resolve({ data: { id: "d2", status: "active" } }); });
+  await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
+  expect(screen.getByTestId("delegation-submit")).toBeDisabled();  // and while its read of the signed-in user is out
+  await act(async () => { me.resolve({ id: "me" }); });
+  await waitFor(() => expect(screen.getByTestId("delegation-submit")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("delegation-submit"));
+  await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledTimes(1));
+});
+
+test("an accept refused outright (a 403) reads nothing, and Offer is free again once it is back", async () => {
+  delegatorWithAnOffer();
+  const post = deferredFailure(); api.post.mockReturnValue(post.promise);
+  render(<DelegationCard />);
+  const accept = await screen.findByTestId("delegation-accept-d2");
+  offerForm();
+  fireEvent.click(accept);
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(screen.getByTestId("delegation-submit")).toBeDisabled();
+  await act(async () => { post.reject({ response: { status: 403, data: { detail: "Not yours to answer" } } }); });
+  await waitFor(() => expect(screen.getByTestId("delegation-submit")).not.toBeDisabled());
+  expect(refreshMe()).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalledWith("Not yours to answer");
+});
+
+const delegatorWithBoth = () => listing({ acceptance_required: true, can_delegate: true, delegable_capabilities: ["incident:resolve"], delegations: [
+  offer({ id: "d1", from_name: "Me", status: "active", live: true }),
+  offer({ id: "d4", from_name: "Me", status: "pending", can_withdraw: true }),
+  offer({ can_respond: true }),
+] });
+
+test.each([["revoke", "d1", "Confirm revoke", "Reason for revoking delegation"], ["withdraw", "d4", "Confirm withdraw", "Reason for withdrawing the offer"]])(
+  "Confirm %s is held from the moment an accept is sent until its read of the signed-in user is done", async (verb, id, label, field) => {
+    delegatorWithBoth();
+    const post = deferred(); api.post.mockReturnValue(post.promise);
+    const me = deferred(); mockAuth.current.refreshMe.mockReturnValue(me.promise);
+    render(<DelegationCard />);
+    fireEvent.click(await screen.findByTestId(`delegation-${verb}-${id}`));
+    fireEvent.change(screen.getByLabelText(field), { target: { value: "Cover ended" } });
+    expect(screen.getByText(label)).toBeEnabled();
+    act(() => { fireEvent.click(screen.getByTestId("delegation-accept-d2")); fireEvent.click(screen.getByText(label)); });
+    await act(async () => {});
+    expect(mockAccessExecute).not.toHaveBeenCalled();
+    expect(screen.getByText(label)).toBeDisabled();
+    await act(async () => { post.resolve({ data: { id: "d2", status: "active" } }); });
+    await waitFor(() => expect(refreshMe()).toHaveBeenCalledTimes(1));
+    expect(screen.getByText(label)).toBeDisabled();
+    await act(async () => { me.resolve({ id: "me" }); });
+    await waitFor(() => expect(screen.getByText(label)).toBeEnabled());
+    fireEvent.click(screen.getByText(label));
+    await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("revoke", expect.objectContaining({ delegation_id: id, reason: "Cover ended" })));
+  });
+
+test("Accept is held while an Offer is on its way: an Accept in the same frame as the Offer sends nothing", async () => {
+  delegatorWithAnOffer();
+  const grant = deferred(); mockAccessExecute.mockReturnValue(grant.promise);
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  render(<DelegationCard />);
+  const accept = await screen.findByTestId("delegation-accept-d2");
+  offerForm();
+  act(() => { fireEvent.submit(screen.getByTestId("delegation-form")); fireEvent.click(accept); });
+  await act(async () => {});
+  expect(mockAccessExecute).toHaveBeenCalledTimes(1);
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();
+  await act(async () => { grant.resolve({ data: { id: "d9" } }); });
+  await waitFor(() => expect(screen.getByTestId("delegation-accept-d2")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][0]).toBe("/delegations/d2/respond");
+});
+
+test("Accept is held while a revoke is on its way: an Accept in the same frame as Confirm revoke sends nothing", async () => {
+  delegatorWithBoth();
+  const revoked = deferred(); mockAccessExecute.mockReturnValue(revoked.promise);
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-revoke-d1"));
+  fireEvent.change(screen.getByLabelText("Reason for revoking delegation"), { target: { value: "Cover ended" } });
+  act(() => { fireEvent.click(screen.getByText("Confirm revoke")); fireEvent.click(screen.getByTestId("delegation-accept-d2")); });
+  await act(async () => {});
+  expect(mockAccessExecute).toHaveBeenCalledWith("revoke", expect.objectContaining({ delegation_id: "d1" }));
+  expect(api.post).not.toHaveBeenCalled();
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();
+  await act(async () => { revoked.resolve({ data: { id: "d1", status: "revoked" } }); });
+  await waitFor(() => expect(screen.getByTestId("delegation-accept-d2")).not.toBeDisabled());
+});
+
+test("Accept stays held while one command is on its way though another sent with it is back", async () => {
+  // The review of fd78e2e5: Accept is held while any Offer, revoke or withdrawal is out, not only the last one sent.
+  // The revoke comes back with nothing, as the editor answers a command sent before an earlier one is back
+  // (useCareEditor returns null until the first is back).
+  delegatorWithBoth();
+  const grant = deferred(); const revoked = deferred();
+  mockAccessExecute.mockImplementation((action) => (action === "grant" ? grant.promise : revoked.promise));
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-revoke-d1"));
+  fireEvent.change(screen.getByLabelText("Reason for revoking delegation"), { target: { value: "Cover ended" } });
+  offerForm();
+  act(() => { fireEvent.submit(screen.getByTestId("delegation-form")); fireEvent.click(screen.getByText("Confirm revoke")); });
+  await act(async () => {});
+  expect(mockAccessExecute.mock.calls.map(([action]) => action)).toEqual(["grant", "revoke"]);
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();
+  await act(async () => { revoked.resolve(null); });
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();  // the revoke is back, the Offer is not
+  await act(async () => { grant.resolve({ data: { id: "d9" } }); });
+  await waitFor(() => expect(screen.getByTestId("delegation-accept-d2")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("delegation-accept-d2"));  // and a click is sent, not only shown as free
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "accept" }, mockScope));
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("Accept stays held while a revoke is on its way though an Offer sent with it is back", async () => {
+  // The review of b2aba8dc: the other way round. Confirm revoke is sent first, and the Offer sent in the same frame
+  // comes back with nothing, as the editor answers it before the revoke is back.
+  delegatorWithBoth();
+  const grant = deferred(); const revoked = deferred();
+  mockAccessExecute.mockImplementation((action) => (action === "grant" ? grant.promise : revoked.promise));
+  api.post.mockResolvedValue({ data: { id: "d2", status: "active" } });
+  render(<DelegationCard />);
+  fireEvent.click(await screen.findByTestId("delegation-revoke-d1"));
+  fireEvent.change(screen.getByLabelText("Reason for revoking delegation"), { target: { value: "Cover ended" } });
+  offerForm();
+  act(() => { fireEvent.click(screen.getByText("Confirm revoke")); fireEvent.submit(screen.getByTestId("delegation-form")); });
+  await act(async () => {});
+  expect(mockAccessExecute.mock.calls.map(([action]) => action)).toEqual(["revoke", "grant"]);
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();
+  await act(async () => { grant.resolve(null); });
+  expect(screen.getByTestId("delegation-accept-d2")).toBeDisabled();  // the Offer is back, the revoke is not
+  await act(async () => { revoked.resolve({ data: { id: "d1", status: "revoked" } }); });
+  await waitFor(() => expect(screen.getByTestId("delegation-accept-d2")).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId("delegation-accept-d2"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/delegations/d2/respond", { decision: "accept" }, mockScope));
+  expect(api.post).toHaveBeenCalledTimes(1);
 });
