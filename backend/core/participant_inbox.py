@@ -124,7 +124,9 @@ def version_source(row):
     """What a reply is bound to. A reader acknowledging a corrected message changes nothing another reader's reply was
     written against, so it can't strand one. Rows never corrected hash whole, as they always have: saved replies hold
     those versions."""
-    if not correction_lineage(row):
+    # FF-28-R009 PR 2: a row stored asking for acknowledgment is new with that switch, so it has no saved version to
+    # keep; acknowledging it never strands a reply either. The stored flag decides, never the switch.
+    if not correction_lineage(row) and row.get('acknowledgment_required') is not True:
         return row
     return {key: value for key, value in row.items() if key not in ('read', 'read_by')}
 
@@ -236,7 +238,12 @@ async def project(db, user, context, row, *, include_replies=True, scan_filter=T
     if correction:
         from core.provider_messaging import acknowledged_current  # call time: harnesses stub other core modules
         message['correction'] = {**correction, 'acknowledged': acknowledged_current(row, user['id'])}
-        # Only a corrected message, and only a reader's: general acknowledgment is FF-28-R009 PR 2.
+        # Only a corrected message, and only a reader's (or, below, one that asks for it).
+        capabilities['acknowledge'] = row['from_user_id'] != user['id']
+    from core import message_ack_required  # FF-28-R009 PR 2 (switched): a message that asks for acknowledgment
+    if message_ack_required.requested(row):
+        from core.provider_messaging import acknowledged_current
+        message['acknowledgment'] = {'requested': True, 'acknowledged': acknowledged_current(row, user['id'])}
         capabilities['acknowledge'] = row['from_user_id'] != user['id']
     version = hashlib.sha256(json.dumps([user['id'], user['role'], context['barn_id'], version_source(row), guards], sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
     result = {'conversation_id': row['id'], 'root_message_id': row['id'], 'lineage_kind': 'legacy_message_root',
@@ -284,7 +291,12 @@ def decode_cursor(user, context, value):
 
 def register_read_routes(router, db, get_current_user):
     @router.get('/messages/inbox')
-    async def participant_inbox(cursor: str | None = None, limit: int = Query(25, ge=1, le=50), user=Depends(get_current_user)):
+    async def participant_inbox(cursor: str | None = None, limit: int = Query(25, ge=1, le=50), view: str | None = None,
+                                user=Depends(get_current_user)):
+        # FF-28-R001 Unread (switched): only the conversations with a message this reader was sent and hasn't opened.
+        # The view is answered first, so a reader with no facility gets the same 404 or 422 as everyone else.
+        from core import message_unread
+        unread = message_unread.wanted(view)
         context = await current_context(db, user)
         if context is None:
             return JSONResponse({'scope': 'ordinary_addressed', 'state': 'context_required', 'items': [], 'next_cursor': None}, headers=PRIVATE_HEADERS)
@@ -308,6 +320,9 @@ def register_read_routes(router, db, get_current_user):
         scanned, items = [], []
         for row in rows[:100]:
             scanned.append(row)
+            # Unread: a conversation with nothing unread in what it shows is skipped before the cost of projecting it.
+            if unread and not await message_unread.thread_unread(db, context['barn_id'], user['id'], row):
+                continue
             try:
                 item = await project(db, user, context, row)
             except HTTPException as error:
