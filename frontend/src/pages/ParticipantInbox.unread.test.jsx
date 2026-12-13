@@ -229,3 +229,16 @@ test("a fresh read of the list replaces the time Mark all as read sends", async 
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
   expect(api.post).toHaveBeenCalledWith("/messages/unread/mark-all-read", { as_of: "2026-12-13T16:00:00.000000+00:00" }, expect.anything());
 });
+
+// Review 3: a reload that briefly empties the list never takes away a failure that still stands.
+test("a mark that failed is still said after the list is read again", async () => {
+  listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto()], next_cursor: null, unread_as_of: "2026-12-13T15:00:00.000000+00:00" };
+  mount("/messaging/unread", "unread");
+  await screen.findByText("Plan");
+  api.post.mockRejectedValue({ response: { status: 503 } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
+  expect(screen.getByRole("alert")).toHaveTextContent("Messages couldn't be marked as read. Try again.");
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByRole("button", { name: "Mark all as read" });
+  expect(screen.getByRole("alert")).toHaveTextContent("Messages couldn't be marked as read. Try again.");
+});

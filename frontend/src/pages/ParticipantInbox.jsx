@@ -69,7 +69,7 @@ function InboxWorkspace({ user, barn, view }) {
         {/* FF-28-R001 Unread, section 2 of #1701 comment 7667143793: offered while the list shows something, or has older
             conversations still to check. */}
         {view === "unread" && <MarkAllRead request={request} show={list.items.length > 0 || (list.state === "partial_page" && Boolean(list.next_cursor))}
-          asOf={list.unread_as_of} onMarked={() => load()} focusAfter={listHeading} />}
+          asOf={list.unread_as_of} onMarked={() => load()} focusAfter={listHeading} settled={list.state !== "loading"} />}
         {list.state === "loading" && <p role="status">Loading Messages…</p>}
         {/* FF-28-R001 Unread: on the page before any answer, so a 404 is announced; no Retry, which can't change it. */}
         {view === "unread" && <p role="status" className="empty:hidden">{list.state === "unavailable" ? "Unread messages aren't available now. Open All messages from the menu." : ""}</p>}

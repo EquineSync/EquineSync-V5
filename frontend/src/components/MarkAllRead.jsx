@@ -13,7 +13,8 @@ export const NOT_HERE = "Messages can't be marked as read from this account here
 // `show`: whether the list has something to mark; the button is drawn only then (and only with `asOf`, when that list was
 // read), and what was said stays either way. `onMarked` reads the list again once the mark is kept. `focusAfter`: where
 // focus goes if the button had it and is then taken away (the list emptied).
-export default function MarkAllRead({ request, show, asOf, onMarked, focusAfter }) {
+// `settled`: the list has finished reading (a reload that briefly empties it never takes a standing failure away).
+export default function MarkAllRead({ request, show, asOf, onMarked, focusAfter, settled = true }) {
   const offered = Boolean(show && asOf);
   const [state, setState] = useState("idle");
   const busy = useRef(false), focused = useRef(false), live = useRef(true);
@@ -23,8 +24,8 @@ export default function MarkAllRead({ request, show, asOf, onMarked, focusAfter 
   }, [offered, focusAfter]);
   // A failure said earlier goes with the button: with nothing to mark there is nothing to try again (review 2).
   useEffect(() => {
-    if (!offered) setState(current => (["failed", "unavailable", "not_here"].includes(current) ? "idle" : current));
-  }, [offered]);
+    if (!offered && settled) setState(current => (["failed", "unavailable", "not_here"].includes(current) ? "idle" : current));
+  }, [offered, settled]);
   const mark = async () => {
     if (busy.current) return;
     busy.current = true;

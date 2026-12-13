@@ -419,8 +419,9 @@ def test_one_index_that_cant_be_built_never_stops_the_others(client, db, monkeyp
 # --- review 2 ---------------------------------------------------------------------------------------------------------
 
 @pytest.fixture(autouse=True)
-def builds_end_with_their_test():
-    """A background index build started by a test never runs on into the next one."""
+def builds_end_with_their_test(monkeypatch):
+    """A background index build started by a test never runs on into the next one. It takes monkeypatch so it is torn
+    down first, while the test's own build table is still in place (review 3)."""
     yield
     import time
     for task in list(message_unread._building.values()):
@@ -517,3 +518,30 @@ def test_the_participant_inbox_builds_the_indexes_its_candidates_read_by(client,
     keep_mark(db, "owner", "2026-01-01T00:00:00.000000+00:00")
     inbox(client, view="unread")
     wait_until_built(db)
+
+
+# --- review 3 ---------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("as_of", ["0001-01-01T05:00:00+00:00", "1999-12-31T23:59:59+00:00"])
+def test_a_read_time_no_list_could_have_been_read_at_is_refused(client, db, as_of):
+    response = client.post(MARK, headers=headers(*OWNER), json={"as_of": as_of})
+    assert response.status_code == 422, response.text
+    assert db.message_read_marks.count_documents({}) == 0
+
+
+def test_a_mark_at_the_start_of_the_calendar_never_breaks_the_list(client, db):
+    keep_mark(db, "owner", "0001-01-01T05:00:00.000000+00:00")
+    assert ids(inbox(client, view="unread")) == ["incoming-owner"]
+
+
+def test_past_the_candidate_limit_there_are_no_candidates_to_name(db, mongo_url, monkeypatch):
+    monkeypatch.setattr(message_unread, "CANDIDATES_MAX", 2)
+    db.messages.insert_many([row(f"n{n}", "owner", created_at=f"2026-12-14T09:0{n}:00+00:00") for n in range(3)])
+    assert candidates(mongo_url, db, "2026-12-13T12:00:00+00:00") is None
+    monkeypatch.setattr(message_unread, "CANDIDATES_MAX", 3)
+    assert candidates(mongo_url, db, "2026-12-13T12:00:00+00:00") == ["n0", "n1", "n2"]
+
+
+def test_a_body_nested_too_deep_to_read_is_refused_not_an_error(client, db):
+    response = client.post(MARK, headers={**headers(*OWNER), "Content-Type": "application/json"}, content=b"[" * 100000)
+    assert response.status_code == 422, response.text

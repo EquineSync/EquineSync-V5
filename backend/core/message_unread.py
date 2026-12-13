@@ -43,6 +43,8 @@ UNCHECKED = "Unread messages couldn't be checked. Try again."
 UNMARKED = "Messages couldn't be marked as read. Try again."
 AS_OF_HEADER = "X-Unread-As-Of"
 AS_OF_MAX = 64
+# No Unread list was read before this: a read time earlier is refused (review 3 of section 2).
+AS_OF_FLOOR = datetime(2000, 1, 1, tzinfo=timezone.utc)
 
 
 def read_time() -> str:
@@ -190,9 +192,9 @@ async def unread_ids(db, barn_id: Any, user_id: str, rows: Iterable[Dict[str, An
 # find them: past that, the oldest named rows are not read.
 LIMIT, SCAN = 500, 10000
 
-# The staff read finds the rows that name the reader (addressed) through these, one per way a message names
-# someone, each in the list's order. Started by the first staff Unread read while the switches are on, beside it (no
-# read waits for a build), once per database in this process.
+# The staff read, and the participant inbox's candidates after a mark, find the rows that name the reader (addressed)
+# through these, one per way a message names someone, each in the list's order. Started by the first such read while
+# the switches are on, beside it (no read waits for a build), once per database in this process.
 INDEXES = [[("barn_id", 1), (field, 1), ("created_at", -1)] for field in NAMED_BY]
 _indexed: set = set()
 _building: Dict[str, Any] = {}
@@ -208,7 +210,7 @@ async def _ensure_index_on_keys(collection, keys) -> None:
 
 async def _build(db) -> None:
     """Each index is made only where none on the same keys exists under any name (core/lifespan), each on its own. One
-    that can't be built costs only speed: it is logged, the others are still built, and the next staff Unread read
+    that can't be built costs only speed: it is logged, the others are still built, and a read after RETRY_AFTER
     tries again."""
     built = True
     for keys in INDEXES:
@@ -308,7 +310,9 @@ async def conversations_after(db, barn_id: Any, user_id: str, mark: datetime) ->
     corrected_at."""
     from datetime import timedelta
     from core.participant_replies import MARKER   # call time: harnesses stub other core modules
-    bound = (mark - timedelta(days=1)).date().isoformat()
+    # A mark kept at the very start of the calendar still reads (review 3): the day before it is then its own day.
+    bound = (mark - timedelta(days=1) if mark > datetime.min.replace(tzinfo=timezone.utc) + timedelta(days=1)
+             else mark).date().isoformat()
     query = addressed({"$and": [{"barn_id": barn_id},
                                 {"$or": [{"created_at": {"$gte": bound}}, {"corrected_at": {"$gte": bound}},
                                          {"created_at": {"$not": {"$type": "string"}}}]}]}, user_id)
@@ -333,10 +337,10 @@ async def _as_of(request: Request) -> datetime:
     refused = HTTPException(422, "Say when the Unread list was read (as_of, as the list gave it).", headers=PRIVATE)
     try:
         value = MarkIn.model_validate(json.loads(await request.body())).as_of
-    except (ValueError, ValidationError):
+    except (ValueError, ValidationError, RecursionError):   # RecursionError: a body nested too deep to read
         raise refused from None
     when = _instant(value) if len(value) <= AS_OF_MAX else None
-    if when is None:
+    if when is None or when < AS_OF_FLOOR:
         raise refused
     return when
 
