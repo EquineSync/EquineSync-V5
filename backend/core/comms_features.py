@@ -53,6 +53,8 @@ RETENTION_HOLD_TRACE = "retention_hold_trace"
 AGREEMENT_PACKAGE_HOLDS = "agreement_package_holds"
 # FF-28-R001 PR 1 (#1701 item 13): Messages' views (All, Drafts) in the side menu. See routes/messages_views.py.
 MESSAGES_NAVIGATION = "messages_navigation"
+# FF-28-R001 PR 3 (#1701 item 13): a participant reply tells the conversation's other readers in the app (bell only).
+PARTICIPANT_REPLY_NOTICES = "participant_reply_notices"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
