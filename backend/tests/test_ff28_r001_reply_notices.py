@@ -396,3 +396,33 @@ def test_with_the_switch_off_a_reply_is_stored_only_as_before(client, db, monkey
     assert bells(db) == [] and db.task_events.count_documents({"event_type": "message.received"}) == 0
     # The send command is stored as on main: no notice decision on it at all.
     assert [c for c in db.message_send_commands.find({}) if "notification" in c] == []
+
+
+def test_a_notice_still_pending_after_the_send_is_sent_when_the_conversations_recovery_listing_reads_it(client, db, monkeypatch):
+    """Review 2: the composer finishes a send by marking its recovery draft complete, and the conversation page then
+    reads its recovery drafts (on that load and every later open). That listing reads the reply's receipt
+    (core/input_recovery), which settles a notice still pending, so a failure that outlasted the send is told then."""
+    from test_participant_inbox_reads import headers as as_headers
+    from test_participant_replies import cipher
+    from test_participant_reply_discovery import discover, open_reply
+    real, down = message_notices.readers, [True]
+
+    async def failing(*args, **kwargs):
+        if down[0]:
+            raise RuntimeError("the readers' read failed")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(message_notices, "readers", failing)
+    body, private = open_reply(client)
+    made = client.post("/api/messages/conversation/replies", headers=as_headers(*OWNER), params={"conversation_id": ROOT},
+                       json=body)
+    assert made.status_code == 201, made.text
+    assert made.json()["notification"] == PENDING and bells(db) == []
+    marked = client.put("/api/recovery-drafts/" + private["draft_id"], headers=as_headers(*OWNER),
+                        json=cipher(private, {"_recovery_completed": True}))
+    assert marked.status_code == 200, marked.text
+    down[0] = False
+    found = discover(client, subject_id=ROOT, device_check="true")
+    assert found.status_code == 200, found.text
+    assert found.json()["drafts"][0].get("completed_reply") is True
+    assert db.message_send_commands.find_one({}, {"_id": 0, "notification": 1})["notification"] == {"status": "emitted"}
+    assert [b["user_id"] for b in bells(db)] == ["trainer"]
