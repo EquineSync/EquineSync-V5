@@ -59,6 +59,8 @@ SIGNER_COPY_VERSION_NOTICE = "signer_copy_version_notice"
 PREFERENCE_VERSION_CHECK = "preference_version_check"
 # FF-28-R001 PR 3 (#1701 item 13): a participant reply tells the conversation's other readers in the app (bell only).
 PARTICIPANT_REPLY_NOTICES = "participant_reply_notices"
+# FF-30-R001 PR A (#1701 item 17): an agreement is issued only from an approved template; nothing approves one yet.
+APPROVED_TEMPLATE_ISSUANCE = "approved_template_issuance"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

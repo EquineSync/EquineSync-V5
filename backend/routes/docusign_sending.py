@@ -67,10 +67,33 @@ async def annotate_send_texts(db, rows, listed, barn_id: str) -> None:
 
 
 def _refusal(refused) -> Dict[str, Any]:
+    from core import template_approvals
     detail = {"code": refused.code, "message": refused.message}
+    if refused.code == template_approvals.CODE:
+        detail["dependency"] = template_approvals.DEPENDENCY   # FF-30-R001 PR A: what issuing waits on
     if refused.provider_error:
         detail["docusign_error"] = refused.provider_error
     return detail
+
+
+async def _earlier_attempts(db, doc) -> bool:
+    """Whether an earlier send may have left something a send still finds and records: an attempt for this request,
+    or for one of its guardian copies, that may have created an envelope (docusign_envelopes.send keeps those in
+    ``uncertain``), or a guardian copy that went and is still open but that the request doesn't record yet
+    (guardian_envelopes.fan_out catches the request up). A copy that has ended is nothing to recover."""
+    from core import guardian_envelopes as fanout
+    if (doc.get(envelopes.SEND_FIELD) or {}).get("uncertain"):
+        return True
+    recorded = {str(g) for g in (doc.get(fanout.FANOUT_FIELD) or {}).get("sent_user_ids") or []}
+    copies = db[DOCUMENT_REQUESTS_COLLECTION].find(
+        {fanout.PARENT_FIELD: doc["id"], "barn_id": doc["barn_id"],
+         "$or": [{"provider_envelope_id": None, f"{envelopes.SEND_FIELD}.uncertain.0": {"$exists": True}},
+                 {"provider_envelope_id": {"$ne": None}, "local_status": {"$nin": sorted(fanout.TERMINAL)}}]},
+        {"_id": 0, "provider_envelope_id": 1, "guardian_user_id": 1})
+    async for copy in copies:
+        if not copy.get("provider_envelope_id") or str(copy.get("guardian_user_id")) not in recorded:
+            return True
+    return False
 
 
 async def boarding_issue_signers(db, doc, user, barn_id, requested_counter):
@@ -135,6 +158,32 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(status_code=422, detail={
                 "code": "not_a_docusign_agreement",
                 "message": "This document is an in-app acknowledgement, not a DocuSign agreement."})
+        from core import template_approvals
+        new_envelope_refused = None
+        if template_approvals.enabled():
+            # FF-30-R001 PR A: nothing is issued from a template that isn't approved, and the refusal writes nothing.
+            # What an earlier send may have left (an envelope DocuSign never confirmed, a boarding check, a guardian
+            # copy the request doesn't record yet) is still found and recorded, but nothing new is created
+            # (docusign_envelopes.send, guardian_envelopes.fan_out). It isn't refused for a missing template here: a
+            # boarding check needs none, and a send that renders the text still reads it (agreement_text, 404).
+            if body.boarding_recovery_only:
+                pass  # a check only looks for an earlier envelope; docusign_envelopes.send creates none for it
+            elif await _earlier_attempts(db, doc):
+                from core.document_workflows import DOCUMENT_TEMPLATES_COLLECTION
+                template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one(
+                    {"id": doc["template_id"], "barn_id": doc["barn_id"]}, {"_id": 0})
+                refused = template_approvals.refusal(template, refused=template_approvals.SEND)
+                if refused:
+                    new_envelope_refused = envelopes.SendRefused(409, refused["code"], refused["message"])
+            else:
+                # A guardian request that a guardian signed, or whose copies all ended, says so first, as it does
+                # switched off (guardian_envelopes.fan_out).
+                from core import guardian_envelopes
+                over = await guardian_envelopes.ended(db, collection=DOCUMENT_REQUESTS_COLLECTION, parent=doc)
+                if over:
+                    raise HTTPException(status_code=over.status, detail=_refusal(over))
+                template_approvals.require(await _load_template_or_404(db, user, doc["template_id"]),
+                                           refused=template_approvals.SEND)
         barn_id = resolve_barn_id(user)
 
         async def agreement_text():
@@ -172,7 +221,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                                 "Review the current delivery mode and recipients before sending.")
                 written = await envelopes.send(db, collection=DOCUMENT_REQUESTS_COLLECTION, doc=doc, send_mode=send_mode,
                                                prepare_boarding_issue=prepare_boarding_issue, extra_update={},
-                                               boarding_recovery_only=body.boarding_recovery_only)
+                                               boarding_recovery_only=body.boarding_recovery_only,
+                                               new_envelope_refused=new_envelope_refused)
             else:
                 if body.boarding_recovery_only:
                     raise envelopes.SendRefused(422, "not_a_boarding_offer",
@@ -180,13 +230,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 title, text_row = await agreement_text()
                 student = await _load_student_profile(db, user, doc.get("subject_student_profile_id"))
                 if envelopes.is_minor(doc, student):
-                    return await _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode)
+                    return await _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode,
+                                                    new_envelope_refused)
                 signers = await envelopes.resolve_signers(
                     db, doc=doc, barn_id=barn_id, sender=user, student=student,
                     facility_countersigner_user_id=body.facility_countersigner_user_id)
                 written = await envelopes.send(
                     db, collection=DOCUMENT_REQUESTS_COLLECTION, doc=doc, title=title,
-                    text_row=text_row, signers=signers, send_mode=send_mode, extra_update={})
+                    text_row=text_row, signers=signers, send_mode=send_mode, extra_update={},
+                    new_envelope_refused=new_envelope_refused)
         except envelopes.SendRefused as refused:
             raise HTTPException(status_code=refused.status, detail=_refusal(refused))
         doc = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": doc["id"], "barn_id": doc["barn_id"]}, {"_id": 0})
@@ -209,7 +261,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                       "adopted_earlier_envelope": bool(sent.get("adopted_earlier_envelope"))}
         return projected
 
-    async def _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode):
+    async def _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode,
+                                 new_envelope_refused=None):
         """Founder, 28 Oct: one envelope to every verified guardian; the first
         signature completes the request (core/guardian_envelopes.py). Each
         guardian named on the request is checked by the guardian guard on its
@@ -264,7 +317,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 title=title, text_row=text_row, send_mode=send_mode,
                 extra_update={"guardian_guard_state_token": last_gate.get("state_token") or doc.get("guardian_guard_state_token"),
                               # the completion check (guardian_envelopes._still_verified) uses this same workflow
-                              "guardian_guard_workflow": workflow})
+                              "guardian_guard_workflow": workflow},
+                new_envelope_refused=new_envelope_refused)
         except envelopes.SendRefused as refused:
             raise HTTPException(status_code=refused.status, detail=_refusal(refused))
         # Sending the rest that reached none of the missing guardians sent nothing: it is not reported as a send
@@ -272,6 +326,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         retry_sent_nothing = bool(outcome.get("sent_nothing_new"))
         if not outcome["sent"] or retry_sent_nothing:
             errors = list(outcome.get("errors", {}).values())
+            if new_envelope_refused is not None:
+                # FF-30-R001 PR A: nothing earlier was found, and nothing new may be sent: say why, not "try again".
+                # Any other failure (a lookup that couldn't be made, a copy still being sent) is said first.
+                others = [e for e in errors if e is not new_envelope_refused]
+                if not others:
+                    raise HTTPException(status_code=new_envelope_refused.status, detail=_refusal(new_envelope_refused))
+                errors = others
             first = next((e for e in errors if e.provider_error), errors[0] if errors else None)
             code = first.code if first else next(iter(outcome["refused"].values()), "not_sent")
             detail = {"code": code, "message": (first.message if first and code == "send_in_progress" else

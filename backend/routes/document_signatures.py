@@ -625,7 +625,13 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             barn_filter(user),
             {"_id": 0},
         ).sort("created_at", -1).to_list(500)
-        return {"templates": [_projection(row) for row in rows]}
+        listed = [_projection(row) for row in rows]
+        from core import template_approvals  # call time: harnesses stub core modules
+        if template_approvals.enabled():
+            # FF-30-R001 PR A: each template's approval, read-only.
+            for row, out in zip(rows, listed):
+                out["approval"] = template_approvals.state(row)
+        return {"templates": listed}
 
     @router.post("/document-signatures/templates")
     async def create_document_template(
@@ -705,6 +711,10 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             except owner_document_contexts.ContextError as refused:
                 raise HTTPException(status_code=422, detail={"code": refused.code, "message": refused.message})
         template = await _load_template_or_404(database, user, body.template_id)
+        from core import template_approvals
+        async with refusal_writes_nothing():
+            # FF-30-R001 PR A: only an approved template is issued; the refusal writes nothing.
+            template_approvals.require(template, refused=template_approvals.CREATE)
         lease = None
         if body.leasee_grant_id:  # FF-07-R002: the lease this agreement starts when its envelope completes
             from core import lease_agreements
@@ -846,6 +856,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             raise HTTPException(status_code=422, detail="Document request is not a DocuSign provider-signature workflow")
 
         template = await _load_template_or_404(database, user, doc["template_id"])
+        from core import template_approvals
+        template_approvals.require(template, refused=template_approvals.SEND)  # FF-30-R001 PR A
         student = await _load_student_profile(database, user, doc.get("subject_student_profile_id"))
         if student:
             gate = await _enforce_document_guard(
