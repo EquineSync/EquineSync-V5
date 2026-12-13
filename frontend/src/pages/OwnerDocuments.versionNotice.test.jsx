@@ -12,7 +12,7 @@ const COPY = { request_id: "r1", title: "Boarding agreement", version: 3, sha256
 const doc = { id: "r1", kind: "document_request", display_name: "Agreement r1", document_type: "boarding_facility_services_agreement",
   status: "sent", required_signer_count: 1, sent_text_available: true };
 const CHANGED = "This agreement's text has changed since your copy was sent. Your copy is version 3; the current version is 4. "
-  + "The copy you were sent is the one you sign. Ask the sender if you need the current one.";
+  + "Your signature goes on the copy you were sent, not on the current version. Ask the sender if you need the current one.";
 const CURRENT = "This is the current version.";
 const UNKNOWN = "Whether this is the current version couldn't be checked.";
 
@@ -34,6 +34,14 @@ test("a newer version is said in words, with both versions, and the copy sent is
   expect(notice).toHaveAttribute("role", "status");
   expect(screen.getByRole("heading", { name: "Version 3, as sent to you on date(2026-11-10T12:00:00Z)" })).toBeInTheDocument();
   expect(screen.getByLabelText("Agreement text").textContent).toBe(COPY.text);
+});
+
+// An adult signs first and the barn countersigns after; the agreement stays open in between, and no signer's own
+// signature is recorded (core/docusign_envelopes.resolve_signers), so an open agreement's wording holds either way.
+test.each(["sent", "viewed"])("while the agreement is %s it never says they still have to sign", async (status) => {
+  await open({ ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: status }, status);
+  expect(screen.getByText(CHANGED)).toHaveAttribute("role", "status");
+  expect(screen.queryByText(/the one you sign\./)).toBeNull();
 });
 
 test("for a signed agreement the copy sent is the one they signed", async () => {

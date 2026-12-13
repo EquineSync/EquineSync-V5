@@ -16,16 +16,18 @@ function fileName(title, version) {
   return `${base} (version ${version}).txt`;
 }
 
-// Whether the copy sent is the one this person signs, signed, or neither. It goes by this reader's own copy
-// (copy_status): a guardian's copy can be voided or declined while the agreement is completed or still open. Nothing
-// is said about signing once their copy or the agreement is closed, or someone else's copy completed it. Any other
-// status (sent, viewed, provider_attention, or one not known here) is a copy still to sign.
+// What the notice says about signing the copy sent. It goes by this reader's own copy (copy_status): a guardian's
+// copy can be voided or declined while the agreement is completed or still open. "Signed" only once their copy
+// completed; nothing once their copy or the agreement is closed, or someone else's copy completed it. Any other
+// status (sent, viewed, or one not known here) is open, and an open agreement may already carry this reader's
+// signature (an adult signs before the barn countersigns, and no signer's own signature is recorded), so its
+// wording holds whether or not they have signed yet.
 const SIGNED = "completed", CLOSED = ["voided", "expired", "declined"];
 
 function signingSentence(own, agreement) {
   if (own === SIGNED) return "The copy you were sent is the one you signed. ";
   if ([own, agreement].some(status => status === SIGNED || CLOSED.includes(status))) return "";
-  return "The copy you were sent is the one you sign. ";
+  return "Your signature goes on the copy you were sent, not on the current version. ";
 }
 
 function versionNotice(copy, status) {
