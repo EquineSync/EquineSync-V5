@@ -110,7 +110,9 @@ def measures(horse) -> Dict[str, Any]:
 
 
 def _sentence(text: str) -> str:
-    return text.rstrip(". ") + "."
+    """``text`` as one sentence of a line. The words are the file's and are not changed: a full stop is added
+    only where the text does not already end one."""
+    return text if text[-1] in ".!?" else text + "."
 
 
 def own_feed_plan_text(feed) -> str:

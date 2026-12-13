@@ -103,9 +103,11 @@ def teardown(database, *, delete_file: Optional[Callable[[str], Any]] = None,
     so a later run can find the file again.
 
     ``left`` counts the untagged rows that name a sample barn or a sample
-    account (``count_left``). They are not removed.
+    account (``count_left``). They are not removed. They are counted before
+    anything is: the removal does not touch them, and a count that fails
+    then stops a run that has removed nothing.
     """
-    ids = sample_ids(database)
+    left = count_left(database, sample_ids(database))
     keys = stored_file_keys(database)
     kept_keys: List[str] = []
     removed_files = 0
@@ -133,7 +135,7 @@ def teardown(database, *, delete_file: Optional[Callable[[str], Any]] = None,
         if found:
             rows[name] = found
     return {"rows": rows, "files": len(keys) if dry_run else removed_files, "files_failed": len(kept_keys),
-            "left": count_left(database, ids)}
+            "left": left}
 
 
 def snapshot(database, *, ignore: Iterable[str] = (),

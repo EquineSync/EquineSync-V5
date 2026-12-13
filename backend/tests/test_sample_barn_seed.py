@@ -86,6 +86,12 @@ def seeded(app_client, mongo_client):
     second_sheet["a_key_the_seed_does_not_know"] = {"anything": [1, 2, 3]}
     second_sheet["people"][0]["a_field_the_seed_does_not_know"] = "ignored"
     second_sheet["horses"][0]["a_field_the_seed_does_not_know"] = ["ignored"]
+    # Beside a horse's hooves, and inside its feed and turnout, an unknown key is ignored too. Only under hooves is
+    # every key accounted for.
+    shod = next(row for row in second_sheet["horses"] if "hooves" in row and "feed" in row and "turnout" in row)
+    shod["a_field_beside_its_hooves"] = True
+    shod["feed"]["a_field_the_seed_does_not_know"] = "ignored"
+    shod["turnout"]["a_field_the_seed_does_not_know"] = "ignored"
 
     with pytest.MonkeyPatch.context() as patch:
         # The switch the places pack names, on in the app for the whole module; each run is told separately
@@ -419,7 +425,6 @@ def test_a_horse_is_fed_what_the_cast_says_and_one_of_the_barns_rations_where_it
     assert own
     special = cast.part_horse(herd.SPECIAL_FEED)
     fed = herd.rations(herd.on_special_ration(special))
-    on = herd.ration_of(cast.horses, special)
     for horse in cast.horses:
         page = manager.get(f"/horses/{ids[horse.name]}/feed")
         on = [meal for meal in page["meals"] if meal["on_schedule"]]
@@ -427,9 +432,17 @@ def test_a_horse_is_fed_what_the_cast_says_and_one_of_the_barns_rations_where_it
         # The page lists every meal the barn describes, the other horses' own meals among them (a listed gap).
         assert len(page["meals"]) == (len(fed) + len(own)) * len(herd.MEALS)
         if horse.feed is None:
-            ration = fed[on[horse.name]]
+            # The rations are dealt in turn down the file, but for the horse the cast names for the special
+            # feed. The page holds this horse's and no other ration's grain.
+            if special is not None and horse.name == special.name:
+                ration = herd.SPECIAL_RATION
+            else:
+                ration = herd.RATIONS[cast.horses.index(horse) % len(herd.RATIONS)]
+            others = [other["grain_type"] for other in fed if other is not ration]
             assert page["feed_plan"] == herd.feed_plan_text(ration)
-            assert all(ration["hay_type"] in meal["ration"] and ration["grain_type"] in meal["ration"] for meal in on)
+            for meal in on:
+                assert ration["hay_type"] in meal["ration"] and ration["grain_type"] in meal["ration"]
+                assert not [grain for grain in others if grain in meal["ration"]]
             continue
         for meal in on:
             for text in (horse.feed.hay, getattr(horse.feed, meal["meal"]), *horse.feed.supplements):
@@ -575,14 +588,19 @@ def test_the_run_says_which_of_a_horses_details_it_did_not_record(seeded):
         assert [name for name in run.built if name != quirks.NAME] == [
             pack.NAME for pack in all_packs() if pack.NAME in run.built], "the run went on with the other packs"
     assert seeded.database["horse_staff_notes"].count_documents({}) == 0
+    # None of the three is written into some other field, of the horse's row or of any other row. (A horse's
+    # hooves are recorded: they head its farrier visits' notes.)
+    texts = set()
+    for horse in seeded.cast.horses:
+        texts.update((*horse.personality, *horse.nicknames))
+        if horse.care_quirk:
+            texts.add(horse.care_quirk)
+    assert texts
+    words = re.compile("|".join(rf"(?<!\w){re.escape(text)}(?!\w)" for text in sorted(texts)))
     for name in seeded.database.list_collection_names():
-        dumped = json.dumps(list(seeded.database[name].find(tags.TAG_FILTER, {"_id": 0})), default=str)
-        assert not [horse for horse in quirky if horse.care_quirk in dumped], f"a quirk was written into {name}"
-    stored = list(seeded.database.horses.find(tags.TAG_FILTER))
-    for horse in carried:
-        row = next(row for row in stored if row["name"] == horse.name)
-        for text in (*horse.personality, *horse.nicknames):
-            assert text not in json.dumps(row, default=str), "neither is written into some other field"
+        for row in seeded.database[name].find({}):
+            found = words.search(json.dumps(row, default=str))
+            assert found is None, f"a detail the seed does not record is in a row of {name}"
 
 
 def test_a_second_run_removes_the_first_and_builds_the_barn_again(seeded):
@@ -609,7 +627,8 @@ def test_a_pack_whose_switch_is_off_is_not_built_and_its_rows_are_gaps(seeded):
 
 
 def test_a_cast_with_keys_the_seed_does_not_know_still_seeds(seeded):
-    """The second run's cast carried an unknown top-level key and an unknown field on a person and on a horse."""
+    """The second run's cast carried an unknown top-level key, an unknown field on a person and on a horse, and
+    one beside a horse's hooves and inside its feed and turnout."""
     assert seeded.second.built == [pack.NAME for pack in all_packs()
                                    if pack.NAME not in (places.NAME, outdoors.NAME, quirks.NAME)]
 

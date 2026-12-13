@@ -377,30 +377,40 @@ def _text(value: Any) -> Optional[str]:
 
 def _number(value: Any) -> Optional[float]:
     """A finite number. JSON as Python reads it also admits NaN and Infinity, which are not one."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if isinstance(value, float) and not math.isfinite(value):
         return None
     return value
 
 
-def _whole(value: Any) -> Optional[int]:
-    """A whole number that is not negative, or None. True and False are not numbers here."""
+def _whole(value: Any, most: Optional[int] = None) -> Optional[int]:
+    """A whole number that is not negative and not more than ``most``, or
+    None. True and False are not numbers here."""
     number = _number(value)
-    if number is None or number < 0 or number != int(number):
+    if number is None or number < 0 or (most is not None and number > most) or number != int(number):
         return None
     return int(number)
 
 
+#: The oldest a horse may be said to be, in whole years. A bound, so that a
+#: slip of the keys is refused before any write and not by the database part
+#: way through.
+OLDEST = 99
+#: A height in hands as JSON writes it: whole hands (one or two digits, not
+#: starting with a nought), then at most a point and the inches over, 0 to 3.
+_HANDS = re.compile(r"[1-9][0-9]?(\.[0-3])?")
+
+
 def _hands(value: Any) -> Optional[float]:
-    """A height in hands notation, or None: whole hands, a point, and the
-    inches over, which run from 0 to 3 (15.2 is 15 hands 2 inches; there is
-    no 15.4, and 15.25 is not a height)."""
+    """A height in hands notation, or None: a number written as whole hands,
+    a point, and the inches over, which run from 0 to 3 (15.2 is 15 hands 2
+    inches; there is no 15.4, and 15.25 is not a height). The number is read
+    as it is written, with no rounding: 15.2000001 is not 15.2."""
     number = _number(value)
-    if number is None or number <= 0:
+    if number is None or not _HANDS.fullmatch(repr(number)):
         return None
-    tenths = round(number * 10)
-    if abs(number * 10 - tenths) > 1e-6 or tenths % 10 > 3:
-        return None
-    return tenths / 10
+    return float(number)
 
 
 def _texts(value: Any) -> Optional[Tuple[str, ...]]:
@@ -417,7 +427,9 @@ def _feed(where: str, value: Any, problems: List[str]) -> None:
     for field in ("hay", "morning", "evening"):
         if not _text(value.get(field)):
             problems.append(f"{where}.{field} is not text")
-    if "supplements" in value and _texts(value["supplements"]) is None:
+    # The list is part of the shape. A horse with no supplement has an empty one: a key left out would also be
+    # what a misspelt key looks like.
+    if _texts(value.get("supplements")) is None:
         problems.append(f"{where}.supplements is not a list of text")
 
 
@@ -435,8 +447,18 @@ def _key_place(where: str, key: str, sheet: Mapping[str, Any]) -> str:
 
 
 def _hooves(where: str, value: Any, sheet: Mapping[str, Any], problems: List[str]) -> None:
-    """A horse's ``hooves``. Unlike the rest of the file, every key here is
-    one the seed reads or a made-up mark: any other key stops the run."""
+    """A horse's ``hooves``. This is the one object of the file whose every
+    key is accounted for: a key the seed reads (``HOOVES_KEYS``) or a
+    made-up mark (true or false, read nowhere). Any other key stops the run
+    and is named by its place.
+
+    The two rules meet here. Everywhere else, beside ``hooves`` on the same
+    horse and inside ``feed`` and ``turnout`` too, a key the seed does not
+    read is ignored: a misspelt one there drops a detail, and nothing is
+    written wrongly from it. Each key under ``hooves`` changes a record the
+    app writes (which feet are shod, the interval, the next visit due), so a
+    misspelt one ignored here would seed a different farrier history with no
+    sign of it."""
     if not isinstance(value, Mapping):
         problems.append(f"{where} is not an object")
         return
@@ -467,9 +489,14 @@ def _turnout_shape(where: str, value: Any, sheet: Mapping[str, Any], problems: L
     if value.get("when") not in TURNOUT_WHEN:
         problems.append(f"{where}.when is not {' or '.join(TURNOUT_WHEN)}")
     place = value.get("place")
-    if not isinstance(place, str) or layout.outdoor_kind(place) is None:
+    if isinstance(place, str) and place in layout.PADDOCKS:
+        # The building has it, but it is one of the paddocks the seed deals horses into by itself.
+        problems.append(f"{where}.place names a turnout paddock, not an outdoor place of the building")
+    elif not isinstance(place, str) or layout.outdoor_kind(place) is None:
         problems.append(_not_an_outdoor_place(f"{where}.place", place, _name_words(sheet)))
-    if "with" in value and _texts(value["with"]) is None:
+    # The list is part of the shape. A horse that goes out alone has an empty one: a key left out would also be
+    # what a misspelt key looks like, and would quietly make a horse of a pair go out alone.
+    if _texts(value.get("with")) is None:
         problems.append(f"{where}.with is not a list of horses' names")
     return len(problems) == before
 
@@ -479,13 +506,20 @@ def _turnout_groups(horses: List[Mapping[str, Any]], shaped: Mapping[int, Mappin
     """A horse goes out with the horses its ``turnout.with`` names: each of
     them is a horse of the file with a turnout of its own, at the same place
     and time of day, whose own group is the same horses."""
+    def own(index: int) -> Any:
+        name = horses[index].get("name")
+        return name.strip() if isinstance(name, str) else name
+
+    def companions(index: int) -> List[str]:
+        return [name.strip() for name in shaped[index].get("with") or []]
+
     def group(index: int) -> set:
-        return {horses[index].get("name")} | set(shaped[index].get("with") or [])
+        return {own(index)} | set(companions(index))
 
     for index, turnout in shaped.items():
         where = f"horses[{index}].turnout.with"
         seen: set = set()
-        for position, name in enumerate(turnout.get("with") or []):
+        for position, name in enumerate(companions(index)):
             place = f"(name {position + 1})"
             other = names.get(name)
             if other is None:
@@ -498,7 +532,7 @@ def _turnout_groups(horses: List[Mapping[str, Any]], shaped: Mapping[int, Mappin
                 problems.append(f"{where} names a horse that has no turnout of its own {place}")
             elif (shaped[other].get("place"), shaped[other].get("when")) != (turnout.get("place"), turnout.get("when")):
                 problems.append(f"{where} names a horse that is turned out at another place or time of day {place}")
-            elif horses[index].get("name") not in (shaped[other].get("with") or []):
+            elif own(index) not in companions(other):
                 problems.append(f"{where} names a horse that does not name this horse back {place}")
             elif group(other) != group(index):
                 problems.append(f"{where} names a horse whose own group is not the same horses {place}")
@@ -567,6 +601,8 @@ def _name_words(sheet: Mapping[str, Any]) -> set:
         for row in sheet.get(rows) if isinstance(sheet.get(rows), list) else []:
             if isinstance(row, Mapping):
                 found.extend(row.get(field) for field in fields)
+                if isinstance(row.get("nicknames"), list):
+                    found.extend(row["nicknames"])
     return {word for value in found if isinstance(value, str) for word in re.findall(r"[^\W\d_]+", value.lower())}
 
 
@@ -744,10 +780,11 @@ def check(sheet: Any) -> List[str]:
             elif layout.outdoor_kind(place) != lives_in:
                 problems.append(f"{where}.place names {place}, which is not a {_KIND_WORDS[lives_in]}")
         # Every horse has an age and a height. Neither is left open.
-        if _whole(row.get("age")) is None:
-            problems.append(f"{where}.age is not a whole number")
+        if _whole(row.get("age"), OLDEST) is None:
+            problems.append(f"{where}.age is not a whole number of years from 0 to {OLDEST}")
         if _hands(row.get("height_hh")) is None:
-            problems.append(f"{where}.height_hh is not a height in hands (whole hands, a point, then inches from 0 to 3)")
+            problems.append(f"{where}.height_hh is not a height in hands (a number: whole hands, a point, then "
+                            f"inches from 0 to 3)")
         # What only some horses carry. A key that is there has its shape; one that is absent is simply absent.
         for field in ("personality", "nicknames"):
             if field in row and _texts(row[field]) is None:
@@ -757,6 +794,7 @@ def check(sheet: Any) -> List[str]:
         if "feed" in row:
             _feed(f"{where}.feed", row["feed"], problems)
         if "hooves" in row:
+            # The one object whose every key is accounted for; everywhere else an unknown key is ignored (``_hooves``).
             _hooves(f"{where}.hooves", row["hooves"], sheet, problems)
         if "turnout" in row:
             if lives_in != layout.STALL:

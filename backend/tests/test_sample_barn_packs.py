@@ -103,7 +103,10 @@ def test_a_horse_with_a_turnout_of_its_own_goes_out_with_the_horses_it_names(cas
         assert set(group.names) == {horse.name, *horse.turnout.companions}
         assert (group.place, group.when) == (horse.turnout.place, horse.turnout.when)
         assert layout.outdoor_kind(group.place) is not None and group.place not in layout.PADDOCKS
-    assert sorted((len(group.names), group.when) for group in groups) == [(1, "day"), (2, "day"), (2, "night")]
+    # One group for each set of horses the file puts together, at each place and time of day.
+    assert sorted((group.names, group.place, group.when) for group in groups) == sorted({
+        (tuple(h.name for h in cast.horses if h.name in {horse.name, *horse.turnout.companions}),
+         horse.turnout.place, horse.turnout.when) for horse in carrying})
     labels = [group.label for group in groups]
     assert len(set(labels)) == len(labels)
     assert not set(labels) & {herd.group_name(paddock) for paddock in layout.PADDOCKS}
@@ -174,11 +177,31 @@ def test_a_horse_with_a_feed_of_its_own_gets_templates_in_the_files_words(cast):
         assert ".." not in plan
 
 
-def test_a_horse_without_a_feed_of_its_own_is_on_one_of_the_barns_rations(cast):
+def test_a_horse_without_a_feed_of_its_own_is_on_the_ration_its_place_in_the_file_lands_on(cast):
+    """The rations are dealt in turn down the file, so a horse's ration does not change when another horse
+    gains or loses a feed of its own, and the rations read differently from each other."""
     plain = [horse for horse in cast.horses if horse.feed is None]
     assert plain
-    for horse in plain:
-        assert 0 <= herd.ration_index(cast.horses, horse.name) < len(herd.RATIONS)
+    in_turn = [herd.ration_index(cast.horses, horse.name) for horse in cast.horses]
+    assert in_turn == [place % len(herd.RATIONS) for place in range(len(cast.horses))]
+    plans = [herd.feed_plan_text(ration) for ration in herd.RATIONS]
+    assert len(set(plans)) == len(plans)
+    assert {in_turn[cast.horses.index(horse)] for horse in plain} == set(range(len(herd.RATIONS))), (
+        "the fixture has a horse on each of the barn's rations")
+
+
+@pytest.mark.parametrize("ending", [".", "?", "!", "..."])
+def test_a_feed_text_that_ends_its_own_sentence_is_left_as_written(cast, ending):
+    """The words are the file's. A full stop is added only where a text does not end a sentence itself."""
+    import dataclasses
+
+    horse = next(horse for horse in cast.horses if horse.feed is not None)
+    feed = dataclasses.replace(horse.feed, hay=f"{horse.feed.hay}{ending}", morning=f"{horse.feed.morning}{ending}")
+    plan = herd.own_feed_plan_text(feed)
+    assert f"{feed.hay} Morning: {feed.morning} Evening: {horse.feed.evening}." in plan
+    assert f"{ending}." not in plan
+    plain = herd.own_feed_plan_text(horse.feed)
+    assert plain.startswith(f"{horse.feed.hay}. Morning: {horse.feed.morning}. Evening: {horse.feed.evening}.")
 
 
 def test_a_cast_with_nobody_in_a_stall_has_no_turnout_group(cast):

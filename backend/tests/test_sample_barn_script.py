@@ -199,6 +199,39 @@ def test_status_and_teardown_count_the_rows_a_running_server_stored_for_the_samp
     assert code == 0 and "Tagged rows: 0 in 0 collections." in output and "without the tag" not in output
 
 
+def test_a_seed_that_stops_on_a_file_it_cannot_remove_prints_the_count_of_rows_a_server_stored(run_script, mongo_db):
+    """This shell names no file store, so the file of the barn that was there cannot be removed: its row is
+    kept and the seed stops before building. The rest of that barn is gone by then, so the stop is the only
+    place that can say how many untagged rows named it. Counts only."""
+    from scripts import seed_sample_barn
+
+    mongo_db.barns.insert_many([{"id": "barn-ours", "sample_barn": True}, {"id": "barn-theirs"}])
+    mongo_db.users.insert_one({"id": "user-ours", "sample_barn": True})
+    mongo_db.documents.insert_one({"id": "doc-stuck", "storage_key": "sample/stuck.pdf", "sample_barn": True})
+    mongo_db.tasks.insert_many([{"id": "task-a", "barn_id": "barn-ours", "title": "text-that-is-never-printed"},
+                                {"id": "task-b", "barn_id": "barn-ours"},
+                                {"id": "task-c", "barn_id": "barn-theirs"}])
+    mongo_db.user_sessions.insert_one({"id": "session-a", "user_id": "user-ours"})
+
+    code, _, output = run_script(["seed", "--cast", str(FIXTURE)])
+    assert code == seed_sample_barn.FAILED
+    assert ("Stopped before building anything: 1 files of the sample barn that was there could not be removed; "
+            "their rows were kept.") in output
+    assert ("Rows without the tag that name the previous sample barn or one of its accounts, stored by a running "
+            "server and not removed: 3 in 2 collections.") in output
+    assert "  tasks: 2" in output and "  user_sessions: 1" in output
+    for never in ("task-a", "task-b", "session-a", "barn-ours", "user-ours", "doc-stuck", "sample/",
+                  "text-that-is-never-printed", PASSWORD):
+        assert never not in output
+    assert sorted(row["id"] for row in mongo_db.barns.find({})) == ["barn-theirs"]
+    assert mongo_db.documents.count_documents({"id": "doc-stuck"}) == 1 and mongo_db.tasks.count_documents({}) == 3
+    assert mongo_db.horses.count_documents({}) == 0, "nothing was built"
+
+    code, _, output = run_script(["seed", "--cast", str(FIXTURE)])
+    assert code == seed_sample_barn.FAILED and "Stopped before building anything: 1 files" in output
+    assert "without the tag" not in output, "the barn those rows named is gone: nothing is left to count them by"
+
+
 def test_a_refusal_by_the_server_says_nothing_was_written(monkeypatch, capsys, mongo_db):
     """Past the environment's locks the server has been asked which databases it holds, so the script no longer
     says nothing was read. The reason is the lock's own words."""
