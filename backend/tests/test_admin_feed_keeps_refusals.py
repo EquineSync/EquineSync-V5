@@ -8,7 +8,7 @@ that only began with those letters was hidden too. The feed now leaves rows out 
 `core/audit.not_a_served_read()`, the clause G1a-2 gave the five recent lists: a row goes only when
 its action is a read action and its outcome is exactly `success`.
 
-FD-0 holds the reported list to that clause. FD-1 makes the refusals through the routes, older
+FD-0 holds the reported list to that clause (it reads the list, not the query). FD-1 makes the refusals through the routes, older
 than more served reads than the feed's limit, and reads the feed. FD-2 holds the user page's
 match on the user's own rows to a real email.
 """
@@ -90,9 +90,10 @@ def test_fd1_the_feed_keeps_refusals_and_leaves_out_served_reads(actor, monkeypa
 
 
 def test_fd2_the_user_page_matches_rows_by_the_user_only_through_a_real_email(actor):
-    """No route makes an account without an email today. If one existed, an {"actor_email": None}
-    arm would match every row with no actor email. The account and the row here are put in as
-    rows, to hold the guard."""
+    """The account is seeded as a row because no route makes an account without an email today
+    (every route that creates a user takes one, and deletion leaves a tombstone address). If one
+    existed, an {"actor_email": None} arm would match every row with no actor email; this holds
+    the guard against that."""
     uid = uuid.uuid4().hex
     actor.db.users.insert_one({"id": uid, "full_name": "No Email", "role": "rider", "barn_id": actor.barn,
                                "account_status": "active", "created_at": "2026-12-01T00:00:00+00:00"})

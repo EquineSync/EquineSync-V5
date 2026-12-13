@@ -10,7 +10,7 @@ const row = (id, action, outcome, status_code) => ({
 });
 
 describe("AdminActivityFeed outcome labels", () => {
-  it("labels a refusal, a missing record and a failure, and leaves a served read unlabelled", () => {
+  it("labels a refusal, a missing record and a failure, and leaves a success unlabelled", () => {
     render(
       <AdminActivityFeed
         loading={false}
@@ -20,6 +20,7 @@ describe("AdminActivityFeed outcome labels", () => {
           row("r2", "admin.assist.read.account", "not_found", 404),
           row("r3", "admin.users.suspend", "failure", 500),
           row("r4", "admin.users.suspend", "success", 200),
+          row("r6", "admin.users.suspend", "failure", 404),
         ]}
       />,
     );
@@ -29,6 +30,7 @@ describe("AdminActivityFeed outcome labels", () => {
     expect(label("r2")).toHaveAttribute("data-tone", "not-found");
     expect(label("r3")).toHaveTextContent("Failure");
     expect(label("r4")).toBeNull();
+    expect(label("r6")).toHaveTextContent("Failure");   // a failure keeps its word, whatever its status
   });
 
   it("labels a 404 with no outcome as not found", () => {
