@@ -1,0 +1,126 @@
+import React, { useState } from "react";
+import { api } from "../lib/api";
+
+// FF-30-R002 PR B (COMMS_FEATURES=acknowledgement_receipts): an acknowledgement offered to this person in the app. They
+// read exactly the text offered (core/acknowledgement_receipts.py checks it against its hash), then accept or refuse
+// it, naming the version and hash they read. One response per acknowledgement; it is never a legal signature.
+const WORDS = {
+  offered: version => `Offered to you in the app (version ${version}). Read it, then accept or refuse it.`,
+  accepted: version => `You accepted version ${version} in the app. This isn't a legal signature.`,
+  refused: version => `You refused version ${version} in the app.`,
+};
+
+function refusalText(err) {
+  const detail = err?.response?.data?.detail;
+  if (detail && typeof detail.message === "string") return detail.message;
+  return "That didn't go through. Try again.";
+}
+
+export default function AcknowledgementPane({ doc, onDecided }) {
+  const ack = doc.acknowledgement;
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [text, setText] = useState(null);
+  const [refusing, setRefusing] = useState(false);
+  const [reason, setReason] = useState("");
+  const url = `/owner-portal/documents/${encodeURIComponent(doc.id)}/acknowledgement`;
+  // FF-30-R004: a card listed from another of this person's barns names it; the server checks the membership.
+  const scope = doc.barn_id ? { params: { barn_id: doc.barn_id } } : null;
+  const regionId = `acknowledgement-${doc.id}`;
+
+  const toggle = async () => {
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    setOpen(true);
+    if (text || loading) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const { data } = await (scope ? api.get(url, scope) : api.get(url));
+      setText(data);
+    } catch (err) {
+      setError(refusalText(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const respond = async decision => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    const body = { decision, version_id: text.version_id, sha256: text.sha256,
+      ...(decision === "refuse" && reason.trim() ? { reason: reason.trim() } : {}) };
+    try {
+      const { data } = await (scope ? api.post(url, body, scope) : api.post(url, body));
+      setText(current => ({ ...current, receipt: data.receipt }));
+      setRefusing(false);
+      await onDecided?.();
+    } catch (err) {
+      setError(refusalText(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const undecided = text && !text.receipt && ack.state === "offered";
+  return (
+    <div className="mt-4 space-y-2" data-testid={`acknowledgement-pane-${doc.id}`}>
+      {WORDS[ack.state] && <p role="status" className="text-[12.5px] text-equine-ink">{WORDS[ack.state](ack.version)}</p>}
+      <button type="button" onClick={toggle} aria-controls={regionId} aria-expanded={open}
+        className="btn-secondary text-[12px] py-2 px-4 min-h-11">
+        {open ? "Hide the acknowledgement" : "Read the acknowledgement"}
+      </button>
+      <div id={regionId} role="region" hidden={!open} aria-label={`Acknowledgement: ${doc.display_name || "Acknowledgement"}`}
+        className="rounded-lg border border-equine-hairline bg-white/70 p-3 space-y-3">
+        {loading && <div className="text-[13px] text-equine-ink">Loading the acknowledgement…</div>}
+        {error && <div role="alert" className="text-[12.5px] text-equine-clay">{error}</div>}
+        {text && (
+          <>
+            <h3 className="font-medium text-equine-ink text-[14px]">Version {text.version}</h3>
+            <div tabIndex={0} aria-label="Acknowledgement text"
+              className="whitespace-pre-wrap break-words max-h-96 overflow-y-auto rounded-md border border-equine-hairline bg-white p-3 text-[13.5px] leading-relaxed text-equine-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
+              {text.text}
+            </div>
+            <div className="text-[12px] text-equine-ink">
+              Fingerprint (SHA-256): <span className="font-mono break-all">{text.sha256}</span>
+            </div>
+            {undecided && (
+              <div className="space-y-2">
+                <p className="text-[12.5px] text-equine-ink">
+                  Accepting records that you read and accept this version. It isn't a legal signature.
+                </p>
+                {!refusing ? (
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={() => respond("accept")} disabled={busy}
+                      className="btn-primary text-[12px] py-2 px-4 min-h-11 disabled:opacity-50">I accept this acknowledgement</button>
+                    <button type="button" onClick={() => setRefusing(true)} disabled={busy}
+                      className="btn-secondary text-[12px] py-2 px-4 min-h-11">Refuse</button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <label className="block text-[12.5px] text-equine-ink">
+                      Why (optional)
+                      <textarea value={reason} onChange={event => setReason(event.target.value)} maxLength={500} rows={2}
+                        className="mt-1 block w-full rounded-md border border-equine-hairline p-2 text-[13px] text-equine-ink" />
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" onClick={() => respond("refuse")} disabled={busy}
+                        className="btn-primary text-[12px] py-2 px-4 min-h-11 disabled:opacity-50">Refuse this acknowledgement</button>
+                      <button type="button" onClick={() => setRefusing(false)} disabled={busy}
+                        className="btn-secondary text-[12px] py-2 px-4 min-h-11">Cancel</button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

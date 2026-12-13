@@ -1,0 +1,93 @@
+// FF-30-R002 PR B (COMMS_FEATURES=acknowledgement_receipts): an acknowledgement offered in the app is read, then
+// accepted or refused, naming the exact text version and hash read. It says in words where it stands, and never that it
+// was signed or is a legal signature.
+import React from "react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: value => `date(${value})` }));
+import { api } from "../lib/api";
+import OwnerDocuments from "./OwnerDocuments";
+
+const SHA = "a".repeat(64);
+const TEXT = "Arena rules\n1. Helmets on in the arena.\n";
+const doc = state => ({ id: "r1", kind: "document_request", display_name: "Arena rules", document_type: "arena_facility_rules_acknowledgement",
+  status: state === "offered" ? "sent" : state === "accepted" ? "completed" : "declined", ...(state ? { acknowledgement: { state, version: 1 } } : {}) });
+const offered = receipt => ({ request_id: "r1", title: "Arena rules", version_id: "v1", version: 1, sha256: SHA, text: TEXT,
+  offered_at: "2026-12-01T00:00:00Z", receipt });
+
+let listed;
+function wire(state, read = offered(null)) {
+  listed = [doc(state)];
+  api.get.mockImplementation(url => {
+    if (url === "/owner-portal/documents") return Promise.resolve({ data: { documents: listed, live_signing_enabled: false } });
+    if (url === "/owner-portal/documents/r1/acknowledgement") return Promise.resolve({ data: read });
+    return Promise.reject(new Error(`unexpected ${url}`));
+  });
+}
+const show = async () => { await act(async () => { render(<OwnerDocuments />); }); };
+const card = () => screen.getByTestId("owner-document-card-r1");
+const openText = async () => { await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the acknowledgement" })); }); };
+
+beforeEach(() => jest.clearAllMocks());
+
+test("an offered acknowledgement says so, shows the exact text with its version and fingerprint, and can be accepted", async () => {
+  wire("offered");
+  await show();
+  expect(within(card()).getByText("Offered to you in the app (version 1). Read it, then accept or refuse it.")).toHaveAttribute("role", "status");
+  await openText();
+  expect(screen.getByRole("heading", { name: "Version 1" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Acknowledgement text").textContent).toBe(TEXT);
+  expect(screen.getByText(SHA)).toBeInTheDocument();
+  expect(screen.getByText("Accepting records that you read and accept this version. It isn't a legal signature.")).toBeInTheDocument();
+  api.post.mockResolvedValue({ data: { request_id: "r1", receipt: { decision: "accept", version: 1 } } });
+  listed = [doc("accepted")];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(api.post).toHaveBeenCalledWith("/owner-portal/documents/r1/acknowledgement",
+    { decision: "accept", version_id: "v1", sha256: SHA });
+  expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveAttribute("role", "status");
+  expect(screen.queryByRole("button", { name: "I accept this acknowledgement" })).toBeNull();
+});
+
+test("refusing asks first, can say why, and is recorded as refused", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  fireEvent.click(screen.getByRole("button", { name: "Refuse" }));
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("Why (optional)"), { target: { value: "Rule 2 doesn't fit my horse." } });
+  api.post.mockResolvedValue({ data: { request_id: "r1", receipt: { decision: "refuse", version: 1 } } });
+  listed = [doc("refused")];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refuse this acknowledgement" })); });
+  expect(api.post).toHaveBeenCalledWith("/owner-portal/documents/r1/acknowledgement",
+    { decision: "refuse", version_id: "v1", sha256: SHA, reason: "Rule 2 doesn't fit my horse." });
+  expect(within(card()).getByText("You refused version 1 in the app.")).toHaveAttribute("role", "status");
+});
+
+test("a refused response shows the server's words and keeps the choice open", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "acknowledgement_text_changed",
+    message: "This isn't the text you were offered. Read the acknowledgement again, then respond." } } } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(screen.getByRole("alert")).toHaveTextContent("This isn't the text you were offered. Read the acknowledgement again, then respond.");
+  expect(screen.getByRole("button", { name: "I accept this acknowledgement" })).toBeEnabled();
+});
+
+test("an accepted one shows the text read and no choice, and never says signed", async () => {
+  wire("accepted", offered({ decision: "accept", version: 1, sha256: SHA, at: "2026-12-02T00:00:00Z" }));
+  await show();
+  expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toBeInTheDocument();
+  await openText();
+  expect(screen.getByLabelText("Acknowledgement text").textContent).toBe(TEXT);
+  expect(screen.queryByRole("button", { name: "I accept this acknowledgement" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Refuse" })).toBeNull();
+  expect(within(card()).queryByText(/signed/i)).toBeNull();
+});
+
+test("switched off (no acknowledgement in the list) nothing about it is shown", async () => {
+  wire(null);
+  await show();
+  expect(screen.queryByRole("button", { name: "Read the acknowledgement" })).toBeNull();
+  expect(within(card()).queryByText(/in the app/)).toBeNull();
+});

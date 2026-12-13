@@ -1,0 +1,160 @@
+"""FF-30-R002 PR B (COMMS_FEATURES=acknowledgement_receipts; #1701 item 18): an in-house acknowledgement accepted or
+refused in the app, bound to the exact stored text version and its hash, with one receipt per request.
+
+The row: "Optional refusal cannot silently prevent unrelated required acceptance; exact language remains downloadable",
+and the plan row: "accept and refuse for in-app acknowledgements, bound to version and hash, one receipt per
+instrument, never claiming a legal signature".
+
+- Management offers an in-house acknowledgement request (core/document_workflows: arena or facility rules, community
+  programme, onboarding policy) in the app. That pins the template's newest stored text version (core/agreement_texts)
+  to the request, marks it sent and tells the person it is about in the app.
+- That person reads exactly the text offered, checked against its hash, and accepts or refuses it, naming the version
+  and hash they read. One receipt is written per request, once; accepting completes the request and refusing declines
+  it, so the paperwork review reads it as it reads any request.
+- It is never a legal signature (FD-OPS, 4 Sep: DocuSign is canonical for those): the receipt says so, and nothing
+  calls it signed.
+- A minor's acknowledgement is a guardian's (FD-2026-09-09-19), which is its own flow: it isn't offered here.
+"""
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime, timezone
+from typing import Any, Dict, Optional
+
+from core import comms_features
+
+FIELD = "acknowledgement"
+ACCEPT, REFUSE = "accept", "refuse"
+DECISIONS = {ACCEPT: "completed", REFUSE: "declined"}
+STATES = {ACCEPT: "accepted", REFUSE: "refused"}
+REASON_MAX = 500
+
+
+class Refused(Exception):
+    def __init__(self, status: int, code: str, message: str, **extra: Any):
+        super().__init__(message)
+        self.status, self.code, self.message, self.extra = status, code, message, extra
+
+    def detail(self) -> Dict[str, Any]:
+        return {"code": self.code, "message": self.message, **self.extra}
+
+
+def enabled() -> bool:
+    return comms_features.enabled(comms_features.ACKNOWLEDGEMENT_RECEIPTS)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def summary(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Where an offered acknowledgement stands, for a list: offered, accepted or refused, and its version. None when it
+    was never offered."""
+    ack = row.get(FIELD) or {}
+    offered = ack.get("offered")
+    if not offered:
+        return None
+    receipt = ack.get("receipt")
+    return {"state": STATES[receipt["decision"]] if receipt else "offered", "version": offered.get("version")}
+
+
+async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """Pin the template's newest stored text to this in-house acknowledgement request and offer it in the app."""
+    from core import agreement_texts as texts
+    from core.document_workflows import WORKFLOW_IN_HOUSE_ACKNOWLEDGEMENT
+    if request.get("workflow_kind") != WORKFLOW_IN_HOUSE_ACKNOWLEDGEMENT:
+        raise Refused(422, "not_an_acknowledgement", "Only an in-app acknowledgement can be offered in the app.")
+    if request.get("minor_status") != "adult" or not request.get("subject_user_id"):
+        raise Refused(422, "guardian_acknowledgement_not_available",
+                      "A minor's acknowledgement is given by a guardian, which can't be offered in the app yet.")
+    if (request.get(FIELD) or {}).get("offered"):
+        raise Refused(409, "acknowledgement_already_offered", "This acknowledgement has already been offered.")
+    try:
+        latest = await texts.latest(db, barn_id=request["barn_id"], template_id=str(request.get("template_id") or ""))
+    except texts.AgreementTextError:
+        raise Refused(409, "agreement_text_integrity_failed",
+                      "The stored text of this acknowledgement fails its check, so it can't be offered.")
+    if not latest:
+        raise Refused(422, "acknowledgement_text_required", "Store this acknowledgement's text before offering it.")
+    now = _now()
+    offered = {"version_id": latest["id"], "version": latest["version"], "sha256": latest["sha256"],
+               "template_id": latest["template_id"], "by": user.get("id"), "at": now}
+    changed = await db[collection].update_one(
+        {"id": request["id"], "barn_id": request["barn_id"], f"{FIELD}.offered": {"$exists": False},
+         "workflow_kind": WORKFLOW_IN_HOUSE_ACKNOWLEDGEMENT},
+        {"$set": {f"{FIELD}.offered": offered, "status": "sent", "local_status": "sent", "updated_at": now}})
+    if not changed.matched_count:
+        raise Refused(409, "acknowledgement_already_offered", "This acknowledgement has already been offered.")
+    await _tell(db, request=request, user_id=str(request["subject_user_id"]), now=now)
+    return offered
+
+
+async def _tell(db, *, request: Dict[str, Any], user_id: str, now: str) -> None:
+    """One in-app notice (bell only) to the person it is about, never twice for one request."""
+    from core import in_app_notices
+    notice_id = "ntf_" + hashlib.sha256(f"{request['id']}|acknowledgement_offered|{user_id}".encode()).hexdigest()[:32]
+    title = str(request.get("display_name") or "Acknowledgement")
+    await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
+        "id": notice_id, "user_id": user_id, "event_id": request["id"],
+        "event_type": "document_request.acknowledgement_offered", "category": "account",
+        "title": f"{title}: read and respond"[:200],
+        "summary": "Read it in My Documents, then accept or refuse it there. Accepting isn't a legal signature.",
+        "link": "/owner-portal", "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None,
+        "created_at": now}}, upsert=True)
+
+
+async def _offered_text(db, *, request: Dict[str, Any], user_id: str) -> Dict[str, Any]:
+    from core import agreement_texts as texts
+    offered = (request.get(FIELD) or {}).get("offered")
+    if not offered or not user_id or str(request.get("subject_user_id") or "") != user_id:
+        raise Refused(404, "not_offered_to_you", "This acknowledgement hasn't been offered to you.")
+    failed = Refused(409, "agreement_text_integrity_failed",
+                     "The stored text of this acknowledgement fails its check, so it can't be shown.")
+    try:
+        row = await texts.get(db, barn_id=request["barn_id"], version_id=str(offered["version_id"]))
+    except texts.AgreementTextError:
+        raise failed
+    if not row or row.get("sha256") != offered["sha256"]:
+        raise failed
+    return row
+
+
+def _public(receipt: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not receipt:
+        return None
+    return {k: receipt.get(k) for k in ("decision", "version", "sha256", "at", "reason", "signature_scope",
+                                        "legal_signature_status")}
+
+
+async def read(db, *, request: Dict[str, Any], user_id: str) -> Dict[str, Any]:
+    """The exact text offered to this person, checked against its hash, and their receipt if they have decided."""
+    row = await _offered_text(db, request=request, user_id=user_id)
+    ack = request.get(FIELD) or {}
+    return {"request_id": request["id"], "title": str(request.get("display_name") or "Acknowledgement"),
+            "version_id": row["id"], "version": row["version"], "sha256": row["sha256"], "text": row["text"],
+            "offered_at": ack["offered"].get("at"), "receipt": _public(ack.get("receipt"))}
+
+
+async def decide(db, *, collection: str, request: Dict[str, Any], user: Dict[str, Any], decision: str,
+                 version_id: str, sha256: str, reason: Optional[str] = None) -> Dict[str, Any]:
+    """Accept or refuse the text offered, naming the version and hash read. One receipt per request, written once."""
+    user_id = str(user.get("id") or "")
+    row = await _offered_text(db, request=request, user_id=user_id)
+    if decision not in DECISIONS:
+        raise Refused(422, "acknowledgement_decision_invalid", "Accept or refuse this acknowledgement.")
+    if (version_id, sha256) != (row["id"], row["sha256"]):
+        raise Refused(409, "acknowledgement_text_changed",
+                      "This isn't the text you were offered. Read the acknowledgement again, then respond.")
+    now = _now()
+    receipt = {"decision": decision, "version_id": row["id"], "version": row["version"], "sha256": row["sha256"],
+               "by": user_id, "by_name": user.get("full_name"), "at": now,
+               "reason": (str(reason or "").strip()[:REASON_MAX] or None) if decision == REFUSE else None,
+               "signature_scope": "local_acknowledgement_only", "legal_signature_status": "not_legal_signature"}
+    status = DECISIONS[decision]
+    changed = await db[collection].update_one(
+        {"id": request["id"], "barn_id": request["barn_id"], f"{FIELD}.offered.version_id": row["id"],
+         f"{FIELD}.receipt": {"$exists": False}},
+        {"$set": {f"{FIELD}.receipt": receipt, "status": status, "local_status": status, "updated_at": now}})
+    if not changed.matched_count:
+        raise Refused(409, "acknowledgement_already_decided", "You've already responded to this acknowledgement.")
+    return {"request_id": request["id"], "receipt": _public(receipt)}

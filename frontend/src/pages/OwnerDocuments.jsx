@@ -3,6 +3,7 @@ import { AlertTriangle, FileText, RefreshCw, ShieldCheck } from "lucide-react";
 import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import SentAgreementText from "../components/SentAgreementText";
+import AcknowledgementPane from "../components/AcknowledgementPane";
 import SignedCopyStatus from "../components/SignedCopyStatus";
 
 const STATUS_TONE = {
@@ -136,7 +137,7 @@ export default function OwnerDocuments() {
               </div>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 {docs.map((doc) => (
-                  <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts />
+                  <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts onChanged={load} />
                 ))}
               </div>
             </section>
@@ -145,7 +146,7 @@ export default function OwnerDocuments() {
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5" data-testid="owner-documents-list">
           {documents.map((doc) => (
-            <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts={false} />
+            <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts={false} onChanged={load} />
           ))}
         </div>
       )}
@@ -155,7 +156,7 @@ export default function OwnerDocuments() {
 
 // One document's card. With contexts on it also says why the barn asked, who asked, when it's due (not the expiry)
 // and when it was requested.
-function DocumentCard({ doc, liveSigningEnabled, contexts }) {
+function DocumentCard({ doc, liveSigningEnabled, contexts, onChanged }) {
   return (
     <Card hover={false} data-testid={`owner-document-card-${doc.id}`}>
       <div className="flex items-start justify-between gap-3 mb-4">
@@ -187,6 +188,8 @@ function DocumentCard({ doc, liveSigningEnabled, contexts }) {
         )}
       </div>
       {doc.sent_text_available && <SentAgreementText doc={doc} />}
+      {/* FF-30-R002 PR B (acknowledgement_receipts): an acknowledgement offered to this person in the app. */}
+      {doc.acknowledgement && <AcknowledgementPane doc={doc} onDecided={onChanged} />}
       <SignedCopyStatus doc={doc} />
     </Card>
   );
