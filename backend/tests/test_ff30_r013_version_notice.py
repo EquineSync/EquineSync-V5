@@ -3,6 +3,8 @@ the agreement's current version, and whether it is newer than their copy. Their 
 is signed or resent for them. When the current version can't be read, that is said, never that the copy is current.
 
 Real Mongo; DocuSign HTTP is faked, through test_signer_copies' harness."""
+import requests
+
 from core import agreement_texts as texts
 from core import docusign_envelopes as envelopes
 from core import guardian_envelopes as fanout
@@ -39,10 +41,13 @@ def test_a_newer_version_is_named_and_the_copy_sent_is_still_what_is_shown(on_mo
         assert len(ds.created) == 1
         sent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         created, lookups = list(ds.created), list(ds.lookups)
-        # DocuSign's other outward calls, recorded from here on: a void, or the sign-in every call starts with.
-        voids, sign_ins = [], []
+        # DocuSign's other outward calls, recorded from here on: a void, the sign-in every call starts with, and any
+        # HTTP at all through requests, which both DocuSign modules use (core/docusign_envelopes, core/document_signing).
+        voids, sign_ins, http = [], [], []
         monkeypatch.setattr(envelopes, "void_envelope", lambda *a, **k: voids.append(a) or "voided")
         monkeypatch.setattr(envelopes, "access_token", lambda *a, **k: sign_ins.append(a) or "token")
+        for verb in ("get", "post", "put", "patch", "delete", "request"):
+            monkeypatch.setattr(requests, verb, lambda *a, _verb=verb, **k: http.append((_verb, a)))
         await newer_version(db)
         for _ in range(2):   # read, and read again on reopening
             body = (await as_person(db, "owner", path=sent_text())).json()
@@ -50,7 +55,7 @@ def test_a_newer_version_is_named_and_the_copy_sent_is_still_what_is_shown(on_mo
             assert body["current_version"] == 2 and body["newer_version_since_sent"] is True
         # Nothing was resent, voided or signed for them (the lead, #1701 comment 7667143793): DocuSign was asked
         # nothing, and the request is the one sent, its status, envelope and send record unchanged.
-        assert ds.created == created and ds.lookups == lookups and voids == [] and sign_ins == []
+        assert ds.created == created and ds.lookups == lookups and voids == [] and sign_ins == [] and http == []
         assert await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0}) == sent
     on_mongo(scenario)
 
