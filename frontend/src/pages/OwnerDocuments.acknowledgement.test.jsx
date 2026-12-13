@@ -109,11 +109,16 @@ test("after responding the card stays, and focus moves to where it now stands", 
   await show();
   await openText();
   api.post.mockResolvedValue({ data: { request_id: "r1", status: "completed", receipt: { decision: "accept", version: 1 } } });
-  listed = [doc("accepted")];
+  // The reload is held open, so what shows while it runs can be seen.
+  let reloaded;
+  api.get.mockImplementation(url => url === "/owner-portal/documents"
+    ? new Promise(resolve => { reloaded = resolve; }) : Promise.resolve({ data: offered(null) }));
   const before = card();
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
-  expect(card()).toBe(before);
   expect(screen.queryByText("Loading documents...")).toBeNull();
+  expect(card()).toBe(before);
+  await act(async () => { reloaded({ data: { documents: [doc("accepted")], live_signing_enabled: false } }); });
+  expect(card()).toBe(before);
   expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
 });
 

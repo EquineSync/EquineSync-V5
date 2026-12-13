@@ -409,8 +409,9 @@ def test_an_offer_goes_by_the_persons_role_in_the_requests_own_barn(run, monkeyp
 
 
 @pytest.mark.parametrize("profile, offered", [
-    ({"id": "sp-adult", "birthdate": "1985-01-01", "minor_status": "adult"}, True),
-    ({"id": "sp-teen", "birthdate": "2011-05-01", "minor_status": "minor_13_to_17"}, False),
+    ({"id": "sp-adult", "birthdate": "1985-01-01", "minor_status": "adult", "user_id": "owner"}, True),
+    # A minor's profile the account's own records don't reach (not linked to the account): the stricter reading counts.
+    ({"id": "sp-teen", "birthdate": "2011-05-01", "minor_status": "minor_13_to_17", "user_id": None}, False),
     (None, False),                                                                # named but missing: never adult
 ])
 def test_a_named_student_profile_is_read_too_and_the_stricter_age_counts(run, monkeypatch, profile, offered):
@@ -419,7 +420,7 @@ def test_a_named_student_profile_is_read_too_and_the_stricter_age_counts(run, mo
     async def scenario(db, api):
         rid = await new_request(api)
         if profile:
-            await db.student_profiles.insert_one({**profile, "barn_id": BARN, "user_id": "owner", "status": "lesson_ready"})
+            await db.student_profiles.insert_one({**profile, "barn_id": BARN, "status": "lesson_ready"})
         await db.document_requests.update_one({"id": rid}, {"$set": {"subject_student_profile_id": (profile or {}).get("id", "sp-gone")}})
         r = await offer(api, rid)
         if offered:
