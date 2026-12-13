@@ -42,7 +42,12 @@ FIXTURE_DOMAINS = ",".join(sorted({row["email"].rpartition("@")[2]
                                    if row.get("email")}))
 PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
 LEAP_DAY = dt.date(2028, 2, 29)
-SWITCHES = {"FACILITY_FEATURES": "locations", "HLC_FEATURES": "passport_projection", quirks.SETTING: "true"}
+#: Every switch the packs name, on: the facility map, the passport, the staff notes, and the training packs'
+#: (lessons, the group lesson, the show).
+SWITCHES = {"FACILITY_FEATURES": "locations", "HLC_FEATURES": "passport_projection", quirks.SETTING: "true",
+            screens.LESSONS_SWITCH.setting: ",".join(sorted(
+                {switch.feature for pack in all_packs() for switch in pack.SWITCHES
+                 if switch.setting == screens.LESSONS_SWITCH.setting}))}
 STAFF_NOTES = "horse_staff_notes"              # where the app keeps staff notes (core/care_staff_notes)
 NOTES_ROUTE = "/api/horses/{horse_id}/staff-notes"
 ROWS = [2, 4]                                  # row 3 follows the app's clock: see the module's words
@@ -59,6 +64,8 @@ def _emptied(database) -> None:
     env = {**os.environ, "DB_NAME": database.name, locks.SECOND_SETTING: database.name}
     assert locks.refusal(env) is None and database.name != locks.STAGING_DATABASE, (
         "this module empties the app's database, so it runs only against a MongoDB on this machine")
+    # And of the server itself, before any row is deleted: a port on this machine can lead to a server elsewhere.
+    locks.require_server_unlocked(env, database.client.list_database_names())
     for name in database.list_collection_names():
         if not name.startswith("system."):
             database[name].delete_many({})
@@ -159,10 +166,14 @@ def seeded(app_client, mongo_client):
                 updates=_tagged(database, "owner_updates"), moves=_tagged(database, MOVES),
                 horses=_tagged(database, "horses"), tasks=_tagged(database, "tasks"),
                 templates=_tagged(database, "feed_templates"), turnout=_turnout(hands, cast),
-                feeds={}, held=None, untagged=teardown.snapshot(database, where={tags.TAG_FIELD: {"$ne": True}}))
+                feeds={}, owns={}, held=None, untagged=teardown.snapshot(database, where={tags.TAG_FIELD: {"$ne": True}}))
             for person in cast.sign_ins():
                 if person.role == "horse_owner":
+                    if not hands.signed_in(person.key):      # an owner with no horse has no read in these rows
+                        with tags.tagging(database.name):
+                            hands.sign_in(person.key, person.email, PASSWORD)
                     seen.feeds[person.key] = hands.as_(person.key).get("/owner-updates")
+                    seen.owns[person.key] = bool(cast.horses_of(person.key))
             manager = next(person for person in cast.sign_ins() if person.role == "barn_manager")
             seen.held = hands.as_(manager.key).get("/owner-updates?status=pending_review")
             seen.notes = _staff_notes(hands, cast, manager, horse_ids, database)
@@ -175,7 +186,9 @@ def seeded(app_client, mongo_client):
             left = SimpleNamespace(
                 report=second, cast=bare_cast, problems=bare_problems, updates=_tagged(database, "owner_updates"),
                 moves=_tagged(database, MOVES), horses=_tagged(database, "horses"),
-                templates=_tagged(database, "feed_templates"), turnout=_turnout(bare_hands, bare_cast))
+                templates=_tagged(database, "feed_templates"), turnout=_turnout(bare_hands, bare_cast),
+                riders=_tagged(database, "riders"), lessons=_tagged(database, "lessons"),
+                openings=_tagged(database, "lesson_openings"), events=_tagged(database, "training_events"))
             yield SimpleNamespace(database=database, before=before, env=env, anchor=anchor, first=seen, bare=left)
         finally:
             running.remove(database, env)
@@ -327,9 +340,15 @@ def test_a_care_quirk_is_written_to_no_care_profile_no_care_item_and_nothing_els
 
 
 def test_each_owner_who_signs_in_reads_a_full_feed_of_published_updates(seeded):
-    assert seeded.first.feeds, "the fixture has an owner who signs in"
+    """An owner with a horse reads a full feed. An owner who owns no horse (one who only rides in lessons) reads
+    an empty one: the barn has nothing to tell them about a horse."""
+    owns = seeded.first.owns
+    assert True in owns.values() and False in owns.values(), "the fixture has owners with and without a horse"
     held = {row["id"] for row in seeded.first.held}
     for key, feed in seeded.first.feeds.items():
+        if not owns[key]:
+            assert feed == []
+            continue
         assert len(feed) >= screens.FEED_MINIMUM
         assert {row["status"] for row in feed} == {"published"}
         assert not held & {row["id"] for row in feed}, "the held update is not in an owner's feed"
@@ -544,6 +563,14 @@ def test_with_every_part_null_no_update_is_held_and_no_horse_is_for_sale(seeded)
     assert {row["status"] for row in seeded.bare.updates} == {"published"}
     assert seeded.bare.moves == []
     assert not [row for row in seeded.bare.horses if (row.get("listing") or {}).get("state") == sale.LISTING]
+
+
+def test_with_every_part_null_each_rider_has_a_record_and_no_lesson_opening_or_show_is_made(seeded):
+    """The trainer who teaches is a part. Left out, the lessons pack books no lesson, the group pack publishes no
+    opening and the show pack builds no event; every person who rides still has a rider record."""
+    assert seeded.bare.cast.part_person(casting.LESSON_TRAINER) is None
+    assert len(seeded.bare.riders) == len(seeded.bare.cast.riders()) > 0
+    assert seeded.bare.lessons == [] and seeded.bare.openings == [] and seeded.bare.events == []
 
 
 def test_with_every_part_null_the_turnout_and_the_feeds_are_the_seeds_own_filler(seeded):

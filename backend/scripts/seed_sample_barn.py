@@ -148,8 +148,10 @@ def _check(env, cast_path) -> int:
     reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
     off = screens.reads_off(reads, env)
     left = screens.reads_left_out(reads, cast)
+    not_built = screens.reads_not_built([entry for entry in reads if not screens.reads_off([entry], env)], cast)
     wanted = [entry for entry in reads
-              if not screens.reads_off([entry], env) and not screens.reads_left_out([entry], cast)]
+              if not screens.reads_off([entry], env) and not screens.reads_left_out([entry], cast)
+              and not screens.reads_not_built([entry], cast)]
     # On another day the reads that follow the app's clock are not made either: they are named, not counted.
     held_back = [] if on_the_day else screens.reads_another_day(wanted)
     made = [(label, read) for label, read in wanted if on_the_day or not read.at_today]
@@ -159,6 +161,8 @@ def _check(env, cast_path) -> int:
     for line in off:
         print(f"  Not read (gap): {line}.")
     for line in left:
+        print(f"  Not read: {line}.")
+    for line in not_built:
         print(f"  Not read: {line}.")
     for label, read in made:
         if read.at_today:

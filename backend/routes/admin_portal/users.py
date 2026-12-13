@@ -370,11 +370,15 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
         # Recent audit entries that reference this user: what was done, not who looked.
         # Reads that were served (the portal's and Assist's) are left out inside the query,
         # so the ten are the newest rows that are kept; the Audit Logs trail shows the reads.
+        # The rows by this user are matched by their email only when there is one: an
+        # {"actor_email": None} arm would match every row that has no actor email.
+        about_user = [{"resource_id": user_id, "resource_type": "user"}]
+        target_email = target.get("email")
+        if isinstance(target_email, str) and target_email.strip():
+            about_user.append({"actor_email": target_email})
         try:
             recent_audit = await db.audit_log.find(
-                {"$and": [{"$or": [{"resource_id": user_id, "resource_type": "user"},
-                                   {"actor_email": target.get("email")}]},
-                          audit.not_a_served_read()]},
+                {"$and": [{"$or": about_user}, audit.not_a_served_read()]},
                 {"_id": 0, "id": 1, "ts": 1, "action": 1, "actor_email": 1,
                  "outcome": 1, "metadata": 1},
             ).sort("ts", -1).limit(10).to_list(length=10)

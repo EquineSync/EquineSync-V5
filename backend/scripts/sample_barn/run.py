@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from scripts.sample_barn import VERSION, locks, packs, screens, sends, settings, tags, teardown
 from scripts.sample_barn.cast import PARTS, Cast, CastError, address_problems
@@ -102,6 +102,7 @@ class Report:
         mail = self.held.get("mail_not_sent") or {}
         out.append(f"Sent: nothing. Mail the app would have sent and did not: {sum(mail.values())}. "
                    f"Outbound requests refused: {len(self.held.get('refused') or [])}.")
+        out.append(sends.SCHEDULED_JOBS)
         out.append(f"Notices delivered inside the app only: {self.notices_settled}.")
         if self.notices_failed:
             out.append(f"Notices the app could not deliver and gave up on: {self.notices_failed}. Nobody was told "
@@ -268,18 +269,30 @@ def require_parts(cast: Cast, env: Mapping[str, str]) -> None:
     """Every part a pack of this run needs is in the cast. A part left out
     on purpose is there too, with the value null. Raises ``CastError``
     naming each part that is missing; nothing has been written."""
-    missing = [f"parts.{part} is missing: the {pack.NAME} pack needs it (to leave it out on purpose, give it "
+    missing = [f"parts.{part} is missing: the {pack} pack needs it (to leave it out on purpose, give it "
                f"the value null)"
-               for pack in packs.to_build(env) for part in pack.PARTS if not cast.has_part(part)]
+               for part, pack in _parts_of(packs.to_build(env)) if not cast.has_part(part)]
     if missing:
         raise CastError(missing)
 
 
+def _parts_of(built) -> List[Tuple[str, str]]:
+    """Each part the packs ``built`` read, once, with the first of them to read it, in build order. Some parts are
+    read by more than one pack (the lesson trainer teaches the lessons, the group lesson and the show)."""
+    found: Dict[str, str] = {}
+    for pack in built:
+        for part in pack.PARTS:
+            found.setdefault(part, pack.NAME)
+    return list(found.items())
+
+
 def left_out(cast: Cast, built: List[str]) -> List[str]:
     """The parts the cast leaves out on purpose, of the packs that were
-    built: one line each, naming the part, its pack and what it is."""
-    return [f"parts.{part} (the {pack.NAME} pack): {PARTS[part].what}"
-            for pack in packs.all_packs() if pack.NAME in built for part in pack.PARTS if cast.left_out(part)]
+    built: one line each, however many packs read it, naming the part, the
+    first pack to read it and what it is."""
+    return [f"parts.{part} (the {pack} pack): {PARTS[part].what}"
+            for part, pack in _parts_of(pack for pack in packs.all_packs() if pack.NAME in built)
+            if cast.left_out(part)]
 
 
 def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *,
@@ -415,7 +428,10 @@ def check(client, database, env: Mapping[str, str], cast: Cast, *, today: bool =
     the rows are tagged, and nothing can leave. Returns the problems, each
     naming a role and a route. A read behind a switch that is off in ``env``
     is not made (``screens.reads_off`` lists those), nor one whose part the
-    cast leaves out (``screens.reads_left_out``). ``today`` says the barn was
+    cast leaves out (``screens.reads_left_out``), nor one that depends on a
+    piece the cast does not let be built (``screens.reads_not_built``: the
+    weekly lessons, the group opening or date, the show or its full
+    division). ``today`` says the barn was
     seeded for the day this runs (the script asks ``seeded_today``); where it
     was not, the reads that follow the app's clock are not made."""
     require_locks(env, database)

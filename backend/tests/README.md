@@ -34,6 +34,16 @@ file's time with `ci_shards.py durations --junit <junit-shard.xml>` (averaging
 across runs), give the live-only files 0 (they are deselected), and write
 `ci_shard_durations.json`. `ci_shards.py plan --shards 6` should then show six
 equal shards. On 12 Nov the measured total was about 77 minutes, about 13 per shard.
+On 13 Dec it was about 122 minutes, about 21 per shard. By then 275 test files had no
+time and weighed the median, and one shard reached the 30-minute cap. A file with no
+time of its own is the first sign that the times are stale.
+
+**The cap is 40 minutes since 13 Dec.** After the refresh, the same plan ran one shard
+in 19 minutes on one run and 29 on another, because runners vary in speed. The cap
+was 30. Equal plans cannot absorb that spread, so the cap now leaves room for a slow
+runner. If the slowest shard of green runs nears 35 minutes, add a shard: change the
+matrix and the count that `test_matrix_split_and_merge_agree_on_the_shard_count`
+checks.
 
 The required job "Backend known-failure non-regression gate" waits for all six.
 It merges their reports with `ci_shards.py merge`, which refuses a missing shard

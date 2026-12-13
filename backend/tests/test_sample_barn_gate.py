@@ -50,6 +50,11 @@ FIXTURE_DOMAINS = ",".join(sorted({row["email"].rpartition("@")[2]
 PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
 ANCHOR = dt.date(2027, 1, 31)
 
+#: The one setting the training packs' switches share, and the value that turns every one of them on.
+TRAINING_SETTING = screens.LESSONS_SWITCH.setting
+TRAINING_ON = ",".join(sorted({switch.feature for pack in all_packs() for switch in pack.SWITCHES
+                               if switch.setting == TRAINING_SETTING}))
+
 GATE_SETTING = "PAYWALL_GATE_ROLES"
 GATED_ROLES = ("barn_owner", "horse_owner", "trainer")
 REFUSED = (402, "payment_required")
@@ -105,12 +110,21 @@ def _ask(session, method, path, body=None):
 def _asked(session, cast, read, database):
     """The read's route as the person would ask it. Where it holds ``{horse}``: a horse the read is about, as the
     person's own session lists it; where that listing is refused, any sample horse, so that what answers is the
-    route itself and not a horse that is missing."""
-    if "{horse}" not in read.path:
-        return read.path
-    ids, _ = screens._horse_ids(session, cast, read)
-    horse_id = ids[0] if ids else database.horses.find_one(tags.TAG_FILTER, {"id": 1})["id"]
-    return read.path.replace("{horse}", horse_id)
+    route itself and not a horse that is missing. Where it holds the show (``{event}``) or the group lesson's
+    opening and date (``{opening}``, ``{date}``): those the seed stored, read from the database for the same
+    reason."""
+    path = read.path
+    if "{horse}" in path:
+        ids, _ = screens._horse_ids(session, cast, read)
+        horse_id = ids[0] if ids else database.horses.find_one(tags.TAG_FILTER, {"id": 1})["id"]
+        path = path.replace("{horse}", horse_id)
+    if "{event}" in path:
+        path = path.replace("{event}", database.training_events.find_one(
+            {**tags.TAG_FILTER, "kind": screens.SHOW_KIND}, {"id": 1})["id"])
+    if "{opening}" in path:
+        waiting = database.lesson_group_waitlist.find_one(tags.TAG_FILTER, {"opening_id": 1, "date": 1})
+        path = path.replace("{opening}", waiting["opening_id"]).replace("{date}", str(waiting["date"]))
+    return path
 
 
 def _signup_body(cast, person, role):
@@ -169,6 +183,7 @@ def gated(app_client, mongo_client):
         patch.delenv(paywall_gate.DISABLE_ENV, raising=False)
         patch.setenv(GATE_SETTING, ",".join(GATED_ROLES))
         patch.setenv("FACILITY_FEATURES", "locations")   # the packs' family switch, on
+        patch.setenv(TRAINING_SETTING, TRAINING_ON)       # and the training packs' (lessons, group lesson, show)
         patch.delenv(quirks.SETTING, raising=False)       # the app's staff-notes routes are off in this module
         seen.covers = paywall_gate.snapshot()
         env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD,
@@ -249,7 +264,7 @@ def gated(app_client, mongo_client):
                     seen.barn_exists[person.key] = SimpleNamespace(
                         role=person.role, app_role=me.get("role"), asked_to_pay=me.get("payment_required"),
                         reads=[_ask(session, "GET", _asked(session, cast, read, database)) for _, read in reads
-                               if read.role == person.role and not screens.reads_off([("", read)], env)])
+                               if person in screens.readers(cast, read) and not screens.reads_off([("", read)], env)])
                 # People with no account (an owner on record, a child rider's profile) are made in the manager's
                 # session: what that session is answered when it tries.
                 keeper = next(person for person in cast.sign_ins() if person.role == "barn_manager")
