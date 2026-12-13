@@ -120,6 +120,22 @@ async def _notify(db, *, user_ids: List[str], parent: Dict[str, Any], event: str
             "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)
 
 
+async def ended(db, *, collection: str, parent: Dict[str, Any]) -> Optional[envelopes.SendRefused]:
+    """Why a guardian request can't be sent again: a guardian signed it, or every copy has ended. None otherwise."""
+    if parent.get(CONSENT_FIELD) or parent.get("local_status") == "completed":
+        # Completed with no consent only while a signed guardian copy is being checked (FF-30-R006 F1b).
+        return envelopes.SendRefused(409, "already_signed", "A guardian has already signed this agreement.")
+    live = await db[collection].count_documents({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"],
+                                                 "local_status": {"$nin": sorted(TERMINAL)}})
+    if parent.get(FANOUT_FIELD) and (parent.get("guardian_attention") or parent.get("local_status") in TERMINAL
+                                     or (not live and await db[collection].count_documents(
+                                         {PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"]}))):
+        return envelopes.SendRefused(409, "copies_ended",
+                                     "Every guardian's copy has ended without a signature that counts. "
+                                     "Create a new request to send it again.")
+    return None
+
+
 async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: List[str], countersigner: Optional[Dict[str, str]],
                   title: str, text_row: Dict[str, Any], send_mode: str, extra_update: Dict[str, Any],
                   env: Optional[Mapping[str, str]] = None,
@@ -128,28 +144,30 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     docusign_envelopes.send). Returns {"sent": [...], "refused": {gid: code}}.
 
     With ``new_envelope_refused`` (FF-30-R001 PR A) no new copy is made: only a guardian whose copy an earlier attempt
-    may already have sent is looked for (docusign_envelopes.send), and nobody else is given a copy row."""
-    if parent.get(CONSENT_FIELD) or parent.get("local_status") == "completed":
-        # Completed with no consent only while a signed guardian copy is being checked (FF-30-R006 F1b).
-        raise envelopes.SendRefused(409, "already_signed", "A guardian has already signed this agreement.")
-    live = await db[collection].count_documents({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"],
-                                                 "local_status": {"$nin": sorted(TERMINAL)}})
-    if parent.get(FANOUT_FIELD) and (parent.get("guardian_attention") or parent.get("local_status") in TERMINAL
-                                     or (not live and await db[collection].count_documents(
-                                         {PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"]}))):
-        raise envelopes.SendRefused(409, "copies_ended",
-                                    "Every guardian's copy has ended without a signature that counts. "
-                                    "Create a new request to send it again.")
+    may already have sent is looked for (docusign_envelopes.send), and nobody else is given a copy row. A copy that
+    went and has since ended is then neither sent again nor counted as sent: nothing is caught up from it."""
+    refusal = await ended(db, collection=collection, parent=parent)
+    if refusal:
+        raise refusal
     rows, sent, new, raced, refused, errors, missing = [], [], [], [], {}, {}, []
     for gid in guardians:
         # A guardian whose copy already went counts as sent, however their account has changed since: their copy
         # is never sent again, so checking them again could only miscount it as not sent.
         earlier = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
-                                                {"_id": 0, "provider_envelope_id": 1})
+                                                {"_id": 0, "provider_envelope_id": 1, "local_status": 1})
         if (earlier or {}).get("provider_envelope_id"):
-            sent.append(gid)
+            if new_envelope_refused is None or earlier.get("local_status") not in TERMINAL:
+                sent.append(gid)
         else:
             missing.append(gid)
+    if new_envelope_refused is not None:
+        for gid in list(missing):
+            earlier = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
+                                                    {"_id": 0, f"{envelopes.SEND_FIELD}.uncertain": 1})
+            if not ((earlier or {}).get(envelopes.SEND_FIELD) or {}).get("uncertain"):
+                missing.remove(gid)
+                refused[gid] = new_envelope_refused.code
+                errors[gid] = new_envelope_refused
     # Copies that already went say what this agreement is: their mode and text (each copy records both when sent),
     # even when the request's own record never got written (a send that stopped before recording itself), and
     # whoever they went to, including a guardian who no longer passes the guardian check.
@@ -159,9 +177,10 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                                      {"_id": 0, receipts.ENVELOPE_FIELD: 1, envelopes.SEND_FIELD: 1}).to_list(None)
     went_modes = {((row.get(envelopes.SEND_FIELD) or {}).get("sent") or {}).get("mode") for row in went} - {None}
     agreement_mode = (parent.get(FANOUT_FIELD) or {}).get("mode") or (sorted(went_modes)[0] if went_modes else None)
-    if missing and went:
+    if missing and went and new_envelope_refused is None:
         # Sending the rest of one agreement's copies keeps to what the first ones were: never test and live copies
-        # of one agreement, and never a different text from the one the other guardians were sent.
+        # of one agreement, and never a different text from the one the other guardians were sent. (With new copies
+        # refused, nothing new is sent: a copy found is recorded with what its own attempt sent.)
         if (went_modes | ({agreement_mode} if agreement_mode else set())) - {send_mode}:
             raise envelopes.SendRefused(409, "send_mode_changed",
                                         "This agreement's copies were sent in another mode (test or live), so the "
@@ -174,14 +193,6 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                                         "This agreement's text has changed since its copies were sent, so the rest "
                                         "can't be sent from this request. A new request sends the current text to "
                                         "every verified guardian, so those who already received a copy get it again.")
-    if new_envelope_refused is not None:
-        for gid in list(missing):
-            earlier = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
-                                                    {"_id": 0, f"{envelopes.SEND_FIELD}.uncertain": 1})
-            if not ((earlier or {}).get(envelopes.SEND_FIELD) or {}).get("uncertain"):
-                missing.remove(gid)
-                refused[gid] = new_envelope_refused.code
-                errors[gid] = new_envelope_refused
     for gid in missing:
         plan = ([countersigner] if countersigner else []) + [{"role": "guardian", "user_id": gid}]
         try:

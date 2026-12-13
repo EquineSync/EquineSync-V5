@@ -174,6 +174,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 if refused:
                     new_envelope_refused = envelopes.SendRefused(409, refused["code"], refused["message"])
             else:
+                # A guardian request that a guardian signed, or whose copies all ended, says so first, as it does
+                # switched off (guardian_envelopes.fan_out).
+                from core import guardian_envelopes
+                over = await guardian_envelopes.ended(db, collection=DOCUMENT_REQUESTS_COLLECTION, parent=doc)
+                if over:
+                    raise HTTPException(status_code=over.status, detail=_refusal(over))
                 template_approvals.require(await _load_template_or_404(db, user, doc["template_id"]),
                                            refused=template_approvals.SEND)
         barn_id = resolve_barn_id(user)
