@@ -115,9 +115,10 @@ export default function Today() {
   }, [location.key, location.search]);
   const [data, setData] = useState(null);
   // FF-29-R005 (the lead, #1701 comment 7667143793): whether the manager pulse is on, as this page's own read last
-  // answered (manager_pulse_enabled). A refused or failed refresh leaves the pulse as it was, as it leaves the cards
-  // beside it. Until a read answers, it is off, so no pulse read is sent; the page's seal (a change of account, barn or
-  // role without a reload) turns it off again, so no pulse card mounts for the new account.
+  // answered (manager_pulse_enabled), taken with the timezone from a read of both the day and the horses. A refused or
+  // failed refresh leaves it as it was, as it leaves the cards beside it: a card already up stays, reading nothing more.
+  // Until a read answers, it is off, so no pulse read is sent. An ended sign-in, and the page's seal (a change of
+  // account, barn or role without a reload, or a sign-in ended elsewhere), turn it off again until a read answers.
   const [pulseOn, setPulseOn] = useState(false);
   const [horses, setHorses] = useState({});
   // Restore last-used filter from sessionStorage so a phone-lock/reopen
@@ -140,6 +141,9 @@ export default function Today() {
     failureShown.current = kind;
     setReadFailed(kind);
     if (!keepCardState) setCardsHidden(kind === "signedOut");
+    // An ended sign-in also forgets whether the pulse is on: only an answered read can say so again, so a refusal that
+    // shows the cards again never brings the pulse back on an answer from before (the switch may have gone off since).
+    if (!keepCardState && kind === "signedOut") setPulseOn(false);
   }, []);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   // Optimistic overlay: { [task_id]: 'completed' | 'skipped' }
@@ -549,9 +553,10 @@ export default function Today() {
             <DocumentReviewQueue className="mb-6" timezone={data?.timezone} />
           </WidgetBoundary>
           {/* FF-29-R005 PR 1 (COMMS_FEATURES=manager_pulse): barn management's pulse of current exceptions. It reads
-              once, like the cards above, so a 401 removes it too. It is mounted only once this page's own read says the
-              pulse is on (the lead, #1701 comment 7667143793): switched off, or before that read answers, no pulse read
-              is sent and nothing is drawn, however anything ends. The card itself draws only for barn management. */}
+              once, like the cards above, so a 401 removes it too. It is mounted only while this page's latest answered
+              read says the pulse is on (the lead, #1701 comment 7667143793), so with the switch off, or before that read
+              answers, no pulse read is sent and nothing is drawn. A card already up when a refresh fails stays as it
+              was, reading nothing more. The card itself draws only for barn management. */}
           {pulseOn && (
             <WidgetBoundary name="ManagerPulse" what="Manager pulse" testid="manager-pulse-boundary">
               <ManagerPulse className="mb-6" timezone={data?.timezone} />

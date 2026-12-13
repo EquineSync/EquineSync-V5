@@ -1,6 +1,7 @@
 // FF-29-R005 PR 1 (COMMS_FEATURES=manager_pulse): Today carries barn management's pulse, in its own boundary. Today's
 // own read says whether the pulse is on (manager_pulse_enabled, the lead, #1701 comment 7667143793): switched off,
-// Today never asks for it and shows no trace of it, whatever state anything ends in; other roles' Today never asks.
+// Today never asks for it and shows no trace of it, however the pulse's own read would have ended; other roles' Today
+// never asks.
 import React from 'react';
 import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter,Route,Routes,useNavigate} from 'react-router-dom';
@@ -205,6 +206,21 @@ test("after a 401, a change of account without a reload never mounts a pulse for
   await act(async()=>{await new Promise(r=>setTimeout(r,20));});
   expect(screen.queryByTestId('manager-pulse')).toBeNull();
   expect(asked()).toBe(1);
+});
+
+test("after a 401, a refused read never brings the pulse back on the answer from before",async()=>{
+  await show();
+  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care');
+  withDay(()=>Promise.reject({response:{status:401}}));
+  await refresh();
+  expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+  pulse=()=>Promise.reject({response:{status:404}});   // switched off meanwhile; only an answered read can say so
+  withDay(()=>Promise.reject({response:{status:403}}));
+  await refresh();
+  expect(await screen.findByTestId('today-tasks-read-refused')).toBeInTheDocument();
+  await act(async()=>{await new Promise(r=>setTimeout(r,20));});
+  expect(asked()).toBe(1);
+  expect(screen.queryByTestId('manager-pulse')).toBeNull();
 });
 
 test("switched off between Today's reads, the card goes and nothing more is asked",async()=>{

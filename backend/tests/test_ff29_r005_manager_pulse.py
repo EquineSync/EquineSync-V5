@@ -148,7 +148,7 @@ def test_todays_read_takes_the_pulse_switch_from_the_pulse_itself(client, db, mo
 
 @pytest.mark.parametrize("user", ["trainer1", "groom1"])
 def test_other_staff_read_the_same_field(client, db, user):
-    """The switch is the barn's, not the reader's: the card itself still draws only for barn management."""
+    """The switch is the deployment's (COMMS_FEATURES), not the reader's: the card itself draws only for barn management."""
     assert today(client, user)["manager_pulse_enabled"] is True
 
 

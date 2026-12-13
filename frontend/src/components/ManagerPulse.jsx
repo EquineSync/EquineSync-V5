@@ -3,7 +3,7 @@
 // acknowledgment (with the action taken and why, for missed care), a response, and the work itself. Reading a notice or
 // acknowledging never completes the work, so it stays here until it is done. Need help is said as it is; nothing here
 // turns it on. Today mounts the card only once its own read says the pulse is on (manager_pulse_enabled; the lead,
-// #1701 comment 7667143793), so with the switch off nothing is read or drawn. Until the first answer the card draws
+// #1701 comment 7667143793), so once that read says off nothing is read or drawn. Until the first answer the card draws
 // nothing, as ScheduleConflictsCard does while it loads; a 404 (switched off since) or a 403 (not for this reader)
 // hides it. A first read that fails says so, with Retry.
 import React, { useCallback, useEffect, useRef, useState } from "react";
