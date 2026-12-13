@@ -591,8 +591,10 @@ def test_with_approved_template_issuance_on_a_fresh_offer_is_refused_and_nothing
         r = await offer(api, rid)
         assert r.status_code == 409, r.text
         from core import template_approvals
-        assert r.json()["detail"] == {"code": "approval_profile_needed", "dependency": "template_approval_policy",
-                                      "message": f"{template_approvals.OFFER} {template_approvals.WAITS}"}
+        assert r.json()["detail"] == {
+            "code": "approval_profile_needed", "dependency": "template_approval_policy",
+            "message": "This acknowledgement's template isn't approved for issuing yet, so it wasn't offered. "
+                       + template_approvals.WAITS}
         assert "acknowledgement" not in await db.document_requests.find_one({"id": rid}, {"_id": 0})
         assert (await db.document_requests.find_one({"id": rid}))["status"] == "draft"
         assert await db.notifications.count_documents({}) == 0

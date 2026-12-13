@@ -38,9 +38,9 @@ export default function OwnerDocuments() {
 
   // A quiet reload (after an acknowledgement was answered, FF-30-R002 PR B) keeps the list on screen, so the card being
   // answered stays where it is. Reads can overlap (two cards answered in turn). A read is shown unless a newer one already
-  // has been, so an older read landing late never undoes a newer one; only the newest read's failure is said, and only
-  // it ends "Loading". A load that was overtaken resolves only once the newest has landed, so a card waiting on its
-  // reload sees the page as the newest read leaves it.
+  // has been, or a newer one's failure already said so, so an older read landing late never undoes a newer outcome; only
+  // the newest read's failure is said, and only it ends "Loading". A load that was overtaken resolves only once the
+  // newest has landed, so a card waiting on its reload sees the page as the newest read leaves it.
   const started = useRef(0);
   const shown = useRef(0);
   const newest = useRef(null);
@@ -61,6 +61,8 @@ export default function OwnerDocuments() {
         setRefreshFailed(false);
       } catch (err) {
         if (mine !== started.current) return;
+        // The newest read's failure is what the page now says: an older read landing later changes nothing.
+        shown.current = mine;
         // A quiet reload that fails keeps the list as it was (the card just answered stays), and says it may be stale.
         if (quiet) setRefreshFailed(true);
         else setError(err?.response?.data?.detail || "Could not load documents.");

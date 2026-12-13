@@ -796,3 +796,97 @@ test("a card checking where it stands never says to refresh while a newer list r
   await act(async () => { reads[1].resolve({ data: { documents: [done(doc("offered")), done(secondDoc)], live_signing_enabled: false } }); });
   expect(within(cardOfId("r1")).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toBeInTheDocument();
 });
+
+// Review 21: once the newest read's failure is said, an older read landing later changes nothing: the note stays.
+const STALE_NOTE = "Your documents couldn't be refreshed, so they may be out of date.";
+
+test("the newest read failing first keeps its note when an older read lands later", async () => {
+  const reads = pendingReads([doc("offered"), secondDoc]);
+  await answerBoth(reads);
+  await act(async () => { reads[1].reject({ response: { status: 502 } }); });
+  expect(screen.getByText(STALE_NOTE)).toBeInTheDocument();
+  await act(async () => { reads[0].resolve({ data: { documents: [done(doc("offered")), secondDoc], live_signing_enabled: false } }); });
+  expect(screen.getByText(STALE_NOTE)).toBeInTheDocument();
+  expect(within(cardOfId("r1")).getByText("sent")).toBeInTheDocument();
+});
+
+test("a card checking where it stands, its newest read failing, is never changed by an older read landing later", async () => {
+  const reads = pendingReads([doc("offered"), secondDoc]);
+  await show();
+  for (const id of ["r1", "r2"]) {
+    await act(async () => { fireEvent.click(within(cardOfId(id)).getByRole("button", { name: "Read the acknowledgement" })); });
+  }
+  const listOrPending = api.get.getMockImplementation();
+  api.get.mockImplementation(url => url === "/owner-portal/documents" ? listOrPending(url) : Promise.reject(new Error("Network Error")));
+  api.post.mockImplementation(url => url.includes("/r1/")
+    ? Promise.reject({ response: { status: 409, data: { detail: { code: "acknowledgement_already_decided",
+      message: "You've already responded to this acknowledgement." } } } })
+    : Promise.resolve({ data: { request_id: "r2", receipt: { decision: "accept", version: 1 } } }));
+  await act(async () => { fireEvent.click(within(cardOfId("r2")).getByRole("button", { name: "I accept this acknowledgement" })); });
+  await act(async () => { fireEvent.click(within(cardOfId("r1")).getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(reads).toHaveLength(2);
+  await act(async () => { reads[1].reject({ response: { status: 502 } }); });
+  expect(within(cardOfId("r1")).getByText("You've already answered this acknowledgement. Refresh to see your answer.")).toBeInTheDocument();
+  await act(async () => { reads[0].resolve({ data: { documents: [done(doc("offered")), done(secondDoc)], live_signing_enabled: false } }); });
+  expect(within(cardOfId("r1")).getByText("You've already answered this acknowledgement. Refresh to see your answer.")).toBeInTheDocument();
+  expect(screen.getByText(STALE_NOTE)).toBeInTheDocument();
+});
+
+test("an older read failing while the newer is still out says nothing, and the newer one is shown", async () => {
+  const reads = pendingReads([doc("offered"), secondDoc]);
+  await answerBoth(reads);
+  await act(async () => { reads[0].reject(new Error("Network Error")); });
+  expect(screen.queryByText(STALE_NOTE)).toBeNull();
+  await act(async () => { reads[1].resolve({ data: { documents: [done(doc("offered")), done(secondDoc)], live_signing_enabled: false } }); });
+  expect(screen.queryByText(STALE_NOTE)).toBeNull();
+  expect(within(cardOfId("r2")).getByText("completed")).toBeInTheDocument();
+});
+
+test("Refresh pressed twice: the older failing while the newer is still out never says documents are unavailable", async () => {
+  const reads = pendingReads([doc("offered")]);
+  await show();
+  await act(async () => { fireEvent.click(screen.getByTestId("owner-documents-refresh")); });
+  await act(async () => { fireEvent.click(screen.getByTestId("owner-documents-refresh")); });
+  await act(async () => { reads[0].reject(new Error("Network Error")); });
+  await act(async () => { reads[1].resolve({ data: { documents: [done(doc("offered"))], live_signing_enabled: false } }); });
+  expect(screen.queryByText("Documents unavailable")).toBeNull();
+  expect(within(cardOfId("r1")).getByText("completed")).toBeInTheDocument();
+});
+
+test("a card waiting on its reload waits for a read started while it waits, too", async () => {
+  const third = { ...doc("offered"), id: "r3", display_name: "Yard rules" };
+  const reads = pendingReads([doc("offered"), secondDoc, third]);
+  await show();
+  for (const id of ["r1", "r2", "r3"]) {
+    await act(async () => { fireEvent.click(within(cardOfId(id)).getByRole("button", { name: "Read the acknowledgement" })); });
+  }
+  const listOrPending = api.get.getMockImplementation();
+  api.get.mockImplementation(url => url === "/owner-portal/documents" ? listOrPending(url) : Promise.reject(new Error("Network Error")));
+  api.post.mockImplementation(url => url.includes("/r1/")
+    ? Promise.reject({ response: { status: 409, data: { detail: { code: "acknowledgement_already_decided",
+      message: "You've already responded to this acknowledgement." } } } })
+    : Promise.resolve({ data: { request_id: url.includes("/r2/") ? "r2" : "r3", receipt: { decision: "accept", version: 1 } } }));
+  await act(async () => { fireEvent.click(within(cardOfId("r1")).getByRole("button", { name: "I accept this acknowledgement" })); });
+  await act(async () => { fireEvent.click(within(cardOfId("r2")).getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(reads).toHaveLength(2);
+  const without = { data: { documents: [doc("offered"), done(secondDoc), third], live_signing_enabled: false } };
+  await act(async () => { reads[0].resolve(without); });
+  // A third card answered while card 1 waits on the second read: its reload is a third read, started mid-wait.
+  await act(async () => { fireEvent.click(within(cardOfId("r3")).getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(reads).toHaveLength(3);
+  await act(async () => { reads[1].resolve(without); });
+  expect(within(cardOfId("r1")).getByText("Checking where this acknowledgement stands…")).toBeInTheDocument();
+  await act(async () => { reads[2].resolve({ data: { documents: [done(doc("offered")), done(secondDoc), done(third)], live_signing_enabled: false } }); });
+  expect(within(cardOfId("r1")).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toBeInTheDocument();
+});
+
+test("a list read that succeeds after one that failed clears the out-of-date note", async () => {
+  const reads = pendingReads([doc("offered"), secondDoc]);
+  await answerBoth(reads);
+  await act(async () => { reads[0].reject(new Error("Network Error")); });
+  await act(async () => { reads[1].reject(new Error("Network Error")); });
+  expect(screen.getByText(STALE_NOTE)).toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByTestId("owner-documents-refresh")); });
+  await act(async () => { reads[2].resolve({ data: { documents: [done(doc("offered")), done(secondDoc)], live_signing_enabled: false } }); });
+  expect(screen.queryByText(STALE_NOTE)).toBeNull();
+});

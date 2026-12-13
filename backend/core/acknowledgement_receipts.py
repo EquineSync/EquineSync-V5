@@ -8,7 +8,7 @@ instrument, never claiming a legal signature".
 - Management offers an in-house acknowledgement request (core/document_workflows: arena or facility rules, community
   programme, onboarding policy) in the app. That pins the template's newest stored text version (core/agreement_texts)
   to the request, marks it sent and tells the person it is about in the app. Offering issues the request, so with
-  COMMS_FEATURES=approved_template_issuance on a fresh offer waits on template approval as sending does
+  COMMS_FEATURES=approved_template_issuance on, a fresh offer waits on template approval as sending does
   (core/template_approvals).
 - That person reads exactly the text offered, checked against its hash, and accepts or refuses it, naming the version
   and hash they read. One receipt is written per request, once; accepting completes the request and refusing declines

@@ -6,9 +6,8 @@ Nothing approves a template yet. Who may (the lead's Q11, the founder's CM-11) a
 template, or the text version and hash sent) come with the accession writer in PR 2, which also reads its record here.
 Until then every template's approval state is the same, read-only, and with the switch on, creating a request, sending
 it, the older sandbox-envelope route, and offering an in-house acknowledgement in the app (FF-30-R002 PR B) each refuse
-before anything is written. The lead's Q35 ruling keeps this
-switched: unswitched it would refuse every barn's new agreement until a template can be approved. The switch goes on
-with that writer.
+before anything is written. The lead's Q35 ruling keeps this switched: unswitched it would refuse every barn's new
+agreement until a template can be approved. The switch goes on with that writer.
 """
 from __future__ import annotations
 
