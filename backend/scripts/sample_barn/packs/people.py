@@ -159,10 +159,31 @@ def _owner_record(run, keeper, person) -> None:
     run.made["owner_records"][person.key] = keeper.post("/owners", body)["id"]
 
 
+def age_band(person) -> Optional[str]:
+    """The age band the app gives ``person``'s age (``core.rider_access.minor_status_for_rider_fields``), or None
+    where the cast gives no age: only a person who rides carries one."""
+    if person.age is None:
+        return None
+    from core.rider_access import minor_status_for_rider_fields
+
+    return minor_status_for_rider_fields(person.age, None)
+
+
+#: The band the staff route for a rider's profile refuses: no profile is made for a rider under 13 that way
+#: (``routes/student_guardians.py``).
+UNDER_13 = "under_13"
+
+
 def _guarded_rider(run, keeper, person) -> None:
-    """A child rider's profile, with no age recorded (the cast gives none),
-    linked to the guardian's account."""
-    profile: Mapping[str, Any] = keeper.post("/student-profiles", {"display_name": person.display_name})
+    """A child rider's profile, linked to the guardian's account. Where the cast gives the child an age, the
+    profile carries the app's band for it, which the lesson guard reads; the profile route takes a band, not an
+    age, and no date of birth is sent. Under 13 the route refuses the band (422), so the profile is made without
+    one."""
+    body = {"display_name": person.display_name}
+    band = age_band(person)
+    if band is not None and band != UNDER_13:
+        body["minor_status"] = band
+    profile: Mapping[str, Any] = keeper.post("/student-profiles", body)
     keeper.post(f"/student-profiles/{profile['id']}/guardian-links", {
         "guardian_user_id": run.made["people"][person.guardian], "relationship": GUARDIAN_RELATIONSHIP})
     run.made["students"][person.key] = profile["id"]

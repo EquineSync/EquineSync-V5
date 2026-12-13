@@ -15,7 +15,7 @@ import pytest
 
 from scripts.sample_barn import cast as casting
 from scripts.sample_barn import clock, layout, screens
-from scripts.sample_barn.packs import Switch, all_packs, herd, outdoors, people
+from scripts.sample_barn.packs import Switch, all_packs, herd, lessons, outdoors, people, show
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
 
@@ -422,3 +422,76 @@ def test_feed_tasks_do_not_stand_in_for_a_seeded_job(lacking):
     for read in _board_reads():
         found = screens.answer_problems({"groups": {"due_now": due}}, read, "here")
         assert len(found) == 1 and found[0].startswith("here: groups.due_now holds fewer than")
+
+
+# ---- the lesson rows' reads, where the cast or a switch does not let a piece be built ------------------------------
+
+TRAINING = {"TRAINING_FEATURES": ",".join(sorted({switch.feature for pack in all_packs() for switch in pack.SWITCHES
+                                                  if switch.setting == "TRAINING_FEATURES"}))}
+#: What each row-5 read depends on that the training packs build.
+TRAINERS_WORK = (screens.LESSONS_GIVEN, screens.GROUP_OPENING, screens.GROUP_DATE, screens.SHOW_EVENT,
+                 screens.SHOW_FULL)
+
+
+def test_every_row_5_read_depends_on_a_piece_the_training_packs_build():
+    assert all(read.built in TRAINERS_WORK for read in screens.screen(5).reads)
+
+
+def test_with_the_trainer_left_out_no_row_5_read_is_made_and_each_is_named_once(sheet):
+    sheet["parts"][casting.LESSON_TRAINER] = None
+    loaded = casting.build(sheet)
+    reads = screens.row_reads([5])
+    assert screens.problems(_Untouched(), loaded, lambda key: "unused", reads, TRAINING) == []
+    left = screens.reads_left_out(reads, loaded)
+    not_built = screens.reads_not_built(reads, loaded)
+    assert len(left) + len(not_built) == len(reads)
+    assert all(line.endswith("not built: " + lessons.why_none(loaded)) for line in not_built)
+
+
+def test_with_no_rider_who_has_lessons_the_reads_of_lessons_are_not_built(sheet):
+    for row in sheet["people"]:
+        if row.get("rides"):
+            row["rides"] = False
+            row.pop("age", None)
+    loaded = casting.build(sheet)
+    assert lessons.why_none(loaded) == "the cast has no rider who has lessons"
+    reads = [(label, read) for label, read in screens.row_reads([5]) if read.built == screens.LESSONS_GIVEN]
+    assert reads and len(screens.reads_not_built(reads, loaded)) == len(reads)
+    assert screens.problems(_Untouched(), loaded, lambda key: "unused", reads, TRAINING) == []
+
+
+def test_a_cast_where_no_owner_who_signs_in_has_a_horse_is_a_problem_the_check_names(sheet):
+    """The owner's home, row 2's feed and row 4's summary and passport are read as an owner with a horse. A cast
+    that gives none of the owners who sign in a horse cannot show them, and the check says so for each read."""
+    signing = {row["key"] for row in sheet["people"] if row["role"] == "horse_owner" and row.get("signs_in")}
+    keeper = next(row["key"] for row in sheet["people"] if row["role"] == "horse_owner" and not row.get("signs_in"))
+    for horse in sheet["horses"]:
+        if horse["owner"] in signing:
+            horse["owner"] = keeper
+    loaded = casting.build(sheet)
+    reads = [(label, read) for label, read in screens.home_reads(loaded) + screens.row_reads(screens.supplied_rows())
+             if read.people == screens.WITH_A_HORSE]
+    assert {read.path for _, read in reads} >= {"/owner/horses", "/owner-updates"}
+    assert all(screens.readers(loaded, read) == [] for _, read in reads)
+    found = screens.problems(_Untouched(), loaded, lambda key: "unused", reads)
+    assert found == [f"{label}: the cast has nobody who signs in as horse_owner {screens.WITH_A_HORSE}"
+                     for label, _ in reads]
+
+
+def test_the_group_openings_read_sits_behind_the_group_lessons_switch(cast):
+    reads = [(label, read) for label, read in screens.row_reads([5]) if read.built == screens.GROUP_OPENING]
+    assert len(reads) == 1 and screens.GROUP_SWITCH in reads[0][1].needs
+    assert len(screens.reads_off(reads, {"TRAINING_FEATURES": screens.LESSONS_SWITCH.feature})) == 1
+    assert screens.reads_off(reads, TRAINING) == []
+
+
+def test_one_trip_carries_every_horse_the_show_enters():
+    """The show takes one entry more than a trip carries, and the copy of the trip's limit is the app's own."""
+    from core.training_event_logistics import MAX_LOAD
+
+    assert show.MOST_ON_A_TRIP == MAX_LOAD and show.MOST_ENTRIES == show.MOST_ON_A_TRIP + 1
+    rider = type("Rider", (), {"role": "horse_owner", "key": "rider"})()
+    many = [f"horse {number}" for number in range(show.MOST_ENTRIES + 3)]
+    stand_in = type("Cast", (), {"riders": lambda self: [rider], "horses_of": lambda self, key: list(many)})()
+    assert len(show.all_pairs(stand_in)) == len(many)
+    assert [horse for _, horse in show.pairs(stand_in)] == many[:show.MOST_ENTRIES]

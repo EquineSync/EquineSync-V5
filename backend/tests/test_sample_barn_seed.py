@@ -4,7 +4,9 @@ One fixture runs the seed twice and leaves the second run's barn in place for th
 
 1. anchored at a month end, every switch the packs name on. What only this run can show (the facility map, and
    where the horses that live outdoors are placed) is read before the second run replaces it;
-2. anchored at a clock-change day, from a cast with extra unknown keys, with the packs' one switch off.
+2. anchored at a clock-change day, from a cast with extra unknown keys, with the facility map's switch off.
+
+The training switches the lesson, group lesson and show packs name are on in both runs.
 
 Then each test looks at one thing: every row is tagged, no row the seed did not make was written to, nothing was
 sent, each sample person signs in and their screens hold what the cast says, a second run replaces the first, and
@@ -39,6 +41,14 @@ FIXTURE_DOMAINS = ",".join(sorted({row["email"].rpartition("@")[2]
                                    for row in json.loads(FIXTURE.read_text(encoding="utf-8"))["people"]
                                    if row.get("email")}))
 PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
+
+#: The one setting the training packs' switches share, and the value that turns every one of them on, with the
+#: app's own in-app lesson notices (``core/training_features``), so that a run that books lessons is seen to send
+#: nothing with them on.
+TRAINING_SETTING = screens.LESSONS_SWITCH.setting
+LESSON_NOTICES = "lesson_notices"
+TRAINING_ON = ",".join(sorted({switch.feature for pack in all_packs() for switch in pack.SWITCHES
+                               if switch.setting == TRAINING_SETTING} | {LESSON_NOTICES}))
 
 HOLD_POLICY = "minor_sender_policy"           # COMMS_FEATURES: invitations are mailed after the route answers
 
@@ -104,6 +114,8 @@ def seeded(app_client, mongo_client):
         patch.setenv("FACILITY_FEATURES", "locations")
         # The switch the sale horse's and the owners' passport reads sit behind, on in both runs.
         patch.setenv(screens.PASSPORT_SWITCH.setting, screens.PASSPORT_SWITCH.feature)
+        # The training packs' switches: lessons, the group lesson and the show, on in both runs.
+        patch.setenv(TRAINING_SETTING, TRAINING_ON)
         # The app's staff-notes routes are off in both runs, whatever the shell says: care quirks are not recorded.
         patch.delenv(quirks.SETTING, raising=False)
         _emptied(database)                               # rows earlier tests left, a barn of an interrupted run
@@ -238,6 +250,95 @@ def test_every_sample_person_has_mail_push_and_text_notices_off(seeded):
         assert row.get("inbox_enabled") is True
 
 
+def test_the_owner_digests_have_something_to_say_and_mail_no_sample_person(seeded, monkeypatch):
+    """A server on the target runs the owner daily digest and the weekly recap on its own schedule, over the barn the
+    seed left. With the app's owner-update email on, the daily digest has something for a sample owner (the owner
+    updates the seed published among it) and so does the weekly recap, and every pass, daily and weekly, holds each
+    of them by that person's own Email and digest switches, which the seed turned off. Nothing is mailed and no row
+    is added. The report names both jobs."""
+    import owner_digest
+    from core.db import db as app_db
+    from core.minor_communication import HELD_SWITCHED_OFF
+
+    features = {part.strip() for part in os.environ.get("COMMS_FEATURES", "").split(",") if part.strip()}
+    monkeypatch.setenv("COMMS_FEATURES", ",".join(sorted(features | {"owner_update_email", "dispatch_ledger"})))
+    letters = []
+
+    async def send(**letter):
+        letters.append(letter)
+        return {"status": "sent"}
+
+    owners = [row["id"] for row in seeded.database.users.find({**tags.TAG_FILTER, "role": "horse_owner"}, {"id": 1})]
+    assert owners
+
+    async def passes():
+        mailer = {"send": send}
+        said = {owner: await owner_digest.send_digest_to_owner(app_db, mailer, owner, dry_run=True) for owner in owners}
+        recap = {owner: await owner_digest.send_weekly_recap_to_owner(app_db, mailer, owner, dry_run=True)
+                 for owner in owners}
+        daily = await owner_digest.run_daily_digest_pass(app_db, mailer)
+        weekly = await owner_digest.run_weekly_recap_pass(app_db, mailer)
+        held = {owner: await owner_digest.send_digest_to_owner(app_db, mailer, owner, recurring=True)
+                for owner in owners}
+        held_weekly = {owner: await owner_digest.send_weekly_recap_to_owner(app_db, mailer, owner, recurring=True)
+                       for owner in owners}
+        return said, recap, daily, weekly, held, held_weekly
+
+    # Counts every row the passes insert and every write that reaches a row the seed did not tag. A write to one of
+    # the seed's own rows is not counted; a pass that mailed would log the send, and ``letters`` shows none was sent.
+    with tags.tagging(seeded.database.name) as tally:
+        said, recap, daily, weekly, held, held_weekly = seeded.client.portal.call(passes)
+    assert letters == [] and daily["sent"] == 0 and weekly["sent"] == 0
+    assert tally.tagged == {} and tally.foreign == {}
+    with_something = [owner for owner, answer in said.items() if answer["reason"] == "dry_run"]
+    assert any(said[owner]["preview"]["payload"].get("owner_updates") for owner in with_something), (
+        "the daily digest had no owner update for any sample owner, so this shows nothing")
+    for owner in with_something:
+        assert held[owner]["sent"] is False and held[owner]["reason"] == HELD_SWITCHED_OFF
+    weekly_something = [owner for owner, answer in recap.items() if answer["reason"] == "dry_run"]
+    assert weekly_something, "the weekly recap had nothing for any sample owner, so this shows nothing"
+    for owner in weekly_something:
+        assert held_weekly[owner]["sent"] is False and held_weekly[owner]["reason"] == HELD_SWITCHED_OFF
+    for report in (seeded.first, seeded.second):
+        assert sends.SCHEDULED_JOBS in report.lines()
+
+
+def test_the_auto_nudge_would_mail_each_invited_barn_manager_and_no_switch_of_theirs_holds_it(seeded):
+    """A server on the target runs the auto-nudge every day (``core/lifespan``, off with DISABLE_AUTO_NUDGES). It
+    mails each person whose setup record is not complete once it has been untouched for three days, and the app
+    starts such a record for a barn manager who accepts an invitation (``routes/invites.py``). For an adult the
+    nudge goes to their own address whatever their Email switch says (``minor_communication.notice_addresses``).
+    Read only: this takes ``send_nudges``' own steps without calling it, since a send writes. The candidates are asked
+    for as if three days had passed, none is in a cooldown, and nobody is mailed."""
+    import server
+    from core.db import db as app_db
+    from core.minor_communication import notice_addresses
+
+    candidates = server._reports_router._reports_helpers["nudge_candidates"]
+    sample = {row["id"]: row for row in seeded.database.users.find(tags.TAG_FILTER, {"_id": 0, "id": 1, "email": 1})}
+
+    async def read():
+        found = [row for row in await candidates(0, None, 24) if row["user_id"] in sample]
+        routed = {row["user_id"]: await notice_addresses(
+                      app_db, user_id=row["user_id"], address=row["email"], template="onboarding_nudge",
+                      source={"kind": "onboarding_nudge", "id": row["user_id"]})
+                  for row in found}
+        return found, routed
+
+    with tags.tagging(seeded.database.name) as tally:
+        found, routed = seeded.client.portal.call(read)
+    assert tally.tagged == {} and tally.foreign == {}
+    managers = {person.email.lower() for person in seeded.cast.sign_ins() if person.role == "barn_manager"}
+    assert managers and {row["email"].lower() for row in found} == managers
+    assert [row["will_skip_reason"] for row in found] == [None] * len(found)
+    for row in found:
+        preferences = seeded.database.notification_preferences.find_one({"user_id": row["user_id"]}, {"_id": 0})
+        assert preferences["email_enabled"] is False
+        assert [delivery["address"] for delivery in routed[row["user_id"]]["deliveries"]] == [row["email"]]
+    for report in (seeded.first, seeded.second):
+        assert sends.SCHEDULED_JOBS in report.lines() and "DISABLE_AUTO_NUDGES" in sends.SCHEDULED_JOBS
+
+
 def test_the_look_alike_notice_was_left_alone(seeded):
     row = seeded.database.task_events.find_one({"id": "event_lookalike"})
     assert row["dispatched_at"] == "2026-01-01T00:00:00+00:00" and "dispatch_claim" not in row
@@ -252,11 +353,11 @@ def test_each_person_who_signs_in_reaches_their_home(seeded, hands):
 
 
 def test_the_reads_behind_each_supplied_screen_hold_what_it_shows(seeded, hands):
-    """With the packs' family switches and the passport's on (the first run) each read of each supplied row is made
+    """With the packs' family switches, the training switches and the passport's on (the first run) each read of each supplied row is made
     and holds what it shows. With the facility map's switch off (the second run) its reads are listed as not made, and the rest still
     hold. The app's staff-notes routes are off in both runs, so the one read of a horse's staff notes is listed as
     not made in both."""
-    assert screens.supplied_rows() == [1, 2, 3, 4, 12]
+    assert screens.supplied_rows() == [1, 2, 3, 4, 5, 12]
     notes_off = [f"row 4: barn_manager GET /horses/{{horse}}/staff-notes: off or missing in this environment: "
                  f"{quirks.SETTING}"]
     assert seeded.after_first.problems == [] and seeded.after_first.reads_off == notes_off
@@ -290,7 +391,9 @@ def test_a_person_who_does_not_sign_in_has_no_account(seeded, hands):
             assert answer.status_code in (400, 401)
 
 
-def test_a_child_rider_is_a_profile_under_the_guardians_account(seeded):
+def test_a_child_rider_is_a_profile_under_the_guardians_account_and_a_rider_record_tied_to_it(seeded):
+    """The profile carries no date of birth. Where the child rides, the lessons pack ties a rider record to it,
+    with the file's age and no date of birth either."""
     children = seeded.cast.arriving(casting.GUARDED_RIDER)
     assert children
     for child in children:
@@ -299,7 +402,13 @@ def test_a_child_rider_is_a_profile_under_the_guardians_account(seeded):
         guardian = seeded.database.users.find_one({"email": seeded.cast.person(child.guardian).email.lower()})
         link = seeded.database.guardian_links.find_one({"student_profile_id": profile["id"]})
         assert link["guardian_user_id"] == guardian["id"] and link["status"] == "active"
-        assert seeded.database.riders.count_documents({"full_name": child.display_name}) == 0
+        riders = list(seeded.database.riders.find({**tags.TAG_FILTER, "full_name": child.display_name}))
+        if child.rides:
+            assert [(row["student_profile_id"], row["age"], row.get("birthdate")) for row in riders] == [
+                (profile["id"], child.age, None)]
+        else:
+            assert riders == []
+    assert any(child.rides for child in children), "the fixture has a child who rides"
 
 
 def test_the_two_barns_exist_and_the_second_has_no_horses(seeded, hands):
