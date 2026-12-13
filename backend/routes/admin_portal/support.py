@@ -190,8 +190,11 @@ def register(router, ctx) -> None:
         if ticket.get("subject"):
             ticket["subject"] = _scrub_text(ticket["subject"])
         # Recent activity for this ticket — audit_log only (decision 7a).
+        # What was done to the ticket, not who opened it: served reads are left out inside
+        # the query, so the twenty are the newest rows that are kept (G1a-2).
         recent_audit = await db.audit_log.find(
-            {"resource_id": local_id, "resource_type": "support_ticket"},
+            {"$and": [{"resource_id": local_id, "resource_type": "support_ticket"},
+                      audit.not_a_served_read()]},
             {"_id": 0, "id": 1, "ts": 1, "action": 1, "actor_email": 1,
              "outcome": 1, "metadata": 1},
         ).sort("ts", -1).limit(20).to_list(length=20)

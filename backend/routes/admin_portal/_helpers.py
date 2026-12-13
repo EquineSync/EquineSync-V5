@@ -246,14 +246,22 @@ def _admin_ref(prefix: str, mongo_id) -> str:
 
 def _resolve_admin_ref(prefix: str, ref: str) -> ObjectId:
     """Parse a `<prefix>_<hex24>` admin_ref back to its Mongo ObjectId.
-    Any malformed input → 404 (we never reveal which prefix was used)."""
+    Any malformed input → 404 (we never reveal which prefix was used).
+
+    A record has one reference: only the exact text `_admin_ref` gives for the id resolves.
+    `ObjectId` accepts upper-case hex, so `as_507F…` would otherwise open the same record as
+    `as_507f…` and be stored under a second spelling wherever the reference is recorded (an
+    access row's resource, G1a), where a search by reference would miss it."""
     expected = f"{prefix}_"
     if not ref or not ref.startswith(expected):
         raise HTTPException(404, "Not found.")
     try:
-        return ObjectId(ref[len(expected):])
+        oid = ObjectId(ref[len(expected):])
     except (InvalidId, TypeError, ValueError):
         raise HTTPException(404, "Not found.")
+    if ref != _admin_ref(prefix, oid):
+        raise HTTPException(404, "Not found.")
+    return oid
 
 
 def _attach_admin_ref(prefix: str, row: Dict[str, Any]) -> Dict[str, Any]:
