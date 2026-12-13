@@ -14,8 +14,8 @@
 - The trainer of the part ``lesson_trainer`` books each rider one lesson a week (``POST /lessons``), on the
   rider's own day and hour, from ``WEEKS_BEFORE`` weeks before the anchor's week to ``WEEKS_AFTER`` weeks after.
   Days and hours go to the riders who have lessons, in the file's order. A cast with more of them than
-  ``casting.MOST_RIDERS_IN_LESSONS`` stops before anything is written: every lesson then fits the trainer's
-  operating-centre list, and the last hour ends on its own day.
+  ``casting.MOST_RIDERS_IN_LESSONS`` stops before anything is written: every lesson, the group date's among them,
+  then fits the trainer's operating-centre list, and the last hour ends on its own day.
   A rider who owns horses rides the first of them in the file; one who owns none rides no named horse. Each
   lesson before the anchor's day is then marked complete (``POST /lessons/{id}/complete``).
 

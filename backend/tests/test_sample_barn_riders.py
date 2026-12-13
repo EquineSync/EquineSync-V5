@@ -251,11 +251,13 @@ def _more_riders(sheet, how_many):
 
 
 def test_the_lessons_a_rider_has_and_the_most_riders_fit_the_trainers_list_and_the_day():
-    """Every lesson the pack books is in the trainer's operating-centre list (it lists the trainer's first lessons
-    by start, ``cast.TRAINER_LESSON_LIST`` of them, and counts those still to come), and the last rider's lesson
-    ends on its own day."""
+    """Every lesson the packs book under the trainer, the group date's among them, is in the trainer's
+    operating-centre list (it lists the trainer's first lessons by start, ``cast.TRAINER_LESSON_LIST`` of them, and
+    counts those still to come); one rider more would not fit; and the last rider's lesson ends on its own day."""
     assert cast.LESSONS_A_RIDER == lessons.WEEKS_BEFORE + 1 + lessons.WEEKS_AFTER
-    assert cast.MOST_RIDERS_IN_LESSONS * cast.LESSONS_A_RIDER <= cast.TRAINER_LESSON_LIST
+    assert cast.GROUP_DATE_LESSONS == group.GROUP_CAPACITY
+    booked = cast.MOST_RIDERS_IN_LESSONS * cast.LESSONS_A_RIDER + cast.GROUP_DATE_LESSONS
+    assert booked <= cast.TRAINER_LESSON_LIST < booked + cast.LESSONS_A_RIDER
     weekday, hour = lessons.slot(cast.MOST_RIDERS_IN_LESSONS - 1)
     assert weekday < lessons.LESSON_DAYS and hour * 60 + lessons.LESSON_MINUTES <= 24 * 60
 
@@ -272,10 +274,13 @@ def test_one_rider_more_than_the_trainers_list_holds_stops_the_run(sheet):
                   f"lesson list holds every lesson of at most {cast.MOST_RIDERS_IN_LESSONS}")
 
 
-def test_with_the_trainer_left_out_no_lesson_is_booked_and_any_number_may_ride(sheet):
+def test_with_the_trainer_left_out_any_number_may_ride_and_the_lessons_say_why_none_is_booked(sheet):
+    """Only the cast is built here; the care test seeds a cast with the trainer left out and finds no lesson."""
     sheet["parts"][cast.LESSON_TRAINER] = None
     _more_riders(sheet, cast.MOST_RIDERS_IN_LESSONS)
-    cast.build(sheet)
+    loaded = cast.build(sheet)
+    assert len([person for person in loaded.riders() if not lessons.under_13(person)]) > cast.MOST_RIDERS_IN_LESSONS
+    assert lessons.why_none(loaded) == "the cast leaves out the trainer who teaches (parts.lesson_trainer)"
 
 
 def test_no_problem_quotes_a_name_from_the_file(sheet):

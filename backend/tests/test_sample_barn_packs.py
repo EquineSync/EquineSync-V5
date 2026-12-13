@@ -460,6 +460,24 @@ def test_with_no_rider_who_has_lessons_the_reads_of_lessons_are_not_built(sheet)
     assert screens.problems(_Untouched(), loaded, lambda key: "unused", reads, TRAINING) == []
 
 
+def test_a_cast_where_no_owner_who_signs_in_has_a_horse_is_a_problem_the_check_names(sheet):
+    """The owner's home, row 2's feed and row 4's summary and passport are read as an owner with a horse. A cast
+    that gives none of the owners who sign in a horse cannot show them, and the check says so for each read."""
+    signing = {row["key"] for row in sheet["people"] if row["role"] == "horse_owner" and row.get("signs_in")}
+    keeper = next(row["key"] for row in sheet["people"] if row["role"] == "horse_owner" and not row.get("signs_in"))
+    for horse in sheet["horses"]:
+        if horse["owner"] in signing:
+            horse["owner"] = keeper
+    loaded = casting.build(sheet)
+    reads = [(label, read) for label, read in screens.home_reads(loaded) + screens.row_reads(screens.supplied_rows())
+             if read.people == screens.WITH_A_HORSE]
+    assert {read.path for _, read in reads} >= {"/owner/horses", "/owner-updates"}
+    assert all(screens.readers(loaded, read) == [] for _, read in reads)
+    found = screens.problems(_Untouched(), loaded, lambda key: "unused", reads)
+    assert found == [f"{label}: the cast has nobody who signs in as horse_owner {screens.WITH_A_HORSE}"
+                     for label, _ in reads]
+
+
 def test_the_group_openings_read_sits_behind_the_group_lessons_switch(cast):
     reads = [(label, read) for label, read in screens.row_reads([5]) if read.built == screens.GROUP_OPENING]
     assert len(reads) == 1 and screens.GROUP_SWITCH in reads[0][1].needs

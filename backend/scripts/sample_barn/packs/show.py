@@ -17,8 +17,9 @@ Everything is the trainer of the part ``lesson_trainer``'s work, on the app's ow
   horse (at most ``MOST_ON_A_TRIP``, the app's most for one trip) and driven by the trainer.
 
 No amount is sent: the event's cost estimate is not built (no prices on the sample barn's screens). A minor
-rider is not entered: the app enters a minor once a guardian's consent to event sign-up is recorded, and the seed
-records a guardian's consent for the lesson workflow only. A rider with no horse of their own is not entered either:
+rider is not entered: the app enters a minor once a current guardian with event-signup authority has given consent
+for that event (``core/training_event_guardians.require_entry_authority``), and the seed records a guardian's
+consent for the lesson workflow only. A rider with no horse of their own is not entered either:
 the app would take one on no horse or on another horse of the barn, and the seed enters riders on their own horses.
 Event changes send no notices (``core/training_events.HELD_LANES``).
 

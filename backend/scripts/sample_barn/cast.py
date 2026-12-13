@@ -119,11 +119,16 @@ YOUNGEST_IN_LESSONS = 13
 #: The trainer's operating centre lists the trainer's first lessons by start time, this many
 #: (``routes/trainer_operating_center.py``: ``limit=100``), and counts the ones still to come among them. The
 #: lessons pack books each rider ``LESSONS_A_RIDER`` (``lessons.WEEKS_BEFORE``, the anchor's week and
-#: ``lessons.WEEKS_AFTER``: a test holds the two together), so every lesson is in that list for at most
-#: ``MOST_RIDERS_IN_LESSONS`` riders who have lessons. More stop the run where the file names a trainer who teaches.
+#: ``lessons.WEEKS_AFTER``: a test holds the two together). The group pack fills the group date, and the app
+#: writes a lesson under the opening's trainer for each rider who joins it (``core/lesson_group_bookings``),
+#: ``GROUP_DATE_LESSONS`` of them (``packs/group.GROUP_CAPACITY``: a test holds the two together); the date falls
+#: before the last weekly lessons, so those lessons take places in the list too. Every lesson is in that list
+#: for at most ``MOST_RIDERS_IN_LESSONS`` riders who have lessons. More stop the run where the file names a
+#: trainer who teaches.
 TRAINER_LESSON_LIST = 100
 LESSONS_A_RIDER = 5
-MOST_RIDERS_IN_LESSONS = TRAINER_LESSON_LIST // LESSONS_A_RIDER
+GROUP_DATE_LESSONS = 2
+MOST_RIDERS_IN_LESSONS = (TRAINER_LESSON_LIST - GROUP_DATE_LESSONS) // LESSONS_A_RIDER
 
 
 #: A part's kind: what its value in the cast's ``parts`` is.

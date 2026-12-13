@@ -44,8 +44,10 @@ FAMILIES = "families"
 JOINED = "who joined the group date"
 WAITLISTED = "waitlisted on the group date"
 #: Selections a cast may leave empty: then there is nobody to read as, and
-#: that is not a problem.
-MAY_BE_NOBODY = (WITH_A_HORSE, WITHOUT_A_HORSE, FAMILIES)
+#: that is not a problem. An owner with a horse is not among them: rows 2
+#: and 4 and the owner's home are read as one, so a cast with none is a
+#: problem the check names.
+MAY_BE_NOBODY = (WITHOUT_A_HORSE, FAMILIES)
 
 #: A piece of the barn a read depends on that a cast may not let be built.
 #: Where it is not built the read is not made, and the check says why. The

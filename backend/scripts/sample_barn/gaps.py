@@ -90,11 +90,17 @@ GAPS: Tuple[Gap, ...] = (
         "The sample barn's screens carry no amounts, so the estimate is not built and its panel is not among the "
         "screens checked."),
     Gap((5,), "A minor rider is not entered in the show.",
-        "The app enters a minor once a guardian's consent to event sign-up is recorded; the seed records a "
-        "guardian's consent for the lesson workflow only, so this is the seed's limit, not the app's."),
+        "The app enters a minor once a current guardian with event-signup authority has given consent for that "
+        "event; the seed records a guardian's consent for the lesson workflow only, so this is the seed's limit, "
+        "not the app's."),
     Gap((5,), "A rider with no horse of their own rides lessons on no named horse, and is not entered in the show.",
         "The cast names no school horse. The app would enter a rider on no horse or on another horse of the "
         "barn; the seed enters riders on their own horses, so this is the seed's choice, not the app's limit."),
+    Gap((5,), "A child the app bands under 13 has no lessons, and their profile carries no age band.",
+        "The staff route for a rider's profile refuses the under-13 band (422), so the profile is made with none, "
+        "and the lesson route's guardian gate refuses a minor whose band it cannot read "
+        "(core/minor_safety.guardian_minor_workflow_gate). The seed sends the file's age, no date of birth and never "
+        "another age. The child still gets a rider record, and the run says so for each such child."),
     Gap((6,), "No AI proposal awaits review.",
         "A lesson change proposal needs a draft job, and a draft job is made only by a live call to the model "
         "provider, which the seed never makes and never writes around. The automation drafts are templates, not "

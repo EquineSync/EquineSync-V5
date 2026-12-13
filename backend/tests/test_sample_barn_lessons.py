@@ -148,9 +148,10 @@ def _own_horse(cast, person):
 
 
 def _show_pairs(cast):
-    """Every adult who rides, on each horse the file gives them, in the file's order."""
+    """Every adult who rides, on each horse the file gives them, in the file's order: the first
+    ``show.MOST_ENTRIES`` of them, as many as one trip carries and one waiting."""
     return [(person, horse) for person in cast.riders() if person.role != "minor_rider"
-            for horse in cast.horses if horse.owner == person.key]
+            for horse in cast.horses if horse.owner == person.key][:show.MOST_ENTRIES]
 
 
 def _users(database):

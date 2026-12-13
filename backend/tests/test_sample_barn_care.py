@@ -186,7 +186,9 @@ def seeded(app_client, mongo_client):
             left = SimpleNamespace(
                 report=second, cast=bare_cast, problems=bare_problems, updates=_tagged(database, "owner_updates"),
                 moves=_tagged(database, MOVES), horses=_tagged(database, "horses"),
-                templates=_tagged(database, "feed_templates"), turnout=_turnout(bare_hands, bare_cast))
+                templates=_tagged(database, "feed_templates"), turnout=_turnout(bare_hands, bare_cast),
+                riders=_tagged(database, "riders"), lessons=_tagged(database, "lessons"),
+                openings=_tagged(database, "lesson_openings"), events=_tagged(database, "training_events"))
             yield SimpleNamespace(database=database, before=before, env=env, anchor=anchor, first=seen, bare=left)
         finally:
             running.remove(database, env)
@@ -561,6 +563,14 @@ def test_with_every_part_null_no_update_is_held_and_no_horse_is_for_sale(seeded)
     assert {row["status"] for row in seeded.bare.updates} == {"published"}
     assert seeded.bare.moves == []
     assert not [row for row in seeded.bare.horses if (row.get("listing") or {}).get("state") == sale.LISTING]
+
+
+def test_with_every_part_null_each_rider_has_a_record_and_no_lesson_opening_or_show_is_made(seeded):
+    """The trainer who teaches is a part. Left out, the lessons pack books no lesson, the group pack publishes no
+    opening and the show pack builds no event; every person who rides still has a rider record."""
+    assert seeded.bare.cast.part_person(casting.LESSON_TRAINER) is None
+    assert len(seeded.bare.riders) == len(seeded.bare.cast.riders()) > 0
+    assert seeded.bare.lessons == [] and seeded.bare.openings == [] and seeded.bare.events == []
 
 
 def test_with_every_part_null_the_turnout_and_the_feeds_are_the_seeds_own_filler(seeded):

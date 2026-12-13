@@ -253,8 +253,9 @@ def test_every_sample_person_has_mail_push_and_text_notices_off(seeded):
 def test_the_owner_digests_have_something_to_say_and_mail_no_sample_person(seeded, monkeypatch):
     """A server on the target runs the owner daily digest and the weekly recap on its own schedule, over the barn the
     seed left. With the app's owner-update email on, the daily digest has something for a sample owner (the owner
-    updates the seed published among it), and every pass, daily and weekly, holds it by that person's own Email and
-    digest switches, which the seed turned off. Nothing is mailed and nothing is stored. The report names both jobs."""
+    updates the seed published among it) and so does the weekly recap, and every pass, daily and weekly, holds each
+    of them by that person's own Email and digest switches, which the seed turned off. Nothing is mailed and no row
+    is added. The report names both jobs."""
     import owner_digest
     from core.db import db as app_db
     from core.minor_communication import HELD_SWITCHED_OFF
@@ -273,14 +274,20 @@ def test_the_owner_digests_have_something_to_say_and_mail_no_sample_person(seede
     async def passes():
         mailer = {"send": send}
         said = {owner: await owner_digest.send_digest_to_owner(app_db, mailer, owner, dry_run=True) for owner in owners}
+        recap = {owner: await owner_digest.send_weekly_recap_to_owner(app_db, mailer, owner, dry_run=True)
+                 for owner in owners}
         daily = await owner_digest.run_daily_digest_pass(app_db, mailer)
         weekly = await owner_digest.run_weekly_recap_pass(app_db, mailer)
         held = {owner: await owner_digest.send_digest_to_owner(app_db, mailer, owner, recurring=True)
                 for owner in owners}
-        return said, daily, weekly, held
+        held_weekly = {owner: await owner_digest.send_weekly_recap_to_owner(app_db, mailer, owner, recurring=True)
+                       for owner in owners}
+        return said, recap, daily, weekly, held, held_weekly
 
-    with tags.tagging(seeded.database.name) as tally:     # anything a pass stored would be counted here
-        said, daily, weekly, held = seeded.client.portal.call(passes)
+    # Counts every row the passes insert and every write that reaches a row the seed did not tag. A write to one of
+    # the seed's own rows is not counted; a pass that mailed would log the send, and ``letters`` shows none was sent.
+    with tags.tagging(seeded.database.name) as tally:
+        said, recap, daily, weekly, held, held_weekly = seeded.client.portal.call(passes)
     assert letters == [] and daily["sent"] == 0 and weekly["sent"] == 0
     assert tally.tagged == {} and tally.foreign == {}
     with_something = [owner for owner, answer in said.items() if answer["reason"] == "dry_run"]
@@ -288,8 +295,46 @@ def test_the_owner_digests_have_something_to_say_and_mail_no_sample_person(seede
         "the daily digest had no owner update for any sample owner, so this shows nothing")
     for owner in with_something:
         assert held[owner]["sent"] is False and held[owner]["reason"] == HELD_SWITCHED_OFF
+    weekly_something = [owner for owner, answer in recap.items() if answer["reason"] == "dry_run"]
+    assert weekly_something, "the weekly recap had nothing for any sample owner, so this shows nothing"
+    for owner in weekly_something:
+        assert held_weekly[owner]["sent"] is False and held_weekly[owner]["reason"] == HELD_SWITCHED_OFF
     for report in (seeded.first, seeded.second):
         assert sends.SCHEDULED_JOBS in report.lines()
+
+
+def test_the_auto_nudge_would_mail_each_invited_barn_manager_and_no_switch_of_theirs_holds_it(seeded):
+    """A server on the target runs the auto-nudge every day (``core/lifespan``, off with DISABLE_AUTO_NUDGES). It
+    mails each person whose setup record is not complete once it has been untouched for three days, and the app
+    starts such a record for a barn manager who accepts an invitation (``routes/invites.py``). For an adult the
+    nudge goes to their own address whatever their Email switch says (``minor_communication.notice_addresses``).
+    Read only: the candidates are asked for as if three days had passed, and nobody is mailed."""
+    import server
+    from core.db import db as app_db
+    from core.minor_communication import notice_addresses
+
+    candidates = server._reports_router._reports_helpers["nudge_candidates"]
+    sample = {row["id"]: row for row in seeded.database.users.find(tags.TAG_FILTER, {"_id": 0, "id": 1, "email": 1})}
+
+    async def read():
+        found = [row for row in await candidates(0, None, 24) if row["user_id"] in sample]
+        routed = {row["user_id"]: await notice_addresses(
+                      app_db, user_id=row["user_id"], address=row["email"], template="onboarding_nudge",
+                      source={"kind": "onboarding_nudge", "id": row["user_id"]})
+                  for row in found}
+        return found, routed
+
+    with tags.tagging(seeded.database.name) as tally:
+        found, routed = seeded.client.portal.call(read)
+    assert tally.tagged == {} and tally.foreign == {}
+    managers = {person.email.lower() for person in seeded.cast.sign_ins() if person.role == "barn_manager"}
+    assert managers and {row["email"].lower() for row in found} == managers
+    for row in found:
+        preferences = seeded.database.notification_preferences.find_one({"user_id": row["user_id"]}, {"_id": 0})
+        assert preferences["email_enabled"] is False
+        assert [delivery["address"] for delivery in routed[row["user_id"]]["deliveries"]] == [row["email"]]
+    for report in (seeded.first, seeded.second):
+        assert sends.SCHEDULED_JOBS in report.lines() and "DISABLE_AUTO_NUDGES" in sends.SCHEDULED_JOBS
 
 
 def test_the_look_alike_notice_was_left_alone(seeded):
