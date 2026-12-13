@@ -144,8 +144,8 @@ test.each([
   [409, "Only a submitted version is decided."],
   [409, "The listing is restricted, withdrawn, or changed meanwhile; reload it."],
   [409, "The provider's account is not a current provider account."],
-  [404, "Version not found"],
-  [404, "Listing not found"],
+  [404, "Version not found."],
+  [404, "Listing not found."],
 ])("a decision refused because things changed (%i %s) reads the queue again, and keeps the answer while the version is still listed", async (status, detail) => {
   api.post.mockRejectedValueOnce({ response: { status, data: { detail } } });
   show();
@@ -202,7 +202,7 @@ test("a decision that meets the switch turned off says the directory is off, in 
   expect(screen.queryByTestId("admin-directory-listing-tools")).toBeNull();
 });
 
-test.each([[409, "Only a submitted version is decided."], [404, "Version not found"]])(
+test.each([[409, "Only a submitted version is decided."], [404, "Version not found."]])(
   "a refused decision (%i) keeps its words when the queue read again no longer holds the version", async (status, detail) => {
     api.post.mockRejectedValueOnce({ response: { status, data: { detail } } });
     show();
