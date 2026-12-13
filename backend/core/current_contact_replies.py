@@ -13,7 +13,7 @@ A tie is any one of these, read now:
    already holds for them.
 3. **A guardian link**, as the minor rules resolve it now (``core.minor_communication.resolve_minor_recipients``): the
    sender's own current guardian, or a minor the sender currently guards. A guardian those rules add for a minor on the
-   message counts alongside that minor, once the minor is tied.
+   message counts alongside that minor, once the minor is tied, unless the guardian is recorded as a known minor.
 
 This reads who holds the relation, not what a fresh compose would offer: nothing here drops someone routed through a
 guardian. The minor rules and the block check run where they always have, in the send itself. A read that fails is
@@ -32,6 +32,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 from core import comms_features
 
 logger = logging.getLogger(__name__)
+KNOWN_MINOR = frozenset({"under_13", "minor_13_to_17"})   # core.minor_safety's two minor statuses
 
 
 def enabled() -> bool:
@@ -56,14 +57,18 @@ async def untied(db, sender: Dict[str, Any], others: Iterable[Optional[str]], ba
 
 def _log_not_stored(sender: Dict[str, Any], failure: BaseException) -> None:
     """As compose_message logs a failure before its commit, never its text (a database error's can carry key values and
-    host names): a database error by class, code and labels as a warning; anything else, a fault, as an error with
-    where it was raised, so it doesn't pass for the database's."""
+    host names): a database-side failure (the database's own error, bson's, or provider access's 503 when its read
+    failed) by class, code and labels as a warning; anything else, a fault, as an error with where it was raised, so it
+    doesn't pass for the database's."""
+    from bson.errors import BSONError
+    from fastapi import HTTPException
     from pymongo.errors import PyMongoError
     from core.provider_messaging import _LOGGED_LABELS, _raised_at
-    if isinstance(failure, PyMongoError):
+    if isinstance(failure, (PyMongoError, BSONError, HTTPException)):
         labels = [label for label in _LOGGED_LABELS if getattr(failure, "has_error_label", lambda _l: False)(label)]
+        code = failure.status_code if isinstance(failure, HTTPException) else getattr(failure, "code", None)
         logger.warning("reply tie read for sender %s not stored: %s code=%s labels=%s", sender.get("id"),
-                       type(failure).__name__, getattr(failure, "code", None), labels)
+                       type(failure).__name__, code, labels)
     else:
         logger.error("reply tie read for sender %s not stored: %s raised at %s", sender.get("id"),
                      type(failure).__name__, _raised_at(failure))
@@ -83,11 +88,12 @@ async def _untied(db, sender: Dict[str, Any], others: Iterable[Optional[str]], b
     left -= _guardian_links(me, minors)
     if left:
         left -= await _on_a_shared_horse(db, sender, left, barn_id)
-    # A tied minor's guardian comes along with them: only a tied minor brings anyone, and never another minor. Odd
-    # guardian data (a minor recorded as their own guardian, or as another named minor's) never ties a minor who has
-    # no tie of their own.
+    # A tied minor's guardian, as the minor rules add them, comes along with them. Only a tied minor brings anyone, and
+    # never someone recorded as a known minor (odd guardian data: a minor as their own guardian, or another named
+    # minor's); a guardian whose own age isn't on file is still one the rules add, and counts.
+    known_minors = {uid for uid, row in minors.items() if row.get("minor_status") in KNOWN_MINOR}
     left -= {guardian for uid, row in minors.items() if uid != me and uid not in left
-             for guardian in row.get("guardian_user_ids") or [] if guardian not in minors}
+             for guardian in row.get("guardian_user_ids") or [] if guardian not in known_minors}
     return left
 
 

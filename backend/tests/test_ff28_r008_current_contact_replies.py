@@ -538,14 +538,23 @@ def test_a_refusal_raised_inside_a_tie_read_stays_a_refusal(on_mongo, switched, 
 
 
 @pytest.mark.parametrize("failure,level,said", [
-    ("database", "WARNING", "AutoReconnect code=None labels=[]"),
-    ("fault", "ERROR", "TypeError raised at "),
+    ("database", "WARNING", r"AutoReconnect code=None labels=\[\]$"),
+    ("labelled", "WARNING", r"OperationFailure code=91 labels=\['RetryableWriteError'\]$"),
+    ("provider_access", "WARNING", r"HTTPException code=503 labels=\[\]$"),
+    ("fault", "ERROR", r"TypeError raised at \S+\.py:\d+"),
 ])
 def test_a_failed_tie_read_is_logged_by_class_never_by_its_text(on_mongo, switched, monkeypatch, caplog, failure, level, said):  # noqa: F811
+    """A database-side failure (the database, or provider access's own 503 on a failed read) is a warning with its
+    class, code and labels; anything else is a fault, an error with where it was raised. Never the text, nor a trace."""
     import logging
-    from pymongo.errors import AutoReconnect
+    import re
+    from fastapi import HTTPException
+    from pymongo.errors import AutoReconnect, OperationFailure
     switched(ON)
     raised = {"database": AutoReconnect("db-7.internal:27017 holds owner-2's key"),
+              "labelled": OperationFailure("db-7.internal:27017 holds owner-2's key", code=91,
+                                           details={"errorLabels": ["RetryableWriteError"]}),
+              "provider_access": HTTPException(503, "db-7.internal:27017 holds owner-2's key"),
               "fault": TypeError("owner-2's horse ids won't sort")}[failure]
 
     async def scenario(db, as_, seed, audits):
@@ -555,6 +564,24 @@ def test_a_failed_tie_read_is_logged_by_class_never_by_its_text(on_mongo, switch
             response = await send(as_("owner-1"), "owner-2", request_id="send-000013")
         assert response.status_code == 503
         [record] = [r for r in caplog.records if r.name == "core.current_contact_replies"]
-        assert record.levelname == level and said in record.getMessage(), record.getMessage()
-        assert "db-7.internal" not in record.getMessage() and "won't sort" not in record.getMessage()
+        assert record.levelname == level and re.search(said, record.getMessage()), record.getMessage()
+        assert "db-7.internal" not in caplog.text and "won't sort" not in caplog.text
+        assert record.exc_info is None
+    on_mongo(scenario)
+
+
+
+# --- review 4 -------------------------------------------------------------------------------------------------------
+
+def test_a_guardian_of_unknown_age_still_comes_along_with_the_tied_minor(on_mongo, switched):  # noqa: F811
+    """Only a guardian recorded as a known minor is left out. One whose own age isn't on file is still a guardian the
+    minor rules add, so they count alongside the minor, as the lead's rule says."""
+    switched("message_corrections,current_contact_replies")
+
+    async def scenario(db, as_, seed, audits):
+        await co_own(db, "h-1", "kid-1")
+        await db.student_profiles.insert_one({"id": "sp-mom", "barn_id": BARN, "user_id": "mom-1", "minor_status": "unknown"})
+        from core.current_contact_replies import untied
+        owner = next(u for u in seed["users"] if u["id"] == "owner-1")
+        assert await untied(db, owner, {"kid-1", "mom-1"}, BARN) == set()
     on_mongo(scenario)
