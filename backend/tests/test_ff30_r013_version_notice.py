@@ -42,16 +42,18 @@ def test_a_newer_version_is_named_and_the_copy_sent_is_still_what_is_shown(on_mo
         assert len(ds.created) == 1
         sent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         created, lookups = list(ds.created), list(ds.lookups)
-        # DocuSign's other outward calls, recorded from here on: a void, the sign-in every call starts with, and any
-        # HTTP through requests, which every DocuSign module uses (core/docusign_envelopes, core/document_signing,
-        # core/docusign_signed_copies): every verb and every Session goes through Session.request. document_signing
-        # signs its own JWT first, which this harness's placeholder key can't, so that step is stubbed and its sign-in
-        # reaches the recorder.
+        # DocuSign's other outward calls, recorded from here on: a void, any sign-in, and any HTTP through requests,
+        # which every DocuSign module uses (core/docusign_envelopes, core/document_signing,
+        # core/docusign_signed_copies): every verb, every Session and a prepared request alike leave through
+        # Session.send. document_signing signs its own JWT first, which this harness's placeholder key can't: that
+        # step is recorded as a sign-in, so its HTTP reaches the recorder too.
         voids, sign_ins, http = [], [], []
         monkeypatch.setattr(envelopes, "void_envelope", lambda *a, **k: voids.append(a) or "voided")
         monkeypatch.setattr(envelopes, "access_token", lambda *a, **k: sign_ins.append(a) or "token")
-        monkeypatch.setattr(requests.Session, "request", lambda self, method, url, *a, **k: http.append((method, url)))
-        monkeypatch.setattr(document_signing, "build_docusign_jwt_assertion", lambda *a, **k: "assertion")
+        monkeypatch.setattr(requests.Session, "send",
+                            lambda self, prepared, **k: http.append((prepared.method, prepared.url)))
+        monkeypatch.setattr(document_signing, "build_docusign_jwt_assertion",
+                            lambda *a, **k: sign_ins.append(a) or "assertion")
         await newer_version(db)
         for _ in range(2):   # read, and read again on reopening
             body = (await as_person(db, "owner", path=sent_text())).json()
