@@ -456,3 +456,20 @@ def test_a_legacy_account_with_no_barn_stored_is_read_in_the_primary_barn(run, s
         assert await receipts._role_here(db, {"subject_user_id": "legacy", "barn_id": PRIMARY_BARN_ID}) == "horse_owner"
         assert await receipts._role_here(db, {"subject_user_id": "legacy", "barn_id": BARN}) is None
     run(scenario)
+
+
+def test_a_legacy_account_is_read_with_the_role_it_signs_in_with_not_a_membership_row_in_its_own_barn(run):
+    """Review 5: with no barn stored, a primary-barn membership row is a row in its own home barn, which signing in passes
+    over for the home role (core/active_barn). So a barn manager there is read as a barn manager, who can't open My
+    Documents, never as the horse owner a stray row says."""
+    from core import acknowledgement_receipts as receipts
+    from core.tenancy import PRIMARY_BARN_ID
+
+    async def scenario(db, api):
+        await db.users.insert_one({"id": "legacy-mgr", "role": "barn_manager", "full_name": "Lee Manager",
+                                   "email": "lm@example.test", "account_status": "active", "minor_status": "adult"})
+        await db.account_memberships.insert_one({"user_id": "legacy-mgr", "barn_id": PRIMARY_BARN_ID, "account_id": PRIMARY_BARN_ID,
+                                                 "role": "horse_owner", "membership_status": "active",
+                                                 "account_type": "facility", "role_status": "active"})
+        assert await receipts._role_here(db, {"subject_user_id": "legacy-mgr", "barn_id": PRIMARY_BARN_ID}) == "barn_manager"
+    run(scenario)

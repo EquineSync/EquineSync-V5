@@ -31,6 +31,8 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   const [answered, setAnswered] = useState(false);
   const [focusOn, setFocusOn] = useState(null);
   const statusLine = useRef(null);
+  // Focus moves once, when this person's own answer lands, never again when a later reload changes the card.
+  const focusOnAnswer = useRef(false);
   const reasonBox = useRef(null);
   const refuseButton = useRef(null);
   // This person's own answer, once given here, says where it stands even before (or without) the list reloading. An
@@ -70,6 +72,7 @@ export default function AcknowledgementPane({ doc, onDecided }) {
       const { data } = await (scope ? api.post(url, body, scope) : api.post(url, body));
       setText(current => ({ ...current, receipt: data.receipt }));
       setRefusing(false);
+      focusOnAnswer.current = true;
       setAnswered(true);
       await onDecided?.();
     } catch (err) {
@@ -77,15 +80,18 @@ export default function AcknowledgementPane({ doc, onDecided }) {
       // Answered elsewhere (another tab): reload, so where it stands is shown and the choice isn't offered again.
       if (err?.response?.data?.detail?.code === "acknowledgement_already_decided") {
         // Read its own record again for the answer given, so where it stands is shown even if the list can't reload.
-        setText(current => ({ ...current, receipt: current.receipt || { decision: "elsewhere" } }));
         try {
           const { data } = await (scope ? api.get(url, scope) : api.get(url));
           if (data?.receipt) setText(data);
         } catch {
           // the list reload below may still say
         }
-        setAnswered(true);
         await onDecided?.();
+        // Only once the list has answered or failed: with no answer read anywhere, it says it was answered elsewhere
+        // (never still offered), and never while the list could still say what the answer was.
+        setText(current => ({ ...current, receipt: current.receipt || { decision: "elsewhere" } }));
+        focusOnAnswer.current = true;
+        setAnswered(true);
       }
     } finally {
       setBusy(false);
@@ -94,7 +100,10 @@ export default function AcknowledgementPane({ doc, onDecided }) {
 
   // The buttons go once it is answered, so focus moves to the line saying where it now stands.
   useEffect(() => {
-    if (answered && state !== "offered") statusLine.current?.focus();
+    if (answered && state !== "offered" && focusOnAnswer.current) {
+      focusOnAnswer.current = false;
+      statusLine.current?.focus();
+    }
   }, [answered, state]);
   // Refuse opens the reason, and Cancel goes back: focus follows, so it isn't left on a button that went.
   useEffect(() => {

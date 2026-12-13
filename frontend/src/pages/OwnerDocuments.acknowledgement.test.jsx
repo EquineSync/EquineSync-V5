@@ -200,3 +200,57 @@ test("answered elsewhere, its own record unreadable but the list reloaded: the l
   expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
   expect(within(card()).queryByText(/already answered/)).toBeNull();
 });
+
+// Review 5: while the list is still reloading after a 409, nothing claims it needs a Refresh; once the list answers,
+// focus lands once, on where it really stands.
+test("answered elsewhere, its own record unreadable: it never says to refresh while the list is still reloading", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "acknowledgement_already_decided",
+    message: "You've already responded to this acknowledgement." } } } });
+  let answerList;
+  api.get.mockImplementation(url => url === "/owner-portal/documents"
+    ? new Promise(resolve => { answerList = resolve; }) : Promise.reject(new Error("Network Error")));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(within(card()).queryByText(/already answered/)).toBeNull();
+  expect(within(card()).queryByText(/You accepted/)).toBeNull();
+  await act(async () => { answerList({ data: { documents: [doc("accepted")], live_signing_enabled: false } }); });
+  expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
+  expect(within(card()).queryByText(/already answered/)).toBeNull();
+});
+
+// Review 5: a card moves focus once, when this person answers it, never again when a later reload changes it.
+test("a card answered earlier never takes focus back when another card's answer reloads the list", async () => {
+  const second = { ...doc("offered"), id: "r2", display_name: "Barn rules" };
+  listed = [doc("offered"), second];
+  api.get.mockImplementation(url => {
+    if (url === "/owner-portal/documents") return Promise.resolve({ data: { documents: listed, live_signing_enabled: false } });
+    if (url.endsWith("/acknowledgement")) return Promise.resolve({ data: offered(null) });
+    return Promise.reject(new Error(`unexpected ${url}`));
+  });
+  await show();
+  const [firstRead, secondRead] = screen.getAllByRole("button", { name: "Read the acknowledgement" });
+  await act(async () => { fireEvent.click(firstRead); });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "acknowledgement_already_decided",
+    message: "You've already responded to this acknowledgement." } } } });
+  const failing = api.get.getMockImplementation();
+  api.get.mockImplementation(() => Promise.reject(new Error("Network Error")));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  const firstCard = screen.getByTestId("owner-document-card-r1");
+  expect(within(firstCard).getByText("You've already answered this acknowledgement. Refresh to see your answer.")).toHaveFocus();
+  api.get.mockImplementation(failing);
+  await act(async () => { fireEvent.click(secondRead); });
+  api.post.mockResolvedValueOnce({ data: { request_id: "r2", receipt: { decision: "accept", version: 1 } } });
+  let answerList;
+  api.get.mockImplementation(url => url === "/owner-portal/documents" ? new Promise(resolve => { answerList = resolve; })
+    : Promise.reject(new Error(`unexpected ${url}`)));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  const secondCard = screen.getByTestId("owner-document-card-r2");
+  expect(within(secondCard).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
+  // The list then answers, and the first card learns its answer too, but focus stays where this person is.
+  await act(async () => { answerList({ data: { documents: [doc("accepted"),
+    { ...second, status: "completed", acknowledgement: { state: "accepted", version: 1 } }], live_signing_enabled: false } }); });
+  expect(within(firstCard).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toBeInTheDocument();
+  expect(within(secondCard).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
+});
