@@ -222,6 +222,7 @@
         ]
       },
       "hooves": {
+        "shod": "all",
         "shoes": "Shod all round",
         "farrier_weeks": 6
       },
@@ -266,6 +267,7 @@
         ]
       },
       "hooves": {
+        "shod": "front",
         "shoes": "Front shoes only",
         "farrier_weeks": 6,
         "note": "Stands better with a hay net",
@@ -329,6 +331,7 @@
         "with": []
       },
       "hooves": {
+        "shod": "none",
         "shoes": "Barefoot",
         "farrier_weeks": 8,
         "note": "Trim only"
@@ -479,6 +482,7 @@
         ]
       },
       "hooves": {
+        "shod": "all",
         "shoes": "Shod all round, pads in front",
         "farrier_weeks": 5
       },
@@ -523,8 +527,10 @@
         ]
       },
       "hooves": {
+        "shod": "none",
         "shoes": "Barefoot",
-        "farrier_weeks": 7
+        "farrier_weeks": 7,
+        "farrier_weeks_made_up": true
       },
       "care_quirk": "Stall chain goes up at feeding time"
     },
@@ -668,7 +674,7 @@
     "held_update_horse": "Vesper",
     "kept_apart": [
       "Beacon",
-      "Vesper"
+      "Juniper Moon"
     ],
     "special_feed_horse": "Cinder"
   },

@@ -25,10 +25,12 @@ from scripts.sample_barn.packs import Switch
 
 
 #: Which horses a read's ``{horse}`` stands for: every horse the signed-in
-#: person can list, each horse of the owner who signs in, or (any other
-#: word) the horse the cast names for that part.
+#: person can list, each horse of the owner who signs in, each horse the
+#: cast gives a care quirk, or (any other word) the horse the cast names for
+#: that part.
 EVERY_HORSE = "every"
 OWN_HORSES = "own"
+QUIRK_HORSES = "with a care quirk"
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,8 @@ PENDING_MINIMUM = 3
 HELD_UPDATE_HORSE = "held_update_horse"
 SALE_HORSE = "sale_horse"
 PASSPORT_SWITCH = Switch("HLC_FEATURES", "passport_projection")
+#: The app mounts a horse's staff notes, where a care quirk is kept, only where this is on.
+STAFF_NOTES_SWITCH = Switch("CARE_STAFF_NOTES_ENABLED")
 #: The switch the facility map's reads sit behind.
 LOCATIONS_SWITCH = Switch("FACILITY_FEATURES", "locations")
 
@@ -119,6 +123,9 @@ SCREENS: Tuple[Screen, ...] = (
         Read("horse_owner", "/horse-ledger/{horse}/owner-summary", horses=OWN_HORSES, present=("summary_cards",)),
         Read("horse_owner", "/horses/{horse}/passport", horses=OWN_HORSES, present=("fields.name.value",),
              needs=(PASSPORT_SWITCH,)),
+        # The staff notes on the ledger's care tab: each horse the cast gives a care quirk has its note.
+        Read("barn_manager", "/horses/{horse}/staff-notes", horses=QUIRK_HORSES, present=("items.0.text",),
+             needs=(STAFF_NOTES_SWITCH,)),
     )),
     Screen(5, "Lesson calendar and show entries", "a week of lessons, some full, one waitlisted, packages with "
                                                   "credits, a show with entries, ride times, hauling and costs"),
@@ -239,6 +246,11 @@ def _horse_ids(session, cast, read: Read) -> Tuple[List[str], Optional[str]]:
     if read.horses == EVERY_HORSE:
         ids = [row.get("id") for row in rows if row.get("id")]
         return ids, None if ids else "the person can list no horse"
+    if read.horses == QUIRK_HORSES:
+        names = {horse.name for horse in cast.horses if horse.care_quirk}
+        ids = [row.get("id") for row in rows if row.get("name") in names and row.get("id")]
+        # A cast with no care quirk has nothing to read here, and that is not a problem.
+        return ids, None if len(ids) == len(names) else "a horse with a care quirk is not among the person's horses"
     horse = cast.part_horse(read.horses)
     if horse is None:
         return [], f"the cast names no horse for the part {read.horses}"
@@ -248,7 +260,7 @@ def _horse_ids(session, cast, read: Read) -> Tuple[List[str], Optional[str]]:
 
 def needed_part(read: Read) -> str:
     """The cast's part ``read`` depends on, or the empty text."""
-    return read.part or (read.horses if read.horses not in ("", EVERY_HORSE, OWN_HORSES) else "")
+    return read.part or (read.horses if read.horses not in ("", EVERY_HORSE, OWN_HORSES, QUIRK_HORSES) else "")
 
 
 def reads_left_out(reads: Iterable[Tuple[str, Read]], cast) -> List[str]:

@@ -295,6 +295,8 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
                 if off or missing:
                     report.off[pack.NAME] = [str(switch) for switch in off] + [f"pack {name}" for name in missing]
                     report.rows_off.extend(row for row in pack.ROWS if row not in report.rows_off)
+                    for line in getattr(pack, "not_built", lambda cast: [])(cast):
+                        run.note(line)
                     continue
                 pack.build(run)
                 report.built.append(pack.NAME)

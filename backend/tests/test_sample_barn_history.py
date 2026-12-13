@@ -36,6 +36,18 @@ def horses():
     return len(json.loads(FIXTURE.read_text(encoding="utf-8"))["horses"])
 
 
+@pytest.fixture(scope="module")
+def herd():
+    """The fixture's horses, built: some carry ``hooves`` and most do not."""
+    built = cast.load(FIXTURE).horses
+    assert [horse for horse in built if horse.hooves] and [horse for horse in built if not horse.hooves]
+    return built
+
+
+#: Every interval the cast may give, in days: a week to the longest.
+CYCLES = [weeks * history.DAYS_A_WEEK for weeks in range(1, cast.MAX_FARRIER_WEEKS + 1)]
+
+
 # ---- the vet's work ---------------------------------------------------------------------------------------
 
 def test_the_vets_calendar_starts_where_the_barns_history_starts():
@@ -85,6 +97,91 @@ def test_the_next_farrier_day_is_one_cycle_after_the_latest_and_is_still_to_come
         coming = history.next_farrier_day(anchor, index)
         assert coming - latest == dt.timedelta(days=history.FARRIER_CYCLE_DAYS)
         assert coming > anchor.day()
+
+
+def test_a_horse_the_cast_says_nothing_about_keeps_the_seeds_eight_weeks(herd):
+    plain = [horse for horse in herd if not horse.hooves]
+    assert {history.cycle_days(horse) for horse in plain} == {history.FARRIER_CYCLE_DAYS} == {8 * history.DAYS_A_WEEK}
+
+
+def test_a_horse_with_hooves_is_seen_as_often_as_the_cast_says(anchor, herd):
+    for index, horse in enumerate(herd):
+        if not horse.hooves:
+            continue
+        cycle = history.cycle_days(horse)
+        assert cycle == horse.hooves.farrier_weeks * 7
+        offsets = history.farrier_offsets(anchor, index, cycle)
+        assert {later - earlier for earlier, later in zip(offsets, offsets[1:])} == {cycle}, f"horses[{index}]"
+        assert history.next_farrier_day(anchor, index, cycle) - anchor.day(offsets[-1]) == dt.timedelta(days=cycle)
+
+
+def test_whatever_the_interval_the_latest_visit_is_past_and_the_next_is_still_to_come(anchor, horses):
+    """From a week to the longest interval, for a horse at any place in the barn: the visits reach back to the
+    start of the history, none is today, and the next one is after today, so nothing is seeded overdue."""
+    earliest = anchor.offset_of(anchor.history_start())
+    for cycle in CYCLES:
+        for index in range(min(horses, 2 * history.FARRIER_DAYS_A_CYCLE)):
+            offsets = history.farrier_offsets(anchor, index, cycle)
+            assert offsets and offsets == sorted(offsets) and all(earliest <= offset < 0 for offset in offsets)
+            assert -cycle < offsets[-1], "the latest visit is less than one interval back"
+            assert offsets[0] - cycle < earliest, "the first visit is the first that fits"
+            assert history.next_farrier_day(anchor, index, cycle) > anchor.day()
+            assert history.next_farrier_day(anchor, index, cycle) == anchor.day(offsets[-1] + cycle)
+
+
+def test_the_feet_the_app_marks_as_shod_are_the_ones_the_cast_names():
+    assert set(history.SHOES_ON) == set(cast.SHOD) == set(history.OWN_COST)
+    assert history.SHOES_ON["none"] == ()
+    assert history.SHOES_ON["front"] == ("LF", "RF") and history.SHOES_ON["hind"] == ("LH", "RH")
+    assert history.SHOES_ON["all"] == ("LF", "RF", "LH", "RH")
+
+
+def test_the_casts_wording_heads_every_visit_and_its_note_follows_on_the_latest(herd):
+    with_note = without_note = 0
+    for index, horse in enumerate(herd):
+        if not horse.hooves:
+            continue
+        visits = history.farrier_visits(horse, index, 5)
+        assert len(visits) == 5
+        assert {visit.title for visit in visits} == {history.OWN_TITLE} == {"Farrier visit"}
+        assert {visit.shoes_on for visit in visits} == {history.SHOES_ON[horse.hooves.shod]}
+        assert all(visit.notes == horse.hooves.shoes for visit in visits[:-1]), "as written, and nothing after it"
+        latest = visits[-1].notes
+        if horse.hooves.note:
+            with_note += 1
+            assert latest.startswith(horse.hooves.shoes) and latest.endswith(horse.hooves.note)
+            between = latest[len(horse.hooves.shoes):-len(horse.hooves.note)]
+            assert between in (" ", ". "), "the two are joined on one line and neither is changed"
+        else:
+            without_note += 1
+            assert latest == horse.hooves.shoes
+    assert with_note and without_note, "the fixture has a horse with a note and one without"
+
+
+def test_wording_that_ends_a_sentence_is_not_given_a_second_full_stop():
+    assert history._after("Shod in front.", "Stands well") == "Shod in front. Stands well"
+    assert history._after("Shod in front", "Stands well") == "Shod in front. Stands well"
+
+
+def test_nothing_is_read_out_of_the_casts_wording(herd):
+    """Two horses with the same wording and different ``shod`` get the feet ``shod`` names, not the wording's."""
+    index, horse = next((index, horse) for index, horse in enumerate(herd) if horse.hooves)
+    for shod in cast.SHOD:
+        own = cast.Hooves(shod=shod, shoes=horse.hooves.shoes, farrier_weeks=horse.hooves.farrier_weeks)
+        visits = history.farrier_visits(cast.Horse(name="x", owner="x", lives_in="stall", hooves=own), index, 2)
+        assert {visit.shoes_on for visit in visits} == {history.SHOES_ON[shod]}
+        assert {visit.notes for visit in visits} == {horse.hooves.shoes}
+
+
+def test_a_horse_without_hooves_gets_one_of_the_seeds_services_by_its_place(herd):
+    for index, horse in enumerate(herd):
+        if horse.hooves:
+            continue
+        service = history.FARRIER_SERVICES[index % len(history.FARRIER_SERVICES)]
+        visits = history.farrier_visits(horse, index, 4)
+        assert {visit.title for visit in visits} == {service.title}
+        assert [visit.notes for visit in visits] == [service.notes[n % len(service.notes)] for n in range(4)]
+        assert {visit.shoes_on for visit in visits} == {service.shoes_on}
 
 
 def test_a_farrier_visit_is_at_the_same_wall_clock_time_whatever_the_days_length(anchor):

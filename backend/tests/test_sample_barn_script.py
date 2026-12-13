@@ -334,6 +334,8 @@ def test_on_a_target_that_asks_for_payment_first_the_script_stops_names_the_step
 
 SWITCH = "FACILITY_FEATURES"
 LOCATIONS = "locations"
+STAFF_NOTES_SETTING = "CARE_STAFF_NOTES_ENABLED"   # the app mounts its staff-notes routes where this is on
+STAFF_NOTES = "horse_staff_notes"                  # where the app keeps them (core/care_staff_notes)
 
 # Rows that look like sample rows and are not: in the database before the script's seed, and there, unchanged,
 # after its teardown.
@@ -352,7 +354,9 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     """The script itself, start to finish, in processes of its own against a database that holds only rows that
     look like sample rows and are not: it builds the barn without running the app's start-up, its check finds every
     read in order, and its teardown puts every collection back as it was. Once with the packs' one switch off in
-    the process and once with it on.
+    the process and once with it on. The run with the switch on also has the app's staff-notes routes on, mounted
+    by ``server.py`` itself as the script's process starts the app: each care quirk is one staff note. The other
+    run has them off: the quirks are counted, not written, and the run goes on.
 
     Nothing else writes to this database (no test's app is connected to it and the script starts none of the
     app's background jobs), so the comparison of every collection is exact."""
@@ -368,18 +372,29 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     outdoors = [row for row in sheet["horses"] if row["lives_in"] != "stall"]
     assert outdoors, "the fixture has horses that live outdoors"
 
-    code, _, seeded = run_script(["seed", "--cast", str(FIXTURE)], **{SWITCH: switch})
+    quirky = [row for row in sheet["horses"] if row.get("care_quirk")]
+    assert quirky, "the fixture has horses with a care quirk"
+    switches = {SWITCH: switch, STAFF_NOTES_SETTING: "true" if switch else ""}
+
+    code, _, seeded = run_script(["seed", "--cast", str(FIXTURE)], **switches)
     assert code == 0, seeded[-2000:]
     if switch:
-        assert "Packs built: people, grounds, places, herd, outdoors, history, today, updates, sale." in seeded
+        assert "Packs built: people, grounds, places, herd, outdoors, quirks, history, today, updates, sale." in seeded
         assert "Pack not built" not in seeded and "left as gaps by a switch" not in seeded
         assert mongo_db.facility_placements.count_documents({"sample_barn": True}) == len(outdoors)
+        assert "Care quirks not recorded" not in seeded
+        assert sorted(row["text"] for row in mongo_db[STAFF_NOTES].find({"sample_barn": True})) == sorted(
+            row["care_quirk"] for row in quirky)
     else:
         assert "Packs built: people, grounds, herd, history, today, updates, sale." in seeded
         for pack in ("places", "outdoors"):
             assert f"Pack not built (gap): {pack}: off or missing in this environment: {SWITCH}={LOCATIONS}" in seeded
         assert "Screen rows left as gaps by a switch: 12." in seeded
         assert "facility_placements" not in mongo_db.list_collection_names()
+        assert f"Pack not built (gap): quirks: off or missing in this environment: {STAFF_NOTES_SETTING}." in seeded
+        assert (f"Care quirks not recorded: staff notes are off on this target ({STAFF_NOTES_SETTING}): "
+                f"{len(quirky)} of {len(sheet['horses'])} horses carry one.") in seeded
+        assert STAFF_NOTES not in mongo_db.list_collection_names()
     assert "waiting for approval" not in seeded
     assert "Sent: nothing." in seeded and "Outbound requests refused: 0." in seeded
     assert "Ran with APP_ENV test." in seeded
@@ -391,7 +406,7 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     # The app's start-up was not run: it is what provisions the plan catalog.
     assert mongo_db.subscription_plans.count_documents({}) == 0
 
-    code, _, checked = run_script(["check", "--cast", str(FIXTURE)], **{SWITCH: switch})
+    code, _, checked = run_script(["check", "--cast", str(FIXTURE)], **switches)
     assert code == 0 and "Every read answered and held what its screen shows." in checked, checked[-2000:]
     assert f"and where {len(outdoors)} horses that live outdoors are shown." in checked
     assert "behind rows 1, 2, 3, 4, 12 and the homes of" in checked

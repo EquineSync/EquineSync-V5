@@ -38,9 +38,10 @@ turnout puts two kept-apart horses in one place at one time is refused
 before any write (``cast.check``).
 
 What else some horses carry: ``personality`` and ``nicknames`` have no field
-in the app and are a listed gap; ``hooves`` and ``care_quirk`` are used by
-the packs that build the farrier's visits and the horse's care profile. The
-run says so for each (``NOT_HELD``, ``NOT_YET``).
+in the app and are a listed gap, and the run says so (``NOT_HELD``).
+``hooves`` is read by the ``history`` pack, which builds the farrier's
+visits, and ``care_quirk`` by the ``quirks`` pack, which writes it as a
+staff note where the app has that route mounted.
 """
 from __future__ import annotations
 
@@ -62,11 +63,9 @@ NEEDS = ("people", "grounds")
 #: The cast's way of saying a value is not settled yet.
 TO_CONFIRM = "(to confirm)"
 
-#: What the run says of the fields some horses carry that this pack does not record. Never dropped silently.
+#: What the run says of the fields some horses carry that the app cannot hold. Never dropped silently.
 NOT_HELD = ("A horse's personality and nicknames are not recorded: the app has one barn name for a horse and no "
             "field for further nicknames or for a personality.")
-NOT_YET = ("A horse's hooves (shoes, farrier interval, note) and care quirk are checked and not recorded by the "
-           "packs built so far: they are used where the farrier's visits and the horse's care profile are built.")
 
 #: The reason an identity correction gives for a value the add-a-horse form has no field for.
 SEX_REASON = "Recorded from the horse's arrival paperwork"
@@ -279,8 +278,6 @@ def build(run) -> None:
             run.note("Markings are not recorded: the app has no route that writes a horse's markings.")
         if horse.personality or horse.nicknames:
             run.note(NOT_HELD)
-        if horse.hooves is not None or horse.care_quirk:
-            run.note(NOT_YET)
 
         if stalled:
             keeper.post("/feature-modules/stall-map/records",

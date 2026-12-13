@@ -9,10 +9,15 @@ What the first run stored is read back before the second replaces it. The reads 
 (today's board, row 3) are not made here, because the anchor is pinned on another day; the script's own test seeds
 for today and makes them.
 
+Care quirks are written here with the app's staff-notes routes mounted (``CARE_STAFF_NOTES_ENABLED``). The
+session's app is started without them, so this module mounts them the way ``server.py`` does where the setting is on
+at start-up, and takes them off again. ``test_sample_barn_seed.py`` runs the seed with them off.
+
 People and horses are named by role or by their place in the cast, never by name.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import datetime as dt
 import json
@@ -27,12 +32,14 @@ from scripts.sample_barn import cast as casting
 from scripts.sample_barn import clock, locks, screens, settings, tags, teardown
 from scripts.sample_barn import run as running
 from scripts.sample_barn.driver import Driver
-from scripts.sample_barn.packs import all_packs, herd, history, sale, today, updates
+from scripts.sample_barn.packs import all_packs, herd, history, quirks, sale, today, updates
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
 PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
 LEAP_DAY = dt.date(2028, 2, 29)
-SWITCHES = {"FACILITY_FEATURES": "locations", "HLC_FEATURES": "passport_projection"}
+SWITCHES = {"FACILITY_FEATURES": "locations", "HLC_FEATURES": "passport_projection", quirks.SETTING: "true"}
+STAFF_NOTES = "horse_staff_notes"              # where the app keeps staff notes (core/care_staff_notes)
+NOTES_ROUTE = "/api/horses/{horse_id}/staff-notes"
 ROWS = [2, 4]                                  # row 3 follows the app's clock: see the module's words
 MOVES = "horse_move_requests"                  # where the app keeps a horse's move (core/horse_moves)
 
@@ -50,6 +57,28 @@ def _emptied(database) -> None:
     for name in database.list_collection_names():
         if not name.startswith("system."):
             database[name].delete_many({})
+
+
+@contextlib.contextmanager
+def _staff_notes_mounted(app):
+    """The app with its staff-notes routes, mounted as ``server.py`` mounts them where the setting is on when the
+    app starts. Whatever was added is taken off again, so no other module sees them."""
+    import server
+    from routes.care_staff_notes import build_router
+
+    routes = app.router.routes
+    kept = list(routes)
+    if not any(getattr(route, "path", None) == NOTES_ROUTE for route in kept):
+        app.include_router(build_router(db=server.db, get_current_user=server.get_current_user), prefix="/api",
+                           dependencies=server.PRODUCT_FACILITY_DEPS)
+    try:
+        yield
+    finally:
+        routes[:] = kept
+
+
+def _notes_path(horse_id):
+    return f"/horses/{horse_id}/staff-notes"
 
 
 def _tagged(database, collection, **where):
@@ -81,7 +110,7 @@ def seeded(app_client, mongo_client):
     bare["skit_moments"] = [row for row in bare["skit_moments"] if "part" not in row]
     anchor = clock.Anchor(LEAP_DAY)
 
-    with pytest.MonkeyPatch.context() as patch:
+    with pytest.MonkeyPatch.context() as patch, _staff_notes_mounted(app_client.app):
         for name, value in SWITCHES.items():
             patch.setenv(name, value)
         _emptied(database)
@@ -99,6 +128,9 @@ def seeded(app_client, mongo_client):
                 farrier={name: sorted(str(row["date"])[:10]
                                       for row in _tagged(database, "farrier_history", horse_id=horse_id))
                          for name, horse_id in horse_ids.items()},
+                visits={name: sorted(_tagged(database, "farrier_history", horse_id=horse_id),
+                                     key=lambda row: str(row["date"]))
+                        for name, horse_id in horse_ids.items()},
                 updates=_tagged(database, "owner_updates"), moves=_tagged(database, MOVES),
                 horses=_tagged(database, "horses"), tasks=_tagged(database, "tasks"),
                 templates=_tagged(database, "feed_templates"), turnout=_turnout(hands, cast),
@@ -108,6 +140,9 @@ def seeded(app_client, mongo_client):
                     seen.feeds[person.key] = hands.as_(person.key).get("/owner-updates")
             manager = next(person for person in cast.sign_ins() if person.role == "barn_manager")
             seen.held = hands.as_(manager.key).get("/owner-updates?status=pending_review")
+            seen.notes = _staff_notes(hands, cast, manager, horse_ids, database)
+            seen.everything = {name: list(database[name].find(tags.TAG_FILTER, {"_id": 0}))
+                               for name in database.list_collection_names() if name != STAFF_NOTES}
 
             bare_cast = casting.build(bare)
             second = running.seed(app_client, database, env, bare_cast, anchor)
@@ -122,6 +157,29 @@ def seeded(app_client, mongo_client):
             after = teardown.snapshot(database)
             _emptied(database)
             assert after == before, "the removal left rows behind"
+
+
+def _staff_notes(hands, cast, manager, horse_ids, database):
+    """What the staff-notes routes hold after a seed, read as the manager and as an owner; then the pack built a
+    second time on the same barn and one of its writes sent again, and what is stored after that."""
+    keeper = hands.as_(manager.key)
+    carrying = [horse for horse in cast.horses if horse.care_quirk]
+    read = {horse.name: keeper.get(_notes_path(horse_ids[horse.name]))["items"] for horse in cast.horses}
+    stored = _tagged(database, STAFF_NOTES)
+    owners = {person.key: hands.as_(person.key).request(
+                  "GET", _notes_path(horse_ids[carrying[0].name]), expect=(200, 403, 404)).status_code
+              for person in cast.sign_ins() if person.role == "horse_owner" and hands.signed_in(person.key)}
+    with tags.tagging(database.name):
+        again = running.Run(driver=hands, cast=cast, anchor=None, env={}, database=database,
+                            made={"keeper": manager.key, "horses": dict(horse_ids)})
+        quirks.build(again)
+        sent = carrying[0]
+        resent = keeper.post(_notes_path(horse_ids[sent.name]), {
+            "request_id": quirks.request_id(horse_ids[sent.name], sent.care_quirk), "text": sent.care_quirk})
+    return SimpleNamespace(read=read, stored=stored, owners=owners, again=again.made["quirks"], resent=resent,
+                           stored_after=_tagged(database, STAFF_NOTES),
+                           untagged=database[STAFF_NOTES].count_documents({tags.TAG_FIELD: {"$ne": True}}),
+                           keeper_id=keeper.user_id)
 
 
 def _index(cast, name):
@@ -153,10 +211,88 @@ def test_every_horse_has_its_vet_work_on_the_anchors_days_back_to_the_start_of_t
 
 
 def test_every_horse_has_its_farrier_visits_on_the_anchors_days(seeded):
+    """As often as the cast says for a horse with ``hooves``, every eight weeks for any other."""
     cast, anchor = seeded.first.cast, seeded.anchor
+    assert len({history.cycle_days(horse) for horse in cast.horses}) > 1, "the fixture has more than one interval"
     for index, horse in enumerate(cast.horses):
-        expected = [anchor.day(offset).isoformat() for offset in history.farrier_offsets(anchor, index)]
+        cycle = history.cycle_days(horse)
+        expected = [anchor.day(offset).isoformat() for offset in history.farrier_offsets(anchor, index, cycle)]
         assert seeded.first.farrier[horse.name] == expected, f"horses[{index}]"
+        latest = seeded.first.visits[horse.name][-1]
+        assert latest["next_visit_due"] == history.next_farrier_day(anchor, index, cycle).isoformat()
+        assert latest["next_visit_due"] > anchor.day().isoformat(), "the next visit is still to come"
+        assert all(not row.get("next_visit_due") for row in seeded.first.visits[horse.name][:-1])
+
+
+def test_a_horse_with_hooves_has_the_feet_the_cast_names_and_the_casts_wording_in_every_visit(seeded):
+    cast = seeded.first.cast
+    carrying = [(index, horse) for index, horse in enumerate(cast.horses) if horse.hooves]
+    assert {horse.hooves.shod for _, horse in carrying} >= {"none", "front", "all"}
+    for index, horse in carrying:
+        rows = seeded.first.visits[horse.name]
+        assert rows, f"horses[{index}]"
+        assert [row["shoes_on"] for row in rows] == [list(history.SHOES_ON[horse.hooves.shod])] * len(rows)
+        assert all(row["trim_notes"] == horse.hooves.shoes for row in rows[:-1]), f"horses[{index}]"
+        latest = rows[-1]["trim_notes"]
+        assert latest.startswith(horse.hooves.shoes)
+        assert latest.endswith(horse.hooves.note) if horse.hooves.note else latest == horse.hooves.shoes
+        tasks = [row for row in seeded.first.tasks if row.get("category") == "farrier"
+                 and seeded.first.horse_ids[horse.name] in (row.get("linked_horse_ids") or [])
+                 and row.get("status") == "completed"]
+        assert len(tasks) == len(rows) and {row["title"] for row in tasks} == {history.OWN_TITLE}
+
+
+def test_a_horse_without_hooves_keeps_one_of_the_seeds_services(seeded):
+    cast = seeded.first.cast
+    for index, horse in enumerate(cast.horses):
+        if horse.hooves:
+            continue
+        service = history.FARRIER_SERVICES[index % len(history.FARRIER_SERVICES)]
+        rows = seeded.first.visits[horse.name]
+        assert [row["shoes_on"] for row in rows] == [list(service.shoes_on)] * len(rows), f"horses[{index}]"
+        assert {row["trim_notes"] for row in rows} <= set(service.notes)
+
+
+# ---- care quirks, with the staff-notes routes mounted -----------------------------------------------------
+
+def test_each_care_quirk_is_one_staff_note_in_the_casts_words_written_by_the_manager(seeded):
+    cast, notes = seeded.first.cast, seeded.first.notes
+    carrying = [horse for horse in cast.horses if horse.care_quirk]
+    assert carrying and len(carrying) < len(cast.horses)
+    for index, horse in enumerate(cast.horses):
+        read = notes.read[horse.name]
+        if not horse.care_quirk:
+            assert read == [], f"horses[{index}]"
+            continue
+        assert [note["text"] for note in read] == [horse.care_quirk], f"horses[{index}]"
+        assert read[0]["written_by"]["user_id"] == notes.keeper_id and not read[0]["archived"]
+    assert len(notes.stored) == len(carrying) and notes.untagged == 0, "every note carries the seed's tag"
+    assert seeded.first.report.notes.count(quirks.too_long(1)) == 0
+    assert not [line for line in seeded.first.report.lines() if line.startswith("Care quirks not recorded")]
+
+
+def test_a_second_build_and_a_write_sent_again_add_no_second_note(seeded):
+    notes = seeded.first.notes
+    assert notes.again == {"written": 0, "kept": len(notes.stored), "too_long": 0}
+    assert notes.resent["replayed"] is True
+    assert sorted(row["id"] for row in notes.stored_after) == sorted(row["id"] for row in notes.stored)
+
+
+def test_no_owner_who_signs_in_can_read_a_care_quirk(seeded):
+    """The app keeps staff notes from the owner side. The fixture's horses with a quirk belong to owners the barn
+    keeps on record, who have no account, so the read is made by each owner who does sign in."""
+    notes = seeded.first.notes
+    assert notes.owners, "the fixture has an owner who signs in"
+    assert set(notes.owners.values()) == {404}
+
+
+def test_a_care_quirk_is_written_to_no_care_profile_no_care_item_and_nothing_else(seeded):
+    """Outside the staff notes themselves, no row the seed stored holds a quirk's words."""
+    quirk_words = [horse.care_quirk for horse in seeded.first.cast.horses if horse.care_quirk]
+    assert quirk_words and len(seeded.first.everything) > 10
+    for name, rows in seeded.first.everything.items():
+        dumped = json.dumps(rows, default=str)
+        assert not [words for words in quirk_words if words in dumped], name
 
 
 def test_each_owner_who_signs_in_reads_a_full_feed_of_published_updates(seeded):

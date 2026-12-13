@@ -23,6 +23,9 @@ A pack is a module with:
               either way.
 ``build``     ``build(run)`` builds the pack's rows through the app's own
               routes, as the sample people themselves.
+``not_built`` optional: ``not_built(cast)`` gives what the run's report says
+              of the cast's own words the pack would have recorded, when the
+              pack is not built. Counts only.
 
 ``all_packs`` lists them in the order they are built. A later pack may read what
 an earlier one left in ``run.made``.
@@ -72,7 +75,7 @@ def to_build(env: Mapping[str, str]) -> Tuple:
 
 def all_packs() -> Tuple:
     """Every pack, in build order."""
-    from scripts.sample_barn.packs import (grounds, herd, history, outdoors, people, places, sale, today,
+    from scripts.sample_barn.packs import (grounds, herd, history, outdoors, people, places, quirks, sale, today,
                                            updates)
 
-    return (people, grounds, places, herd, outdoors, history, today, updates, sale)
+    return (people, grounds, places, herd, outdoors, quirks, history, today, updates, sale)

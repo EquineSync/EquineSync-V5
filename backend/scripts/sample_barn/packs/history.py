@@ -12,6 +12,14 @@ Each entry is recorded the way the barn records it:
   is left open in the past. The latest visit names the next one, and the app
   schedules that follow-up itself.
 
+Where the cast says how a horse is shod (its ``hooves``), the visits are that
+horse's own: they come as often as the cast says, the feet the app marks as
+shod are the ones the cast names (``SHOES_ON``), the cast's wording stands at
+the head of each visit's notes as written, and its note follows on the latest
+visit. Nothing is read out of the wording. A horse the cast says nothing
+about keeps the seed's eight weeks and one of the seed's own services, by its
+place in the barn.
+
 The app tells people when a visit is marked done. When the history is in,
 those notices are delivered in the app and each person marks theirs read
 (``POST /notifications/read-all``).
@@ -69,7 +77,8 @@ VET_CALENDAR: Tuple[VetWork, ...] = (
 #: this many days before the calendar's day, by its place in the barn.
 VET_DAYS = 3
 
-#: The farrier comes every eight weeks, on one of four farrier days a cycle.
+#: The farrier comes every eight weeks to a horse the cast says nothing
+#: about, on one of four farrier days a cycle.
 FARRIER_CYCLE_DAYS = 56
 FARRIER_DAYS_A_CYCLE = 4
 FARRIER_FIRST_DAY_BACK = 7
@@ -91,7 +100,8 @@ class FarrierService:
     notes: Tuple[str, ...]
 
 
-#: What the farrier does for a horse. A horse keeps its service from visit to visit.
+#: What the farrier does for a horse the cast says nothing about. A horse
+#: keeps its service from visit to visit.
 FARRIER_SERVICES: Tuple[FarrierService, ...] = (
     FarrierService("Farrier: trim", (), 55,
                    ("Trimmed all four. Feet in good shape.", "Trimmed. Rolled the toes in front.",
@@ -103,6 +113,30 @@ FARRIER_SERVICES: Tuple[FarrierService, ...] = (
                    ("Full reset. Stood well.", "New shoes all round.", "Full reset. Clips in front.")),
 )
 
+#: The feet the app marks as shod, for each value of a horse's
+#: ``hooves.shod`` (cast.SHOD). This is the one place the cast's word becomes
+#: the app's.
+SHOES_ON: Dict[str, Tuple[str, ...]] = {
+    "none": (),
+    "front": ("LF", "RF"),
+    "hind": ("LH", "RH"),
+    "all": ("LF", "RF", "LH", "RH"),
+}
+#: What a visit costs, by the feet that are shod.
+OWN_COST: Dict[str, float] = {"none": 55, "front": 135, "hind": 135, "all": 210}
+#: The title of a visit to a horse whose shoeing the cast words itself.
+OWN_TITLE = "Farrier visit"
+DAYS_A_WEEK = 7
+
+
+@dataclass(frozen=True)
+class Visit:
+    """One farrier visit, as the manager enters it."""
+    title: str
+    shoes_on: Tuple[str, ...]
+    cost: float
+    notes: str
+
 
 def vet_days(anchor, index: int) -> List[Tuple[date, VetWork]]:
     """The vet's work for the horse at ``index``, oldest first, each with its day."""
@@ -110,23 +144,57 @@ def vet_days(anchor, index: int) -> List[Tuple[date, VetWork]]:
     return [(anchor.months_ago(work.months_back) - shift, work) for work in VET_CALENDAR]
 
 
-def farrier_offsets(anchor, index: int) -> List[int]:
+def cycle_days(horse) -> int:
+    """The days between the horse's farrier visits: the cast's weeks where it
+    says, the seed's eight weeks where it does not."""
+    return horse.hooves.farrier_weeks * DAYS_A_WEEK if horse.hooves else FARRIER_CYCLE_DAYS
+
+
+def farrier_offsets(anchor, index: int, cycle: int = FARRIER_CYCLE_DAYS) -> List[int]:
     """The days (as offsets from the anchor, all in the past) the farrier saw
     the horse at ``index``, oldest first, back to the start of the barn's
-    history."""
-    latest = -(FARRIER_FIRST_DAY_BACK + FARRIER_DAY_GAP * (index % FARRIER_DAYS_A_CYCLE))
+    history, ``cycle`` days apart.
+
+    The latest visit is the horse's farrier day, by its place in the barn,
+    brought within one cycle of the anchor: so the next visit, a cycle after
+    the latest, is always still to come."""
+    back = FARRIER_FIRST_DAY_BACK + FARRIER_DAY_GAP * (index % FARRIER_DAYS_A_CYCLE)
+    latest = -(1 + (back - 1) % (cycle - 1))
     earliest = anchor.offset_of(anchor.history_start())
     offsets = []
     offset = latest
     while offset >= earliest:
         offsets.append(offset)
-        offset -= FARRIER_CYCLE_DAYS
+        offset -= cycle
     return sorted(offsets)
 
 
-def next_farrier_day(anchor, index: int) -> date:
+def next_farrier_day(anchor, index: int, cycle: int = FARRIER_CYCLE_DAYS) -> date:
     """The day of the horse's next farrier visit: a cycle after the latest."""
-    return anchor.day(farrier_offsets(anchor, index)[-1] + FARRIER_CYCLE_DAYS)
+    return anchor.day(farrier_offsets(anchor, index, cycle)[-1] + cycle)
+
+
+def _after(first: str, second: str) -> str:
+    """``second`` after ``first`` on one line, each as it is written."""
+    return f"{first} {second}" if first[-1] in ".!?:;" else f"{first}. {second}"
+
+
+def farrier_visits(horse, index: int, count: int) -> List[Visit]:
+    """The horse's ``count`` farrier visits, oldest first.
+
+    For a horse with ``hooves``: the cast's wording at the head of each
+    visit's notes, its note after that on the latest, and the feet it names.
+    For any other horse: one of the seed's services, by its place in the barn."""
+    if horse.hooves:
+        own = horse.hooves
+        visits = [Visit(OWN_TITLE, SHOES_ON[own.shod], OWN_COST[own.shod], own.shoes) for _ in range(count)]
+        if own.note and visits:
+            latest = visits[-1]
+            visits[-1] = Visit(latest.title, latest.shoes_on, latest.cost, _after(own.shoes, own.note))
+        return visits
+    service = FARRIER_SERVICES[index % len(FARRIER_SERVICES)]
+    return [Visit(service.title, service.shoes_on, service.cost, service.notes[visit % len(service.notes)])
+            for visit in range(count)]
 
 
 def _named(cast, role: str) -> Optional[str]:
@@ -153,28 +221,30 @@ def build(run) -> None:
                 record["vet_name"] = vet
             keeper.post("/vet-records", record)
 
-        service = FARRIER_SERVICES[index % len(FARRIER_SERVICES)]
-        offsets = farrier_offsets(anchor, index)
-        for visit, offset in enumerate(offsets):
-            payload: Dict[str, Any] = {"service": service.title}
+        cycle = cycle_days(horse)
+        offsets = farrier_offsets(anchor, index, cycle)
+        coming = next_farrier_day(anchor, index, cycle)
+        for offset, visit in zip(offsets, farrier_visits(horse, index, len(offsets))):
+            payload: Dict[str, Any] = {"service": visit.title}
             if farrier:
                 payload["farrier_name"] = farrier
             task = keeper.post("/tasks", {
-                "category": "farrier", "title": service.title, "linked_horse_ids": [horse_id],
+                "category": "farrier", "title": visit.title, "linked_horse_ids": [horse_id],
                 "scheduled_at": anchor.iso(offset, *FARRIER_HOUR), "payload": payload,
                 "allow_schedule_conflict": True, "conflict_override_reason": FARRIER_ALONGSIDE})["task"]
-            actual: Dict[str, Any] = {"cost": service.cost, "shoes_on": list(service.shoes_on)}
+            actual: Dict[str, Any] = {"cost": visit.cost, "shoes_on": list(visit.shoes_on)}
             if farrier:
                 actual["farrier_name"] = farrier
             if offset == offsets[-1]:
-                actual["next_visit_due"] = next_farrier_day(anchor, index).isoformat()
+                actual["next_visit_due"] = coming.isoformat()
             keeper.post(f"/tasks/{task['id']}/complete", {
                 "client_completion_id": f"sample-barn-{task['id']}", "outcome": "done",
                 "completed_at": anchor.iso(offset, *FARRIER_DONE), "payload_actual": actual,
-                "notes": service.notes[visit % len(service.notes)]})
+                "notes": visit.notes})
 
-        made[horse.name] = {"last_farrier": anchor.day(offsets[-1]), "next_farrier": next_farrier_day(anchor, index),
-                            "farrier_visits": len(offsets), "vet_records": len(VET_CALENDAR)}
+        made[horse.name] = {"last_farrier": anchor.day(offsets[-1]), "next_farrier": coming,
+                            "farrier_visits": len(offsets), "farrier_cycle_days": cycle,
+                            "vet_records": len(VET_CALENDAR)}
 
     # The app tells the barn's owner and each horse's owner when a farrier visit is marked done. For visits long
     # past that is old news: once those notices are delivered, everyone marks what they have as read, on the app's

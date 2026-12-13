@@ -40,6 +40,11 @@ GAPS: Tuple[Gap, ...] = (
         "The horse form has one barn name and no field for further nicknames or for a personality. The nearest "
         "fields are warnings (behavior_flags, drawn as warning pills) and the care profile's staff-only handling "
         "notes; a personality is neither."),
+    Gap((4,), "A horse's care quirk is shown to the barn's staff only, and only where staff notes are on.",
+        "The quirk is one staff note on the horse (POST /horses/{id}/staff-notes), shown on the ledger's care tab. "
+        "The app keeps staff notes from the owner side and mounts the routes only where CARE_STAFF_NOTES_ENABLED "
+        "is on; where it is off the run counts the quirks and writes none. A quirk is never written to the care "
+        "profile or to a care item.", seen=True),
     Gap(EVERY_ROW, "After sign-in a groom, a trainer and an owner land on their role's profile form, not their home.",
         "The web app sends these roles to /role-intake until the account carries a completed flag, and no route "
         "sets one. The home screen opens by its own address."),

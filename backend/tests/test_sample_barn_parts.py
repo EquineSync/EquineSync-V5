@@ -33,6 +33,11 @@ def _stalled(sheet):
     return [row for row in sheet["horses"] if row["lives_in"] == layout.STALL]
 
 
+def _dealt(sheet):
+    """The horses the seed deals into the turnout paddocks: stalled, with no turnout of their own."""
+    return [row for row in _stalled(sheet) if "turnout" not in row]
+
+
 def _outdoors(sheet):
     return [row for row in sheet["horses"] if row["lives_in"] != layout.STALL]
 
@@ -185,9 +190,10 @@ WRONG = {
                                             f"parts.{APART}[1] does not name a horse"),
     "several horses' part repeats a horse": (_set(APART, lambda sheet: [sheet["horses"][0]["name"]] * 2),
                                              f"parts.{APART}[1] repeats parts.{APART}[0]"),
-    "more stalled horses kept apart than paddocks": (
-        _set(APART, lambda sheet: _names(sheet, _stalled(sheet))[:len(layout.PADDOCKS) + 1]),
-        f"parts.{APART} names more horses that live in a stall than the building has turnout paddocks"),
+    "more dealt horses kept apart than paddocks": (
+        _set(APART, lambda sheet: _names(sheet, _dealt(sheet))[:len(layout.PADDOCKS) + 1]),
+        f"parts.{APART} names more stalled horses with no turnout of their own than the building has turnout "
+        f"paddocks"),
 }
 
 

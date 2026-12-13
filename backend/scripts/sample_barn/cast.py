@@ -178,11 +178,25 @@ class Turnout:
     companions: Tuple[str, ...] = ()
 
 
+#: Which feet are shod (a horse's ``hooves.shod``). The file states it; the
+#: seed reads it from nothing else, and matches nothing against ``shoes``.
+SHOD = ("none", "front", "hind", "all")
+#: The longest a horse goes between farrier visits, in weeks.
+MAX_FARRIER_WEEKS = 26
+#: The keys the seed reads under a horse's ``hooves``. Any other key there
+#: stops the run, but for one that ends in ``MADE_UP``: that is the keeper's
+#: own record of what was invented, true or false, and is written nowhere.
+HOOVES_KEYS = ("shod", "shoes", "farrier_weeks", "note")
+MADE_UP = "_made_up"
+
+
 @dataclass(frozen=True)
 class Hooves:
-    """How a horse is shod and how often the farrier comes (a horse's ``hooves``)."""
-    shoes: str
-    farrier_weeks: int
+    """Which feet are shod, how the file words it, and how often the farrier
+    comes (a horse's ``hooves``)."""
+    shod: str                           # one of SHOD
+    shoes: str                          # the file's wording, kept as written
+    farrier_weeks: int                  # weeks between visits, 1 to MAX_FARRIER_WEEKS
     note: Optional[str] = None
 
 
@@ -407,14 +421,38 @@ def _feed(where: str, value: Any, problems: List[str]) -> None:
         problems.append(f"{where}.supplements is not a list of text")
 
 
-def _hooves(where: str, value: Any, problems: List[str]) -> None:
+_KEY_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
+
+
+def _key_place(where: str, key: str, sheet: Mapping[str, Any]) -> str:
+    """The place of a key the seed has no name for. The key is part of the
+    place when it reads as one (lower-case letters, digits and underscores)
+    and holds no word of one of the file's own names; otherwise the place is
+    the object it sits in."""
+    if _KEY_NAME.fullmatch(key) and not set(re.findall(r"[^\W\d_]+", key)) & _name_words(sheet):
+        return f"{where}.{key}"
+    return f"a key of {where}"
+
+
+def _hooves(where: str, value: Any, sheet: Mapping[str, Any], problems: List[str]) -> None:
+    """A horse's ``hooves``. Unlike the rest of the file, every key here is
+    one the seed reads or a made-up mark: any other key stops the run."""
     if not isinstance(value, Mapping):
         problems.append(f"{where} is not an object")
         return
+    for key in value:
+        if key.endswith(MADE_UP):
+            if not isinstance(value[key], bool):
+                problems.append(f"{_key_place(where, key, sheet)} is not true or false")
+        elif key not in HOOVES_KEYS:
+            problems.append(f"{_key_place(where, key, sheet)} is not a key the seed reads under hooves")
+    if not isinstance(value.get("shod"), str) or value["shod"] not in SHOD:
+        problems.append(f"{where}.shod is not one of {', '.join(SHOD)}")
     if not _text(value.get("shoes")):
         problems.append(f"{where}.shoes is not text")
-    if not _whole(value.get("farrier_weeks")):
-        problems.append(f"{where}.farrier_weeks is not a whole number of weeks")
+    weeks = _whole(value.get("farrier_weeks"))
+    if not weeks or weeks > MAX_FARRIER_WEEKS:
+        problems.append(f"{where}.farrier_weeks is not a whole number of weeks from 1 to {MAX_FARRIER_WEEKS}")
     if "note" in value and not _text(value["note"]):
         problems.append(f"{where}.note is not text")
 
@@ -719,7 +757,7 @@ def check(sheet: Any) -> List[str]:
         if "feed" in row:
             _feed(f"{where}.feed", row["feed"], problems)
         if "hooves" in row:
-            _hooves(f"{where}.hooves", row["hooves"], problems)
+            _hooves(f"{where}.hooves", row["hooves"], sheet, problems)
         if "turnout" in row:
             if lives_in != layout.STALL:
                 problems.append(f"{where}.turnout is given for a horse that does not live in a stall")
@@ -830,7 +868,8 @@ def _check_parts(sheet: Mapping[str, Any], names: Mapping[str, int], keys: Mappi
     dealt = [name for name in apart if living.get(name, {}).get("lives_in") == layout.STALL
              and "turnout" not in living.get(name, {})]
     if len(dealt) > len(layout.PADDOCKS):
-        problems.append(f"{where} names more horses that live in a stall than the building has turnout paddocks")
+        problems.append(f"{where} names more stalled horses with no turnout of their own than the building has "
+                        f"turnout paddocks")
     placed: List[Tuple[int, str, Tuple[Any, ...], bool]] = []
     for index, name in enumerate(apart):
         row = living.get(name, {})
@@ -869,7 +908,7 @@ def _built_turnout(value: Any) -> Optional[Turnout]:
 def _built_hooves(value: Any) -> Optional[Hooves]:
     if value is None:
         return None
-    return Hooves(shoes=value["shoes"].strip(), farrier_weeks=_whole(value["farrier_weeks"]),
+    return Hooves(shod=value["shod"], shoes=value["shoes"].strip(), farrier_weeks=_whole(value["farrier_weeks"]),
                   note=_text(value.get("note")))
 
 

@@ -30,7 +30,7 @@ from scripts.sample_barn import cast as casting
 from scripts.sample_barn import clock, gaps, layout, locks, screens, sends, settings, tags, teardown
 from scripts.sample_barn import run as running
 from scripts.sample_barn.driver import Driver
-from scripts.sample_barn.packs import all_packs, grounds, herd, outdoors, people, places
+from scripts.sample_barn.packs import all_packs, grounds, herd, outdoors, people, places, quirks
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
 PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
@@ -91,6 +91,8 @@ def seeded(app_client, mongo_client):
         # The switch the places pack names, on in the app for the whole module; each run is told separately
         # whether it is on in "the target".
         patch.setenv("FACILITY_FEATURES", "locations")
+        # The app's staff-notes routes are off in both runs, whatever the shell says: care quirks are not recorded.
+        patch.delenv(quirks.SETTING, raising=False)
         _emptied(database)                               # rows earlier tests left, a barn of an interrupted run
         for name, rows in LOOK_ALIKES.items():
             database[name].insert_many([dict(row) for row in rows])
@@ -165,8 +167,9 @@ def _as(hands, seeded, role):
 # ---- the tag ---------------------------------------------------------------------------------------------
 
 def test_every_pack_was_built_by_the_first_run(seeded):
-    assert seeded.first.built == [pack.NAME for pack in all_packs()]
-    assert seeded.first.off == {} and seeded.first.rows_off == []
+    """Every pack but the one behind the app's staff-notes routes, which are off in this module."""
+    assert seeded.first.built == [pack.NAME for pack in all_packs() if pack is not quirks]
+    assert seeded.first.off == {quirks.NAME: [quirks.SETTING]} and seeded.first.rows_off == []
 
 
 def test_every_row_the_seed_stored_carries_the_tag(seeded):
@@ -235,15 +238,19 @@ def test_each_person_who_signs_in_reaches_their_home(seeded, hands):
 
 
 def test_the_reads_behind_each_supplied_screen_hold_what_it_shows(seeded, hands):
-    """With every switch on (the first run) each read of each supplied row is made and holds what it shows. With
-    the facility map's switch off (the second run) its reads are listed as not made, and the rest still hold."""
+    """With the packs' family switches on (the first run) each read of each supplied row is made and holds what it
+    shows. With the facility map's switch off (the second run) its reads are listed as not made, and the rest still
+    hold. The app's staff-notes routes are off in both runs, so the one read of a horse's staff notes is listed as
+    not made in both."""
     assert screens.supplied_rows() == [1, 2, 3, 4, 12]
-    assert seeded.after_first.problems == [] and seeded.after_first.reads_off == []
+    notes_off = [f"row 4: barn_manager GET /horses/{{horse}}/staff-notes: off or missing in this environment: "
+                 f"{quirks.SETTING}"]
+    assert seeded.after_first.problems == [] and seeded.after_first.reads_off == notes_off
     reads = screens.row_reads(screens.supplied_rows())
     with tags.tagging(seeded.database.name):
         found = screens.problems(hands, seeded.cast, lambda key: PASSWORD, reads, seeded.env, today=False)
     assert found == []
-    assert len(screens.reads_off(reads, seeded.env)) == len(screens.screen(12).reads)
+    assert len(screens.reads_off(reads, seeded.env)) == len(screens.screen(12).reads) + len(notes_off)
 
 
 def test_each_sign_in_holds_the_app_role_its_cast_role_means(seeded, hands):
@@ -555,11 +562,22 @@ def test_a_second_run_counts_the_untagged_rows_that_named_the_barn_it_removed(se
 
 
 def test_the_run_says_which_of_a_horses_details_it_did_not_record(seeded):
-    """Some horses carry a personality, nicknames, hooves and a care quirk. None is dropped silently."""
+    """Some horses carry a personality, nicknames and a care quirk. None is dropped silently: the app has no field
+    for the first two, and with the staff-notes routes off in this target the quirks are counted and not written."""
     carried = [horse for horse in seeded.cast.horses if horse.personality or horse.nicknames]
-    assert carried and any(horse.hooves is not None and horse.care_quirk for horse in seeded.cast.horses)
+    quirky = [horse for horse in seeded.cast.horses if horse.care_quirk]
+    assert carried and quirky
+    not_recorded = quirks.not_built(seeded.cast)
+    assert len(not_recorded) == 1 and f": {len(quirky)} of {len(seeded.cast.horses)} horses" in not_recorded[0]
     for run in (seeded.first, seeded.second):
-        assert herd.NOT_HELD in run.lines() and herd.NOT_YET in run.lines()
+        assert herd.NOT_HELD in run.lines() and not_recorded[0] in run.lines()
+        assert run.off[quirks.NAME] == [quirks.SETTING] and quirks.NAME not in run.built
+        assert [name for name in run.built if name != quirks.NAME] == [
+            pack.NAME for pack in all_packs() if pack.NAME in run.built], "the run went on with the other packs"
+    assert seeded.database["horse_staff_notes"].count_documents({}) == 0
+    for name in seeded.database.list_collection_names():
+        dumped = json.dumps(list(seeded.database[name].find(tags.TAG_FILTER, {"_id": 0})), default=str)
+        assert not [horse for horse in quirky if horse.care_quirk in dumped], f"a quirk was written into {name}"
     stored = list(seeded.database.horses.find(tags.TAG_FILTER))
     for horse in carried:
         row = next(row for row in stored if row["name"] == horse.name)
@@ -581,7 +599,8 @@ def test_each_run_is_anchored_on_the_day_it_was_given(seeded):
 def test_a_pack_whose_switch_is_off_is_not_built_and_its_rows_are_gaps(seeded):
     assert seeded.first.rows.get("facility_locations", 0) > 0
     switch = [str(switch) for switch in places.SWITCHES]
-    assert seeded.second.off == {places.NAME: switch, outdoors.NAME: switch + [f"pack {places.NAME}"]}
+    assert seeded.second.off == {places.NAME: switch, outdoors.NAME: switch + [f"pack {places.NAME}"],
+                                 quirks.NAME: [quirks.SETTING]}
     assert seeded.second.rows_off == list(places.ROWS)
     assert places.NAME not in seeded.second.built and outdoors.NAME not in seeded.second.built
     assert seeded.database.facility_locations.count_documents(tags.TAG_FILTER) == 0
@@ -592,7 +611,7 @@ def test_a_pack_whose_switch_is_off_is_not_built_and_its_rows_are_gaps(seeded):
 def test_a_cast_with_keys_the_seed_does_not_know_still_seeds(seeded):
     """The second run's cast carried an unknown top-level key and an unknown field on a person and on a horse."""
     assert seeded.second.built == [pack.NAME for pack in all_packs()
-                                   if pack.NAME not in (places.NAME, outdoors.NAME)]
+                                   if pack.NAME not in (places.NAME, outdoors.NAME, quirks.NAME)]
 
 
 def test_the_seed_gets_through_the_invitations_with_the_apps_hold_policy_on(seeded):
