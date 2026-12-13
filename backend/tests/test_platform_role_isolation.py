@@ -247,8 +247,11 @@ def test_program_admin_is_retired_and_clients_never_see_a_bare_admin():
     assert "Program Director" in lexicon and "FD-2026-09-20-28" in lexicon
 
 
-def test_user_detail_counts_every_horse_a_person_owns():
+def test_user_detail_counts_every_horse_a_person_owns(monkeypatch):
     # Founder C91: a co-owner's horses are theirs in the portal's count too.
+    # D-08a: the user detail is a fail-closed read, so the fake app gets an acknowledging audit store.
+    from audit_test_support import fake_audit_store
+    fake_audit_store(monkeypatch)
     db = _DB()
     _seed_holders(db)
     db.horses.rows += [{"id": "h-1", "name": "Named", "owner_id": "ba-2"},

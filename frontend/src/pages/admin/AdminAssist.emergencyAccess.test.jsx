@@ -10,7 +10,8 @@ import { toast } from "sonner";
 // FF-42-R006 on the Assist screen. With IDENTITY_FEATURES=break_glass on, routes/admin_portal/assist.py refuses a horse's
 // or a facility's records without the reader's own open grant for that barn (403, detail { code, message }), and marks an
 // account view break_glass_limited. Off, neither answer exists, so the first block is the switched-off screen.
-// Every answer below is in the shape the server sends it, except the three bodies in the group titled "not sent today".
+// Every answer below is in the shape the server sends it, except the three bodies in the group titled "not sent today"
+// and the bodies in the group about what reaches a toast as text, which no Assist route sends today.
 
 let mockUser;
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
@@ -329,7 +330,12 @@ describe("a refusal with the emergency-access code and no sentence (not sent tod
   });
 });
 
-describe("a refusal that is not about emergency access stays a toast in the server's words", () => {
+// The line for a read the server refused because the record of the view could not be saved (lib/adminErrorText.js).
+const READ_NOT_SHOWN = "Not shown. The record of this view could not be saved, so nothing was returned. Try again in a moment.";
+const AUDIT_REFUSAL = { code: "audit_unavailable", action: "admin.assist.read.horse", action_id: null,
+  message: "The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy." };
+
+describe("a refusal that is not about emergency access stays a toast: the server's words, or the read's own line when the record of the view was not saved", () => {
   test.each([
     // core/permissions.require_platform_role sends this to anyone signed in without one of the three roles. A billing
     // admin is one the admin shell lets in (any platform role) and who can open this page by its address.
@@ -338,9 +344,8 @@ describe("a refusal that is not about emergency access stays a toast in the serv
     ["a privileged session that sat idle (core/privileged_session.REFUSALS)",
       refused(403, "Privileged session expired (30 minutes idle): sign in again", { "x-privileged-session": "expired_idle" }),
       "Privileged session expired (30 minutes idle): sign in again"],
-    ["an audit store that did not confirm the read", refused(503, { code: "audit_unavailable", action: "admin.assist.read.horse", action_id: null,
-      message: "The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy." }),
-      "The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy."],
+    // The server's sentence for this code was written for actions ("so it was not performed"); a read says what was not shown.
+    ["an audit store that did not confirm the read", refused(503, AUDIT_REFUSAL), READ_NOT_SHOWN],
   ])("%s", async (_, failure, words, user = SUPER) => {
     mockUser = user;
     reads["horses/h-1"] = () => Promise.reject(failure);
@@ -349,6 +354,57 @@ describe("a refusal that is not about emergency access stays a toast in the serv
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(words));
     expect(screen.queryByTestId("assist-emergency-needed")).toBeNull();
     expect(screen.getByTestId("admin-assist-page")).not.toHaveTextContent(/emergency/i);
+  });
+});
+
+test("a search the audit store did not confirm is a toast with the read's own line, not the server's action sentence", async () => {
+  reads.search = () => Promise.reject(refused(503, { ...AUDIT_REFUSAL, action: "admin.assist.read.search" }));
+  show();
+  fireEvent.change(screen.getByPlaceholderText("Email, name, or user id"), { target: { value: "juniper" } });
+  fireEvent.submit(screen.getByTestId("assist-search").querySelector("form"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(READ_NOT_SHOWN));
+  expect(toast.error).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId("assist-emergency-needed")).toBeNull();
+});
+
+test("an object with a message of its own is still shown in the server's words when a record is opened", async () => {
+  // core/platform_assist.clean_case_ref: a reference that is too long or carries an unsafe character.
+  const said = "A ticket or incident reference is optional; when given it must be one line of at most 120 characters.";
+  reads["horses/h-1"] = () => Promise.reject(refused(422, { code: "assist_case_ref_invalid", message: said }));
+  show();
+  ask("horses", "h-1");
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(said));
+  expect(toast.error).toHaveBeenCalledTimes(1);
+});
+
+describe("only text reaches a toast: the page's own line when the detail is not text, the server's words when it is (none of these is sent today)", () => {
+  // sonner draws what it is given: a list or an object handed to toast.error would be drawn as a React child.
+  const LIST = [{ loc: ["query", "q"], msg: "ensure this value has at least 2 characters", type: "value_error" }];
+  test.each([
+    ["a validation list", LIST],
+    ["an object with no message", { code: "unexpected" }],
+    ["an object whose message is not text", { code: "unexpected", message: { nested: true } }],
+  ])("opening a record: %s", async (_, detail) => {
+    reads["horses/h-1"] = () => Promise.reject(refused(422, detail));
+    show();
+    ask("horses", "h-1");
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not open that record."));
+    expect(toast.error.mock.calls.every(([said]) => typeof said === "string")).toBe(true);
+  });
+
+  test.each([
+    ["a validation list", LIST, "Search failed."],
+    ["an object with no message", { code: "unexpected" }, "Search failed."],
+    ["an object whose message is not text", { code: "unexpected", message: { nested: true } }, "Search failed."],
+    ["an object with a message", { code: "unexpected", message: "Search is closed." }, "Search is closed."],
+    ["a string", "Platform role required", "Platform role required"],
+  ])("searching: %s", async (_, detail, words) => {
+    reads.search = () => Promise.reject(refused(422, detail));
+    show();
+    fireEvent.change(screen.getByPlaceholderText("Email, name, or user id"), { target: { value: "juniper" } });
+    fireEvent.submit(screen.getByTestId("assist-search").querySelector("form"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(words));
+    expect(toast.error.mock.calls.every(([said]) => typeof said === "string")).toBe(true);
   });
 });
 

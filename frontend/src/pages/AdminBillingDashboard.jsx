@@ -8,6 +8,7 @@ import { Link } from "react-router-dom";
 import { RefreshCw, AlertTriangle, Search, ChevronRight, X } from "lucide-react";
 
 import { api, fmtDate, fmtDateTime } from "../lib/api";
+import { adminReadError } from "../lib/adminErrorText";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import { formatCents, PLAN_ORDER, STATUS_LABEL, STATUS_TONE } from "../lib/subscriptionBilling";
@@ -62,7 +63,7 @@ export default function AdminBillingDashboard() {
       try {
         await Promise.all([loadOverview(), loadSubs()]);
       } catch (e) {
-        setErr(e?.response?.data?.detail || "Could not load billing admin.");
+        setErr(adminReadError(e, "Could not load billing admin."));
       } finally {
         setLoading(false);
       }
@@ -381,7 +382,7 @@ function StuckPanel({ title, subtitle, loadPath, count, renderRow, testid }) {
       const { data } = await api.get(loadPath);
       setRows(data.items || []);
     } catch (e) {
-      setLoadErr(e?.response?.data?.detail || "Could not load.");
+      setLoadErr(adminReadError(e, "Could not load."));
     }
   }, [loadPath]);
 
@@ -443,7 +444,7 @@ function SubscriptionDetailDrawer({ subscriptionId, onClose }) {
     setLoading(true);
     api.get(`/admin/billing/subscriptions/${subscriptionId}`)
       .then((r) => { if (!cancelled) setData(r.data); })
-      .catch((e) => { if (!cancelled) setErr(e?.response?.data?.detail || "Could not load."); })
+      .catch((e) => { if (!cancelled) setErr(adminReadError(e, "Could not load.")); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [subscriptionId]);

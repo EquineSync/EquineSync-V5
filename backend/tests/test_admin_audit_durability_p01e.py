@@ -56,7 +56,9 @@ pin:
                ``audit_outcome_recorded: false`` with the action id; a receipt
                recovered from the domain proof reads the outcome back.
 * AD-27        R-420-05: the alerts payload names customers and facilities, so
-               its classification is unresolved, not routine.
+               its classification is not routine. D-08a made it a fail-closed
+               read: refused with nothing disclosed when its access row is not
+               acknowledged.
 """
 from __future__ import annotations
 
@@ -528,8 +530,14 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
     assert policy.classify("GET", "/api/admin/portal/assist/accounts/{user_id}") == "fail_closed_read"
     assert policy.classify("POST", "/api/admin/billing/dunning/tick") == "fail_closed_action:money"
     assert policy.classify("POST", "/api/admin/billing/operations/{operation_id}/reconcile") == "fail_closed_action:critical"
-    assert policy.classify("GET", "/api/admin/portal/users") == "unresolved"
-    assert policy.classify("GET", "/api/admin/portal/alerts") == "unresolved"  # R-420-05
+    # D-08a (Founder, 18 Oct 2026): the portal reads that return per-customer rows or the audit
+    # trail are fail-closed reads. The editor source above is one too in the Founder's table, and
+    # stays "unresolved" (P01-E's behaviour) until the change that implements it.
+    assert policy.classify("GET", "/api/admin/portal/users") == "fail_closed_read"
+    assert policy.classify("GET", "/api/admin/portal/alerts") == "fail_closed_read"  # R-420-05, then D-08a
+    assert len(policy.GENERIC_ACCESS_ROWS) == 19 and policy.GENERIC_ACCESS_ROWS < policy.FAIL_CLOSED_READS
+    assert all(path.startswith("/api/admin/portal/") for _, path in policy.GENERIC_ACCESS_ROWS)
+    assert not (policy.GENERIC_ACCESS_ROWS & policy.UNRESOLVED) and policy._D08A_ROUTINE_READS == frozenset()
 
 
 # ---------------------------------------------------------------------------
@@ -928,7 +936,7 @@ def test_ad26_editor_command_receipt_carries_the_lost_outcome_audit(_require_mon
 # R-420-05: alerts is not routine
 # ---------------------------------------------------------------------------
 
-def test_ad27_alerts_names_customers_so_it_is_unresolved_not_routine(store):
+def test_ad27_alerts_names_customers_so_it_is_a_fail_closed_read_not_routine(store):
     db = _db()
 
     class _Empty:
@@ -938,16 +946,25 @@ def test_ad27_alerts_names_customers_so_it_is_unresolved_not_routine(store):
     db.audit_log.aggregate = lambda pipeline: _Empty()
     db.users.rows.append({"id": "cust_pending_123", "role": "horse_owner", "barn_id": "b1", "role_status": "pending_review",
                           "created_at": "2020-01-01T00:00:00+00:00", "email": "customer@fixtures.equinesync.invalid"})
+    # the payload is customer-specific: the classification must not call it routine.
+    # At P01-E it was "unresolved" (fail-open, the loss counted); the Founder classified
+    # it a fail-closed read on 18 Oct 2026 (D-08a): with a store that does not
+    # acknowledge, the read is refused and nothing is disclosed.
+    assert policy.classify("GET", "/api/admin/portal/alerts") == "fail_closed_read"
+    assert ("GET", "/api/admin/portal/alerts") not in policy.ROUTINE_READS
     store.fail = True
-    r = _app(db, SA, with_outside=False).get("/api/admin/portal/alerts")
+    c = _app(db, SA, with_outside=False)
+    r = c.get("/api/admin/portal/alerts")
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "audit_unavailable"
+    assert r.json()["detail"]["action"] == "admin.read.access"
+    assert "cust_pending_123" not in r.text
+    assert store.rows == [] and audit.health()["failures_in_window"] == 2  # the handler's own row and the access row
+    store.fail = False
+    r = c.get("/api/admin/portal/alerts")
     assert r.status_code == 200
     item = next(i for i in r.json()["items"] if i["key"] == "pending_user_approval_stale")
     assert item["drill_in"]["admin_ref"] == "cust_pending_123" and item["facility_id"] == "b1"
-    # the payload is customer-specific: the classification must not call it routine
-    assert policy.classify("GET", "/api/admin/portal/alerts") == "unresolved"
-    assert ("GET", "/api/admin/portal/alerts") not in policy.ROUTINE_READS
-    # unresolved means unchanged behaviour (fail-open) and the loss is counted, not hidden
-    assert store.rows == [] and audit.health()["failures_in_window"] == 1
+    assert [row["action"] for row in store.rows][-1] == "admin.read.access"
 
 
 # ---------------------------------------------------------------------------

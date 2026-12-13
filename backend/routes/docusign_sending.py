@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from core import audit
 from core import docusign_envelopes as envelopes
@@ -34,6 +34,36 @@ class DocuSignSendIn(BaseModel):
     facility_countersigner_user_id: Optional[str] = None
     boarding_recovery_only: bool = False
     boarding_confirmed_mode: Optional[str] = None
+    # FF-30-R005 PR A: the stored text version the manager reviewed, by id and hash (both, or neither). Named, it must
+    # still be the newest version or nothing is sent; a command that names neither sends the newest, as before.
+    agreement_text_version_id: Optional[str] = Field(default=None, max_length=80)
+    agreement_text_sha256: Optional[str] = Field(default=None, max_length=64)
+
+
+def text_version(reference: Dict[str, Any]) -> Dict[str, Any]:
+    """What the list and the send's answer say about a text version (from agreement_texts.reference): never the text."""
+    return {"version_id": reference["version_id"], "version": reference["version"], "sha256": reference["sha256"]}
+
+
+async def annotate_send_texts(db, rows, listed, barn_id: str) -> None:
+    """FF-30-R005 PR A (behind COMMS_FEATURES=docusign_send): each DocuSign agreement in barn management's list
+    names the stored text version a send would use, so the confirmation can name it and the send can name it
+    back. One read per template; a template with no text, or one that fails its check, names none (the send
+    says why)."""
+    from core import agreement_texts as texts
+    newest: Dict[str, Optional[Dict[str, Any]]] = {}
+    for row, out in zip(rows, listed):
+        template_id = row.get("template_id")
+        if (not template_id or row.get("workflow_kind") != WORKFLOW_PROVIDER_SIGNATURE
+                or row.get("provider") != PROVIDER_DOCUSIGN or row.get("document_type") not in envelopes.SEND_TYPES):
+            continue
+        if template_id not in newest:
+            try:
+                newest[template_id] = await texts.latest(db, barn_id=barn_id, template_id=template_id)
+            except texts.AgreementTextError:
+                newest[template_id] = None
+        if newest[template_id]:
+            out["agreement_text"] = text_version(texts.reference(newest[template_id]))
 
 
 def _refusal(refused) -> Dict[str, Any]:
@@ -84,6 +114,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core import agreement_texts as texts
         from routes.document_signatures import _load_request_or_404, _load_student_profile, _load_template_or_404
         _manager(user)
+        if (body.agreement_text_version_id is None) != (body.agreement_text_sha256 is None):
+            # FF-30-R005 PR A: half a reference names no version, so it is refused before anything is claimed.
+            raise HTTPException(status_code=422, detail={
+                "code": "agreement_text_reference_incomplete",
+                "message": "Name both the agreement text version and its hash, or neither."})
         send_mode = envelopes.mode()
         if send_mode not in (envelopes.MODE_SANDBOX, envelopes.MODE_LIVE):
             raise HTTPException(status_code=409, detail={"code": f"docusign_send_{send_mode}",
@@ -112,6 +147,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not text_row:
                 raise HTTPException(status_code=422, detail={"code": "agreement_text_required",
                                                              "message": "Store this agreement's text before sending it for signature."})
+            reviewed = (body.agreement_text_version_id, body.agreement_text_sha256)
+            # The row checked here is the row rendered and sent, so a version added after this check is not sent.
+            # A fixed-term issue reaches here only once send() has claimed the request (it reads its text after
+            # looking for an earlier envelope), so there a refusal leaves a failed attempt, which can be sent again.
+            if reviewed != (None, None) and reviewed != (text_row["id"], text_row["sha256"]):
+                newest = text_row["version"]
+                raise HTTPException(status_code=409, detail={
+                    "code": "agreement_text_version_changed", "current_version": newest,
+                    "message": f"The stored text of this agreement is now version {newest}, not the version you "
+                               f"reviewed. Review version {newest}, then send it."})
             title = str(doc.get("display_name") or template.get("display_name") or "Agreement")
             return title, text_row
 
@@ -154,9 +199,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                      "adopted_earlier_envelope": bool(written.get(f"{envelopes.SEND_FIELD}.adopted_earlier_envelope"))},
                            _db=db)
         projected = project_document_record(doc, include_provider_refs=False)
+        went = (sent.get("sent") or {}).get("text")
         projected["docusign_send"] = {"state": sent.get("state"), "mode": (sent.get("sent") or {}).get("mode"),
                                       "sent_at": sent.get("sent_at"),
-                                      "signer_roles": roles}
+                                      "signer_roles": roles,
+                                      # FF-30-R005 PR A: the version that went, which for an earlier envelope a retry
+                                      # adopted is the one it was sent with (None when that is not on record).
+                                      "text_version": text_version(went) if went else None,
+                                      "adopted_earlier_envelope": bool(sent.get("adopted_earlier_envelope"))}
         return projected
 
     async def _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode):

@@ -11,6 +11,7 @@
  */
 import React, { useEffect, useState } from "react";
 import { api, fmtDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import { PLAN_ORDER } from "../../lib/subscriptionBilling";
 import { sourceLabel } from "../../lib/subscriptionSource";
 import UserStatusBadge from "./UserStatusBadge";
@@ -74,7 +75,7 @@ export default function AdminSubscriptions() {
       })
       .catch((e) => {
         if (cancelled) return;
-        setErr(e?.response?.data?.detail || "Failed to load subscriptions.");
+        setErr(adminReadError(e, "Failed to load subscriptions."));
         setLoading(false);
       });
     // Smooth stale-error UX (Admin-5a carry-forward 7a): when the user

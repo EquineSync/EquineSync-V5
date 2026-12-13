@@ -9,11 +9,16 @@ open one. Someone with no fence gets ``None`` here and an untouched query.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Set, Tuple
+import logging
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import HTTPException
 
+from core import delegation
 from core.horse_scope import HORSE_NOT_FOUND, fenced_horse_ids
+from core.permissions import CAPABILITIES, user_role
+
+logger = logging.getLogger(__name__)
 
 COLLECTIONS = frozenset({
     "health_reminders",
@@ -150,3 +155,90 @@ async def check_new(db, user: Optional[Dict[str, Any]], collection: str, barn_id
     fence = await for_store(db, user, collection, barn_id)
     if fence and (_named_ids({"data": data}) & fence.fenced or not fence.name_open(data.get("horse_name"))):
         raise HTTPException(404, HORSE_NOT_FOUND)
+
+
+async def _barn_horses(db, barn_id: str):
+    """Every horse in the barn, archived ones included, with its names."""
+    return await db.horses.find({"barn_id": barn_id}, {"_id": 0, "id": 1, "name": 1, "barn_name": 1}).to_list(None)
+
+
+async def _removed_from_by_grantors(db, barn_id: str, capability: str) -> Set[str]:
+    """The horses, in this barn or any other, that the fence keeps from someone who delegates ``capability`` here.
+
+    A delegate holds a capability only through such people (``core.delegation.holds_for_horse`` reads only the
+    delegations at the actor's barn, and the routes write only in the actor's barn), and each one's own fence keeps from
+    them every name that answers to no horse here once they were removed from a horse anywhere: a horse that moved away
+    leaves its name behind. So these are the horses such a name could be, for the delegate, read as each one's own fence
+    reads them (``fenced_horse_ids``: any barn, never a horse they own). Every active delegation of it here that has not
+    yet ended counts, whoever it is to, as the search may reach any of them, and whether or not it has started. The time
+    is read from the search's own clock (``core.delegation._now``), and the search reads it later: a delegation ended
+    then has ended now, so by the clock this is never narrower than the search it stands for. The store can still
+    change between the two reads: a delegation made live after this one (an offer accepted meanwhile), or a removal
+    recorded meanwhile, is not seen here, as with any read before a write. A horse that fences none of the delegate's
+    own delegators passes the per-horse check anyway."""
+    found = await db[delegation.COLLECTION].distinct("from_user_id", {
+        "barn_id": barn_id, "status": "active", "capabilities": capability,
+        "ends_at": {"$gt": delegation._now().isoformat()}})
+    horses: Set[str] = set()
+    for grantor in sorted({grantor for grantor in found if isinstance(grantor, str) and grantor}):
+        horses.update(await fenced_horse_ids(db, {"id": grantor}))
+    return horses
+
+
+async def require_reach(db, user: Dict[str, Any], collection: str, barn_id: str, record: Dict[str, Any], *,
+                        before: Optional[Dict[str, Any]] = None) -> None:
+    """#1780, with ``IDENTITY_FEATURES=delegated_reach``: writing one of these records (``record``, as it will be, and
+    for a change ``before``, as it stands) needs ``health:write`` for every horse it may be about, each judged on its own
+    (``core.delegation.require_for_horse_ids``). So a delegate writes no record their delegator's own fence keeps from
+    them. The horses are read as the fence reads them (``Fence.hides``, ``check_change``): a server-written
+    ``horse_id`` decides, with any ``horse_ids`` beside it; otherwise every horse here, archived ones included, that
+    answers to the name, with any ``horse_ids`` the record holds; a name that answers to no
+    horse here (or no name, or one that isn't text) could be any horse, so every horse, here or in another barn, that
+    someone who delegates health:write here was removed from (``_removed_from_by_grantors``, read only for such a
+    name), as a delegator's own fence closes that name to them for a removal anywhere; for a renamed record, the new
+    name read the same way too; and any horse a client named by id.
+
+    Someone who writes by their own role is not asked: their own removal from each of those horses is the fence's to
+    judge, and the route asks it first. A store that cannot answer refuses with 503 (``ReachUnchecked``). With the switch
+    off it reads nothing and changes nothing."""
+    if collection not in COLLECTIONS or not delegation.reach_enforced():
+        return
+    if user_role(user) in CAPABILITIES["health:write"]:
+        return
+    try:
+        horses = await _barn_horses(db, barn_id)
+    except Exception:
+        logger.exception("the horses a health record may be about could not be read")
+        raise delegation.ReachUnchecked(delegation.AUTHORITY_UNCHECKED) from None
+    by_name: Dict[str, Set[str]] = {}
+    for horse in horses:
+        if not isinstance(horse.get("id"), str):
+            continue
+        for name in (horse.get("name"), horse.get("barn_name")):
+            if _normal(name):
+                by_name.setdefault(_normal(name), set()).add(horse["id"])
+    any_of: List[Set[str]] = []   # read once, and only for a name that answers to no horse here
+
+    async def any_horse() -> Set[str]:
+        if not any_of:
+            try:
+                any_of.append(await _removed_from_by_grantors(db, barn_id, "health:write"))
+            except Exception:
+                logger.exception("the horses a health record naming no horse here may be about could not be read")
+                raise delegation.ReachUnchecked(delegation.AUTHORITY_UNCHECKED) from None
+        return set(any_of[0])
+
+    async def about(row: Dict[str, Any], *, by_its_name: bool) -> Set[str]:
+        data = row.get("data") or {}
+        ids = set() if by_its_name else _ids(row.get("horse_id")) | _ids(row.get("horse_ids"))
+        horse_id = row.get("horse_id")
+        if by_its_name or not (isinstance(horse_id, str) and horse_id):   # only a horse_id decides alone (Fence.hides)
+            ids |= set(by_name.get(_normal(data.get("horse_name")), ())) or await any_horse()
+        return ids | client_horse_ids(data)
+
+    horse_ids = await about(record, by_its_name=False)
+    if before is not None:
+        horse_ids |= await about(before, by_its_name=False)
+        if not same_name((before.get("data") or {}).get("horse_name"), (record.get("data") or {}).get("horse_name")):
+            horse_ids |= await about(record, by_its_name=True)
+    await delegation.require_for_horse_ids(db, user, "health:write", horse_ids)

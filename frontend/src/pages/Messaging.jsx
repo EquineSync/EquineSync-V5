@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Link, useInRouterContext, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import { api, fmtDate, activeBarn } from "../lib/api";
+import { afterOpens } from "../lib/messageViews";
 import usePrivateAttachments from "../hooks/usePrivateAttachments";
 import { useAuth } from "../context/AuthContext";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
@@ -27,11 +28,13 @@ const MAX_DRAFT_FILES = 20;
 // FF-28-R012 PR 1: the inbox says in words whether it is loading, couldn't load, or has nothing, so a failed read never
 // reads as "no messages".
 const LIST_FAILED = "Messages couldn't be loaded. Nothing has been changed. Try again.";
+const UNREAD_UNAVAILABLE = "Unread messages aren't available now. Open All messages from the menu.";
 const LIST_STALE = "Messages couldn't be refreshed. What's shown may be out of date. Try again.";
 
-export default function Messaging() {
+// `view` (FF-28-R001 Unread): "unread" reads the inbox as Unread, only what this reader was sent and hasn't opened.
+export default function Messaging({ view } = {}) {
   const { user } = useAuth();
-  return <MessagingWorkspace key={JSON.stringify([user?.id, activeBarn?.get?.() || user?.barn_id, user?.role])} user={user} />;
+  return <MessagingWorkspace key={JSON.stringify([user?.id, activeBarn?.get?.() || user?.barn_id, user?.role, view])} user={user} view={view} />;
 }
 // FF-28-R001: /messaging?conversation=<id> (a bell notice's link) opens that
 // conversation above the inbox: the message and its replies, each under the
@@ -40,7 +43,8 @@ export default function Messaging() {
 // (protected-draft onLock) clears it with the inbox and reads nothing more.
 // FF-28-R009 PR 1 (dormant): once it shows, onShown records the reader's opens. A lock bumps `generation` at once, so
 // an answer that lands after it, even before the sealed page is drawn, shows nothing and records nothing.
-function OpenConversation({ requestContext, refresh, sealed, renderMessage, onShown, generation }) {
+// FF-28-R001 Unread: opened from Unread (`view`), it goes back to Unread.
+function OpenConversation({ requestContext, refresh, sealed, renderMessage, onShown, generation, view }) {
   const [params] = useSearchParams();
   const id = params.get("conversation");
   const [state, setState] = useState({ id: null, status: "idle", messages: [] });
@@ -69,7 +73,9 @@ function OpenConversation({ requestContext, refresh, sealed, renderMessage, onSh
     <Card className="mb-6" data-testid="message-conversation">
       <div className="flex items-center justify-between gap-3 mb-2">
         <h2 ref={heading} tabIndex={-1} className="font-display text-2xl focus:outline-none">Conversation</h2>
-        <Link to="/messaging" className="text-[12px] underline" data-testid="message-conversation-close">Show all messages</Link>
+        <Link to={view === "unread" ? "/messaging/unread" : "/messaging"} className="inline-flex items-center min-h-[44px] text-[12px] underline" data-testid="message-conversation-close">
+          {view === "unread" ? "Back to unread messages" : "Show all messages"}
+        </Link>
       </div>
       {state.status === "loading" && <p className="text-[13px] text-equine-inkMuted" data-testid="message-conversation-loading">Opening the conversation…</p>}
       {state.status === "unavailable" && <p role="status" className="text-[13px]" data-testid="message-conversation-unavailable">This conversation is not available here. It may be in another barn, or no longer shared with you.</p>}
@@ -79,7 +85,7 @@ function OpenConversation({ requestContext, refresh, sealed, renderMessage, onSh
   );
 }
 
-function MessagingWorkspace({ user }) {
+function MessagingWorkspace({ user, view }) {
   const inRouter = useInRouterContext();
   const [refresh, setRefresh] = useState(0);
   const [sealed, setSealed] = useState(0);
@@ -227,13 +233,18 @@ function MessagingWorkspace({ user }) {
     const read = ++latestRead.current;
     const current = () => version === generation.current && read === latestRead.current;
     const failed = () => setListState(state => ["ready", "stale", "refreshing"].includes(state) ? "stale" : "error");
-    return api.get("/messages", requestContext).then(r => {
+    return api.get("/messages", view ? { ...requestContext, params: { view } } : requestContext).then(r => {
       if (!current()) return;
       if (!Array.isArray(r.data)) { failed(); return; }   // an answer that isn't a list is no proof the inbox is empty
       setMessages(r.data);
       setListState("ready");
-    }, () => { if (current()) failed(); });
-  }, [requestContext]);
+    }, (err) => {
+      if (!current()) return;
+      // FF-28-R001 Unread: a 404 for Unread means it isn't offered now (a switch went off); Retry can't change that.
+      if (view === "unread" && err?.response?.status === 404) { setMessages([]); setListState("unavailable"); return; }
+      failed();
+    });
+  }, [requestContext, view]);
   useEffect(() => { load(); }, [load]);
   // Focus moves to the inbox heading here too: a click doesn't always focus the button (Safari, iOS, voice control).
   const retry = () => { setListState(state => state === "stale" ? "refreshing" : "loading"); inboxHeading.current?.focus(); load(); };
@@ -242,7 +253,8 @@ function MessagingWorkspace({ user }) {
   useEffect(() => {
     if (retryFocused.current && listState !== "error" && listState !== "stale") { retryFocused.current = false; inboxHeading.current?.focus(); }
   }, [listState]);
-  const listStatus = { loading: "Loading messages…", refreshing: "Refreshing messages…", locked: "Messages are hidden while this session is locked." }[listState] || "";
+  const listStatus = { loading: "Loading messages…", refreshing: "Refreshing messages…", locked: "Messages are hidden while this session is locked.",
+    unavailable: UNREAD_UNAVAILABLE }[listState] || "";
   // After an acknowledgment or a correction, the open conversation reads again too.
   const reload = useCallback(() => { setRefresh(n => n + 1); return load(); }, [load]);
 
@@ -300,6 +312,7 @@ function MessagingWorkspace({ user }) {
   // an open that failed otherwise is, on the next read.
   const openedHere = useRef(new Set());
   const recordOpens = (shown) => {
+    const posts = [];
     for (const m of shown) {
       const wording = m.correction_version || 1, key = `${m.id}:${wording}`;
       if (!Array.isArray(m.opened_by) || mine(m) || openedHere.current.has(key)) continue;
@@ -307,9 +320,14 @@ function MessagingWorkspace({ user }) {
       let path;
       try { path = `/messages/${encodeURIComponent(m.id)}/opened`; } catch { continue; }   // an id that can't be sent
       openedHere.current.add(key);
-      api.post(path, { expected_version: wording }, requestContext)
-        .catch((err) => { const status = err?.response?.status; if (!(status >= 400 && status < 500)) openedHere.current.delete(key); });
+      posts.push(api.post(path, { expected_version: wording }, requestContext).then(() => true, (err) => {
+        const status = err?.response?.status; if (!(status >= 400 && status < 500)) openedHere.current.delete(key); return false;
+      }));
     }
+    // FF-28-R001 Unread: once this conversation's opens are recorded, Unread is read again, once (lib/messageViews afterOpens).
+    // Only while this page is still the one shown: leaving it (or a lock) bumps the generation.
+    const version = generation.current;
+    if (view === "unread" && posts.length) afterOpens(posts, () => { if (version === generation.current) load(); });
   };
 
   const renderMessage = (m, scope = "") => (
@@ -319,6 +337,11 @@ function MessagingWorkspace({ user }) {
         <span className="shrink-0"><StatusPill tone="neutral">{m.visibility.replace('_', ' ')}</StatusPill></span>
       </div>
       <div className="text-[12.5px] text-equine-inkMuted">From {typeof m.from_name === "string" && m.from_name.trim() ? m.from_name.trim() : "Member"} · {fmtDate(m.created_at)}</div>
+      {/* FF-28-R001 Unread: an open is recorded only in the conversation, so each unread message links there. */}
+      {view === "unread" && scope === "" && (
+        <Link to={`/messaging/unread?${new URLSearchParams({ conversation: m.id })}`} aria-label={`Open conversation: ${(typeof m.subject === "string" && m.subject.trim()) || "no subject"}`}
+          className="inline-flex items-center min-h-[44px] text-[12px] underline">Open conversation</Link>
+      )}
       <div className="text-equine-ink text-[14px] mt-2">{m.body}</div>
       <CorrectionLineage versions={m.correction_versions} correctedAt={m.corrected_at} formatTime={fmtDate} testId={`${scope}message-lineage-${m.id}`} />
       {correcting === `${scope}${m.id}` && <MessageCorrectionEditor message={m} post={(path, body) => api.post(path, body, draft.requestContext)}
@@ -327,6 +350,9 @@ function MessagingWorkspace({ user }) {
         <div className="mt-2 flex flex-wrap gap-2" data-testid={`${scope}message-attachments-${m.id}`}>
           {m.attachments.map((a) => <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="min-w-0 max-w-full break-words text-left text-[12px] px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
         </div>
+      )}
+      {m.acknowledgment_required === true && (
+        <div className="mt-2 text-[12px] text-equine-ink" data-testid={`${scope}message-ack-requested-${m.id}`}>Acknowledgment requested</div>
       )}
       {Array.isArray(m.opened_by) && (
         <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`${scope}message-opened-by-${m.id}`}>
@@ -347,8 +373,9 @@ function MessagingWorkspace({ user }) {
 
   return (
     <div data-testid="messaging-page">
-      <PageHeader eyebrow="Communication" title="Messaging" subtitle="Internal messages and announcements with role-based visibility." />
-      {inRouter && <OpenConversation requestContext={requestContext} refresh={refresh} sealed={sealed} renderMessage={renderMessage} onShown={recordOpens} generation={generation} />}
+      <PageHeader eyebrow="Communication" title={view === "unread" ? "Unread messages" : "Messaging"}
+        subtitle={view === "unread" ? "Messages sent to you that you haven't opened." : "Internal messages and announcements with role-based visibility."} />
+      {inRouter && <OpenConversation requestContext={requestContext} refresh={refresh} sealed={sealed} renderMessage={renderMessage} onShown={recordOpens} generation={generation} view={view} />}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-1 min-w-0">
@@ -445,7 +472,7 @@ function MessagingWorkspace({ user }) {
           )}
           {["ready", "stale", "refreshing"].includes(listState) && messages.length === 0 && (
             <div className="text-[13px] text-equine-ink flex flex-wrap items-center gap-3">
-              <span>No messages yet.</span>
+              <span>{view === "unread" ? "No unread messages." : "No messages yet."}</span>
               <button type="button" onClick={() => subjectField.current?.focus()} disabled={sending || draft.pending} className="btn-secondary text-[12px] !py-1.5 !px-3 disabled:opacity-50 disabled:cursor-not-allowed">Write a message</button>
             </div>
           )}
