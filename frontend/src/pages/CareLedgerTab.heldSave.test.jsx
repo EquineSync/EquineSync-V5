@@ -38,8 +38,10 @@ function show({ role = "trainer", planner = true, held } = {}) {
 
 beforeEach(() => { jest.clearAllMocks(); });
 
-test("a plan-only holder of a held save that tells the owner is offered the exit, and its form stays closed", async () => {
-  show({ held: () => Promise.resolve({ data: { change_saved: true, cleared: false } }) });
+// The lead's ruling on 6c169ce1 (#1888, comment 7635444671): each of the three answers offers the exit.
+test.each(["saved", "not_saved", "not_confirmed"])(
+  "a plan-only holder of a held save that tells the owner (%s) is offered the exit, and its form stays closed", async (change) => {
+  show({ held: () => Promise.resolve({ data: { change, cleared: false } }) });
   expect(await screen.findByTestId("care-plan-held-save")).toHaveTextContent(
     "The care plan holds a save of yours that tells the owner, and you can no longer tell the owner.");
   expect(probes()).toEqual([[HELD, { ...CONTEXT, clear: false }, expect.anything()]]);   // asked once, clearing nothing
@@ -58,7 +60,7 @@ test.each([
 });
 
 test("a clear whose answer was lost is not offered again: the held save is already cleared", async () => {
-  show({ held: () => Promise.resolve({ data: { change_saved: false, cleared: true } }) });
+  show({ held: () => Promise.resolve({ data: { change: "not_saved", cleared: true } }) });
   await waitFor(() => expect(probes()).toHaveLength(1));
   await screen.findByTestId("care-plan-changes-empty");
   expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument();
@@ -66,7 +68,7 @@ test("a clear whose answer was lost is not offered again: the held save is alrea
 
 test.each([["a trainer with no plan authority", "trainer", false], ["a barn manager, whose form tells them", "barn_manager", true]])(
   "no exit is asked for %s", async (_name, role, planner) => {
-    show({ role, planner, held: () => Promise.resolve({ data: { change_saved: true, cleared: false } }) });
+    show({ role, planner, held: () => Promise.resolve({ data: { change: "saved", cleared: false } }) });
     await screen.findByTestId("care-plan-changes-empty");
     expect(probes()).toEqual([]);
     expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument();

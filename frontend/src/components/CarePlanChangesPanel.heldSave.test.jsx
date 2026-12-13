@@ -44,13 +44,25 @@ beforeEach(() => {
   });
 });
 
-test.each([[true, "Saved: your change is on the care plan. Clearing the held save keeps it."],
-  [false, "Not saved: your change is not on the care plan. Clearing the held save discards it."]])(
+// The lead's ruling on 6c169ce1 (#1888, comment 7635444671): three answers. Saved where the save is proven, Not saved only
+// where the server holds no claim of it, and Not confirmed where it was claimed with no history row or completed result:
+// the change may be partly recorded, so they check the care plan and its history before recording it again.
+const OUTCOMES = {
+  saved: "Saved: your change is on the care plan. Clearing the held save keeps it.",
+  not_saved: "Not saved: your change is not on the care plan. Clearing the held save discards it.",
+  not_confirmed: "Not confirmed: your change may be partly recorded. Check the care plan and its history before recording it again. Clearing the held save leaves the care plan as it is.",
+};
+
+test.each([
+  ["saved", "Held save cleared. Your change stays on the care plan; you can record a plain change."],
+  ["not_saved", "Held save cleared. That change was not saved; you can record a plain change."],
+  ["not_confirmed", "Held save cleared. Your change may be partly recorded: check the care plan and its history before you record a plain change."],
+])(
   "item 2: the holder learns whether their change was saved (%s), clears the held save, and the form opens for a plain change",
-  async (saved, outcome) => {
+  async (change, cleared) => {
     drafts();
     api.post.mockImplementation((path, body) => (path === HELD
-      ? Promise.resolve({ data: { change_saved: saved, cleared: body.clear } }) : Promise.reject(new Error("unexpected"))));
+      ? Promise.resolve({ data: { change, cleared: body.clear } }) : Promise.reject(new Error("unexpected"))));
     render(<CarePlanChangesPanel horseId="h1" canEdit />);
     const exit = await screen.findByTestId("care-plan-held-save");
     expect(exit).toHaveTextContent("This form holds a save that tells the owner");
@@ -58,15 +70,13 @@ test.each([[true, "Saved: your change is on the care plan. Clearing the held sav
     expect(screen.getByTestId("care-plan-submit")).toBeDisabled();
     expect(screen.queryByText("Clear held save")).not.toBeInTheDocument();   // only once they know what it holds
     await userEvent.click(screen.getByText("Check held save"));
-    expect(await screen.findByTestId("care-plan-held-save-outcome")).toHaveTextContent(outcome);
+    expect(await screen.findByTestId("care-plan-held-save-outcome")).toHaveTextContent(OUTCOMES[change]);
     expect(held()).toEqual([[HELD, { ...CONTEXT, clear: false }, expect.anything()]]);
     await userEvent.click(screen.getByText("Clear held save"));
     await waitFor(() => expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument());
     expect(held()[1]).toEqual([HELD, { ...CONTEXT, clear: true }, expect.anything()]);
     const { toast } = require("sonner");
-    expect(toast.success).toHaveBeenCalledWith(saved
-      ? "Held save cleared. Your change stays on the care plan; you can record a plain change."
-      : "Held save cleared. That change was not saved; you can record a plain change.");
+    expect(toast.success).toHaveBeenCalledWith(cleared);
     expect(useProtectedDraft).toHaveBeenLastCalledWith(expect.objectContaining({ resetToken: 1 }));
     expect(screen.getByTestId("care-plan-changes-heading")).toHaveFocus();   // not lost to the page (finding 9)
     await userEvent.type(screen.getByTestId("care-plan-reason"), "Quieter paddock");
@@ -110,7 +120,7 @@ test("item 2: a refusal that does not end the exit is shown there and the exit s
   drafts();
   api.post.mockImplementation((path, body) => (path !== HELD ? Promise.reject(new Error("unexpected"))
     : body.clear ? Promise.reject({ response: { status: 409, data: { detail: { code: "recovery_conflict", message: "This draft changed before it could be cleared." } } } })
-      : Promise.resolve({ data: { change_saved: false, cleared: false } })));
+      : Promise.resolve({ data: { change: "not_saved", cleared: false } })));
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
   await userEvent.click(await screen.findByText("Check held save"));
   await userEvent.click(await screen.findByText("Clear held save"));
@@ -142,7 +152,7 @@ test.each([
 ])("item 2: a Clear that fails with %s says so, and the exit and its Clear stay", async (_, failed, message) => {
   drafts();
   api.post.mockImplementation((path, body) => (path !== HELD ? Promise.reject(new Error("unexpected"))
-    : body.clear ? failed() : Promise.resolve({ data: { change_saved: true, cleared: false } })));
+    : body.clear ? failed() : Promise.resolve({ data: { change: "saved", cleared: false } })));
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
   await userEvent.click(await screen.findByText("Check held save"));
   await userEvent.click(await screen.findByText("Clear held save"));
@@ -158,7 +168,7 @@ test("item 2: the outcome is announced, and a failed second Check removes it and
   drafts();
   let calls = 0;
   api.post.mockImplementation((path) => (path === HELD && ++calls === 1
-    ? Promise.resolve({ data: { change_saved: true, cleared: false } }) : Promise.reject(new Error("Network Error"))));
+    ? Promise.resolve({ data: { change: "saved", cleared: false } }) : Promise.reject(new Error("Network Error"))));
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
   const outcome = await screen.findByTestId("care-plan-held-save-outcome");   // the page has other status regions
   expect(outcome).toHaveAttribute("role", "status");
@@ -175,10 +185,14 @@ test("item 2: the outcome is announced, and a failed second Check removes it and
 // The fresh review of 21ec116f (finding 1): someone plan-only (a manager demoted to trainer with turnout-plan authority)
 // has no care-plan form, so no open refuses them. The panel asks the exit once whether a told save is held for them,
 // offers it when one is, and once it is cleared there is no form to open: the exit goes and nothing else appears.
-test("item 2: a plan-only holder is asked for, offered the exit, learns, clears, and no form opens", async () => {
+test.each([
+  ["saved", "Held save cleared. Your change stays on the care plan."],
+  ["not_saved", "Held save cleared. That change was not saved."],
+  ["not_confirmed", "Held save cleared. Your change may be partly recorded: check the care plan and its history."],
+])("item 2: a plan-only holder is asked for, offered the exit, learns (%s), clears, and no form opens", async (change, cleared) => {
   drafts();
   api.post.mockImplementation((path, body) => (path === HELD
-    ? Promise.resolve({ data: { change_saved: false, cleared: body.clear } }) : Promise.reject(new Error("unexpected"))));
+    ? Promise.resolve({ data: { change, cleared: body.clear } }) : Promise.reject(new Error("unexpected"))));
   render(<CarePlanChangesPanel horseId="h1" planOnly />);
   const exit = await screen.findByTestId("care-plan-held-save");
   expect(held()).toEqual([[HELD, { ...CONTEXT, clear: false }, expect.anything()]]);
@@ -186,12 +200,12 @@ test("item 2: a plan-only holder is asked for, offered the exit, learns, clears,
   expect(exit).toHaveTextContent("The care plan holds a save of yours that tells the owner, and you can no longer tell the owner. Check whether your change was saved, then clear the held save. The plan changes you may make are under Edit on the Care Ledger.");
   expect(exit).not.toHaveTextContent("form");
   await userEvent.click(screen.getByText("Check held save"));
-  await waitFor(() => expect(screen.getByTestId("care-plan-held-save-outcome")).toHaveTextContent("Not saved: your change is not on the care plan."));
+  await waitFor(() => expect(screen.getByTestId("care-plan-held-save-outcome")).toHaveTextContent(OUTCOMES[change]));
   await userEvent.click(screen.getByText("Clear held save"));
   await waitFor(() => expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument());
   expect(held()[2]).toEqual([HELD, { ...CONTEXT, clear: true }, expect.anything()]);
   const { toast } = require("sonner");
-  expect(toast.success).toHaveBeenCalledWith("Held save cleared. That change was not saved.");
+  expect(toast.success).toHaveBeenCalledWith(cleared);
   expect(screen.queryByTestId("care-plan-change-form")).not.toBeInTheDocument();
   expect(screen.getByTestId("care-plan-changes-heading")).toHaveFocus();
 });
@@ -206,7 +220,7 @@ test.each([
   drafts();
   api.post.mockImplementation((path, body) => (path !== HELD ? Promise.reject(new Error("unexpected"))
     : body.clear ? Promise.reject({ response: { status, data: { detail: { code, message: "Open the form to continue." } } } })
-      : Promise.resolve({ data: { change_saved: false, cleared: false } })));
+      : Promise.resolve({ data: { change: "not_saved", cleared: false } })));
   render(<CarePlanChangesPanel horseId="h1" planOnly />);
   await userEvent.click(await screen.findByText("Check held save"));
   await userEvent.click(await screen.findByText("Clear held save"));
@@ -219,7 +233,7 @@ test.each([
 // editor locks, and an exit offered before is withdrawn rather than left with buttons whose answers are dropped.
 test("item 2: a plan-only holder's exit is withdrawn when the editor locks", async () => {
   drafts();
-  api.post.mockImplementation((path) => (path === HELD ? Promise.resolve({ data: { change_saved: true, cleared: false } })
+  api.post.mockImplementation((path) => (path === HELD ? Promise.resolve({ data: { change: "saved", cleared: false } })
     : Promise.reject(new Error("unexpected"))));
   const { rerender } = render(<CarePlanChangesPanel horseId="h1" planOnly />);
   await screen.findByTestId("care-plan-held-save");
@@ -234,13 +248,13 @@ test("item 2: an answer that arrives after the horse changed is dropped", async 
   drafts();
   let answerClear;
   api.post.mockImplementation((path, body) => (path !== HELD ? Promise.reject(new Error("unexpected"))
-    : body.clear ? new Promise((resolve) => { answerClear = resolve; }) : Promise.resolve({ data: { change_saved: true, cleared: false } })));
+    : body.clear ? new Promise((resolve) => { answerClear = resolve; }) : Promise.resolve({ data: { change: "saved", cleared: false } })));
   const { rerender } = render(<CarePlanChangesPanel horseId="h1" canEdit />);
   await userEvent.click(await screen.findByText("Check held save"));
   await userEvent.click(await screen.findByText("Clear held save"));
   rerender(<CarePlanChangesPanel horseId="h2" canEdit />);
   await act(async () => {
-    answerClear({ data: { change_saved: true, cleared: true } });
+    answerClear({ data: { change: "saved", cleared: true } });
     await new Promise((resolve) => setTimeout(resolve, 50));
   });
   const { toast } = require("sonner");
@@ -249,9 +263,12 @@ test("item 2: an answer that arrives after the horse changed is dropped", async 
 });
 
 // Finding 8: an answer that does not say whether the change was saved is no answer.
-test("item 2: an answer without a saved or not-saved outcome is shown as a failure", async () => {
+// The lead's ruling on 6c169ce1: an answer is one of the three words; the earlier yes-or-no answer, or another word, is none.
+test.each([["nothing", {}], ["a yes-or-no answer", { change_saved: true, cleared: false }],
+  ["another word", { change: "partly", cleared: false }], ["no cleared", { change: "not_confirmed" }]])(
+  "item 2: an answer without a saved, not-saved or not-confirmed outcome (%s) is shown as a failure", async (_name, data) => {
   drafts();
-  api.post.mockImplementation((path) => (path === HELD ? Promise.resolve({ data: {} }) : Promise.reject(new Error("unexpected"))));
+  api.post.mockImplementation((path) => (path === HELD ? Promise.resolve({ data }) : Promise.reject(new Error("unexpected"))));
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
   await userEvent.click(await screen.findByText("Check held save"));
   expect(await screen.findByTestId("care-plan-held-save-failure")).toHaveTextContent("The held save could not be checked. Try again.");
@@ -267,9 +284,9 @@ test("item 2: a clear whose answer was lost, answered on the next Check, is take
   api.post.mockImplementation((path) => {
     if (path !== HELD) return Promise.reject(new Error("unexpected"));
     calls += 1;
-    if (calls === 1) return Promise.resolve({ data: { change_saved: false, cleared: false } });
+    if (calls === 1) return Promise.resolve({ data: { change: "not_saved", cleared: false } });
     if (calls === 2) return Promise.reject(new Error("Network Error"));   // the clear, its answer lost
-    return Promise.resolve({ data: { change_saved: false, cleared: true } });
+    return Promise.resolve({ data: { change: "not_saved", cleared: true } });
   });
   render(<CarePlanChangesPanel horseId="h1" canEdit />);
   await userEvent.click(await screen.findByText("Check held save"));

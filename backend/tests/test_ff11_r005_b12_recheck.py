@@ -226,8 +226,9 @@ def test_a_demoted_holder_of_a_told_save_learns_whether_it_was_saved_clears_it_a
     planner = {**care.MANAGER, "role": "trainer"}
 
     async def check(db):
+        from core import editor_commands
         from core import owner_update_email as oue
-        from core.input_recovery import COLLECTION as DRAFTS
+        from core.input_recovery import CARE_PLAN_CHANGE, COLLECTION as DRAFTS
         await care.seed(db)
         await care._owner_chooses_email(db, monkeypatch)
         async with _drafts_client(db, care.MANAGER) as client:
@@ -243,9 +244,14 @@ def test_a_demoted_holder_of_a_told_save_learns_whether_it_was_saved_clears_it_a
         async with _drafts_client(db, planner) as client:
             assert (await client.post("/recovery-drafts/open", json=DESCRIPTOR)).status_code == 403
             assert (await client.get(f"{SAVE}/care-held")).status_code == (403 if outcome == "saved" else 404)
+            # The lead's ruling on 6c169ce1 (#1888, comment 7635444671): Not saved only where no claim exists. The
+            # control: a save never sent left no claim of the held request.
+            claim = await db[editor_commands.COLLECTION].find_one(
+                editor_commands.identity(planner, CARE_PLAN_CHANGE, "save", "care-held"))
+            assert (claim is None) is (outcome == "not_saved"), claim
             learned = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": False})
             assert learned.status_code == 200, learned.text
-            assert learned.json() == {"change_saved": outcome == "saved", "cleared": False}, learned.text
+            assert learned.json() == {"change": outcome, "cleared": False}, learned.text
             assert (await client.post("/recovery-drafts/open", json=DESCRIPTOR)).status_code == 403   # still held
             # The control: held, its command is unresolved, and disposition keeps it for that.
             held = await db[DRAFTS].find_one({"draft_id": draft_id})
@@ -253,7 +259,7 @@ def test_a_demoted_holder_of_a_told_save_learns_whether_it_was_saved_clears_it_a
                 "unresolved_command", True)
             cleared = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
             assert cleared.status_code == 200, cleared.text
-            assert cleared.json() == {"change_saved": outcome == "saved", "cleared": True}, cleared.text
+            assert cleared.json() == {"change": outcome, "cleared": True}, cleared.text
             # The fresh review of ed8b7a82 (finding 1): the answer to the clear can be lost. Asked again, by Check or
             # by Clear, before the form opens again, the exit answers as it did: cleared, and whether it was saved.
             for clear in (True, False):
@@ -292,11 +298,12 @@ def test_a_demoted_holder_of_a_told_save_learns_whether_it_was_saved_clears_it_a
 
 
 @pytest.mark.requires_mongo
-def test_a_held_save_claimed_but_never_written_is_answered_not_saved(mongo, monkeypatch):
-    """The fresh review of d12c6616 (finding 2): a save can be claimed and then fail before its change is written (an
-    error after the claim leaves the claim pending). The exit answers from the change, not from the claim: asked and
-    cleared, it says not saved. The control: the claim is the held save's own (the same person, barn, action and
-    request id), and no change of the horse is on the plan."""
+def test_a_held_save_claimed_but_with_no_history_row_is_answered_not_confirmed(mongo, monkeypatch):
+    """The fresh review of d12c6616 (finding 2), and the lead's ruling on 6c169ce1 (#1888, comment 7635444671): a save
+    can be claimed and then stop before its history row is written (an error after the claim leaves the claim pending).
+    Its change may be partly recorded, so the exit does not say it was not saved: asked, cleared and cleared again, it
+    says not confirmed. The control: the claim is the held save's own (the same person, barn, action and request id),
+    and no change of the horse is in its history."""
     monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
     planner = {**care.MANAGER, "role": "trainer"}
 
@@ -315,10 +322,107 @@ def test_a_held_save_claimed_but_never_written_is_answered_not_saved(mongo, monk
         assert await db.care_plan_changes.count_documents({"horse_id": "horse"}) == 0
         await care._now_only_a_turnout_plan_editor(db, planner)
         async with _drafts_client(db, planner) as client:
-            for clear in (False, True):
+            for clear in (False, True, True):
                 answer = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": clear})
                 assert answer.status_code == 200, (clear, answer.text)
-                assert answer.json() == {"change_saved": False, "cleared": clear}, (clear, answer.text)
+                assert answer.json() == {"change": "not_confirmed", "cleared": clear}, (clear, answer.text)
+    care.run_db(check)
+
+
+NOT_CONFIRMED = {"change": "not_confirmed"}
+
+
+async def _the_held_claim(db, person):
+    from core import editor_commands
+    from core.input_recovery import CARE_PLAN_CHANGE
+    return await db[editor_commands.COLLECTION].find_one(
+        editor_commands.identity(person, CARE_PLAN_CHANGE, "save", "care-held"))
+
+
+@pytest.mark.requires_mongo
+def test_a_told_save_stopped_after_its_profile_write_is_answered_not_confirmed(mongo, monkeypatch):
+    """The lead's ruling on 6c169ce1 (#1888, comment 7635444671), the real save. The manager sends the held save that
+    tells the owner, and it stops after it has written the care profile (the change and its told mark) and the horse's
+    fields, before its history row (routes/horse_ledger.py: the horse-fields step fails once, after it has written).
+    The answer is 503 and the claim stays pending. The change is partly recorded: on the profile, in no history, and no
+    owner update. Demoted, the holder's exit does not say it was not saved: asked, cleared and cleared again, it says
+    not confirmed."""
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    planner = {**care.MANAGER, "role": "trainer"}
+
+    async def check(db):
+        from fastapi import HTTPException
+        from core import care_ledger_turnout
+        await care.seed(db)
+        real, stopped = care_ledger_turnout.write_horse_fields, []
+
+        async def then_stop(*args, **kwargs):
+            await real(*args, **kwargs)
+            stopped.append(True)
+            raise HTTPException(503, "The save stopped.")
+        async with _drafts_client(db, care.MANAGER) as client:
+            data = await care._tell(client, dict(care.MOVED, effective_date="2026-12-10"))
+            await _held(client, data)
+            body = await care._editor_body(client, "care-held", data)
+            monkeypatch.setattr(care_ledger_turnout, "write_horse_fields", then_stop)
+            first = await client.post(SAVE, json=body)
+            monkeypatch.setattr(care_ledger_turnout, "write_horse_fields", real)
+        assert stopped and first.status_code == 503, first.text
+        profile = await db.horse_care_profiles.find_one({"horse_id": "horse"})
+        assert profile["turnout"]["pasture_paddock_assignment"] == "North paddock" and profile.get("_owner_told"), profile
+        assert await care._effects(db) == ([], [], 0)   # no history row, no owner update
+        assert (await _the_held_claim(db, planner))["state"] == "pending"
+        await care._now_only_a_turnout_plan_editor(db, planner)
+        async with _drafts_client(db, planner) as client:
+            for clear in (False, True, True):
+                answer = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": clear})
+                assert answer.status_code == 200, (clear, answer.text)
+                assert answer.json() == {**NOT_CONFIRMED, "cleared": clear}, (clear, answer.text)
+    care.run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_told_save_still_running_in_another_request_is_answered_not_confirmed(mongo, monkeypatch):
+    """The lead's ruling on 6c169ce1 (#1888, comment 7635444671), which closes the follow-up about a told save still
+    running. The manager's held save that tells the owner is still running (claimed, its profile written, its history
+    row not yet) when their role changes and the exit is asked in a second request: asked and cleared, it says not
+    confirmed, not that the change was not saved. The save then finishes. A repeated clear answers as the clear did."""
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    planner = {**care.MANAGER, "role": "trainer"}
+
+    async def check(db):
+        import asyncio
+        from core import care_ledger_turnout
+        await care.seed(db)
+        real, reached, go_on = care_ledger_turnout.write_horse_fields, asyncio.Event(), asyncio.Event()
+
+        async def paused(*args, **kwargs):
+            await real(*args, **kwargs)
+            reached.set()
+            await asyncio.wait_for(go_on.wait(), 10)
+        async with _drafts_client(db, care.MANAGER) as manager, _drafts_client(db, planner) as demoted:
+            data = await care._tell(manager, dict(care.MOVED, effective_date="2026-12-10"))
+            await _held(manager, data)
+            body = await care._editor_body(manager, "care-held", data)
+            monkeypatch.setattr(care_ledger_turnout, "write_horse_fields", paused)
+            saving = asyncio.ensure_future(manager.post(SAVE, json=body))
+            waiting = asyncio.ensure_future(reached.wait())
+            await asyncio.wait({saving, waiting}, timeout=10, return_when=asyncio.FIRST_COMPLETED)
+            assert reached.is_set(), saving.result().text if saving.done() else "the save did not reach its pause"
+            assert (await _the_held_claim(db, planner))["state"] == "pending"
+            assert (await care._effects(db))[0] == []   # running: no history row yet
+            await care._now_only_a_turnout_plan_editor(db, planner)
+            asked = await demoted.post(HELD_SAVE, json={**DESCRIPTOR, "clear": False})
+            cleared = await demoted.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
+            go_on.set()
+            finished = await saving
+            monkeypatch.setattr(care_ledger_turnout, "write_horse_fields", real)
+            again = await demoted.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
+        assert asked.status_code == 200 and asked.json() == {**NOT_CONFIRMED, "cleared": False}, asked.text
+        assert cleared.status_code == 200 and cleared.json() == {**NOT_CONFIRMED, "cleared": True}, cleared.text
+        assert finished.status_code == 200 and finished.json()["state"] == "completed", finished.text
+        assert len((await care._effects(db))[0]) == 1   # the save finished: its history row is written now
+        assert again.status_code == 200 and again.json() == cleared.json(), again.text
     care.run_db(check)
 
 
@@ -372,7 +476,7 @@ def test_a_cleared_held_save_restored_in_its_window_is_held_again_and_is_not_ans
         await care._now_only_a_turnout_plan_editor(db, planner)
         async with _drafts_client(db, planner) as client:
             cleared = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
-            assert cleared.status_code == 200 and cleared.json() == {"change_saved": False, "cleared": True}, cleared.text
+            assert cleared.status_code == 200 and cleared.json() == {"change": "not_saved", "cleared": True}, cleared.text
             revision = (await db[DRAFTS].find_one({"draft_id": draft_id}))["revision"]
             refused = await client.post(f"/recovery-drafts/{draft_id}/restore", json={"expected_revision": revision})
             assert refused.status_code == 403 and refused.json()["detail"] == PLAN_ONLY, refused.text
@@ -388,9 +492,9 @@ def test_a_cleared_held_save_restored_in_its_window_is_held_again_and_is_not_ans
         await care._now_only_a_turnout_plan_editor(db, planner)
         async with _drafts_client(db, planner) as client:
             held = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": False})
-            assert held.status_code == 200 and held.json() == {"change_saved": False, "cleared": False}, held.text
+            assert held.status_code == 200 and held.json() == {"change": "not_saved", "cleared": False}, held.text
             again = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
-            assert again.status_code == 200 and again.json() == {"change_saved": False, "cleared": True}, again.text
+            assert again.status_code == 200 and again.json() == {"change": "not_saved", "cleared": True}, again.text
         tombstone = await db[DRAFTS].find_one({"draft_id": draft_id})
         assert tombstone["state"] == "discarded" and await _disposal(db, tombstone) == ("soft_delete_window", False)
     care.run_db(check)
@@ -412,7 +516,7 @@ def test_two_clears_at_once_are_both_answered_cleared(mongo, monkeypatch):
             await _held(client, await care._tell(client, dict(care.MOVED, effective_date="2026-12-10")))
         await care._now_only_a_turnout_plan_editor(db, planner)
         arrived, both = [], asyncio.Event()
-        original = RecoveryStore._held_change_saved
+        original = RecoveryStore._held_change
 
         async def together(self, *args):
             arrived.append(1)
@@ -420,11 +524,11 @@ def test_two_clears_at_once_are_both_answered_cleared(mongo, monkeypatch):
                 both.set()
             await asyncio.wait_for(both.wait(), 10)   # each has read the held draft before either clears it
             return await original(self, *args)
-        monkeypatch.setattr(RecoveryStore, "_held_change_saved", together)
+        monkeypatch.setattr(RecoveryStore, "_held_change", together)
         async with _drafts_client(db, planner) as client:
             answers = await asyncio.gather(*(client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True}) for _ in range(2)))
         for answer in answers:
-            assert answer.status_code == 200 and answer.json() == {"change_saved": False, "cleared": True}, answer.text
+            assert answer.status_code == 200 and answer.json() == {"change": "not_saved", "cleared": True}, answer.text
     care.run_db(check)
 
 
