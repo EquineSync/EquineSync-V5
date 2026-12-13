@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -174,7 +175,9 @@ def test_a_horse_with_a_feed_of_its_own_gets_templates_in_the_files_words(cast):
         plan = herd.own_feed_plan_text(horse.feed)
         for text in (horse.feed.hay, horse.feed.morning, horse.feed.evening, *horse.feed.supplements):
             assert text in plan
-        assert ". ." not in plan and not plan.endswith("..")
+        # No stop the line adds lands after one the text has: two stops together are one too many (an ellipsis
+        # is three, and the text's own), and four are an ellipsis with a stop added.
+        assert not re.search(r"(?<!\.)\.\.(?!\.)|\.{4}|\. \.", plan)
 
 
 def test_a_horse_without_a_feed_of_its_own_is_on_the_ration_its_place_in_the_file_lands_on(cast):
@@ -190,9 +193,9 @@ def test_a_horse_without_a_feed_of_its_own_is_on_the_ration_its_place_in_the_fil
         "the fixture has a horse on each of the barn's rations")
 
 
-@pytest.mark.parametrize("ending", [".", "?", "!", "...", "\u2026", ".)", '."', "!\u201d"],
+@pytest.mark.parametrize("ending", [".", "?", "!", "...", "\u2026", '."', "!\u201d"],
                          ids=["a stop", "a question", "an exclamation", "three stops", "an ellipsis",
-                              "a stop in brackets", "a stop in quotes", "an exclamation in curly quotes"])
+                              "a stop in quotes", "an exclamation in curly quotes"])
 def test_a_feed_text_that_ends_its_own_sentence_is_left_as_written(cast, ending):
     """The words are the file's. A full stop is added only where a text does not end a sentence itself."""
     import dataclasses
@@ -206,6 +209,20 @@ def test_a_feed_text_that_ends_its_own_sentence_is_left_as_written(cast, ending)
         f"{horse.feed.hay} (soaked). Morning:"), "a bracket that closes no sentence gets its full stop"
     plain = herd.own_feed_plan_text(horse.feed)
     assert plain.startswith(f"{horse.feed.hay}. Morning: {horse.feed.morning}. Evening: {horse.feed.evening}.")
+
+
+def test_a_stop_inside_brackets_ends_the_text_only_where_the_brackets_hold_all_of_it(cast):
+    """"(Soaked overnight.)" is a sentence in brackets and is left as written. "Hay (approx.)" is a sentence that
+    ends in a bracket: the stop inside belongs to the bracket, and the sentence gets its own."""
+    import dataclasses
+
+    horse = next(horse for horse in cast.horses if horse.feed is not None)
+    feed = horse.feed
+    whole = herd.own_feed_plan_text(dataclasses.replace(feed, hay=f"({feed.hay}.)", morning=f"[{feed.morning}.]"))
+    assert whole.startswith(f"({feed.hay}.) Morning: [{feed.morning}.] Evening: {feed.evening}.")
+    for aside in (" (approx.)", " (or haylage?)", " [etc.]"):
+        plan = herd.own_feed_plan_text(dataclasses.replace(feed, hay=feed.hay + aside, morning=feed.morning + aside))
+        assert plan.startswith(f"{feed.hay}{aside}. Morning: {feed.morning}{aside}. Evening:"), aside
 
 
 def test_a_cast_with_nobody_in_a_stall_has_no_turnout_group(cast):

@@ -111,21 +111,28 @@ def measures(horse) -> Dict[str, Any]:
 
 #: What may close a sentence after its stop: a bracket or a quotation mark.
 _CLOSERS = ")]\"'\u2019\u201d"
+_OPENING = {")": "(", "]": "["}
 
 
 def _sentence(text: str) -> str:
     """``text`` as one sentence of a line. The words are the file's and are not changed: a full stop is added
     only where the text does not already end one (with a stop, a question or exclamation mark, or an ellipsis,
-    before any closing bracket or quotation mark)."""
+    before any closing quotation mark). A stop inside a closing bracket ends the text only where the bracket
+    holds the whole text: "(Soaked overnight.)" is a sentence in brackets, while "Hay (approx.)" is a sentence
+    that ends in a bracket, and gets its own stop."""
     ended = text.rstrip(_CLOSERS)
-    return text if ended and ended[-1] in ".!?\u2026" else text + "."
+    if not ended or ended[-1] not in ".!?\u2026":
+        return text + "."
+    brackets = [mark for mark in text[len(ended):] if mark in _OPENING]
+    return text + "." if brackets and not text.startswith(_OPENING[brackets[-1]]) else text
 
 
 def own_feed_plan_text(feed) -> str:
     """The feed plan of a horse whose feed the cast gives, as one line in the file's words."""
-    parts = [_sentence(feed.hay), _sentence(f"Morning: {feed.morning}"), _sentence(f"Evening: {feed.evening}")]
+    # Each sentence is judged on the file's own words, before its label goes in front of them.
+    parts = [_sentence(feed.hay), "Morning: " + _sentence(feed.morning), "Evening: " + _sentence(feed.evening)]
     if feed.supplements:
-        parts.append(_sentence("Supplements: " + ", ".join(feed.supplements)))
+        parts.append("Supplements: " + _sentence(", ".join(feed.supplements)))
     return " ".join(parts)
 
 

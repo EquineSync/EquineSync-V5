@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,9 @@ AGE_PROBLEM = f"is not a whole number of years from 0 to {cast.OLDEST}"
 HEIGHT_PROBLEM = "is not a height in hands (a number: whole hands, a point, then inches from 0 to 3)"
 #: A whole number too long for a float to hold.
 VAST = int("9" * 400)
+#: A whole number written with more digits than Python reads as one: JSON read without the loader's own
+#: reading of whole numbers refuses the whole file that holds it.
+UNREADABLE = "1" + "0" * (sys.get_int_max_str_digits() or 4300)
 
 
 @pytest.fixture
@@ -306,6 +310,24 @@ def test_a_file_that_is_not_a_cast_stops_the_run(tmp_path):
     assert stopped.value.problems == ["the cast is not a JSON object"]
 
 
+def test_a_file_nested_too_deeply_to_read_stops_the_run_with_a_problem_not_an_error(tmp_path):
+    deep = tmp_path / "cast.json"
+    deep.write_text("[" * 100_000 + "]" * 100_000, encoding="utf-8")
+    with pytest.raises(cast.CastError) as stopped:
+        cast.load(deep)
+    assert stopped.value.problems == ["the cast file nests too deeply to read"]
+
+
+@pytest.mark.parametrize("who", ["a child rider", "a person who is not a rider"])
+def test_a_guardian_given_as_null_names_nobody_once(sheet, who):
+    """A key that is there has its shape, whoever carries it: a guardian of null names nobody, and is named
+    once."""
+    people = sheet["people"]
+    index = _index(people, role="minor_rider") if who == "a child rider" else _index(people, role="horse_owner")
+    people[index]["guardian"] = None
+    assert cast.check(sheet) == [f"people[{index}].guardian does not name a person"]
+
+
 def test_a_file_that_is_not_text_stops_the_run(tmp_path):
     not_text = tmp_path / "cast.json"
     not_text.write_bytes(b'{"barn": "\xff\xfe' + MARKER.encode() + b'"}')
@@ -542,6 +564,18 @@ def test_a_horse_that_lives_where_it_cannot_stops_the_run_and_names_the_place(sh
     assert MARKER not in str(stopped.value), "a problem names the place, never the value found there"
 
 
+def test_a_turnout_on_a_horse_whose_home_is_wrong_is_not_said_to_be_on_a_horse_outdoors(sheet):
+    """Where ``lives_in`` is wrong, where the horse lives is not known: that is named, and its turnout is not said
+    to belong to a horse that lives outdoors. The turnout's own shape is still checked."""
+    horses = sheet["horses"]
+    index = next(place for place, row in enumerate(horses) if "turnout" in row)
+    del horses[index]["lives_in"]
+    lives_in = f"horses[{index}].lives_in is not stall, pasture or dry_lot"
+    assert cast.check(sheet) == [lives_in]
+    horses[index]["turnout"]["when"] = MARKER
+    assert cast.check(sheet) == [lives_in, f"horses[{index}].turnout.when is not day or night"]
+
+
 def test_an_outdoor_place_the_building_does_not_have_is_named_when_it_reads_as_one(sheet):
     """An outdoor place is part of the building, so one the building lacks is named, as a stall is. Anything that
     does not read as a place is not quoted."""
@@ -676,7 +710,7 @@ def test_a_height_written_in_hands_is_read_as_written(sheet, tmp_path, text):
 
 
 @pytest.mark.parametrize("text", ["15.2000000000000001", "15.29999999999999999", "15.20", "1.52e1", "152e-1", "1e1",
-                                  "15.2E0", "-15.2", "0.3", "152", "1" + "0" * 400],
+                                  "15.2E0", "-15.2", "0.3", "152", UNREADABLE],
                          ids=["a hair over two inches", "a hair under three inches", "two digits after the point",
                               "an exponent", "a negative exponent", "a power of ten", "a capital exponent",
                               "below nought", "no whole hands", "the point left out", "a number too long to hold"])
@@ -688,7 +722,7 @@ def test_a_height_is_judged_as_the_file_writes_it_not_as_json_rounds_it(sheet, t
     assert stopped.value.problems == [f"horses[0].height_hh {HEIGHT_PROBLEM}"]
 
 
-@pytest.mark.parametrize("text", ["7.0", "7.0000000000000001", "9.9e1", "7e0", "1" + "0" * 400],
+@pytest.mark.parametrize("text", ["7.0", "7.0000000000000001", "9.9e1", "7e0", UNREADABLE],
                          ids=["a point and a nought", "a hair over seven", "an exponent", "an exponent of nought",
                               "a number too long to hold"])
 def test_an_age_is_judged_as_the_file_writes_it(sheet, tmp_path, text):
@@ -708,7 +742,7 @@ def test_a_number_too_long_to_print_is_refused_by_the_check_not_by_an_error(shee
 def test_a_number_too_long_to_hold_is_ignored_where_the_seed_does_not_read_it(sheet, tmp_path):
     path = tmp_path / "cast.json"
     sheet["a_key_the_seed_does_not_know"] = 987654321
-    path.write_text(json.dumps(sheet).replace("987654321", "1" + "0" * 400), encoding="utf-8")
+    path.write_text(json.dumps(sheet).replace("987654321", UNREADABLE), encoding="utf-8")
     assert cast.load(path) == cast.build(json.loads(FIXTURE.read_text(encoding="utf-8")))
 
 
