@@ -98,6 +98,13 @@ _ACTIVITY_PREFIXES = (
 # its own dashboard reads back to itself. Read prefixes for every
 # Admin-N surface that adds operator-only reads land here so the
 # curated Admin-2 dashboard feed does not self-flood.
+#
+# Since the feed-refusals follow-up to G1a-2 the feed's query does not
+# read this list: it leaves out served reads with
+# core/audit.not_a_served_read(), the clause the recent lists use, so a
+# refused read stays visible. The list is still returned with the feed as
+# `exclude_prefixes`, and every entry must be a read action under that
+# clause (tests/test_admin_feed_keeps_refusals.py holds it).
 _ACTIVITY_EXCLUDE_PREFIXES = (
     # Base Admin-1/2 reads.
     "admin.portal.read.",
