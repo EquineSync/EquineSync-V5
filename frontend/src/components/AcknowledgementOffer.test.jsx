@@ -89,3 +89,27 @@ test("an offer already made elsewhere moves focus, as an offer made here does, t
   await act(async () => { update({ request: offered }); reload(); });
   expect(screen.getByText(LINE)).toHaveFocus();
 });
+
+test("a lone modifier key pressed while offering never counts as leaving", async () => {
+  let reload;
+  api.post.mockResolvedValue({ data: {} });
+  const { update, setOnOffered } = mount();
+  setOnOffered(() => new Promise(resolve => { reload = resolve; }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Offer in the app: Arena rules" })); });
+  document.activeElement.blur();
+  fireEvent.keyDown(document.body, { key: "Control" });
+  await act(async () => { update({ request: offered }); reload(); });
+  expect(screen.getByText(LINE)).toHaveFocus();
+});
+
+test("any other key pressed outside while offering counts as leaving", async () => {
+  let reload;
+  api.post.mockResolvedValue({ data: {} });
+  const { update, setOnOffered } = mount();
+  setOnOffered(() => new Promise(resolve => { reload = resolve; }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Offer in the app: Arena rules" })); });
+  document.activeElement.blur();
+  fireEvent.keyDown(document.body, { key: "Tab" });
+  await act(async () => { update({ request: offered }); reload(); });
+  expect(screen.getByText(LINE)).not.toHaveFocus();
+});

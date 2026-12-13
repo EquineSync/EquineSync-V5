@@ -561,3 +561,19 @@ def test_an_answer_written_after_the_routes_read_stops_a_late_notice(run, monkey
             await receipts.offer(db, collection="document_requests", request=snapshot, user=dict(PEOPLE["mgr"]), reader_roles={"horse_owner"})
         assert await db.notifications.count_documents({}) == 0
     run(scenario)
+
+
+def test_an_offer_already_made_is_said_so_even_when_its_templates_text_now_fails_its_check(run, monkeypatch):
+    """Review 13: "already offered" is read before the template's text, so a second offer answers that (and the offer
+    card reloads on it), never the text check's refusal, which is about offering afresh."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        assert (await offer(api, rid)).status_code == 200
+        await db[texts.COLLECTION].update_many({"template_id": "tpl-ack"}, {"$set": {"text": "Changed after it was stored"}})
+        with pytest.raises(texts.AgreementTextError):
+            await stored(db)                   # the template's text now fails its check
+        again = await offer(api, rid)
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "acknowledgement_already_offered", again.text
+    run(scenario)

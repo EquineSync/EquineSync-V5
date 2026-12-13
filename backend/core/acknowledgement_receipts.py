@@ -138,8 +138,9 @@ async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str,
 
 async def _already_offered(db, collection: str, request: Dict[str, Any]) -> None:
     """Refuse a second offer. An earlier offer whose notice couldn't be written (it still stands) is told now, dated now,
-    while it is unanswered as the row reads now (never a caller's older read): the notice's id is fixed, so this never
-    tells twice, and never after an answer."""
+    while it is unanswered as the row reads now (never a caller's older read). The notice's id is fixed, so this never
+    tells twice. An answer already written stops it; one written in the moment between this read and the notice's own
+    write can still leave a "read and respond" notice beside the answer, which then shows where it stands."""
     current = await db[collection].find_one({"id": request["id"], "barn_id": request["barn_id"]}, {"_id": 0, FIELD: 1})
     earlier = (current or {}).get(FIELD) or {}
     if earlier.get("offered") and not earlier.get("receipt"):

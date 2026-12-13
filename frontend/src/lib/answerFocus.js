@@ -21,17 +21,23 @@ export function focusDropped() {
   return !here || here === document.body || Boolean(here.hasAttribute?.(MARK));
 }
 
+// A key that only modifies others is no move: a screen reader's Ctrl to stop speech, or Shift held for the next key.
+const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "Fn", "OS"]);
+
 // While an answer is out (`busy`), whether the person's last move was outside `container`: pointing, clicking (any
-// activation, by mouse, key or assistive technology, dispatches one, so the card activated last keeps them), or
-// scrolling by wheel, key or touch. Then they have gone on, and the answer landing never pulls focus back. Only the
-// person's own input counts: the window's scroll event doesn't, since the browser scrolls by itself when the page
-// changes height (an alert added or removed while the answer is out).
+// activation, by mouse, key or assistive technology, dispatches one, so the card activated last keeps them), the
+// wheel, a touch that moves, or any key but a lone modifier. While the answer is out its button is disabled, and a
+// browser then gives focus to the page itself, so a key pressed then lands outside the card: Tab or Page Down goes on
+// elsewhere. A touch counts where the finger first landed. Then they have gone on, and the answer landing never pulls
+// focus back. Only the person's own input counts: the window's scroll event doesn't, since the browser scrolls by
+// itself when the page changes height (an alert added or removed while the answer is out).
 export function useMovedAway(busy, container) {
   const movedAway = useRef(false);
   useEffect(() => {
     if (!busy) return undefined;
     movedAway.current = false;
     const moved = event => {
+      if (event.type === "keydown" && MODIFIERS.has(event.key)) return;
       movedAway.current = !container.current?.contains(event.target);
     };
     const events = ["pointerdown", "click", "wheel", "keydown", "touchmove"];

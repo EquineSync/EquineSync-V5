@@ -541,3 +541,50 @@ test("someone who only pointed elsewhere before it started checking is never pul
   await act(async () => { answerList({ data: { documents: [doc("accepted"), second], live_signing_enabled: false } }); });
   expect(document.body).toHaveFocus();
 });
+
+// Review 13: while an answer is out its button is disabled, and a browser then gives focus to the page itself, so every
+// key lands outside the card. A lone modifier (a screen reader's Ctrl to stop speech, Shift) is no move at all.
+test.each(["Control", "Shift", "Alt", "Meta"])("a lone %s pressed while an answer is out never counts as leaving", async key => {
+  wire("offered");
+  await show();
+  await openText();
+  let answer;
+  api.post.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+  listed = [doc("accepted")];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  document.activeElement.blur();
+  fireEvent.keyDown(document.body, { key });
+  fireEvent.keyDown(document.body, { key, repeat: true });
+  await act(async () => { answer({ data: { request_id: "r1", receipt: { decision: "accept", version: 1 } } }); });
+  expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
+});
+
+test("the page scrolling by itself while an answer is out never counts as leaving", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  let answer;
+  api.post.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+  listed = [doc("accepted")];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  document.activeElement.blur();
+  // The browser scrolls by itself when the page changes height (an alert added or removed): not the person's move.
+  fireEvent.scroll(window);
+  fireEvent.scroll(document);
+  await act(async () => { answer({ data: { request_id: "r1", receipt: { decision: "accept", version: 1 } } }); });
+  expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
+});
+
+test("a swipe that starts outside the card while an answer is out counts as leaving", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  let answer;
+  api.post.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+  listed = [doc("accepted")];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  document.activeElement.blur();
+  fireEvent.touchMove(document.body, { touches: [{ clientX: 10, clientY: 300 }] });
+  await act(async () => { answer({ data: { request_id: "r1", receipt: { decision: "accept", version: 1 } } }); });
+  expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).not.toHaveFocus();
+});
