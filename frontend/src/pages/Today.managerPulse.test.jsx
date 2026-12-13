@@ -224,7 +224,7 @@ test("after a 401, a refused read never brings the pulse back on the answer from
 });
 
 // Review 3: a pulse whose boundary shows its failed line is outside the card's own seal, so Today's seal must take it
-// down, or its Try again would mount a pulse that reads for the new account.
+// down, or its Try again would read again after the seal (for the new account, after a change of account).
 const undrawable=()=>Promise.resolve({data:{barn_id:'barn',sources:[{key:'care_alerts',label:'Care alerts',items:null}]}});
 test("a pulse that failed to draw is taken down at a change of account, and never read again for the new account",async()=>{
   const logged=jest.spyOn(console,'error').mockImplementation(()=>{});

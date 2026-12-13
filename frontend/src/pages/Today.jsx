@@ -116,10 +116,12 @@ export default function Today() {
   const [data, setData] = useState(null);
   // FF-29-R005 (the lead, #1701 comment 7667143793): whether the manager pulse is on, as this page's own read last
   // answered (manager_pulse_enabled), taken with the timezone from a read of both the day and the horses. A refused or
-  // failed refresh leaves it as it was: a card already up stays, reading nothing more. Until a read answers, it is off,
+  // failed refresh leaves it as it was: a card already up stays, and Today's refreshes read it no more (its own Retry, and
+  // a failed boundary's Try again, still read when pressed). Until a read answers, it is off,
   // so no pulse read is sent. An ended sign-in turns it off until a read answers. The page's seal (a change of account,
   // barn or role without a reload, or a sign-in ended elsewhere) turns it off for good, since Today reads nothing more:
-  // no pulse, nor the boundary of one that failed to draw (whose Try again would read for the new account), stays up.
+  // no pulse, nor the boundary of one that failed to draw (whose Try again would read again after the seal: for the new
+  // account, after a change of account), stays up.
   const [pulseOn, setPulseOn] = useState(false);
   const [horses, setHorses] = useState({});
   // Restore last-used filter from sessionStorage so a phone-lock/reopen
@@ -557,7 +559,7 @@ export default function Today() {
               once, like the cards above, so a 401 removes it too. It is mounted only while this page's latest answered
               read says the pulse is on (the lead, #1701 comment 7667143793), so with the switch off, or before that read
               answers, no pulse read is sent and nothing is drawn. A card already up when a refresh fails stays as it
-              was, reading nothing more. The card itself draws only for barn management. */}
+              was; Today's refreshes read it no more. The card itself draws only for barn management. */}
           {pulseOn && (
             <WidgetBoundary name="ManagerPulse" what="Manager pulse" testid="manager-pulse-boundary">
               <ManagerPulse className="mb-6" timezone={data?.timezone} />
