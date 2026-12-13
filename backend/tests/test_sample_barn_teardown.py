@@ -683,7 +683,7 @@ def test_a_refresh_keeps_the_keep_set_and_every_untagged_plan_row_and_removes_th
     assert again["rows"] == {} and again["kept"] == removed["kept"]
 
 
-def test_everything_removes_the_kept_rows_too_and_never_an_untagged_row(mongo_db):
+def test_everything_removes_kept_rows_and_preserves_untagged_plan_and_audit_rows(mongo_db):
     from scripts.sample_barn import run as running
 
     _made_barn(mongo_db)
@@ -701,6 +701,30 @@ def test_everything_removes_the_kept_rows_too_and_never_an_untagged_row(mongo_db
     assert "3 in 3 collections" in lines[0]
     assert lines[1:] == ["  barns: 1", "  billing_actions: 1", "  subscriptions: 1"]
     assert not any(value in "\n".join(lines) for value in (MAKER, BARN, WORKSPACE))
+
+
+def test_teardown_all_reports_surviving_mirrors_for_owned_workspaces(mongo_db):
+    _made_barn(mongo_db)
+    _comp(mongo_db)
+    workspace = f"{WORKSPACE}_{MAKER}"
+    other_workspace = "acct_owner_unrelated"
+    mongo_db.barns.update_one({"id": workspace}, {"$set": {"account_type": "individual_owner"}})
+    mongo_db.barns.insert_one({"id": other_workspace, "owner_user_id": "unrelated"})
+    # Also own a regular barn outside this seed. Ownership alone is insufficient.
+    other_barn = "barn_owned_but_unrelated"
+    mongo_db.barns.insert_one({"id": other_barn, "owner_user_id": MAKER})
+    for name in kept.PLAN_ROWS:
+        mongo_db[name].insert_many([
+            {"id": f"untagged_mirror_{index}", "account_id": account_id}
+            for index, account_id in enumerate((BARN, workspace, other_workspace, other_barn))
+        ])
+    untouched = _untagged(mongo_db)
+
+    for dry_run in (True, False):
+        report = teardown.teardown(mongo_db, everything=True, dry_run=dry_run)
+        assert {name: report["plans"].get(name) for name in kept.PLAN_ROWS} == dict.fromkeys(kept.PLAN_ROWS, 2)
+        assert all(name not in report["swept"] for name in kept.PLAN_ROWS)
+        assert _untagged(mongo_db) == untouched
 
 
 @pytest.mark.parametrize("everything", [False, True], ids=["refresh", "everything"])
