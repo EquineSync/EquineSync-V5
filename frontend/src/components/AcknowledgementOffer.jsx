@@ -66,8 +66,12 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
     } catch (err) {
       const detail = err?.response?.data?.detail;
       setError(detail && typeof detail.message === "string" ? detail.message : "It couldn't be offered. Try again.");
-      // Offered already (elsewhere, or by an earlier try): read the list again, so it says so and the button goes.
-      if (detail?.code === "acknowledgement_already_offered") await onOffered?.();
+      // Offered already (elsewhere, or by an earlier try): read the list again, so it says so and the button goes, and
+      // focus moves to that line as it does for an offer made here.
+      if (detail?.code === "acknowledgement_already_offered") {
+        offeredHere.current = true;
+        await onOffered?.();
+      }
     } finally {
       setBusy(false);
     }

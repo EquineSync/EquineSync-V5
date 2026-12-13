@@ -468,8 +468,10 @@ test("someone who scrolls the page while an answer is out is never scrolled back
   api.post.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
   listed = [doc("accepted")];
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  // Scrolling by keyboard: the page has focus, so the key lands outside the card. (The window's own scroll event is not
+  // the person's: the browser scrolls by itself when the page changes height.)
   document.activeElement.blur();
-  fireEvent.scroll(window);
+  fireEvent.keyDown(document.body, { key: "PageDown" });
   await act(async () => { answer({ data: { request_id: "r1", receipt: { decision: "accept", version: 1 } } }); });
   expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).not.toHaveFocus();
 });

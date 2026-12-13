@@ -115,7 +115,7 @@ async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str,
                       "This person can't open My Documents in this barn, where it's read and answered, so it can't be "
                       "offered to them in the app.")
     if (request.get(FIELD) or {}).get("offered"):
-        await _already_offered(db, request, request.get(FIELD))
+        await _already_offered(db, collection, request)
     try:
         latest = await texts.latest(db, barn_id=request["barn_id"], template_id=str(request.get("template_id") or ""))
     except texts.AgreementTextError:
@@ -131,19 +131,19 @@ async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str,
          "workflow_kind": WORKFLOW_IN_HOUSE_ACKNOWLEDGEMENT},
         {"$set": {f"{FIELD}.offered": offered, "status": "sent", "local_status": "sent", "updated_at": now}})
     if not changed.matched_count:
-        current = await db[collection].find_one({"id": request["id"], "barn_id": request["barn_id"]}, {"_id": 0, FIELD: 1})
-        await _already_offered(db, request, (current or {}).get(FIELD))
+        await _already_offered(db, collection, request)
     await _tell_if_possible(db, request=request, user_id=str(request["subject_user_id"]), now=now)
     return offered
 
 
-async def _already_offered(db, request: Dict[str, Any], earlier: Optional[Dict[str, Any]]) -> None:
-    """Refuse a second offer. An earlier offer whose notice couldn't be written (it still stands) is told now, while it
-    is unanswered: the notice's id is fixed, so this never tells twice, and never after an answer."""
-    earlier = earlier or {}
+async def _already_offered(db, collection: str, request: Dict[str, Any]) -> None:
+    """Refuse a second offer. An earlier offer whose notice couldn't be written (it still stands) is told now, dated now,
+    while it is unanswered as the row reads now (never a caller's older read): the notice's id is fixed, so this never
+    tells twice, and never after an answer."""
+    current = await db[collection].find_one({"id": request["id"], "barn_id": request["barn_id"]}, {"_id": 0, FIELD: 1})
+    earlier = (current or {}).get(FIELD) or {}
     if earlier.get("offered") and not earlier.get("receipt"):
-        await _tell_if_possible(db, request=request, user_id=str(request["subject_user_id"]),
-                                now=str(earlier["offered"].get("at") or _now()))
+        await _tell_if_possible(db, request=request, user_id=str(request["subject_user_id"]), now=_now())
     raise Refused(409, "acknowledgement_already_offered", "This acknowledgement has already been offered.")
 
 

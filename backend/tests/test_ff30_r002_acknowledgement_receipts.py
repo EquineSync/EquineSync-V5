@@ -515,3 +515,49 @@ def test_a_retry_after_an_answer_never_sends_a_late_read_and_respond_notice(run,
         assert (await offer(api, rid)).status_code == 409
         assert await db.notifications.count_documents({}) == 0
     run(scenario)
+
+
+def test_a_racing_second_offer_reads_the_offer_as_it_is_now_before_telling(run, monkeypatch):
+    """Review 12: two offers racing. The loser's snapshot has no offer, but the row does: it is told from the row as it
+    is now (unanswered here), dated now, and refused as already offered."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core import acknowledgement_receipts as receipts
+    from core import in_app_notices
+    real, calls = in_app_notices.update_one, []
+
+    async def first_fails(*args, **kwargs):
+        calls.append(args[2]["$setOnInsert"]["created_at"])
+        if len(calls) == 1:
+            raise RuntimeError("the notice couldn't be written")
+        return await real(*args, **kwargs)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        stale = await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        monkeypatch.setattr(in_app_notices, "update_one", first_fails)
+        assert (await offer(api, rid)).status_code == 200
+        with pytest.raises(receipts.Refused) as refused:
+            await receipts.offer(db, collection="document_requests", request=stale, user=dict(PEOPLE["mgr"]), reader_roles={"horse_owner"})
+        assert refused.value.detail()["code"] == "acknowledgement_already_offered"
+        [notice] = await db.notifications.find({"user_id": "owner"}, {"_id": 0}).to_list(None)
+        offered_at = (await db.document_requests.find_one({"id": rid}))["acknowledgement"]["offered"]["at"]
+        assert notice["created_at"] > offered_at
+    run(scenario)
+
+
+def test_an_answer_written_after_the_routes_read_stops_a_late_notice(run, monkeypatch):
+    """Review 12: the early "already offered" path reads the row as it is now, not the route's snapshot: an answer
+    written meanwhile means no "read and respond" notice."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core import acknowledgement_receipts as receipts
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        assert (await offer(api, rid)).status_code == 200
+        snapshot = await db.document_requests.find_one({"id": rid}, {"_id": 0})     # offered, unanswered
+        assert (await decide(api, rid, "accept", await stored(db))).status_code == 200
+        await db.notifications.delete_many({})
+        with pytest.raises(receipts.Refused):
+            await receipts.offer(db, collection="document_requests", request=snapshot, user=dict(PEOPLE["mgr"]), reader_roles={"horse_owner"})
+        assert await db.notifications.count_documents({}) == 0
+    run(scenario)

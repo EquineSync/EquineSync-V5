@@ -67,7 +67,7 @@ test("focus moves to the offered line once, and a later reload never moves it ag
   expect(document.body).toHaveFocus();
 });
 
-test("an offer already made elsewhere reloads, so the line says so and the button goes", async () => {
+test("an offer already made elsewhere reads the list again, and says so meanwhile", async () => {
   api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "acknowledgement_already_offered",
     message: "This acknowledgement has already been offered." } } } });
   const onOffered = jest.fn(() => Promise.resolve());
@@ -75,4 +75,17 @@ test("an offer already made elsewhere reloads, so the line says so and the butto
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Offer in the app: Arena rules" })); });
   expect(onOffered).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("alert")).toHaveTextContent("This acknowledgement has already been offered.");
+});
+
+test("an offer already made elsewhere moves focus, as an offer made here does, to the line the reload brings", async () => {
+  let reload;
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "acknowledgement_already_offered",
+    message: "This acknowledgement has already been offered." } } } });
+  const { update, setOnOffered } = mount();
+  setOnOffered(() => new Promise(resolve => { reload = resolve; }));
+  const button = screen.getByRole("button", { name: "Offer in the app: Arena rules" });
+  button.focus();
+  await act(async () => { fireEvent.click(button); });
+  await act(async () => { update({ request: offered }); reload(); });
+  expect(screen.getByText(LINE)).toHaveFocus();
 });

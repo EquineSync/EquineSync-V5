@@ -22,8 +22,10 @@ export function focusDropped() {
 }
 
 // While an answer is out (`busy`), whether the person's last move was outside `container`: pointing, clicking (any
-// activation, by mouse, key or assistive technology, dispatches one, so the card activated last keeps them), a wheel,
-// or scrolling the page by any means. Then they have gone on, and the answer landing never pulls focus back.
+// activation, by mouse, key or assistive technology, dispatches one, so the card activated last keeps them), or
+// scrolling by wheel, key or touch. Then they have gone on, and the answer landing never pulls focus back. Only the
+// person's own input counts: the window's scroll event doesn't, since the browser scrolls by itself when the page
+// changes height (an alert added or removed while the answer is out).
 export function useMovedAway(busy, container) {
   const movedAway = useRef(false);
   useEffect(() => {
@@ -32,16 +34,9 @@ export function useMovedAway(busy, container) {
     const moved = event => {
       movedAway.current = !container.current?.contains(event.target);
     };
-    const scrolled = () => {
-      movedAway.current = true;
-    };
-    const events = ["pointerdown", "click", "wheel"];
+    const events = ["pointerdown", "click", "wheel", "keydown", "touchmove"];
     events.forEach(name => document.addEventListener(name, moved, { capture: true, passive: true }));
-    window.addEventListener("scroll", scrolled, { passive: true });
-    return () => {
-      events.forEach(name => document.removeEventListener(name, moved, { capture: true }));
-      window.removeEventListener("scroll", scrolled);
-    };
+    return () => events.forEach(name => document.removeEventListener(name, moved, { capture: true }));
   }, [busy, container]);
   return movedAway;
 }
