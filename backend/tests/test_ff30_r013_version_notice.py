@@ -7,6 +7,7 @@ import requests
 
 from core import agreement_texts as texts
 from core import docusign_envelopes as envelopes
+from core import document_signing
 from core import guardian_envelopes as fanout
 from test_docusign_sending import AGREEMENT, ds, minor_setup, on_mongo, request_row, send  # noqa: F401
 from test_signer_copies import ON, REQUESTS, as_person, sent_text
@@ -42,12 +43,15 @@ def test_a_newer_version_is_named_and_the_copy_sent_is_still_what_is_shown(on_mo
         sent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         created, lookups = list(ds.created), list(ds.lookups)
         # DocuSign's other outward calls, recorded from here on: a void, the sign-in every call starts with, and any
-        # HTTP at all through requests, which both DocuSign modules use (core/docusign_envelopes, core/document_signing).
+        # HTTP through requests, which every DocuSign module uses (core/docusign_envelopes, core/document_signing,
+        # core/docusign_signed_copies): every verb and every Session goes through Session.request. document_signing
+        # signs its own JWT first, which this harness's placeholder key can't, so that step is stubbed and its sign-in
+        # reaches the recorder.
         voids, sign_ins, http = [], [], []
         monkeypatch.setattr(envelopes, "void_envelope", lambda *a, **k: voids.append(a) or "voided")
         monkeypatch.setattr(envelopes, "access_token", lambda *a, **k: sign_ins.append(a) or "token")
-        for verb in ("get", "post", "put", "patch", "delete", "request"):
-            monkeypatch.setattr(requests, verb, lambda *a, _verb=verb, **k: http.append((_verb, a)))
+        monkeypatch.setattr(requests.Session, "request", lambda self, method, url, *a, **k: http.append((method, url)))
+        monkeypatch.setattr(document_signing, "build_docusign_jwt_assertion", lambda *a, **k: "assertion")
         await newer_version(db)
         for _ in range(2):   # read, and read again on reopening
             body = (await as_person(db, "owner", path=sent_text())).json()
