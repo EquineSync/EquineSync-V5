@@ -508,3 +508,64 @@ def test_switched_on_a_copy_that_went_and_ended_still_counts_as_sent_when_the_re
         assert sorted(parent[fanout.FANOUT_FIELD]["sent_user_ids"]) == ["dad", "mom"]   # mom's copy went; it isn't "not sent"
         assert len(ds.created) == 2
     run(scenario)
+
+
+async def three_guardians(db):
+    await minor_setup(db)
+    await db.users.insert_one(user("gran"))
+    await db.guardian_links.insert_one({"id": "gl-gran", "barn_id": BARN, "student_profile_id": "sp-teen",
+                                        "guardian_user_id": "gran", "status": "active", "version": 1,
+                                        "authority_scopes": ["DOCUMENT_SIGNATURE"]})
+    await db.guardian_workflow_consents.insert_one({
+        "id": "c-gran", "barn_id": BARN, "student_profile_id": "sp-teen", "guardian_user_id": "gran",
+        "workflow": "document_signature", "scope_reference": "document_template:tpl-1:v1",
+        "policy_version": "boarding_facility_services_agreement-v1", "status": "granted", "version": 1})
+    await db.document_requests.update_one({"id": "req-1"}, {"$set": {"required_signer_user_ids": ["mom", "dad", "gran"]}})
+
+
+def test_switched_on_an_ended_copy_alone_never_has_the_request_written(run, ds, monkeypatch):  # noqa: F811
+    async def scenario(db, api):
+        await three_guardians(db)
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
+        r = await send(api)
+        assert r.status_code == 200 and r.json()["docusign_send"]["guardian_copies_sent"] == 3, r.text
+        # Mom: her copy is open but unrecorded, and she is no longer a guardian (so the send is a recovery).
+        # Dad: his copy went and has ended, unrecorded. Gran: open and recorded. Nothing is left to catch up.
+        await db.document_requests.update_one({"id": "req-1"}, {
+            "$pull": {f"{fanout.FANOUT_FIELD}.sent_user_ids": {"$in": ["mom", "dad"]}},
+            "$set": {"guardian_guard_state_token": None, "required_signer_user_ids": ["dad", "gran"]}})
+        await db.guardian_links.update_one({"guardian_user_id": "mom"}, {"$set": {"status": "revoked"}})
+        await db.document_requests.update_one({fanout.PARENT_FIELD: "req-1", "guardian_user_id": "dad"},
+                                              {"$set": {"status": "declined", "local_status": "declined"}})
+        monkeypatch.setenv("COMMS_FEATURES", ISSUING)
+        before = await db.document_requests.find({}, {"_id": 0}).sort("id", 1).to_list(None)
+        r = await send(api)
+        assert r.status_code == 409 and r.json()["detail"] == SEND_REFUSED, r.text
+        assert await db.document_requests.find({}, {"_id": 0}).sort("id", 1).to_list(None) == before
+    run(scenario)
+
+
+def test_switched_on_a_guardian_whose_copy_ended_is_not_told_it_was_sent(run, ds, monkeypatch):  # noqa: F811
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
+        assert (await send(api)).status_code == 200                            # mom's copy went
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        ds.create_result = RuntimeError("lost")
+        await send(api)                                                          # dad's copy: outcome unknown
+        ds.create_result = None
+        await stale(db)
+        await db.document_requests.update_one({"id": "req-1"}, {"$unset": {fanout.FANOUT_FIELD: ""},
+                                                                "$set": {"status": "draft", "local_status": "draft"}})
+        await db.document_requests.update_one({fanout.PARENT_FIELD: "req-1", "guardian_user_id": "mom"},
+                                              {"$set": {"status": "declined", "local_status": "declined"}})
+        await db.notifications.delete_many({})       # the send that sent mom's copy stopped before telling anyone
+        dad = await db.document_requests.find_one({fanout.PARENT_FIELD: "req-1", "guardian_user_id": "dad"}, {"_id": 0})
+        ds.existing = [{"envelope_id": "env-dad", "status": "sent", "attempt_id": dad["docusign_send"]["uncertain"][0]["attempt_id"],
+                        "created": "2026-12-01T09:00:00Z"}]
+        monkeypatch.setenv("COMMS_FEATURES", ISSUING)
+        assert (await send(api)).status_code == 200
+        told = await db.notifications.find({"event_type": "document_request.guardian_copies_sent"}, {"_id": 0}).to_list(None)
+        assert sorted(n["user_id"] for n in told) == ["dad"]
+    run(scenario)
