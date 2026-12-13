@@ -1476,6 +1476,76 @@ def test_a_change_while_stripe_is_read_binds_nothing(monkeypatch, change, found)
         assert (entry["verdict"], entry["session_id"]) == ("changed_during_read", None)
         assert [(a["outcome"], a["metadata"]["verdict"]) for a in _outcomes(sink)] == [("refused",
                                                                                         "changed_during_read")]
+        # The refused outcome records the hold as it is now, with the change, not as it was read (CodeRabbit round 2
+        # on #1928, a follow-up for the lookups). A change to a field outside the hold leaves the hold as it was.
+        [outcome] = _outcomes(sink)
+        assert outcome["metadata"]["before"] == {"claim_state": "pending", "session_id": None}
+        held = moved["invoice"]
+        assert outcome["metadata"]["after"] == {
+            "status": held["status"], "claim_state": (held.get("financial_effect") or {}).get("state"),
+            "session_id": held.get("stripe_checkout_session_id"),
+            "settlement_status": held.get("settlement_status")}, outcome["metadata"]
+        assert HOLD_MOVED.get(change, {"claim_state": "pending", "session_id": None}).items() <= (
+            outcome["metadata"]["after"].items()), outcome["metadata"]
+    run(check, monkeypatch)
+
+
+HOLD_MOVED = {  # the changes that move the hold itself, as the refused outcome records it
+    "late_reply": {"claim_state": None, "session_id": "cs_late_reply"},
+    "session_recorded": {"session_id": "cs_elsewhere"},
+    "status_changed": {"status": "void"},
+    "settlement_changed": {"settlement_status": "processing"},
+}
+
+
+def test_a_refused_lookup_whose_invoice_cannot_be_read_again_records_its_hold_not_read(monkeypatch):
+    """The refused outcome reads the invoice again for its hold; when it cannot, each field is recorded `not_read`, and
+    the refusal and its words stand (CodeRabbit round 2 on #1928, a follow-up for the lookups). The read fails here
+    once the lookup's record has been refused."""
+    async def check(c, world):
+        db, fake = world.db, world.fake
+        row = await _issue(c, world)
+        await _lose_reply(c, world, row)
+        fake.sessions.clear()
+        listing = fake._list
+        writer = _direct_client(os.environ["PAYER_TEST_MONGO_URL"], serverSelectionTimeoutMS=1500)
+
+        def list_then_change(params=None, options=None):
+            writer[db.name].provider_invoices.update_one({"id": row["id"]}, {"$set": CHANGES["total_changed"]})
+            return listing(params, options)
+        fake.checkout.sessions.list = list_then_change
+        from motor.motor_asyncio import AsyncIOMotorCollection
+
+        from core import provider_checkout_lookup as plookup
+        record, refused = plookup.record_unbound, []
+
+        async def noting(*args, **kwargs):
+            written = await record(*args, **kwargs)
+            refused.append(written is None)
+            return written
+        monkeypatch.setattr(plookup, "record_unbound", noting)
+        find_one = AsyncIOMotorCollection.find_one
+
+        def unreadable(self, *args, **kwargs):
+            if refused and refused[-1] and self.database.name == db.name and self.name == "provider_invoices":
+                raise pymongo.errors.AutoReconnect("the invoice could not be read")
+            return find_one(self, *args, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", unreadable)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        try:
+            r = await _lookup(db, row)
+        finally:
+            writer.close()
+        assert refused == [True], refused
+        assert r.status_code == 409 and r.json()["detail"] == (
+            "This invoice changed while Stripe was being read; nothing was bound. Open it again to see the latest."), r.text
+        [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
+        assert (entry["verdict"], entry["session_id"]) == ("changed_during_read", None)
+        [outcome] = _outcomes(sink)
+        assert (outcome["outcome"], outcome["metadata"]["verdict"]) == ("refused", "changed_during_read")
+        assert outcome["metadata"]["after"] == dict.fromkeys(
+            ("status", "claim_state", "session_id", "settlement_status"), "not_read"), outcome["metadata"]
     run(check, monkeypatch)
 
 
@@ -1835,7 +1905,8 @@ def test_two_lookups_at_once_bind_once(monkeypatch):
         db = world.db
         row = await _issue(c, world)
         await _lose_reply(c, world, row)
-        capture_audit(monkeypatch, [])
+        sink = []
+        capture_audit(monkeypatch, sink)
         gate = threading.Barrier(2)
         listing = world.fake._list
 
@@ -1848,6 +1919,14 @@ def test_two_lookups_at_once_bind_once(monkeypatch):
         assert answers == [200, 409], (first.text, second.text)
         assert sorted(e["verdict"] for e in await db.billing_actions.find({}).to_list(10)) == ["bound",
                                                                                                 "changed_during_read"]
-        [proof] = (await db.provider_invoices.find_one({"id": row["id"]}))["financial_effects"]
+        stored = await db.provider_invoices.find_one({"id": row["id"]})
+        [proof] = stored["financial_effects"]
         assert proof["state"] == "completed"
+        # The refused lookup records the hold as the other lookup's bind left it: no claim, the bound session.
+        bound = await db.billing_actions.find_one({"verdict": "bound"})
+        [refused] = [a for a in _outcomes(sink) if a["outcome"] == "refused"]
+        assert refused["metadata"]["after"] == {
+            "status": stored["status"], "claim_state": None, "session_id": bound["session_id"],
+            "settlement_status": stored.get("settlement_status")}, refused["metadata"]
+        assert stored["stripe_checkout_session_id"] == bound["session_id"]
     run(check, monkeypatch)

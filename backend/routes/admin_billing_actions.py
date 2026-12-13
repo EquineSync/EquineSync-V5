@@ -171,16 +171,17 @@ async def _held_state(collection, invoice_id: str, projection: Dict[str, int], s
 
 async def _hold_now(collection, invoice_id: str, state, action_id: str, receipts=None,
                     claim_id: Optional[str] = None) -> Dict[str, Any]:
-    """A checkout release refused because the invoice changed while Stripe was read: the invoice's hold as it is now,
-    with its claim's receipt (from `receipts`, by `claim_id`) where it has one, for its audit note (`state`), each field
-    `not_read` when either cannot be read. The refusal stands either way, and this call wrote nothing (CodeRabbit round 2
-    on #1928, and its review)."""
+    """A checkout release or lookup refused because the invoice changed while Stripe was read: the invoice's hold as it
+    is now, with its claim's receipt (from `receipts`, by `claim_id`) where it has one, for its audit note (`state`),
+    each field `not_read` when either cannot be read. The refusal stands either way, and this call wrote nothing
+    (CodeRabbit round 2 on #1928, and its review; the lookups in its follow-up)."""
     try:
         invoice = await collection.find_one({"id": invoice_id}, {"_id": 0}) or {}
         receipt = await receipts.find_one({"_id": claim_id}) if receipts is not None and claim_id else None
         return state(invoice, receipt)
     except Exception:
-        logger.exception("checkout release %s: the invoice could not be read for its refused outcome", action_id)
+        logger.exception("checkout release or lookup %s: the invoice could not be read for its refused outcome",
+                         action_id)
         return dict.fromkeys(state({}, None), "not_read")
 
 
@@ -2069,8 +2070,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                   "Open it again to see the latest.")
                 entry = await lookup.insert_row(db, {**row, "verdict": lookup.CHANGED_DURING_READ, "session_id": None})
                 act.outcome_override, act.status_override = "refused", 409
+                # `after` is the hold as it is now, with its claim's receipt, as the release records it (CodeRabbit
+                # round 2 on #1928).
+                from core import checkout_release as release
                 act.note(verdict=lookup.CHANGED_DURING_READ, session_id=None, billing_action_id=entry["id"],
-                         before=before, after=before)
+                         before=before,
+                         after=await _hold_now(db.invoices, invoice_id, release.barn_hold, act.action_id,
+                                               receipts=db[lookup.commands.COLLECTION], claim_id=command["id"]))
             elif record is None:
                 act.note(verdict=verdict, session_id=None, billing_action_id=entry["id"], before=before, after=before)
             else:
@@ -2528,8 +2534,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                   "Open it again to see the latest.")
                 entry = await lookup.insert_row(db, {**row, "verdict": lookup.CHANGED_DURING_READ, "session_id": None})
                 act.outcome_override, act.status_override = "refused", 409
+                # `after` is the hold as it is now, as the release records it (CodeRabbit round 2 on #1928).
+                from core import checkout_release as release
                 act.note(verdict=lookup.CHANGED_DURING_READ, session_id=None, billing_action_id=entry["id"],
-                         before=before, after=before)
+                         before=before,
+                         after=await _hold_now(db.provider_invoices, invoice_id, release.provider_hold, act.action_id))
             elif record is None:
                 act.note(verdict=verdict, session_id=None, billing_action_id=entry["id"], before=before, after=before)
             else:
