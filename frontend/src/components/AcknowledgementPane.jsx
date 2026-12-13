@@ -15,18 +15,10 @@ const WORDS = {
   checking: () => "Checking where this acknowledgement stands…",
 };
 
-// Focus a pane moves itself, as its answer lands or while it checks: another pane's listeners never count that as the
-// person going elsewhere (focusin is dispatched synchronously, inside focus()).
-let focusing = 0;
-function focusQuietly(element) {
-  if (!element) return;
-  focusing += 1;
-  try {
-    element.focus();
-  } finally {
-    focusing -= 1;
-  }
-}
+// A pane only ever moves focus to its own status line, which carries this attribute. So focus landing on any pane's
+// status line is never the person going somewhere (even when a background tab delivers the focusin late), and focus
+// sitting on one is where a pane put it, not where the person put it.
+const STATUS = "data-acknowledgement-status";
 
 function refusalText(err) {
   const detail = err?.response?.data?.detail;
@@ -50,8 +42,8 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   const pane = useRef(null);
   // Focus moves once, when this person's own answer lands, never again when a later reload changes the card.
   const focusOnAnswer = useRef(false);
-  // Whether, while an answer was out, the person's last move (pointing, focusing or scrolling) was outside this card:
-  // then they have gone on, and the answer landing never pulls focus back to it. Coming back into the card undoes it.
+  // Whether, while an answer was out, the person's last move (pointing, clicking, focusing or scrolling) was outside
+  // this pane: then they have gone on, and the answer landing never pulls focus back to it. Coming back undoes it.
   const movedAway = useRef(false);
   const reasonBox = useRef(null);
   const refuseButton = useRef(null);
@@ -63,6 +55,12 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   // FF-30-R004: a card listed from another of this person's barns names it; the server checks the membership.
   const scope = doc.barn_id ? { params: { barn_id: doc.barn_id } } : null;
   const regionId = `acknowledgement-${doc.id}`;
+  // Focus is moved only if it was dropped (its button went) or sits on a status line a pane put it on: never out of the
+  // text, the reason box or anything else the person is in.
+  const dropped = () => {
+    const here = document.activeElement;
+    return !here || here === document.body || Boolean(here.hasAttribute?.(STATUS));
+  };
 
   const toggle = async () => {
     if (open) {
@@ -142,21 +140,25 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   useEffect(() => {
     if (answered && state !== "offered" && focusOnAnswer.current) {
       focusOnAnswer.current = false;
-      if (!movedAway.current) focusQuietly(statusLine.current);
+      if (!movedAway.current && dropped()) statusLine.current?.focus();
     }
   }, [answered, state]);
-  // While it checks, its buttons are gone, so focus waits on the line saying it is checking rather than on the page.
+  // While it checks, its buttons are gone, so focus that went with them waits on the line saying it is checking.
   useEffect(() => {
-    if (checking && !movedAway.current) focusQuietly(statusLine.current);
+    if (checking && !movedAway.current && dropped()) statusLine.current?.focus();
   }, [checking]);
-  // While an answer is out, the person's last move (pointing, focusing or scrolling) decides whether they are still here.
+  // While an answer is out, the person's last move (pointing, clicking, focusing or scrolling) decides whether they are
+  // still here. A click counts too: any activation, by mouse, key or assistive technology, dispatches one, so the card
+  // the person activated last is the one that keeps them.
   useEffect(() => {
     if (!busy) return undefined;
     movedAway.current = false;
     const moved = event => {
-      if (!focusing) movedAway.current = !pane.current?.contains(event.target);
+      const target = event.target;
+      if (event.type === "focusin" && target?.hasAttribute?.(STATUS) && !pane.current?.contains(target)) return;
+      movedAway.current = !pane.current?.contains(target);
     };
-    const events = ["pointerdown", "focusin", "wheel"];
+    const events = ["pointerdown", "click", "focusin", "wheel"];
     events.forEach(name => document.addEventListener(name, moved, { capture: true, passive: true }));
     return () => events.forEach(name => document.removeEventListener(name, moved, { capture: true }));
   }, [busy]);
@@ -171,7 +173,7 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   return (
     <div ref={pane} className="mt-4 space-y-2" data-testid={`acknowledgement-pane-${doc.id}`}>
       {WORDS[state] && (
-        <p ref={statusLine} tabIndex={-1} role="status" className="text-[12.5px] text-equine-ink focus:outline-none">
+        <p ref={statusLine} tabIndex={-1} role="status" data-acknowledgement-status="" className="text-[12.5px] text-equine-ink focus:outline-none">
           {WORDS[state](ack.version)}
         </p>
       )}
