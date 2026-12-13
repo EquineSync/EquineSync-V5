@@ -241,6 +241,45 @@ def test_ae3_a_store_that_does_not_acknowledge_turns_every_fail_closed_read_into
     assert store.actions.count(ACCESS_ACTION) == 19   # the 404 tried no access row
 
 
+@pytest.mark.parametrize("store_down", [False, True], ids=["acknowledged", "audit-outage"])
+def test_g1b_support_editor_source_requires_acknowledged_access(actor, monkeypatch, store_down):
+    path = "/api/editor-sources/admin_support_editor"
+    ticket_ref = actor.ids["{ticket_ref}"]
+    params = {"subject_id": ticket_ref, "review": "true"}
+    if store_down:
+        store = _Refusing()
+        monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
+
+    response = actor.client.get(path, headers=actor.headers, params=params)
+    rows = [row for row in _access_rows(actor.db, path) if row["actor_user_id"] == actor.uid]
+
+    if store_down:
+        assert response.status_code == 503
+        assert response.json() == {"detail": audit.AuditUnavailable(ACCESS_ACTION).detail}
+        assert store.actions.count(ACCESS_ACTION) == 1
+        assert rows == []
+        return
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["source_version"]
+    assert body["review"][0]["values"]["subject"] == "P01-E2 ticket"
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["barn_id"] == audit.PLATFORM_AUDIT_BARN_ID
+    assert row["outcome"] == "success"
+    assert (row.get("resource_type"), row.get("resource_id")) == (None, None)
+    assert row["metadata"] == {
+        "route": f"GET {path}",
+        "params": {},
+        "query_keys": ["review", "subject_id"],
+        "query_keys_total": 2,
+        "required": True,
+    }
+    assert ticket_ref not in str(row)
+    assert "P01-E2 ticket" not in str(row)
+
+
 def test_ae3b_a_read_that_is_not_fail_closed_still_answers_when_the_store_is_down(actor, monkeypatch):
     """The route class refuses only the routes in GENERIC_ACCESS_ROWS: a routine read on the
     same router answers, writes no access row, and its lost row is counted."""
