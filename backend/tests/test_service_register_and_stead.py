@@ -97,7 +97,12 @@ def test_rf14_reads_the_register_and_the_decision_docs_point_to_it():
     retention_job = next(line for line in cutover.splitlines() if line.startswith("| Retention and deletion job"))
     guide = _read(ROOT / "docs" / "DATA_RETENTION_JOB.md")
     staged_activation = guide.split("## 4. Staged automation at cutover", 1)[1].split("## 5.", 1)[0]
-    for instruction in (retention_job, staged_activation):
+    register = _read(REGISTER)
+    implementation = register.split("## 4. Where the code stands today", 1)[1].split("\n## ", 1)[0]
+    admin_apply = next(line for line in implementation.splitlines() if "POST /admin/retention/run" in line)
+    assert "the irreversible-deletion SLA is met" not in admin_apply
+    assert "beyond the 90-day target" in admin_apply
+    for instruction in (admin_apply, retention_job, staged_activation):
         assert "meets the deletion SLA" not in instruction
         assert "the SLAs in the register's section 3 are met" not in instruction
         assert "eligible live records and objects" in instruction
