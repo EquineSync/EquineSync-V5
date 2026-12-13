@@ -82,7 +82,7 @@ def provider_view(row: Dict[str, Any], openable: Optional[int] = None) -> Dict[s
     """The provider's own row. ``openable_documents`` is how many of its documents still meet their own conditions
     (``_sendable``: same horse, barn and provider, uploaded, not archived, not an invoice attachment, a stored file
     recorded). It does not cover whether the horse is still at the handoff's barn, whether each recipient is still
-    connected to it, or whether a protected file's bytes are still there, so it bounds what can be opened from above.
+    connected to it, or whether the file's bytes are still there, so it bounds what can be opened from above.
     Only an active handoff carries it: nothing is opened through a withdrawn one."""
     view = {k: row.get(k) for k in ("id", "horse_id", "horse_name", "barn_id", "purpose", "purpose_note",
                                     "document_ids", "recipient_user_ids", "status", "created_at",
@@ -181,7 +181,11 @@ async def list_for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 async def withdraw(db, user: Dict[str, Any], handoff_id: str):
-    """Returns (view, changed); a repeat withdraw changes nothing."""
+    """Returns (view, changed); a repeat withdraw changes nothing. Withdrawing needs no grant; the provider's grants
+    are read first only to choose the answer's shape (a row on a horse no longer granted answers as the list shows it),
+    so a failed read withdraws nothing and the route owes no audit row."""
+    from core.provider_access import provider_granted_horse_ids
+    granted = set(await provider_granted_horse_ids(db, user))
     ts = _now()
     result = await db[COLLECTION].update_one(
         {"id": handoff_id, "provider_user_id": user.get("id"), "status": STATUS_ACTIVE},
@@ -192,11 +196,7 @@ async def withdraw(db, user: Dict[str, Any], handoff_id: str):
         raise HTTPException(404, "Handoff not found")
     if result.matched_count != 1 and row.get("status") != STATUS_WITHDRAWN:
         raise HTTPException(409, "This handoff changed. Reload it and try again.")
-    # Withdrawing needs no grant. A row on a horse no longer granted answers as the list shows it.
-    from core.provider_access import provider_granted_horse_ids
-    view = provider_view(row) if row.get("horse_id") in set(await provider_granted_horse_ids(db, user)) \
-        else ended_view(row)
-    return view, result.matched_count == 1
+    return (provider_view(row) if row.get("horse_id") in granted else ended_view(row)), result.matched_count == 1
 
 
 async def _connected(db, recipient: Dict[str, Any], handoff: Dict[str, Any]) -> bool:

@@ -34,7 +34,7 @@ const handable = (doc) => doc?.status === "uploaded" && !doc.archived_at && doc.
 // How many documents a row handed off and, for an active row, how many of them can no longer be opened. The server
 // counts the documents whose own conditions still hold (openable_documents: uploaded, not archived, not an invoice
 // attachment, a stored file recorded). It does not count whether the horse is still at the handoff's barn, whether
-// each recipient is still connected to it, or whether a protected file's bytes are still there, so the row says only
+// each recipient is still connected to it, or whether the file's bytes are still there, so the row says only
 // what is true whoever reads: how many cannot be opened, never how many can. A withdrawn row, or an answer with no count, says neither.
 // A row on a horse the provider no longer has access to (access_ended) carries no document ids, only how many the
 // handoff named when it was made, and nothing read now: it says that number, as handed off.
