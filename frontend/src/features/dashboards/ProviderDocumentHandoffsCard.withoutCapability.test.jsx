@@ -28,12 +28,21 @@ const card = (granted) => <ProviderDocumentHandoffsCard granted={granted} messag
 
 beforeEach(() => { jest.clearAllMocks(); });
 
+test("without the capability the card says who can still open a handed-off document", async () => {
+  serve([handoff()]);
+  render(card(false));
+  const shown = await screen.findByTestId("provider-document-handoffs");
+  expect(shown).toHaveTextContent("The people you handed documents to can open a document only while you keep the handoff");
+  expect(shown).toHaveTextContent("and they are still the horse's owner, its trainer or an admin or manager of its barn. Nobody is notified.");
+});
+
 test("with handoffs, the card lists them with Withdraw under what the account can't do, and reads nothing else", async () => {
   serve([handoff(), withdrawn({ id: "pdh2", document_ids: ["d9"] })]);
   render(card(false));
   const shown = await screen.findByTestId("provider-document-handoffs");
   expect(within(shown).getByRole("heading", { level: 2 })).toHaveTextContent(/^Your handoffs$/);
-  expect(screen.getByTestId("provider-document-handoffs-closed").textContent).toBe(`${CLOSED} You can still withdraw the ones below.`);
+  // Withdrawn rows are listed too and have no Withdraw, so the sentence names the active ones.
+  expect(screen.getByTestId("provider-document-handoffs-closed").textContent).toBe(`${CLOSED} You can still withdraw the active ones below.`);
   expect(shown).toHaveTextContent("Nobody is notified.");
   expect(within(shown).getByTestId("provider-document-handoff-status-pdh1")).toHaveTextContent(/^Active$/);
   expect(within(shown).getByTestId("provider-document-handoff-withdraw-pdh1")).toBeInTheDocument();

@@ -82,7 +82,7 @@ test("without the plan, a provider who handed documents off earlier still sees t
   show();
   await centerShown();
   const card = await screen.findByTestId("provider-document-handoffs");
-  expect(card).toHaveTextContent("You can't hand off more documents on this account right now. You can still withdraw the ones below.");
+  expect(card).toHaveTextContent("You can't hand off more documents on this account right now. You can still withdraw the active ones below.");
   expect(within(card).getByTestId("provider-document-handoff-withdraw-pdh1")).toBeInTheDocument();
   expect(screen.queryByTestId("provider-document-handoff-form")).toBeNull();
   expect(card).not.toHaveTextContent("Hand documents to someone");
