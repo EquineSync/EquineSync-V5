@@ -8,8 +8,9 @@ or a provider with a current grant for it, and never a removed custodian); or a 
 it, with a minor's guardian counting alongside that minor. A refusal answers exactly as today's does, saying nothing about
 why. A relation read that fails is a server error: nothing is sent.
 
-Every refused case is reached through a change of state (a grant ended, a co-owner removed, a horse moved, a staff member
-no longer staff), never by editing the old message. Real MongoDB and the real route, as test_participant_send_standing.
+Every refused case that had a tie loses it through a change of state (a grant ended, a co-owner removed, a horse moved, a
+staff member no longer staff), never by editing the old message; the rest never had one. Real MongoDB and the real route,
+as test_participant_send_standing.
 """
 import pytest
 
@@ -280,13 +281,18 @@ def test_the_refusal_says_nothing_about_why(on_mongo, switched):  # noqa: F811
 
 # --- a read that fails is a server error, never a refusal ------------------------------------------------------------
 
-@pytest.mark.parametrize("read", ["core.owner_conversations.own_horses", "core.message_recipients.members",
-                                  "core.minor_communication.resolve_minor_recipients"])
-def test_a_relation_read_that_fails_sends_nothing_and_is_not_a_refusal(on_mongo, switched, monkeypatch, read):  # noqa: F811
-    """Only the tie's own read fails (the route reads some of these earlier for other checks, which go on as normal)."""
+@pytest.mark.parametrize("read,to", [("core.owner_conversations.own_horses", "owner-2"),
+                                     ("core.message_recipients.members", "owner-2"),
+                                     ("core.minor_communication.resolve_minor_recipients", "owner-2"),
+                                     ("core.provider_access.provider_grants", "vet-1")])
+def test_a_relation_read_that_fails_stores_nothing_and_says_so_never_as_a_refusal(on_mongo, switched, monkeypatch, read, to):  # noqa: F811
+    """A tie read that fails answers as the route's own "couldn't be stored just now" (503), never as the refusal, and
+    its send command is declined as not stored, so the draft can be sent again. Only the tie's own read fails (the route
+    reads some of these earlier for other checks, which go on as normal)."""
     switched(ON)
     import importlib
     import sys
+    from pymongo.errors import AutoReconnect
     module, name = read.rsplit(".", 1)
     real = getattr(importlib.import_module(module), name)
     failed = []
@@ -294,16 +300,19 @@ def test_a_relation_read_that_fails_sends_nothing_and_is_not_a_refusal(on_mongo,
     async def broken(*args, **kwargs):
         if sys._getframe(1).f_globals.get("__name__") == "core.current_contact_replies":
             failed.append(name)
-            raise RuntimeError("the read failed")
+            raise AutoReconnect("the read failed")
         return await real(*args, **kwargs)
 
     async def scenario(db, as_, seed, audits):
-        await written(db, "owner-2", "owner-1")
+        await grant(db, "h-2")           # the provider is a member here, holding no grant on owner-1's horse
+        await written(db, to, "owner-1")
         monkeypatch.setattr(read, broken)
-        with pytest.raises(RuntimeError, match="the read failed"):
-            await send(as_("owner-1"), "owner-2")
+        response = await send(as_("owner-1"), to, request_id="send-000009")
+        assert response.status_code == 503 and response.json()["detail"]["code"] == "message_not_sent", response.text
         assert failed == [name]
         assert await mine(db, "owner-1") == 0
+        command = await db.message_send_commands.find_one({}, {"_id": 0})
+        assert command["state"] == "rejected" and command.get("reason") == "not_stored", command
     on_mongo(scenario)
 
 
@@ -348,4 +357,62 @@ def test_switched_off_no_tie_is_read(on_mongo, switched, monkeypatch):  # noqa: 
     async def scenario(db, as_, seed, audits):
         await written(db, "owner-2", "owner-1")
         assert (await send(as_("owner-1"), "owner-2")).status_code == 200
+    on_mongo(scenario)
+
+
+# --- review 1 -------------------------------------------------------------------------------------------------------
+
+def test_a_minors_guardian_counts_alongside_a_minor_tied_as_barn_staff(on_mongo, switched):  # noqa: F811
+    """A teen who works here (a working student) is barn staff; their guardian, copied as the minor rules add them,
+    comes along with them as with any tied minor."""
+    switched("message_corrections,current_contact_replies")
+
+    async def scenario(db, as_, seed, audits):
+        await db.users.update_one({"id": "teen-1"}, {"$set": {"role": "working_student"}})
+        await db.account_memberships.update_one({"user_id": "teen-1"}, {"$set": {"role": "working_student"}})
+        await written(db, "teen-1", "owner-1", participant_user_ids=["owner-1", "aunt-1"], guardian_user_ids=["aunt-1"])
+        response = await send(as_("owner-1"), "teen-1", participant_user_ids=["teen-1", "aunt-1"],
+                              guardian_user_ids=["aunt-1"])
+        assert response.status_code == 200, response.text
+    on_mongo(scenario)
+
+
+async def provider_answers_owner(db, as_, change):
+    """vet-1, holding grants on h-1 (owner-1's) and h-2, wrote by owner-1; then ``change`` leaves the h-1 grant standing
+    on nothing here, and vet-1 answers owner-1."""
+    await grant(db, "h-1")
+    await grant(db, "h-2")
+    await written(db, "owner-1", "vet-1")
+    await change(db)
+    return await send(as_("vet-1"), "owner-1")
+
+
+@pytest.mark.parametrize("case", ["fenced", "moved", "archived", "merged", "old_barn_grant"])
+def test_a_provider_answering_stands_on_no_horse_it_was_taken_off_moved_or_ended(on_mongo, switched, case):  # noqa: F811
+    switched(ON)
+    changes = {
+        "fenced": lambda db: db.horses.update_one({"id": "h-1"}, {"$addToSet": {"removed_custodian_user_ids": "vet-1"}}),
+        "moved": lambda db: db.horses.update_one({"id": "h-1"}, {"$set": {"barn_id": "barn-b"}}),
+        "archived": lambda db: db.horses.update_one({"id": "h-1"}, {"$set": {"archived_at": "2026-12-01T00:00:00+00:00"}}),
+        "merged": lambda db: db.horses.update_one({"id": "h-1"}, {"$set": {"lifecycle_state": "merged"}}),
+        # A grant made while the horse stood in another barn names that barn: it ties nobody here.
+        "old_barn_grant": lambda db: db.horse_provider_assignments.update_one({"horse_id": "h-1"}, {"$set": {"barn_id": "barn-b"}}),
+    }
+
+    async def scenario(db, as_, seed, audits):
+        assert refused(await provider_answers_owner(db, as_, changes[case]))
+        assert await mine(db, "vet-1") == 0
+    on_mongo(scenario)
+
+
+def test_an_owner_answering_a_provider_whose_grant_on_their_horse_names_another_barn_is_refused(on_mongo, switched):  # noqa: F811
+    switched(ON)
+
+    async def scenario(db, as_, seed, audits):
+        await grant(db, "h-1")
+        await grant(db, "h-2")
+        await written(db, "vet-1", "owner-1")
+        await db.horse_provider_assignments.update_one({"horse_id": "h-1"}, {"$set": {"barn_id": "barn-b"}})
+        assert refused(await send(as_("owner-1"), "vet-1"))
+        assert await mine(db, "owner-1") == 0
     on_mongo(scenario)

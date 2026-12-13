@@ -16,8 +16,9 @@ A tie is any one of these, read now:
    message counts alongside that minor, once the minor is tied.
 
 This reads who holds the relation, not what a fresh compose would offer: nothing here drops someone routed through a
-guardian. The minor rules and the block check run where they always have, in the send itself. A read that fails raises:
-it is never taken for "no tie".
+guardian. The minor rules and the block check run where they always have, in the send itself. A read that fails is
+never taken for "no tie": it answers as the route's own "couldn't be stored just now" (503, ``MESSAGE_NOT_SENT``), and
+the send command is declined as not stored, so the draft can be sent again.
 
 Nothing here says why someone isn't tied. The route answers the same refusal it gives for anyone else no one may write to.
 """
@@ -34,21 +35,35 @@ def enabled() -> bool:
 
 async def untied(db, sender: Dict[str, Any], others: Iterable[Optional[str]], barn_id: Optional[str]) -> Set[str]:
     """Which of these people have no current tie to the sender in this barn. Empty means the reply may go out."""
+    from fastapi import HTTPException
+    from pymongo.errors import PyMongoError
+    from core.provider_messaging import MESSAGE_NOT_SENT
+    try:
+        return await _untied(db, sender, others, barn_id)
+    except PyMongoError:
+        raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
+    except HTTPException as error:
+        if error.status_code >= 500:          # a read that couldn't be made (provider access's own 503)
+            raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
+        raise
+
+
+async def _untied(db, sender: Dict[str, Any], others: Iterable[Optional[str]], barn_id: Optional[str]) -> Set[str]:
     me = str(sender.get("id") or "")
-    left = {str(uid).strip() for uid in others if str(uid or "").strip()} - {me}
+    named = {str(uid).strip() for uid in others if str(uid or "").strip()} - {me}
+    left = set(named)
     if not left or not barn_id:
         return left
     left -= await _staff_here(db, left, barn_id)
     if not left:
         return left
-    minors = await _minors(db, me, left, barn_id)
+    # Read over everyone named, staff included: a minor tied as barn staff brings their guardian too.
+    minors = await _minors(db, me, named, barn_id)
     left -= _guardian_links(me, minors)
     if left:
         left -= await _on_a_shared_horse(db, sender, left, barn_id)
-    # A minor's guardian comes along with a minor who is tied, however that minor is.
-    named_minors = {uid: row for uid, row in minors.items() if uid != me}
-    left -= {guardian for uid, row in named_minors.items() if uid not in left
-             for guardian in row.get("guardian_user_ids") or []}
+    # A named minor's guardian comes along with them. (A minor who isn't tied keeps the reply refused on their own.)
+    left -= {guardian for uid, row in minors.items() if uid != me for guardian in row.get("guardian_user_ids") or []}
     return left
 
 
@@ -90,8 +105,10 @@ async def _senders_horses(db, sender: Dict[str, Any], barn_id: str) -> List[Dict
     from core.horse_ledger_grants import is_removed_custodian
     from core.horse_scope import NOT_MERGED
     from core.provider_access import is_provider_user, provider_grants
+    # own_horses reads the sender's own barn, which is the barn the route passes (both resolve_barn_id(sender)). Past
+    # its bound of 200 a horse can be missed, which can only refuse (never send) a reply.
     owned, _more = await owner_conversations.own_horses(db, sender)
-    horses = {horse["id"]: horse for horse in owned if horse.get("id") and horse.get("barn_id") == barn_id}
+    horses = {horse["id"]: horse for horse in owned if horse.get("id")}
     if is_provider_user(sender):
         granted = sorted({grant["horse_id"] for grant in await provider_grants(db, sender)
                           if grant.get("barn_id") == barn_id and grant.get("horse_id")} - set(horses))[:200]
