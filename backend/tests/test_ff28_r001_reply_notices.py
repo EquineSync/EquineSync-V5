@@ -340,6 +340,20 @@ def test_a_readers_read_that_fails_once_is_tried_again_within_the_send(client, d
     assert [b["user_id"] for b in bells(db)] == ["trainer"]
 
 
+def test_with_nobody_to_tell_now_and_the_queue_unreadable_the_notice_stays_pending(client, db, monkeypatch):
+    """Review 1: emit finds no reader now, and whether an earlier attempt queued the event can't be read. Nothing
+    failed, but nothing is known either: the notice stays pending, never "no other reader" for good."""
+    async def nobody(*_args, **_kwargs):
+        return []
+
+    async def unknown(*_args, **_kwargs):
+        return None
+    monkeypatch.setattr(message_notices, "readers", nobody)
+    monkeypatch.setattr(participant_replies, "already_queued", unknown)
+    assert reply(client)["notification"] == PENDING
+    assert db.message_send_commands.find_one({}, {"_id": 0, "notification": 1})["notification"] == {"status": "pending"}
+
+
 @pytest.mark.parametrize("broken", ["reply_read", "emit"])
 def test_a_notice_that_cant_be_queued_never_undoes_the_stored_reply_and_stays_pending(client, db, monkeypatch, broken):
     """Whatever fails before the event is queued, the reply stands and its notice stays pending, never "not sent"."""
