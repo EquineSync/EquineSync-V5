@@ -473,3 +473,45 @@ def test_a_legacy_account_is_read_with_the_role_it_signs_in_with_not_a_membershi
                                                  "account_type": "facility", "role_status": "active"})
         assert await receipts._role_here(db, {"subject_user_id": "legacy-mgr", "barn_id": PRIMARY_BARN_ID}) == "barn_manager"
     run(scenario)
+
+
+def test_an_offer_whose_notice_fails_still_stands_and_a_retry_sends_the_notice(run, monkeypatch):
+    """Review 11: the offer is written before its notice. A notice that fails never turns a written offer into "it
+    couldn't be offered"; a retry (refused as already offered) sends the notice an earlier offer couldn't, once."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core import in_app_notices
+    real = in_app_notices.update_one
+    failures = []
+
+    async def flaky(*args, **kwargs):
+        if not failures:
+            failures.append(1)
+            raise RuntimeError("the notice couldn't be written")
+        return await real(*args, **kwargs)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        monkeypatch.setattr(in_app_notices, "update_one", flaky)
+        first = await offer(api, rid)
+        assert first.status_code == 200, first.text
+        assert (await db.document_requests.find_one({"id": rid}, {"_id": 0}))["acknowledgement"]["offered"]
+        assert await db.notifications.count_documents({}) == 0
+        again = await offer(api, rid)
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "acknowledgement_already_offered", again.text
+        assert await db.notifications.count_documents({"user_id": "owner"}) == 1
+        assert (await offer(api, rid)).status_code == 409
+        assert await db.notifications.count_documents({"user_id": "owner"}) == 1
+    run(scenario)
+
+
+def test_a_retry_after_an_answer_never_sends_a_late_read_and_respond_notice(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        assert (await offer(api, rid)).status_code == 200
+        assert (await decide(api, rid, "accept", await stored(db))).status_code == 200
+        await db.notifications.delete_many({})
+        assert (await offer(api, rid)).status_code == 409
+        assert await db.notifications.count_documents({}) == 0
+    run(scenario)

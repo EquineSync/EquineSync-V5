@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { focusDropped, placeFocus, useMovedAway } from "../lib/answerFocus";
 
 // FF-30-R002 PR B (COMMS_FEATURES=acknowledgement_receipts): an acknowledgement offered to this person in the app. They
 // read exactly the text offered (core/acknowledgement_receipts.py checks it against its hash), then accept or refuse
@@ -14,11 +15,6 @@ const WORDS = {
   // Answered elsewhere, its own record unreadable, while the list is still being read again.
   checking: () => "Checking where this acknowledgement stands…",
 };
-
-// Without the person's own click in it, a pane moves focus only to its own status line, which carries this attribute
-// (its reason box and Refuse button take focus only right after the person clicks there). So focus resting on a status
-// line is where a pane put it, not somewhere the person chose, and an answer landing may move it.
-const STATUS = "data-acknowledgement-status";
 
 function refusalText(err) {
   const detail = err?.response?.data?.detail;
@@ -40,12 +36,10 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   const [focusOn, setFocusOn] = useState(null);
   const statusLine = useRef(null);
   const pane = useRef(null);
+  // While an answer is out, whether the person has gone on elsewhere (lib/answerFocus).
+  const movedAway = useMovedAway(busy, pane);
   // Focus moves once, when this person's own answer lands, never again when a later reload changes the card.
   const focusOnAnswer = useRef(false);
-  // Whether, while an answer was out, the person's last move (pointing, clicking or scrolling) was outside this pane:
-  // then they have gone on, and the answer landing never pulls focus back to it. Coming back undoes it. (Focus they
-  // moved elsewhere by keyboard is seen where it rests, by dropped().)
-  const movedAway = useRef(false);
   const reasonBox = useRef(null);
   const refuseButton = useRef(null);
   // This person's own answer, once given here, says where it stands even before (or without) the list reloading. An
@@ -56,12 +50,6 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   // FF-30-R004: a card listed from another of this person's barns names it; the server checks the membership.
   const scope = doc.barn_id ? { params: { barn_id: doc.barn_id } } : null;
   const regionId = `acknowledgement-${doc.id}`;
-  // Focus is moved only if it was dropped (its button went) or sits on a status line a pane put it on: never out of the
-  // text, the reason box or anything else the person is in.
-  const dropped = () => {
-    const here = document.activeElement;
-    return !here || here === document.body || Boolean(here.hasAttribute?.(STATUS));
-  };
 
   const toggle = async () => {
     if (open) {
@@ -141,26 +129,13 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   useEffect(() => {
     if (answered && state !== "offered" && focusOnAnswer.current) {
       focusOnAnswer.current = false;
-      if (!movedAway.current && dropped()) statusLine.current?.focus();
+      if (!movedAway.current && focusDropped()) placeFocus(statusLine.current);
     }
-  }, [answered, state]);
+  }, [answered, state, movedAway]);
   // While it checks, its buttons are gone, so focus that went with them waits on the line saying it is checking.
   useEffect(() => {
-    if (checking && !movedAway.current && dropped()) statusLine.current?.focus();
-  }, [checking]);
-  // While an answer is out, the person's last move (pointing, clicking or scrolling) decides whether they are still
-  // here. A click counts too: any activation, by mouse, key or assistive technology, dispatches one, so the card the
-  // person activated last is the one that keeps them.
-  useEffect(() => {
-    if (!busy) return undefined;
-    movedAway.current = false;
-    const moved = event => {
-      movedAway.current = !pane.current?.contains(event.target);
-    };
-    const events = ["pointerdown", "click", "wheel"];
-    events.forEach(name => document.addEventListener(name, moved, { capture: true, passive: true }));
-    return () => events.forEach(name => document.removeEventListener(name, moved, { capture: true }));
-  }, [busy]);
+    if (checking && !movedAway.current && focusDropped()) placeFocus(statusLine.current);
+  }, [checking, movedAway]);
   // Refuse opens the reason, and Cancel goes back: focus follows, so it isn't left on a button that went.
   useEffect(() => {
     if (focusOn === "reason") reasonBox.current?.focus();
@@ -172,7 +147,7 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   return (
     <div ref={pane} className="mt-4 space-y-2" data-testid={`acknowledgement-pane-${doc.id}`}>
       {WORDS[state] && (
-        <p ref={statusLine} tabIndex={-1} role="status" data-acknowledgement-status="" className="text-[12.5px] text-equine-ink focus:outline-none">
+        <p ref={statusLine} tabIndex={-1} role="status" className="text-[12.5px] text-equine-ink focus:outline-none">
           {WORDS[state](ack.version)}
         </p>
       )}

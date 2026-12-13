@@ -446,16 +446,32 @@ test.each([["the card answered second lands first", ["r2", "r1"]], ["the card an
     expect(line("r2")).toHaveFocus();
   });
 
-test("focus resting on another card's status line (where a pane put it, not the person) never keeps an answer from landing", async () => {
+test("a screen reader's focus resting on another card's status line is left there when an answer lands", async () => {
   const { second, line } = await twoCardsOpen();
   let answerSecond;
   api.post.mockImplementationOnce(() => new Promise(resolve => { answerSecond = resolve; }));
   listed = [doc("offered"), { ...second, status: "completed", acknowledgement: { state: "accepted", version: 1 } }];
   await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "I accept this acknowledgement" })[1]); });
-  // Card 1's own status line gets focus while card 2's answer is out, as a pane's own focus move delivered late would.
-  await act(async () => { within(screen.getByTestId("owner-document-card-r1")).getByRole("status").focus(); });
+  // Focus that follows a screen reader's cursor onto card 1's line: the person put it there, not a pane.
+  const resting = within(screen.getByTestId("owner-document-card-r1")).getByRole("status");
+  await act(async () => { resting.focus(); });
   await act(async () => { answerSecond({ data: { request_id: "r2", receipt: { decision: "accept", version: 1 } } }); });
-  expect(line("r2")).toHaveFocus();
+  expect(line("r2")).toBeInTheDocument();
+  expect(resting).toHaveFocus();
+});
+
+test("someone who scrolls the page while an answer is out is never scrolled back to it", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  let answer;
+  api.post.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+  listed = [doc("accepted")];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  document.activeElement.blur();
+  fireEvent.scroll(window);
+  await act(async () => { answer({ data: { request_id: "r1", receipt: { decision: "accept", version: 1 } } }); });
+  expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).not.toHaveFocus();
 });
 
 test("someone reading the text while it checks keeps their place, when it starts checking and when the answer lands", async () => {

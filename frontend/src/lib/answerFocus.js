@@ -1,0 +1,47 @@
+import { useEffect, useRef } from "react";
+
+// FF-30-R002 PR B: where focus goes when a person's own answer lands on a card (the acknowledgement pane and the
+// offer). A card moves focus only to its own status line, and only if the person hasn't gone elsewhere meanwhile.
+
+// Focus a card placed itself carries this mark until it leaves the element, so a card can tell its own placement from
+// the person's: a screen reader's cursor resting on a status line is the person's, and is left there.
+const MARK = "data-focus-placed";
+
+export function placeFocus(element) {
+  if (!element) return;
+  element.setAttribute(MARK, "");
+  element.addEventListener("blur", () => element.removeAttribute(MARK), { once: true });
+  // No scroll: the line is in the card the person just acted on; scrolling would read as them moving.
+  element.focus({ preventScroll: true });
+}
+
+// Focus was dropped (its button went, so the page has it) or rests where a card placed it: never where the person put it.
+export function focusDropped() {
+  const here = document.activeElement;
+  return !here || here === document.body || Boolean(here.hasAttribute?.(MARK));
+}
+
+// While an answer is out (`busy`), whether the person's last move was outside `container`: pointing, clicking (any
+// activation, by mouse, key or assistive technology, dispatches one, so the card activated last keeps them), a wheel,
+// or scrolling the page by any means. Then they have gone on, and the answer landing never pulls focus back.
+export function useMovedAway(busy, container) {
+  const movedAway = useRef(false);
+  useEffect(() => {
+    if (!busy) return undefined;
+    movedAway.current = false;
+    const moved = event => {
+      movedAway.current = !container.current?.contains(event.target);
+    };
+    const scrolled = () => {
+      movedAway.current = true;
+    };
+    const events = ["pointerdown", "click", "wheel"];
+    events.forEach(name => document.addEventListener(name, moved, { capture: true, passive: true }));
+    window.addEventListener("scroll", scrolled, { passive: true });
+    return () => {
+      events.forEach(name => document.removeEventListener(name, moved, { capture: true }));
+      window.removeEventListener("scroll", scrolled);
+    };
+  }, [busy, container]);
+  return movedAway;
+}

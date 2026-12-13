@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
+import { focusDropped, placeFocus, useMovedAway } from "../lib/answerFocus";
 
 // FF-30-R002 PR B (COMMS_FEATURES=acknowledgement_receipts): barn management offers an adult's in-house acknowledgement
 // in the app (core/acknowledgement_receipts.py pins its template's newest stored text), and the request then says in
@@ -14,15 +15,23 @@ const WORDS = {
 export default function AcknowledgementOffer({ request, enabled, onOffered }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  // Offering here replaces the button with the line saying where it stands: focus that went with the button moves there.
+  // Offering here replaces the button with the line saying where it stands: focus that went with the button moves there,
+  // once, unless the person has gone on meanwhile (lib/answerFocus). If the reload never brings the offer in, nothing
+  // waits to take focus later.
   const offeredHere = useRef(false);
   const statusLine = useRef(null);
+  const container = useRef(null);
+  const movedAway = useMovedAway(busy, container);
   const ack = request.acknowledgement;
   useEffect(() => {
-    if (!offeredHere.current || !statusLine.current) return;
-    offeredHere.current = false;
-    if (!document.activeElement || document.activeElement === document.body) statusLine.current.focus();
-  }, [ack?.state]);
+    if (!offeredHere.current) return;
+    if (ack && statusLine.current) {
+      offeredHere.current = false;
+      if (!movedAway.current && focusDropped()) placeFocus(statusLine.current);
+    } else if (!busy) {
+      offeredHere.current = false;
+    }
+  }, [ack, busy, movedAway]);
   if (!enabled || request.workflow_kind !== "in_house_acknowledgement") return null;
   if (ack) {
     return WORDS[ack.state] ? (
@@ -57,12 +66,14 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
     } catch (err) {
       const detail = err?.response?.data?.detail;
       setError(detail && typeof detail.message === "string" ? detail.message : "It couldn't be offered. Try again.");
+      // Offered already (elsewhere, or by an earlier try): read the list again, so it says so and the button goes.
+      if (detail?.code === "acknowledgement_already_offered") await onOffered?.();
     } finally {
       setBusy(false);
     }
   };
   return (
-    <div className="mt-2 space-y-1">
+    <div ref={container} className="mt-2 space-y-1">
       <button type="button" onClick={offer} disabled={busy} aria-label={`Offer in the app: ${request.display_name}`}
         className="btn-secondary text-[12px] py-2 px-4 min-h-11 disabled:opacity-50">Offer in the app</button>
       {error && <div role="alert" className="text-[12.5px] text-equine-clay">{error}</div>}

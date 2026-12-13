@@ -18,11 +18,13 @@ instrument, never claiming a legal signature".
 from __future__ import annotations
 
 import hashlib
+import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Optional
 
 from core import comms_features
 
+logger = logging.getLogger(__name__)
 FIELD = "acknowledgement"
 ACCEPT, REFUSE = "accept", "refuse"
 DECISIONS = {ACCEPT: "completed", REFUSE: "declined"}
@@ -113,7 +115,7 @@ async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str,
                       "This person can't open My Documents in this barn, where it's read and answered, so it can't be "
                       "offered to them in the app.")
     if (request.get(FIELD) or {}).get("offered"):
-        raise Refused(409, "acknowledgement_already_offered", "This acknowledgement has already been offered.")
+        await _already_offered(db, request, request.get(FIELD))
     try:
         latest = await texts.latest(db, barn_id=request["barn_id"], template_id=str(request.get("template_id") or ""))
     except texts.AgreementTextError:
@@ -129,9 +131,29 @@ async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str,
          "workflow_kind": WORKFLOW_IN_HOUSE_ACKNOWLEDGEMENT},
         {"$set": {f"{FIELD}.offered": offered, "status": "sent", "local_status": "sent", "updated_at": now}})
     if not changed.matched_count:
-        raise Refused(409, "acknowledgement_already_offered", "This acknowledgement has already been offered.")
-    await _tell(db, request=request, user_id=str(request["subject_user_id"]), now=now)
+        current = await db[collection].find_one({"id": request["id"], "barn_id": request["barn_id"]}, {"_id": 0, FIELD: 1})
+        await _already_offered(db, request, (current or {}).get(FIELD))
+    await _tell_if_possible(db, request=request, user_id=str(request["subject_user_id"]), now=now)
     return offered
+
+
+async def _already_offered(db, request: Dict[str, Any], earlier: Optional[Dict[str, Any]]) -> None:
+    """Refuse a second offer. An earlier offer whose notice couldn't be written (it still stands) is told now, while it
+    is unanswered: the notice's id is fixed, so this never tells twice, and never after an answer."""
+    earlier = earlier or {}
+    if earlier.get("offered") and not earlier.get("receipt"):
+        await _tell_if_possible(db, request=request, user_id=str(request["subject_user_id"]),
+                                now=str(earlier["offered"].get("at") or _now()))
+    raise Refused(409, "acknowledgement_already_offered", "This acknowledgement has already been offered.")
+
+
+async def _tell_if_possible(db, *, request: Dict[str, Any], user_id: str, now: str) -> None:
+    """The offer is written first and stands. A notice that can't be written is logged (by class, never its text) and
+    told on the next try, never turning a written offer into "it couldn't be offered"."""
+    try:
+        await _tell(db, request=request, user_id=user_id, now=now)
+    except Exception as failure:  # noqa: BLE001 - the offer itself is written; only the bell waits
+        logger.warning("acknowledgement notice for request %s not written: %s", request.get("id"), type(failure).__name__)
 
 
 async def _tell(db, *, request: Dict[str, Any], user_id: str, now: str) -> None:
