@@ -622,18 +622,33 @@ def test_switched_on_a_lookup_that_fails_leaves_no_attempt_on_record_that_could_
 
 
 def test_switched_on_a_boarding_check_reads_no_template_at_all(run, ds, monkeypatch):  # noqa: F811
+    """A check-only boarding command with an earlier attempt on record goes straight to DocuSign's lookup: it never reads
+    the template or asks for approval, so a template read that fails can't stop it (CodeRabbit, #1944). The lookup here
+    finds nothing, so it ends with its own answer."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
     from core import template_approvals
     monkeypatch.setenv("COMMS_FEATURES", ISSUING)
+    read, original = [], AsyncIOMotorCollection.find_one
 
-    def unreadable(*_args, **_kwargs):
-        raise RuntimeError("template read failed")
+    def find_one(self, *args, **kwargs):
+        if self.name == "document_templates":
+            read.append(args)
+            raise RuntimeError("template read failed")
+        return original(self, *args, **kwargs)
+
+    def asked(*_args, **_kwargs):
+        raise AssertionError("approval was checked for a check-only command")
 
     async def scenario(db, api):
-        await db.document_requests.insert_one(request_row(boarding_term={"effective_from": "2027-01-01",
-                                                                         "effective_through": "2027-06-30",
-                                                                         "continuation": "none"}))
-        monkeypatch.setattr(template_approvals, "refusal", unreadable)
-        monkeypatch.setattr(template_approvals, "require", unreadable)
+        earlier = {"attempt_id": "a-1", "claimed_at": "2026-12-01T09:00:00+00:00",
+                   "contents": {"account_id": "acct", "mode": "sandbox"}}
+        await db.document_requests.insert_one(request_row(
+            boarding_term={"effective_from": "2027-01-01", "effective_through": "2027-06-30", "continuation": "none"},
+            docusign_send={"state": "unresolved", "attempts": 1, "uncertain": [earlier]}))
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
+        monkeypatch.setattr(template_approvals, "refusal", asked)
+        monkeypatch.setattr(template_approvals, "require", asked)
         r = await api.post("/api/document-signatures/requests/req-1/docusign-send", json={"boarding_recovery_only": True})
         assert r.status_code == 409 and r.json()["detail"]["code"] == "boarding_reconfirm_required", r.text
+        assert read == [] and ds.lookups == ["req-1"] and ds.created == []
     run(scenario)
