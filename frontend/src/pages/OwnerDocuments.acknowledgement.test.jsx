@@ -644,3 +644,34 @@ test("someone whose focus comes back into the card gets the answer focused", asy
   await act(async () => { answer({ data: { request_id: "r1", receipt: { decision: "refuse", version: 1 } } }); });
   expect(within(card()).getByText("You refused version 1 in the app.")).toHaveFocus();
 });
+
+// Review 16: focus that goes to another card counts as leaving this one. Two refusals out at once; the person Shift+Tabs
+// from card 2 into card 1's reason box (the keydown lands in card 2, the focus in card 1). Card 1's answer lands first
+// and takes focus; card 2's lands after, and never takes it back.
+test("someone whose focus goes into another card is never pulled back by this one", async () => {
+  const second = { ...doc("offered"), id: "r2", display_name: "Barn rules" };
+  listed = [doc("offered"), second];
+  api.get.mockImplementation(url => url === "/owner-portal/documents"
+    ? Promise.resolve({ data: { documents: listed, live_signing_enabled: false } }) : Promise.resolve({ data: offered(null) }));
+  await show();
+  const cardOf = id => screen.getByTestId(`owner-document-card-${id}`);
+  for (const id of ["r1", "r2"]) {
+    await act(async () => { fireEvent.click(within(cardOf(id)).getByRole("button", { name: "Read the acknowledgement" })); });
+    fireEvent.click(within(cardOf(id)).getByRole("button", { name: "Refuse" }));
+  }
+  const answers = {};
+  api.post.mockImplementation(url => new Promise(resolve => { answers[url.includes("/r1/") ? "r1" : "r2"] = resolve; }));
+  listed = [doc("refused"), { ...second, status: "declined", acknowledgement: { state: "refused", version: 1 } }];
+  for (const id of ["r1", "r2"]) {
+    fireEvent.pointerDown(within(cardOf(id)).getByRole("button", { name: "Refuse this acknowledgement" }));
+    await act(async () => { fireEvent.click(within(cardOf(id)).getByRole("button", { name: "Refuse this acknowledgement" })); });
+  }
+  document.activeElement.blur();
+  const toggle2 = within(cardOf("r2")).getByRole("button", { name: "Hide the acknowledgement" });
+  toggle2.focus();
+  fireEvent.keyDown(toggle2, { key: "Tab", shiftKey: true });
+  within(cardOf("r1")).getByLabelText("Why (optional)").focus();
+  await act(async () => { answers.r1({ data: { request_id: "r1", receipt: { decision: "refuse", version: 1 } } }); });
+  await act(async () => { answers.r2({ data: { request_id: "r2", receipt: { decision: "refuse", version: 1 } } }); });
+  expect(within(cardOf("r1")).getByText("You refused version 1 in the app.")).toHaveFocus();
+});
