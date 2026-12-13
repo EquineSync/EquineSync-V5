@@ -100,7 +100,7 @@ GAPS: Tuple[Gap, ...] = (
         "The staff route for a rider's profile refuses the under-13 band (422), so the profile is made with none, "
         "and the lesson route's guardian gate refuses a minor whose band it cannot read "
         "(core/minor_safety.guardian_minor_workflow_gate). The seed sends the file's age, no date of birth and never "
-        "another age. The child still gets a rider record, and the run says so for each such child."),
+        "another age. The child still gets a rider record, and the run's report says so."),
     Gap((6,), "No AI proposal awaits review.",
         "A lesson change proposal needs a draft job, and a draft job is made only by a live call to the model "
         "provider, which the seed never makes and never writes around. The automation drafts are templates, not "

@@ -308,7 +308,8 @@ def test_the_auto_nudge_would_mail_each_invited_barn_manager_and_no_switch_of_th
     mails each person whose setup record is not complete once it has been untouched for three days, and the app
     starts such a record for a barn manager who accepts an invitation (``routes/invites.py``). For an adult the
     nudge goes to their own address whatever their Email switch says (``minor_communication.notice_addresses``).
-    Read only: the candidates are asked for as if three days had passed, and nobody is mailed."""
+    Read only: this takes ``send_nudges``' own steps without calling it, since a send writes. The candidates are asked
+    for as if three days had passed, none is in a cooldown, and nobody is mailed."""
     import server
     from core.db import db as app_db
     from core.minor_communication import notice_addresses
@@ -329,6 +330,7 @@ def test_the_auto_nudge_would_mail_each_invited_barn_manager_and_no_switch_of_th
     assert tally.tagged == {} and tally.foreign == {}
     managers = {person.email.lower() for person in seeded.cast.sign_ins() if person.role == "barn_manager"}
     assert managers and {row["email"].lower() for row in found} == managers
+    assert [row["will_skip_reason"] for row in found] == [None] * len(found)
     for row in found:
         preferences = seeded.database.notification_preferences.find_one({"user_id": row["user_id"]}, {"_id": 0})
         assert preferences["email_enabled"] is False

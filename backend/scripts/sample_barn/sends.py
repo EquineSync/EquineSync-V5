@@ -213,20 +213,24 @@ QUIET_PREFERENCES = {"email_enabled": False, "push_enabled": False, "digest_enab
 #: Said in every run's report. A server running on the target reads the barn on
 #: its own schedule; the seed starts none of these jobs and cannot stop one.
 #: The auto-nudge mails each person whose setup record is not complete once it
-#: has been untouched for three days, daily (``routes/reports.send_nudges``);
-#: the app starts such a record for a barn manager who accepts an invitation
-#: (``routes/invites.py``), only a facility admin or barn owner may complete
-#: setup, and for an adult ``minor_communication.notice_addresses`` reads no
-#: switch. The owner daily digest and the weekly recap are recurring sends,
+#: has been untouched for three days, daily (``routes/reports.send_nudges``).
+#: The app starts such a record for a barn manager who accepts an invitation
+#: (``routes/invites.py``) and for anyone who reads their setup progress, as the
+#: manager's dashboard does (``GET /onboarding/progress``). Only a facility admin
+#: or barn owner may complete setup, and only their own; the seed makes nobody
+#: in either role. For an adult ``minor_communication.notice_addresses`` reads
+#: no switch. The owner daily digest and the weekly recap are recurring sends,
 #: held for a person whose Email or digest switch is off
 #: (``owner_digest._resolve_owner_email``), which ``QUIET_PREFERENCES`` sets; a
 #: person who turns one back on is mailed. The daily digest carries owner
 #: updates only where ``core/owner_update_email.enabled`` (both features named).
 #: Every mail needs the server's mail key (``mailer.send``).
 SCHEDULED_JOBS = (
-    "Scheduled jobs on the target read this barn too. The auto-nudge (off with DISABLE_AUTO_NUDGES) mails each "
-    "invited barn manager every day once their setup has been untouched for three days; the app starts their setup "
-    "when they accept, a barn manager cannot complete it, and no switch of theirs holds the nudge. The owner daily "
+    "Scheduled jobs on the target read this barn too. The auto-nudge (off with DISABLE_AUTO_NUDGES) mails, every "
+    "day, each person whose setup is not complete once it has been untouched for three days, and no switch of theirs "
+    "holds it. The app starts a setup when a barn manager accepts an invitation and when anyone opens the manager's "
+    "dashboard or a setup screen, and no sample person may complete one: after this seed the invited barn manager is "
+    "mailed, and after a capture each person the dashboard was opened as. The owner daily "
     "digest (off with DISABLE_OWNER_DIGEST), which carries the owner updates published here where COMMS_FEATURES "
     "names owner_update_email and dispatch_ledger, and the weekly recap (off with DISABLE_OWNER_WEEKLY_RECAP) are "
     "held by each sample person's Email and digest switches, which are off. Mail leaves only where the server has a "
