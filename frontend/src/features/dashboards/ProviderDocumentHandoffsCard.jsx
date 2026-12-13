@@ -32,9 +32,10 @@ const detailText = (err, fallback) => {
 // here and then refused by the server, in its own words.
 const handable = (doc) => doc?.status === "uploaded" && !doc.archived_at && doc.kind !== "invoice_attachment";
 // How many documents a row handed off and, for an active row, how many of them can no longer be opened. The server
-// counts the documents a recipient is still sent (openable_documents: uploaded, not archived, their file stored). It
-// does not count whether each recipient is still connected to the horse, so the row says only what is true whoever
-// reads: how many cannot be opened, never how many can. A withdrawn row, or an answer with no count, says neither.
+// counts the documents whose own conditions still hold (openable_documents: uploaded, not archived, not an invoice
+// attachment, a stored file recorded). It does not count whether the horse is still at the handoff's barn, whether
+// each recipient is still connected to it, or whether a protected file's bytes are still there, so the row says only
+// what is true whoever reads: how many cannot be opened, never how many can. A withdrawn row, or an answer with no count, says neither.
 // A row on a horse the provider no longer has access to (access_ended) carries no document ids, only how many the
 // handoff named when it was made, and nothing read now: it says that number, as handed off.
 const ended = (row) => row.access_ended === true;
@@ -87,7 +88,7 @@ function Handoffs({ granted, messagingGranted, horses }) {
       <h2 className="font-display text-2xl text-equine-ink">{granted ? "Hand documents to someone" : "Your handoffs"}</h2>
       {granted ? null : (
         <p className="text-[13px] text-equine-ink mt-1" data-testid="provider-document-handoffs-closed">
-          You can't hand off more documents on this account right now.{anyActive ? " You can still withdraw the ones below." : ""}
+          You can't hand off more documents on this account right now.{anyActive ? " You can still withdraw the active ones below." : ""}
         </p>
       )}
       <p className="text-[12.5px] text-equine-inkMuted mt-1">
@@ -97,7 +98,7 @@ function Handoffs({ granted, messagingGranted, horses }) {
           : "The people you handed documents to"}{" "}
         can open a document only while you keep the handoff, you have not archived the document, the horse is still at
         the barn it was at when you made the handoff, and they are still{" "}
-        {granted ? "one of those people" : "the horse's owner, its trainer or one of its barn's admin and managers"}.
+        {granted ? "one of those people" : "the horse's owner, its trainer or an admin or manager of its barn"}.
         Nobody is notified. If your access to a horse ends, its handoffs stay in this list so you can still withdraw
         them; until you do, their recipients keep them.
       </p>

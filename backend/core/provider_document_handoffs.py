@@ -79,8 +79,10 @@ def _has_stored_file(row: Dict[str, Any]) -> bool:
 
 
 def provider_view(row: Dict[str, Any], openable: Optional[int] = None) -> Dict[str, Any]:
-    """The provider's own row. ``openable_documents`` is how many of its documents a recipient is still sent
-    (``_sendable``: the documents' own conditions, not whether each recipient is still connected to the horse).
+    """The provider's own row. ``openable_documents`` is how many of its documents still meet their own conditions
+    (``_sendable``: same horse, barn and provider, uploaded, not archived, not an invoice attachment, a stored file
+    recorded). It does not cover whether the horse is still at the handoff's barn, whether each recipient is still
+    connected to it, or whether a protected file's bytes are still there, so it bounds what can be opened from above.
     Only an active handoff carries it: nothing is opened through a withdrawn one."""
     view = {k: row.get(k) for k in ("id", "horse_id", "horse_name", "barn_id", "purpose", "purpose_note",
                                     "document_ids", "recipient_user_ids", "status", "created_at",
