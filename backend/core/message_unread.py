@@ -311,7 +311,7 @@ async def conversations_after(db, barn_id: Any, user_id: str, mark: datetime) ->
     from datetime import timedelta
     from core.participant_replies import MARKER   # call time: harnesses stub other core modules
     # A mark kept at the very start of the calendar still reads (review 3): the day before it is then its own day.
-    bound = (mark - timedelta(days=1) if mark > datetime.min.replace(tzinfo=timezone.utc) + timedelta(days=1)
+    bound = (mark - timedelta(days=1) if mark >= datetime.min.replace(tzinfo=timezone.utc) + timedelta(days=1)
              else mark).date().isoformat()
     query = addressed({"$and": [{"barn_id": barn_id},
                                 {"$or": [{"created_at": {"$gte": bound}}, {"corrected_at": {"$gte": bound}},

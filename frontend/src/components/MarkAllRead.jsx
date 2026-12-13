@@ -18,6 +18,9 @@ export default function MarkAllRead({ request, show, asOf, onMarked, focusAfter,
   const offered = Boolean(show && asOf);
   const [state, setState] = useState("idle");
   const busy = useRef(false), focused = useRef(false), live = useRef(true);
+  // What the page shows now, read when an answer lands (review 4): a failure with nothing left to mark says nothing.
+  const nothingToMark = useRef(false);
+  nothingToMark.current = !offered && settled;
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   useEffect(() => {
     if (!offered && focused.current) { focused.current = false; focusAfter?.current?.focus(); }
@@ -37,7 +40,9 @@ export default function MarkAllRead({ request, show, asOf, onMarked, focusAfter,
       onMarked?.();
     } catch (err) {
       const status = err?.response?.status;
-      if (live.current) setState(status === 404 ? "unavailable" : [403, 409].includes(status) ? "not_here" : "failed");
+      if (!live.current) return;
+      if (nothingToMark.current) setState("idle");
+      else setState(status === 404 ? "unavailable" : [403, 409].includes(status) ? "not_here" : "failed");
     } finally {
       busy.current = false;
     }

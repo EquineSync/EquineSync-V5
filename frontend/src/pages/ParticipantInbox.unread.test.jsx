@@ -242,3 +242,16 @@ test("a mark that failed is still said after the list is read again", async () =
   await screen.findByRole("button", { name: "Mark all as read" });
   expect(screen.getByRole("alert")).toHaveTextContent("Messages couldn't be marked as read. Try again.");
 });
+
+test("a failure goes once a finished read leaves nothing to mark", async () => {
+  listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto()], next_cursor: null, unread_as_of: "2026-12-13T15:00:00.000000+00:00" };
+  mount("/messaging/unread", "unread");
+  await screen.findByText("Plan");
+  api.post.mockRejectedValue({ response: { status: 503 } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
+  await screen.findByRole("alert");
+  listResult = { scope: "ordinary_addressed", state: "empty", items: [], next_cursor: null, unread_as_of: "2026-12-13T16:00:00.000000+00:00" };
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByText("No unread conversations.");
+  expect(screen.queryByRole("alert")).toBeNull();
+});

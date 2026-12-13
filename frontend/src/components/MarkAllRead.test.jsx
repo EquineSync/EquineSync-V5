@@ -146,3 +146,14 @@ test("a failure said earlier goes once there is nothing to mark", async () => {
   rerender(<Page show={false} />);
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+// Review 4: a mark that fails after a finished read has left nothing to mark says nothing; there is nothing to retry.
+test("a failure that lands once there is nothing to mark says nothing", async () => {
+  let fail;
+  api.post.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+  const { rerender } = render(<Page />);
+  fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+  rerender(<Page show={false} />);
+  await act(async () => { fail({ response: { status: 503 } }); });
+  expect(screen.queryByRole("alert")).toBeNull();
+});

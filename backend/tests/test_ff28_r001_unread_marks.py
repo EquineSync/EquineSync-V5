@@ -545,3 +545,17 @@ def test_past_the_candidate_limit_there_are_no_candidates_to_name(db, mongo_url,
 def test_a_body_nested_too_deep_to_read_is_refused_not_an_error(client, db):
     response = client.post(MARK, headers={**headers(*OWNER), "Content-Type": "application/json"}, content=b"[" * 100000)
     assert response.status_code == 422, response.text
+
+
+# --- review 4 ---------------------------------------------------------------------------------------------------------
+
+def test_a_read_time_at_the_floor_is_kept(client, db):
+    response = client.post(MARK, headers=headers(*OWNER), json={"as_of": "2000-01-01T00:00:00+00:00"})
+    assert response.status_code == 200, response.text
+    assert response.json()["marked_through"] == "2000-01-01T00:00:00.000000+00:00"
+
+
+def test_a_mark_on_the_second_day_of_the_calendar_still_reads_the_day_before(client, db):
+    keep_mark(db, "owner", "0001-01-02T00:00:00.000000+00:00")
+    db.messages.insert_one(row("first-day", "owner", created_at="0001-01-01T19:00:01-05:00"))   # 00:00:01 UTC, day 2
+    assert "first-day" in ids(inbox(client, view="unread"))
