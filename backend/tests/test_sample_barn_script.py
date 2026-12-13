@@ -6,8 +6,10 @@ Each case runs the script in a process of its own, so "the app was not loaded" i
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -15,7 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from scripts.sample_barn import locks, screens, settings, tags, teardown
+from scripts.sample_barn import clock, locks, screens, settings, tags, teardown
+from scripts.sample_barn import run as running
 
 BACKEND = Path(__file__).resolve().parents[1]
 FIXTURE = BACKEND / "tests" / "fixtures" / "sample_barn_cast.json"
@@ -38,6 +41,7 @@ def counted(self, *args, **kwargs):
     clients.append(1)
     return make(self, *args, **kwargs)
 pymongo.MongoClient.__init__ = counted
+{pin}
 from scripts import seed_sample_barn
 code = seed_sample_barn.main({argv!r})
 held = sorted(name for name in ("server", "core.db", "motor", "mailer", "notifications") if name in sys.modules)
@@ -47,8 +51,9 @@ print("PROBE " + json.dumps({{"code": code, "loaded": held + ["a database client
 
 @pytest.fixture
 def run_script(mongo_url, mongo_db):
-    """Run the script against the test's own (empty) database. Returns (exit code, modules loaded, output)."""
-    def run(argv, **changes):
+    """Run the script against the test's own (empty) database. Returns (exit code, modules loaded, output). With
+    ``anchor``, the process takes that day for today at the barn; the app's own clock is not touched."""
+    def run(argv, *, anchor=None, **changes):
         env = {
             "PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", ""),
             "APP_ENV": "test", "MONGO_URL": mongo_url, "DB_NAME": mongo_db.name,
@@ -59,7 +64,10 @@ def run_script(mongo_url, mongo_db):
             "STRIPE_API_KEY": "", "RESEND_API_KEY": "",
         }
         env.update(changes)
-        done = subprocess.run([sys.executable, "-c", PROBE.format(backend=str(BACKEND), argv=list(argv))],
+        pin = "" if anchor is None else (
+            "from datetime import date\nfrom scripts.sample_barn import clock\n"
+            f"clock.anchor_now = lambda: clock.Anchor(date.fromisoformat({anchor.isoformat()!r}))")
+        done = subprocess.run([sys.executable, "-c", PROBE.format(backend=str(BACKEND), argv=list(argv), pin=pin)],
                               env=env, capture_output=True, text=True, timeout=300, cwd=str(BACKEND.parent))
         output = done.stdout + done.stderr
         probe = [line for line in done.stdout.splitlines() if line.startswith("PROBE ")]
@@ -67,6 +75,13 @@ def run_script(mongo_url, mongo_db):
         result = json.loads(probe[-1][len("PROBE "):])
         return result["code"], result["loaded"], output.replace(probe[-1], "")
     return run
+
+
+def _reads_checked(output: str) -> int:
+    """The number of reads a check says it made."""
+    found = re.findall(r"^Checked (\d+) reads behind rows ", output, re.MULTILINE)
+    assert len(found) == 1, output[-2000:]
+    return int(found[0])
 
 
 def _nothing_written(mongo_db):
@@ -461,7 +476,8 @@ LOOK_ALIKES = {
 def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_script, mongo_db, switch):
     """The script itself, start to finish, in processes of its own against a database that holds only rows that
     look like sample rows and are not: it builds the barn without running the app's start-up, its check finds every
-    read in order, and its teardown puts every collection back as it was. Once with the packs' one switch off in
+    read in order (and, run as if on the next day, names the reads that follow the app's clock instead of making
+    them), and its teardown puts every collection back as it was. Once with the packs' one switch off in
     the process and once with it on. The run with the switch on also has the app's staff-notes routes on, mounted
     by ``server.py`` itself as the script's process starts the app: each care quirk is one staff note. The other
     run has them off: the quirks are counted, not written, and the run goes on.
@@ -514,22 +530,41 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     # The app's start-up was not run: it is what provisions the plan catalog.
     assert mongo_db.subscription_plans.count_documents({}) == 0
 
+    seeded_day = running.seeded_for(mongo_db)
+    assert seeded_day is not None, "the today pack set its urgent job"
+    before_check = clock.anchor_now().today
     code, _, checked = run_script(["check", "--cast", str(FIXTURE)], **switches)
+    after_check = clock.anchor_now().today
     assert code == 0 and "Every read answered and held what its screen shows." in checked, checked[-2000:]
     assert f"and where {len(outdoors)} horses that live outdoors are shown." in checked
-    assert "behind rows 1, 2, 3, 4, 12 and the homes of" in checked
-    # The reads that follow the app's clock: read where the check runs on the day the barn was seeded for, and
-    # named as not read where midnight at the barn fell between the two commands. Either way, each is named once.
+    # The reads that follow the app's clock are read where the check runs on the day the barn was seeded for, and
+    # named, not made and not counted, on any other. The check reads that day from the barn and compares it with
+    # the day it runs on: one day, unless midnight at the barn fell while it ran.
     for_today = [line for line in checked.splitlines() if line.startswith("  Read for today: ")]
     another_day = [line for line in checked.splitlines()
                    if line.startswith("  Not read: ") and "The barn was seeded for another day" in line]
-    assert len(for_today) + len(another_day) == sum(1 for read in screens.screen(3).reads if read.at_today) == 2
-    assert not (for_today and another_day)
+    clocked = sum(1 for read in screens.screen(3).reads if read.at_today)
+    assert clocked == 2
+    assert (len(for_today), len(another_day)) in {
+        (clocked, 0) if day == seeded_day else (0, clocked) for day in (before_check, after_check)}
     assert all(line.startswith("  Read for today: row 3: ") and "seed again" in line for line in for_today)
     assert all(line.startswith("  Not read: row 3: ") and "seed again" in line for line in another_day)
+    shown = [row for row in (1, 2, 3, 4, 12) if (row != 3 or for_today) and (row != 12 or switch)]
+    assert f"behind rows {', '.join(str(row) for row in shown)} and the homes of" in checked
     not_read = [line for line in checked.splitlines() if "Not read (gap): row 12: barn_manager GET " in line]
     assert len(not_read) == (0 if switch else 2)
     assert all(f"{SWITCH}={LOCATIONS}" in line for line in not_read)
+
+    # The same check on the day after the barn was seeded for, at any hour: the reads that follow the app's clock
+    # are named and neither made nor counted, row 3 is not among the rows checked, and every other read holds.
+    code, _, next_day = run_script(["check", "--cast", str(FIXTURE)], anchor=seeded_day + dt.timedelta(days=1),
+                                   **switches)
+    assert code == 0 and "Every read answered and held what its screen shows." in next_day, next_day[-2000:]
+    assert not [line for line in next_day.splitlines() if line.startswith("  Read for today: ")]
+    assert len([line for line in next_day.splitlines() if line.startswith("  Not read: row 3: ")
+                and "The barn was seeded for another day; seed again before a capture." in line]) == clocked
+    assert f"behind rows {', '.join(str(row) for row in shown if row != 3)} and the homes of" in next_day
+    assert _reads_checked(next_day) == _reads_checked(checked) - len(for_today)
 
     assert teardown.snapshot(mongo_db, where={tags.TAG_FIELD: {"$ne": True}}) == before, "the check added tagged rows only"
 
@@ -537,7 +572,7 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     assert code == 0, removed[-2000:]
     assert teardown.snapshot(mongo_db) == before, "every collection is as it was, look-alikes included"
 
-    output = seeded + checked + removed
+    output = seeded + checked + next_day + removed
     assert not [name for name in names if name in output]
     assert PASSWORD not in output and "mongodb://" not in output
     assert "INFO" not in output and "WARNING" not in output, "the app's own log lines are not printed"

@@ -9,9 +9,10 @@ its move to the second barn (``POST /horse-moves/facility``). The app asks
 the horse's owner to agree first when the owner has an account; an owner
 who is only on the barn's records cannot answer in the app, so the barn that
 holds the record stands for them. Where the owner signs in, they agree here
-as themselves (``POST /horse-moves/{id}/approve``). The move then waits for
-the second barn, which is the state the screen shows: a sale in progress,
-with its transfer step open.
+as themselves (``POST /horse-moves/{id}/approve``). An owner with an account
+whom the seed does not sign in as would leave the move waiting for them, and
+the run would say so. The move then waits for the second barn, which is the
+state the screen shows: a sale in progress, with its transfer step open.
 
 A change of owner is not seeded. The app changes a horse's owner only when
 the current owner starts a transfer to a new owner's account and that

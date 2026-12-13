@@ -10,8 +10,11 @@ Order, and why:
    the script has already checked them, and then both asked of the server
    that was actually reached. The functions here are the only way rows get
    written.
-2. The passwords of the people who sign in. A missing one stops the run here,
-   before any write.
+2. The passwords of the people who sign in, then the cast's parts (each part
+   the packs read is named, or null to leave it out on purpose) and its
+   addresses (each in a domain ``SAMPLE_BARN_ADDRESS_DOMAINS`` names). A
+   missing password, a missing part or an address elsewhere stops the run
+   here, before any write.
 3. The old sample barn is removed. A re-run builds the barn again around
    today's anchor, so everything moves to the new day. This comes before the
    guard on sending goes up: removing a file is a request to the file store,
@@ -380,7 +383,10 @@ def remove(database, env: Mapping[str, str], *, delete_file=None, dry_run: bool 
 def seeded_for(database) -> Optional[date]:
     """The day the sample barn in ``database`` was seeded for, at the barn:
     the day of the urgent job the ``today`` pack sets, whose window is that
-    whole day. None where there is no such job (that pack was not built)."""
+    whole day. None where there is no such job: the ``today`` pack did not
+    run to its end (the herd pack's feed tasks, which follow the app's clock,
+    may be there all the same), or the barn was seeded by a version whose
+    urgent job has another title."""
     from scripts.sample_barn.packs import today as today_pack
     row = database.tasks.find_one({**tags.TAG_FILTER, "category": "custom", "priority": "critical",
                                    "title": today_pack.urgent_job()["title"]}, {"_id": 0, "scheduled_at": 1})
@@ -395,8 +401,9 @@ def seeded_for(database) -> Optional[date]:
 
 def seeded_today(database, today: date) -> bool:
     """Whether the sample barn in ``database`` was seeded for ``today``. Where
-    no day can be read, nothing that follows the app's clock was built, and
-    the answer is yes: no read is held back for it."""
+    no day can be read the answer is yes, so no read is held back: the reads
+    that follow the app's clock are made, and on a barn seeded for another
+    day they report what they lack instead of being named as not read."""
     seeded = seeded_for(database)
     return seeded is None or seeded == today
 

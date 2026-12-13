@@ -148,23 +148,24 @@ def _check(env, cast_path) -> int:
     reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
     off = screens.reads_off(reads, env)
     left = screens.reads_left_out(reads, cast)
-    made = [entry for entry in reads
-            if not screens.reads_off([entry], env) and not screens.reads_left_out([entry], cast)]
-    print(f"Checked {len(made)} reads behind rows "
-          f"{', '.join(str(row) for row in screens.supplied_rows())} and the homes of {len(cast.sign_ins())} "
-          f"sign-ins, and where {len(cast.outdoors())} horses that live outdoors are shown.")
+    wanted = [entry for entry in reads
+              if not screens.reads_off([entry], env) and not screens.reads_left_out([entry], cast)]
+    # On another day the reads that follow the app's clock are not made either: they are named, not counted.
+    held_back = [] if on_the_day else screens.reads_another_day(wanted)
+    made = [(label, read) for label, read in wanted if on_the_day or not read.at_today]
+    rows = [row for row in screens.supplied_rows() if any(label == f"row {row}" for label, _ in made)]
+    print(f"Checked {len(made)} reads behind rows {', '.join(str(row) for row in rows)} and the homes of "
+          f"{len(cast.sign_ins())} sign-ins, and where {len(cast.outdoors())} horses that live outdoors are shown.")
     for line in off:
         print(f"  Not read (gap): {line}.")
     for line in left:
         print(f"  Not read: {line}.")
-    if on_the_day:
-        for label, read in made:
-            if read.at_today:
-                print(f"  Read for today: {label}: {read.role} GET {read.path} follows the app's clock and holds on "
-                      f"the day the barn was seeded for; on a later day, seed again before a capture.")
-    else:
-        for line in screens.reads_another_day(made):
-            print(f"  Not read: {line}. The barn was seeded for another day; seed again before a capture.")
+    for label, read in made:
+        if read.at_today:
+            print(f"  Read for today: {label}: {read.role} GET {read.path} follows the app's clock and holds on "
+                  f"the day the barn was seeded for; on a later day, seed again before a capture.")
+    for line in held_back:
+        print(f"  Not read: {line}. The barn was seeded for another day; seed again before a capture.")
     for problem in found:
         print(f"  {problem}")
     print("Every read answered and held what its screen shows." if not found else f"{len(found)} problems.")

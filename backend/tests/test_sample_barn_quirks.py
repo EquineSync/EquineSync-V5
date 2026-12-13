@@ -158,7 +158,9 @@ def test_a_quirk_longer_than_a_note_holds_stops_the_run_before_any_write_and_is_
     is not there. So the cast's check refuses it first, at its place, and does not print it."""
     sheet = json.loads(FIXTURE.read_text(encoding="utf-8"))
     index = next(index for index, row in enumerate(sheet["horses"]) if row.get("care_quirk"))
-    long = "quirk-words-never-printed " + "a" * cast.LONGEST_CARE_QUIRK
+    marker = "quirk-words-never-printed "
+    long = marker + "a" * (cast.LONGEST_CARE_QUIRK + 1 - len(marker))
+    assert len(long) == cast.LONGEST_CARE_QUIRK + 1, "one character more than a note holds"
     sheet["horses"][index]["care_quirk"] = long
     problems = cast.check(sheet)
     assert problems == [f"horses[{index}].care_quirk is longer than the {cast.LONGEST_CARE_QUIRK} characters a "

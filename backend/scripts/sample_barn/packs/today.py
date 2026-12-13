@@ -2,12 +2,13 @@
 overdue and one is urgent.
 
 The board is the app's own. When a horse's feed plan is switched on the app
-lays out its feed tasks from yesterday onwards, so by the time the seed runs
-some of them are past. This pack asks the board which feed tasks the app
-itself calls overdue (``GET /tasks/today``) and ticks each one off as the
-groom on that shift, at the time of day the feed was given
-(``POST /tasks/bulk-complete``). It never decides what is past: the app's
-clock does.
+starts it at that day's meal times at the barn and lays out its feed tasks
+from there, so how many are past when the seed runs depends on the hour:
+until the first meal's window of the day closes, none is. This pack asks the
+board which feed tasks the app itself calls overdue (``GET /tasks/today``)
+and ticks each one off as the groom on that shift, at the time of day the
+feed was given (``POST /tasks/bulk-complete``). It never decides what is
+past: the app's clock does.
 
 Then the manager adds three jobs on the app's own form (``POST /tasks``):
 

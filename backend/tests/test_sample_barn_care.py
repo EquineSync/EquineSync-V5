@@ -7,7 +7,8 @@ Two seed runs against the app's test database, both anchored on a pinned leap da
 
 What the first run stored is read back before the second replaces it. The reads that follow the app's own clock
 (today's board, row 3) are not made here, because the anchor is pinned on another day; the script's own test seeds
-for today and makes them.
+for today and makes them. In the first run the feed plans start as if switched on the day before, so that some
+feed is past its window when the board is read, at any hour (``_plans_started_a_day_before``).
 
 Care quirks are written here with the app's staff-notes routes mounted (``CARE_STAFF_NOTES_ENABLED``). The
 session's app is started without them, so this module mounts them the way ``server.py`` does where the setting is on
@@ -81,6 +82,23 @@ def _staff_notes_mounted(app):
         routes[:] = kept
 
 
+@contextlib.contextmanager
+def _plans_started_a_day_before():
+    """Feed plans switched on as if on the day before. The app starts a plan switched on now at today's meal times
+    at the barn (``core.feed_schedule.meal_dtstart``), so until the first window of the day closes no feed of it is
+    past. A plan switched on the day before has a feed past its window at any hour: the evening feed before the
+    morning window closes, the morning feed after. Only the plan's start moves; the app's own clock does not."""
+    from core import feed_schedule
+    started = feed_schedule.meal_dtstart
+
+    async def a_day_before(db, barn_id, meal, now=None):
+        return await started(db, barn_id, meal, now=(now or feed_schedule.now_utc()) - dt.timedelta(days=1))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(feed_schedule, "meal_dtstart", a_day_before)
+        yield
+
+
 def _notes_path(horse_id):
     return f"/horses/{horse_id}/staff-notes"
 
@@ -123,11 +141,13 @@ def seeded(app_client, mongo_client):
                settings.ADDRESS_DOMAINS_SETTING: FIXTURE_DOMAINS}
         try:
             cast = casting.build(sheet)
-            first = running.seed(app_client, database, env, cast, anchor)
+            with _plans_started_a_day_before():
+                first = running.seed(app_client, database, env, cast, anchor)
+            finished = dt.datetime.now(dt.timezone.utc)
             hands, problems = _reads(app_client, cast, env, database)
             horse_ids = {row["name"]: row["id"] for row in _tagged(database, "horses")}
             seen = SimpleNamespace(
-                report=first, cast=cast, problems=problems, horse_ids=horse_ids,
+                report=first, finished=finished, cast=cast, problems=problems, horse_ids=horse_ids,
                 vet={name: sorted(row["date"] for row in _tagged(database, "vet_records", horse_id=horse_id))
                      for name, horse_id in horse_ids.items()},
                 farrier={name: sorted(str(row["date"])[:10]
@@ -369,11 +389,13 @@ def test_the_horse_being_sold_is_listed_and_its_move_waits_for_the_second_barn(s
     assert seeded.first.report.built[-1] == sale.NAME
 
 
-@pytest.mark.parametrize("signs_in", [True, False], ids=["an owner who signs in", "an owner on the barn's records"])
+@pytest.mark.parametrize("signs_in", [True, False],
+                         ids=["an owner who signs in", "an owner with an account the seed does not sign in as"])
 def test_where_the_app_asks_the_owner_first_the_sale_has_them_agree_as_themselves(signs_in):
     """The pack's own steps, with a stand-in for the app: where the move waits for the owner, an owner who signs
-    in agrees as themselves and the move goes on to the second barn; one who does not leaves it waiting, and the
-    run says so."""
+    in agrees as themselves and the move goes on to the second barn; one who has an account but whom the seed does
+    not sign in as leaves it waiting, and the run says so. The app never asks an owner who is only on the barn's
+    records (``core/horse_moves.py`` sends that move straight to the second barn): the test above."""
     loaded = casting.build(json.loads(FIXTURE.read_text(encoding="utf-8")))
     horse = loaded.part_horse(sale.PART)
     calls, notes = [], []
@@ -412,13 +434,12 @@ def test_where_the_app_asks_the_owner_first_the_sale_has_them_agree_as_themselve
         assert notes == ["The move of the horse being sold waits for its owner, who does not sign in here."]
 
 
-
-def test_every_feed_past_its_window_before_the_barn_was_made_is_ticked_off_by_its_shift_at_its_meals_time(seeded):
-    """The app calls a feed overdue once its window has ended, by its own clock. A feed whose window ended before
-    the barn was made was overdue when the board was read, so it has a completion. Every completion of a feed is
-    by the groom on that meal's shift, at the feed's time moved by its meal's minutes, and no feed has two. Which
-    feeds were past depends on the hour the seed ran; ``test_sample_barn_history.py`` ticks off past feeds of each
-    meal through a stand-in at any hour."""
+def test_the_feeds_past_their_window_are_ticked_off_by_their_shift_at_their_meals_time_and_no_other(seeded):
+    """The app calls a feed overdue once its window has ended, by its own clock. The plans here started as if
+    switched on the day before, so at any hour some feed's window had ended before the barn was made: each such
+    feed was overdue when the board was read, so it has a completion. No feed whose window had not ended when the
+    seed finished has one. Every completion of a feed is by the groom on that meal's shift, at the feed's time
+    moved by its meal's minutes, and no feed has two."""
     everything = seeded.first.everything
 
     def when(value):
@@ -436,7 +457,10 @@ def test_every_feed_past_its_window_before_the_barn_was_made_is_ticked_off_by_it
     assert len({row["task_id"] for row in done}) == len(done), "no feed is ticked off twice"
     by_task = {row["task_id"]: row for row in done}
     past = [task for task in feeds.values() if task.get("window_end") and when(task["window_end"]) < made]
+    assert past, "a plan switched on the day before has a feed past its window at any hour"
     assert all(task["id"] in by_task for task in past), "every feed past its window is ticked off"
+    assert all(when(feeds[task_id]["window_end"]) < seeded.first.finished for task_id in by_task), (
+        "no feed is ticked off before its window has ended")
     for task_id, completion in by_task.items():
         task = feeds[task_id]
         meal = (task.get("payload") or {}).get("meal")
