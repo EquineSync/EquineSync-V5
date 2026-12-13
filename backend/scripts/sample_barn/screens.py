@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from scripts.sample_barn import layout
+from scripts.sample_barn.cast import LESSON_TRAINER, PARTS
 from scripts.sample_barn.packs import Switch
 
 
@@ -31,6 +32,38 @@ from scripts.sample_barn.packs import Switch
 EVERY_HORSE = "every"
 OWN_HORSES = "own"
 QUIRK_HORSES = "with a care quirk"
+
+#: Which of the people who sign in as a read's role it is made as
+#: (``Read.people``): every one of them (empty), those the cast gives a
+#: horse of their own, those it gives none, the families who act for a rider
+#: in lessons (``cast.families``), the families who join the group date, the
+#: family waitlisted on it, or (any other word) the person of that part.
+WITH_A_HORSE = "with a horse of their own"
+WITHOUT_A_HORSE = "with no horse of their own"
+FAMILIES = "families"
+JOINED = "who joined the group date"
+WAITLISTED = "waitlisted on the group date"
+#: Selections a cast may leave empty: then there is nobody to read as, and
+#: that is not a problem.
+MAY_BE_NOBODY = (WITHOUT_A_HORSE, FAMILIES)
+
+#: A piece of the barn a read depends on that a cast may not let be built:
+#: the group lesson's next date, full with one rider waitlisted. Where it is
+#: not built the read is not made, and the check says why.
+GROUP_DATE = "the group date"
+#: The show's division, full with one entry on its waitlist, with ride
+#: times and the trailer there and back.
+SHOW_FULL = "the show's full division"
+
+#: The switches the lesson rows' reads sit behind, and the kind of training
+#: event the show is.
+LESSONS_SWITCH = Switch("TRAINING_FEATURES", "lessons")
+GROUP_SWITCH = Switch("TRAINING_FEATURES", "group_lessons")
+EVENTS_SWITCH = Switch("TRAINING_FEATURES", "events")
+SHOW_KIND = "show"
+#: The group date's capacity is the app's least, and one rider waits.
+GROUP_CAPACITY = 2
+GROUP_WAITING = 1
 
 
 @dataclass(frozen=True)
@@ -56,6 +89,10 @@ class Read:
     the check says so. ``at_today`` marks a read whose answer follows the
     app's own clock (what is due now): it holds on the day the barn was
     seeded for, and is not made on any other.
+
+    ``people`` narrows who the read is made as (``WITH_A_HORSE`` and the
+    rest). ``built`` names a piece the read depends on (``GROUP_DATE``):
+    where the cast does not let it be built, the read is not made.
     """
     role: str
     path: str
@@ -68,6 +105,8 @@ class Read:
     part: str = ""
     at_today: bool = False
     needs: Tuple[Switch, ...] = ()
+    people: str = ""
+    built: str = ""
 
 
 @dataclass(frozen=True)
@@ -109,7 +148,7 @@ SCREENS: Tuple[Screen, ...] = (
         Read("barn_owner", "/dashboard/summary", present=("total_horses", "feed_today_total")),
     )),
     Screen(2, "Owner's update feed", "ten or more updates from barn entries, one sensitive update held", (
-        Read("horse_owner", "/owner-updates", at_least=(("", FEED_MINIMUM),)),
+        Read("horse_owner", "/owner-updates", at_least=(("", FEED_MINIMUM),), people=WITH_A_HORSE),
         Read("barn_manager", "/owner-updates?status=pending_review", present=("",), part=HELD_UPDATE_HORSE),
     )),
     Screen(3, "Task list with pending items", "today's tasks with two overdue and one urgent (data only)", (
@@ -130,15 +169,44 @@ SCREENS: Tuple[Screen, ...] = (
         Read("barn_manager", "/horse-moves", present=("",), part=SALE_HORSE),
         Read("barn_manager", "/horses/{horse}/passport", horses=SALE_HORSE, present=("fields.name.value",),
              needs=(PASSPORT_SWITCH,)),
-        Read("horse_owner", "/horse-ledger/{horse}/owner-summary", horses=OWN_HORSES, present=("summary_cards",)),
+        Read("horse_owner", "/horse-ledger/{horse}/owner-summary", horses=OWN_HORSES, present=("summary_cards",),
+             people=WITH_A_HORSE),
         Read("horse_owner", "/horses/{horse}/passport", horses=OWN_HORSES, present=("fields.name.value",),
-             needs=(PASSPORT_SWITCH,)),
+             needs=(PASSPORT_SWITCH,), people=WITH_A_HORSE),
         # The staff notes on the ledger's care tab: each horse the cast gives a care quirk has its note.
         Read("barn_manager", "/horses/{horse}/staff-notes", horses=QUIRK_HORSES, present=("items.0.text",),
              needs=(STAFF_NOTES_SWITCH,)),
     )),
     Screen(5, "Lesson calendar and show entries", "a week of lessons, some full, one waitlisted, packages with "
-                                                  "credits, a show with entries, ride times, hauling and costs"),
+                                                  "credits, a show with entries, ride times, hauling and costs", (
+        # The trainer who teaches: lessons given and lessons to come, and the trainer's own home.
+        Read("trainer", "/lessons", people=LESSON_TRAINER,
+             matching=(("", (("completed", True),), 1), ("", (("completed", False),), 1))),
+        Read("trainer", "/trainer/operating-center", people=LESSON_TRAINER, present=("upcoming_lessons",)),
+        Read("barn_manager", "/lessons", present=("",)),
+        # Each family: its rider and their lessons.
+        Read("horse_owner", "/my-lessons", people=FAMILIES, present=("riders", "lessons")),
+        # The group lesson: published, its next date full, and one rider waiting. The date follows the app's clock.
+        Read("barn_manager", "/lesson-openings", present=("openings",), needs=(LESSONS_SWITCH,)),
+        Read("horse_owner", "/my-lessons/group-lessons", people=JOINED, built=GROUP_DATE, at_today=True,
+             matching=(("dates", (("places_left", 0),), 1),), needs=(LESSONS_SWITCH, GROUP_SWITCH)),
+        Read("horse_owner", "/my-lessons/group-lessons/waitlist", people=WAITLISTED, built=GROUP_DATE,
+             at_today=True, matching=(("entries", (("status", "waiting"),), GROUP_WAITING),),
+             needs=(LESSONS_SWITCH, GROUP_SWITCH)),
+        Read("barn_manager", "/lesson-openings/{opening}/roster?date={date}", built=GROUP_DATE, at_today=True,
+             equals=(("booked_count", GROUP_CAPACITY), ("waitlist_count", GROUP_WAITING)),
+             needs=(LESSONS_SWITCH, GROUP_SWITCH)),
+        # The show: a training event with entries, one waiting, ride times, and the trailer there and back. Its
+        # cost estimate is left out: no prices on screen.
+        Read("barn_manager", "/training-events", matching=(("items", (("kind", SHOW_KIND),), 1),),
+             needs=(EVENTS_SWITCH,)),
+        Read("barn_manager", "/training-events/{event}", built=SHOW_FULL, present=("entries.0.ride_time.at",),
+             matching=(("entries", (("state", "entered"),), 1), ("entries", (("state", "waitlisted"),), 1)),
+             needs=(EVENTS_SWITCH,)),
+        Read("barn_manager", "/training-events/{event}/logistics", built=SHOW_FULL, present=("trips.0.load",),
+             matching=(("trips", (("direction", "to_event"),), 1), ("trips", (("direction", "return"),), 1)),
+             needs=(EVENTS_SWITCH,)),
+    )),
     Screen(6, "AI suggestion awaiting review", "one proposal with Accept and Edit"),
     Screen(7, "Feed chart and turnout board", "feed plans for every horse, two changes this week acknowledged, the "
                                               "turnout groups, one incompatibility flagged"),
@@ -172,7 +240,9 @@ HOMES: Dict[str, Tuple[Read, ...]] = {
     "barn_staff": (Read("barn_staff", "/tasks/today", any_of=_TASK_GROUPS),
                    Read("barn_staff", "/horses", present=("",))),
     "trainer": (Read("trainer", "/trainer/operating-center", present=("trainer",)),),
-    "horse_owner": (Read("horse_owner", "/owner/horses", present=("items",)),),
+    # An owner the cast gives no horse (one who rides in lessons) has an empty list of their own.
+    "horse_owner": (Read("horse_owner", "/owner/horses", present=("items",), people=WITH_A_HORSE),
+                    Read("horse_owner", "/owner/horses", people=WITHOUT_A_HORSE)),
     "provider_vet": (Read("provider_vet", "/service-provider/operating-center", present=("provider",)),),
     "provider_farrier": (Read("provider_farrier", "/service-provider/operating-center", present=("provider",)),),
     # The second barn holds no horse until the transfer, so its summary is all zeros: the summary must answer,
@@ -240,10 +310,14 @@ def answer_problems(answer: Any, read: Read, where: str) -> List[str]:
     return found
 
 
-def read_problems(session, read: Read, label: str, horse_id: Optional[str] = None) -> List[str]:
-    """What is wrong with one read as one signed-in person. The route is
-    named as the read writes it: a horse's id is never printed."""
+def read_problems(session, read: Read, label: str, horse_id: Optional[str] = None,
+                  fill: Optional[Mapping[str, str]] = None) -> List[str]:
+    """What is wrong with one read as one signed-in person. ``fill`` gives
+    each placeholder of the path its value (``horse_id`` is ``{horse}``'s).
+    The route is named as the read writes it: an id is never printed."""
     path = read.path.replace("{horse}", horse_id) if horse_id else read.path
+    for name, value in (fill or {}).items():
+        path = path.replace("{" + name + "}", value)
     response = session.request("GET", path, expect=())
     where = f"{label}: {read.role} GET {read.path}"
     if response.status_code != 200:
@@ -275,9 +349,79 @@ def _horse_ids(session, cast, read: Read) -> Tuple[List[str], Optional[str]]:
     return ids, None if ids else f"the horse of the part {read.horses} is not among the person's horses"
 
 
+def _fills(session, cast, read: Read) -> Tuple[List[Dict[str, str]], Optional[str]]:
+    """The values the path's placeholders take for this person, one mapping
+    per read to make, or why there are none. ``{horse}`` is each horse
+    ``read.horses`` names; ``{event}`` each show the person can list;
+    ``{opening}`` and ``{date}`` each group lesson date on the person's
+    lessons list."""
+    if "{horse}" in read.path:
+        ids, why = _horse_ids(session, cast, read)
+        return [{"horse": horse_id} for horse_id in ids], why
+    if "{event}" in read.path:
+        answer = session.request("GET", "/training-events", expect=())
+        items = (answer.json().get("items") or []) if answer.status_code == 200 else []
+        ids = [row["id"] for row in items if row.get("kind") == SHOW_KIND and row.get("id")]
+        return [{"event": event_id} for event_id in ids], None if ids else "the person can list no show"
+    if "{opening}" in read.path:
+        answer = session.request("GET", "/lessons", expect=())
+        rows = answer.json() if answer.status_code == 200 and isinstance(answer.json(), list) else []
+        dates = sorted({(row["group_opening_id"], row["group_date"]) for row in rows
+                        if row.get("group_opening_id") and row.get("group_date")})
+        return ([{"opening": opening, "date": day} for opening, day in dates],
+                None if dates else "the person can list no group lesson date")
+    return [{}], None
+
+
 def needed_part(read: Read) -> str:
     """The cast's part ``read`` depends on, or the empty text."""
-    return read.part or (read.horses if read.horses not in ("", EVERY_HORSE, OWN_HORSES, QUIRK_HORSES) else "")
+    if read.part:
+        return read.part
+    if read.horses not in ("", EVERY_HORSE, OWN_HORSES, QUIRK_HORSES):
+        return read.horses
+    return read.people if read.people in PARTS else ""
+
+
+def why_not_built(read: Read, cast) -> Optional[str]:
+    """Why the piece ``read`` depends on was not built from ``cast``, or None
+    where it was (or the read depends on none)."""
+    if read.built == GROUP_DATE:
+        from scripts.sample_barn.packs import group
+        return group.why_not_full(cast)
+    if read.built == SHOW_FULL:
+        from scripts.sample_barn.packs import show
+        return show.why_not_full(cast)
+    return None
+
+
+def reads_not_built(reads: Iterable[Tuple[str, Read]], cast) -> List[str]:
+    """The reads that are not made because the cast does not let the piece
+    they depend on be built: one line each, naming the row, the role, the
+    route and why."""
+    return [f"{label}: {read.role} GET {read.path}: not built: {why}"
+            for label, read in reads for why in (why_not_built(read, cast),) if why]
+
+
+def readers(cast, read: Read) -> List[Any]:
+    """The people who sign in as ``read``'s role and are the ones it is made
+    as, in the file's order."""
+    signing = [person for person in cast.sign_ins() if person.role == read.role]
+    owners = {horse.owner for horse in cast.horses}
+    if not read.people:
+        return signing
+    if read.people in (WITH_A_HORSE, WITHOUT_A_HORSE):
+        return [person for person in signing if (person.key in owners) == (read.people == WITH_A_HORSE)]
+    if read.people == FAMILIES:
+        keys = {adult.key for adult, _ in cast.families()}
+    elif read.people in (JOINED, WAITLISTED):
+        from scripts.sample_barn.packs import group
+        joining, waiting = group.taking_part(cast)
+        keys = ({adult.key for adult, _ in joining} if read.people == JOINED
+                else {waiting[0].key} if waiting else set())
+    else:
+        person = cast.part_person(read.people)
+        keys = {person.key} if person is not None else set()
+    return [person for person in signing if person.key in keys]
 
 
 def reads_left_out(reads: Iterable[Tuple[str, Read]], cast) -> List[str]:
@@ -326,20 +470,20 @@ def problems(driver, cast, password_for: Callable[[str], str], reads: Iterable[T
         part = needed_part(read)
         if part and cast.left_out(part):
             continue
-        people = [person for person in cast.sign_ins() if person.role == read.role]
-        if not people:
-            found.append(f"{label}: the cast has nobody who signs in as {read.role}")
+        if why_not_built(read, cast):
+            continue
+        people = readers(cast, read)
+        if not people and read.people not in MAY_BE_NOBODY:
+            found.append(f"{label}: the cast has nobody who signs in as {read.role}"
+                         + (f" {read.people}" if read.people and read.people not in PARTS else ""))
         for person in people:
             session = (driver.as_(person.key) if driver.signed_in(person.key)
                        else driver.sign_in(person.key, person.email, password_for(person.key)))
-            if "{horse}" not in read.path:
-                found.extend(read_problems(session, read, label))
-                continue
-            ids, why = _horse_ids(session, cast, read)
+            fills, why = _fills(session, cast, read)
             if why:
                 found.append(f"{where}: {why}")
-            for horse_id in ids:
-                for problem in read_problems(session, read, label, horse_id):
+            for fill in fills:
+                for problem in read_problems(session, read, label, fill=fill):
                     if problem not in found:
                         found.append(problem)
     return found

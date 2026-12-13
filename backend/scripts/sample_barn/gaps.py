@@ -51,9 +51,6 @@ GAPS: Tuple[Gap, ...] = (
     Gap((1,), "The first barn's owner sees the manager's dashboard, and the barn's setup is not marked complete.",
         "Creating a barn makes its creator a barn_manager in that barn, and POST /onboarding/complete answers 403 "
         "to that role.", seen=True),
-    Gap((5,), "The child rider has a profile under the guardian's account and no rider record for lessons.",
-        "POST /riders refuses a rider with no age or date of birth, and the cast gives the child none; the staff "
-        "route for a rider profile refuses an age under 13.", seen=True),
     # ---- by row -----------------------------------------------------------------------------------------------
     Gap((1,), "The manager's home has no occupancy, staff-on-shift or invoices-to-approve tiles.",
         "GET /dashboard/summary carries none of them; occupancy is on the stall board, shifts on the staff "
@@ -76,12 +73,30 @@ GAPS: Tuple[Gap, ...] = (
               "owner.",
         "POST /horse-transfers needs the current owner to start it from their own account and a buyer with an "
         "owner's account to accept it; a cast with no buyer cannot produce one."),
-    Gap((5,), "No lesson package shows credits in use.",
-        "A package purchase becomes active only through the payment provider's webhook."),
-    Gap((5,), "A full or waitlisted lesson shows on the family's lessons page only.",
-        "The trainer's calendar reads lessons; fullness and the waitlist belong to group lesson openings."),
+    Gap((5,), "No lesson package is shown in use, and the family's package shop is left out.",
+        "A package purchase becomes active only through the payment provider's webhook or a platform "
+        "administrator's resync, and the seed does neither; the shop is a checkout screen, and the seed writes no "
+        "plan, price or checkout."),
+    Gap((5,), "The group lesson is full, with one rider waitlisted, on its next date after the seed ran, and only "
+              "until that date has passed.",
+        "Only a family may join a group date or its waitlist, and only a date still ahead by the app's clock. "
+        "Staff see both counts on the opening's roster once the date is picked; a family sees the date full on "
+        "its group lessons and its place on its own waitlist. Seed shortly before a capture.", seen=True),
+    Gap((5,), "The show is a training event; the Shows page is not seeded.",
+        "The Shows page keeps free-text records, with no entries, ride times, hauling or costs; the training event "
+        "has them all."),
+    Gap((5,), "The show's cost estimate is left out: no prices on screen.",
+        "The sample barn's screens carry no amounts, so the estimate is not built and its panel is not among the "
+        "screens checked."),
+    Gap((5,), "A minor rider is not entered in the show.",
+        "An event entry for a minor needs the guardian's consent to event sign-up; the seed records only the "
+        "consent a lesson needs."),
+    Gap((5,), "A rider with no horse of their own rides lessons on no named horse, and is not entered in the show.",
+        "The cast names no school horse, and a show entry is a rider on a horse of their own."),
     Gap((6,), "No AI proposal awaits review.",
-        "A draft job is created only by a live call to the model provider, which the seed refuses."),
+        "A lesson change proposal needs a draft job, and a draft job is made only by a live call to the model "
+        "provider, which the seed never makes and never writes around. The automation drafts are templates, not "
+        "AI, and do not stand in for it. At capture it could only be made by hand on staging, if at all."),
     Gap((7,), "Every meal a barn describes is listed on every horse's feed page, a horse's own meals among them.",
         "A horse whose feed the cast gives gets feed templates of its own, in the file's words, and the app's "
         "feed templates belong to the barn: GET /horses/{id}/feed lists them all, each on or off for that "

@@ -29,7 +29,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from typing import Any, Callable, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from scripts.sample_barn import VERSION, locks, packs, screens, sends, settings, tags, teardown
 from scripts.sample_barn.cast import PARTS, Cast, CastError, address_problems
@@ -268,18 +268,30 @@ def require_parts(cast: Cast, env: Mapping[str, str]) -> None:
     """Every part a pack of this run needs is in the cast. A part left out
     on purpose is there too, with the value null. Raises ``CastError``
     naming each part that is missing; nothing has been written."""
-    missing = [f"parts.{part} is missing: the {pack.NAME} pack needs it (to leave it out on purpose, give it "
+    missing = [f"parts.{part} is missing: the {pack} pack needs it (to leave it out on purpose, give it "
                f"the value null)"
-               for pack in packs.to_build(env) for part in pack.PARTS if not cast.has_part(part)]
+               for part, pack in _parts_of(packs.to_build(env)) if not cast.has_part(part)]
     if missing:
         raise CastError(missing)
 
 
+def _parts_of(built) -> List[Tuple[str, str]]:
+    """Each part the packs ``built`` read, once, with the first of them to read it, in build order. Some parts are
+    read by more than one pack (the lesson trainer teaches the lessons, the group lesson and the show)."""
+    found: Dict[str, str] = {}
+    for pack in built:
+        for part in pack.PARTS:
+            found.setdefault(part, pack.NAME)
+    return list(found.items())
+
+
 def left_out(cast: Cast, built: List[str]) -> List[str]:
     """The parts the cast leaves out on purpose, of the packs that were
-    built: one line each, naming the part, its pack and what it is."""
-    return [f"parts.{part} (the {pack.NAME} pack): {PARTS[part].what}"
-            for pack in packs.all_packs() if pack.NAME in built for part in pack.PARTS if cast.left_out(part)]
+    built: one line each, however many packs read it, naming the part, the
+    first pack to read it and what it is."""
+    return [f"parts.{part} (the {pack} pack): {PARTS[part].what}"
+            for part, pack in _parts_of(pack for pack in packs.all_packs() if pack.NAME in built)
+            if cast.left_out(part)]
 
 
 def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *,

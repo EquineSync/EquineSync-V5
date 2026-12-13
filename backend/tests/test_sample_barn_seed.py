@@ -4,7 +4,9 @@ One fixture runs the seed twice and leaves the second run's barn in place for th
 
 1. anchored at a month end, every switch the packs name on. What only this run can show (the facility map, and
    where the horses that live outdoors are placed) is read before the second run replaces it;
-2. anchored at a clock-change day, from a cast with extra unknown keys, with the packs' one switch off.
+2. anchored at a clock-change day, from a cast with extra unknown keys, with the facility map's switch off.
+
+The training switches the lesson, group lesson and show packs name are on in both runs.
 
 Then each test looks at one thing: every row is tagged, no row the seed did not make was written to, nothing was
 sent, each sample person signs in and their screens hold what the cast says, a second run replaces the first, and
@@ -39,6 +41,14 @@ FIXTURE_DOMAINS = ",".join(sorted({row["email"].rpartition("@")[2]
                                    for row in json.loads(FIXTURE.read_text(encoding="utf-8"))["people"]
                                    if row.get("email")}))
 PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
+
+#: The one setting the training packs' switches share, and the value that turns every one of them on, with the
+#: app's own in-app lesson notices (``core/training_features``), so that a run that books lessons is seen to send
+#: nothing with them on.
+TRAINING_SETTING = screens.LESSONS_SWITCH.setting
+LESSON_NOTICES = "lesson_notices"
+TRAINING_ON = ",".join(sorted({switch.feature for pack in all_packs() for switch in pack.SWITCHES
+                               if switch.setting == TRAINING_SETTING} | {LESSON_NOTICES}))
 
 HOLD_POLICY = "minor_sender_policy"           # COMMS_FEATURES: invitations are mailed after the route answers
 
@@ -104,6 +114,8 @@ def seeded(app_client, mongo_client):
         patch.setenv("FACILITY_FEATURES", "locations")
         # The switch the sale horse's and the owners' passport reads sit behind, on in both runs.
         patch.setenv(screens.PASSPORT_SWITCH.setting, screens.PASSPORT_SWITCH.feature)
+        # The training packs' switches: lessons, the group lesson and the show, on in both runs.
+        patch.setenv(TRAINING_SETTING, TRAINING_ON)
         # The app's staff-notes routes are off in both runs, whatever the shell says: care quirks are not recorded.
         patch.delenv(quirks.SETTING, raising=False)
         _emptied(database)                               # rows earlier tests left, a barn of an interrupted run
@@ -252,11 +264,11 @@ def test_each_person_who_signs_in_reaches_their_home(seeded, hands):
 
 
 def test_the_reads_behind_each_supplied_screen_hold_what_it_shows(seeded, hands):
-    """With the packs' family switches and the passport's on (the first run) each read of each supplied row is made
+    """With the packs' family switches, the training switches and the passport's on (the first run) each read of each supplied row is made
     and holds what it shows. With the facility map's switch off (the second run) its reads are listed as not made, and the rest still
     hold. The app's staff-notes routes are off in both runs, so the one read of a horse's staff notes is listed as
     not made in both."""
-    assert screens.supplied_rows() == [1, 2, 3, 4, 12]
+    assert screens.supplied_rows() == [1, 2, 3, 4, 5, 12]
     notes_off = [f"row 4: barn_manager GET /horses/{{horse}}/staff-notes: off or missing in this environment: "
                  f"{quirks.SETTING}"]
     assert seeded.after_first.problems == [] and seeded.after_first.reads_off == notes_off

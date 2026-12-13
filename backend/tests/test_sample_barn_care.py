@@ -42,7 +42,12 @@ FIXTURE_DOMAINS = ",".join(sorted({row["email"].rpartition("@")[2]
                                    if row.get("email")}))
 PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
 LEAP_DAY = dt.date(2028, 2, 29)
-SWITCHES = {"FACILITY_FEATURES": "locations", "HLC_FEATURES": "passport_projection", quirks.SETTING: "true"}
+#: Every switch the packs name, on: the facility map, the passport, the staff notes, and the training packs'
+#: (lessons, the group lesson, the show).
+SWITCHES = {"FACILITY_FEATURES": "locations", "HLC_FEATURES": "passport_projection", quirks.SETTING: "true",
+            screens.LESSONS_SWITCH.setting: ",".join(sorted(
+                {switch.feature for pack in all_packs() for switch in pack.SWITCHES
+                 if switch.setting == screens.LESSONS_SWITCH.setting}))}
 STAFF_NOTES = "horse_staff_notes"              # where the app keeps staff notes (core/care_staff_notes)
 NOTES_ROUTE = "/api/horses/{horse_id}/staff-notes"
 ROWS = [2, 4]                                  # row 3 follows the app's clock: see the module's words
@@ -159,10 +164,11 @@ def seeded(app_client, mongo_client):
                 updates=_tagged(database, "owner_updates"), moves=_tagged(database, MOVES),
                 horses=_tagged(database, "horses"), tasks=_tagged(database, "tasks"),
                 templates=_tagged(database, "feed_templates"), turnout=_turnout(hands, cast),
-                feeds={}, held=None, untagged=teardown.snapshot(database, where={tags.TAG_FIELD: {"$ne": True}}))
+                feeds={}, owns={}, held=None, untagged=teardown.snapshot(database, where={tags.TAG_FIELD: {"$ne": True}}))
             for person in cast.sign_ins():
                 if person.role == "horse_owner":
                     seen.feeds[person.key] = hands.as_(person.key).get("/owner-updates")
+                    seen.owns[person.key] = bool(cast.horses_of(person.key))
             manager = next(person for person in cast.sign_ins() if person.role == "barn_manager")
             seen.held = hands.as_(manager.key).get("/owner-updates?status=pending_review")
             seen.notes = _staff_notes(hands, cast, manager, horse_ids, database)
@@ -327,9 +333,15 @@ def test_a_care_quirk_is_written_to_no_care_profile_no_care_item_and_nothing_els
 
 
 def test_each_owner_who_signs_in_reads_a_full_feed_of_published_updates(seeded):
-    assert seeded.first.feeds, "the fixture has an owner who signs in"
+    """An owner with a horse reads a full feed. An owner who owns no horse (one who only rides in lessons) reads
+    an empty one: the barn has nothing to tell them about a horse."""
+    owns = seeded.first.owns
+    assert True in owns.values() and False in owns.values(), "the fixture has owners with and without a horse"
     held = {row["id"] for row in seeded.first.held}
     for key, feed in seeded.first.feeds.items():
+        if not owns[key]:
+            assert feed == []
+            continue
         assert len(feed) >= screens.FEED_MINIMUM
         assert {row["status"] for row in feed} == {"published"}
         assert not held & {row["id"] for row in feed}, "the held update is not in an owner's feed"

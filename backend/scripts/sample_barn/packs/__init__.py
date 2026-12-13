@@ -75,7 +75,7 @@ def to_build(env: Mapping[str, str]) -> Tuple:
 
 def all_packs() -> Tuple:
     """Every pack, in build order."""
-    from scripts.sample_barn.packs import (grounds, herd, history, outdoors, people, places, quirks, sale, today,
-                                           updates)
+    from scripts.sample_barn.packs import (grounds, group, herd, history, lessons, outdoors, people, places, quirks,
+                                           sale, show, today, updates)
 
-    return (people, grounds, places, herd, outdoors, quirks, history, today, updates, sale)
+    return (people, grounds, places, herd, outdoors, quirks, history, today, updates, sale, lessons, group, show)

@@ -100,6 +100,24 @@ ROLES: Dict[str, Role] = {
 }
 
 
+#: The roles whose people may ride in lessons (a person's ``rides``). An
+#: adult who rides is a horse owner, with a horse of their own or none; a
+#: child who rides is a minor rider, under a guardian. A person of any other
+#: role who rides stops the run.
+RIDING_ROLES = ("horse_owner", "minor_rider")
+#: The age from which the app records a rider as an adult (``core/rider_access``,
+#: ``minor_status_for_rider_fields``).
+ADULT_AGE = 18
+#: The oldest age the app takes for a rider: above it a rider's age is unknown
+#: to the app (the same function).
+OLDEST_RIDER = 120
+#: The youngest a minor rider is and still has lessons: the app bands a younger child under 13
+#: (``core/rider_access.minor_status_for_rider_fields``), and a profile with that band cannot be made on the staff
+#: route, so the lesson guard refuses the child's lessons (``packs/lessons.under_13``). The cast is read before
+#: the app is loaded, so the number is kept here; a test holds it to the app's own band.
+YOUNGEST_IN_LESSONS = 13
+
+
 #: A part's kind: what its value in the cast's ``parts`` is.
 ONE_HORSE = "one horse"                 # a horse's name
 SEVERAL_HORSES = "several horses"       # a list of two or more horses' names
@@ -111,6 +129,7 @@ class Part:
     kind: str       # ONE_HORSE, SEVERAL_HORSES or ONE_PERSON
     pack: str       # the pack that uses it
     what: str       # one line on what it is
+    role: Optional[str] = None      # for ONE_PERSON: the cast role the person must hold, signing in
 
 
 #: The parts of the sample barn's story: which horse or person each piece of
@@ -133,6 +152,8 @@ PARTS: Dict[str, Part] = {
                                                "lives_in or turnout"),
     "special_feed_horse": Part(ONE_HORSE, "herd", "the horse on the special feed, whatever its place in the file; "
                                                   "where the file gives it a feed of its own, that is the feed"),
+    "lesson_trainer": Part(ONE_PERSON, "lessons", "the trainer who teaches the lessons, the group lesson and the "
+                                                  "show: a trainer who signs in", role="trainer"),
 }
 
 #: The part whose horses are kept apart at turnout (``herd``).
@@ -145,6 +166,10 @@ TYPED = "typed"
 def parts_table() -> List[Tuple[str, str, str, str]]:
     """The table as rows for a reader: name, kind, pack, what it is."""
     return [(name, part.kind, part.pack, part.what) for name, part in PARTS.items()]
+
+
+#: The part that names who teaches.
+LESSON_TRAINER = "lesson_trainer"
 
 
 class CastError(RuntimeError):
@@ -169,6 +194,8 @@ class Person:
     guardian: Optional[str] = None
     practice: Optional[str] = None
     business: Optional[str] = None
+    rides: bool = False                 # rides in lessons (the file's ``rides``)
+    age: Optional[int] = None           # whole years, read for a person who rides only
 
     @property
     def arrives(self) -> str:
@@ -297,6 +324,30 @@ class Cast:
 
     def arriving(self, how: str) -> List[Person]:
         return [entry for entry in self.people if entry.arrives == how]
+
+    def riders(self) -> List[Person]:
+        """The people who ride in lessons, in the file's order."""
+        return [entry for entry in self.people if entry.rides]
+
+    def families(self) -> List[Tuple[Person, Person]]:
+        """Each adult who signs in and may act for a rider in lessons, with
+        the rider they act for, in the file's order of the adults. An adult
+        acts for themselves where they ride, otherwise for the first child
+        they stand guardian for who rides and has lessons (a child the app
+        bands under 13 has none: ``lessons.under_13``). Each adult is one
+        family, however many riders they could act for: the app lets an adult
+        who signs in act for their own rider record, and a guardian for their
+        child, and refuses the barn's staff."""
+        found = []
+        for adult in self.people:
+            if not adult.signs_in or adult.role != "horse_owner":
+                continue
+            children = [entry for entry in self.riders() if entry.guardian == adult.key
+                        and (entry.age is None or entry.age >= YOUNGEST_IN_LESSONS)]
+            rider = adult if adult.rides else (children[0] if children else None)
+            if rider is not None:
+                found.append((adult, rider))
+        return found
 
     def private_words(self) -> Tuple[str, ...]:
         """Every word of this cast that must never reach a terminal or a log:
@@ -899,6 +950,7 @@ def check(sheet: Any, env: Optional[Mapping[str, str]] = None) -> List[str]:
                 addresses[address] = index
         if role.no_sign_in == GUARDED_RIDER and "guardian" not in row:
             problems.append(f"{where}.guardian is missing")
+        _check_rider(where, row, problems)
     for index, row in enumerate(people):
         # A guardian that is there names a person, whoever carries it: null, blank or not text names nobody.
         if "guardian" not in row:
@@ -1035,7 +1087,7 @@ def check(sheet: Any, env: Optional[Mapping[str, str]] = None) -> List[str]:
             elif row.get("kind") != kind:
                 problems.append(f"{where}.kind is not the building's kind for {row['name']}")
 
-    parts = _check_parts(sheet, names, keys, _rows(sheet, "horses", []), problems)
+    parts = _check_parts(sheet, names, keys, _rows(sheet, "horses", []), problems, people)
 
     carried: Dict[str, int] = {}
     for index, row in enumerate(_rows(sheet, "skit_moments", problems)):
@@ -1067,8 +1119,35 @@ def check(sheet: Any, env: Optional[Mapping[str, str]] = None) -> List[str]:
     return problems
 
 
+def _check_rider(where: str, row: Mapping[str, Any], problems: List[str]) -> None:
+    """A person's ``rides`` and, where they ride, their ``age``. The age is
+    read for a person who rides only: the seed sends it to the app's rider
+    record, and sends no date of birth and no age the file does not give."""
+    if "rides" not in row:
+        return
+    if not isinstance(row["rides"], bool):
+        problems.append(f"{where}.rides is not true or false")
+        return
+    if not row["rides"]:
+        return
+    if row.get("role") not in RIDING_ROLES:
+        problems.append(f"{where}.rides is true for a role that does not ride in lessons")
+        return
+    if row.get("age") is None:
+        problems.append(f"{where}.age is missing for a person who rides")
+        return
+    age = _whole(row["age"], OLDEST_RIDER)
+    if age is None:
+        problems.append(f"{where}.age is not a whole number of years from 0 to {OLDEST_RIDER}")
+    elif row["role"] == "minor_rider" and age >= ADULT_AGE:
+        problems.append(f"{where}.age is {ADULT_AGE} or more for a minor rider")
+    elif row["role"] != "minor_rider" and age < ADULT_AGE:
+        problems.append(f"{where}.age is under {ADULT_AGE} for an adult who rides")
+
+
 def _check_parts(sheet: Mapping[str, Any], names: Mapping[str, int], keys: Mapping[str, int],
-                 horses: List[Mapping[str, Any]], problems: List[str]) -> Dict[str, Tuple[str, ...]]:
+                 horses: List[Mapping[str, Any]], problems: List[str],
+                 people: Optional[List[Mapping[str, Any]]] = None) -> Dict[str, Tuple[str, ...]]:
     """Check the file's ``parts``. Returns, for each part that names horses
     correctly, those horses' names."""
     parts = sheet.get("parts")
@@ -1114,8 +1193,12 @@ def _check_parts(sheet: Mapping[str, Any], names: Mapping[str, int], keys: Mappi
             elif not wrong:
                 good[name] = tuple(entry.strip() for entry in value)
         else:
-            if not _key(value, keys):
+            key = _key(value, keys)
+            if not key:
                 problems.append(f"{where} does not name a person")
+            elif part.role and not (people and people[keys[key]].get("role") == part.role
+                                    and people[keys[key]].get("signs_in") is True):
+                problems.append(f"{where} names a person who is not a {part.role} who signs in")
 
     # Horses kept apart are never together. Those the seed deals into the turnout paddocks (stalled, with no
     # turnout of their own) each need a paddock to themselves among them. And no two may be at one outdoor place
@@ -1182,7 +1265,9 @@ def build(sheet: Any, env: Optional[Mapping[str, str]] = None) -> Cast:
         Person(key=row["key"].strip(), display_name=row["display_name"].strip(), role=row["role"],
                signs_in=row["signs_in"], email=_address_the_app_takes(row.get("email")), phone=_text(row.get("phone")),
                shift=_text(row.get("shift")), note=_text(row.get("note")), guardian=_text(row.get("guardian")),
-               practice=_text(row.get("practice")), business=_text(row.get("business")))
+               practice=_text(row.get("practice")), business=_text(row.get("business")),
+               rides=row.get("rides") is True,
+               age=_whole(row.get("age"), OLDEST_RIDER) if row.get("rides") is True else None)
         for row in sheet["people"])
     horses = tuple(
         Horse(name=row["name"].strip(), owner=row["owner"].strip(), lives_in=row["lives_in"], stall=row.get("stall"),

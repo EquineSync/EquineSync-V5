@@ -90,6 +90,8 @@
       "display_name": "Emma Delgado",
       "role": "minor_rider",
       "signs_in": false,
+      "rides": true,
+      "age": 14,
       "founder_named": false,
       "note": "minor participant: lessons in Diego's programme, managed by her guardian Priya Park. No email or phone of her own",
       "guardian": "priya"
@@ -101,8 +103,22 @@
       "email": "marisol.delgado.sample@equine-sync.com",
       "phone": "+1 555 0106",
       "signs_in": true,
+      "rides": true,
+      "age": 34,
       "founder_named": false,
       "note": "horse owner B"
+    },
+    {
+      "key": "robin",
+      "display_name": "Robin Ash",
+      "role": "horse_owner",
+      "email": "robin.ash.sample@equine-sync.com",
+      "phone": "+1 555 0118",
+      "signs_in": true,
+      "rides": true,
+      "age": 27,
+      "founder_named": false,
+      "note": "rides in the lesson programme and owns no horse of her own"
     },
     {
       "key": "lena",
@@ -152,6 +168,8 @@
       "email": "hannah.lindqvist.sample@equine-sync.com",
       "phone": "+1 555 0114",
       "signs_in": false,
+      "rides": true,
+      "age": 52,
       "founder_named": false
     },
     {
@@ -676,7 +694,8 @@
       "Beacon",
       "Juniper Moon"
     ],
-    "special_feed_horse": "Cinder"
+    "special_feed_horse": "Cinder",
+    "lesson_trainer": "diego"
   },
   "outdoor_places": [
     {

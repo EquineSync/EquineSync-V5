@@ -19,6 +19,7 @@ import pytest
 
 from scripts.sample_barn import clock, locks, screens, settings, tags, teardown
 from scripts.sample_barn import run as running
+from scripts.sample_barn.packs import all_packs
 
 BACKEND = Path(__file__).resolve().parents[1]
 FIXTURE = BACKEND / "tests" / "fixtures" / "sample_barn_cast.json"
@@ -457,6 +458,13 @@ def test_on_a_target_that_asks_for_payment_first_the_script_stops_names_the_step
 
 SWITCH = "FACILITY_FEATURES"
 LOCATIONS = "locations"
+#: The one setting the training packs' switches share (lessons, the group lesson, the show), and the value that
+#: turns every one of them on.
+TRAINING_SETTING = screens.LESSONS_SWITCH.setting
+TRAINING_ON = ",".join(sorted({switch.feature for pack in all_packs() for switch in pack.SWITCHES
+                               if switch.setting == TRAINING_SETTING}))
+TRAINING_PACKS = [pack.NAME for pack in all_packs()
+                  if any(switch.setting == TRAINING_SETTING for switch in pack.SWITCHES)]
 STAFF_NOTES_SETTING = "CARE_STAFF_NOTES_ENABLED"   # the app mounts its staff-notes routes where this is on
 STAFF_NOTES = "horse_staff_notes"                  # where the app keeps them (core/care_staff_notes)
 
@@ -477,10 +485,12 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     """The script itself, start to finish, in processes of its own against a database that holds only rows that
     look like sample rows and are not: it builds the barn without running the app's start-up, its check finds every
     read in order (and, run as if on the next day, names the reads that follow the app's clock instead of making
-    them), and its teardown puts every collection back as it was. Once with the packs' one switch off in
+    them), and its teardown puts every collection back as it was. Once with the facility map's switch off in
     the process and once with it on. The run with the switch on also has the app's staff-notes routes on, mounted
-    by ``server.py`` itself as the script's process starts the app: each care quirk is one staff note. The other
-    run has them off: the quirks are counted, not written, and the run goes on.
+    by ``server.py`` itself as the script's process starts the app: each care quirk is one staff note; and the
+    training packs' switches on: the lessons, the group lesson and the show are built. The other run has the
+    staff notes off (the quirks are counted, not written, and the run goes on) and the training switches off (the
+    lessons are built; the group lesson and the show are not, and their reads are named as gaps).
 
     Nothing else writes to this database (no test's app is connected to it and the script starts none of the
     app's background jobs), so the comparison of every collection is exact."""
@@ -498,21 +508,26 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
 
     quirky = [row for row in sheet["horses"] if row.get("care_quirk")]
     assert quirky, "the fixture has horses with a care quirk"
-    switches = {SWITCH: switch, STAFF_NOTES_SETTING: "true" if switch else ""}
+    switches = {SWITCH: switch, STAFF_NOTES_SETTING: "true" if switch else "",
+                TRAINING_SETTING: TRAINING_ON if switch else ""}
 
     code, _, seeded = run_script(["seed", "--cast", str(FIXTURE)], **switches)
     assert code == 0, seeded[-2000:]
     if switch:
-        assert "Packs built: people, grounds, places, herd, outdoors, quirks, history, today, updates, sale." in seeded
+        assert ("Packs built: people, grounds, places, herd, outdoors, quirks, history, today, updates, sale, "
+                "lessons, group, show." in seeded)
         assert "Pack not built" not in seeded and "left as gaps by a switch" not in seeded
         assert mongo_db.facility_placements.count_documents({"sample_barn": True}) == len(outdoors)
         assert "Care quirks not recorded" not in seeded
         assert sorted(row["text"] for row in mongo_db[STAFF_NOTES].find({"sample_barn": True})) == sorted(
             row["care_quirk"] for row in quirky)
     else:
-        assert "Packs built: people, grounds, herd, history, today, updates, sale." in seeded
+        assert "Packs built: people, grounds, herd, history, today, updates, sale, lessons." in seeded
         for pack in ("places", "outdoors"):
             assert f"Pack not built (gap): {pack}: off or missing in this environment: {SWITCH}={LOCATIONS}" in seeded
+        assert TRAINING_PACKS == ["group", "show"]
+        for pack in TRAINING_PACKS:
+            assert f"Pack not built (gap): {pack}: off or missing in this environment: {TRAINING_SETTING}=" in seeded
         assert "Screen rows left as gaps by a switch: 12." in seeded
         assert "facility_placements" not in mongo_db.list_collection_names()
         assert f"Pack not built (gap): quirks: off or missing in this environment: {STAFF_NOTES_SETTING}." in seeded
@@ -543,14 +558,21 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     for_today = [line for line in checked.splitlines() if line.startswith("  Read for today: ")]
     another_day = [line for line in checked.splitlines()
                    if line.startswith("  Not read: ") and "The barn was seeded for another day" in line]
-    clocked = sum(1 for read in screens.screen(3).reads if read.at_today)
-    assert clocked == 2
+    # Row 3's two reads, and with the training switches on row 5's three reads of the group date.
+    clocked_rows = [row for row in screens.supplied_rows() for read in screens.screen(row).reads
+                    if read.at_today and not screens.reads_off([("", read)], switches)]
+    clocked = len(clocked_rows)
+    assert clocked_rows == ([3, 3, 5, 5, 5] if switch else [3, 3])
     assert (len(for_today), len(another_day)) in {
         (clocked, 0) if day == seeded_day else (0, clocked) for day in (before_check, after_check)}
-    assert all(line.startswith("  Read for today: row 3: ") and "seed again" in line for line in for_today)
-    assert all(line.startswith("  Not read: row 3: ") and "seed again" in line for line in another_day)
-    shown = [row for row in (1, 2, 3, 4, 12) if (row != 3 or for_today) and (row != 12 or switch)]
+    starts = {f"row {row}: " for row in clocked_rows}
+    assert all(line[len("  Read for today: "):][:7] in starts and "seed again" in line for line in for_today)
+    assert all(line[len("  Not read: "):][:7] in starts and "seed again" in line for line in another_day)
+    shown = [row for row in (1, 2, 3, 4, 5, 12) if (row != 3 or for_today) and (row != 12 or switch)]
     assert f"behind rows {', '.join(str(row) for row in shown)} and the homes of" in checked
+    # With the training switches off, the reads of the group date and of the show are named as gaps.
+    gap_reads = [line for line in checked.splitlines() if line.startswith("  Not read (gap): row 5: ")]
+    assert len(gap_reads) == (0 if switch else len(screens.reads_off(screens.row_reads([5]), switches)))
     not_read = [line for line in checked.splitlines() if "Not read (gap): row 12: barn_manager GET " in line]
     assert len(not_read) == (0 if switch else 2)
     assert all(f"{SWITCH}={LOCATIONS}" in line for line in not_read)
@@ -561,7 +583,8 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
                                    **switches)
     assert code == 0 and "Every read answered and held what its screen shows." in next_day, next_day[-2000:]
     assert not [line for line in next_day.splitlines() if line.startswith("  Read for today: ")]
-    assert len([line for line in next_day.splitlines() if line.startswith("  Not read: row 3: ")
+    assert len([line for line in next_day.splitlines() if line[len("  Not read: "):][:7] in starts
+                and line.startswith("  Not read: ")
                 and "The barn was seeded for another day; seed again before a capture." in line]) == clocked
     assert f"behind rows {', '.join(str(row) for row in shown if row != 3)} and the homes of" in next_day
     assert _reads_checked(next_day) == _reads_checked(checked) - len(for_today)
