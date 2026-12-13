@@ -73,8 +73,8 @@ AUDIT = kept.AUDIT
 #: their outcomes, and the notices that name it. Never a barn, a plan or a comp, an account or an audit row. The
 #: store of staff notes is not among them: only the app's own two routes for it touch it.
 SWEPT = ("account_memberships", "care_misses", "facility_locations", "horses", "invitation_destination_claims",
-         "invites", "locations", "message_recipient_outcomes", "messages", "notifications", "stall_assignments",
-         "task_completions", "task_events", "tasks")
+         "invites", "locations", "message_recipient_outcomes", "messages", "notifications", "onboarding_progress",
+         "stall_assignments", "task_completions", "task_events", "tasks")
 
 #: Where the app keeps an account's membership of a barn. A barn maker's own membership of a kept barn is in the keep
 #: set, and never swept, with the tag or without; another account's membership of it is swept.
