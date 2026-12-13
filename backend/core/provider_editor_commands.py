@@ -202,8 +202,10 @@ def register_documents(router,db,get_current_user):
         try:
             horse,draft,item,meta=await checked(body,user,context,base)
         except HTTPException as refusal:
-            # The check only reads, and this re-run of it comes after the receipt is claimed: a refusal here (the file
-            # discarded since the preflight, the grant gone, the source changed) saved nothing.
+            # The check writes nothing but a refused capability's own audit row, and this re-run of it comes after the
+            # receipt is claimed: a 4xx here (the file discarded since the preflight, the grant gone, the source
+            # changed) saved nothing. A 5xx (a store or a key unavailable) is answered as it is and stays held, as
+            # register_create's does.
             if 400<=refusal.status_code<500:raise not_applied(refusal.detail) from refusal
             raise
         identity=command_id(user,adapter,request_id)

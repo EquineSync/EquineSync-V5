@@ -256,3 +256,73 @@ def test_an_attach_whose_file_is_discarded_after_the_preflight_is_refused_by_its
         _, _, item = await real(db, actor, draft, attachment)
         assert (item["state"], item.get("dependencies")) == ("discarded", [])
     scenario(run)
+
+
+def test_an_attach_whose_grant_ends_after_the_preflight_is_refused_in_that_checks_words_as_saving_nothing(monkeypatch):
+    """The re-run check refuses in its own words, whatever its 4xx: here the provider's grant on the horse ends after
+    the preflight, so the re-run's grant read answers 404 "Horse not found". That refusal is recorded on the receipt
+    as saving nothing, with those words, and the file is left ready with nothing depending on it."""
+    from core import provider_editor_commands as commands
+
+    async def run(c, db, actor):
+        record = await world(c, db, actor, monkeypatch)
+        body, draft, attachment = await ready_to_attach(c)
+        real, reads_of_the_file = commands.manifest, []
+
+        async def read_then_end_the_grant(db_, user, draft_id, attachment_id):
+            found = await real(db_, user, draft_id, attachment_id)
+            reads_of_the_file.append(attachment_id)
+            if len(reads_of_the_file) == 1:
+                ended = await db_.horse_provider_assignments.delete_one({"id": "grant"})
+                assert ended.deleted_count == 1
+            return found
+
+        monkeypatch.setattr(commands, "manifest", read_then_end_the_grant)
+        made = await c.post(ATTACH, json=body)
+        assert reads_of_the_file == [attachment]
+        assert made.status_code == 200, made.text
+        said = made.json()
+        assert (said["state"], said.get("rejection_code"), said.get("requires_source_review")) == (
+            "rejected", "module_action_not_applied", True), said
+        assert said["message"] == "Horse not found"
+        again = await c.post(ATTACH, json=body)
+        assert again.status_code == 200 and again.json() == said, again.text
+        assert await db.provider_documents.count_documents({}) == 0
+        assert uploads(record) == []
+        item = await db.private_recovery_attachments.find_one({"draft_id": draft, "attachment_id": attachment})
+        assert (item["state"], item.get("dependencies") or []) == ("ready", [])
+    scenario(run)
+
+
+def test_an_attach_whose_re_run_check_answers_503_is_left_held_and_saves_nothing(monkeypatch):
+    """A 5xx from the re-run check (here the protected draft's key cannot be read, in the reader's own shape) is not
+    recorded as a refusal: the command answers it as it is and its receipt stays pending, as the provider client
+    editor's create does. Nothing is written: no document row, no upload, and the file stays ready."""
+    from core import input_recovery
+    from core import provider_editor_commands as commands
+
+    async def run(c, db, actor):
+        record = await world(c, db, actor, monkeypatch)
+        body, draft, attachment = await ready_to_attach(c)
+        real, reads_of_the_file = commands.manifest, []
+
+        async def read_then_lose_the_key(db_, user, draft_id, attachment_id):
+            reads_of_the_file.append(attachment_id)
+            if len(reads_of_the_file) == 2:
+                input_recovery.fail(503, "recovery_key_unavailable",
+                                    "This protected draft cannot currently be unlocked.")
+            return await real(db_, user, draft_id, attachment_id)
+
+        monkeypatch.setattr(commands, "manifest", read_then_lose_the_key)
+        made = await c.post(ATTACH, json=body)
+        assert reads_of_the_file == [attachment, attachment]
+        assert made.status_code == 503, made.text
+        assert made.json()["detail"]["code"] == "recovery_key_unavailable"
+        receipt = await db.registered_editor_command_receipts.find_one(
+            {"request_id": body["request_id"], "adapter": "provider_document_editor", "action": "attach"})
+        assert receipt["state"] == "pending", receipt
+        assert await db.provider_documents.count_documents({}) == 0
+        assert uploads(record) == []
+        item = await db.private_recovery_attachments.find_one({"draft_id": draft, "attachment_id": attachment})
+        assert (item["state"], item.get("dependencies") or []) == ("ready", [])
+    scenario(run)
