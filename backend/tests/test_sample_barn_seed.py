@@ -415,9 +415,13 @@ def test_a_horse_is_fed_what_the_cast_says_and_one_of_the_barns_rations_where_it
         # The page lists every meal the barn describes, the other horses' own meals among them (a listed gap).
         assert len(page["meals"]) == (len(herd.RATIONS) + len(own)) * len(herd.MEALS)
         if horse.feed is None:
-            ration = herd.RATIONS[herd.ration_index(cast.horses, horse.name)]
+            # The rations are dealt in turn down the file. The page holds this horse's and no other ration's grain.
+            ration = herd.RATIONS[cast.horses.index(horse) % len(herd.RATIONS)]
+            others = [other["grain_type"] for other in herd.RATIONS if other is not ration]
             assert page["feed_plan"] == herd.feed_plan_text(ration)
-            assert all(ration["hay_type"] in meal["ration"] and ration["grain_type"] in meal["ration"] for meal in on)
+            for meal in on:
+                assert ration["hay_type"] in meal["ration"] and ration["grain_type"] in meal["ration"]
+                assert not [grain for grain in others if grain in meal["ration"]]
             continue
         for meal in on:
             for text in (horse.feed.hay, getattr(horse.feed, meal["meal"]), *horse.feed.supplements):
@@ -555,11 +559,20 @@ def test_the_run_says_which_of_a_horses_details_it_did_not_record(seeded):
     assert carried and any(horse.hooves is not None and horse.care_quirk for horse in seeded.cast.horses)
     for run in (seeded.first, seeded.second):
         assert herd.NOT_HELD in run.lines() and herd.NOT_YET in run.lines()
-    stored = list(seeded.database.horses.find(tags.TAG_FILTER))
-    for horse in carried:
-        row = next(row for row in stored if row["name"] == horse.name)
-        for text in (*horse.personality, *horse.nicknames):
-            assert text not in json.dumps(row, default=str), "neither is written into some other field"
+    # None of the four is written into some other field, of the horse's row or of any other row.
+    texts = set()
+    for horse in seeded.cast.horses:
+        texts.update((*horse.personality, *horse.nicknames))
+        if horse.hooves is not None:
+            texts.update(text for text in (horse.hooves.shoes, horse.hooves.note) if text)
+        if horse.care_quirk:
+            texts.add(horse.care_quirk)
+    assert texts
+    words = re.compile("|".join(rf"(?<!\w){re.escape(text)}(?!\w)" for text in sorted(texts)))
+    for name in seeded.database.list_collection_names():
+        for row in seeded.database[name].find({}):
+            found = words.search(json.dumps(row, default=str))
+            assert found is None, f"a detail the seed does not record is in a row of {name}"
 
 
 def test_a_second_run_removes_the_first_and_builds_the_barn_again(seeded):

@@ -30,8 +30,9 @@ emergency contact like any horse. Where it lives is recorded by the
 
 What else some horses carry: ``personality`` and ``nicknames`` have no field
 in the app and are a listed gap; ``hooves`` and ``care_quirk`` are used by
-the packs that build the farrier's visits and the horse's care profile. The
-run says so for each (``NOT_HELD``, ``NOT_YET``).
+later packs: the farrier's visits in the care history, and a staff note on
+the horse for the quirk. The run says so for each (``NOT_HELD``,
+``NOT_YET``).
 """
 from __future__ import annotations
 
@@ -54,7 +55,7 @@ TO_CONFIRM = "(to confirm)"
 NOT_HELD = ("A horse's personality and nicknames are not recorded: the app has one barn name for a horse and no "
             "field for further nicknames or for a personality.")
 NOT_YET = ("A horse's hooves (shoes, farrier interval, note) and care quirk are checked and not recorded by the "
-           "packs built so far: they are used where the farrier's visits and the horse's care profile are built.")
+           "packs built so far: they are used where the farrier's visits and the horse's staff notes are built.")
 
 #: The reason an identity correction gives for a value the add-a-horse form has no field for.
 SEX_REASON = "Recorded from the horse's arrival paperwork"
@@ -95,7 +96,9 @@ def measures(horse) -> Dict[str, Any]:
 
 
 def _sentence(text: str) -> str:
-    return text.rstrip(". ") + "."
+    """``text`` as one sentence of a line. The words are the file's and are not changed: a full stop is added
+    only where the text does not already end one."""
+    return text if text[-1] in ".!?" else text + "."
 
 
 def own_feed_plan_text(feed) -> str:

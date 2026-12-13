@@ -50,7 +50,7 @@ if str(BACKEND) not in sys.path:
 
 from scripts.sample_barn import cast as cast_file     # noqa: E402  (none of these imports the app)
 from scripts.sample_barn.driver import StepFailed     # noqa: E402
-from scripts.sample_barn.run import FILES_LEFT_HINT, NotRemoved        # noqa: E402
+from scripts.sample_barn.run import FILES_LEFT_HINT, NotRemoved, left_lines        # noqa: E402
 from scripts.sample_barn import clock, gaps, locks, sends, settings   # noqa: E402
 
 REFUSED, FAILED = 2, 1
@@ -195,6 +195,8 @@ def main(argv=None) -> int:
         return REFUSED
     except NotRemoved as left:
         print(f"Stopped before building anything: {left}. {FILES_LEFT_HINT}")
+        for line in left_lines(left.left, "the previous sample barn"):
+            print(line)
         return FAILED
     except StepFailed as failed:
         print(f"Stopped part way: {failed}. Every row written so far is tagged; run the teardown, or the seed again.")

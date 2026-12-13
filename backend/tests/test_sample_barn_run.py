@@ -142,6 +142,33 @@ def test_the_seed_does_not_build_on_files_it_could_not_remove(mongo_url, mongo_d
         assert mongo_db.documents.count_documents({"id": "left"}) == 1
 
 
+def test_a_run_that_stops_on_a_file_says_how_many_untagged_rows_named_the_barn_it_removed(mongo_url, mongo_db):
+    """The barn that was there is gone but for the row of the file, so no later run can tell which untagged rows
+    were its. The stop itself carries the count, by collection, and nothing else of those rows."""
+    from scripts.sample_barn import tags
+
+    mongo_db.barns.insert_many([{"id": "barn-ours", **tags.tag_fields()}, {"id": "barn-theirs"}])
+    mongo_db.users.insert_one({"id": "user-ours", **tags.tag_fields()})
+    mongo_db.documents.insert_one({"id": "left", "storage_key": "sample/left.pdf", **tags.tag_fields()})
+    mongo_db.tasks.insert_many([{"id": "task-a", "barn_id": "barn-ours"}, {"id": "task-b", "barn_id": "barn-ours"},
+                                {"id": "task-c", "barn_id": "barn-theirs"}])
+    mongo_db.user_sessions.insert_one({"id": "session-a", "user_id": "user-ours"})
+    cast = casting.load(FIXTURE)
+    env = _local(mongo_url, mongo_db)
+
+    with pytest.raises(running.NotRemoved) as stopped:
+        running.seed(_Untouchable(), mongo_db, env, cast, clock.anchor_now())
+    assert stopped.value.files == 1 and stopped.value.left == {"tasks": 2, "user_sessions": 1}
+    assert "task-" not in str(stopped.value) and "barn-ours" not in str(stopped.value)
+    assert mongo_db.barns.count_documents({"id": "barn-ours"}) == 0 and mongo_db.tasks.count_documents({}) == 3
+
+    # The barn's own rows are gone: the next run still stops on the file, and has nothing left to count.
+    with pytest.raises(running.NotRemoved) as again:
+        running.seed(_Untouchable(), mongo_db, env, cast, clock.anchor_now())
+    assert again.value.files == 1 and again.value.left == {}
+    assert running.NotRemoved(2).left == {}
+
+
 def test_the_seed_removes_the_files_of_the_barn_it_replaces(mongo_url, mongo_db):
     from scripts.sample_barn import tags
 

@@ -184,10 +184,15 @@ def _database_names(database) -> Any:
 
 class NotRemoved(RuntimeError):
     """The sample barn that was there could not be removed whole: ``files``
-    of its files stayed, and so did their rows. Nothing new was built."""
+    of its files stayed, and so did their rows. Nothing new was built.
 
-    def __init__(self, files: int) -> None:
+    ``left`` is the count of untagged rows that named that barn or one of
+    its accounts, by collection. The barn and its accounts are gone by now,
+    so no later run can count them: whoever stops here says it."""
+
+    def __init__(self, files: int, left: Optional[Mapping[str, int]] = None) -> None:
         self.files = files
+        self.left: Dict[str, int] = dict(left or {})
         super().__init__(f"{files} files of the sample barn that was there could not be removed; their rows were kept")
 
 
@@ -253,7 +258,7 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
     report.removed_first = removed["rows"]
     report.left_first = removed["left"]
     if removed["files_failed"]:
-        raise NotRemoved(removed["files_failed"])
+        raise NotRemoved(removed["files_failed"], removed["left"])
     with sends.nothing_leaves() as held, tags.tagging(database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim) as tally:
         run = Run(driver=Driver(client, cast.private_words()), cast=cast, anchor=anchor, env=env,
                   database=database, held=held)

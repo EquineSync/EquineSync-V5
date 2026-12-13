@@ -498,6 +498,34 @@ def test_the_teardown_counts_those_rows_and_leaves_every_one_of_them(motor, mong
     assert teardown.count_left(mongo_db) == {}, "with the tagged barns gone, nothing says whose those rows were"
 
 
+def test_those_rows_are_counted_before_anything_is_removed(motor, mongo_db, monkeypatch):
+    """A count that fails stops a removal that has removed nothing and deleted no file: afterwards the tagged
+    rows are all still there to be counted and removed by the next run."""
+    _seed_some_rows(motor, mongo_db)
+    _store_server_rows(mongo_db)
+    before = teardown.snapshot(mongo_db)
+    deleted = []
+
+    def fails(database, ids=None):
+        raise RuntimeError("the count could not be read")
+    with monkeypatch.context() as patched:
+        patched.setattr(teardown, "count_left", fails)
+        with pytest.raises(RuntimeError):
+            teardown.teardown(mongo_db, delete_file=deleted.append)
+    assert deleted == [] and teardown.snapshot(mongo_db) == before
+
+    seen = []
+    counted = teardown.count_left
+
+    def watched(database, ids=None):
+        seen.append(teardown.count_tagged(database))
+        return counted(database, ids)
+    monkeypatch.setattr(teardown, "count_left", watched)
+    removed = teardown.teardown(mongo_db, delete_file=deleted.append)
+    assert seen == [removed["rows"]], "every tagged row was still there when the count was taken"
+    assert removed["left"] == LEFT and sorted(deleted) == ["sample/coggins.pdf", "sample/photo-1.jpg"]
+
+
 def test_what_is_reported_about_those_rows_is_counts_and_collection_names(motor, mongo_db):
     from scripts.sample_barn import run as running
 
