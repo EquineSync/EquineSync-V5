@@ -3,7 +3,7 @@
 // who made handoffs and no longer has the capability still reaches them there, to withdraw them: their recipients keep
 // reading them until then.
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import ServiceProviderDashboard from "./ServiceProviderDashboard";
 import routes from "../../pages/__fixtures__/provider_visit_routes.json";
@@ -71,7 +71,7 @@ test("without the plan (every capability locked) the provider's handoffs are rea
   show();
   await centerShown();
   await waitFor(() => expect(reads(HANDOFFS)).toHaveLength(1));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });   // the empty list is taken in
   expect(screen.queryByTestId("provider-document-handoffs")).toBeNull();
   // The one read of the list and nothing else: no people read, and nothing written.
   expect(handoffRoutes()).toEqual([HANDOFFS]);

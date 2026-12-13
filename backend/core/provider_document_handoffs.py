@@ -75,10 +75,15 @@ def _has_stored_file(row: Dict[str, Any]) -> bool:
     return bool(row.get("storage_key")) or row.get("storage_provider") == "protected_recovery"
 
 
-def provider_view(row: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: row.get(k) for k in ("id", "horse_id", "horse_name", "barn_id", "purpose", "purpose_note",
+def provider_view(row: Dict[str, Any], openable: Optional[int] = None) -> Dict[str, Any]:
+    """The provider's own row. ``openable_documents`` is how many of its documents a recipient is still sent
+    (``_sendable``: the documents' own conditions, not whether each recipient is still connected to the horse).
+    Only an active handoff carries it: nothing is opened through a withdrawn one."""
+    view = {k: row.get(k) for k in ("id", "horse_id", "horse_name", "barn_id", "purpose", "purpose_note",
                                     "document_ids", "recipient_user_ids", "status", "created_at",
                                     "withdrawn_at")}
+    view["openable_documents"] = openable if row.get("status") == STATUS_ACTIVE else None
+    return view
 
 
 async def create(db, user: Dict[str, Any], *, horse_id: str, document_ids: List[str], recipient_user_ids: List[str],
@@ -102,7 +107,9 @@ async def create(db, user: Dict[str, Any], *, horse_id: str, document_ids: List[
     if {p["id"] for p in people if principal_is_current(p)} != set(to_ids):
         raise HTTPException(409, "A recipient's account is not active.")
     if await resolve_minor_recipients(db, barn_id=horse.get("barn_id"), user_ids=to_ids):
-        raise HTTPException(422, "Documents are not handed to a minor.")
+        # resolve_minor_recipients lists a student whose age is not recorded with the minors (unknown age fails
+        # closed), so the refusal is worded to be true of either.
+        raise HTTPException(422, "Documents are not handed to a minor or to a student whose age is not recorded.")
     rows = await db[pdocs.COLLECTION].find({"id": {"$in": doc_ids}}, {"_id": 0}).to_list(len(doc_ids))
     by_id = {r["id"]: r for r in rows}
     for did in doc_ids:
@@ -138,7 +145,16 @@ async def list_for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     granted = set(await provider_granted_horse_ids(db, user))
     rows = await db[COLLECTION].find({"provider_user_id": user.get("id")}, {"_id": 0}) \
         .sort("created_at", -1).to_list(200)
-    return [provider_view(r) for r in rows if r.get("horse_id") in granted]
+    rows = [r for r in rows if r.get("horse_id") in granted]
+    # One read for every active row's documents, then each row counted against its own horse and barn.
+    wanted = sorted({did for r in rows if r.get("status") == STATUS_ACTIVE for did in r.get("document_ids") or []})
+    docs: Dict[str, Dict[str, Any]] = {}
+    if wanted:
+        found = await db[pdocs.COLLECTION].find({"id": {"$in": wanted}, "provider_user_id": user.get("id")},
+                                                {"_id": 0}).to_list(len(wanted))
+        docs = {d["id"]: d for d in found}
+    return [provider_view(r, sum(1 for did in r.get("document_ids") or [] if _sendable(docs.get(did), r)))
+            for r in rows]
 
 
 async def withdraw(db, user: Dict[str, Any], handoff_id: str):
@@ -176,13 +192,21 @@ async def _connected(db, recipient: Dict[str, Any], handoff: Dict[str, Any]) -> 
     return me.get("barn_id") == horse.get("barn_id") and me.get("role") in pm.RECIPIENT_ROLES
 
 
+def _sendable(doc: Optional[Dict[str, Any]], handoff: Dict[str, Any]) -> bool:
+    """Whether a document row is still one this handoff sends a recipient: the provider's own upload on the handoff's
+    horse and barn, uploaded, not archived, not an invoice attachment, with a stored file. The recipient's list and
+    download and the provider's count all ask this one question."""
+    return bool(doc) and all(doc.get(k) == handoff.get(k) for k in ("horse_id", "barn_id", "provider_user_id")) \
+        and doc.get("status") == pdocs.STATUS_UPLOADED and not doc.get("archived_at") \
+        and doc.get("kind") not in EXCLUDED_KINDS and _has_stored_file(doc)
+
+
 async def _documents(db, handoff: Dict[str, Any]) -> List[Dict[str, Any]]:
     rows = await db[pdocs.COLLECTION].find(
         {"id": {"$in": handoff.get("document_ids") or []}, "horse_id": handoff.get("horse_id"),
          "barn_id": handoff.get("barn_id"), "provider_user_id": handoff.get("provider_user_id"),
          "status": pdocs.STATUS_UPLOADED}, {"_id": 0}).to_list(MAX_DOCUMENTS)
-    return [r for r in rows if not r.get("archived_at") and r.get("kind") not in EXCLUDED_KINDS
-            and _has_stored_file(r)]
+    return [r for r in rows if _sendable(r, handoff)]
 
 
 def recipient_view(row: Dict[str, Any], documents: List[Dict[str, Any]]) -> Dict[str, Any]:

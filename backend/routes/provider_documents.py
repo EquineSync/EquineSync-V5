@@ -160,7 +160,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if is_provider_user(user):await require_provider_horse_access(db,user,row['horse_id'])
         if row.get('storage_provider')=='protected_recovery':
             response=await _protected_file(row)
-            await audit.record(action='provider.document.read',user=user,request=request,resource_type='provider_document',resource_id=document_id,metadata={'horse_id':row['horse_id'],'viewer': 'provider' if is_provider_user(user) else ('owner' if is_owner_of(user,horse) else 'facility')},_db=db)
+            await audit.record(action='provider.document.read',user=user,request=request,resource_type='provider_document',resource_id=document_id,metadata={'horse_id':row['horse_id'],'viewer': 'provider'},_db=db)
             return response
         result = pdocs.read_url(row)
         await audit.record(
@@ -234,12 +234,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             metadata={"horse_id": row["horse_id"], "purpose": row["purpose"], "document_ids": row["document_ids"],
                       "recipient_user_ids": row["recipient_user_ids"]},
         )
-        return handoffs.provider_view(row)
+        # create() refused any document a recipient would not be sent, so every one of them is sent now.
+        return handoffs.provider_view(row, len(row["document_ids"]))
 
     @router.get("/service-provider/document-handoffs", dependencies=_handoff)
     async def list_own_handoffs(request: Request, user=Depends(get_current_user)):
         from core import provider_document_handoffs as handoffs
-        await _gate(user, request)
+        # A provider account, not the document uploads capability: recipients keep reading a handoff after the
+        # provider's plan stops granting uploads, so the provider must still see it to withdraw it (the withdrawal
+        # below asks for the same). Making one, above, still needs the capability.
+        _require_provider(user)
         return {"items": await handoffs.list_for_provider(db, user), "purposes": list(handoffs.PURPOSES)}
 
     @router.post("/service-provider/document-handoffs/{handoff_id}/withdraw", dependencies=_handoff)
