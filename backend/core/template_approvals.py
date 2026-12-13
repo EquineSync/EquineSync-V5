@@ -5,9 +5,9 @@ The source row: "Missing selection policy leaves issuance unavailable and identi
 Nothing approves a template yet. Who may (the lead's Q11, the founder's CM-11) and what an approval binds to (the
 template, or the text version and hash sent) come with the accession writer in PR 2, which also reads its record here.
 Until then every template's approval state is the same, read-only, and with the switch on, creating a request, sending
-it, and the older sandbox-envelope route each refuse before anything is written. The lead's Q35 ruling keeps this
-switched: unswitched it would refuse every barn's new agreement until a template can be approved. The switch goes on
-with that writer.
+it, the older sandbox-envelope route, and offering an in-house acknowledgement in the app (FF-30-R002 PR B) each refuse
+before anything is written. The lead's Q35 ruling keeps this switched: unswitched it would refuse every barn's new
+agreement until a template can be approved. The switch goes on with that writer.
 """
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ DEPENDENCY = "template_approval_policy"
 WAITS = "Issuing waits on template approval, which isn't set up: who approves an agreement template is still being decided."
 CREATE = "This template isn't approved for issuing yet, so no request was created."
 SEND = "This agreement's template isn't approved for issuing yet, so it wasn't sent."
+# FF-30-R002 PR B: offering an in-house acknowledgement in the app issues it too (marked sent, the person told).
+OFFER = "This acknowledgement's template isn't approved for issuing yet, so it wasn't offered."
 NOT_APPROVED = {"state": CODE, "message": "Not approved for issuing: template approval isn't set up yet."}
 
 
