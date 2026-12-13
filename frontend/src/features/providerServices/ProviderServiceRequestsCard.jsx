@@ -22,19 +22,25 @@ export default function ProviderServiceRequestsCard() {
   const [notice, setNotice] = useState(null);   // { id, text }
   const gate = useRef(false);   // one decision at a time: a double click sends once
   const loaded = useRef(false);
+  // Reads can answer out of order: "Try again" reads the list whenever it is pressed, and a decision reads it once it
+  // is saved. So each read takes a number, and only the latest one's answer or failure is used.
+  const listRead = useRef(0);
   const { capture, requestConfig } = useOperationalContext(() => {
     setItems(null); setNotes({}); setNotice(null); setBusy(null); gate.current = false; loaded.current = false;
   });
 
   const load = useCallback(async () => {
     const current = capture();
+    const read = listRead.current + 1;
+    listRead.current = read;
+    const latest = () => current() && listRead.current === read;
     try {
       const { data } = await api.get(ROUTE, requestConfig);
-      if (!current()) return;
+      if (!latest()) return;
       loaded.current = true;
       setItems(Array.isArray(data?.items) ? data.items : []); setFailed(false);
     } catch (error) {
-      if (!current()) return;
+      if (!latest()) return;
       if ([403, 404].includes(error?.response?.status)) { loaded.current = false; setItems(null); return; }   // off, or not a provider
       if (loaded.current) setFailed(true);   // a failed first load says nothing about the switch, so the card stays away
     }

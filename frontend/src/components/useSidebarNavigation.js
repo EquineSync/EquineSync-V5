@@ -10,6 +10,8 @@ import { useRiderAssessmentsAvailable } from "../lib/riderAssessmentsCapability"
 import { canBrowseRiderDirectory } from "../lib/riderProfiles";
 import { useRiderPracticeAvailable } from "../lib/riderPracticeCapability";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
+import { useMessageViews } from "../lib/messageViews";
+import { activeBarn } from "../lib/api";
 
 // FF-12: barn roles that work arrivals and departures. Shown only where the
 // server says the feature is switched on.
@@ -125,6 +127,21 @@ export function withCareHelp(sections, available, role) {
 
 export const ESTIMATE_REVIEWS_ITEM = { to: "/estimate-reviews", label: "Estimate reviews", end: true };
 
+// FF-28-R001 PR 1 (COMMS_FEATURES=messages_navigation): where the server offers Messages' views, the one Messages item
+// becomes All messages and Message drafts, in its place. Each has its own address, as the menu matches on the path.
+const isMessagesItem = (item) => item.to === "/messaging" && item.label === "Messages";
+export const ALL_MESSAGES_ITEM = { to: "/messaging", label: "All messages", icon: "messages", end: true };
+export const MESSAGE_DRAFTS_ITEM = { to: "/messaging/drafts", label: "Message drafts", icon: "documents" };
+// FF-28-R001 Unread: offered where the opened record is kept too (opened_state).
+export const UNREAD_MESSAGES_ITEM = { to: "/messaging/unread", label: "Unread messages", icon: "messages" };
+
+export function withMessageViews(sections, views) {
+  if (!views?.includes("all") || !views.includes("drafts")) return sections;
+  return sections.map((section) => ({ ...section,
+    items: section.items.flatMap((item) => (isMessagesItem(item)
+      ? [ALL_MESSAGES_ITEM, ...(views.includes("unread") ? [UNREAD_MESSAGES_ITEM] : []), MESSAGE_DRAFTS_ITEM] : [item])) }));
+}
+
 export function useSidebarNavigation(user, pathname) {
   const arrivals = useArrivalsAvailable(ARRIVAL_ROLES.includes(user?.role));
   const groupVisits = useGroupVisitsAvailable(
@@ -139,9 +156,11 @@ export function useSidebarNavigation(user, pathname) {
   const instructionReviews = useInstructionReviewsAvailable(INSTRUCTION_REVIEW_STAFF_ROLES.includes(user?.role));
   const careHelp = useCareHelpAvailable(CARE_HELP_STAFF_ROLES.includes(user?.role));
   const riderOwnsHorse = useRiderOwnsHorse(user?.role === "rider");
-  const sections = withCareHelp(withRiderHorses(withInstructionReviews(withGroupVisits(withRiderPractice(withRiderAssessments(
+  const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
+  const messageViews = useMessageViews(user, barn, navSections.some((section) => section.items.some(isMessagesItem))).views;
+  const sections = withMessageViews(withCareHelp(withRiderHorses(withInstructionReviews(withGroupVisits(withRiderPractice(withRiderAssessments(
     withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled)), riderAssessments), riderPractice),
-    groupVisits, user?.role), instructionReviews, user?.role), riderOwnsHorse), careHelp, user?.role);
+    groupVisits, user?.role), instructionReviews, user?.role), riderOwnsHorse), careHelp, user?.role), messageViews);
   const shownSections = practiceAvailable && directoryAllowed
     ? sections.map((section, index) => index === 0 ? { ...section, items: [...section.items,
       { to: "/rider-profiles", label: "Rider profiles", icon: "profile" }] } : section)

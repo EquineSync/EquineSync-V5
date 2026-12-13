@@ -16,12 +16,38 @@ function fileName(title, version) {
   return `${base} (version ${version}).txt`;
 }
 
+// What the notice says about signing the copy sent. It goes by this reader's own copy (copy_status): a guardian's
+// copy can be voided or declined while the agreement is completed or still open. "Signed" only once their copy
+// completed; nothing once their copy or the agreement is closed, or someone else's copy completed it. Any other
+// status (sent, viewed, or one not known here) is open, and an open agreement may already carry this reader's
+// signature (an adult signs before the barn countersigns, and no signer's own signature is recorded), so its
+// wording holds whether or not they have signed yet.
+const SIGNED = "completed", CLOSED = ["voided", "expired", "declined"];
+
+function signingSentence(own, agreement) {
+  if (own === SIGNED) return "The copy you were sent is the one you signed. ";
+  if ([own, agreement].some(status => status === SIGNED || CLOSED.includes(status))) return "";
+  return "Your signature goes on the copy you were sent, not on the current version. ";
+}
+
+function versionNotice(copy, status) {
+  if (copy.newer_version_since_sent === true) {
+    const signing = signingSentence(copy.copy_status || status, status);
+    return `This agreement's text has changed since your copy was sent. Your copy is version ${copy.version}; the current version is ${copy.current_version}. `
+      + `${signing}Ask the sender if you need the current one.`;
+  }
+  if (copy.newer_version_since_sent === false) return "This is the current version.";
+  return "Whether this is the current version couldn't be checked.";
+}
+
 export default function SentAgreementText({ doc }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [copy, setCopy] = useState(null);
+  const [rechecking, setRechecking] = useState(false);
   const heading = useRef(null);
+  const checks = useRef(0);
   const justLoaded = useRef(false);
   const isOpen = useRef(false);
   const regionId = `sent-text-${doc.id}`;
@@ -35,6 +61,33 @@ export default function SentAgreementText({ doc }) {
     }
   }, [open, copy]);
 
+  const read = () => {
+    const url = `/owner-portal/documents/${encodeURIComponent(doc.id)}/sent-text`;
+    // FF-30-R004: a card listed from another of this person's barns names it; the server checks the membership.
+    return doc.barn_id ? api.get(url, { params: { barn_id: doc.barn_id } }) : api.get(url);
+  };
+
+  // FF-30-R013 PR A: the text sent never changes, so it is kept once read, but whether it is current can change, so
+  // each reopen asks again. Until the answer comes the notice says it is checking; a failed check says it couldn't be
+  // checked, never the earlier answer. Only the latest check counts, and it never moves focus.
+  const recheck = async () => {
+    const mine = ++checks.current;
+    setRechecking(true);
+    let fresh = { current_version: null, newer_version_since_sent: null };
+    try {
+      const { data } = await read();
+      if (data?.sha256 === copy.sha256) {
+        fresh = { current_version: data.current_version ?? null, newer_version_since_sent: data.newer_version_since_sent ?? null,
+          copy_status: data.copy_status };
+      }
+    } catch {
+      // fresh stays unknown
+    }
+    if (mine !== checks.current) return;
+    setCopy(current => ({ ...current, ...fresh }));
+    setRechecking(false);
+  };
+
   const toggle = async () => {
     if (open) {
       isOpen.current = false;
@@ -43,13 +96,15 @@ export default function SentAgreementText({ doc }) {
     }
     isOpen.current = true;
     setOpen(true);
-    if (copy || loading) return;
+    if (loading) return;
+    if (copy) {
+      if ("newer_version_since_sent" in copy) recheck();
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      const url = `/owner-portal/documents/${encodeURIComponent(doc.id)}/sent-text`;
-      // FF-30-R004: a card listed from another of this person's barns names it; the server checks the membership.
-      const { data } = await (doc.barn_id ? api.get(url, { params: { barn_id: doc.barn_id } }) : api.get(url));
+      const { data } = await read();
       // Text that arrives after it was hidden again doesn't take focus on the next open.
       justLoaded.current = isOpen.current;
       setCopy(data);
@@ -88,6 +143,12 @@ export default function SentAgreementText({ doc }) {
             <h3 ref={heading} tabIndex={-1} className="font-medium text-equine-ink text-[14px] focus:outline-none">
               Version {copy.version}, as sent to you{copy.sent_at ? ` on ${fmtDate(copy.sent_at)}` : ""}
             </h3>
+            {/* FF-30-R013 PR A (signer_copy_version_notice): in words, whether the agreement changed since this copy. */}
+            {"newer_version_since_sent" in copy && (
+              <p role="status" className="text-[12.5px] text-equine-ink">
+                {rechecking ? "Checking whether this is the current version…" : versionNotice(copy, doc.status)}
+              </p>
+            )}
             {copy.test_mode && (
               <div className="text-[12.5px] text-equine-inkMuted">
                 Test mode: this copy's email went to the test inbox, not to you.
