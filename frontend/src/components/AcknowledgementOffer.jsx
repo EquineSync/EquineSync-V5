@@ -11,6 +11,9 @@ const WORDS = {
   accepted: version => `Accepted in the app (version ${version}). This isn't a legal signature.`,
   refused: version => `Refused in the app (version ${version}).`,
 };
+// Lead's review of #1950: an offer stands even when its bell notice couldn't be written; management is told so, and can
+// tell the person again (POST .../acknowledgement-notice, which never tells twice).
+const NOT_TOLD = "They haven't been told in the app yet: the notice couldn't be sent.";
 
 export default function AcknowledgementOffer({ request, enabled, onOffered }) {
   const [busy, setBusy] = useState(false);
@@ -23,6 +26,15 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
   const container = useRef(null);
   const movedAway = useMovedAway(busy, container);
   const ack = request.acknowledgement;
+  // Telling again here takes the button away once the reload says they were told: focus that went with it lands on
+  // the line, once, unless the person has gone on meanwhile.
+  const toldHere = useRef(false);
+  const told = ack?.told !== false;
+  useEffect(() => {
+    if (!toldHere.current || busy) return;
+    toldHere.current = false;
+    if (told && statusLine.current && !movedAway.current && focusDropped()) placeFocus(statusLine.current);
+  }, [told, busy, movedAway]);
   useEffect(() => {
     if (!offeredHere.current) return;
     if (ack && statusLine.current) {
@@ -34,11 +46,44 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
   }, [ack, busy, movedAway]);
   if (!enabled || request.workflow_kind !== "in_house_acknowledgement") return null;
   if (ack) {
-    return WORDS[ack.state] ? (
+    if (!WORDS[ack.state]) return null;
+    const line = (
       <p ref={statusLine} tabIndex={-1} role="status" className="mt-2 text-[12.5px] text-equine-ink focus:outline-none">
         {WORDS[ack.state](ack.version)}
       </p>
-    ) : null;
+    );
+    if (ack.state !== "offered" || told) return line;
+    const tellAgain = async () => {
+      if (busy) return;
+      setBusy(true);
+      setError(null);
+      try {
+        await api.post(`/document-signatures/requests/${encodeURIComponent(request.id)}/acknowledgement-notice`);
+        toast.success("Told in the app");
+        toldHere.current = true;
+        await onOffered?.();
+      } catch (err) {
+        const detail = err?.response?.data?.detail;
+        setError(detail && typeof detail.message === "string" ? detail.message : "They couldn't be told. Try again.");
+        // Answered, or no longer offered, meanwhile: read the list again, so it says where it stands.
+        if (["acknowledgement_already_decided", "acknowledgement_not_offered"].includes(detail?.code)) await onOffered?.();
+      } finally {
+        setBusy(false);
+      }
+    };
+    return (
+      <div ref={container} className="space-y-1">
+        {line}
+        <p className="text-[12.5px] text-equine-ink">{NOT_TOLD}</p>
+        {/* aria-disabled, not disabled, while it is sent: a disabled button would drop keyboard focus. */}
+        <button type="button" onClick={tellAgain} aria-disabled={busy || undefined}
+          aria-label={`${busy ? "Telling them in the app" : "Tell them in the app"}: ${request.display_name}`}
+          className="btn-secondary text-[12px] py-2 px-4 min-h-11 aria-disabled:opacity-50">
+          {busy ? "Telling them in the app…" : "Tell them in the app"}
+        </button>
+        {error && <div role="alert" className="text-[12.5px] text-equine-clay">{error}</div>}
+      </div>
+    );
   }
   if (!request.subject_user_id) {
     return (

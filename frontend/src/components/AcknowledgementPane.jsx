@@ -30,7 +30,6 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   const [error, setError] = useState(null);
   const [text, setText] = useState(null);
   const [refusing, setRefusing] = useState(false);
-  const [reason, setReason] = useState("");
   const [answered, setAnswered] = useState(false);
   const [checking, setChecking] = useState(false);
   const [focusOn, setFocusOn] = useState(null);
@@ -40,7 +39,7 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   const movedAway = useMovedAway(busy, pane);
   // Focus moves once, when this person's own answer lands, never again when a later reload changes the card.
   const focusOnAnswer = useRef(false);
-  const reasonBox = useRef(null);
+  const confirmRefuse = useRef(null);
   const refuseButton = useRef(null);
   // This person's own answer, once given here, says where it stands even before (or without) the list reloading. An
   // answer known only to have been given elsewhere gives way to the list's, once the list has it.
@@ -83,8 +82,7 @@ export default function AcknowledgementPane({ doc, onDecided }) {
     if (busy) return;
     setBusy(true);
     setError(null);
-    const body = { decision, version_id: text.version_id, sha256: text.sha256,
-      ...(decision === "refuse" && reason.trim() ? { reason: reason.trim() } : {}) };
+    const body = { decision, version_id: text.version_id, sha256: text.sha256 };
     try {
       const { data } = await (scope ? api.post(url, body, scope) : api.post(url, body));
       setText(current => ({ ...current, receipt: data.receipt }));
@@ -136,9 +134,9 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   useEffect(() => {
     if (checking && !movedAway.current && focusDropped()) placeFocus(statusLine.current);
   }, [checking, movedAway]);
-  // Refuse opens the reason, and Cancel goes back: focus follows, so it isn't left on a button that went.
+  // Refuse asks first, and Cancel goes back: focus follows, so it isn't left on a button that went.
   useEffect(() => {
-    if (focusOn === "reason") reasonBox.current?.focus();
+    if (focusOn === "confirm") confirmRefuse.current?.focus();
     if (focusOn === "refuse") refuseButton.current?.focus();
   }, [focusOn, refusing]);
 
@@ -178,18 +176,15 @@ export default function AcknowledgementPane({ doc, onDecided }) {
                   <div className="flex flex-wrap gap-2">
                     <button type="button" onClick={() => respond("accept")} disabled={busy}
                       className="btn-primary text-[12px] py-2 px-4 min-h-11 disabled:opacity-50">I accept this acknowledgement</button>
-                    <button type="button" ref={refuseButton} onClick={() => { setRefusing(true); setFocusOn("reason"); }}
+                    <button type="button" ref={refuseButton} onClick={() => { setRefusing(true); setFocusOn("confirm"); }}
                       disabled={busy} className="btn-secondary text-[12px] py-2 px-4 min-h-11">Refuse</button>
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    <label className="block text-[12.5px] text-equine-ink">
-                      Why (optional)
-                      <textarea ref={reasonBox} value={reason} onChange={event => setReason(event.target.value)} maxLength={500} rows={2}
-                        className="mt-1 block w-full rounded-md border border-equine-hairline p-2 text-[13px] text-equine-ink" />
-                    </label>
+                    {/* No reason is asked for (lead's review of #1950): the row names none, and nobody who would read it. */}
+                    <p className="text-[12.5px] text-equine-ink">Refusing records that you don't accept this version.</p>
                     <div className="flex flex-wrap gap-2">
-                      <button type="button" onClick={() => respond("refuse")} disabled={busy}
+                      <button type="button" ref={confirmRefuse} onClick={() => respond("refuse")} disabled={busy}
                         className="btn-primary text-[12px] py-2 px-4 min-h-11 disabled:opacity-50">Refuse this acknowledgement</button>
                       <button type="button" onClick={() => { setRefusing(false); setFocusOn("refuse"); }} disabled={busy}
                         className="btn-secondary text-[12px] py-2 px-4 min-h-11">Cancel</button>

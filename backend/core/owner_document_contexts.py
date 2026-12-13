@@ -15,7 +15,8 @@ On:
   says how many were, without naming them. So the combined view shows nothing a switch of barn wouldn't. Rows are
   never merged or reused across barns.
 * Opening something on a card from another barn names that barn (``?barn_id=``), and the read is scoped to it only
-  after the same membership check (:func:`read_barn`).
+  after the same membership check (:func:`read_barn`). Answering it there (an acknowledgement decision) also puts
+  that barn to the gate with the answer's own request, so its write rules (read-only) apply as they would inside it.
 """
 from __future__ import annotations
 
@@ -146,7 +147,8 @@ async def read_barn(db, user: Dict[str, Any], requested: Optional[str], roles: I
 
     ``write``: the request of a write made in that barn. The facility gate has judged the write only in the active
     barn, so another barn is put to it once more with the write's own request, as the same write made inside that barn
-    would be (its read-only rule), and its refusal is raised as the gate says it."""
+    would be (its read-only rule). Its refusal is raised as the gate says it; a check inside it that can't be read
+    refuses as the read's own check does (None)."""
     from core.tenancy import resolve_barn_id
     active = resolve_barn_id(user)
     requested = str(requested or "").strip()
@@ -161,10 +163,28 @@ async def read_barn(db, user: Dict[str, Any], requested: Optional[str], roles: I
     except Exception:
         return None  # a membership or barn check that cannot be read refuses
     if write is not None:
+        from fastapi import HTTPException
         from core.tenancy import make_require_active_facility
-        await make_require_active_facility(db, lambda: None)(user=_as_switched_to(user, requested, entry.get("role")),
-                                                             request=write)
+        try:
+            await make_require_active_facility(db, lambda: None)(user=_as_switched_to(user, requested, entry.get("role")),
+                                                                 request=write)
+        except HTTPException:
+            raise
+        except Exception:
+            return None
     return requested
+
+
+async def role_in(db, user: Dict[str, Any], barn_id: str, roles: Iterable[str]) -> Optional[str]:
+    """The person's role in ``barn_id``: their role in the active barn, or the one ``read_barn`` admitted them by in
+    another of their barns. None when it can't be read."""
+    from core.tenancy import resolve_barn_id
+    if barn_id == resolve_barn_id(user):
+        return user.get("role")
+    try:
+        return ((await _other_entries(db, user, roles)).get(barn_id) or {}).get("role")
+    except Exception:
+        return None
 
 
 async def requester_names(db, rows: Iterable[Dict[str, Any]]) -> Dict[str, str]:

@@ -1,7 +1,7 @@
 // FF-30-R002 PR B, review 11: after "Offer in the app" the button gives way to the line saying it was offered; focus
 // that went with the button lands there, once, only if the person is still here, and never after a reload that failed.
 import React from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { post: jest.fn() } }));
@@ -112,4 +112,90 @@ test("Tab pressed outside while offering counts as leaving", async () => {
   fireEvent.keyDown(document.body, { key: "Tab" });
   await act(async () => { update({ request: offered }); reload(); });
   expect(screen.getByText(LINE)).not.toHaveFocus();
+});
+
+// Lead's review of #1950, item 1: an offer whose notice couldn't be written says so, in words, and management can tell
+// the person again from here; once told, the line says where it stands and focus that went with the button lands there.
+const notTold = { ...base, acknowledgement: { state: "offered", version: 2, told: false } };
+const told = { ...base, acknowledgement: { state: "offered", version: 2, told: true } };
+const NOT_TOLD = "They haven't been told in the app yet: the notice couldn't be sent.";
+
+test("an offer whose notice couldn't be sent says so, and Tell them in the app tells them", async () => {
+  api.post.mockResolvedValue({ data: { acknowledgement: { state: "offered", version: 2, told: true } } });
+  const { update, setOnOffered } = mount();
+  await act(async () => { update({ request: notTold }); });
+  expect(screen.getByText(LINE)).toBeInTheDocument();
+  expect(screen.getByText(NOT_TOLD)).toBeInTheDocument();
+  setOnOffered(() => { update({ request: told }); return Promise.resolve(); });   // the reload brings "told"
+  const button = screen.getByRole("button", { name: "Tell them in the app: Arena rules" });
+  button.focus();
+  await act(async () => { fireEvent.click(button); });
+  expect(api.post).toHaveBeenCalledWith("/document-signatures/requests/r1/acknowledgement-notice");
+  expect(screen.queryByText(NOT_TOLD)).toBeNull();
+  expect(screen.queryByRole("button", { name: /Tell them in the app/ })).toBeNull();
+  await waitFor(() => expect(screen.getByText(LINE)).toHaveFocus());
+});
+
+test("a notice told already, or an offer from before this was recorded, offers no Tell them again", async () => {
+  const { update } = mount();
+  await act(async () => { update({ request: told }); });
+  expect(screen.queryByText(NOT_TOLD)).toBeNull();
+  await act(async () => { update({ request: offered }); });
+  expect(screen.queryByRole("button", { name: /Tell them in the app/ })).toBeNull();
+});
+
+test("a notice that still can't be sent says so, and the button stays to try again", async () => {
+  api.post.mockRejectedValue({ response: { status: 503, data: { detail: { code: "acknowledgement_notice_not_written",
+    message: "They couldn't be told in the app just now. Nothing else changed. Try again." } } } });
+  const { update } = mount();
+  await act(async () => { update({ request: notTold }); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Tell them in the app: Arena rules" })); });
+  expect(screen.getByRole("alert")).toHaveTextContent("They couldn't be told in the app just now. Nothing else changed. Try again.");
+  expect(screen.getByRole("button", { name: "Tell them in the app: Arena rules" })).toBeEnabled();
+});
+
+test("an answer given meanwhile reads the list again, which says where it stands", async () => {
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "acknowledgement_already_decided",
+    message: "They've already responded to this acknowledgement, so there's nothing to tell them." } } } });
+  const onOffered = jest.fn(() => Promise.resolve());
+  render(<AcknowledgementOffer request={notTold} enabled onOffered={onOffered} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Tell them in the app: Arena rules" })); });
+  expect(onOffered).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("alert")).toHaveTextContent("They've already responded");
+});
+
+test("while telling, the button says so and a second press sends nothing", async () => {
+  let land;
+  api.post.mockImplementation(() => new Promise(resolve => { land = resolve; }));
+  render(<AcknowledgementOffer request={notTold} enabled onOffered={jest.fn(() => Promise.resolve())} />);
+  fireEvent.click(screen.getByRole("button", { name: "Tell them in the app: Arena rules" }));
+  const busy = await screen.findByRole("button", { name: "Telling them in the app: Arena rules" });
+  fireEvent.click(busy);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  await act(async () => { land({ data: {} }); });
+});
+
+test("a reload that doesn't bring \"told\" in never moves focus later, when another reload does", async () => {
+  api.post.mockResolvedValue({ data: {} });
+  const { update } = mount();
+  await act(async () => { update({ request: notTold }); });
+  const button = screen.getByRole("button", { name: "Tell them in the app: Arena rules" });
+  button.focus();
+  await act(async () => { fireEvent.click(button); });
+  document.activeElement.blur();
+  await act(async () => { update({ request: told }); });
+  expect(screen.getByText(LINE)).not.toHaveFocus();
+});
+
+test("someone who moved to another control while telling keeps it", async () => {
+  let reload;
+  api.post.mockResolvedValue({ data: {} });
+  const { update, setOnOffered } = mount();
+  await act(async () => { update({ request: notTold }); });
+  setOnOffered(() => new Promise(resolve => { reload = resolve; }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Tell them in the app: Arena rules" })); });
+  const refresh = screen.getByRole("button", { name: "Refresh" });
+  refresh.focus();
+  await act(async () => { update({ request: told }); reload(); });
+  expect(refresh).toHaveFocus();
 });

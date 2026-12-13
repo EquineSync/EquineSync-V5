@@ -9,6 +9,7 @@ guardian's (FD-2026-09-09-19) and is not offered here.
 Real Mongo through the real routes.
 """
 import asyncio
+import json
 import uuid
 
 import httpx
@@ -171,17 +172,16 @@ def test_accepting_writes_one_receipt_bound_to_the_version_and_never_a_legal_sig
     run(scenario)
 
 
-def test_refusing_is_recorded_with_its_reason_and_ends_the_request(run, monkeypatch):
+def test_refusing_is_recorded_and_ends_the_request(run, monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", ON)
 
     async def scenario(db, api):
         rid = await new_request(api)
         await offer(api, rid)
-        r = await decide(api, rid, "refuse", await stored(db), reason="  I disagree with rule 2.  ")
+        r = await decide(api, rid, "refuse", await stored(db))
         assert r.status_code == 200, r.text
         row = await db.document_requests.find_one({"id": rid}, {"_id": 0})
         assert row["acknowledgement"]["receipt"]["decision"] == "refuse"
-        assert row["acknowledgement"]["receipt"]["reason"] == "I disagree with rule 2."
         assert row["local_status"] == "declined"
     run(scenario)
 
@@ -302,7 +302,7 @@ def test_switched_off_the_routes_are_absent_and_the_list_is_as_before(run, monke
         listed = (await api.get("/api/owner-portal/documents", headers=as_("owner"))).json()["documents"]
         assert all("acknowledgement" not in d for d in listed)
         managed = (await api.get("/api/document-signatures/requests", headers=as_("mgr"))).json()
-        assert "acknowledgement_receipts_enabled" not in managed or managed["acknowledgement_receipts_enabled"] is False
+        assert managed["acknowledgement_receipts_enabled"] is False
         assert all("acknowledgement" not in r for r in managed["requests"])
     run(scenario)
 
@@ -628,11 +628,11 @@ def test_with_approved_template_issuance_on_an_offer_made_before_still_says_alre
 
 # --- a decision on another barn's request (owner_document_contexts on; CodeRabbit on #1950) ----------------------------
 
-async def rider_from_elsewhere(db, monkeypatch, role_here="rider"):
-    """Bob works from his home barn, where he owns a horse, and holds `role_here` in this barn, whose request he answers
-    from My Documents with this barn named (owner_document_contexts)."""
-    await member_elsewhere(db, "bob", home_role="horse_owner", home_barn="home-barn", role_here=role_here)
-    monkeypatch.setitem(PEOPLE, "bob", {"id": "bob", "role": "horse_owner", "barn_id": "home-barn", "full_name": "Bob",
+async def rider_from_elsewhere(db, monkeypatch, role_here="rider", home_role="horse_owner"):
+    """Bob works from his home barn, where he holds `home_role`, and holds `role_here` in this barn, whose request he
+    answers from My Documents with this barn named (owner_document_contexts)."""
+    await member_elsewhere(db, "bob", home_role=home_role, home_barn="home-barn", role_here=role_here)
+    monkeypatch.setitem(PEOPLE, "bob", {"id": "bob", "role": home_role, "barn_id": "home-barn", "full_name": "Bob",
                                         "email": "bob@example.test", "minor_status": "adult", "birthdate": "1980-01-01"})
 
 
@@ -653,18 +653,21 @@ def test_a_decision_on_another_barns_request_is_filed_in_that_barns_audit(run, m
         assert r.status_code == 200, r.text
         logged = await db.audit_log.find_one({"action": "document_request.acknowledgement_decided"}, {"_id": 0})
         assert logged["barn_id"] == BARN and logged["resource_id"] == rid
+        assert logged["actor_role"] == "rider"   # the role held in that barn, not "horse_owner" at home
     run(scenario)
 
 
-@pytest.mark.parametrize("role_here, refused", [("rider", True), ("horse_owner", False)])
-def test_a_read_only_issuing_barn_refuses_the_decision_but_still_shows_the_text(run, monkeypatch, role_here, refused):
-    # Read-only (FF-35-R006) stops new records for everyone but a horse owner (the founder's carve-out), judged in the
-    # barn the request belongs to, not only the one being worked in.
+@pytest.mark.parametrize("home_role, role_here, refused", [("horse_owner", "rider", True), ("rider", "horse_owner", False)])
+def test_a_read_only_issuing_barn_refuses_the_decision_but_still_shows_the_text(run, monkeypatch, home_role, role_here,
+                                                                                refused):
+    # Read-only (FF-35-R006) stops new records, judged in the barn the request belongs to, by the role held there, not
+    # only in the barn being worked in. A horse owner there is exempt (the founder's carve-out; the gate's other
+    # exemptions, platform staff and the routes allowed while read-only, don't reach this answer).
     monkeypatch.setenv("COMMS_FEATURES", f"{ON},owner_document_contexts")
     monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
 
     async def scenario(db, api):
-        await rider_from_elsewhere(db, monkeypatch, role_here=role_here)
+        await rider_from_elsewhere(db, monkeypatch, role_here=role_here, home_role=home_role)
         rid = await new_request(api, subject="bob")
         assert (await offer(api, rid)).status_code == 200
         await db.barns.insert_many([{"id": BARN, "name": "Home", "status": "active", "dunning_read_only": True},
@@ -683,4 +686,243 @@ def test_a_read_only_issuing_barn_refuses_the_decision_but_still_shows_the_text(
         else:
             assert r.status_code == 200, r.text
             assert row["acknowledgement"]["receipt"]["decision"] == "accept"
+            logged = await db.audit_log.find_one({"action": "document_request.acknowledgement_decided"}, {"_id": 0})
+            assert (logged["barn_id"], logged["actor_role"]) == (BARN, "horse_owner")
+    run(scenario)
+
+
+# --- the lead's post-merge review of #1950 (comment 7674998343) ---------------------------------------------------------
+
+def tell_again(api, rid, who="mgr"):
+    return api.post(f"/api/document-signatures/requests/{rid}/acknowledgement-notice", headers=as_(who))
+
+
+async def managed_row(api, rid):
+    listed = (await api.get("/api/document-signatures/requests", headers=as_("mgr"))).json()["requests"]
+    return next(r for r in listed if r["id"] == rid)
+
+
+def test_an_offer_whose_notice_couldnt_be_written_says_so_and_management_can_tell_them_again(run, monkeypatch):
+    # Item 1: a notice that fails leaves the offer standing; management sees the person wasn't told, and tells them.
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core import acknowledgement_receipts as ar
+    real = ar._tell
+
+    async def scenario(db, api):
+        told = await new_request(api)
+        assert (await offer(api, told)).status_code == 200
+        assert (await managed_row(api, told))["acknowledgement"] == {"state": "offered", "version": 1, "told": True}
+
+        rid = await new_request(api)
+
+        async def broken(*_args, **_kwargs):
+            raise RuntimeError("bell down")
+        monkeypatch.setattr(ar, "_tell", broken)
+        assert (await offer(api, rid)).status_code == 200
+        assert (await managed_row(api, rid))["acknowledgement"] == {"state": "offered", "version": 1, "told": False}
+        assert await db.notifications.count_documents({"event_id": rid}) == 0
+
+        monkeypatch.setattr(ar, "_tell", real)
+        r = await tell_again(api, rid)
+        assert r.status_code == 200, r.text
+        assert r.json() == {"request_id": rid, "acknowledgement": {"state": "offered", "version": 1, "told": True}}
+        assert (await managed_row(api, rid))["acknowledgement"]["told"] is True
+        assert await db.notifications.count_documents({"event_id": rid}) == 1
+        # Telling again once told changes nothing: still one notice.
+        assert (await tell_again(api, rid)).status_code == 200
+        assert await db.notifications.count_documents({"event_id": rid}) == 1
+        # The person's own list never says whether they were told.
+        listed = (await api.get("/api/owner-portal/documents", headers=as_("owner"))).json()["documents"]
+        assert next(d for d in listed if d["id"] == rid)["acknowledgement"] == {"state": "offered", "version": 1}
+    run(scenario)
+
+
+def test_a_notice_that_still_cant_be_written_is_said_and_the_offer_stands(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core import acknowledgement_receipts as ar
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("bell down")
+    monkeypatch.setattr(ar, "_tell", broken)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await offer(api, rid)
+        r = await tell_again(api, rid)
+        assert r.status_code == 503, r.text
+        assert r.json()["detail"]["code"] == "acknowledgement_notice_not_written"
+        assert (await managed_row(api, rid))["acknowledgement"] == {"state": "offered", "version": 1, "told": False}
+    run(scenario)
+
+
+def test_telling_again_is_for_management_while_it_is_unanswered(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        r = await tell_again(api, rid)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "acknowledgement_not_offered", r.text
+        await offer(api, rid)
+        assert (await tell_again(api, rid, who="owner")).status_code == 403
+        assert (await tell_again(api, rid, who="coach")).status_code == 403
+        await decide(api, rid, "accept", await stored(db))
+        r = await tell_again(api, rid)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "acknowledgement_already_decided", r.text
+        monkeypatch.delenv("COMMS_FEATURES")
+        assert (await tell_again(api, rid)).status_code == 404
+    run(scenario)
+
+
+@pytest.mark.parametrize("change", ["now_a_minor", "left_the_barn"])
+def test_an_offer_already_made_is_said_so_first_even_when_the_person_has_since_changed(run, monkeypatch, change):
+    # Item 3: "already offered" is answered before age and role, so a missed notice is still sent.
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core import acknowledgement_receipts as ar
+    real = ar._tell
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+
+        async def broken(*_args, **_kwargs):
+            raise RuntimeError("bell down")
+        monkeypatch.setattr(ar, "_tell", broken)
+        await offer(api, rid)
+        monkeypatch.setattr(ar, "_tell", real)
+        if change == "now_a_minor":
+            await db.users.update_one({"id": "owner"}, {"$set": {"minor_status": "minor_13_to_17",
+                                                                 "birthdate": "2012-01-01"}})
+        else:
+            await db.account_memberships.delete_many({"user_id": "owner"})
+            await db.users.update_one({"id": "owner"}, {"$set": {"barn_id": "elsewhere"}})
+        r = await offer(api, rid)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "acknowledgement_already_offered", r.text
+        assert await db.notifications.count_documents({"event_id": rid}) == 1
+    run(scenario)
+
+
+def test_the_compliance_export_releases_only_what_forms_and_signatures_shows(run, monkeypatch):
+    # Item 2: document_requests is fenced (core/report_exports.ALLOWED_FIELDS). Nothing private leaves: not the
+    # acknowledgement (who offered, who answered and how, the hashes), not who must sign, not the guardian copies.
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core.document_workflows import PRIVATE_DOCUMENT_FIELDS
+    from core import report_exports as rx
+    from routes.report_exports import build_router as reports_router
+
+    async def scenario(db, api):
+        await db.barns.insert_one({"id": BARN, "name": "Home", "status": "active"})
+        rid = await new_request(api)
+        await offer(api, rid)
+        await decide(api, rid, "refuse", await stored(db))
+        await db.document_requests.insert_one({
+            "id": "req-sent", "barn_id": BARN, "template_id": "tpl-x", "display_name": "Boarding agreement",
+            "document_type": "boarding_agreement", "status": "sent", "minor_status": "minor_13_to_17",
+            "required_signer_count": 2, "purpose": "Winter board", "due_at": "2026-12-20",
+            "expires_at": "2027-01-01T00:00:00Z", "created_at": "2026-12-01T00:00:00Z",
+            "updated_at": "2026-12-02T00:00:00Z", "required_signer_user_ids": ["owner", "dad"],
+            "signed_user_ids": ["dad"], "subject_user_id": "owner", "requested_by_user_id": "mgr",
+            "guardian_fanout": {"sent": [{"guardian_user_id": "dad"}]}, "docusign_send": {"attempt": "a-1"},
+            "signed_copy": {"key": "k"}, "boarding_term": {"months": 6}, "guardian_guard_state_token": "tok",
+            "private_memo": "LEAK"})
+        admin = {**PEOPLE["mgr"], "role": "admin"}
+
+        async def current():
+            return admin
+        app = FastAPI()
+        app.include_router(reports_router(db=db, get_current_user=current), prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as reports:
+            r = await reports.post("/api/reports/families/compliance/export", json={"format": "manifest"})
+        assert r.status_code == 200, r.text
+        section = next(s for s in r.json()["sections"] if s["source_key"] == "document_requests")
+        allowed = set(rx.ALLOWED_FIELDS["document_requests"])
+        assert set(section["columns"]) <= allowed, sorted(set(section["columns"]) - allowed)
+        assert set(section["columns"]) == allowed   # every allowed field is carried by one of these two rows
+        text = json.dumps(section)
+        for private in PRIVATE_DOCUMENT_FIELDS | {"subject_user_id", "requested_by_user_id", "guardian_guard_state_token"}:
+            assert not any(c == private or c.startswith(private + ".") for c in section["columns"]), private
+        assert "LEAK" not in text and "Olive Owner" not in text and "tok" not in text
+    run(scenario)
+
+
+def test_a_refusal_keeps_no_reason(run, monkeypatch):
+    # Item 2, the refusal reason: FF-30-R002's row asks for distinct receipts, accepted or refused, and names no reason
+    # and nobody who reads one, so none is asked for or kept. An older screen that still sends one is not refused.
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await offer(api, rid)
+        r = await decide(api, rid, "refuse", await stored(db), reason="Private reason")
+        assert r.status_code == 200, r.text
+        receipt = (await db.document_requests.find_one({"id": rid}, {"_id": 0}))["acknowledgement"]["receipt"]
+        assert "reason" not in receipt and "reason" not in r.json()["receipt"]
+        assert "Private reason" not in json.dumps((await read(api, rid)).json())
+    run(scenario)
+
+
+def test_a_manager_of_another_barn_cant_offer_it(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    monkeypatch.setitem(PEOPLE, "far", {"id": "far", "role": "barn_manager", "barn_id": "far-barn",
+                                        "full_name": "Far Manager", "email": "far@example.test"})
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        r = await offer(api, rid, who="far")
+        assert r.status_code == 404, r.text
+        assert "acknowledgement" not in await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        assert (await tell_again(api, rid, who="far")).status_code == 404
+    run(scenario)
+
+
+def test_naming_a_barn_the_person_doesnt_belong_to_reads_and_decides_nothing(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", f"{ON},owner_document_contexts")
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await offer(api, rid)
+        await db.document_requests.update_one({"id": rid}, {"$set": {"barn_id": "stranger"}})
+        version = await stored(db)
+        path = f"/api/owner-portal/documents/{rid}/acknowledgement?barn_id=stranger"
+        assert (await api.get(path, headers=as_("owner"))).status_code == 404
+        r = await api.post(path, headers=as_("owner"),
+                           json={"decision": "accept", "version_id": version["id"], "sha256": version["sha256"]})
+        assert r.status_code == 404, r.text
+        assert "receipt" not in (await db.document_requests.find_one({"id": rid}, {"_id": 0}))["acknowledgement"]
+    run(scenario)
+
+
+def test_accept_and_refuse_sent_together_only_one_lands(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await offer(api, rid)
+        version = await stored(db)
+        answers = await asyncio.gather(decide(api, rid, "accept", version), decide(api, rid, "refuse", version))
+        assert sorted(a.status_code for a in answers) == [200, 409], [a.text for a in answers]
+        [landed] = [a for a in answers if a.status_code == 200]
+        [lost] = [a for a in answers if a.status_code == 409]
+        assert lost.json()["detail"]["code"] == "acknowledgement_already_decided"
+        row = await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        assert row["acknowledgement"]["receipt"]["decision"] == landed.json()["receipt"]["decision"]
+        assert row["local_status"] == landed.json()["status"]
+    run(scenario)
+
+
+def test_rows_offered_with_the_switch_on_read_as_before_once_it_is_off(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await offer(api, rid)
+        await decide(api, rid, "refuse", await stored(db))
+        monkeypatch.delenv("COMMS_FEATURES")
+        assert (await read(api, rid)).status_code == 404
+        assert (await tell_again(api, rid)).status_code == 404
+        listed = (await api.get("/api/owner-portal/documents", headers=as_("owner"))).json()["documents"]
+        assert all("acknowledgement" not in d for d in listed)
+        managed = (await api.get("/api/document-signatures/requests", headers=as_("mgr"))).json()
+        assert managed["acknowledgement_receipts_enabled"] is False
+        assert all("acknowledgement" not in r for r in managed["requests"])
+        one = (await api.get(f"/api/document-signatures/requests/{rid}", headers=as_("mgr"))).json()
+        assert "acknowledgement" not in one
     run(scenario)

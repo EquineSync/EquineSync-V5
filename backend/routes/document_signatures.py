@@ -96,11 +96,11 @@ class DocumentTemplateCreate(BaseModel):
 
 
 class AcknowledgementDecision(BaseModel):
-    """FF-30-R002 PR B: accept or refuse, naming the text version and hash read."""
+    """FF-30-R002 PR B: accept or refuse, naming the text version and hash read. No reason is kept (lead's review of
+    #1950); one an older screen still sends is ignored."""
     decision: str
     version_id: str
     sha256: str
-    reason: Optional[str] = None
 
 
 class DocumentRequestCreate(BaseModel):
@@ -155,7 +155,7 @@ def _manager_request_row(doc: Dict[str, Any]) -> Dict[str, Any]:
     projected = _projection(doc)
     if acknowledgement_receipts.enabled():
         # FF-30-R002 PR B: an in-house acknowledgement offered in the app says where it stands, and its version.
-        acknowledged = acknowledgement_receipts.summary(doc)
+        acknowledged = acknowledgement_receipts.summary(doc, management=True)
         if acknowledged:
             projected["acknowledgement"] = acknowledged
     if doc.get("provider") == PROVIDER_DOCUSIGN and doc.get("provider_envelope_id"):
@@ -598,12 +598,16 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         try:
             answer = await acknowledgement_receipts.decide(
                 database, collection=DOCUMENT_REQUESTS_COLLECTION, request=doc, user=user, decision=body.decision,
-                version_id=body.version_id, sha256=body.sha256, reason=body.reason)
+                version_id=body.version_id, sha256=body.sha256)
         except acknowledgement_receipts.Refused as refused:
             raise HTTPException(status_code=refused.status, detail=refused.detail())
-        # Filed in the request's own barn, which may not be the one being worked in (owner_document_contexts).
+        # Filed in the request's own barn, under the role held there, which may not be the barn and role being worked
+        # in (owner_document_contexts).
+        from core import owner_document_contexts
+        role_there = await owner_document_contexts.role_in(database, user, doc["barn_id"], OWNER_DOCUMENT_ROLES)
         await audit.record(action="document_request.acknowledgement_decided", user=user, request=request,
-                           barn_id=doc["barn_id"], resource_type="document_request", resource_id=doc["id"],
+                           barn_id=doc["barn_id"], actor_role=role_there or user.get("role"),
+                           resource_type="document_request", resource_id=doc["id"],
                            metadata={**audit_safe_document_metadata({**doc, "status": answer["status"],
                                                                         "local_status": answer["status"]}),
                                      "decision": body.decision, "version": answer["receipt"]["version"]}, _db=database)
@@ -941,6 +945,24 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                            metadata={**audit_safe_document_metadata({**doc, "status": "sent", "local_status": "sent"}),
                                      "version": offered["version"]}, _db=database)
         return {"request_id": doc["id"], "acknowledgement": {"state": "offered", "version": offered["version"]}}
+
+    @router.post("/document-signatures/requests/{request_id}/acknowledgement-notice")
+    async def retell_acknowledgement(request_id: str, request: Request, user=Depends(get_current_user)):
+        """Lead's review of #1950 (404 while off): barn management tells the person again, in the app, about an
+        acknowledgement offered and not yet answered whose notice couldn't be written. Never twice."""
+        from core import acknowledgement_receipts
+        if not acknowledgement_receipts.enabled():
+            raise HTTPException(status_code=404, detail="Not found")
+        _require_document_manager(user)
+        doc = await _load_request_or_404(database, user, request_id)
+        try:
+            told = await acknowledgement_receipts.retell(database, collection=DOCUMENT_REQUESTS_COLLECTION, request=doc)
+        except acknowledgement_receipts.Refused as refused:
+            raise HTTPException(status_code=refused.status, detail=refused.detail())
+        await audit.record(action="document_request.acknowledgement_retold", user=user, request=request,
+                           resource_type="document_request", resource_id=doc["id"],
+                           metadata={**audit_safe_document_metadata(doc), "version": told["version"]}, _db=database)
+        return {"request_id": doc["id"], "acknowledgement": told}
 
     @router.post("/document-signatures/requests/{request_id}/sandbox-envelope")
     async def create_request_sandbox_envelope(
