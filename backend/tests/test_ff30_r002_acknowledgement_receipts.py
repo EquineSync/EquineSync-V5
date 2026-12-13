@@ -1163,9 +1163,14 @@ def test_a_second_offer_that_tells_them_is_audited_as_telling_them(run, monkeypa
         monkeypatch.setattr(ar, "_tell", broken)
         await offer(api, rid)
         monkeypatch.setattr(ar, "_tell", real)
-        assert (await offer(api, rid)).status_code == 409
+        first = await offer(api, rid)
+        # Only the code and the words ever reach the screen, never whether this press told them (review 5).
+        assert (first.status_code, first.json()["detail"]) == (409, {
+            "code": "acknowledgement_already_offered", "message": "This acknowledgement has already been offered."})
         assert (await offer(api, rid)).status_code == 409
         assert await db.audit_log.count_documents({"action": "document_request.acknowledgement_retold"}) == 1
+        logged = await db.audit_log.find_one({"action": "document_request.acknowledgement_retold"}, {"_id": 0})
+        assert logged["metadata"]["version"] == 1   # as the retell route records it
         assert (await tell_again(api, rid)).status_code == 200
         assert await db.audit_log.count_documents({"action": "document_request.acknowledgement_retold"}) == 1
     run(scenario)
