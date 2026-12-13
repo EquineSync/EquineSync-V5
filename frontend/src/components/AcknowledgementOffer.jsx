@@ -19,6 +19,8 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   // Telling again's own words: an offer's failure never stays beside the line that says it was offered (review 3).
+  // `stays`: why nothing was sent (answered, or no longer offered), kept beside the line its own reload brings; any
+  // other failure goes once the card no longer offers to tell them (review 4).
   const [tellError, setTellError] = useState(null);
   // Offering here replaces the button with the line saying where it stands: focus that went with the button moves there,
   // once, unless the person has gone on meanwhile (lib/answerFocus). If the reload never brings the offer in, nothing
@@ -56,7 +58,8 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
         {WORDS[ack.state](ack.version)}{notTold ? ` ${NOT_TOLD}` : ""}
       </p>
     );
-    const alert = tellError && <div role="alert" className="text-[12.5px] text-equine-clay">{tellError}</div>;
+    const alert = tellError && (notTold || tellError.stays)
+      && <div role="alert" className="text-[12.5px] text-equine-clay">{tellError.message}</div>;
     if (!notTold) return alert ? <div className="space-y-1">{line}{alert}</div> : line;
     const tellAgain = async () => {
       if (busy) return;
@@ -69,10 +72,11 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
         await onOffered?.();
       } catch (err) {
         const detail = err?.response?.data?.detail;
-        setTellError(detail && typeof detail.message === "string" ? detail.message : "They couldn't be told. Try again.");
+        const stays = ["acknowledgement_already_decided", "acknowledgement_not_offered"].includes(detail?.code);
+        setTellError({ message: detail && typeof detail.message === "string" ? detail.message : "They couldn't be told. Try again.", stays });
         // Answered, or no longer offered, meanwhile: read the list again, so it says where it stands. That takes this
         // button away, so focus that went with it moves to the line, and the words above stay (review 2).
-        if (["acknowledgement_already_decided", "acknowledgement_not_offered"].includes(detail?.code)) {
+        if (stays) {
           toldHere.current = true;
           await onOffered?.();
         }

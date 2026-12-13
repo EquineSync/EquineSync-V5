@@ -939,6 +939,10 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                                                            request=doc, user=user, reader_roles=OWNER_DOCUMENT_ROLES,
                                                            template=template)
         except acknowledgement_receipts.Refused as refused:
+            if refused.told_now:   # already offered, and this press sent the notice that had been missed
+                await audit.record(action="document_request.acknowledgement_retold", user=user, request=request,
+                                   resource_type="document_request", resource_id=doc["id"],
+                                   metadata=audit_safe_document_metadata(doc), _db=database)
             raise HTTPException(status_code=refused.status, detail=refused.detail())
         await audit.record(action="document_request.acknowledgement_offered", user=user, request=request,
                            resource_type="document_request", resource_id=doc["id"],

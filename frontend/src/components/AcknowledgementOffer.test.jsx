@@ -239,3 +239,15 @@ test("a failed offer's words go once the reload shows it was offered", async () 
   expect(screen.getByRole("status")).toHaveTextContent(LINE);
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+// Review 4: a failure to tell them goes once a reload this card didn't start shows them told; only why nothing was
+// sent (answered, or no longer offered) stays beside the line its own reload brings.
+test("a failure to tell them goes once a later reload shows them told", async () => {
+  api.post.mockRejectedValue(new Error("timeout"));
+  const { update } = mount();
+  await act(async () => { update({ request: notTold }); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Tell them in the app: Arena rules" })); });
+  expect(screen.getByRole("alert")).toHaveTextContent("They couldn't be told. Try again.");
+  await act(async () => { update({ request: told }); });
+  expect(screen.queryByRole("alert")).toBeNull();
+});

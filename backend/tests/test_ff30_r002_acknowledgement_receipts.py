@@ -1121,3 +1121,51 @@ def test_a_notice_written_but_not_recorded_as_told_is_audited_once_when_it_is_re
         assert await db.notifications.count_documents({"event_id": rid}) == 1
         assert await db.audit_log.count_documents({"action": "document_request.acknowledgement_retold"}) == 1
     run(scenario)
+
+
+# --- review 4 of the follow-up -------------------------------------------------------------------------------------------
+
+def test_telling_again_someone_already_told_changes_nothing_even_if_they_can_no_longer_answer(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await offer(api, rid)   # told
+        await db.users.update_one({"id": "owner"}, {"$set": {"minor_status": "minor_13_to_17", "birthdate": "2012-01-01"}})
+        r = await tell_again(api, rid)
+        assert r.status_code == 200, r.text
+        assert r.json()["acknowledgement"] == {"state": "offered", "version": 1, "told": True}
+        assert await db.notifications.count_documents({"event_id": rid}) == 1
+        assert await db.audit_log.count_documents({"action": "document_request.acknowledgement_retold"}) == 0
+    run(scenario)
+
+
+def test_a_told_that_cant_be_recorded_is_never_counted_as_recorded():
+    from core import acknowledgement_receipts as ar
+
+    class Broken:
+        async def update_one(self, *_args, **_kwargs):
+            raise RuntimeError("write lost")
+    assert asyncio.run(ar._mark_told({"document_requests": Broken()}, "document_requests",
+                                     {"id": "r", "barn_id": BARN})) is False
+
+
+def test_a_second_offer_that_tells_them_is_audited_as_telling_them(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core import acknowledgement_receipts as ar
+    real = ar._tell
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+
+        async def broken(*_args, **_kwargs):
+            raise RuntimeError("bell down")
+        monkeypatch.setattr(ar, "_tell", broken)
+        await offer(api, rid)
+        monkeypatch.setattr(ar, "_tell", real)
+        assert (await offer(api, rid)).status_code == 409
+        assert (await offer(api, rid)).status_code == 409
+        assert await db.audit_log.count_documents({"action": "document_request.acknowledgement_retold"}) == 1
+        assert (await tell_again(api, rid)).status_code == 200
+        assert await db.audit_log.count_documents({"action": "document_request.acknowledgement_retold"}) == 1
+    run(scenario)

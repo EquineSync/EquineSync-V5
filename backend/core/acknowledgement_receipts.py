@@ -43,6 +43,8 @@ class Refused(Exception):
     def __init__(self, status: int, code: str, message: str, **extra: Any):
         super().__init__(message)
         self.status, self.code, self.message, self.extra = status, code, message, extra
+        # A second offer that sent a missed notice says so to the route, which audits it as telling them; never shown.
+        self.told_now = False
 
     def detail(self) -> Dict[str, Any]:
         return {"code": self.code, "message": self.message, **self.extra}
@@ -177,22 +179,24 @@ async def _already_offered(db, collection: str, request: Dict[str, Any], reader_
     earlier = (current or {}).get(FIELD) or {}
     # Only someone who can still answer it is told (review 2 of the follow-up): never a person who now reads as a minor
     # or has left the barn.
+    told_now = False
     if earlier.get("offered") and not earlier.get("receipt") and not await _cannot_answer(db, request, reader_roles, telling=False):
-        await _tell_if_possible(db, collection, request=request, now=_now())
-    raise Refused(409, "acknowledgement_already_offered", "This acknowledgement has already been offered.")
+        told_now = await _tell_if_possible(db, collection, request=request, now=_now())
+    refused = Refused(409, "acknowledgement_already_offered", "This acknowledgement has already been offered.")
+    refused.told_now = told_now
+    raise refused
 
 
-async def _tell_if_possible(db, collection: str, *, request: Dict[str, Any], now: str) -> None:
+async def _tell_if_possible(db, collection: str, *, request: Dict[str, Any], now: str) -> bool:
     """The offer is written first and stands. A notice that can't be written is logged (by class, never its text), the
     offer stays "not told" for management to see, and it is told on the next try (:func:`retell`, or a second offer),
-    never turning a written offer into "it couldn't be offered"."""
+    never turning a written offer into "it couldn't be offered". Whether this call moved it to told."""
     try:
         told = await _tell(db, request=request, user_id=str(request["subject_user_id"]), now=now)
     except Exception as failure:  # noqa: BLE001 - the offer itself is written; only the bell waits
         logger.warning("acknowledgement notice for request %s not written: %s", request.get("id"), type(failure).__name__)
-        return
-    if told:
-        await _mark_told(db, collection, request)
+        return False
+    return await _mark_told(db, collection, request) if told else False
 
 
 async def _mark_told(db, collection: str, request: Dict[str, Any]) -> bool:
