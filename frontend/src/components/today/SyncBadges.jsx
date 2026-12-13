@@ -40,6 +40,9 @@ export const SyncHeaderBadge = () => {
 
   useLayoutEffect(() => {
     if (!visible && open) setOpen(false);
+  }, [visible, open]);
+
+  useLayoutEffect(() => {
     // Keep the keyboard position when a focused action or the last receipt disappears.
     if (lastFocused.current && !lastFocused.current.isConnected
         && document.activeElement === document.body) {
