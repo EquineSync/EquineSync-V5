@@ -27,12 +27,13 @@ Order, and why:
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from scripts.sample_barn import VERSION, locks, packs, screens, sends, settings, tags, teardown
-from scripts.sample_barn.cast import PARTS, Cast, CastError, address_problems
+from scripts.sample_barn.cast import ONE_PERSON, PARTS, SEVERAL_HORSES, Cast, CastError, address_problems
 from scripts.sample_barn.clock import BARN_ZONE, Anchor
 from scripts.sample_barn.driver import Driver
 
@@ -269,11 +270,25 @@ def require_parts(cast: Cast, env: Mapping[str, str]) -> None:
     """Every part a pack of this run needs is in the cast. A part left out
     on purpose is there too, with the value null. Raises ``CastError``
     naming each part that is missing; nothing has been written."""
+    needed = [(part, pack) for part, pack in _parts_of(packs.to_build(env)) if not cast.has_part(part)]
     missing = [f"parts.{part} is missing: the {pack} pack needs it (to leave it out on purpose, give it "
-               f"the value null)"
-               for part, pack in _parts_of(packs.to_build(env)) if not cast.has_part(part)]
+               f"the value null)" for part, pack in needed]
+    if needed and not cast.parts:
+        example = json.dumps({"parts": {part: _placeholder(PARTS[part]) for part, _ in needed}})[1:-1]
+        missing.insert(0, 'The cast file has no "parts" (or an empty one): the top-level key that says which horse '
+                          f"or person plays each part of the story. For example: {example}")
     if missing:
         raise CastError(missing)
+
+
+def _placeholder(part) -> Any:
+    """What the example in ``require_parts`` gives a part of ``part``'s kind: words in angle brackets, never a
+    name from a file."""
+    if part.kind == SEVERAL_HORSES:
+        return ["<a horse's name>", "<another horse's name>"]
+    if part.kind == ONE_PERSON:
+        return f"<a {(part.role or 'person').replace('_', ' ')}'s key>"
+    return "<a horse's name>"
 
 
 def _parts_of(built) -> List[Tuple[str, str]]:

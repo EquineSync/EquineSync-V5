@@ -128,6 +128,9 @@ def seeded(app_client, mongo_client):
         first_cast = casting.build(sheet)
         first = running.seed(app_client, database, env, first_cast, clock.Anchor(MONTH_END))
         after_first = SimpleNamespace(untagged=_untagged(database), rows=dict(first.rows))
+        after_first.lesson_notices = list(database.notifications.find({"event_type": {"$regex": "^lesson\\."}},
+                                                                      {"_id": 0}))
+        after_first.user_ids = {row["id"] for row in database.users.find(tags.TAG_FILTER, {"id": 1})}
         # Read now what the second run (the switch off) will not have.
         first_hands = Driver(app_client, first_cast.private_words())
         with tags.tagging(database.name):                # each sign-in stores a session row: tagged, so removed
@@ -237,6 +240,16 @@ def test_no_notice_of_the_seeds_is_left_for_a_server_to_deliver(seeded):
                 for channel in row.get("dispatched_channels") or []}
     assert channels <= {"inbox"}
     assert seeded.second.notices_settled == events.count_documents(tags.TAG_FILTER)
+
+
+def test_with_lesson_notices_on_the_app_writes_in_app_lesson_notices_to_sample_people_only(seeded):
+    """``lesson_notices`` is on in this run: the app wrote its in-app notices for the lessons the seed booked, each
+    to a sample person, each tagged, and the seed sent nothing with them (``test_the_seed_sent_nothing``)."""
+    assert LESSON_NOTICES in TRAINING_ON.split(",")
+    written = seeded.after_first.lesson_notices
+    assert written, "no lesson notice was written with lesson_notices on"
+    assert {row.get("user_id") for row in written} <= seeded.after_first.user_ids
+    assert all(row.get(tags.TAG_FIELD) is True for row in written)
 
 
 def test_every_sample_person_has_mail_push_and_text_notices_off(seeded):

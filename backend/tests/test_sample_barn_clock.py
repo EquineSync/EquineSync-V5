@@ -159,6 +159,38 @@ def test_days_are_counted_on_the_calendar_not_in_twenty_four_hour_blocks():
     assert anchor.at(7, 7).astimezone(clock.BARN_ZONE).hour == 7
 
 
+# ---- whether a time on the anchor's day had passed when the run was anchored --------------------------------
+
+def test_an_anchor_made_at_an_instant_keeps_it_and_one_made_from_a_day_has_none():
+    instant = datetime(2026, 3, 31, 20, 0, tzinfo=UTC)          # 16:00 at the barn
+    assert clock.anchor_at(instant).now == instant and Anchor(MONTH_END).now is None
+    assert clock.anchor_at(instant) == Anchor(MONTH_END), "one day is one anchor, whatever the hour"
+
+
+@pytest.mark.parametrize("name", sorted(PINNED))
+def test_every_time_of_an_earlier_day_has_passed_and_none_of_a_later_day(name):
+    day = PINNED[name]
+    for anchor in (Anchor(day), clock.anchor_at(clock.local_instant(day, 12))):
+        assert anchor.passed(-1, 23, 59) and anchor.passed(-30)
+        assert not anchor.passed(1) and not anchor.passed(30, 23, 59)
+
+
+def test_a_time_today_has_passed_once_the_run_was_anchored_at_or_after_it():
+    anchor = clock.anchor_at(clock.local_instant(MONTH_END, 16, 0))
+    assert anchor.passed(0, 15, 45) and anchor.passed(0, 16, 0)
+    assert not anchor.passed(0, 16, 1) and not anchor.passed(0, 18, 45)
+
+
+def test_on_an_anchor_made_from_a_day_alone_no_time_today_has_passed():
+    assert not Anchor(MONTH_END).passed(0) and not Anchor(MONTH_END).passed(0, 23, 59)
+
+
+def test_a_time_today_is_read_on_the_barns_wall_clock_on_a_clock_change_day():
+    # 03:30 on the spring-forward day: 01:59 was before the missing hour, 03:31 is still to come.
+    anchor = clock.anchor_at(clock.local_instant(SPRING_FORWARD, 3, 30))
+    assert anchor.passed(0, 1, 59) and anchor.passed(0, 3, 30) and not anchor.passed(0, 3, 31)
+
+
 def test_only_one_function_in_the_package_reads_the_clock():
     """Packs are handed an anchor; none reads the clock for itself."""
     import ast
