@@ -428,3 +428,16 @@ def test_a_named_student_profile_is_read_too_and_the_stricter_age_counts(run, mo
         else:
             assert r.status_code == 422 and r.json()["detail"]["code"] == "guardian_acknowledgement_not_available", r.text
     run(scenario)
+
+
+def test_an_account_that_cant_sign_in_is_never_offered_one(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await db.users.update_one({"id": "owner"}, {"$set": {"account_status": "suspended"}})
+        r = await offer(api, rid)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "acknowledgement_reader_not_available", r.text
+        assert "acknowledgement" not in await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        assert await db.notifications.count_documents({}) == 0
+    run(scenario)

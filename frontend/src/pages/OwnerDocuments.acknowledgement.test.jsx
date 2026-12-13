@@ -155,3 +155,16 @@ test("Refuse moves focus to the reason, and Cancel back to Refuse", async () => 
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.getByRole("button", { name: "Refuse" })).toHaveFocus();
 });
+
+test("answered elsewhere and the list can't be refreshed: it reads its own answer again and says so", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "acknowledgement_already_decided",
+    message: "You've already responded to this acknowledgement." } } } });
+  api.get.mockImplementation(url => url === "/owner-portal/documents" ? Promise.reject(new Error("Network Error"))
+    : Promise.resolve({ data: offered({ decision: "refuse", version: 1, sha256: SHA, at: "2026-12-02T00:00:00Z" }) }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(within(card()).getByText("You refused version 1 in the app.")).toHaveFocus();
+  expect(screen.queryByRole("button", { name: "I accept this acknowledgement" })).toBeNull();
+});

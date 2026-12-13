@@ -73,7 +73,14 @@ export default function AcknowledgementPane({ doc, onDecided }) {
       setError(refusalText(err));
       // Answered elsewhere (another tab): reload, so where it stands is shown and the choice isn't offered again.
       if (err?.response?.data?.detail?.code === "acknowledgement_already_decided") {
+        // Read its own record again for the answer given, so where it stands is shown even if the list can't reload.
         setText(current => ({ ...current, receipt: current.receipt || { decision: "elsewhere" } }));
+        try {
+          const { data } = await (scope ? api.get(url, scope) : api.get(url));
+          if (data?.receipt) setText(data);
+        } catch {
+          // the list reload below may still say
+        }
         setAnswered(true);
         await onDecided?.();
       }
