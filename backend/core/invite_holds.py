@@ -30,7 +30,9 @@ logger = logging.getLogger(__name__)
 SAVED = "saved"
 HELD = "held_for_guardian"
 FAILED = frozenset({"error", "failed"})
-# Only outside production (no mail key, or a sandbox domain): today's words stay, for whoever is testing.
+# Only outside production (no mail key, or a sandbox domain): today's words stay, for whoever is testing. In
+# production these read "saved" too: mail to a reserved test domain (mailer.reserved_test_domain) answers dev_logged
+# there, and an adult's showing it while a held minor's reads "saved" would tell the two apart.
 NOT_SENT_OUTSIDE_PRODUCTION = frozenset({"dev_logged", "sandbox"})
 
 # What a sender reads of each send. A real send also records the provider's message id, which a held one has none of,
@@ -103,10 +105,12 @@ def public_invite(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     if not on and not row.get(HELD) and not any(marked(s) for s in raw_sends):
         return row   # the policy off and no send written under it: today's row, unchanged
     out = {k: v for k, v in row.items() if k != HELD}
+    from core.config import is_production  # call time: harnesses stub core modules
+    shows_not_sent = on and not is_production()
 
     def collapse(s: Dict[str, Any]) -> Dict[str, Any]:
         status = s.get("status")
-        word = status if status in FAILED or (on and status in NOT_SENT_OUTSIDE_PRODUCTION) else SAVED
+        word = status if status in FAILED or (shows_not_sent and status in NOT_SENT_OUTSIDE_PRODUCTION) else SAVED
         return {"status": word, **({"resend": True} if s.get("resend") else {})}
     out["sends"] = [collapse(s) if (on or marked(s)) else s for s in raw_sends]
     return out

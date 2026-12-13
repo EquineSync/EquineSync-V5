@@ -34,8 +34,10 @@ RESERVED_TEST_TOP_LEVEL = frozenset({"example", "test", "invalid", "localhost"})
 
 def reserved_test_domain(address: Optional[str]) -> Optional[str]:
     """The reserved name an address is at, or None. Only the part after the last "@" is read; a trailing ">" (as in
-    "Name <a@example.com>") and a trailing dot are ignored, and case does not matter."""
-    text = (address or "").strip().rstrip(">").strip()
+    "Name <a@example.com>") and a trailing dot are ignored, and case does not matter. Anything but a string is None."""
+    if not isinstance(address, str):
+        return None
+    text = address.strip().rstrip(">").strip()
     if "@" not in text:
         return None
     domain = text.rpartition("@")[2].strip().rstrip(".").lower()
@@ -49,8 +51,9 @@ def reserved_test_domain(address: Optional[str]) -> Optional[str]:
 
 
 def _holds_reserved_addresses() -> bool:
-    """Everywhere but the test suite. The suite (APP_ENV=test, conftest) stubs the provider and sends to reserved
-    addresses on purpose, to exercise the real path."""
+    """Everywhere but the test suite (APP_ENV=test, which CI and conftest set). There every send keeps today's path:
+    conftest sets only a placeholder key, so tests that send stub the provider themselves, and many send to reserved
+    addresses on purpose."""
     return os.environ.get("APP_ENV", "").strip().lower() != "test"
 
 

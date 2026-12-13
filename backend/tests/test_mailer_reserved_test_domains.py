@@ -95,6 +95,38 @@ def test_the_log_names_the_reserved_name_never_the_address(provider, monkeypatch
     ("a@example.com", "example.com"), ("a@deep.sub.example.org", "example.org"), ("a@x.test", "test"),
     ("a@example", "example"), ("a@EXAMPLE.NET.", "example.net"),
     ("a@example.com.evil.io", None), ("example.com", None), ("", None), (None, None), ("a@", None),
+    (["a@example.com"], None), (42, None),
 ])
 def test_reserved_test_domain_reads_only_the_domain(address, expected):
     assert mailer.reserved_test_domain(address) == expected
+
+
+# C47 (core/invite_holds.py): while the minor sender policy is on, what a sender reads of a send must not tell a held
+# minor's invitation from an adult's. A held one reads "saved". In production a reserved address's send now answers
+# dev_logged, so there it must read "saved" too; outside production the "not sent" words stay for whoever is testing.
+from core import invite_holds  # noqa: E402
+
+SENDS = [{"status": "dev_logged"}, {"status": "sandbox", "resend": True}, {"status": "error"},
+         {"status": "held_for_guardian"}, {"status": "sent"}]
+
+
+def _invite():
+    return {"id": "inv_1", "email": "rider@example.com", "held_for_guardian": True, "sends": [dict(s) for s in SENDS]}
+
+
+@pytest.mark.parametrize("env", ["production", "prod", "Production"])
+def test_in_production_a_send_that_was_not_handed_over_reads_saved_like_a_held_one(monkeypatch, env):
+    monkeypatch.setenv("APP_ENV", env)
+    monkeypatch.setattr(invite_holds, "in_effect", lambda: True)
+    out = invite_holds.public_invite(_invite())
+    assert out["sends"] == [{"status": "saved"}, {"status": "saved", "resend": True}, {"status": "error"},
+                            {"status": "saved"}, {"status": "saved"}]
+    assert "held_for_guardian" not in out
+
+
+@pytest.mark.parametrize("env", ["test", "development", "staging", ""])
+def test_outside_production_the_not_sent_words_stay(monkeypatch, env):
+    monkeypatch.setenv("APP_ENV", env)
+    monkeypatch.setattr(invite_holds, "in_effect", lambda: True)
+    out = invite_holds.public_invite(_invite())
+    assert [s["status"] for s in out["sends"]] == ["dev_logged", "sandbox", "error", "saved", "saved"]
