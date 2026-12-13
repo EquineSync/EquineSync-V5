@@ -26,14 +26,22 @@ The merged profile is made by the real merge route and the limited trial by a re
 clock hook moved past the window. The field edited is ``discipline``, which is not one of the identity fields an
 owner decides. The limited trial case signs a new account up, so it needs ``ENFORCE_EMAIL_VERIFICATION`` off, which
 is its default.
+
+The rule is ``core.horse_profile_writes.require_profile_edit``. The last tests ask it and ``edits_as_manager``
+directly, for 18 role values the rule does not name, and state what the rule leaves to its caller.
 """
 from __future__ import annotations
 
+import asyncio
+import os
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+from fastapi import HTTPException
+from motor.motor_asyncio import AsyncIOMotorClient
 
+from core import horse_profile_writes
 from core.auth import create_token
 from core.horse_ledger_grants import HORSE_FIELD as VIEWER_FIELD, REMOVED_FIELD
 from core.leasee_grants import HORSE_FIELD as LESSEE_FIELD, MINOR_OWNER_MESSAGE
@@ -464,3 +472,78 @@ def test_a_limited_trial_owner_is_refused_once_the_window_closes_before_the_hors
         assert refused.status_code == 402, refused.text
         assert refused.json()["detail"]["code"] == "limited_trial_expired"
     assert db.horses.find_one({"id": horse_id})["discipline"] == "dressage"
+
+
+# ---- the rule and its helper, asked directly ----
+
+# The other eight values of routes.auth.ROLES, two more that barn_scope names, three of the four the rule names
+# spelled or spaced another way, and None.
+OTHER_ROLES = ["groom", "working_student", "horse_owner", "rider", "parent", "veterinarian", "farrier",
+               "service_provider", "vet", "staff", "Trainer", " trainer", "trainer ", "Barn_Manager", "barn_manager ",
+               "ADMIN", " admin", None]
+
+
+def _role_id(role):
+    if role is None:
+        return "no role"
+    if role != role.lstrip():
+        return role.strip() + " with a leading space"
+    return role.strip() + " with a trailing space" if role != role.rstrip() else role
+
+
+OTHER_ROLE_IDS = [_role_id(role) for role in OTHER_ROLES]
+
+
+def _ask(user, horse_id="er_h_owned"):
+    """``require_profile_edit`` for this person and the stored horse, on the application's own database."""
+    async def ask():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            db = mongo[os.environ["DB_NAME"]]
+            horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+            await horse_profile_writes.require_profile_edit(db, user, horse)
+        finally:
+            mongo.close()
+    asyncio.run(ask())
+
+
+@pytest.mark.parametrize("role", OTHER_ROLES, ids=OTHER_ROLE_IDS)
+def test_no_other_role_edits_by_role(client, isolated_app_database, role):
+    """The rule names four roles, as written. Anyone in another must be the owner. Only the role is in question here,
+    so the horse is read plainly and the person is not stored."""
+    _seed(isolated_app_database, client)
+    with pytest.raises(HTTPException) as refused:
+        _ask({"id": "er_nobody", "role": role, "barn_id": BARN})
+    assert (refused.value.status_code, refused.value.detail) == (403, REFUSED)
+
+
+def test_the_rule_does_not_look_at_the_barn(client, isolated_app_database):
+    """What the rule leaves to its caller, stated as a test: a manager of another barn, handed this horse, is not
+    refused here. PATCH never hands it over (``test_a_horse_in_another_barn_is_not_found``); another caller must read
+    the horse through ``horse_read_filter`` too."""
+    _seed(isolated_app_database, client)
+    _ask({"id": "er_outsider", "role": "barn_manager", "barn_id": ELSEWHERE})   # returns: it is not refused here
+
+
+def test_an_account_with_no_role_is_not_management_and_must_be_the_owner(client, isolated_app_database):
+    _seed(isolated_app_database, client)
+    assert horse_profile_writes.edits_as_manager({}) is False
+    with pytest.raises(HTTPException) as refused:
+        _ask({"id": "er_nobody", "barn_id": BARN})
+    assert (refused.value.status_code, refused.value.detail) == (403, REFUSED)
+
+
+@pytest.mark.parametrize("role", OTHER_ROLES + ["trainer"], ids=OTHER_ROLE_IDS + ["trainer"])
+def test_only_barn_management_edits_as_a_manager(role):
+    assert horse_profile_writes.edits_as_manager({"role": role}) is False
+
+
+@pytest.mark.parametrize("role", ["admin", "barn_owner", "barn_manager"])
+def test_barn_management_edits_as_a_manager(role):
+    assert horse_profile_writes.edits_as_manager({"role": role}) is True
+
+
+def test_barn_management_is_the_three_roles_the_route_held():
+    """``edits_as_manager`` reads barn_scope's set, which other features read too. A role added there would edit every
+    horse in its barn and set the assignment fields: this test fails when that happens."""
+    assert horse_profile_writes.BARN_MANAGEMENT_ROLES == {"admin", "barn_owner", "barn_manager"}
