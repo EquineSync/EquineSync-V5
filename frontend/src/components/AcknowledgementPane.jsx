@@ -15,9 +15,9 @@ const WORDS = {
   checking: () => "Checking where this acknowledgement stands…",
 };
 
-// A pane only ever moves focus to its own status line, which carries this attribute. So focus landing on any pane's
-// status line is never the person going somewhere (even when a background tab delivers the focusin late), and focus
-// sitting on one is where a pane put it, not where the person put it.
+// Without the person's own click in it, a pane moves focus only to its own status line, which carries this attribute
+// (its reason box and Refuse button take focus only right after the person clicks there). So focus resting on a status
+// line is where a pane put it, not somewhere the person chose, and an answer landing may move it.
 const STATUS = "data-acknowledgement-status";
 
 function refusalText(err) {
@@ -42,8 +42,9 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   const pane = useRef(null);
   // Focus moves once, when this person's own answer lands, never again when a later reload changes the card.
   const focusOnAnswer = useRef(false);
-  // Whether, while an answer was out, the person's last move (pointing, clicking, focusing or scrolling) was outside
-  // this pane: then they have gone on, and the answer landing never pulls focus back to it. Coming back undoes it.
+  // Whether, while an answer was out, the person's last move (pointing, clicking or scrolling) was outside this pane:
+  // then they have gone on, and the answer landing never pulls focus back to it. Coming back undoes it. (Focus they
+  // moved elsewhere by keyboard is seen where it rests, by dropped().)
   const movedAway = useRef(false);
   const reasonBox = useRef(null);
   const refuseButton = useRef(null);
@@ -147,18 +148,16 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   useEffect(() => {
     if (checking && !movedAway.current && dropped()) statusLine.current?.focus();
   }, [checking]);
-  // While an answer is out, the person's last move (pointing, clicking, focusing or scrolling) decides whether they are
-  // still here. A click counts too: any activation, by mouse, key or assistive technology, dispatches one, so the card
-  // the person activated last is the one that keeps them.
+  // While an answer is out, the person's last move (pointing, clicking or scrolling) decides whether they are still
+  // here. A click counts too: any activation, by mouse, key or assistive technology, dispatches one, so the card the
+  // person activated last is the one that keeps them.
   useEffect(() => {
     if (!busy) return undefined;
     movedAway.current = false;
     const moved = event => {
-      const target = event.target;
-      if (event.type === "focusin" && target?.hasAttribute?.(STATUS) && !pane.current?.contains(target)) return;
-      movedAway.current = !pane.current?.contains(target);
+      movedAway.current = !pane.current?.contains(event.target);
     };
-    const events = ["pointerdown", "click", "focusin", "wheel"];
+    const events = ["pointerdown", "click", "wheel"];
     events.forEach(name => document.addEventListener(name, moved, { capture: true, passive: true }));
     return () => events.forEach(name => document.removeEventListener(name, moved, { capture: true }));
   }, [busy]);

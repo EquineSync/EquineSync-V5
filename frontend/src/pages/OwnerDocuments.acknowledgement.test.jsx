@@ -446,7 +446,7 @@ test.each([["the card answered second lands first", ["r2", "r1"]], ["the card an
     expect(line("r2")).toHaveFocus();
   });
 
-test("focus one card's answer put on its own line, even delivered late (a background tab), never counts as leaving another", async () => {
+test("focus resting on another card's status line (where a pane put it, not the person) never keeps an answer from landing", async () => {
   const { second, line } = await twoCardsOpen();
   let answerSecond;
   api.post.mockImplementationOnce(() => new Promise(resolve => { answerSecond = resolve; }));
@@ -499,7 +499,27 @@ test("someone who left before it started checking is never pulled back, by the c
 
 test("scrolling the text inside the card while it checks counts as staying", async () => {
   const { answer } = await checkingWithASecondCard();
+  document.activeElement.blur();
   fireEvent.wheel(screen.getAllByLabelText("Acknowledgement text")[0]);
   await answer();
   expect(within(screen.getByTestId("owner-document-card-r1")).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
+});
+
+// Review 10.
+test("someone who only pointed elsewhere before it started checking is never pulled back by the check", async () => {
+  const { second } = await twoCardsOpen();
+  let reject;
+  api.post.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail; }));
+  await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "I accept this acknowledgement" })[0]); });
+  fireEvent.pointerDown(within(screen.getByTestId("owner-document-card-r2")).getByText("Barn rules"));
+  document.activeElement.blur();
+  let answerList;
+  api.get.mockImplementation(url => url === "/owner-portal/documents"
+    ? new Promise(resolve => { answerList = resolve; }) : Promise.reject(new Error("Network Error")));
+  await act(async () => { reject({ response: { status: 409, data: { detail: { code: "acknowledgement_already_decided",
+    message: "You've already responded to this acknowledgement." } } } }); });
+  expect(within(screen.getByTestId("owner-document-card-r1")).getByText("Checking where this acknowledgement stands…")).not.toHaveFocus();
+  expect(document.body).toHaveFocus();
+  await act(async () => { answerList({ data: { documents: [doc("accepted"), second], live_signing_enabled: false } }); });
+  expect(document.body).toHaveFocus();
 });

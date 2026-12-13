@@ -88,3 +88,15 @@ test("an adult without an account isn't offered, and says why", async () => {
   expect(offerButton()).toBeNull();
   expect(within(row()).getByText("The person this is about needs an EquineSync account to answer it in the app.")).toBeInTheDocument();
 });
+
+// Review 10: the button goes once it is offered, so focus moves to the line saying where it now stands.
+test("after offering, focus moves from the button that went to the line saying it was offered", async () => {
+  wire([request()]);
+  await show();
+  api.post.mockResolvedValue({ data: { request_id: "r1", acknowledgement: { state: "offered", version: 2 } } });
+  listed = [request({ status: "sent", acknowledgement: { state: "offered", version: 2 } })];
+  const button = offerButton();
+  button.focus();
+  await act(async () => { fireEvent.click(button); });
+  expect(within(row()).getByText("Offered in the app (version 2). Waiting for them to accept or refuse it.")).toHaveFocus();
+});
