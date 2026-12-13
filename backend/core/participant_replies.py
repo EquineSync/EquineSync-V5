@@ -194,7 +194,8 @@ PENDING = {'status':'pending'}
 
 def public_receipt(claim,*,replayed=False):
     # FF-28-R001 PR 3: what notify() decided for this reply, kept on its send command; stored only otherwise. One still
-    # pending (its request ended before deciding, and settle() couldn't either) may yet be sent.
+    # pending (its request ended before deciding, it failed before its event was queued, whether its event was queued
+    # couldn't be read, or the decision couldn't be kept) may yet be sent by a later read of this receipt.
     notification=claim.get('notification') if isinstance(claim.get('notification'),dict) else STORED_ONLY
     if notification==PENDING:
         notification={'status':'not_emitted','reason':'notice_pending'}
@@ -207,22 +208,30 @@ async def notify(db,user,root_id,key,message_id):
     in the app, through the one message notice path (core/message_notices.emit): one event per reply, readers asked of
     the read paths (the reply names everyone on the conversation but its sender), the bell only, and the bell opens the
     conversation. The decision is kept on the send command, so a replayed receipt says the same. It never undoes the
-    stored reply: a notice that can't be queued is said in the receipt."""
+    stored reply. A failure raised before the event is queued (a read, or emit's own write) decides nothing: the notice
+    stays pending (the receipt says notice_pending), and the next read of this reply's receipt tries again (section 2
+    of #1701 comment 7667143793). The send reads its own receipt once more, so it tries twice; then the composer marks
+    the reply's recovery draft complete, and the conversation's recovery listing (core/input_recovery), read on that
+    page's next load and every later open, reads the receipt again. Retries have no cap: a failure that recurs is
+    tried on each of those reads. A reader dropped by a read that swallows its own error is not a failure here.
+    """
     from core import message_notices
+    failed=False
     try:
         reply=await db.messages.find_one({'id':message_id,MARKER:True,'inbox_root_id':root_id},{'_id':0})
         sender=await db.users.find_one({'id':user['id']},{'_id':0,'full_name':1}) or {}
         queued=await message_notices.emit(db,reply,sender,conversation_id=root_id) if reply else None
-        unsent={'status':'not_emitted','reason':'no_other_reader'}
     except Exception:
         logger.exception('participant reply notice not sent at once for %s',message_id)
-        queued,unsent=None,{'status':'not_emitted','reason':'notice_not_queued'}
+        queued,failed=None,True
     if not queued:
         # Queued earlier (emit saves the event first, and a request can end before its decision is kept), or queued
         # here but not dispatched at once: either way the dispatcher's own passes deliver it.
         queued=await already_queued(db,message_id)
-        if queued is None:
-            return   # unknown: left pending, so a later settle decides (emit adds nothing twice)
+        if queued is None or (failed and not queued):
+            # Unknown, or failed before queueing: left pending, so a later settle decides (emit adds nothing twice).
+            return
+    unsent={'status':'not_emitted','reason':'no_other_reader'}
     await keep(db,key,{'status':'emitted'} if queued else unsent,message_id)
 
 
@@ -246,10 +255,12 @@ async def keep(db,key,notification,message_id):
 
 
 async def settle(db,user,root_id,key):
-    """A reply whose notice is still pending (its request ended after the reply committed) is told now. get_receipt
-    runs it, so on every send, replay and receipt read of a reply; it does nothing once notify() has decided or when
-    the reply was stored with the switch off. With the switch off by then, the reply is kept as stored only, for good:
-    the switch stops every notice not yet sent."""
+    """A reply whose notice is still pending is told now: its request ended after the reply committed, it failed before
+    its event was queued, whether its event was queued couldn't be read, or the decision couldn't be kept. get_receipt
+    runs it, so on every send, replay and receipt read of a reply, and on the conversation's recovery listing, which
+    reads a completed reply's receipt (core/input_recovery). It does nothing once notify() has decided or when the
+    reply was stored with the switch off. With the switch off by then, the reply is kept as stored only, for good: the
+    switch stops every notice not yet sent."""
     from core import comms_features
     claim=await db.message_send_commands.find_one({'_id':key})
     if not claim or claim.get('notification')!=PENDING:

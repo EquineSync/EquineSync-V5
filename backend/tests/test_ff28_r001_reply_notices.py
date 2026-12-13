@@ -295,14 +295,92 @@ def test_with_nobody_else_able_to_read_it_the_receipt_says_so(client, db, monkey
     assert bells(db) == [] and db.task_events.count_documents({"event_type": "message.received"}) == 0
 
 
-def test_a_notice_that_cant_be_queued_never_undoes_the_stored_reply(client, db, monkeypatch):
-    async def broken(*_args, **_kwargs):
+PENDING = {"status": "not_emitted", "reason": "notice_pending"}
+
+
+def _read_receipt_of(client, request_id="reply-notice-20261212"):
+    response = client.get("/api/messages/conversation/reply-receipts", headers=headers(*OWNER),
+                          params={"conversation_id": ROOT, "request_id": request_id})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_a_readers_read_that_fails_leaves_the_notice_pending_and_the_next_receipt_read_sends_it(client, db, monkeypatch):
+    """Section 2 of #1701 comment 7667143793: an exception before the event is queued never settles the notice as not
+    sent. It stays pending, so the next send, replay or receipt read tries again (emit adds nothing twice). The send
+    itself tries twice (its own receipt settles a pending notice), so the read here fails for that whole request."""
+    real, down = message_notices.readers, [True]
+
+    async def failing(*args, **kwargs):
+        if down[0]:
+            raise RuntimeError("the readers' read failed")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(message_notices, "readers", failing)
+    first = reply(client)
+    assert first["state"] == "completed" and first["outcome"] == "stored_in_app"
+    assert first["notification"] == PENDING and bells(db) == []
+    assert db.message_send_commands.find_one({}, {"_id": 0, "notification": 1})["notification"] == {"status": "pending"}
+    down[0] = False
+    assert _read_receipt_of(client)["notification"] == {"status": "emitted"}
+    assert [b["user_id"] for b in bells(db)] == ["trainer"]
+    assert _read_receipt_of(client)["notification"] == {"status": "emitted"} and len(bells(db)) == 1
+
+
+def test_a_readers_read_that_fails_once_is_tried_again_within_the_send(client, db, monkeypatch):
+    """One failed read: the send's own receipt settles the pending notice, so the reply's receipt already says sent."""
+    real, calls = message_notices.readers, []
+
+    async def fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("the readers' read failed")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(message_notices, "readers", fails_once)
+    assert reply(client)["notification"] == {"status": "emitted"}
+    assert [b["user_id"] for b in bells(db)] == ["trainer"]
+
+
+def test_with_nobody_to_tell_now_and_the_queue_unreadable_the_notice_stays_pending(client, db, monkeypatch):
+    """Review 1: emit finds no reader now, and whether an earlier attempt queued the event can't be read. Nothing
+    failed, but nothing is known either: the notice stays pending, never "no other reader" for good."""
+    async def nobody(*_args, **_kwargs):
+        return []
+
+    async def unknown(*_args, **_kwargs):
+        return None
+    monkeypatch.setattr(message_notices, "readers", nobody)
+    monkeypatch.setattr(participant_replies, "already_queued", unknown)
+    assert reply(client)["notification"] == PENDING
+    assert db.message_send_commands.find_one({}, {"_id": 0, "notification": 1})["notification"] == {"status": "pending"}
+
+
+@pytest.mark.parametrize("broken", ["reply_read", "emit"])
+def test_a_notice_that_cant_be_queued_never_undoes_the_stored_reply_and_stays_pending(client, db, monkeypatch, broken):
+    """Whatever fails before the event is queued, the reply stands and its notice stays pending, never "not sent"."""
+    async def down(*_args, **_kwargs):
         raise RuntimeError("queue down")
-    monkeypatch.setattr(message_notices, "emit", broken)
+    if broken == "emit":
+        monkeypatch.setattr(message_notices, "emit", down)
+    else:
+        real_notify = participant_replies.notify
+
+        async def reply_read_fails(db_, user, root_id, key, message_id):
+            class Messages:
+                async def find_one(self, *args, **kwargs):
+                    raise RuntimeError("the reply read failed")
+
+            class Db:
+                messages = Messages()
+
+                def __getattr__(self, name):
+                    return getattr(db_, name)
+            return await real_notify(Db(), user, root_id, key, message_id)
+        monkeypatch.setattr(participant_replies, "notify", reply_read_fails)
     receipt = reply(client)
     assert receipt["state"] == "completed" and receipt["outcome"] == "stored_in_app"
-    assert receipt["notification"] == {"status": "not_emitted", "reason": "notice_not_queued"}
+    assert receipt["notification"] == PENDING
     assert db.messages.find_one({"id": receipt["result"]["id"]}) is not None
+    assert _read_receipt_of(client)["notification"] == PENDING and bells(db) == []
 
 
 @pytest.mark.parametrize("switches", ["", "messages_navigation,opened_state"])
@@ -318,3 +396,33 @@ def test_with_the_switch_off_a_reply_is_stored_only_as_before(client, db, monkey
     assert bells(db) == [] and db.task_events.count_documents({"event_type": "message.received"}) == 0
     # The send command is stored as on main: no notice decision on it at all.
     assert [c for c in db.message_send_commands.find({}) if "notification" in c] == []
+
+
+def test_a_notice_still_pending_after_the_send_is_sent_when_the_conversations_recovery_listing_reads_it(client, db, monkeypatch):
+    """Review 2: the composer finishes a send by marking its recovery draft complete, and the conversation page then
+    reads its recovery drafts (on that load and every later open). That listing reads the reply's receipt
+    (core/input_recovery), which settles a notice still pending, so a failure that outlasted the send is told then."""
+    from test_participant_inbox_reads import headers as as_headers
+    from test_participant_replies import cipher
+    from test_participant_reply_discovery import discover, open_reply
+    real, down = message_notices.readers, [True]
+
+    async def failing(*args, **kwargs):
+        if down[0]:
+            raise RuntimeError("the readers' read failed")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(message_notices, "readers", failing)
+    body, private = open_reply(client)
+    made = client.post("/api/messages/conversation/replies", headers=as_headers(*OWNER), params={"conversation_id": ROOT},
+                       json=body)
+    assert made.status_code == 201, made.text
+    assert made.json()["notification"] == PENDING and bells(db) == []
+    marked = client.put("/api/recovery-drafts/" + private["draft_id"], headers=as_headers(*OWNER),
+                        json=cipher(private, {"_recovery_completed": True}))
+    assert marked.status_code == 200, marked.text
+    down[0] = False
+    found = discover(client, subject_id=ROOT, device_check="true")
+    assert found.status_code == 200, found.text
+    assert found.json()["drafts"][0].get("completed_reply") is True
+    assert db.message_send_commands.find_one({}, {"_id": 0, "notification": 1})["notification"] == {"status": "emitted"}
+    assert [b["user_id"] for b in bells(db)] == ["trainer"]

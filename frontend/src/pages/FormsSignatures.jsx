@@ -6,6 +6,7 @@ import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import AgreementTextCard from "../components/AgreementTextCard";
 import DocuSignSendAction, { SENDABLE_MODES, sendActions, copiesNotSent } from "../components/DocuSignSendAction";
+import AcknowledgementOffer from "../components/AcknowledgementOffer";
 import SignedCopyStatus from "../components/SignedCopyStatus";
 import SignedCopyFooting from "../components/SignedCopyFooting";
 import PaperworkReviewCard from "../components/PaperworkReviewCard";
@@ -43,6 +44,7 @@ export default function FormsSignatures() {
   // FF-30-R004 (COMMS_FEATURES=owner_document_contexts): a request can say why it's asked for and when it's due.
   const [contextsOn, setContextsOn] = useState(false);
   const [boardingTermsOn, setBoardingTermsOn] = useState(false);
+  const [acknowledgementsOn, setAcknowledgementsOn] = useState(false);
   const [documentSetup, setDocumentSetup] = useState({ pending: true, failure: null });
   const requestExplanationId = useId();
   const listsFailed = Boolean(documentSetup.failure);
@@ -111,6 +113,7 @@ export default function FormsSignatures() {
       setRequests(requestsRes.data.requests || []);
       setContextsOn(requestsRes.data.owner_contexts_enabled === true);
       setBoardingTermsOn(requestsRes.data.boarding_agreement_terms_enabled === true);
+      setAcknowledgementsOn(requestsRes.data.acknowledgement_receipts_enabled === true);
       setListVersion(mine);
       setDocumentSetup({ pending: false, failure: null });
       // Forms and document setup can finish while the optional mode read is pending.
@@ -338,6 +341,7 @@ export default function FormsSignatures() {
                     sending={sendingRequests.has(request.id)} onSendingChange={setRequestSending} onSent={afterSend}
                     listVersion={listVersion} onUnconfirmed={loadDocumentWorkflow} listsCurrent={listsCurrent}
                     choicesSettled={!documentSetup.pending && (Boolean(documentSetup.failure) || modeRead?.version === listVersion)} />
+                  <AcknowledgementOffer request={request} enabled={acknowledgementsOn} onOffered={loadDocumentWorkflow} />
                   {copiesNotSent(request) > 0 && (
                     <div role="status" className="mt-2 text-[12.5px] text-equine-clay">
                       {`Sent to ${request.guardian_copies.sent} guardian${request.guardian_copies.sent === 1 ? "" : "s"}. `
