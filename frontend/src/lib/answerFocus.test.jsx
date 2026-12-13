@@ -20,6 +20,6 @@ test("placing focus never scrolls: the line is in the card the person just acted
   const line = screen.getByText("Line");
   const focus = jest.spyOn(line, "focus");
   placeFocus(line);
-  expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  expect(focus.mock.calls).toEqual([[{ preventScroll: true }]]);
   focus.mockRestore();
 });

@@ -545,7 +545,7 @@ test("someone who only pointed elsewhere before it started checking is never pul
 // Review 13: while an answer is out its button is disabled, and Chromium then gives focus to the page itself, so a key
 // pressed while it rests there lands outside the card. A lone modifier (a screen reader's Ctrl to stop speech, Shift)
 // is no move at all.
-test.each(["Control", "Shift", "Alt", "Meta"])("a lone %s pressed while an answer is out never counts as leaving", async key => {
+test.each(["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock", "NumLock"])("a lone %s pressed while an answer is out never counts as leaving", async key => {
   wire("offered");
   await show();
   await openText();
@@ -606,6 +606,41 @@ test("someone back in the card who presses a lone modifier there gets the answer
   const box = screen.getByLabelText("Why (optional)");
   box.focus();
   fireEvent.keyDown(box, { key: "Control" });
+  await act(async () => { answer({ data: { request_id: "r1", receipt: { decision: "refuse", version: 1 } } }); });
+  expect(within(card()).getByText("You refused version 1 in the app.")).toHaveFocus();
+});
+
+// Review 15: a lone modifier pressed outside changes nothing, either way: after the person went on (Page Down), it
+// never brings them back.
+test("someone who went on and then presses a lone modifier outside is never pulled back", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  let answer;
+  api.post.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+  listed = [doc("accepted")];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  document.activeElement.blur();
+  fireEvent.keyDown(document.body, { key: "PageDown" });
+  fireEvent.keyDown(document.body, { key: "Control" });
+  await act(async () => { answer({ data: { request_id: "r1", receipt: { decision: "accept", version: 1 } } }); });
+  expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).not.toHaveFocus();
+});
+
+// Review 15: focus coming back into the card (Shift+Tab into the reason box, whose keydown landed on the page) says the
+// person is here, with no other key after it.
+test("someone whose focus comes back into the card gets the answer focused", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  fireEvent.click(screen.getByRole("button", { name: "Refuse" }));
+  let answer;
+  api.post.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+  listed = [doc("refused")];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refuse this acknowledgement" })); });
+  document.activeElement.blur();
+  fireEvent.keyDown(document.body, { key: "Tab", shiftKey: true });
+  screen.getByLabelText("Why (optional)").focus();
   await act(async () => { answer({ data: { request_id: "r1", receipt: { decision: "refuse", version: 1 } } }); });
   expect(within(card()).getByText("You refused version 1 in the app.")).toHaveFocus();
 });
