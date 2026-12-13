@@ -35,8 +35,10 @@ export default function OwnerDocuments() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  // A quiet reload (after an acknowledgement was answered, FF-30-R002 PR B) keeps the list on screen, so the card being
+  // answered stays where it is.
+  const load = useCallback(async (options) => {
+    if (!options?.quiet) setLoading(true);
     setError(null);
     try {
       const response = await api.get("/owner-portal/documents");
@@ -137,7 +139,7 @@ export default function OwnerDocuments() {
               </div>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 {docs.map((doc) => (
-                  <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts onChanged={load} />
+                  <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts onChanged={() => load({ quiet: true })} />
                 ))}
               </div>
             </section>
@@ -146,7 +148,7 @@ export default function OwnerDocuments() {
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5" data-testid="owner-documents-list">
           {documents.map((doc) => (
-            <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts={false} onChanged={load} />
+            <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts={false} onChanged={() => load({ quiet: true })} />
           ))}
         </div>
       )}

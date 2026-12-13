@@ -91,3 +91,28 @@ test("switched off (no acknowledgement in the list) nothing about it is shown", 
   expect(screen.queryByRole("button", { name: "Read the acknowledgement" })).toBeNull();
   expect(within(card()).queryByText(/in the app/)).toBeNull();
 });
+
+test("a response another tab already gave reloads the list, so the choice isn't offered again", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "acknowledgement_already_decided",
+    message: "You've already responded to this acknowledgement." } } } });
+  listed = [doc("accepted")];
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "I accept this acknowledgement" })).toBeNull();
+});
+
+test("after responding the card stays, and focus moves to where it now stands", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  api.post.mockResolvedValue({ data: { request_id: "r1", status: "completed", receipt: { decision: "accept", version: 1 } } });
+  listed = [doc("accepted")];
+  const before = card();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(card()).toBe(before);
+  expect(screen.queryByText("Loading documents...")).toBeNull();
+  expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
+});

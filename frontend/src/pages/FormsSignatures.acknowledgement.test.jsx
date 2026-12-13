@@ -12,7 +12,7 @@ import { api } from "../lib/api";
 import FormsSignatures from "./FormsSignatures";
 
 const request = extra => ({ id: "r1", display_name: "Arena rules", status: "draft", workflow_kind: "in_house_acknowledgement",
-  minor_status: "adult", document_type: "arena_facility_rules_acknowledgement", ...extra });
+  minor_status: "adult", subject_user_id: "owner", document_type: "arena_facility_rules_acknowledgement", ...extra });
 let listed;
 function wire(requests, on = true) {
   listed = requests;
@@ -80,4 +80,11 @@ test("switched off, or for a DocuSign agreement, nothing is offered", async () =
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
   expect(offerButton()).toBeNull();
   expect(within(row()).queryByText(/in the app/)).toBeNull();
+});
+
+test("an adult without an account isn't offered, and says why", async () => {
+  wire([request({ subject_user_id: null })]);
+  await show();
+  expect(offerButton()).toBeNull();
+  expect(within(row()).getByText("The person this is about needs an EquineSync account to answer it in the app.")).toBeInTheDocument();
 });

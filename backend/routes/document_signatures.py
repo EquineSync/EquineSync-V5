@@ -153,7 +153,6 @@ def _manager_request_row(doc: Dict[str, Any]) -> Dict[str, Any]:
     from core import docusign_envelopes, guardian_envelopes  # call time: harnesses stub core modules
     from core import acknowledgement_receipts
     projected = _projection(doc)
-    projected.pop(acknowledgement_receipts.FIELD, None)
     if acknowledgement_receipts.enabled():
         # FF-30-R002 PR B: an in-house acknowledgement offered in the app says where it stands, and its version.
         acknowledged = acknowledgement_receipts.summary(doc)
@@ -601,8 +600,9 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             raise HTTPException(status_code=refused.status, detail=refused.detail())
         await audit.record(action="document_request.acknowledgement_decided", user=user, request=request,
                            resource_type="document_request", resource_id=doc["id"],
-                           metadata={**audit_safe_document_metadata(doc), "decision": body.decision,
-                                     "version": answer["receipt"]["version"]}, _db=database)
+                           metadata={**audit_safe_document_metadata({**doc, "status": answer["status"],
+                                                                        "local_status": answer["status"]}),
+                                     "decision": body.decision, "version": answer["receipt"]["version"]}, _db=database)
         return answer
 
     @router.get("/owner-portal/documents/{request_id}/sent-text")
@@ -921,12 +921,13 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         doc = await _load_request_or_404(database, user, request_id)
         try:
             offered = await acknowledgement_receipts.offer(database, collection=DOCUMENT_REQUESTS_COLLECTION,
-                                                           request=doc, user=user)
+                                                           request=doc, user=user, reader_roles=OWNER_DOCUMENT_ROLES)
         except acknowledgement_receipts.Refused as refused:
             raise HTTPException(status_code=refused.status, detail=refused.detail())
         await audit.record(action="document_request.acknowledgement_offered", user=user, request=request,
                            resource_type="document_request", resource_id=doc["id"],
-                           metadata={**audit_safe_document_metadata(doc), "version": offered["version"]}, _db=database)
+                           metadata={**audit_safe_document_metadata({**doc, "status": "sent", "local_status": "sent"}),
+                                     "version": offered["version"]}, _db=database)
         return {"request_id": doc["id"], "acknowledgement": {"state": "offered", "version": offered["version"]}}
 
     @router.post("/document-signatures/requests/{request_id}/sandbox-envelope")

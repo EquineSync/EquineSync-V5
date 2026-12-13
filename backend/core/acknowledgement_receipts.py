@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 
 from core import comms_features
 
@@ -40,7 +40,27 @@ class Refused(Exception):
 
 
 def enabled() -> bool:
-    return comms_features.enabled(comms_features.ACKNOWLEDGEMENT_RECEIPTS)
+    """Its own switch, and stored agreement text (core/agreement_texts, AI_FEATURES=agreement_explanation): without
+    stored text nothing could ever be offered, so the feature reads as off."""
+    from core import agreement_texts as texts
+    return comms_features.enabled(comms_features.ACKNOWLEDGEMENT_RECEIPTS) and texts.enabled()
+
+
+async def _adult(db, request: Dict[str, Any]) -> bool:
+    """The person it is about, read again now (an age read when the request was made can be stale): the recipient
+    rules' reading of their account, and the stricter of that and a named student profile's, as requests are made."""
+    from core.minor_communication import _stricter, account_minor_status
+    from core.minor_safety import minor_status_for_student
+    status = await account_minor_status(db, barn_id=request["barn_id"], user_id=str(request["subject_user_id"]))
+    if request.get("subject_student_profile_id"):
+        student = await db.student_profiles.find_one(
+            {"id": request["subject_student_profile_id"], "barn_id": request["barn_id"]}, {"_id": 0})
+        status = _stricter(status, minor_status_for_student(student)) if student else "unknown"
+    return status == "adult" and request.get("minor_status") == "adult"
+
+
+GUARDIAN = ("guardian_acknowledgement_not_available",
+            "A minor's acknowledgement is given by a guardian, which can't be offered in the app yet.")
 
 
 def _now() -> str:
@@ -58,15 +78,24 @@ def summary(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"state": STATES[receipt["decision"]] if receipt else "offered", "version": offered.get("version")}
 
 
-async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
-    """Pin the template's newest stored text to this in-house acknowledgement request and offer it in the app."""
+async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str, Any],
+                reader_roles: Iterable[str]) -> Dict[str, Any]:
+    """Pin the template's newest stored text to this in-house acknowledgement request and offer it in the app, to an
+    adult whose account opens My Documents (``reader_roles``), where it is read and answered."""
     from core import agreement_texts as texts
     from core.document_workflows import WORKFLOW_IN_HOUSE_ACKNOWLEDGEMENT
     if request.get("workflow_kind") != WORKFLOW_IN_HOUSE_ACKNOWLEDGEMENT:
         raise Refused(422, "not_an_acknowledgement", "Only an in-app acknowledgement can be offered in the app.")
-    if request.get("minor_status") != "adult" or not request.get("subject_user_id"):
-        raise Refused(422, "guardian_acknowledgement_not_available",
-                      "A minor's acknowledgement is given by a guardian, which can't be offered in the app yet.")
+    if not request.get("subject_user_id"):
+        raise Refused(422, "acknowledgement_account_required",
+                      "The person this is about needs an EquineSync account to answer it in the app.")
+    if not await _adult(db, request):
+        raise Refused(422, *GUARDIAN)
+    subject = await db.users.find_one({"id": request["subject_user_id"]}, {"_id": 0, "role": 1})
+    if (subject or {}).get("role") not in set(reader_roles):
+        raise Refused(422, "acknowledgement_reader_not_available",
+                      "This person's account doesn't open My Documents, where it's read and answered, so it can't be "
+                      "offered to them in the app.")
     if (request.get(FIELD) or {}).get("offered"):
         raise Refused(409, "acknowledgement_already_offered", "This acknowledgement has already been offered.")
     try:
@@ -99,8 +128,8 @@ async def _tell(db, *, request: Dict[str, Any], user_id: str, now: str) -> None:
         "event_type": "document_request.acknowledgement_offered", "category": "account",
         "title": f"{title}: read and respond"[:200],
         "summary": "Read it in My Documents, then accept or refuse it there. Accepting isn't a legal signature.",
-        "link": "/owner-portal", "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None,
-        "created_at": now}}, upsert=True)
+        "link": "/owner-documents", "barn_id": request["barn_id"], "task_id": None, "subject_horse_ids": [],
+        "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)
 
 
 async def _offered_text(db, *, request: Dict[str, Any], user_id: str) -> Dict[str, Any]:
@@ -142,6 +171,8 @@ async def decide(db, *, collection: str, request: Dict[str, Any], user: Dict[str
     row = await _offered_text(db, request=request, user_id=user_id)
     if decision not in DECISIONS:
         raise Refused(422, "acknowledgement_decision_invalid", "Accept or refuse this acknowledgement.")
+    if not await _adult(db, request):
+        raise Refused(422, *GUARDIAN)
     if (version_id, sha256) != (row["id"], row["sha256"]):
         raise Refused(409, "acknowledgement_text_changed",
                       "This isn't the text you were offered. Read the acknowledgement again, then respond.")
@@ -157,4 +188,4 @@ async def decide(db, *, collection: str, request: Dict[str, Any], user: Dict[str
         {"$set": {f"{FIELD}.receipt": receipt, "status": status, "local_status": status, "updated_at": now}})
     if not changed.matched_count:
         raise Refused(409, "acknowledgement_already_decided", "You've already responded to this acknowledgement.")
-    return {"request_id": request["id"], "receipt": _public(receipt)}
+    return {"request_id": request["id"], "status": status, "receipt": _public(receipt)}

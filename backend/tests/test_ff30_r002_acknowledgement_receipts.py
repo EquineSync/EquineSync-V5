@@ -29,6 +29,8 @@ PEOPLE = {
               "minor_status": "adult", "birthdate": "1985-01-01"},
     "other": {"id": "other", "role": "horse_owner", "barn_id": BARN, "full_name": "Otto Other", "email": "x@example.test",
               "minor_status": "adult", "birthdate": "1980-01-01"},
+    "coach": {"id": "coach", "role": "trainer", "barn_id": BARN, "full_name": "Cleo Coach", "email": "c@example.test",
+              "minor_status": "adult", "birthdate": "1979-01-01"},
 }
 
 
@@ -73,9 +75,9 @@ def as_(uid):
     return {"X-As": uid}
 
 
-async def new_request(api):
+async def new_request(api, subject="owner"):
     made = await api.post("/api/document-signatures/requests", headers=as_("mgr"),
-                          json={"template_id": "tpl-ack", "subject_user_id": "owner"})
+                          json={"template_id": "tpl-ack", "subject_user_id": subject})
     assert made.status_code == 200, made.text
     return made.json()["id"]
 
@@ -102,18 +104,24 @@ def test_an_offer_pins_the_newest_stored_text_and_tells_the_signer_in_the_app(ru
 
     async def scenario(db, api):
         rid = await new_request(api)
+        template = await db.document_templates.find_one({"id": "tpl-ack"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER, created_by="mgr", expected_latest_version=1)
         r = await offer(api, rid)
         assert r.status_code == 200, r.text
         version = await stored(db)
         row = await db.document_requests.find_one({"id": rid}, {"_id": 0})
         offered = row["acknowledgement"]["offered"]
-        assert (offered["version_id"], offered["version"], offered["sha256"]) == (version["id"], 1, version["sha256"])
+        assert (offered["version_id"], offered["version"], offered["sha256"]) == (version["id"], 2, version["sha256"])
         assert offered["by"] == "mgr" and row["local_status"] == "sent" and row["status"] == "sent"
         told = await db.notifications.find({"user_id": "owner"}, {"_id": 0}).to_list(None)
         assert len(told) == 1 and told[0]["event_type"] == "document_request.acknowledgement_offered"
+        # It opens My Documents, in the request's own barn.
+        assert told[0]["link"] == "/owner-documents" and told[0]["barn_id"] == BARN
         listed = (await api.get("/api/owner-portal/documents", headers=as_("owner"))).json()["documents"]
         [mine] = [d for d in listed if d["id"] == rid]
-        assert mine["acknowledgement"] == {"state": "offered", "version": 1}
+        assert mine["acknowledgement"] == {"state": "offered", "version": 2}
+        logged = await db.audit_log.find_one({"action": "document_request.acknowledgement_offered"}, {"_id": 0})
+        assert logged["metadata"]["status"] == "sent" and logged["metadata"]["version"] == 2
     run(scenario)
 
 
@@ -158,6 +166,8 @@ def test_accepting_writes_one_receipt_bound_to_the_version_and_never_a_legal_sig
         listed = (await api.get("/api/owner-portal/documents", headers=as_("owner"))).json()["documents"]
         [mine] = [d for d in listed if d["id"] == rid]
         assert mine["acknowledgement"] == {"state": "accepted", "version": 1}
+        logged = await db.audit_log.find_one({"action": "document_request.acknowledgement_decided"}, {"_id": 0})
+        assert logged["metadata"]["status"] == "completed" and logged["metadata"]["decision"] == "accept"
     run(scenario)
 
 
@@ -198,6 +208,9 @@ def test_only_the_person_it_was_offered_to_reads_or_decides(run, monkeypatch):
         rid = await new_request(api)
         await offer(api, rid)
         version = await stored(db)
+        # Even someone the request lists as a signer: only the person it is about responds.
+        await db.document_requests.update_one({"id": rid}, {"$set": {"required_signer_user_ids": ["owner", "other"],
+                                                                     "guardian_user_ids": ["other"]}})
         assert (await read(api, rid, who="other")).status_code == 404
         assert (await decide(api, rid, "accept", version, who="other")).status_code == 404
         assert (await decide(api, rid, "accept", version, who="mgr")).status_code == 403
@@ -291,4 +304,74 @@ def test_switched_off_the_routes_are_absent_and_the_list_is_as_before(run, monke
         managed = (await api.get("/api/document-signatures/requests", headers=as_("mgr"))).json()
         assert "acknowledgement_receipts_enabled" not in managed or managed["acknowledgement_receipts_enabled"] is False
         assert all("acknowledgement" not in r for r in managed["requests"])
+    run(scenario)
+
+
+def test_an_offer_needs_someone_who_can_open_my_documents(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api, subject="coach")
+        r = await offer(api, rid)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "acknowledgement_reader_not_available", r.text
+        row = await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        assert "acknowledgement" not in row and row["local_status"] == "draft"
+        assert await db.notifications.count_documents({}) == 0
+    run(scenario)
+
+
+def test_an_adult_without_an_account_is_told_so_not_that_a_guardian_answers(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await db.document_requests.update_one({"id": rid}, {"$set": {"subject_user_id": None}})
+        r = await offer(api, rid)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "acknowledgement_account_required", r.text
+    run(scenario)
+
+
+def test_the_age_is_read_again_so_someone_who_now_reads_as_a_minor_is_never_offered_or_answers(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)                                             # made while they read as an adult
+        version = await stored(db)
+        await db.users.update_one({"id": "owner"}, {"$set": {"minor_status": "minor_13_to_17", "birthdate": "2011-05-01"}})
+        r = await offer(api, rid)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "guardian_acknowledgement_not_available", r.text
+        # Offered while an adult, then reading as a minor: no answer is taken.
+        await db.users.update_one({"id": "owner"}, {"$set": {"minor_status": "adult", "birthdate": "1985-01-01"}})
+        assert (await offer(api, rid)).status_code == 200
+        await db.users.update_one({"id": "owner"}, {"$set": {"minor_status": "minor_13_to_17", "birthdate": "2011-05-01"}})
+        r = await decide(api, rid, "accept", version)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "guardian_acknowledgement_not_available", r.text
+        assert "receipt" not in (await db.document_requests.find_one({"id": rid}, {"_id": 0}))["acknowledgement"]
+    run(scenario)
+
+
+def test_the_single_request_read_never_shows_the_receipt_or_who_answered(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await offer(api, rid)
+        await decide(api, rid, "refuse", await stored(db), reason="Private reason")
+        one = (await api.get(f"/api/document-signatures/requests/{rid}", headers=as_("mgr"))).json()
+        assert "acknowledgement" not in one and "Private reason" not in str(one)
+        listed = (await api.get("/api/document-signatures/requests", headers=as_("mgr"))).json()["requests"]
+        [row] = [r for r in listed if r["id"] == rid]
+        assert row["acknowledgement"] == {"state": "refused", "version": 1} and "Private reason" not in str(row)
+    run(scenario)
+
+
+def test_without_stored_agreement_text_switched_on_it_is_off(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        monkeypatch.delenv("AI_FEATURES", raising=False)                        # text can't be stored without it
+        assert (await offer(api, rid)).status_code == 404
+        managed = (await api.get("/api/document-signatures/requests", headers=as_("mgr"))).json()
+        assert managed["acknowledgement_receipts_enabled"] is False
     run(scenario)

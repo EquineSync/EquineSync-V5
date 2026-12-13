@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 
 // FF-30-R002 PR B (COMMS_FEATURES=acknowledgement_receipts): an acknowledgement offered to this person in the app. They
@@ -25,6 +25,8 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   const [text, setText] = useState(null);
   const [refusing, setRefusing] = useState(false);
   const [reason, setReason] = useState("");
+  const [answered, setAnswered] = useState(false);
+  const statusLine = useRef(null);
   const url = `/owner-portal/documents/${encodeURIComponent(doc.id)}/acknowledgement`;
   // FF-30-R004: a card listed from another of this person's barns names it; the server checks the membership.
   const scope = doc.barn_id ? { params: { barn_id: doc.barn_id } } : null;
@@ -59,18 +61,33 @@ export default function AcknowledgementPane({ doc, onDecided }) {
       const { data } = await (scope ? api.post(url, body, scope) : api.post(url, body));
       setText(current => ({ ...current, receipt: data.receipt }));
       setRefusing(false);
+      setAnswered(true);
       await onDecided?.();
     } catch (err) {
       setError(refusalText(err));
+      // Answered elsewhere (another tab): reload, so where it stands is shown and the choice isn't offered again.
+      if (err?.response?.data?.detail?.code === "acknowledgement_already_decided") {
+        setText(current => ({ ...current, receipt: current.receipt || { decision: "elsewhere" } }));
+        await onDecided?.();
+      }
     } finally {
       setBusy(false);
     }
   };
 
+  // The buttons go once it is answered, so focus moves to the line saying where it now stands.
+  useEffect(() => {
+    if (answered && ack.state !== "offered") statusLine.current?.focus();
+  }, [answered, ack.state]);
+
   const undecided = text && !text.receipt && ack.state === "offered";
   return (
     <div className="mt-4 space-y-2" data-testid={`acknowledgement-pane-${doc.id}`}>
-      {WORDS[ack.state] && <p role="status" className="text-[12.5px] text-equine-ink">{WORDS[ack.state](ack.version)}</p>}
+      {WORDS[ack.state] && (
+        <p ref={statusLine} tabIndex={-1} role="status" className="text-[12.5px] text-equine-ink focus:outline-none">
+          {WORDS[ack.state](ack.version)}
+        </p>
+      )}
       <button type="button" onClick={toggle} aria-controls={regionId} aria-expanded={open}
         className="btn-secondary text-[12px] py-2 px-4 min-h-11">
         {open ? "Hide the acknowledgement" : "Read the acknowledgement"}

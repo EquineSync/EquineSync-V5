@@ -19,6 +19,13 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
   if (ack) {
     return WORDS[ack.state] ? <p role="status" className="mt-2 text-[12.5px] text-equine-ink">{WORDS[ack.state](ack.version)}</p> : null;
   }
+  if (!request.subject_user_id) {
+    return (
+      <p className="mt-2 text-[12.5px] text-equine-ink">
+        The person this is about needs an EquineSync account to answer it in the app.
+      </p>
+    );
+  }
   if (request.minor_status !== "adult") {
     return (
       <p className="mt-2 text-[12.5px] text-equine-ink">
