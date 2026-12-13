@@ -403,3 +403,49 @@ def test_an_unpaid_owner_plan_on_a_private_workspace_without_a_scope_blocks_a_co
         r = await grant(api, plan_tier_code="individual_owner", user_id="owner-1")
         assert r.status_code == 409 and r.json()["detail"]["code"] == "comp_would_replace_paid_plan"
     on_mongo(scenario)
+
+
+def test_dated_comp_expires_at_its_utc_end_but_open_ended_comp_stays_in_force(
+    on_mongo, monkeypatch
+):
+    from datetime import datetime, timedelta, timezone
+
+    from core import paywall_gate as gate
+
+    end = datetime(2026, 12, 15, 18, 30, tzinfo=timezone.utc)
+    second = timedelta(seconds=1)
+
+    async def scenario(db, api):
+        response = await grant(api, plan_tier_code="starter_barn", barn_id="facility")
+        assert response.status_code == 200, response.text
+
+        key = {"id": "comp_facility"}
+        open_ended = await db.subscriptions.find_one(key)
+        assert open_ended["billing_provider"] == "comped"
+        assert "free_period_ends_at" not in open_ended
+        assert await gate._ever_paid(db, "facility") is True
+
+        # Model the persisted result of a dated grant in this disposable workspace.
+        await db.subscriptions.update_one(
+            key,
+            {"$set": {
+                "free_period_ends_at": end.isoformat(),
+                "current_period_end": end.isoformat(),
+            }},
+        )
+        dated = await db.subscriptions.find_one(key)
+        assert dated["status"] == "active"
+        monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+        assert await gate._ever_paid(db, "facility") is False
+
+        from core.free_periods import in_force
+
+        for now, expected in (
+            (end - second, True),
+            (end, False),
+            (end + second, False),
+        ):
+            assert in_force(dated, now) is expected, now.isoformat()
+            assert in_force(open_ended, now) is True, now.isoformat()
+
+    on_mongo(scenario)
