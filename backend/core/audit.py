@@ -125,6 +125,34 @@ def _client_meta(request: Optional[Request]) -> Tuple[Optional[str], Optional[st
 
 PLATFORM_AUDIT_BARN_ID = "platform"
 
+# Rows that record that something was read. A list of recent activity about one person or
+# record leaves out the reads that were served, so that views do not crowd out what was done
+# (G1a-2: since G1a each view of a user leaves two rows naming them). A read that was not
+# served stays listed: the portal's own refused reads are ``permission.denied`` rows, and
+# Assist's refused and missing-id reads are ``admin.assist.read.<scope>`` rows whose outcome
+# is ``denied`` or ``not_found``. The full trail (GET /api/admin/portal/audit-logs) shows
+# every row.
+PORTAL_READ_ACTION_PREFIXES = ("admin.read.access", "admin.portal.read.")
+# Whole actions, not prefixes: ``admin.portal.me`` is written on every load of the portal, and
+# a later action that merely starts with those letters is not a read.
+PORTAL_READ_ACTIONS = ("admin.portal.me",)
+ASSIST_READ_ACTION_PREFIXES = ("admin.assist.read.",)
+
+
+def not_a_served_read(*, keep_assist_reads: bool = False) -> dict:
+    """A Mongo clause: the row is not a read that was served. A row is left out only when its
+    action is a read action AND its outcome is exactly ``success``, the one value that means a
+    view was returned; a refusal, a missing-id lookup, any outcome added later and a row with
+    no outcome all stay listed. Join it to a list's own clause with ``$and``, inside the
+    query and before any limit, so the limit counts the rows that are kept.
+
+    ``keep_assist_reads`` is for Assist's own account view, where who opened the account
+    through Assist is the view's record; every other list leaves Assist's served reads out."""
+    prefixes = PORTAL_READ_ACTION_PREFIXES + (() if keep_assist_reads else ASSIST_READ_ACTION_PREFIXES)
+    parts = [re.escape(p) for p in prefixes] + [re.escape(a) + "$" for a in PORTAL_READ_ACTIONS]
+    return {"$or": [{"action": {"$regex": "^(?!" + "|".join(parts) + ")"}},
+                    {"outcome": {"$ne": "success"}}]}
+
 
 def build_entry(
     *,
