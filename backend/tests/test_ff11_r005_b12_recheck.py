@@ -386,7 +386,9 @@ def test_a_told_save_still_running_in_another_request_is_answered_not_confirmed(
     """The lead's ruling on 6c169ce1 (#1888, comment 7635444671), which closes the follow-up about a told save still
     running. The manager's held save that tells the owner is still running (claimed, its profile written, its history
     row not yet) when their role changes and the exit is asked in a second request: asked and cleared, it says not
-    confirmed, not that the change was not saved. The save then finishes. A repeated clear answers as the clear did."""
+    confirmed, not that the change was not saved. The save then finishes as it does for anyone demoted part way: its
+    history row is written, and telling the owner is refused (403, plan_fields_only), so no owner update is published.
+    A repeated clear answers as the clear did."""
     monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
     planner = {**care.MANAGER, "role": "trainer"}
 
@@ -420,8 +422,9 @@ def test_a_told_save_still_running_in_another_request_is_answered_not_confirmed(
             again = await demoted.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
         assert asked.status_code == 200 and asked.json() == {**NOT_CONFIRMED, "cleared": False}, asked.text
         assert cleared.status_code == 200 and cleared.json() == {**NOT_CONFIRMED, "cleared": True}, cleared.text
-        assert finished.status_code == 200 and finished.json()["state"] == "completed", finished.text
-        assert len((await care._effects(db))[0]) == 1   # the save finished: its history row is written now
+        assert finished.status_code == 403 and finished.json()["detail"] == PLAN_ONLY, finished.text
+        changes, updates, _ = await care._effects(db)
+        assert len(changes) == 1 and updates == [], (changes, updates)   # its history row is written now; no update
         assert again.status_code == 200 and again.json() == cleared.json(), again.text
     care.run_db(check)
 
