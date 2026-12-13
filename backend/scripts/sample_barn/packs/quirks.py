@@ -18,8 +18,8 @@ seed's tag, so the seed knows its own note by its words and its author. The
 write also carries a request id made from the horse and the words, which the
 app answers as a replay of the first.
 
-A quirk longer than a staff note holds is not written and not shortened: the
-run says how many were left out.
+A quirk longer than a staff note holds never reaches this pack: the cast's
+check refuses it before any write (``cast.LONGEST_CARE_QUIRK``).
 
 This module names the app's store of staff notes nowhere, and imports
 nothing of it: the app allows no reader of that store but its own routes.
@@ -39,9 +39,6 @@ PRODUCTION_BRANCHES = ()
 SWITCHES = (screens.STAFF_NOTES_SWITCH,)
 SETTING = screens.STAFF_NOTES_SWITCH.setting
 NEEDS = ("people", "herd")
-
-#: The longest text a staff note holds (the app's own limit; a test holds the two together).
-LONGEST = 2000
 
 
 def request_id(horse_id: str, text: str) -> str:
@@ -65,19 +62,11 @@ def not_built(cast) -> List[str]:
             f"{len(cast.horses)} horses carry one."]
 
 
-def too_long(count: int) -> str:
-    return (f"Care quirks not recorded: longer than the {LONGEST} characters a staff note holds: {count}. "
-            "Nothing was shortened.")
-
-
 def build(run) -> None:
     keeper = run.driver.as_(run.made["keeper"])
-    written = kept = long = 0
+    written = kept = 0
     for horse in with_quirk(run.cast):
         words = horse.care_quirk
-        if len(words) > LONGEST:
-            long += 1
-            continue
         horse_id = run.made["horses"][horse.name]
         path = f"/horses/{horse_id}/staff-notes"
         own = [note for note in keeper.get(path)["items"]
@@ -87,6 +76,4 @@ def build(run) -> None:
             continue
         keeper.post(path, {"request_id": request_id(horse_id, words), "text": words})
         written += 1
-    if long:
-        run.note(too_long(long))
-    run.made["quirks"] = {"written": written, "kept": kept, "too_long": long}
+    run.made["quirks"] = {"written": written, "kept": kept}

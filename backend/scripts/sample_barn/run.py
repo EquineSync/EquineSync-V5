@@ -25,11 +25,12 @@ Order, and why:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from scripts.sample_barn import VERSION, locks, packs, screens, sends, settings, tags, teardown
 from scripts.sample_barn.cast import PARTS, Cast, CastError, address_problems
-from scripts.sample_barn.clock import Anchor
+from scripts.sample_barn.clock import BARN_ZONE, Anchor
 from scripts.sample_barn.driver import Driver
 
 
@@ -376,6 +377,30 @@ def remove(database, env: Mapping[str, str], *, delete_file=None, dry_run: bool 
     return teardown.teardown(database, delete_file=delete_file, dry_run=dry_run)
 
 
+def seeded_for(database) -> Optional[date]:
+    """The day the sample barn in ``database`` was seeded for, at the barn:
+    the day of the urgent job the ``today`` pack sets, whose window is that
+    whole day. None where there is no such job (that pack was not built)."""
+    from scripts.sample_barn.packs import today as today_pack
+    row = database.tasks.find_one({**tags.TAG_FILTER, "category": "custom", "priority": "critical",
+                                   "title": today_pack.urgent_job()["title"]}, {"_id": 0, "scheduled_at": 1})
+    if not row or not row.get("scheduled_at"):
+        return None
+    value = row["scheduled_at"]
+    when = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if when.tzinfo is None:                   # the driver hands a stored date back without its zone: it is UTC
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone(BARN_ZONE).date()
+
+
+def seeded_today(database, today: date) -> bool:
+    """Whether the sample barn in ``database`` was seeded for ``today``. Where
+    no day can be read, nothing that follows the app's clock was built, and
+    the answer is yes: no read is held back for it."""
+    seeded = seeded_for(database)
+    return seeded is None or seeded == today
+
+
 def check(client, database, env: Mapping[str, str], cast: Cast, *, today: bool = True) -> List[str]:
     """Sign in as each sample person and call the reads behind each supplied
     screen and each home, then look at where the horses that live outdoors
@@ -384,8 +409,8 @@ def check(client, database, env: Mapping[str, str], cast: Cast, *, today: bool =
     naming a role and a route. A read behind a switch that is off in ``env``
     is not made (``screens.reads_off`` lists those), nor one whose part the
     cast leaves out (``screens.reads_left_out``). ``today`` says the barn was
-    seeded for the day this runs; a test that pins another day says so, and
-    the reads that follow the app's clock are then not made."""
+    seeded for the day this runs (the script asks ``seeded_today``); where it
+    was not, the reads that follow the app's clock are not made."""
     require_locks(env, database)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
     require_addresses(cast, env)

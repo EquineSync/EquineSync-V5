@@ -11,8 +11,9 @@ hold, and which horses live outdoors and where, is whatever the file says.
 
 Which horse or person a piece of the story is about is said by the file's
 ``parts`` (the table is ``PARTS``, below), and a skit moment may say which
-part it belongs to. A pack reads a moment only through its part, and only
-for words a person types.
+part it belongs to. A moment's words are reached only through its part,
+and only where a person types them (``Cast.typed_text``); no pack in this
+change reads a moment's words yet.
 
 ``load`` checks the whole file before the seed writes anything, and reports
 every problem it finds at once. A problem names the place in the file
@@ -50,6 +51,11 @@ SKIT_HORSE_SEPARATOR = ", "
 
 #: The longest a horse goes between farrier visits, in weeks.
 MAX_FARRIER_WEEKS = 26
+
+#: The longest care quirk, in characters: the most one staff note holds (the
+#: app's own limit, which a test holds this to). A longer one is refused
+#: before any write, not shortened and not left out.
+LONGEST_CARE_QUIRK = 2000
 
 #: The top-level keys the seed reads. A place in the file is named by these
 #: and by a row's number, never by another key: a key the seed does not read
@@ -996,8 +1002,13 @@ def check(sheet: Any, env: Optional[Mapping[str, str]] = None) -> List[str]:
         for field in ("personality", "nicknames"):
             if field in row and _texts(row[field]) is None:
                 problems.append(f"{where}.{field} is not a list of text")
-        if "care_quirk" in row and not _text(row["care_quirk"]):
-            problems.append(f"{where}.care_quirk is not text")
+        if "care_quirk" in row:
+            quirk = _text(row["care_quirk"])
+            if not quirk:
+                problems.append(f"{where}.care_quirk is not text")
+            elif len(quirk) > LONGEST_CARE_QUIRK:
+                problems.append(f"{where}.care_quirk is longer than the {LONGEST_CARE_QUIRK} characters a staff "
+                                f"note holds")
         if "feed" in row:
             _feed(f"{where}.feed", row["feed"], problems)
         if "hooves" in row:

@@ -518,9 +518,15 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     assert code == 0 and "Every read answered and held what its screen shows." in checked, checked[-2000:]
     assert f"and where {len(outdoors)} horses that live outdoors are shown." in checked
     assert "behind rows 1, 2, 3, 4, 12 and the homes of" in checked
+    # The reads that follow the app's clock: read where the check runs on the day the barn was seeded for, and
+    # named as not read where midnight at the barn fell between the two commands. Either way, each is named once.
     for_today = [line for line in checked.splitlines() if line.startswith("  Read for today: ")]
-    assert len(for_today) == sum(1 for read in screens.screen(3).reads if read.at_today) == 2
+    another_day = [line for line in checked.splitlines()
+                   if line.startswith("  Not read: ") and "The barn was seeded for another day" in line]
+    assert len(for_today) + len(another_day) == sum(1 for read in screens.screen(3).reads if read.at_today) == 2
+    assert not (for_today and another_day)
     assert all(line.startswith("  Read for today: row 3: ") and "seed again" in line for line in for_today)
+    assert all(line.startswith("  Not read: row 3: ") and "seed again" in line for line in another_day)
     not_read = [line for line in checked.splitlines() if "Not read (gap): row 12: barn_manager GET " in line]
     assert len(not_read) == (0 if switch else 2)
     assert all(f"{SWITCH}={LOCATIONS}" in line for line in not_read)

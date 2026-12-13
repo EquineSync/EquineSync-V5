@@ -203,9 +203,23 @@ def test_a_farrier_visit_is_at_the_same_wall_clock_time_whatever_the_days_length
         assert done > scheduled
 
 
-def test_a_horse_keeps_its_farrier_service_and_the_services_differ(horses):
+def test_a_horse_keeps_its_farrier_service_and_the_services_differ():
+    """A horse without ``hooves`` has one of the seed's services on every visit, and two such horses next to each
+    other in the file have different ones."""
     assert len({service.title for service in history.FARRIER_SERVICES}) == len(history.FARRIER_SERVICES)
     assert all(service.notes for service in history.FARRIER_SERVICES)
+    loaded = cast.load(FIXTURE)
+    plain = {index: horse for index, horse in enumerate(loaded.horses) if not horse.hooves}
+    assert any(index + 1 in plain for index in plain), "the fixture has two such horses next to each other"
+    titles = {}
+    for index, horse in plain.items():
+        visits = history.farrier_visits(horse, index, 3)
+        assert len(visits) == 3 and len({visit.title for visit in visits}) == 1, f"horses[{index}]"
+        assert {visit.title for visit in visits} <= {service.title for service in history.FARRIER_SERVICES}
+        titles[index] = visits[0].title
+    for index in plain:
+        if index + 1 in plain:
+            assert titles[index] != titles[index + 1], f"horses[{index}] and horses[{index + 1}]"
 
 
 # ---- today's board ----------------------------------------------------------------------------------------

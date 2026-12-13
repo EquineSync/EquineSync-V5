@@ -9,6 +9,7 @@ Horses are named by their place in the cast, never by name.
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -75,8 +76,8 @@ def test_the_pack_is_built_exactly_where_the_app_mounts_the_route(value):
     assert (quirks in to_build(env)) is care_staff_notes.enabled(env)
 
 
-def test_the_longest_quirk_written_is_the_longest_note_the_app_takes():
-    assert quirks.LONGEST == care_staff_notes.MAX_TEXT
+def test_the_longest_quirk_the_cast_takes_is_the_longest_note_the_app_takes():
+    assert cast.LONGEST_CARE_QUIRK == care_staff_notes.MAX_TEXT
 
 
 def test_the_request_id_is_one_the_app_takes_and_follows_the_horse_and_the_words():
@@ -114,7 +115,7 @@ def test_each_quirk_is_written_once_on_its_own_horse_as_the_cast_words_it(horses
     assert [(path, body["text"]) for path, body in keeper.written] == [
         (_path(horses, horse), horse.care_quirk) for horse in carrying]
     assert all(set(body) == {"request_id", "text"} for _, body in keeper.written)
-    assert run.made["quirks"] == {"written": len(carrying), "kept": 0, "too_long": 0} and run.notes == []
+    assert run.made["quirks"] == {"written": len(carrying), "kept": 0} and run.notes == []
 
 
 def test_a_horse_without_a_quirk_is_neither_read_nor_written(horses):
@@ -138,7 +139,7 @@ def test_a_second_build_finds_the_seeds_own_note_and_adds_none(horses):
     again = _run(horses, keeper)
     quirks.build(again)
     assert keeper.written == first
-    assert again.made["quirks"] == {"written": 0, "kept": len(first), "too_long": 0}
+    assert again.made["quirks"] == {"written": 0, "kept": len(first)}
 
 
 def test_the_seeds_own_note_is_known_by_its_words_and_its_author(horses):
@@ -152,23 +153,30 @@ def test_the_seeds_own_note_is_known_by_its_words_and_its_author(horses):
     assert run.made["quirks"]["written"] == len(carrying) and run.made["quirks"]["kept"] == 0
 
 
-def test_a_quirk_longer_than_a_note_holds_is_left_out_whole_and_the_run_says_so(horses):
-    index = next(index for index, horse in enumerate(horses) if horse.care_quirk)
-    long = "a" * (quirks.LONGEST + 1)
-    changed = list(horses)
-    changed[index] = dataclasses.replace(horses[index], care_quirk=long)
-    keeper = Keeper()
-    run = _run(changed, keeper)
-    quirks.build(run)
-    assert long not in [body["text"] for _, body in keeper.written]
-    assert all(len(body["text"]) <= quirks.LONGEST for _, body in keeper.written), "nothing is shortened to fit"
-    assert run.notes == [quirks.too_long(1)] and run.made["quirks"]["too_long"] == 1
-    assert long not in run.notes[0]
+def test_a_quirk_longer_than_a_note_holds_stops_the_run_before_any_write_and_is_not_echoed():
+    """The app would refuse the note part way through a run, and the row-4 read would then look for a note that
+    is not there. So the cast's check refuses it first, at its place, and does not print it."""
+    sheet = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    index = next(index for index, row in enumerate(sheet["horses"]) if row.get("care_quirk"))
+    long = "quirk-words-never-printed " + "a" * cast.LONGEST_CARE_QUIRK
+    sheet["horses"][index]["care_quirk"] = long
+    problems = cast.check(sheet)
+    assert problems == [f"horses[{index}].care_quirk is longer than the {cast.LONGEST_CARE_QUIRK} characters a "
+                        f"staff note holds"]
+    assert not any("never-printed" in problem for problem in problems)
+
+
+def test_a_quirk_of_the_longest_length_passes_the_check_with_the_spaces_around_it_taken_off():
+    sheet = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    index = next(index for index, row in enumerate(sheet["horses"]) if row.get("care_quirk"))
+    sheet["horses"][index]["care_quirk"] = "  " + "a" * cast.LONGEST_CARE_QUIRK + "\n"
+    assert cast.check(sheet) == []
+    assert cast.build(sheet).horses[index].care_quirk == "a" * cast.LONGEST_CARE_QUIRK
 
 
 def test_a_quirk_of_exactly_the_longest_length_is_written_whole(horses):
     index = next(index for index, horse in enumerate(horses) if horse.care_quirk)
-    longest = "a" * quirks.LONGEST
+    longest = "a" * cast.LONGEST_CARE_QUIRK
     changed = list(horses)
     changed[index] = dataclasses.replace(horses[index], care_quirk=longest)
     keeper = Keeper()
@@ -204,8 +212,10 @@ def test_the_seed_names_the_apps_store_of_staff_notes_nowhere():
     """The app's own guard (``test_care_staff_notes.py``) scans the backend for the store's name and its module's.
     The seed reaches staff notes through the two routes only, so neither name is in it, nor anywhere else under
     the scripts folder, which the guard scans as a whole."""
-    pattern = re.compile(r"horse_staff_notes|care_staff_notes")
-    scanned = sorted(SCRIPTS.rglob("*.py"))
+    pattern = re.compile(rb"horse_staff_notes|care_staff_notes")
+    # Every file, whatever it holds, but the interpreter's own compiled copies.
+    scanned = sorted(path for path in SCRIPTS.rglob("*") if path.is_file() and "__pycache__" not in path.parts)
     assert SCRIPTS / "seed_sample_barn.py" in scanned and SCRIPTS / "sample_barn" / "packs" / "quirks.py" in scanned
-    found = [str(path.relative_to(SCRIPTS)) for path in scanned if pattern.search(path.read_text(encoding="utf-8"))]
+    assert any(path.suffix != ".py" for path in scanned), "files that are not Python are scanned too"
+    found = [str(path.relative_to(SCRIPTS)) for path in scanned if pattern.search(path.read_bytes())]
     assert found == []

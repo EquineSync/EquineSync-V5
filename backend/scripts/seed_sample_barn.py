@@ -140,8 +140,11 @@ def _check(env, cast_path) -> int:
     from server import app
     from scripts.sample_barn import driver, run, screens
 
+    # The day the barn was seeded for is read from the barn, not assumed: on a later day what was due is overdue,
+    # and the reads that follow the app's clock are not made.
+    on_the_day = run.seeded_today(database, clock.anchor_now().today)
     with driver.open_app(app) as client:
-        found = run.check(client, database, env, cast)
+        found = run.check(client, database, env, cast, today=on_the_day)
     reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
     off = screens.reads_off(reads, env)
     left = screens.reads_left_out(reads, cast)
@@ -154,12 +157,14 @@ def _check(env, cast_path) -> int:
         print(f"  Not read (gap): {line}.")
     for line in left:
         print(f"  Not read: {line}.")
-    # The check takes today to be the day the barn was seeded for. A read that follows the app's clock says so,
-    # since on a later day what was due is overdue and the board no longer shows what the screen needs.
-    for label, read in made:
-        if read.at_today:
-            print(f"  Read for today: {label}: {read.role} GET {read.path} follows the app's clock and holds on the "
-                  f"day the barn was seeded for; on a later day, seed again before a capture.")
+    if on_the_day:
+        for label, read in made:
+            if read.at_today:
+                print(f"  Read for today: {label}: {read.role} GET {read.path} follows the app's clock and holds on "
+                      f"the day the barn was seeded for; on a later day, seed again before a capture.")
+    else:
+        for line in screens.reads_another_day(made):
+            print(f"  Not read: {line}. The barn was seeded for another day; seed again before a capture.")
     for problem in found:
         print(f"  {problem}")
     print("Every read answered and held what its screen shows." if not found else f"{len(found)} problems.")

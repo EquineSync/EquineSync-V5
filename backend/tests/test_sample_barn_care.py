@@ -279,13 +279,12 @@ def test_each_care_quirk_is_one_staff_note_in_the_casts_words_written_by_the_man
         assert [note["text"] for note in read] == [horse.care_quirk], f"horses[{index}]"
         assert read[0]["written_by"]["user_id"] == notes.keeper_id and not read[0]["archived"]
     assert len(notes.stored) == len(carrying) and notes.untagged == 0, "every note carries the seed's tag"
-    assert seeded.first.report.notes.count(quirks.too_long(1)) == 0
     assert not [line for line in seeded.first.report.lines() if line.startswith("Care quirks not recorded")]
 
 
 def test_a_second_build_and_a_write_sent_again_add_no_second_note(seeded):
     notes = seeded.first.notes
-    assert notes.again == {"written": 0, "kept": len(notes.stored), "too_long": 0}
+    assert notes.again == {"written": 0, "kept": len(notes.stored)}
     assert notes.resent["replayed"] is True
     assert sorted(row["id"] for row in notes.stored_after) == sorted(row["id"] for row in notes.stored)
 
@@ -362,10 +361,106 @@ def test_the_horse_being_sold_is_listed_and_its_move_waits_for_the_second_barn(s
     horse = cast.part_horse(sale.PART)
     moves = seeded.first.moves
     assert [row["horse_id"] for row in moves] == [seeded.first.horse_ids[horse.name]]
-    # An owner who signs in agrees as themselves; for an owner on the barn's records the barn stands. Either way
-    # the move is now the second barn's to answer.
+    # The fixture's horse being sold belongs to an owner on the barn's records, who has no account: the app asks
+    # nobody to agree and the move goes straight to the second barn. The branch where the owner signs in and
+    # agrees as themselves is the stand-in test below.
+    assert horse.owner not in {person.key for person in cast.sign_ins()}
     assert moves[0]["status"] == sale.AWAITING_DESTINATION
     assert seeded.first.report.built[-1] == sale.NAME
+
+
+@pytest.mark.parametrize("signs_in", [True, False], ids=["an owner who signs in", "an owner on the barn's records"])
+def test_where_the_app_asks_the_owner_first_the_sale_has_them_agree_as_themselves(signs_in):
+    """The pack's own steps, with a stand-in for the app: where the move waits for the owner, an owner who signs
+    in agrees as themselves and the move goes on to the second barn; one who does not leaves it waiting, and the
+    run says so."""
+    loaded = casting.build(json.loads(FIXTURE.read_text(encoding="utf-8")))
+    horse = loaded.part_horse(sale.PART)
+    calls, notes = [], []
+    answers = {"/horse-moves/facility": {"id": "move-1", "status": sale.AWAITING_OWNER},
+               "/horse-moves/move-1/approve": {"id": "move-1", "status": sale.AWAITING_DESTINATION}}
+
+    class Session:
+        def __init__(self, who):
+            self.who = who
+
+        def put(self, path, body):
+            calls.append((self.who, path))
+            return {}
+
+        def post(self, path, body=None):
+            calls.append((self.who, path))
+            return answers[path]
+
+    class StandIn:
+        def as_(self, who):
+            return Session(who)
+
+        def signed_in(self, who):
+            return signs_in and who == horse.owner
+
+    run = SimpleNamespace(cast=loaded, driver=StandIn(), note=notes.append,
+                          made={"keeper": "the manager", "horses": {horse.name: "horse-1"},
+                                "barns": {"second": "barn-2"}})
+    sale.build(run)
+    assert calls[:2] == [("the manager", "/horses/horse-1/listing"), ("the manager", "/horse-moves/facility")]
+    if signs_in:
+        assert calls[2:] == [(horse.owner, "/horse-moves/move-1/approve")] and notes == []
+        assert run.made["sale"]["status"] == sale.AWAITING_DESTINATION
+    else:
+        assert calls[2:] == [] and run.made["sale"]["status"] == sale.AWAITING_OWNER
+        assert notes == ["The move of the horse being sold waits for its owner, who does not sign in here."]
+
+
+
+def test_every_feed_that_was_past_when_the_barn_was_seeded_is_ticked_off_by_its_shift_at_its_meals_time(seeded):
+    """The app lays out feed tasks from yesterday on, by its own clock. Every feed of a day before the one the barn
+    was made on was past when the board was read, so each has a completion: by the groom on that meal's shift, at
+    the feed's time moved by its meal's minutes. No feed is ticked off twice."""
+    everything = seeded.first.everything
+    zone = clock.BARN_ZONE
+    made_on = min(dt.datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00")).astimezone(zone).date()
+                  for row in everything["barns"])
+    users = {str(row.get("email") or "").lower(): row["id"] for row in everything["users"]}
+    groom = {person.shift: users[person.email]
+             for person in seeded.first.cast.sign_ins() if person.role == "barn_staff" and person.shift}
+    assert set(today.MEAL_SHIFT.values()) <= set(groom), "the fixture has a groom on each shift"
+
+    feeds = {row["id"]: row for row in seeded.first.tasks if row.get("category") == "feed"}
+    done = [row for row in everything.get("task_completions", []) if row["task_id"] in feeds]
+    assert len({row["task_id"] for row in done}) == len(done), "no feed is ticked off twice"
+    by_task = {row["task_id"]: row for row in done}
+
+    def scheduled(task):
+        return dt.datetime.fromisoformat(str(task["scheduled_at"]).replace("Z", "+00:00"))
+
+    earlier = [task for task in feeds.values() if scheduled(task).astimezone(zone).date() < made_on]
+    assert earlier, "the app lays out yesterday's feeds"
+    assert all(task["id"] in by_task for task in earlier), "every feed of an earlier day is ticked off"
+    for task_id, completion in by_task.items():
+        task = feeds[task_id]
+        meal = (task.get("payload") or {}).get("meal")
+        moved = today.FEED_DONE_MINUTES.get(meal, today.DEFAULT_FEED_DONE_MINUTES)
+        given = dt.datetime.fromisoformat(str(completion["completed_at"]).replace("Z", "+00:00"))
+        assert given == scheduled(task) + dt.timedelta(minutes=moved), meal
+        assert completion["completed_by_user_id"] == groom[today.MEAL_SHIFT[meal]], meal
+        assert completion["outcome"] == "done"
+
+
+
+def test_the_day_the_barn_was_seeded_for_is_read_from_the_barn(seeded):
+    """The check does not assume the barn was seeded today: it reads the day from the urgent job, whose window is
+    the anchor's whole day, and holds back the reads that follow the app's clock on any other day."""
+    assert running.seeded_for(seeded.database) == LEAP_DAY
+    assert running.seeded_today(seeded.database, LEAP_DAY) is True
+    assert running.seeded_today(seeded.database, LEAP_DAY + dt.timedelta(days=1)) is False
+    assert running.seeded_today(seeded.database, LEAP_DAY - dt.timedelta(days=1)) is False
+
+
+def test_where_no_urgent_job_was_built_no_read_is_held_back():
+    nothing = SimpleNamespace(tasks=SimpleNamespace(find_one=lambda *args, **kwargs: None))
+    assert running.seeded_for(nothing) is None
+    assert running.seeded_today(nothing, LEAP_DAY) is True
 
 
 def test_the_horses_kept_apart_are_in_different_turnout_groups_as_stored(seeded):

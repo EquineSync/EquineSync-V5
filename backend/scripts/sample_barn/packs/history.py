@@ -24,8 +24,9 @@ The app tells people when a visit is marked done. When the history is in,
 those notices are delivered in the app and each person marks theirs read
 (``POST /notifications/read-all``).
 
-Every date is the anchor minus so many months or days. Nothing here reads
-the clock. The vet and the farrier are the cast's; where the cast has none,
+Every date hangs off the anchor: a visit is the anchor minus so many months
+or days, and the next farrier visit due is one interval after the latest,
+which can fall after the anchor. Nothing here reads the clock. The vet and the farrier are the cast's; where the cast has none,
 the entry names nobody.
 
 What the app does with work entered late: its Activity & History list

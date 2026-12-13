@@ -10,6 +10,7 @@ Every expectation is read from the fixture. Horses and people are named by their
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 from pathlib import Path
 
@@ -459,8 +460,21 @@ def test_a_stalled_horse_out_at_night_gets_the_same_updates_said_for_the_night(s
 
 
 def test_a_horse_gets_as_many_updates_wherever_it_lives(sheet):
+    """The same horse, moved between a stall and the outdoor places, gets the same number of updates."""
     loaded = cast.build(sheet)
     lead = next(person.key for person in loaded.people if person.arrives == cast.CREATES_FIRST_BARN)
+    places = {kind: next(place.name for place in layout.OUTDOOR_PLACES if place.kind == kind)
+              for kind in (layout.PASTURE, layout.DRY_LOT)}
+    stall = next(horse.stall for horse in loaded.horses if horse.lives_in == layout.STALL)
+    checked = 0
     for horse in loaded.horses:
         count = updates.how_many(loaded, horse, lead)
-        assert count == 0 if horse.owner == lead else updates.HORSE_MINIMUM <= count <= len(updates.texts(horse))
+        if horse.owner == lead:
+            assert count == 0
+            continue
+        assert updates.HORSE_MINIMUM <= count <= len(updates.texts(horse))
+        elsewhere = [dataclasses.replace(horse, lives_in=layout.STALL, stall=stall, place=None)] + [
+            dataclasses.replace(horse, lives_in=kind, stall=None, place=place) for kind, place in places.items()]
+        assert [updates.how_many(loaded, moved, lead) for moved in elsewhere] == [count] * 3, horse.lives_in
+        checked += 1
+    assert checked
