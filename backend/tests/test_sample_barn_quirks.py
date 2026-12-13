@@ -202,8 +202,10 @@ def test_a_cast_with_no_quirk_has_nothing_to_say(horses):
 
 def test_the_seed_names_the_apps_store_of_staff_notes_nowhere():
     """The app's own guard (``test_care_staff_notes.py``) scans the backend for the store's name and its module's.
-    The seed reaches staff notes through the two routes only, so neither name is in it."""
+    The seed reaches staff notes through the two routes only, so neither name is in it, nor anywhere else under
+    the scripts folder, which the guard scans as a whole."""
     pattern = re.compile(r"horse_staff_notes|care_staff_notes")
-    found = sorted(str(path.relative_to(SCRIPTS)) for path in SCRIPTS.rglob("*.py")
-                   if "sample_barn" in str(path) and pattern.search(path.read_text(encoding="utf-8")))
+    scanned = sorted(SCRIPTS.rglob("*.py"))
+    assert SCRIPTS / "seed_sample_barn.py" in scanned and SCRIPTS / "sample_barn" / "packs" / "quirks.py" in scanned
+    found = [str(path.relative_to(SCRIPTS)) for path in scanned if pattern.search(path.read_text(encoding="utf-8"))]
     assert found == []

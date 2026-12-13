@@ -41,8 +41,10 @@ class Read:
     under ``/api``; where it holds ``{horse}`` the read is made once for each
     horse ``horses`` names. ``present`` are dotted paths into the answer that
     must each hold a value; ``any_of`` are paths of which at least one must.
-    ``at_least`` pairs a path with the fewest entries its list may hold, and
-    ``equals`` pairs a path with the value it must be. The empty path is the
+    ``at_least`` pairs a path with the fewest entries its list may hold;
+    ``matching`` names a path, the fields an entry of its list must hold
+    and the fewest such entries; and ``equals`` pairs a path with the value
+    it must be. The empty path is the
     answer itself, and a number in a path is a place in a list. A value is
     held when it is a non-empty list, object or text, a number other than
     zero, or true. ``needs`` are the switches the route sits behind: where
@@ -60,6 +62,7 @@ class Read:
     present: Tuple[str, ...] = ()
     any_of: Tuple[str, ...] = ()
     at_least: Tuple[Tuple[str, int], ...] = ()
+    matching: Tuple[Tuple[str, Tuple[Tuple[str, Any], ...], int], ...] = ()
     equals: Tuple[Tuple[str, Any], ...] = ()
     horses: str = ""
     part: str = ""
@@ -79,8 +82,12 @@ class Screen:
 #: at least this many care entries (the capture list's own numbers).
 FEED_MINIMUM = 10
 CARE_ENTRIES_MINIMUM = 6
-#: Today's board holds two overdue jobs and one urgent one (row 3).
-PENDING_MINIMUM = 3
+#: Today's board holds two overdue jobs and one urgent one (row 3): jobs a person entered on the task form
+#: (category ``custom``), told apart from the feed tasks the app lays out, which also crowd the same group.
+OVERDUE_JOBS = 2
+URGENT_JOBS = 1
+JOB_CATEGORY = "custom"
+PENDING_MINIMUM = OVERDUE_JOBS + URGENT_JOBS
 #: The parts rows 2 and 4 depend on, and the switch the passport read sits behind.
 HELD_UPDATE_HORSE = "held_update_horse"
 SALE_HORSE = "sale_horse"
@@ -107,9 +114,12 @@ SCREENS: Tuple[Screen, ...] = (
     )),
     Screen(3, "Task list with pending items", "today's tasks with two overdue and one urgent (data only)", (
         # The board puts an overdue job that is not critical, and a job that is due, in one group: the two
-        # overdue jobs and the urgent one are there all of the seeded day.
-        Read("barn_manager", "/tasks/today", at_least=(("groups.due_now", PENDING_MINIMUM),), at_today=True),
-        Read("barn_staff", "/tasks/today", at_least=(("groups.due_now", PENDING_MINIMUM),), at_today=True),
+        # overdue jobs and the urgent one are there all of the seeded day. Feed tasks share the group, so the
+        # jobs are looked for by what they are, not counted among everything due.
+        *(Read(role, "/tasks/today", at_today=True, matching=(
+            ("groups.due_now", (("category", JOB_CATEGORY), ("status", "overdue")), OVERDUE_JOBS),
+            ("groups.due_now", (("category", JOB_CATEGORY), ("priority", "critical")), URGENT_JOBS)))
+          for role in ("barn_manager", "barn_staff")),
     )),
     Screen(4, "Horse passport and ledger", "18 months of care, vaccinations, Coggins, farrier, vet visits, a sale in "
                                            "progress with its transfer step", (
@@ -217,6 +227,13 @@ def answer_problems(answer: Any, read: Read, where: str) -> List[str]:
         value = value_at(answer, path)
         if not isinstance(value, list) or len(value) < fewest:
             found.append(f"{where}: {path or 'the answer'} holds fewer than {fewest}")
+    for path, fields, fewest in read.matching:
+        value = value_at(answer, path)
+        entries = value if isinstance(value, list) else []
+        if sum(1 for entry in entries if isinstance(entry, dict)
+               and all(entry.get(field) == wanted for field, wanted in fields)) < fewest:
+            said = " and ".join(f"{field} {wanted}" for field, wanted in fields)
+            found.append(f"{where}: {path or 'the answer'} holds fewer than {fewest} with {said}")
     for path, wanted in read.equals:
         if value_at(answer, path) != wanted:
             found.append(f"{where}: {path or 'the answer'} is not {wanted}")

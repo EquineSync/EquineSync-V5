@@ -62,13 +62,17 @@ def test_every_horse_has_at_least_the_care_entries_the_screen_asks_for():
 
 
 def test_each_vet_day_is_the_anchor_less_whole_months_and_is_in_the_past(anchor, horses):
+    """Each piece of the calendar falls in the week before the anchor less its months, the same for every piece
+    of one horse, and horses at neighbouring places in the barn are seen on different days."""
     for index in range(horses):
         days = history.vet_days(anchor, index)
         assert [work for _, work in days] == list(history.VET_CALENDAR)
-        for day, work in days:
-            assert day == anchor.months_ago(work.months_back) - dt.timedelta(days=index % history.VET_DAYS)
-            assert day < anchor.day()
+        early = {(anchor.months_ago(work.months_back) - day).days for day, work in days}
+        assert len(early) == 1 and 0 <= early.pop() < history.VET_DAYS, f"horses[{index}]"
+        assert all(day < anchor.day() for day, _ in days)
         assert [day for day, _ in days] == sorted(day for day, _ in days)
+    firsts = {history.vet_days(anchor, index)[0][0] for index in range(min(horses, history.VET_DAYS))}
+    assert len(firsts) == min(horses, history.VET_DAYS)
 
 
 def test_the_oldest_vet_day_is_eighteen_months_back(anchor):
@@ -81,14 +85,19 @@ def test_the_oldest_vet_day_is_eighteen_months_back(anchor):
 # ---- the farrier's visits ---------------------------------------------------------------------------------
 
 def test_the_farrier_comes_every_cycle_back_to_the_start_of_the_history(anchor, horses):
-    earliest = anchor.offset_of(anchor.history_start())
+    """Every eight weeks, the earliest visit on or before the start of the history and less than a cycle before
+    it, so the farrier's history reaches as far back as the vet's. Horses at neighbouring places in the barn are
+    seen on different days."""
+    start = anchor.offset_of(anchor.history_start())
+    cycle = history.FARRIER_CYCLE_DAYS
     for index in range(horses):
         offsets = history.farrier_offsets(anchor, index)
-        assert offsets == sorted(offsets) and all(earliest <= offset < 0 for offset in offsets)
-        assert {later - earlier for earlier, later in zip(offsets, offsets[1:])} == {history.FARRIER_CYCLE_DAYS}
-        assert offsets[0] - history.FARRIER_CYCLE_DAYS < earliest, "the first visit is the first that fits"
-        assert offsets[-1] == -(history.FARRIER_FIRST_DAY_BACK
-                                + history.FARRIER_DAY_GAP * (index % history.FARRIER_DAYS_A_CYCLE))
+        assert offsets == sorted(offsets) and all(offset < 0 for offset in offsets)
+        assert {later - earlier for earlier, later in zip(offsets, offsets[1:])} == {cycle}
+        assert offsets[0] <= start < offsets[0] + cycle, f"horses[{index}]"
+        assert anchor.day(offsets[0]) <= anchor.months_ago(clock.HISTORY_MONTHS)
+    latest = {history.farrier_offsets(anchor, index)[-1] for index in range(history.FARRIER_DAYS_A_CYCLE)}
+    assert len(latest) == history.FARRIER_DAYS_A_CYCLE
 
 
 def test_the_next_farrier_day_is_one_cycle_after_the_latest_and_is_still_to_come(anchor, horses):
@@ -118,13 +127,14 @@ def test_a_horse_with_hooves_is_seen_as_often_as_the_cast_says(anchor, herd):
 def test_whatever_the_interval_the_latest_visit_is_past_and_the_next_is_still_to_come(anchor, horses):
     """From a week to the longest interval, for a horse at any place in the barn: the visits reach back to the
     start of the history, none is today, and the next one is after today, so nothing is seeded overdue."""
-    earliest = anchor.offset_of(anchor.history_start())
+    start = anchor.offset_of(anchor.history_start())
     for cycle in CYCLES:
         for index in range(min(horses, 2 * history.FARRIER_DAYS_A_CYCLE)):
             offsets = history.farrier_offsets(anchor, index, cycle)
-            assert offsets and offsets == sorted(offsets) and all(earliest <= offset < 0 for offset in offsets)
+            assert offsets and offsets == sorted(offsets) and all(offset < 0 for offset in offsets)
+            assert {later - earlier for earlier, later in zip(offsets, offsets[1:])} <= {cycle}
             assert -cycle < offsets[-1], "the latest visit is less than one interval back"
-            assert offsets[0] - cycle < earliest, "the first visit is the first that fits"
+            assert offsets[0] <= start < offsets[0] + cycle, "the history reaches its start, and no further"
             assert history.next_farrier_day(anchor, index, cycle) > anchor.day()
             assert history.next_farrier_day(anchor, index, cycle) == anchor.day(offsets[-1] + cycle)
 

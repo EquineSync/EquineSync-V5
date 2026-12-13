@@ -474,9 +474,13 @@ _KEY_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
 def _key_place(where: str, key: str, sheet: Mapping[str, Any]) -> str:
     """The place of a key the seed has no name for. The key is part of the
     place when it reads as one (lower-case letters, digits and underscores)
-    and holds no word of one of the file's own names; otherwise the place is
-    the object it sits in."""
-    if _KEY_NAME.fullmatch(key) and not set(re.findall(r"[^\W\d_]+", key)) & _name_words(sheet):
+    and holds no word of one of the file's own names, alone or run together
+    with other letters; otherwise the place is the object it sits in."""
+    words = _name_words(sheet)
+    # A name run together with other letters ("<name>note") is still a name: a word of two letters or more is
+    # looked for anywhere in the key, a single letter only as a word of its own.
+    if (_KEY_NAME.fullmatch(key) and not set(re.findall(r"[^\W\d_]+", key)) & words
+            and not any(word in key for word in words if len(word) > 1)):
         return f"{where}.{key}"
     return f"a key of {where}"
 
@@ -887,7 +891,7 @@ def check(sheet: Any) -> List[str]:
         for position, name in enumerate(horse.split(SKIT_HORSE_SEPARATOR)):
             if name.strip() not in names:
                 problems.append(f"{where}.horse names a horse that is not in horses (name {position + 1})")
-            elif part is not None and name not in parts.get(part, ()):
+            elif part is not None and name.strip() not in parts.get(part, ()):
                 # A moment that carries a part is about that part's horses and no others.
                 problems.append(f"{where}.horse names a horse that parts.{part} does not (name {position + 1})")
     return problems
@@ -912,20 +916,21 @@ def _check_parts(sheet: Mapping[str, Any], names: Mapping[str, int], keys: Mappi
         if name not in parts or parts[name] is None:
             continue
         value, where = parts[name], f"parts.{name}"
+        # A name is read without the spaces around it, as the horses' own names are.
         if part.kind == ONE_HORSE:
             if not isinstance(value, str):
                 problems.append(f"{where} is not one horse's name or null")
-            elif value not in names:
+            elif value.strip() not in names:
                 problems.append(f"{where} does not name a horse")
             else:
-                good[name] = (value,)
+                good[name] = (value.strip(),)
         elif part.kind == SEVERAL_HORSES:
             if not isinstance(value, list) or not all(isinstance(entry, str) for entry in value):
                 problems.append(f"{where} is not a list of horses' names or null")
                 continue
             seen: Dict[str, int] = {}
             wrong = False
-            for index, entry in enumerate(value):
+            for index, entry in enumerate(entry.strip() for entry in value):
                 if entry not in names:
                     problems.append(f"{where}[{index}] does not name a horse")
                     wrong = True
@@ -937,9 +942,9 @@ def _check_parts(sheet: Mapping[str, Any], names: Mapping[str, int], keys: Mappi
             if not wrong and len(value) < 2:
                 problems.append(f"{where} names fewer than two horses")
             elif not wrong:
-                good[name] = tuple(value)
+                good[name] = tuple(entry.strip() for entry in value)
         else:
-            if not isinstance(value, str) or value not in keys:
+            if not _key(value, keys):
                 problems.append(f"{where} does not name a person")
 
     # Horses kept apart are never together. Those the seed deals into the turnout paddocks (stalled, with no
@@ -949,7 +954,7 @@ def _check_parts(sheet: Mapping[str, Any], names: Mapping[str, int], keys: Mappi
     # so a part does not quietly override it: the two disagreeing stops the run.
     apart = good.get(KEPT_APART, ())
     where = f"parts.{KEPT_APART}"
-    living = {row.get("name"): row for row in horses if isinstance(row.get("name"), str)}
+    living = {row["name"].strip(): row for row in horses if isinstance(row.get("name"), str)}
     dealt = [name for name in apart if living.get(name, {}).get("lives_in") == layout.STALL
              and "turnout" not in living.get(name, {})]
     if len(dealt) > len(layout.PADDOCKS):
@@ -960,10 +965,10 @@ def _check_parts(sheet: Mapping[str, Any], names: Mapping[str, int], keys: Mappi
         row = living.get(name, {})
         if row.get("lives_in") != layout.STALL:
             place, times, lives = row.get("place"), TURNOUT_WHEN, True
-        elif isinstance(row.get("turnout"), Mapping):
-            place, times, lives = row["turnout"].get("place"), (row["turnout"].get("when"),), False
+        elif isinstance(row.get("turnout"), Mapping) and row["turnout"].get("when") in TURNOUT_WHEN:
+            place, times, lives = row["turnout"].get("place"), (row["turnout"]["when"],), False
         else:
-            continue
+            continue                  # no turnout, or one whose time of day is wrong (named where it is checked)
         if not isinstance(place, str):
             continue
         for other, other_place, other_times, other_lives in placed:
@@ -1028,7 +1033,8 @@ def build(sheet: Any) -> Cast:
         for row in sheet["skit_moments"])
     holds = tuple((row["stall"], _text(row.get("reason")) or "") for row in sheet["stalls_on_hold"])
     barn = sheet["barn"]
-    parts = tuple((part, tuple(value) if isinstance(value, list) else value)
+    parts = tuple((part, tuple(entry.strip() for entry in value) if isinstance(value, list)
+                   else value.strip() if isinstance(value, str) else value)
                   for part, value in (sheet.get("parts") or {}).items())
     return Cast(barn_name=barn["name"].strip(), second_barn_name=barn["second_barn"].strip(),
                 time_zone=barn["time_zone"], people=people, horses=horses, skit_moments=moments, holds=holds,

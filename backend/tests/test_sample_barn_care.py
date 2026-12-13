@@ -201,25 +201,32 @@ def test_the_reads_behind_the_feed_and_the_passport_hold_what_they_show(seeded):
 
 
 def test_every_horse_has_its_vet_work_on_the_anchors_days_back_to_the_start_of_the_history(seeded):
+    """What the app stored: the whole calendar for every horse, every day in the past, the oldest within a week
+    of eighteen months back, the first horse's on that day itself."""
     cast, anchor = seeded.first.cast, seeded.anchor
+    start = anchor.months_ago(clock.HISTORY_MONTHS)
     for index, horse in enumerate(cast.horses):
-        expected = sorted(day.isoformat() for day, _ in history.vet_days(anchor, index))
-        assert seeded.first.vet[horse.name] == expected, f"horses[{index}]"
-        assert len(expected) >= screens.CARE_ENTRIES_MINIMUM
-    first = seeded.first.vet[cast.horses[0].name][0]
-    assert first == anchor.history_start().isoformat() == anchor.months_ago(clock.HISTORY_MONTHS).isoformat()
+        stored = [dt.date.fromisoformat(day) for day in seeded.first.vet[horse.name]]
+        assert len(stored) == len(history.VET_CALENDAR) >= screens.CARE_ENTRIES_MINIMUM, f"horses[{index}]"
+        assert stored == sorted(stored) and all(day < anchor.day() for day in stored), f"horses[{index}]"
+        assert 0 <= (start - stored[0]).days < history.VET_DAYS, f"horses[{index}]"
+    assert seeded.first.vet[cast.horses[0].name][0] == start.isoformat() == anchor.history_start().isoformat()
 
 
 def test_every_horse_has_its_farrier_visits_on_the_anchors_days(seeded):
     """As often as the cast says for a horse with ``hooves``, every eight weeks for any other."""
     cast, anchor = seeded.first.cast, seeded.anchor
-    assert len({history.cycle_days(horse) for horse in cast.horses}) > 1, "the fixture has more than one interval"
+    start = anchor.months_ago(clock.HISTORY_MONTHS)
+    weeks = [horse.hooves.farrier_weeks if horse.hooves else 8 for horse in cast.horses]
+    assert len(set(weeks)) > 1, "the fixture has more than one interval"
     for index, horse in enumerate(cast.horses):
-        cycle = history.cycle_days(horse)
-        expected = [anchor.day(offset).isoformat() for offset in history.farrier_offsets(anchor, index, cycle)]
-        assert seeded.first.farrier[horse.name] == expected, f"horses[{index}]"
+        cycle = dt.timedelta(weeks=weeks[index])
+        stored = [dt.date.fromisoformat(day) for day in seeded.first.farrier[horse.name]]
+        assert stored and {later - earlier for earlier, later in zip(stored, stored[1:])} <= {cycle}, f"horses[{index}]"
+        assert stored[0] <= start < stored[0] + cycle, f"horses[{index}]: the history reaches eighteen months back"
+        assert anchor.day() - cycle < stored[-1] < anchor.day(), f"horses[{index}]"
         latest = seeded.first.visits[horse.name][-1]
-        assert latest["next_visit_due"] == history.next_farrier_day(anchor, index, cycle).isoformat()
+        assert latest["next_visit_due"] == (stored[-1] + cycle).isoformat(), f"horses[{index}]"
         assert latest["next_visit_due"] > anchor.day().isoformat(), "the next visit is still to come"
         assert all(not row.get("next_visit_due") for row in seeded.first.visits[horse.name][:-1])
 
@@ -322,6 +329,27 @@ def test_a_horse_that_lives_outdoors_is_written_about_by_its_place(seeded):
                   if row["horse_id"] == seeded.first.horse_ids[horse.name]]
         assert bodies and any(horse.place in body for body in bodies)
         assert not [body for body in bodies if "stall" in body.lower() or "paddock" in body.lower()]
+
+
+def test_a_horse_turned_out_at_night_is_written_about_as_one(seeded):
+    """An update says only what the barn's own records say: a horse stored with night turnout is not said to go
+    out in the morning or to be out in the sun, and a horse out by day is not said to go out after the evening
+    feed."""
+    by_day = ("this morning and came back", "after breakfast", "every day", "in the sun")
+    by_night = ("after the evening feed", "every night")
+    when = {row["id"]: row.get("turnout_schedule") for row in seeded.first.horses}
+    assert "night" in when.values() and "day" in when.values(), "the fixture has horses out by day and by night"
+    told = set()
+    for row in seeded.first.updates:
+        if when.get(row["horse_id"]) == "night":
+            assert not [words for words in by_day if words in row["body"]]
+            if any(words in row["body"] for words in by_night):
+                told.add(row["horse_id"])
+        elif when.get(row["horse_id"]) == "day":
+            assert not [words for words in by_night if words in row["body"]]
+    night = {horse_id for horse_id, schedule in when.items() if schedule == "night"}
+    written_about = {row["horse_id"] for row in seeded.first.updates} & night
+    assert written_about and told == written_about, "each horse out at night that is written about is told so"
 
 
 def test_the_horse_being_sold_is_listed_and_its_move_waits_for_the_second_barn(seeded):

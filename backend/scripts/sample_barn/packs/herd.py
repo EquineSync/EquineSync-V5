@@ -283,7 +283,8 @@ def build(run) -> None:
             if value is not None:
                 body[field] = value
         horse_id = horses[horse.name] = keeper.post("/horses", body)["id"]
-        run.made.setdefault("herd", {})[horse.name] = {"group": body.get("turnout_group"), "feed_plan": body["feed_plan"]}
+        run.made.setdefault("herd", {})[horse.name] = {"group": body.get("turnout_group"), "feed_plan": body["feed_plan"],
+                                                       "when": body.get("turnout_schedule")}
 
         if _settled(horse.sex):
             keeper.post(f"/horses/{horse_id}/corrections", {"reason": SEX_REASON, "updates": {"sex": horse.sex}})

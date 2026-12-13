@@ -17,7 +17,7 @@ import pytest
 
 from scripts.sample_barn import cast, layout, screens
 from scripts.sample_barn import run as running
-from scripts.sample_barn.packs import all_packs, herd, to_build, updates
+from scripts.sample_barn.packs import Switch, all_packs, herd, to_build, updates
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
 MARKER = "DO-NOT-ECHO-THIS-VALUE"
@@ -110,16 +110,30 @@ class _Untouchable:
         raise AssertionError(f"used before the cast's parts were checked: {name}")
 
 
-def test_a_part_is_asked_for_only_by_a_pack_that_will_be_built(sheet):
-    """A pack that is not built (its switch is off, or a pack it needs is) asks for nothing."""
-    built = {pack.NAME for pack in to_build({})}
+def _asked_for(sheet, env):
+    """The parts a run in ``env`` stops for when the file has no ``parts`` at all."""
     del sheet["parts"]
     try:
-        running.require_parts(cast.build(sheet), {})
-        missing = []
+        running.require_parts(cast.build(sheet), env)
+        return set()
     except cast.CastError as stopped:
-        missing = stopped.problems
-    assert len(missing) == len([part for part, entry in cast.PARTS.items() if entry.pack in built])
+        return {part for part in cast.PARTS if any(problem.startswith(f"parts.{part} is missing")
+                                                   for problem in stopped.problems)}
+
+
+def test_with_every_pack_that_uses_a_part_built_every_part_is_asked_for(sheet):
+    assert _asked_for(sheet, {}) == set(cast.PARTS)
+
+
+@pytest.mark.parametrize("owner", sorted({entry.pack for entry in cast.PARTS.values()}))
+def test_a_part_is_asked_for_only_by_a_pack_that_will_be_built(sheet, monkeypatch, owner):
+    """A pack that is not built (its switch is off, or a pack it needs is) asks for nothing; a pack still built
+    still asks. Here the pack's switch is made one that is off in the run's settings."""
+    pack = next(entry for entry in all_packs() if entry.NAME == owner)
+    monkeypatch.setattr(pack, "SWITCHES", (Switch("SAMPLE_BARN_TEST_FAMILY", "off_in_this_run"),))
+    built = {entry.NAME for entry in to_build({})}
+    assert owner not in built
+    assert _asked_for(sheet, {}) == {part for part, entry in cast.PARTS.items() if entry.pack in built}
 
 
 @pytest.mark.parametrize("part", sorted(cast.PARTS))
@@ -429,6 +443,19 @@ def test_an_update_about_a_horse_that_lives_outdoors_names_its_place_and_no_stal
         assert not [word for word in STALL_WORDS if word in body.lower()]
     assert any("{place}" in body for _, body in updates.OUTDOOR_UPDATES)
     assert updates.held_text(stalled) == updates.HELD_BODY
+
+
+def test_a_stalled_horse_out_at_night_gets_the_same_updates_said_for_the_night(sheet):
+    loaded = cast.build(sheet)
+    stalled = loaded.stalled()[0]
+    night = updates.texts(stalled, "night")
+    assert night is updates.NIGHT_UPDATES and updates.texts(stalled, "day") is updates.UPDATES
+    assert [kind for kind, _ in night] == [kind for kind, _ in updates.UPDATES]
+    for _, body in night:
+        assert not [words for words in ("this morning and came back", "after breakfast", "every day", "in the sun")
+                    if words in body]
+    said = [body for (_, body), (_, by_day) in zip(night, updates.UPDATES) if body != by_day]
+    assert said and all("{group}" in body or "night" in body or "stall" in body for body in said)
 
 
 def test_a_horse_gets_as_many_updates_wherever_it_lives(sheet):

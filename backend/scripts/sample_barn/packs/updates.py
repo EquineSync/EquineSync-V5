@@ -24,7 +24,7 @@ Where the cast leaves that part out, no update is held.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from scripts.sample_barn import layout, screens
 
@@ -57,6 +57,20 @@ UPDATES: Tuple[Tuple[str, str], ...] = (
     ("routine", "{name} was first to the gate at bringing-in time and walked in politely."),
     ("wellness", "Quiet day for {name}: ate well, drank well and dozed in the sun at the back of the paddock."),
 )
+
+#: The same, for a stalled horse turned out at night (out after the evening feed, in before the morning feed):
+#: each update that says when the horse is out says so for the night.
+_AT_NIGHT: Dict[int, Tuple[str, str]] = {
+    0: ("routine", "{name} went out with the {group} after the evening feed and came in relaxed this morning. "
+                   "Both meals eaten up."),
+    5: ("wellness", "{name} finished all the hay in the stall today and is drinking well. No change to the feed "
+                    "plan: {feed_plan}"),
+    6: ("routine", "Turnout for {name}: out with the {group} after the evening feed, in before breakfast."),
+    9: ("recap", "This week for {name}: turnout every night, two grooming sessions and a clean bill from the daily "
+                 "checks."),
+    11: ("wellness", "Quiet day for {name}: ate well, drank well and dozed in the stall through the afternoon."),
+}
+NIGHT_UPDATES: Tuple[Tuple[str, str], ...] = tuple(_AT_NIGHT.get(index, update) for index, update in enumerate(UPDATES))
 
 #: The same, for a horse that lives outdoors: ``{place}`` is the pasture or dry lot it lives in.
 OUTDOOR_UPDATES: Tuple[Tuple[str, str], ...] = (
@@ -98,9 +112,13 @@ def how_many(cast, horse, barn_owner_key: str) -> int:
     return min(len(texts(horse)), max(HORSE_MINIMUM, -(-FEED_MINIMUM // shared)))
 
 
-def texts(horse) -> Tuple[Tuple[str, str], ...]:
-    """What the barn writes about ``horse``, oldest first: by where it lives."""
-    return UPDATES if horse.lives_in == layout.STALL else OUTDOOR_UPDATES
+def texts(horse, when: Optional[str] = None) -> Tuple[Tuple[str, str], ...]:
+    """What the barn writes about ``horse``, oldest first: by where it lives,
+    and for a stalled horse by when it is out (``when``, the turnout schedule
+    the horse was stored with)."""
+    if horse.lives_in != layout.STALL:
+        return OUTDOOR_UPDATES
+    return NIGHT_UPDATES if when == "night" else UPDATES
 
 
 def held_text(horse) -> str:
@@ -124,7 +142,8 @@ def build(run) -> None:
     for horse in cast.horses:
         horse_id = run.made["horses"][horse.name]
         words = _words(run, horse)
-        for kind, body in texts(horse)[:how_many(cast, horse, run.made["lead"])]:
+        written = texts(horse, run.made["herd"][horse.name]["when"])
+        for kind, body in written[:how_many(cast, horse, run.made["lead"])]:
             update = keeper.post("/owner-updates", {"horse_id": horse_id, "kind": kind, "body": body.format(**words)})
             keeper.post(f"/owner-updates/{update['id']}/publish")
             counts[horse.name] = counts.get(horse.name, 0) + 1

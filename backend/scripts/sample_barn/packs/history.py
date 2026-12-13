@@ -152,18 +152,19 @@ def cycle_days(horse) -> int:
 
 def farrier_offsets(anchor, index: int, cycle: int = FARRIER_CYCLE_DAYS) -> List[int]:
     """The days (as offsets from the anchor, all in the past) the farrier saw
-    the horse at ``index``, oldest first, back to the start of the barn's
-    history, ``cycle`` days apart.
+    the horse at ``index``, oldest first, ``cycle`` days apart.
 
     The latest visit is the horse's farrier day, by its place in the barn,
     brought within one cycle of the anchor: so the next visit, a cycle after
-    the latest, is always still to come."""
+    the latest, is always still to come. The earliest is on or before the
+    start of the barn's history, less than a cycle before it, so the farrier
+    history reaches eighteen months back whatever the interval."""
     back = FARRIER_FIRST_DAY_BACK + FARRIER_DAY_GAP * (index % FARRIER_DAYS_A_CYCLE)
     latest = -(1 + (back - 1) % (cycle - 1))
-    earliest = anchor.offset_of(anchor.history_start())
+    start = anchor.offset_of(anchor.history_start())
     offsets = []
     offset = latest
-    while offset >= earliest:
+    while offset > start - cycle:
         offsets.append(offset)
         offset -= cycle
     return sorted(offsets)
