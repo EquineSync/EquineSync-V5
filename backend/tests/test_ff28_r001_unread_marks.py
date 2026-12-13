@@ -290,6 +290,22 @@ def test_the_staff_unread_read_is_served_by_an_index_on_who_a_message_names(clie
         .limit(message_unread.SCAN).explain()
     assert "COLLSCAN" not in json.dumps(plan["queryPlanner"]["winningPlan"], default=str)
     assert plan["executionStats"]["totalDocsExamined"] <= 2 * len(named)
+    # No plan the planner could pick reads the barn's every row: each index scan, winning or not, is bounded on the
+    # field that names the reader (review 1; a plan cached or picked by chance can't scan the whole barn).
+    def scans(stage):
+        if isinstance(stage, dict):
+            if stage.get("stage") == "IXSCAN":
+                yield stage
+            for value in stage.values():
+                yield from scans(value)
+        elif isinstance(stage, list):
+            for value in stage:
+                yield from scans(value)
+    candidates = [plan["queryPlanner"]["winningPlan"], *plan["queryPlanner"].get("rejectedPlans", [])]
+    for scan in (s for c in candidates for s in scans(c)):
+        bounds = scan["indexBounds"]
+        named_field = next(f for f in bounds if f in NAMED_BY)
+        assert bounds[named_field] != ["[MinKey, MaxKey]"], scan
 
 
 def test_nothing_is_built_until_an_unread_read_and_an_index_already_on_those_keys_is_kept(client, db, monkeypatch):
