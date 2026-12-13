@@ -4,6 +4,7 @@ is signed or resent for them. When the current version can't be read, that is sa
 
 Real Mongo; DocuSign HTTP is faked, through test_signer_copies' harness."""
 from core import agreement_texts as texts
+from core import docusign_envelopes as envelopes
 from core import guardian_envelopes as fanout
 from test_docusign_sending import AGREEMENT, ds, minor_setup, on_mongo, request_row, send  # noqa: F401
 from test_signer_copies import ON, REQUESTS, as_person, sent_text
@@ -38,17 +39,19 @@ def test_a_newer_version_is_named_and_the_copy_sent_is_still_what_is_shown(on_mo
         assert len(ds.created) == 1
         sent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         created, lookups = list(ds.created), list(ds.lookups)
+        # DocuSign's other outward calls, recorded from here on: a void, or the sign-in every call starts with.
+        voids, sign_ins = [], []
+        monkeypatch.setattr(envelopes, "void_envelope", lambda *a, **k: voids.append(a) or "voided")
+        monkeypatch.setattr(envelopes, "access_token", lambda *a, **k: sign_ins.append(a) or "token")
         await newer_version(db)
         for _ in range(2):   # read, and read again on reopening
             body = (await as_person(db, "owner", path=sent_text())).json()
             assert body["version"] == 1 and body["text"] == AGREEMENT
             assert body["current_version"] == 2 and body["newer_version_since_sent"] is True
-        # Nothing was resent or signed for them (the lead, #1701 comment 7667143793): the DocuSign fake made no envelope
-        # and looked none up, and the request is the one sent, its envelope and send record unchanged.
-        assert ds.created == created and ds.lookups == lookups
-        request = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
-        assert request == sent
-        assert request.get("status") not in {"signed", "completed"}
+        # Nothing was resent, voided or signed for them (the lead, #1701 comment 7667143793): DocuSign was asked
+        # nothing, and the request is the one sent, its status, envelope and send record unchanged.
+        assert ds.created == created and ds.lookups == lookups and voids == [] and sign_ins == []
+        assert await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0}) == sent
     on_mongo(scenario)
 
 

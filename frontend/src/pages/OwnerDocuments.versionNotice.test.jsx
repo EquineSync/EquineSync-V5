@@ -77,6 +77,14 @@ test("a guardian whose own copy is the one signed is told so", async () => {
     + "version is 4. The copy you were sent is the one you signed. Ask the sender if you need the current one.")).toBeInTheDocument();
 });
 
+// Only the reader's own copy says whether they signed it: a copy whose own status isn't given never borrows the
+// agreement's (a guardian whose copy was voided would be told they signed it). The route always gives it while on.
+test("a copy whose own status isn't given says nothing about having signed it", async () => {
+  await open({ ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: null }, "completed");
+  expect(screen.getByText(NO_SIGN)).toHaveAttribute("role", "status");
+  expect(screen.queryByText(/the one you signed/)).toBeNull();
+});
+
 test("a copy that is still current says so", async () => {
   await open({ ...COPY, current_version: 3, newer_version_since_sent: false, copy_status: "sent" });
   expect(screen.getByText(CURRENT)).toHaveAttribute("role", "status");
@@ -126,6 +134,19 @@ test("reopening checks again whether it is current, and the copy sent is still w
   expect(screen.queryByText(CURRENT)).toBeNull();
   expect(screen.getByLabelText("Agreement text").textContent).toBe(COPY.text);
   expect(toggleButton("Hide the agreement you were sent")).toHaveFocus();
+});
+
+// Their own copy's status can change while the page stays open (the agreement completes): each check says it anew.
+test("a check on reopening tells them anew whether the copy sent is the one they signed", async () => {
+  await open({ ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: "sent" });
+  expect(screen.getByText(CHANGED)).toHaveAttribute("role", "status");
+  await hide();
+  answer({ ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: "completed" });
+  await reopen();
+  expect(screen.getByText("A newer version of this agreement has been issued since your copy was sent. Your copy is version 3; "
+    + "the current version is 4. The copy you were sent is the one you signed. Ask the sender if you need the current one."))
+    .toHaveAttribute("role", "status");
+  expect(screen.queryByText(CHANGED)).toBeNull();
 });
 
 test("a check on reopening that fails says it couldn't be checked, never the earlier answer", async () => {
