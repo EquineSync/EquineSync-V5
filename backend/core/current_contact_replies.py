@@ -95,21 +95,16 @@ async def _untied(db, sender: Dict[str, Any], others: Iterable[Optional[str]], b
     # minor's); a guardian whose own age isn't on file is still one the rules add, and counts.
     brought = {guardian for uid, row in minors.items() if uid != me and uid not in left
                for guardian in row.get("guardian_user_ids") or []}
-    left -= {guardian for guardian in brought if not await _a_known_minor(db, guardian, minors, barn_id)}
+    left -= {guardian for guardian in brought & left if not await _a_known_minor(db, guardian, barn_id)}
     return left
 
 
-async def _a_known_minor(db, uid: str, minors: Dict[str, Dict[str, Any]], barn_id: str) -> bool:
-    """Whether this person is recorded as a minor. The minor rules fold some recorded minors into "unknown" (an account
-    saying unknown beside a 13-17 profile, a birthdate that can't be read), so for those each record is read on its own,
-    as core.leasee_grants does for "a known minor is no guardian". One the rules read as an adult isn't listed at all."""
+async def _a_known_minor(db, uid: str, barn_id: str) -> bool:
+    """Whether this person is recorded as a minor by any live age record. The minor rules read one record per person
+    and fold some into "unknown" (an account saying unknown beside a 13-17 profile, a birthdate that can't be read), or
+    read an adult record while another live one says minor, so each record is read on its own, as core.leasee_grants does
+    for "a known minor is no guardian" (an ended record says nothing)."""
     from core import leasee_grants
-    from core.minor_safety import MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNDER_13
-    row = minors.get(uid)
-    if row is None:
-        return False
-    if row.get("minor_status") in (MINOR_STATUS_UNDER_13, MINOR_STATUS_MINOR_13_TO_17):
-        return True
     return await leasee_grants._known_minor(db, uid, barn_id)
 
 

@@ -629,3 +629,50 @@ def test_untied_names_exactly_who_has_no_tie(on_mongo, switched):  # noqa: F811
         owner = next(u for u in seed["users"] if u["id"] == "owner-1")
         assert await untied(db, owner, {"teen-1", "aunt-1"}, BARN) == {"teen-1", "aunt-1"}
     on_mongo(scenario)
+
+
+# --- review 6 -------------------------------------------------------------------------------------------------------
+
+def test_a_guardian_recorded_as_a_minor_never_comes_along_even_when_the_rules_read_another_record_as_adult(on_mongo, switched):  # noqa: F811
+    """The minor rules read one age record per person (the account's linked profile first): here an adult profile, so
+    they don't list teen-1 at all. Another live record says 13 to 17, so teen-1 is still a recorded minor, and no
+    guardian who comes along."""
+    switched("message_corrections,current_contact_replies")
+
+    async def scenario(db, as_, seed, audits):
+        await co_own(db, "h-1", "kid-1")
+        await db.guardian_links.insert_one({"id": "gl-odd-teen", "barn_id": BARN, "student_profile_id": "sp-kid",
+                                            "guardian_user_id": "teen-1", "status": "active",
+                                            "authority_scopes": ["COMMUNICATION"], "version": 1})
+        await db.student_profiles.insert_one({"id": "sp-teen-adult", "barn_id": BARN, "minor_status": "adult",
+                                              "birthdate": "1990-01-01"})
+        await db.users.update_one({"id": "teen-1"}, {"$set": {"student_profile_id": "sp-teen-adult"}})
+        from core import minor_communication
+        assert await minor_communication.resolve_minor_recipients(db, barn_id=BARN, user_ids=["teen-1"]) == []
+        from core.current_contact_replies import untied
+        owner = next(u for u in seed["users"] if u["id"] == "owner-1")
+        assert await untied(db, owner, {"teen-1", "kid-1"}, BARN) == {"teen-1"}
+    on_mongo(scenario)
+
+
+
+def test_a_guardian_already_tied_is_not_read_again(on_mongo, switched, monkeypatch):  # noqa: F811
+    """Only a guardian who still needs the minor's tie is checked for a minor record: one already tied (here a co-owner)
+    costs no reads, and so no failure of them."""
+    switched("message_corrections,current_contact_replies")
+    from core import leasee_grants
+    real, read = leasee_grants._known_minor, []
+
+    async def counted(db, uid, barn_id):
+        read.append(uid)
+        return await real(db, uid, barn_id)
+    monkeypatch.setattr(leasee_grants, "_known_minor", counted)
+
+    async def scenario(db, as_, seed, audits):
+        await co_own(db, "h-1", "kid-1")
+        await co_own(db, "h-1", "mom-1")
+        from core.current_contact_replies import untied
+        owner = next(u for u in seed["users"] if u["id"] == "owner-1")
+        assert await untied(db, owner, {"kid-1", "mom-1"}, BARN) == set()
+        assert read == []
+    on_mongo(scenario)
