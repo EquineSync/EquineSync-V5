@@ -37,7 +37,9 @@ function InboxWorkspace({ user, barn, view }) {
       const { data } = await api.get("/messages/inbox", { ...request, params: { limit: 25, ...(view ? { view } : {}), ...(cursor ? { cursor } : {}) } });
       const result = currentInbox(data, barn);
       if (epoch !== listEpoch.current) return;
-      setList(old => ({ ...result, items: cursor ? [...new Map([...old.items, ...result.items].map(item => [item.conversation_id, item])).values()] : result.items, error: "" }));
+      // FF-28-R001 Unread: Mark all as read keeps the first page's read time, the list as first read.
+      setList(old => ({ ...result, items: cursor ? [...new Map([...old.items, ...result.items].map(item => [item.conversation_id, item])).values()] : result.items, error: "",
+        unread_as_of: cursor ? old.unread_as_of : result.unread_as_of }));
     } catch (e) {
       if (epoch !== listEpoch.current) return;
       // FF-28-R001 Unread: a 404 for Unread means it isn't offered now (a switch went off), not that access was lost.
@@ -67,7 +69,7 @@ function InboxWorkspace({ user, barn, view }) {
         {/* FF-28-R001 Unread, section 2 of #1701 comment 7667143793: offered while the list shows something, or has older
             conversations still to check. */}
         {view === "unread" && <MarkAllRead request={request} show={list.items.length > 0 || (list.state === "partial_page" && Boolean(list.next_cursor))}
-          onMarked={() => load()} focusAfter={listHeading} />}
+          asOf={list.unread_as_of} onMarked={() => load()} focusAfter={listHeading} />}
         {list.state === "loading" && <p role="status">Loading Messages…</p>}
         {/* FF-28-R001 Unread: on the page before any answer, so a 404 is announced; no Retry, which can't change it. */}
         {view === "unread" && <p role="status" className="empty:hidden">{list.state === "unavailable" ? "Unread messages aren't available now. Open All messages from the menu." : ""}</p>}

@@ -8,19 +8,23 @@ guardian_user_ids, never its sender) and they have no open of its current wordin
 message to a role or to the whole barn names no one, so it is never Unread; it stays in All.
 
 Mark all as read (#1701 comment 7667143793, section 2): POST /messages/unread/mark-all-read keeps one time per reader and
-barn (``message_read_marks``), the server's time of the click, moved only forward. A message whose current wording was
-sent at or before it is not unread: its created_at, or its corrected_at once corrected, so a correction made after the
-mark is unread again. A message whose time can't be read is taken out by any mark. Marking records no open and changes
-no message.
+barn (``message_read_marks``), moved only forward: when the Unread list the reader was looking at was read, as that list
+said it (``unread_as_of`` in the participant inbox, the ``X-Unread-As-Of`` header on the staff list), and never later
+than now. So a message that lands after that read stays unread. A message whose current wording was sent at or before
+the mark is not unread: its created_at, or its corrected_at once corrected, so a correction made after the mark is
+unread again. A message whose time can't be read is taken out by any mark. Marking records no open and changes no
+message. While either switch is off the route answers 404 before sign-in and the facility gate (server.py).
 """
+import asyncio
 import hashlib
 import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set
 
-from fastapi import Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, StrictStr
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
@@ -37,10 +41,24 @@ MARKS = "message_read_marks"
 PRIVATE = {"Cache-Control": "no-store, private"}
 UNCHECKED = "Unread messages couldn't be checked. Try again."
 UNMARKED = "Messages couldn't be marked as read. Try again."
+AS_OF_HEADER = "X-Unread-As-Of"
+AS_OF_MAX = 64
+
+
+def read_time() -> str:
+    """Now, as a list read as Unread says when it was read (ISO with microseconds, the form a mark is kept in)."""
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def enabled() -> bool:
     return comms_features.enabled(comms_features.MESSAGES_NAVIGATION) and comms_features.enabled(comms_features.OPENED_STATE)
+
+
+def switched_on() -> None:
+    """The mark route's first dependency: with either switch off it is not found, before sign-in and the facility gate,
+    with the same answer as a path that isn't there (as core/message_opens)."""
+    if not enabled():
+        raise HTTPException(404, "Not Found")
 
 
 def wanted(view) -> bool:
@@ -57,11 +75,16 @@ def wanted(view) -> bool:
     return True
 
 
-def addressed_clause(user_id: str) -> Dict[str, Any]:
-    """The messages that name `user_id` and that they didn't send: Unread's rows, before the opened record is read. The
-    staff list adds it to its query, so its 500-row cap counts only these."""
-    return {"$and": [{"$or": [{"to_user_id": user_id}, {"participant_user_ids": user_id}, {"guardian_user_ids": user_id}]},
-                     {"from_user_id": {"$ne": user_id}}]}
+NAMED_BY = ("to_user_id", "participant_user_ids", "guardian_user_ids")
+
+
+def addressed(query: Dict[str, Any], user_id: str) -> Dict[str, Any]:
+    """``query``'s rows that name ``user_id`` and that they didn't send: Unread's rows, before the opened record is read.
+    One branch per way a message names someone, each holding the whole of ``query`` (its barn among it), so each is
+    served by its own index (INDEXES) and no plan reads every row of the barn. The staff list reads it as its query, so
+    its 500-row cap counts only these."""
+    rest = {"$and": [query, {"from_user_id": {"$ne": user_id}}]}
+    return {"$or": [{"$and": [rest, {field: user_id}]} for field in NAMED_BY]}
 
 
 async def _opened(db, keys: List[str]) -> Set[str]:
@@ -123,12 +146,13 @@ async def _keep_mark(db, barn_id: Any, user_id: str, through: str) -> Dict[str, 
                 raise
 
 
-async def mark_all_read(db, barn_id: Any, user_id: str) -> str:
-    """Keeps now as this reader's mark in this barn, unless a later one is kept already. Returns the time kept. ISO with
-    microseconds always, so $max on the stored strings orders them as times."""
-    now = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+async def mark_all_read(db, barn_id: Any, user_id: str, as_of: datetime) -> str:
+    """Keeps ``as_of`` (when the list was read), or now if that is later, as this reader's mark in this barn, unless a
+    later one is kept already. Returns the time kept. ISO with microseconds always, so $max on the stored strings orders
+    them as times."""
+    through = min(as_of, datetime.now(timezone.utc)).isoformat(timespec="microseconds")
     try:
-        kept = await _keep_mark(db, barn_id, user_id, now)
+        kept = await _keep_mark(db, barn_id, user_id, through)
     except PyMongoError:
         raise HTTPException(503, UNMARKED, headers=PRIVATE) from None
     return kept["through"]
@@ -163,11 +187,12 @@ async def unread_ids(db, barn_id: Any, user_id: str, rows: Iterable[Dict[str, An
 # find them: past that, the oldest named rows are not read.
 LIMIT, SCAN = 500, 10000
 
-# The staff read finds the rows that name the reader (addressed_clause) through these, one per way a message names
-# someone, each in the list's order. Built on the first Unread read while the switches are on, once per database.
-INDEXES = [[("barn_id", 1), (field, 1), ("created_at", -1)]
-           for field in ("to_user_id", "participant_user_ids", "guardian_user_ids")]
+# The staff read finds the rows that name the reader (addressed) through these, one per way a message names
+# someone, each in the list's order. Started by the first staff Unread read while the switches are on, beside it (no
+# read waits for a build), once per database in this process.
+INDEXES = [[("barn_id", 1), (field, 1), ("created_at", -1)] for field in NAMED_BY]
 _indexed: set = set()
+_building: Dict[str, Any] = {}
 
 
 async def _ensure_index_on_keys(collection, keys) -> None:
@@ -175,18 +200,29 @@ async def _ensure_index_on_keys(collection, keys) -> None:
     await ensure(collection, keys)
 
 
-async def ensure_indexes(db) -> None:
-    """Each index is made only where none on the same keys exists under any name (core/lifespan). One that can't be
-    built costs only speed: it is logged, and tried again on the next Unread read."""
+async def _build(db) -> None:
+    """Each index is made only where none on the same keys exists under any name (core/lifespan), each on its own. One
+    that can't be built costs only speed: it is logged, the others are still built, and the next staff Unread read
+    tries again."""
+    built = True
+    for keys in INDEXES:
+        try:
+            await _ensure_index_on_keys(db.messages, keys)
+        except Exception:   # noqa: BLE001 - a build never takes a read down
+            built = False
+            logger.exception("Unread: the index on %s couldn't be built", keys[1][0])
+    if built:
+        _indexed.add(db.name)
+
+
+def ensure_indexes(db) -> None:
+    """Starts the build beside the read, once at a time per database; the read never waits for it."""
     if db.name in _indexed:
         return
-    try:
-        for keys in INDEXES:
-            await _ensure_index_on_keys(db.messages, keys)
-    except PyMongoError:
-        logger.exception("Unread: the index on who a message names couldn't be built")
+    running = _building.get(db.name)
+    if running is not None and not running.done():
         return
-    _indexed.add(db.name)
+    _building[db.name] = asyncio.get_running_loop().create_task(_build(db))
 
 
 async def staff_unread_rows(db, query: Dict[str, Any], barn_id: Any, user_id: str) -> List[Dict[str, Any]]:
@@ -194,7 +230,7 @@ async def staff_unread_rows(db, query: Dict[str, Any], barn_id: Any, user_id: st
     deciding fields are read (at most SCAN rows), the opened record is checked a thousand at a time until LIMIT unread
     are found, and only those rows are then read in full. So rows already opened never fill the list's cap in place of
     older unread ones. Rows the reader's mark covers are dropped before the opened record is read."""
-    await ensure_indexes(db)
+    ensure_indexes(db)
     mark = await read_mark(db, barn_id, user_id)
     try:
         named = await db.messages.find(query, FIELDS).sort([("created_at", -1)]).limit(SCAN).to_list(SCAN)
@@ -224,35 +260,75 @@ async def _replies(db, barn_id: Any, root_ids: List[Any]) -> List[Dict[str, Any]
                                   {**FIELDS, "inbox_root_id": 1}).to_list(None)
 
 
-async def unread_conversations(db, barn_id: Any, user_id: str, roots: List[Dict[str, Any]]) -> Set[Any]:
+async def unread_conversations(db, barn_id: Any, user_id: str, roots: List[Dict[str, Any]],
+                               mark: Optional[datetime] = None) -> Set[Any]:
     """The ids, among a page of participant inbox `roots`, of conversations that are unread: the root or any reply it
-    shows (participant_replies.children: marked, under this root). Three reads for the whole page, never one per
-    conversation: the reader's mark, the replies, and the opened record."""
+    shows (participant_replies.children: marked, under this root). Two reads for the whole page, never one per
+    conversation: the replies, and the opened record. `mark` is the reader's Mark all as read time (read once by the
+    route)."""
     if not roots:
         return set()
-    mark = await read_mark(db, barn_id, user_id)
     root_ids = [root.get("id") for root in roots]
     try:
         replies = await _replies(db, barn_id, root_ids)
     except PyMongoError:
         raise HTTPException(503, UNCHECKED) from None
     unread = await unread_ids(db, barn_id, user_id, [*roots, *replies], mark)
-    wanted = set(root_ids)
     found = {root.get("id") for root in roots if root.get("id") in unread}
-    found |= {reply.get("inbox_root_id") for reply in replies
-              if reply.get("id") in unread and reply.get("inbox_root_id") in wanted}
+    found |= {reply.get("inbox_root_id") for reply in replies if reply.get("id") in unread}   # replies of this page only
     return found
 
 
-def register_routes(router, db, get_current_user) -> None:
+# Past this many, the conversations a mark leaves open are not named to the inbox's query; it pages over every row, as
+# without a mark (review 1 of section 2).
+CANDIDATES_MAX = 5000
+
+
+async def conversations_after(db, barn_id: Any, user_id: str, mark: datetime) -> Optional[List[Any]]:
+    """After a mark, the conversations that may still be unread: those with a message naming the reader whose wording
+    may have been sent after it (created or corrected from the day before the mark on: the bound only narrows, and the
+    exact time is decided per row in unread_ids), or whose time isn't a string. The inbox reads only these, so a long
+    history all marked reads as nothing unread rather than page after page of none. None past CANDIDATES_MAX."""
+    from datetime import timedelta
+    from core.participant_replies import MARKER   # call time: harnesses stub other core modules
+    bound = (mark - timedelta(days=1)).date().isoformat()
+    query = addressed({"$and": [{"barn_id": barn_id},
+                                {"$or": [{"created_at": {"$gte": bound}}, {"corrected_at": {"$gte": bound}},
+                                         {"created_at": {"$not": {"$type": "string"}}}]}]}, user_id)
+    try:
+        rows = await db.messages.find(query, {"_id": 0, "id": 1, "inbox_root_id": 1, MARKER: 1}) \
+            .to_list(CANDIDATES_MAX + 1)
+    except PyMongoError:
+        raise HTTPException(503, UNCHECKED) from None
+    if len(rows) > CANDIDATES_MAX:
+        return None
+    return sorted({row.get("inbox_root_id") if row.get(MARKER) else row.get("id") for row in rows} - {None}, key=str)
+
+
+class MarkIn(BaseModel):
+    as_of: StrictStr
+
+
+def _as_of(value: str) -> datetime:
+    when = _instant(value) if len(value) <= AS_OF_MAX else None
+    if when is None:
+        raise HTTPException(422, "Say when the Unread list was read (as_of, as the list gave it).", headers=PRIVATE)
+    return when
+
+
+def build_router(*, db, get_current_user) -> APIRouter:
+    """Mark all as read. server.py mounts it with switched_on ahead of the facility gate; the router reads the switch
+    too, so it is 404 wherever it is mounted."""
+    from core.contact_block_routes import _AnyMethod   # every method, so none is answered 405 naming POST
+    router = APIRouter(tags=["messages"], dependencies=[Depends(switched_on)], include_in_schema=enabled())
+
     @router.post("/messages/unread/mark-all-read")
-    async def mark_all_messages_read(user=Depends(get_current_user)):
-        """Mark all as read, for the reader's own Unread in the barn it is read in: the participant inbox's facility,
-        or the staff list's barn. Same switches as Unread, same readers as GET /messages/views."""
-        if not enabled():
-            raise HTTPException(404, "Not found")
+    async def mark_all_messages_read(body: MarkIn, user=Depends(get_current_user)):
+        """For the reader's own Unread in the barn it is read in: the participant inbox's facility, or the staff list's
+        barn. Same readers as GET /messages/views. ``as_of``: when the list they were looking at was read."""
         from core.participant_inbox import PARTICIPANT_ROLES, current_context   # call time, as the inbox is
         from core.tenancy import resolve_barn_id
+        as_of = _as_of(body.as_of)
         role = barn_scope.role_of(user)
         if role in PARTICIPANT_ROLES:
             context = await current_context(db, user)
@@ -263,5 +339,11 @@ def register_routes(router, db, get_current_user) -> None:
             barn_id = resolve_barn_id(user)
         else:
             raise HTTPException(403, "Messages are not part of this account.", headers=PRIVATE)
-        through = await mark_all_read(db, barn_id, user["id"])
+        through = await mark_all_read(db, barn_id, user["id"], as_of)
         return JSONResponse({"marked_through": through}, headers=PRIVATE)
+
+    async def no_such_route():
+        raise HTTPException(404, "Not Found")
+    for path in ("/messages/unread/mark-all-read", "/messages/unread/mark-all-read/{rest:path}"):
+        router.add_api_route(path, no_such_route, methods=["GET"], include_in_schema=False, route_class_override=_AnyMethod)
+    return router

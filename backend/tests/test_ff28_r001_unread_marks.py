@@ -12,7 +12,7 @@ Run on a real MongoDB through the real app.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from pymongo.errors import PyMongoError
@@ -24,11 +24,25 @@ from test_ff28_r001_unread import OWNER, TRAINER, db, ids, inbox, open_, run, st
 RIDER = ("rider", "rider")
 MANAGER = ("manager", "barn_manager")
 MARK = "/api/messages/unread/mark-all-read"
+NOW = "2026-12-13T12:00:00+00:00"
 NAMED_BY = ("to_user_id", "participant_user_ids", "guardian_user_ids")
 
 
-def mark_all(client, actor=OWNER):
-    response = client.post(MARK, headers=headers(*actor))
+PARTICIPANTS = {"horse_owner", "rider", "parent"}
+
+
+def read_at(client, actor=OWNER):
+    """When the reader's Unread list was read, as that list says it (review 1: a mark covers only what that read could
+    show): the participant inbox in its body, the staff list in a header."""
+    if actor[1] in PARTICIPANTS:
+        return inbox(client, actor, view="unread")["unread_as_of"]
+    response = client.get("/api/messages", headers=headers(*actor), params={"view": "unread"})
+    assert response.status_code == 200, response.text
+    return response.headers["x-unread-as-of"]
+
+
+def mark_all(client, actor=OWNER, as_of=None):
+    response = client.post(MARK, headers=headers(*actor), json={"as_of": as_of or read_at(client, actor)})
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "no-store, private"
     return response.json()["marked_through"]
@@ -136,7 +150,12 @@ def test_staff_mark_all_as_read(client, db):
 def test_mark_all_as_read_is_not_found_unless_both_switches_are_on(client, db, monkeypatch, switches):
     monkeypatch.setenv("COMMS_FEATURES", switches)
     for actor in (OWNER, TRAINER):
-        assert client.post(MARK, headers=headers(*actor)).status_code == 404
+        assert client.post(MARK, headers=headers(*actor), json={"as_of": NOW}).status_code == 404
+    # Off, nothing there answers but 404: not signed in, another method, or a facility that is unavailable (review 1).
+    assert client.post(MARK, json={"as_of": NOW}).status_code == 404
+    assert client.get(MARK, headers=headers(*OWNER)).status_code == 404
+    db.barns.update_one({"id": BARN}, {"$set": {"status": "disabled"}})
+    assert client.post(MARK, headers=headers(*OWNER), json={"as_of": NOW}).status_code == 404
     assert db.message_read_marks.count_documents({}) == 0
 
 
@@ -145,7 +164,7 @@ def test_only_someone_who_reads_messages_can_mark_them(client, db):
                          "email": "farrier@example.invalid", "email_verified": True, "account_status": "active",
                          "role_status": "active", "minor_status": "adult"})
     membership(db, "farrier", "farrier")
-    assert client.post(MARK, headers=headers("farrier", "farrier")).status_code == 403
+    assert client.post(MARK, headers=headers("farrier", "farrier"), json={"as_of": NOW}).status_code == 403
     assert db.message_read_marks.count_documents({}) == 0
 
 
@@ -155,7 +174,7 @@ def test_a_participant_with_no_facility_is_told_to_choose_one(client, db):
     db.account_memberships.insert_one({"id": "private-owner", "user_id": "owner", "account_id": "personal-owner",
                                        "account_type": "individual_owner", "barn_id": None, "role": "horse_owner",
                                        "membership_status": "active"})
-    response = client.post(MARK, headers={"Authorization": headers(*OWNER)["Authorization"]})
+    response = client.post(MARK, headers={"Authorization": headers(*OWNER)["Authorization"]}, json={"as_of": NOW})
     assert response.status_code == 409, response.text
     assert db.message_read_marks.count_documents({}) == 0
 
@@ -164,7 +183,7 @@ def test_a_mark_that_cant_be_kept_is_said(client, db, monkeypatch):
     async def broken(*_args, **_kwargs):
         raise PyMongoError("synthetic")
     monkeypatch.setattr(message_unread, "_keep_mark", broken)
-    response = client.post(MARK, headers=headers(*OWNER))
+    response = client.post(MARK, headers=headers(*OWNER), json={"as_of": NOW})
     assert response.status_code == 503
     assert response.json()["detail"] == "Messages couldn't be marked as read. Try again."
     assert ids(inbox(client, view="unread")) == ["incoming-owner"]
@@ -215,11 +234,33 @@ def test_a_page_with_nothing_on_it_reads_nothing(db, mongo_url, monkeypatch):
 
 # --- the staff read's index ---------------------------------------------------------------------------------------------
 
+def wait_for_indexes(db, count, seconds=10):
+    """The named indexes, once `count` of them exist: they are built in the background."""
+    import time
+    deadline = time.monotonic() + seconds
+    while True:
+        built = [info for name, info in db.messages.index_information().items()
+                 if name != "_id_" and any(field in NAMED_BY for field, _ in info["key"])]
+        if len(built) >= count or time.monotonic() > deadline:
+            return built
+        time.sleep(0.05)
+
+
+def wait_until_built(db, seconds=15):
+    """Until the background build has finished every index (a build still running can be listed already)."""
+    import time
+    deadline = time.monotonic() + seconds
+    while db.name not in message_unread._indexed:
+        assert time.monotonic() < deadline, "the Unread indexes weren't built"
+        time.sleep(0.05)
+
+
 def _drop_named_indexes(db, monkeypatch):
     for name, info in db.messages.index_information().items():
         if name != "_id_" and any(field in NAMED_BY for field, _ in info["key"]):
             db.messages.drop_index(name)
     monkeypatch.setattr(message_unread, "_indexed", set())
+    monkeypatch.setattr(message_unread, "_building", {})
 
 
 @pytest.mark.parametrize("actor", [MANAGER, TRAINER])
@@ -239,6 +280,7 @@ def test_the_staff_unread_read_is_served_by_an_index_on_who_a_message_names(clie
         return await real(adb, query, *args)
     monkeypatch.setattr(message_unread, "staff_unread_rows", capture)
     assert sorted(staff(client, actor, view="unread")) == sorted(r["id"] for r in named)
+    wait_until_built(db)
     plan = db.messages.find(seen["query"], {**message_unread.FIELDS}).sort([("created_at", -1)]) \
         .limit(message_unread.SCAN).explain()
     assert "COLLSCAN" not in json.dumps(plan["queryPlanner"]["winningPlan"], default=str)
@@ -252,6 +294,7 @@ def test_nothing_is_built_until_an_unread_read_and_an_index_already_on_those_key
     assert set(db.messages.index_information()) == {"_id_"}
     db.messages.create_index([("barn_id", 1), ("to_user_id", 1), ("created_at", -1)], name="made_by_hand")
     staff(client, view="unread")
+    wait_until_built(db)
     names = set(db.messages.index_information())
     assert "made_by_hand" in names and len(names) == 4
 
@@ -264,4 +307,105 @@ def test_an_index_that_cant_be_built_never_takes_unread_down(client, db, monkeyp
     monkeypatch.setattr(message_unread, "_ensure_index_on_keys", broken)
     db.messages.insert_one(row("to-trainer", "trainer", from_user_id="owner", created_at="2026-10-04T09:00:00+00:00"))
     assert staff(client, view="unread") == ["to-trainer"]
-    assert message_unread._indexed == set()
+    import time
+    time.sleep(0.3)                                  # the build runs beside the read
+    assert message_unread._indexed == set()          # not built, so the next Unread read tries again
+
+
+# --- review 1 ---------------------------------------------------------------------------------------------------------
+
+def test_a_message_that_lands_after_the_list_was_read_is_still_unread_after_marking(client, db):
+    as_of = read_at(client)
+    db.messages.insert_one(row("late", "owner", created_at=datetime.now(timezone.utc).isoformat()))
+    mark_all(client, as_of=as_of)
+    assert ids(inbox(client, view="unread")) == ["late"]
+
+
+def test_on_the_staff_list_too_a_message_after_its_read_is_still_unread(client, db):
+    as_of = read_at(client, TRAINER)
+    db.messages.insert_one(row("late", "trainer", from_user_id="owner", created_at=datetime.now(timezone.utc).isoformat()))
+    mark_all(client, TRAINER, as_of=as_of)
+    assert staff(client, view="unread") == ["late"]
+
+
+def test_a_read_time_later_than_now_is_kept_as_now(client, db):
+    through = mark_all(client, as_of="2099-01-01T00:00:00+00:00")
+    assert through < "2099" and datetime.fromisoformat(through) <= datetime.now(timezone.utc)
+
+
+@pytest.mark.parametrize("body", [{}, {"as_of": None}, {"as_of": "yesterday"}, {"as_of": 5}, {"as_of": "x" * 100}])
+def test_a_mark_names_when_its_list_was_read_or_is_refused(client, db, body):
+    response = client.post(MARK, headers=headers(*OWNER), json=body)
+    assert response.status_code == 422, response.text
+    assert db.message_read_marks.count_documents({}) == 0
+
+
+def test_the_lists_say_when_they_were_read_only_when_read_as_unread(client, db):
+    before = datetime.now(timezone.utc)
+    shown = datetime.fromisoformat(inbox(client, view="unread")["unread_as_of"])
+    assert before <= shown <= datetime.now(timezone.utc)
+    assert "unread_as_of" not in inbox(client)
+    plain = client.get("/api/messages", headers=headers(*TRAINER))
+    assert "x-unread-as-of" not in plain.headers
+
+
+def test_the_read_time_header_is_one_a_browser_on_another_origin_can_read(client, db):
+    from server import app
+    from starlette.middleware.cors import CORSMiddleware
+    [cors] = [m for m in app.user_middleware if m.cls is CORSMiddleware]
+    assert "X-Unread-As-Of" in cors.kwargs["expose_headers"]
+
+
+def test_after_a_mark_a_long_history_reads_as_nothing_unread_not_check_older(client, db):
+    db.messages.insert_many([row(f"old-{n:03d}", "owner", created_at=f"2026-09-{1 + n // 60:02d}T{n % 24:02d}:{n % 60:02d}:00+00:00")
+                             for n in range(250)])
+    mark_all(client)
+    body = inbox(client, view="unread")
+    assert body["items"] == [] and body["state"] == "empty" and body["next_cursor"] is None
+    db.messages.insert_one(row("new", "owner", created_at=datetime.now(timezone.utc).isoformat()))
+    body = inbox(client, view="unread")
+    assert ids(body) == ["new"] and body["next_cursor"] is None
+
+
+def test_after_a_mark_an_old_conversation_with_a_new_correction_or_reply_still_shows(client, db, mongo_url):
+    db.messages.insert_many([row(f"old-{n:03d}", "owner", created_at=f"2026-09-01T{n // 60:02d}:{n % 60:02d}:00+00:00")
+                             for n in range(150)])
+    through = mark_all(client)
+    db.messages.update_one({"id": "old-003"}, {"$set": {"correction_version": 2, "corrected_at": shifted(through, seconds=1)}})
+    assert ids(inbox(client, view="unread")) == ["old-003"]
+
+
+def test_a_mark_is_read_for_the_staff_lists_own_barn(client, db):
+    db.messages.insert_one(row("to-trainer", "trainer", from_user_id="owner", created_at="2026-10-04T09:00:00+00:00"))
+    keep_mark(db, "trainer", "2099-01-01T00:00:00.000000+00:00", barn="other-barn")
+    assert staff(client, view="unread") == ["to-trainer"]
+    keep_mark(db, "trainer", "2099-01-01T00:00:00.000000+00:00")
+    assert staff(client, view="unread") == []
+
+
+def test_an_unread_read_never_waits_for_the_index_to_be_built(client, db, monkeypatch):
+    import time
+    _drop_named_indexes(db, monkeypatch)
+
+    async def slow(*_args, **_kwargs):
+        import asyncio
+        await asyncio.sleep(3)
+    monkeypatch.setattr(message_unread, "_ensure_index_on_keys", slow)
+    db.messages.insert_one(row("to-trainer", "trainer", from_user_id="owner", created_at="2026-10-04T09:00:00+00:00"))
+    started = time.monotonic()
+    assert staff(client, view="unread") == ["to-trainer"]
+    assert time.monotonic() - started < 2
+
+
+def test_one_index_that_cant_be_built_never_stops_the_others(client, db, monkeypatch):
+    _drop_named_indexes(db, monkeypatch)
+    real = message_unread._ensure_index_on_keys
+
+    async def first_fails(collection, keys):
+        if keys[1][0] == "to_user_id":
+            raise PyMongoError("synthetic")
+        await real(collection, keys)
+    monkeypatch.setattr(message_unread, "_ensure_index_on_keys", first_fails)
+    staff(client, view="unread")
+    built = wait_for_indexes(db, 2)
+    assert {next(f for f, _ in info["key"] if f in NAMED_BY) for info in built} == {"participant_user_ids", "guardian_user_ids"}

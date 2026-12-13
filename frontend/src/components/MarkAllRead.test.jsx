@@ -10,12 +10,13 @@ import MarkAllRead from "./MarkAllRead";
 
 const REQUEST = { _expectedUser: "owner", _expectedBarn: "barn" };
 const MARKED = "Everything sent to you so far is marked as read.";
+const AS_OF = "2026-12-13T15:00:00.000000+00:00";
 
 function Page({ show = true, onMarked = () => {} }) {
   const heading = useRef(null);
   return (<div>
     <h2 ref={heading} tabIndex={-1}>Conversations</h2>
-    <MarkAllRead request={REQUEST} show={show} onMarked={onMarked} focusAfter={heading} />
+    <MarkAllRead request={REQUEST} show={show} asOf={AS_OF} onMarked={onMarked} focusAfter={heading} />
   </div>);
 }
 
@@ -28,7 +29,7 @@ test("it keeps the mark for this reader and barn, reads the list again, and says
   fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
   expect(await screen.findByText(MARKED)).toHaveAttribute("role", "status");
   expect(api.post).toHaveBeenCalledTimes(1);
-  expect(api.post).toHaveBeenCalledWith("/messages/unread/mark-all-read", {}, REQUEST);
+  expect(api.post).toHaveBeenCalledWith("/messages/unread/mark-all-read", { as_of: AS_OF }, REQUEST);
   expect(onMarked).toHaveBeenCalledTimes(1);
 });
 
@@ -111,4 +112,27 @@ test("a mark that lands after the page has gone changes nothing", async () => {
   unmount();
   await act(async () => { land({ data: {} }); });
   expect(onMarked).not.toHaveBeenCalled();
+});
+
+// Review 1: the mark covers only what the list on screen could show, so it names when that list was read.
+test("without the time its list was read there is no button", () => {
+  render(<MarkAllRead request={REQUEST} show asOf={null} onMarked={() => {}} />);
+  expect(screen.queryByRole("button", { name: "Mark all as read" })).toBeNull();
+});
+
+test("a 403 or 409 says it can't be done here, never to try again", async () => {
+  for (const status of [403, 409]) {
+    api.post.mockRejectedValueOnce({ response: { status } });
+    const { unmount } = render(<Page />);
+    fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Messages can't be marked as read from this account here.");
+    unmount();
+  }
+});
+
+test("the status line is on the page before anything is written into it, so it is announced", () => {
+  render(<Page />);
+  const line = screen.getByRole("status");
+  expect(line).toBeEmptyDOMElement();
+  expect(line.className).not.toContain("hidden");
 });

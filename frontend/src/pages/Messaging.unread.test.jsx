@@ -182,7 +182,8 @@ const MARKED = "Everything sent to you so far is marked as read.";
 
 test("Unread offers Mark all as read: once kept, Unread is read again, and with nothing left focus moves to the inbox heading", async () => {
   let marked = false;
-  api.get.mockImplementation((path) => Promise.resolve({ data: path === "/messages" ? (marked ? [] : [message("m1")]) : [] }));
+  api.get.mockImplementation((path) => Promise.resolve({ data: path === "/messages" ? (marked ? [] : [message("m1")]) : [],
+    headers: path === "/messages" ? { "x-unread-as-of": "2026-12-13T15:00:00.000000+00:00" } : {} }));
   api.post.mockImplementation((path) => { if (path === "/messages/unread/mark-all-read") marked = true; return Promise.resolve({ data: {} }); });
   show("unread");
   const button = await screen.findByRole("button", { name: "Mark all as read" });
@@ -190,7 +191,8 @@ test("Unread offers Mark all as read: once kept, Unread is read again, and with 
   const before = listCalls().length;
   fireEvent.click(button);
   expect(await screen.findByText("No unread messages.")).toBeInTheDocument();
-  expect(api.post).toHaveBeenCalledWith("/messages/unread/mark-all-read", {}, expect.objectContaining({ _expectedUser: "manager", _expectedBarn: "barn" }));
+  expect(api.post).toHaveBeenCalledWith("/messages/unread/mark-all-read", { as_of: "2026-12-13T15:00:00.000000+00:00" },
+    expect.objectContaining({ _expectedUser: "manager", _expectedBarn: "barn" }));
   expect(listCalls()).toHaveLength(before + 1);
   expect(listCalls()[before][1]).toEqual(expect.objectContaining({ params: { view: "unread" } }));
   expect(screen.getByText(MARKED)).toHaveAttribute("role", "status");
@@ -214,5 +216,12 @@ test("Unread that couldn't be read offers no Mark all as read", async () => {
   api.get.mockImplementation((path) => (path === "/messages" ? Promise.reject({ response: { status: 503 } }) : Promise.resolve({ data: [] })));
   show("unread");
   await screen.findByRole("button", { name: "Retry" });
+  expect(screen.queryByRole("button", { name: "Mark all as read" })).toBeNull();
+});
+
+test("a list read that says no time offers no Mark all as read", async () => {
+  api.get.mockImplementation((path) => Promise.resolve({ data: path === "/messages" ? [message("m1")] : [] }));
+  show("unread");
+  await screen.findByText("Subject m1");
   expect(screen.queryByRole("button", { name: "Mark all as read" })).toBeNull();
 });

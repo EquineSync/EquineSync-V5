@@ -91,6 +91,7 @@ function MessagingWorkspace({ user, view }) {
   const [refresh, setRefresh] = useState(0);
   const [sealed, setSealed] = useState(0);
   const [messages, setMessages] = useState([]);
+  const [unreadAsOf, setUnreadAsOf] = useState(null);   // FF-28-R001 Unread: when the list on screen was read
   // loading → ready; a failed read is "error" before any list and "stale" after one (the list stays, said to be out of
   // date); Retry reads again as "loading" or "refreshing"; "locked" once the session locks, when the list is hidden.
   const [listState, setListState] = useState("loading");
@@ -238,6 +239,8 @@ function MessagingWorkspace({ user, view }) {
       if (!current()) return;
       if (!Array.isArray(r.data)) { failed(); return; }   // an answer that isn't a list is no proof the inbox is empty
       setMessages(r.data);
+      // FF-28-R001 Unread: when this list was read, so Mark all as read covers only what it could show.
+      setUnreadAsOf(view === "unread" ? r.headers?.["x-unread-as-of"] || null : null);
       setListState("ready");
     }, (err) => {
       if (!current()) return;
@@ -467,7 +470,7 @@ function MessagingWorkspace({ user, view }) {
           <p role="status" className="text-[13px] text-equine-inkMuted mb-3 empty:mb-0">{listStatus}</p>
           {/* FF-28-R001 Unread, section 2 of #1701 comment 7667143793: on the page in Unread, so what it says stays. */}
           {view === "unread" && <MarkAllRead request={requestContext} show={["ready", "stale", "refreshing"].includes(listState) && messages.length > 0}
-            onMarked={load} focusAfter={inboxHeading} />}
+            asOf={unreadAsOf} onMarked={load} focusAfter={inboxHeading} />}
           {(listState === "error" || listState === "stale") && (
             <div role="alert" className="text-[13px] text-equine-ink mb-3 flex flex-wrap items-center gap-3">
               <span>{listState === "error" ? LIST_FAILED : LIST_STALE}</span>
