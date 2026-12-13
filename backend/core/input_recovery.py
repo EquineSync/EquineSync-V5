@@ -584,6 +584,14 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
 
 
 CARE_PLAN_CHANGE = "care_editor_plan_change"
+# The held-save exit's answers (the lead's ruling on 6c169ce1, #1888, comment 7635444671; RecoveryStore._held_change).
+HELD_CHANGES = ("saved", "not_saved", "not_confirmed")
+
+
+def _held_change_recorded(cleared):
+    """A cleared held save's answer as its tombstone recorded it; anything else recorded there confirms nothing."""
+    change = cleared.get("change")
+    return change if change in HELD_CHANGES else "not_confirmed"
 
 
 def held_tell(payload):
@@ -801,8 +809,9 @@ class RecoveryStore:
         """#1888, the lead's ruling on 4015cd75 (item 2): the way out for someone whose care-plan form holds a save that
         tells the owner once they may no longer tell the owner. The form does not open for them (its snapshot and key
         are the owner's copy, ``validate_subject_fields``), Check saved action is refused and discarding waits on the
-        save. Asked by the form's own context, this says only whether their change was saved; with ``clear`` it also
-        tombstones the held draft, as a discard does, so that the form opens empty for a plain change. It releases
+        save. Asked by the form's own context, this says only what is known of their change (``_held_change``: saved,
+        not saved, or not confirmed); with ``clear`` it also tombstones the held draft, as a discard does, so that the
+        form opens empty for a plain change. It releases
         nothing of the owner's copy, the version it was reviewed at, its readers or the held input, and it neither
         completes, repeats nor publishes anything: an owner update already published stays published and readable in
         the app, and its email, if it was not queued, is not queued by this. The clear reconciles the held command: the
@@ -827,7 +836,7 @@ class RecoveryStore:
                                             {"_id": 0, "held_save_cleared": 1}, sort=[("discarded_at", -1)])
             if done is None or not isinstance(done.get("held_save_cleared"), dict):
                 fail(404, "recovery_not_found", "This private recovery draft is unavailable.")
-            return {"change_saved": done["held_save_cleared"].get("change_saved") is True, "cleared": True}
+            return {"change": _held_change_recorded(done["held_save_cleared"]), "cleared": True}
         from core.recovery_disposition import require_current_policy
         require_current_policy(row)
         held = held_tell(self._decrypt_snapshot(row, _unwrap(row, keys)))
@@ -844,14 +853,14 @@ class RecoveryStore:
                 raise
         else:
             fail(409, "held_save_still_yours", "You may still tell the owner. Open the form and use Check saved action.")
-        saved = await self._held_change_saved(user, row, held)
+        change = await self._held_change(user, row, held)
         if clear:
             updated = await self.rows.find_one_and_update(
                 {"_id": row["_id"], "state": "active", "revision": row["revision"]},
                 # The fresh review of 1b928830 (finding 1): the clear reconciles the held command, so disposition treats
                 # the tombstone as an ordinary discard, not a command still waiting on its outcome.
                 {"$set": {"state": "discarded", "discarded_at": now(), "discarded_revision": row["revision"],
-                          "held_save_cleared": {"change_saved": saved},
+                          "held_save_cleared": {"change": change},
                           "lifecycle.unresolved_command": False, "lifecycle.outcome": "held_save_cleared"},
                  "$inc": {"revision": 1}},
                 return_document=ReturnDocument.AFTER)
@@ -861,25 +870,32 @@ class RecoveryStore:
                 now_row = await self.rows.find_one({"_id": row["_id"]}, {"_id": 0, "state": 1, "held_save_cleared": 1})
                 done = (now_row or {}).get("held_save_cleared")
                 if (now_row or {}).get("state") == "discarded" and isinstance(done, dict):
-                    return {"change_saved": done.get("change_saved") is True, "cleared": True}
+                    return {"change": _held_change_recorded(done), "cleared": True}
                 fail(409, "recovery_conflict", "This draft changed before it could be cleared.")
-        return {"change_saved": saved, "cleared": bool(clear)}
+        return {"change": change, "cleared": bool(clear)}
 
-    async def _held_change_saved(self, user, row, held):
-        """Whether the held save's change is on the plan: a care-plan change of this horse and barn made by its command
-        (as the receipt read finds it, routes/horse_ledger._claimed_change), or named by its completed result."""
+    async def _held_change(self, user, row, held):
+        """What is known of the held save's change (the lead's ruling on 6c169ce1, #1888, comment 7635444671).
+        ``saved`` where it is proven: a care-plan change of this horse and barn made by its command (as the receipt read
+        finds it, routes/horse_ledger._claimed_change), or named by its completed result. ``not_saved`` only where no
+        claim of the held request exists: the save was never received. Otherwise ``not_confirmed``: claimed, with no
+        history row and no completed result, the save may still be running, or may have stopped after its care-profile
+        write and before its history row (routes/horse_ledger.py), so the change may be partly recorded (as the direct
+        route's ``care_plan_change_unfinished`` says)."""
         from core import editor_commands
         claim = await self.db[editor_commands.COLLECTION].find_one(
             editor_commands.identity(user, CARE_PLAN_CHANGE, held.get("action") or "save", held["request_id"]),
             {"_id": 1, "state": 1, "result": 1})
         if claim is None:
-            return False
+            return "not_saved"
         scope = {"horse_id": row.get("subject_id"), "barn_id": resolve_barn_id(user)}
         if await self.db.care_plan_changes.find_one({**scope, "editor_command_id": claim["_id"]}, {"_id": 1}):
-            return True
+            return "saved"
         named = (claim.get("result") or {}).get("id") if isinstance(claim.get("result"), dict) else None
-        return bool(claim.get("state") == "completed" and isinstance(named, str) and named
-                    and await self.db.care_plan_changes.find_one({**scope, "id": named}, {"_id": 1}))
+        if (claim.get("state") == "completed" and isinstance(named, str) and named
+                and await self.db.care_plan_changes.find_one({**scope, "id": named}, {"_id": 1})):
+            return "saved"
+        return "not_confirmed"
 
     async def _holds_input(self, row):
         """Whether the server itself knows of input on this row: text, a completion marker, a preserved file, or a device

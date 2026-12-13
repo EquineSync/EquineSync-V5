@@ -49,8 +49,26 @@ const HELD_SAVE = "/recovery-drafts/held-save";
 // Refusals that end the exit (they may tell the owner again, the draft holds no told save, or there is none): the form
 // is opened again rather than left closed (the fresh review of ed8b7a82, finding 6).
 const EXIT_ENDED = new Set(["held_save_still_yours", "held_save_not_told", "recovery_not_found"]);
-// An answer says whether the change was saved and whether the held save is cleared; anything else is no answer.
-const exitAnswer = (data) => typeof data?.change_saved === "boolean" && typeof data?.cleared === "boolean";
+// The lead's ruling on 6c169ce1 (#1888, comment 7635444671): an answer says one of three things of the change. Saved
+// where the save is proven; Not saved only where the server holds no claim of it; Not confirmed where it was claimed
+// with no history row or completed result: it may still be running, or may have stopped part way, so the change may be
+// partly recorded (as the direct save's care_plan_change_unfinished says).
+const EXIT_OUTCOMES = {
+  saved: "Saved: your change is on the care plan. Clearing the held save keeps it.",
+  not_saved: "Not saved: your change is not on the care plan. Clearing the held save discards it.",
+  not_confirmed: "Not confirmed: your change may be partly recorded. Check the care plan and its history before recording it again. Clearing the held save leaves the care plan as it is.",
+};
+// Once cleared: on the form, which opens again for a plain change, and for someone plan-only, who has no form here.
+const EXIT_CLEARED = {
+  form: { saved: "Held save cleared. Your change stays on the care plan; you can record a plain change.",
+    not_saved: "Held save cleared. That change was not saved; you can record a plain change.",
+    not_confirmed: "Held save cleared. Your change may be partly recorded: check the care plan and its history before you record a plain change." },
+  planOnly: { saved: "Held save cleared. Your change stays on the care plan.",
+    not_saved: "Held save cleared. That change was not saved.",
+    not_confirmed: "Held save cleared. Your change may be partly recorded: check the care plan and its history." },
+};
+// An answer says one of those and whether the held save is cleared; anything else is no answer.
+const exitAnswer = (data) => Object.keys(EXIT_OUTCOMES).includes(data?.change) && typeof data?.cleared === "boolean";
 // The fresh review of 4cb684ee (finding 4): someone plan-only has no care-plan form here, so their exit, its toasts and
 // its endings name none (the server's messages say "Open the form").
 const PLAN_ONLY_ENDINGS = { held_save_still_yours: "You may tell the owner again. Reload the page to use the care-plan form.",
@@ -76,9 +94,7 @@ function HeldTellExit({ editor, onEnded, planOnly = false }) {
       if (!exitAnswer(data)) { setFailure(unanswered); return; }   // finding 8
       setAnswer(data);
       if (data.cleared) {
-        toast.success(planOnly ? (data.change_saved ? "Held save cleared. Your change stays on the care plan." : "Held save cleared. That change was not saved.")
-          : data.change_saved ? "Held save cleared. Your change stays on the care plan; you can record a plain change."
-            : "Held save cleared. That change was not saved; you can record a plain change.");
+        toast.success(EXIT_CLEARED[planOnly ? "planOnly" : "form"][data.change]);
         ended();
       }
     } catch (err) {
@@ -96,9 +112,7 @@ function HeldTellExit({ editor, onEnded, planOnly = false }) {
         ? "The care plan holds a save of yours that tells the owner, and you can no longer tell the owner. Check whether your change was saved, then clear the held save. The plan changes you may make are under Edit on the Care Ledger."
         : "This form holds a save that tells the owner, and you can no longer tell the owner, so the form can't open with it. Check whether your change was saved, then clear the held save to record a plain change."}</p>
       {/* Always there and empty until an answer, so a screen reader announces the answer written into it. */}
-      <p role="status" className={answer ? "text-equine-ink mt-2" : undefined} data-testid="care-plan-held-save-outcome">{!answer ? ""
-        : answer.change_saved ? "Saved: your change is on the care plan. Clearing the held save keeps it."
-          : "Not saved: your change is not on the care plan. Clearing the held save discards it."}</p>
+      <p role="status" className={answer ? "text-equine-ink mt-2" : undefined} data-testid="care-plan-held-save-outcome">{answer ? EXIT_OUTCOMES[answer.change] : ""}</p>
       {failure && <p role="alert" className="text-equine-ink mt-2" data-testid="care-plan-held-save-failure">{failure}</p>}
       <div className="flex gap-2 mt-2">
         <button type="button" className="btn-secondary" disabled={working} onClick={() => ask(false)}>Check held save</button>
