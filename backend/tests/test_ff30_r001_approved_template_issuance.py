@@ -339,3 +339,55 @@ def test_switched_on_a_confirmed_boarding_send_that_finds_nothing_creates_nothin
         assert ds.lookups == ["req-1"] and ds.created == []
         assert await db.document_requests.find_one({"id": "req-1"}, {"_id": 0}) == before
     run(scenario)
+
+
+def test_switched_on_a_boarding_check_needs_no_template(run, ds, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("COMMS_FEATURES", ISSUING)
+
+    async def scenario(db, api):
+        await db.document_requests.insert_one(request_row(boarding_term={"effective_from": "2027-01-01",
+                                                                         "effective_through": "2027-06-30",
+                                                                         "continuation": "none"}))
+        await db.document_templates.delete_many({})
+        r = await api.post("/api/document-signatures/requests/req-1/docusign-send", json={"boarding_recovery_only": True})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "boarding_reconfirm_required", r.text
+    run(scenario)
+
+
+def test_switched_on_a_copy_that_ended_is_not_something_to_recover(run, ds, monkeypatch):  # noqa: F811
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
+        assert (await send(api)).status_code == 200
+        # The send stopped before the request recorded mom's copy; mom then declined, which ended the request.
+        await db.document_requests.update_one({"id": "req-1"}, {"$unset": {fanout.FANOUT_FIELD: ""},
+                                                                "$set": {"status": "declined", "local_status": "declined"}})
+        await db.document_requests.update_one({fanout.PARENT_FIELD: "req-1"},
+                                              {"$set": {"status": "declined", "local_status": "declined"}})
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        monkeypatch.setenv("COMMS_FEATURES", ISSUING)
+        before = await db.document_requests.find({}, {"_id": 0}).sort("id", 1).to_list(None)
+        r = await send(api)
+        assert r.status_code == 409 and r.json()["detail"] == SEND_REFUSED, r.text
+        assert await db.document_requests.find({}, {"_id": 0}).sort("id", 1).to_list(None) == before
+    run(scenario)
+
+
+def test_switched_on_a_retry_that_finds_and_records_nothing_writes_nothing(run, ds, monkeypatch):  # noqa: F811
+    async def scenario(db, api):
+        await minor_setup(db)
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
+        assert (await send(api)).status_code == 200
+        # Mom's copy went but the request doesn't record it; mom is no longer one of the student's guardians.
+        await db.document_requests.update_one({"id": "req-1"}, {"$pull": {f"{fanout.FANOUT_FIELD}.sent_user_ids": "mom"},
+                                                                "$set": {"guardian_guard_state_token": None,
+                                                                         "required_signer_user_ids": ["dad"]}})
+        await db.guardian_links.update_one({"guardian_user_id": "mom"}, {"$set": {"status": "revoked"}})
+        monkeypatch.setenv("COMMS_FEATURES", ISSUING)
+        before = await db.document_requests.find({}, {"_id": 0}).sort("id", 1).to_list(None)
+        r = await send(api)
+        assert r.status_code == 409 and r.json()["detail"] == SEND_REFUSED, r.text
+        assert await db.document_requests.find({}, {"_id": 0}).sort("id", 1).to_list(None) == before
+        assert await db.audit_log.count_documents({"action": "document_request.docusign_sent_to_guardians"}) == 1
+    run(scenario)

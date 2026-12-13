@@ -211,7 +211,9 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     # the request's record is behind (an earlier send went but stopped before recording it): then it is caught up.
     recorded = {str(g) for g in (parent.get(FANOUT_FIELD) or {}).get("sent_user_ids") or []}
     behind = [g for g in sent if str(g) not in recorded]
-    sent_nothing_new = bool(parent.get(FANOUT_FIELD) and refused and not new and not raced and not behind)
+    # With new copies refused (FF-30-R001 PR A), a retry that found and recorded nothing is the same: nothing changes.
+    sent_nothing_new = bool(parent.get(FANOUT_FIELD) and (refused or new_envelope_refused is not None)
+                            and not new and not raced and not behind)
     # The first send's mode is the agreement's: a later send never changes it (copies of one agreement stay test or
     # live), even one that found nothing missing.
     mode = agreement_mode or send_mode

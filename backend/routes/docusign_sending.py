@@ -79,8 +79,8 @@ def _refusal(refused) -> Dict[str, Any]:
 async def _earlier_attempts(db, doc) -> bool:
     """Whether an earlier send may have left something a send still finds and records: an attempt for this request,
     or for one of its guardian copies, that may have created an envelope (docusign_envelopes.send keeps those in
-    ``uncertain``), or a guardian copy that went but that the request doesn't record yet (guardian_envelopes.fan_out
-    catches the request up)."""
+    ``uncertain``), or a guardian copy that went and is still open but that the request doesn't record yet
+    (guardian_envelopes.fan_out catches the request up). A copy that has ended is nothing to recover."""
     from core import guardian_envelopes as fanout
     if (doc.get(envelopes.SEND_FIELD) or {}).get("uncertain"):
         return True
@@ -88,7 +88,7 @@ async def _earlier_attempts(db, doc) -> bool:
     copies = db[DOCUMENT_REQUESTS_COLLECTION].find(
         {fanout.PARENT_FIELD: doc["id"], "barn_id": doc["barn_id"],
          "$or": [{"provider_envelope_id": None, f"{envelopes.SEND_FIELD}.uncertain.0": {"$exists": True}},
-                 {"provider_envelope_id": {"$ne": None}}]},
+                 {"provider_envelope_id": {"$ne": None}, "local_status": {"$nin": sorted(fanout.TERMINAL)}}]},
         {"_id": 0, "provider_envelope_id": 1, "guardian_user_id": 1})
     async for copy in copies:
         if not copy.get("provider_envelope_id") or str(copy.get("guardian_user_id")) not in recorded:
@@ -164,7 +164,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # FF-30-R001 PR A: nothing is issued from a template that isn't approved, and the refusal writes nothing.
             # What an earlier send may have left (an envelope DocuSign never confirmed, a boarding check, a guardian
             # copy the request doesn't record yet) is still found and recorded, but nothing new is created
-            # (docusign_envelopes.send, guardian_envelopes.fan_out). Finding needs no template, so it isn't required.
+            # (docusign_envelopes.send, guardian_envelopes.fan_out). It isn't refused for a missing template here: a
+            # boarding check needs none, and a send that renders the text still reads it (agreement_text, 404).
             if body.boarding_recovery_only or await _earlier_attempts(db, doc):
                 from core.document_workflows import DOCUMENT_TEMPLATES_COLLECTION
                 template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one(
