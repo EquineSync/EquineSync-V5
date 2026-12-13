@@ -1056,3 +1056,24 @@ def test_line_holds_and_held_invoices_count_only_this_modules_cases(client, isol
             motor.close()
     assert asyncio.run(go()) == (set(), {})
     assert not dc.is_own_row({"kind": "chargeback", "source": "provider_invoice"})
+
+
+def test_a_step_answers_the_case_as_its_reader_may_see_it(client, isolated_app_database, enabled, monkeypatch):
+    """Every step ``_act`` drives answers through ``for_reader``, as ``get`` and ``mine`` do. Only the payer or the
+    invoice's provider can take a step and each reads the whole case, so the answer is the same row today; the
+    point is that a rule added to ``for_reader`` also covers what a step returns."""
+    from core import dispute_cases as dc
+    seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    real, asked = dc.for_reader, []
+
+    def marked(row, party, uid):
+        asked.append((row.get("status"), party, uid))
+        return {**real(row, party, uid), "read_as": party}
+
+    monkeypatch.setattr(dc, "for_reader", marked)
+    r = step(client, VET, cid, "acknowledge")
+    assert r.status_code == 200, r.text
+    assert r.json().get("read_as") == "respondent"       # the answer came through for_reader
+    assert ("received", "respondent", VET) in asked      # and it was the case after the write that was shown
+    assert r.json()["status"] == "received"
