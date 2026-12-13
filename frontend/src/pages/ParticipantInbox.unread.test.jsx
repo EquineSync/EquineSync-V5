@@ -167,3 +167,40 @@ test("Unread no longer offered (404) says so, and seals nothing", async () => {
   expect(screen.queryByRole("button", { name: "Retry Messages" })).toBeNull();
   expect(sealRecovery).not.toHaveBeenCalled();
 });
+
+// Section 2 of #1701 comment 7667143793: Mark all as read.
+const MARKED = "Everything sent to you so far is marked as read.";
+
+test("Unread offers Mark all as read: once kept, Unread is read again, and with nothing left focus moves to the list heading", async () => {
+  mount("/messaging/unread", "unread");
+  const button = await screen.findByRole("button", { name: "Mark all as read" });
+  button.focus();
+  api.post.mockResolvedValue({ data: { marked_through: "2026-12-13T15:00:00.000000+00:00" } });
+  listResult = { scope: "ordinary_addressed", state: "empty", items: [], next_cursor: null };
+  const before = listParams().length;
+  fireEvent.click(button);
+  expect(await screen.findByText("No unread conversations.")).toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledWith("/messages/unread/mark-all-read", {}, { _expectedUser: "owner", _expectedBarn: "barn" });
+  expect(listParams()).toHaveLength(before + 1);
+  expect(listParams()[before]).toEqual({ limit: 25, view: "unread" });
+  expect(screen.getByText(MARKED)).toHaveAttribute("role", "status");
+  expect(screen.queryByRole("button", { name: "Mark all as read" })).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Conversations" })));
+});
+
+test("a page with none unread shown yet, but older conversations to check, still offers Mark all as read", async () => {
+  listResult = { scope: "ordinary_addressed", state: "partial_page", items: [], next_cursor: "older" };
+  mount("/messaging/unread", "unread");
+  expect(await screen.findByRole("button", { name: "Mark all as read" })).toBeInTheDocument();
+});
+
+test("All, and Unread with nothing unread, offer no Mark all as read", async () => {
+  const { unmount } = mount("/messaging", undefined);
+  await screen.findByText("Plan");
+  expect(screen.queryByRole("button", { name: "Mark all as read" })).toBeNull();
+  unmount();
+  listResult = { scope: "ordinary_addressed", state: "empty", items: [], next_cursor: null };
+  mount("/messaging/unread", "unread");
+  await screen.findByText("No unread conversations.");
+  expect(screen.queryByRole("button", { name: "Mark all as read" })).toBeNull();
+});

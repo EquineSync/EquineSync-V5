@@ -12,6 +12,7 @@ import OwnerMessageDraft from "../components/OwnerMessageDraft";
 import { CommunicationDraftStatus } from "../components/OwnerUpdateEditors";
 import { CorrectionLineage, MessageCorrectionEditor } from "../components/MessageCorrection";
 import MessageOutcomes from "../components/MessageOutcomes";
+import MarkAllRead from "../components/MarkAllRead";
 import { OPENS_NOTE } from "../lib/messageOpens";
 // FF-28-R009: the barn's management read every message's recipient outcomes (they read the barn's whole inbox).
 const OUTCOME_READERS = ["admin", "barn_owner", "barn_manager"];
@@ -464,6 +465,9 @@ function MessagingWorkspace({ user, view }) {
           <h2 ref={inboxHeading} tabIndex={-1} className="font-display text-2xl mb-4 focus:outline-none">Inbox</h2>
           {/* Always on the page, so what is written into it is announced. */}
           <p role="status" className="text-[13px] text-equine-inkMuted mb-3 empty:mb-0">{listStatus}</p>
+          {/* FF-28-R001 Unread, section 2 of #1701 comment 7667143793: on the page in Unread, so what it says stays. */}
+          {view === "unread" && <MarkAllRead request={requestContext} show={["ready", "stale", "refreshing"].includes(listState) && messages.length > 0}
+            onMarked={load} focusAfter={inboxHeading} />}
           {(listState === "error" || listState === "stale") && (
             <div role="alert" className="text-[13px] text-equine-ink mb-3 flex flex-wrap items-center gap-3">
               <span>{listState === "error" ? LIST_FAILED : LIST_STALE}</span>

@@ -1,0 +1,114 @@
+// FF-28-R001 Unread, section 2 of #1701 comment 7667143793: "Mark all as read" asks the server to keep one time for this
+// reader and barn, then reads the list again and says what happened, in words.
+import React, { useRef } from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+
+jest.mock("../lib/api", () => ({ api: { post: jest.fn() } }));
+
+import { api } from "../lib/api";
+import MarkAllRead from "./MarkAllRead";
+
+const REQUEST = { _expectedUser: "owner", _expectedBarn: "barn" };
+const MARKED = "Everything sent to you so far is marked as read.";
+
+function Page({ show = true, onMarked = () => {} }) {
+  const heading = useRef(null);
+  return (<div>
+    <h2 ref={heading} tabIndex={-1}>Conversations</h2>
+    <MarkAllRead request={REQUEST} show={show} onMarked={onMarked} focusAfter={heading} />
+  </div>);
+}
+
+beforeEach(() => { jest.clearAllMocks(); });
+
+test("it keeps the mark for this reader and barn, reads the list again, and says so", async () => {
+  api.post.mockResolvedValue({ data: { marked_through: "2026-12-13T15:00:00.000000+00:00" } });
+  const onMarked = jest.fn();
+  render(<Page onMarked={onMarked} />);
+  fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+  expect(await screen.findByText(MARKED)).toHaveAttribute("role", "status");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith("/messages/unread/mark-all-read", {}, REQUEST);
+  expect(onMarked).toHaveBeenCalledTimes(1);
+});
+
+test("while it is being kept the button says so, stays focusable, and a second press sends nothing", async () => {
+  let land;
+  api.post.mockImplementation(() => new Promise((resolve) => { land = resolve; }));
+  render(<Page />);
+  const button = screen.getByRole("button", { name: "Mark all as read" });
+  button.focus();
+  fireEvent.click(button);
+  const busy = await screen.findByRole("button", { name: "Marking as read…" });
+  expect(busy).toHaveAttribute("aria-disabled", "true");
+  expect(busy).not.toBeDisabled();
+  expect(document.activeElement).toBe(busy);
+  fireEvent.click(busy);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  await act(async () => { land({ data: {} }); });
+  expect(screen.getByRole("button", { name: "Mark all as read" })).not.toHaveAttribute("aria-disabled");
+});
+
+test("a mark that can't be kept says so, and the list isn't read again", async () => {
+  api.post.mockRejectedValue({ response: { status: 503 } });
+  const onMarked = jest.fn();
+  render(<Page onMarked={onMarked} />);
+  fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Messages couldn't be marked as read. Try again.");
+  expect(screen.queryByText(MARKED)).toBeNull();
+  expect(onMarked).not.toHaveBeenCalled();
+  // Pressing again tries again, and the failure goes.
+  api.post.mockResolvedValue({ data: {} });
+  fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+  expect(await screen.findByText(MARKED)).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("Unread no longer offered (404) says so, never that it failed", async () => {
+  api.post.mockRejectedValue({ response: { status: 404 } });
+  render(<Page />);
+  fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Unread messages aren't available now. Open All messages from the menu.");
+});
+
+test("with nothing to mark there is no button, but what was said stays on the page", async () => {
+  api.post.mockResolvedValue({ data: {} });
+  const { rerender } = render(<Page />);
+  fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+  await screen.findByText(MARKED);
+  rerender(<Page show={false} />);
+  expect(screen.queryByRole("button", { name: "Mark all as read" })).toBeNull();
+  expect(screen.getByText(MARKED)).toBeInTheDocument();
+});
+
+test("the button taken away while it had focus hands focus to the list's heading", async () => {
+  api.post.mockResolvedValue({ data: {} });
+  const { rerender } = render(<Page />);
+  const button = screen.getByRole("button", { name: "Mark all as read" });
+  button.focus();
+  fireEvent.click(button);
+  await screen.findByText(MARKED);
+  rerender(<Page show={false} />);
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Conversations" })));
+});
+
+test("the button taken away while focus was elsewhere moves nothing", async () => {
+  const { rerender } = render(<Page />);
+  const other = document.createElement("input");
+  document.body.appendChild(other);
+  other.focus();
+  rerender(<Page show={false} />);
+  expect(document.activeElement).toBe(other);
+  other.remove();
+});
+
+test("a mark that lands after the page has gone changes nothing", async () => {
+  let land;
+  api.post.mockImplementation(() => new Promise((resolve) => { land = resolve; }));
+  const onMarked = jest.fn();
+  const { unmount } = render(<Page onMarked={onMarked} />);
+  fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+  unmount();
+  await act(async () => { land({ data: {} }); });
+  expect(onMarked).not.toHaveBeenCalled();
+});

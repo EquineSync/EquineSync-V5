@@ -2765,6 +2765,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # FF-28-R009: what happened for each person a message names.
     from core import message_outcomes
     message_outcomes.register_routes(router, db, get_current_user)
+    # FF-28-R001 Unread (switched): Mark all as read, one time kept per reader and barn.
+    from core import message_unread
+    message_unread.register_routes(router, db, get_current_user)
     # FF-28-R009 PR 1 (dormant, COMMS_FEATURES=opened_state): the staff list carries who opened each message. The
     # route that records an open is mounted in server.py, its switch ahead of the facility gate.
     from core import message_opens

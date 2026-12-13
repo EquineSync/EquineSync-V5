@@ -317,11 +317,13 @@ def register_read_routes(router, db, get_current_user):
             previous = decode_cursor(user, context, cursor)
             query = {'$and': [query, {'$or': [{'created_at': {'$lt': previous['at']}}, {'created_at': previous['at'], 'id': {'$lt': previous['id']}}]}]}
         rows = await db.messages.find(query, {'_id': 0}).sort([('created_at', -1), ('id', -1)]).to_list(101)
+        # Unread: a conversation with nothing unread in what it shows is skipped before the cost of projecting it. The
+        # whole page is decided at once, in three reads (the mark, the replies, the opened record), not per conversation.
+        unread_roots = await message_unread.unread_conversations(db, context['barn_id'], user['id'], rows[:100]) if unread else None
         scanned, items = [], []
         for row in rows[:100]:
             scanned.append(row)
-            # Unread: a conversation with nothing unread in what it shows is skipped before the cost of projecting it.
-            if unread and not await message_unread.thread_unread(db, context['barn_id'], user['id'], row):
+            if unread and row.get('id') not in unread_roots:
                 continue
             try:
                 item = await project(db, user, context, row)
