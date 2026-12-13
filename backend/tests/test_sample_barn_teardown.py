@@ -723,6 +723,25 @@ def test_a_refresh_sweeps_an_outside_accounts_membership_and_keeps_its_account_a
     assert removed["left"] == {teardown.SESSIONS: 1, "users": 1}
 
 
+@pytest.mark.parametrize("everything", [False, True], ids=["refresh", "everything"])
+def test_a_row_the_keep_set_names_goes_only_with_everything_even_without_the_tag(mongo_db, everything):
+    """A barn maker's own membership of the barn it made is in the keep set. One without the tag (a running server
+    wrote it) is not swept by a refresh and is counted as left, and the kept barn is not said to hold it: the keep
+    set, and nothing beside it, says what a refresh keeps. With ``everything`` the barn goes, and the sweep takes
+    the membership with it."""
+    _made_barn(mongo_db)
+    mongo_db[teardown.MEMBERSHIPS].delete_one({"id": f"member_{MAKER}"})
+    mongo_db[teardown.MEMBERSHIPS].insert_one({"id": "member_maker_untagged", "barn_id": BARN, "user_id": MAKER})
+    removed = teardown.teardown(mongo_db, delete_file=lambda key: None, everything=everything)
+    if everything:
+        assert removed["swept"] == {teardown.MEMBERSHIPS: 1} and removed["left"] == {}
+        assert mongo_db[teardown.MEMBERSHIPS].count_documents({}) == 0
+    else:
+        assert removed["swept"] == {} and removed["left"] == {teardown.MEMBERSHIPS: 1}
+        assert [row["id"] for row in mongo_db[teardown.MEMBERSHIPS].find({})] == ["member_maker_untagged"]
+        assert teardown.holds(mongo_db, BARN) == {}
+
+
 def test_a_kept_barn_holds_nothing_after_a_refresh_but_what_is_kept_and_what_is_never_removed(mongo_db):
     _made_barn(mongo_db)
     _comp(mongo_db)

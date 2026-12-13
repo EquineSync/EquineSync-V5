@@ -23,7 +23,8 @@ Those rows carry no tag. After the tagged rows go, the sweep takes some of
 them: from one fixed list of collections (``SWEPT``), the rows that name a
 barn the seed made, kept or not, and the sessions of the accounts that were
 removed. The sweep never takes a barn, a plan or a comp, an account or an
-audit row, and never a barn maker's own membership of a kept barn. The rest
+audit row, and never a row the keep set names (a barn maker's own
+membership of a kept barn), with the tag or without. The rest
 of the untagged rows that name a sample barn or account stay, and are
 counted (``count_left``), the rows of a plan or a comp apart
 (``plans_left``). Counts only; no id and no text of such a row is returned.
@@ -74,8 +75,8 @@ SWEPT = ("account_memberships", "care_misses", "facility_locations", "horses", "
          "invites", "locations", "message_recipient_outcomes", "messages", "notifications", "stall_assignments",
          "task_completions", "task_events", "tasks")
 
-#: Where the app keeps an account's membership of a barn. A barn maker's own membership of a kept barn is never
-#: swept; another account's membership of it is.
+#: Where the app keeps an account's membership of a barn. A barn maker's own membership of a kept barn is in the keep
+#: set, and never swept, with the tag or without; another account's membership of it is swept.
 MEMBERSHIPS = kept.MEMBERSHIPS
 
 #: Sessions: the sweep takes those of the accounts the teardown removed, by ``user_id``. A kept barn maker's
@@ -151,20 +152,22 @@ def sample_ids(database) -> Dict[str, List[str]]:
     return found
 
 
-def _swept_from(name: str, barns: Collection[str], keep: Collection[str], accounts: Collection[str]):
-    """What the sweep takes from collection ``name``: a selector, or None where it takes nothing."""
+def _swept_from(name: str, barns: Collection[str], keep: Mapping[str, Mapping[str, Any]], accounts: Collection[str]):
+    """What the sweep takes from collection ``name``: a selector, or None where it takes nothing. It never takes a
+    row the keep set (``keep``) names, with the tag or without."""
     if name == SESSIONS and accounts:
         return {TAG_FIELD: {"$ne": True}, "user_id": {"$in": list(accounts)}}
     if name not in SWEPT or not barns:
         return None
     selector: Dict[str, Any] = {TAG_FIELD: {"$ne": True}, "barn_id": {"$in": list(barns)}}
-    if name == MEMBERSHIPS and keep:
-        selector["user_id"] = {"$nin": list(keep)}
+    if name in keep:
+        return {"$and": [selector, {"$nor": [dict(keep[name])]}]}
     return selector
 
 
 def count_left(database, ids: Optional[Mapping[str, List[str]]] = None, *, barns: Collection[str] = (),
-               keep: Collection[str] = (), accounts: Collection[str] = ()) -> Dict[str, int]:
+               keep: Optional[Mapping[str, Mapping[str, Any]]] = None,
+               accounts: Collection[str] = ()) -> Dict[str, int]:
     """Untagged rows that name a sample barn (``barn_id``) or a sample
     account (``user_id``), by collection (collections with none are left
     out), but the rows of a plan or a comp (``plans_left`` counts those).
@@ -182,7 +185,7 @@ def count_left(database, ids: Optional[Mapping[str, List[str]]] = None, *, barns
     for name in _collections(database):
         if name in PLAN_COLLECTIONS:
             continue
-        taken = _swept_from(name, barns, keep, accounts)
+        taken = _swept_from(name, barns, keep or {}, accounts)
         found = database[name].count_documents({"$and": [selector, {"$nor": [taken]}]} if taken else selector)
         if found:
             counts[name] = found
@@ -209,24 +212,25 @@ def plans_left(database, ids: Optional[Mapping[str, List[str]]] = None) -> Dict[
 def holds(database, barn_id: str) -> Dict[str, int]:
     """The rows a kept barn holds that are not the sample's to keep, by collection: what a run filling it would mix
     with. Every row that names the barn (``barn_id``, or ``account_id`` as a membership and a plan's row do), tagged
-    or not, but the rows a refresh keeps (``kept.keep_set``) and the collections of ``NOT_HELD``."""
+    or not, but the rows the keep set names (``kept.keep_set``), tagged or not, and the collections of
+    ``NOT_HELD``."""
     keep = kept.keep_set(database)
     naming = {"$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}
     counts: Dict[str, int] = {}
     for name in _collections(database):
         if name in NOT_HELD:
             continue
-        selector = {"$and": [naming, {"$nor": [{**TAG_FILTER, **keep[name]}]}]} if name in keep else naming
+        selector = {"$and": [naming, {"$nor": [dict(keep[name])]}]} if name in keep else naming
         found = database[name].count_documents(selector)
         if found:
             counts[name] = found
     return counts
 
 
-def sweep(database, barns: Collection[str], keep: Collection[str], accounts: Collection[str], *,
+def sweep(database, barns: Collection[str], keep: Mapping[str, Mapping[str, Any]], accounts: Collection[str], *,
           dry_run: bool = False) -> Dict[str, int]:
-    """Take from the collections of the sweep the untagged rows that name one of ``barns``, but the memberships
-    of the accounts in ``keep``, and from the sessions those of ``accounts``. Returns how many, by collection."""
+    """Take from the collections of the sweep the untagged rows that name one of ``barns``, but the rows the keep
+    set ``keep`` names, and from the sessions those of ``accounts``. Returns how many, by collection."""
     taken: Dict[str, int] = {}
     for name in sorted({*SWEPT, SESSIONS}):
         selector = _swept_from(name, barns, keep, accounts)
@@ -271,7 +275,7 @@ def teardown(database, *, delete_file: Optional[Callable[[str], Any]] = None,
     kept_accounts = [] if everything else kept.kept_accounts(database)
     barns = list(ids["barn_id"])
     accounts = [account for account in ids["user_id"] if account not in set(kept_accounts)]
-    left = count_left(database, ids, barns=barns, keep=kept_accounts, accounts=accounts)
+    left = count_left(database, ids, barns=barns, keep=keep, accounts=accounts)
     plans = plans_left(database, ids)
     staying = count_kept(database, keep) if keep else {}
     keys = stored_file_keys(database, keep)
@@ -302,7 +306,7 @@ def teardown(database, *, delete_file: Optional[Callable[[str], Any]] = None,
     for name in _collections(database):
         if name != kept.COLLECTION:
             remove(name)
-    swept = sweep(database, barns, kept_accounts, accounts, dry_run=dry_run)
+    swept = sweep(database, barns, keep, accounts, dry_run=dry_run)
     remove(kept.COLLECTION)                        # last: until here it says which barns and accounts were the sample's
     return {"rows": rows, "swept": swept, "kept": staying, "files": len(keys) if dry_run else removed_files,
             "files_failed": len(kept_keys), "left": left, "plans": plans}
