@@ -150,9 +150,11 @@ GAPS: Tuple[Gap, ...] = (
 #
 # Where the target's PAYWALL_GATE_ROLES names barn_owner, the app asks for payment before access
 # (core/paywall_gate). The seed never pays, never comps a plan, never changes a setting and never signs in as a
-# platform administrator, so on such a target the two barns cannot be made by sign-up and the run stops. What
-# follows is what each kind of sample person meets, as tests/test_sample_barn_gate.py measured it with the
-# setting naming barn_owner, horse_owner and trainer; that test holds these lines to the app's answers.
+# platform administrator, so on such a target the two barns cannot be made until their makers have a plan: the
+# first run signs the makers up and stops at the barns' creation, naming them. Once a platform administrator has
+# given each a plan, outside the seed, the next run carries on, and a refresh keeps the accounts and the barns
+# (kept.py). What follows is what each kind of sample person meets, as tests/test_sample_barn_gate.py measured it
+# with the setting naming barn_owner, horse_owner and trainer; that test holds these lines to the app's answers.
 
 #: The setting that turns the gate on for barn owners.
 GATE_SETTING = "PAYWALL_GATE_ROLES"
@@ -185,8 +187,13 @@ GATE: Tuple[GateLine, ...] = (
              "None by sign-up alone. The sign-up itself is accepted with no plan named and records the role's own "
              "paid plan with payment pending; the account can sign in and read its own account and its "
              "barn-access page. The barn can be made once a plan is in force on the account: a payment, or a "
-             "platform administrator's comp.",
-             "No. The seed stops at this step; it never pays, comps a plan or acts as a platform administrator."),
+             "platform administrator's comp (of the person's plan, which makes the account's own workspace, then "
+             "of a barn plan on that workspace). Making the barn moves the plan onto it.",
+             "Not alone. The first run signs them up, stops cleanly at this step having written nothing past it, "
+             "and names them by cast key; it never pays, comps a plan or acts as a platform administrator. Once a "
+             "platform administrator has given each a plan, the next run signs them in, makes the barns and "
+             "carries on. A refresh keeps their accounts and barns, so later runs need no new plan; teardown --all "
+             "removes them, and a run after it needs a new plan for each."),
     GateLine(("barn_manager",), "a manager the barn invites",
              None, PAYMENT_REQUIRED,
              "Invitation: an invited account is not a sign-up the gate covers. But everyone who manages a barn "

@@ -9,8 +9,9 @@ One fixture runs the seed twice and leaves the second run's barn in place for th
 The training switches the lesson, group lesson and show packs name are on in both runs.
 
 Then each test looks at one thing: every row is tagged, no row the seed did not make was written to, nothing was
-sent, each sample person signs in and their screens hold what the cast says, a second run replaces the first, and
-the teardown puts every collection back as it was while look-alike rows survive.
+sent, each sample person signs in and their screens hold what the cast says, a second run replaces the first but
+the barn makers' accounts and barns, which its refresh keeps, and the full teardown (``everything``) puts every
+collection back as it was while look-alike rows survive.
 
 Expectations are read from the cast fixture (``tests/fixtures/sample_barn_cast.json``); nothing about it is counted
 here. No person, horse or barn is named in a test id.
@@ -29,7 +30,7 @@ from types import SimpleNamespace
 import pytest
 
 from scripts.sample_barn import cast as casting
-from scripts.sample_barn import clock, gaps, layout, locks, screens, sends, settings, tags, teardown
+from scripts.sample_barn import clock, gaps, kept, layout, locks, screens, sends, settings, tags, teardown
 from scripts.sample_barn import run as running
 from scripts.sample_barn.driver import Driver
 from scripts.sample_barn.packs import all_packs, grounds, herd, outdoors, people, places, quirks
@@ -53,6 +54,7 @@ TRAINING_ON = ",".join(sorted({switch.feature for pack in all_packs() for switch
 HOLD_POLICY = "minor_sender_policy"           # COMMS_FEATURES: invitations are mailed after the route answers
 
 SERVER_ROWS = "rows_a_server_stored_by_itself"   # a collection of this test's own (see the fixture)
+SERVER_TASK = "a-task-a-server-stored-by-itself"
 
 MONTH_END = dt.date(2027, 1, 31)
 CLOCK_CHANGE_DAY = dt.date(2027, 3, 14)      # clocks go forward at the barn
@@ -147,12 +149,16 @@ def seeded(app_client, mongo_client):
         # those along with the seed's.
         after_first.untagged = _untagged(database)
         after_first.rows = teardown.count_tagged(database)
+        after_first.barns = sorted(row["id"] for row in database.barns.find(tags.TAG_FILTER, {"id": 1}))
 
         # A server that ran against the first barn would have stored rows of its own for it. Three rows stand in
-        # for them, with no tag, in a collection of this test's own: one names the first barn, one names one of
-        # its accounts, one names another barn. They are taken away again once the second run has counted them.
-        database[SERVER_ROWS].insert_many([{"barn_id": database.barns.find_one(tags.TAG_FILTER)["id"]},
-                                           {"user_id": database.users.find_one(tags.TAG_FILTER)["id"]},
+        # for them, with no tag. A task in the first barn, which a refresh keeps: the sweep takes it, and the
+        # second run then finds the barn empty. In a collection of this test's own, outside the sweep: one row
+        # that names one of the barn's accounts and one that names another barn. They are taken away again once
+        # the second run has counted them.
+        first_barn = kept.makers(database)["first"].barn_id
+        database.tasks.insert_one({"id": SERVER_TASK, "barn_id": first_barn, "title": "A server's own task"})
+        database[SERVER_ROWS].insert_many([{"user_id": database.users.find_one(tags.TAG_FILTER)["id"]},
                                            {"barn_id": "barn_lookalike"}])
 
         env_off = {key: value for key, value in env.items() if key != "FACILITY_FEATURES"}
@@ -161,7 +167,8 @@ def seeded(app_client, mongo_client):
         patch.setenv("COMMS_FEATURES", HOLD_POLICY)
         cast = casting.build(second_sheet)
         second = running.seed(app_client, database, env_off, cast, clock.Anchor(CLOCK_CHANGE_DAY))
-        assert database[SERVER_ROWS].count_documents({}) == 3, "the seed removed none of them"
+        assert database[SERVER_ROWS].count_documents({}) == 2, "the seed removed none of them"
+        assert database.tasks.count_documents({"id": SERVER_TASK}) == 0, "the sweep took the server's task"
         database[SERVER_ROWS].drop()
 
         state = SimpleNamespace(database=database, before=before, first=first, after_first=after_first,
@@ -169,7 +176,7 @@ def seeded(app_client, mongo_client):
 
         def remove():
             if state.removed is None:
-                state.removed = running.remove(database, env_off)
+                state.removed = running.remove(database, env_off, everything=True)
             return state.removed
         state.remove = remove
         try:
@@ -694,14 +701,19 @@ def test_with_the_switch_off_an_outdoor_horse_is_placed_nowhere_and_is_never_put
 
 # ---- the second run --------------------------------------------------------------------------------------
 
-def test_a_second_run_counts_the_untagged_rows_that_named_the_barn_it_removed(seeded):
-    """Rows a running server stored for the first barn carry no tag and stay. The run that replaces the barn
-    counts those that name it or one of its accounts, by collection, and says nothing else of them."""
-    assert seeded.first.left_first == {}
-    assert seeded.second.left_first == {SERVER_ROWS: 2}
-    said = [line for line in seeded.second.lines() if "the previous sample barn or one of its accounts" in line]
-    assert len(said) == 1 and said[0].endswith("not removed: 2 in 1 collections.")
-    assert f"  {SERVER_ROWS}: 2" in seeded.second.lines()
+def test_a_second_run_sweeps_the_servers_task_from_the_kept_barn_and_counts_the_rows_it_leaves(seeded):
+    """Rows a running server stored for the first barn carry no tag. The refresh the second run starts with sweeps
+    the server's task from the barn it keeps, and the run then finds that barn holding nothing of its own and fills
+    it. Of the rest, it counts those that name a sample barn or account, by collection, and says nothing else of
+    them; the row that names another barn is not counted."""
+    assert seeded.first.left_first == {} and seeded.first.swept_first == {}
+    assert seeded.second.swept_first == {"tasks": 1}
+    assert seeded.second.left_first == {SERVER_ROWS: 1}
+    lines = seeded.second.lines()
+    said = [line for line in lines if "the previous sample barn or one of its accounts" in line]
+    assert len(said) == 2
+    assert said[0].endswith("removed with it: 1 in 1 collections.") and "  tasks: 1" in lines
+    assert said[1].endswith("not removed: 1 in 1 collections.") and f"  {SERVER_ROWS}: 1" in lines
 
 
 def test_the_run_says_which_of_a_horses_details_it_did_not_record(seeded):
@@ -733,8 +745,20 @@ def test_the_run_says_which_of_a_horses_details_it_did_not_record(seeded):
             assert found is None, f"a detail the seed does not record is in a row of {name}"
 
 
-def test_a_second_run_removes_the_first_and_builds_the_barn_again(seeded):
-    assert seeded.second.removed_first == seeded.after_first.rows
+def test_a_second_run_removes_the_first_but_the_barn_makers_and_builds_the_barn_again(seeded):
+    """The refresh the second run starts with removes every tagged row of the first but what it keeps: each barn
+    maker's account, the barn they made, their membership of it, and the seed's record of them. The barns are the
+    first run's, and every other row is made again."""
+    removed, kept_rows = seeded.second.removed_first, seeded.second.kept_first
+    assert {name: removed.get(name, 0) + kept_rows.get(name, 0) for name in seeded.after_first.rows} \
+        == seeded.after_first.rows
+    makers = len(people.MAKERS)
+    assert kept_rows == {"account_memberships": makers, "barns": makers, kept.COLLECTION: makers, "users": makers}
+    assert sorted(row["id"] for row in seeded.database.barns.find(tags.TAG_FILTER, {"id": 1})) \
+        == seeded.after_first.barns
+    assert any(line.startswith("The barn makers' accounts and barns, kept for the next run") and
+               line.endswith(f"{sum(kept_rows.values())} rows in {len(kept_rows)} collections.")
+               for line in seeded.second.lines())
     assert seeded.database.horses.count_documents(tags.TAG_FILTER) == len(seeded.cast.horses)
     assert seeded.database.users.count_documents(tags.TAG_FILTER) == len(seeded.cast.sign_ins())
 

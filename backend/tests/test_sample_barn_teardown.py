@@ -14,7 +14,7 @@ import pytest
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorCollection
 from pymongo import InsertOne
 
-from scripts.sample_barn import VERSION, tags, teardown
+from scripts.sample_barn import VERSION, kept, tags, teardown
 
 # The driver's collection methods that store, change or remove no row.
 NOT_ROW_WRITES = {
@@ -323,6 +323,11 @@ def _seed_some_rows(motor, mongo_db):
     assert tally.foreign == {}
 
 
+#: What a teardown with no row a server stored, no barn maker recorded and no plan says about the sweep, what it
+#: kept and the rows of a plan.
+NOTHING_SWEPT = {"swept": {}, "kept": {}, "plans": {}}
+
+
 def test_the_teardown_puts_every_collection_back(motor, mongo_db):
     """Every collection, compared row for row: before the seed, and after the teardown."""
     _plant_look_alikes(mongo_db)
@@ -343,7 +348,7 @@ def test_the_teardown_puts_every_collection_back(motor, mongo_db):
     deleted = []
     removed = teardown.teardown(mongo_db, delete_file=deleted.append)
     assert removed == {"rows": {"audit_log": 1, "barns": 1, "documents": 1, "horses": 1, "users": 3},
-                       "files": 2, "files_failed": 0, "left": {}}
+                       "files": 2, "files_failed": 0, "left": {}, **NOTHING_SWEPT}
     assert sorted(deleted) == ["sample/coggins.pdf", "sample/photo-1.jpg"]
     assert teardown.snapshot(mongo_db) == before
     assert teardown.count_tagged(mongo_db) == {}
@@ -386,7 +391,7 @@ def test_a_dry_run_removes_nothing_and_says_what_would_go(motor, mongo_db):
     deleted = []
     would = teardown.teardown(mongo_db, delete_file=deleted.append, dry_run=True)
     assert would == {"rows": {"audit_log": 1, "barns": 1, "documents": 1, "horses": 1, "users": 3},
-                     "files": 2, "files_failed": 0, "left": {}}
+                     "files": 2, "files_failed": 0, "left": {}, **NOTHING_SWEPT}
     assert deleted == [] and teardown.snapshot(mongo_db) == seeded
 
 
@@ -403,7 +408,7 @@ def test_a_file_that_cannot_be_removed_keeps_its_row_for_the_next_run(motor, mon
     assert teardown.stored_file_keys(mongo_db) == ["sample/coggins.pdf"]
 
     second = teardown.teardown(mongo_db, delete_file=lambda key: None)
-    assert second == {"rows": {"documents": 1}, "files": 1, "files_failed": 0, "left": {}}
+    assert second == {"rows": {"documents": 1}, "files": 1, "files_failed": 0, "left": {}, **NOTHING_SWEPT}
     assert teardown.count_tagged(mongo_db) == {}
 
 
@@ -429,19 +434,30 @@ def test_the_teardown_leaves_no_row_of_its_own(motor, mongo_db):
 # Rows with no tag, stored the way a server that runs against the sample barn stores them. Some name the sample
 # barn or a sample account of ``_seed_some_rows``; the rest name another barn or account, or nothing.
 SERVER_ROWS = {
+    # A collection of the sweep: the rows that name the sample barn go, the others stay.
     "tasks": [{"id": "task_1", "barn_id": "barn_sample", "title": "text-that-is-never-reported"},
               {"id": "task_2", "barn_id": "barn_sample"},
               {"id": "task_elsewhere", "barn_id": "barn_lookalike"},
               {"id": "task_nowhere"}],
-    "user_sessions": [{"id": "session_1", "user_id": "user_sample_0"},
-                      {"id": "session_elsewhere", "user_id": "user_lookalike"}],
-    # One row that names both is one row.
-    "notifications": [{"id": "notice_1", "barn_id": "barn_sample", "user_id": "user_sample_1"}],
-    # A row that names a sample barn in some other field is not counted: two fields are the whole rule.
-    "audit_log": [{"id": "audit_other_field", "resource_id": "barn_sample", "actor_id": "user_sample_0"}],
+    # A session of an account the seed made goes with the account; another account's stays.
+    teardown.SESSIONS: [{"id": "session_1", "user_id": "user_sample_0"},
+                        {"id": "session_elsewhere", "user_id": "user_lookalike"}],
+    # One row that names both is one row, and it is swept. A row that names only a sample account is not swept.
+    "notifications": [{"id": "notice_1", "barn_id": "barn_sample", "user_id": "user_sample_1"},
+                      {"id": "notice_2", "user_id": "user_sample_1"}],
+    # Not a collection of the sweep: counted, and left.
+    "pasture_notes": [{"id": "note_1", "barn_id": "barn_sample"}],
+    # An audit row is never swept. One that names a sample barn in some other field is not counted either: two
+    # fields are the whole rule.
+    "audit_log": [{"id": "audit_1", "barn_id": "barn_sample"},
+                  {"id": "audit_other_field", "resource_id": "barn_sample", "actor_id": "user_sample_0"}],
     "horses": [{"id": "horse_elsewhere", "barn_id": "barn_lookalike"}],
 }
-LEFT = {"notifications": 1, "tasks": 2, "user_sessions": 1}
+#: What names a sample barn or account before the removal, by collection.
+NAMING = {"audit_log": 1, "notifications": 2, "pasture_notes": 1, teardown.SESSIONS: 1, "tasks": 2}
+#: What the sweep takes, and what it leaves.
+SWEPT = {"notifications": 1, teardown.SESSIONS: 1, "tasks": 2}
+LEFT = {"audit_log": 1, "notifications": 1, "pasture_notes": 1}
 
 
 def _store_server_rows(database) -> None:
@@ -466,34 +482,40 @@ def test_untagged_rows_that_name_a_sample_barn_or_account_are_counted_by_collect
     _seed_some_rows(motor, mongo_db)
     assert teardown.count_left(mongo_db) == {}
     _store_server_rows(mongo_db)
-    assert teardown.count_left(mongo_db) == LEFT
+    assert teardown.count_left(mongo_db) == NAMING
     # A tagged row that names the sample barn is the seed's own, and is removed, so it is not counted here.
     mongo_db.tasks.insert_one({"id": "task_ours", "barn_id": "barn_sample", **TAG})
-    assert teardown.count_left(mongo_db) == LEFT
+    assert teardown.count_left(mongo_db) == NAMING
 
 
-def test_with_no_sample_barn_nothing_is_counted_as_left(mongo_db):
+def test_with_no_sample_barn_nothing_is_counted_swept_or_left(mongo_db):
     _plant_look_alikes(mongo_db)
     _store_server_rows(mongo_db)
+    untagged = _untagged(mongo_db)
     assert teardown.count_left(mongo_db) == {}
-    assert teardown.teardown(mongo_db, delete_file=lambda key: None)["left"] == {}
+    removed = teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert removed["left"] == {} and removed["swept"] == {}
+    assert _untagged(mongo_db) == untagged
 
 
-def test_the_teardown_counts_those_rows_and_leaves_every_one_of_them(motor, mongo_db):
-    """The ids are read before the tagged rows go: afterwards no row says which barn was the sample's. The rows
-    themselves are not removed, and neither is a row that names another barn or account."""
+def test_the_teardown_sweeps_the_rows_a_server_stored_for_the_barn_and_counts_what_it_leaves(motor, mongo_db):
+    """The ids are read before the tagged rows go: afterwards no row says which barn was the sample's. Of the rows
+    without the tag, the sweep takes those of its collections that name the sample barn and the sessions of the
+    sample accounts; every other row stays, a row that names another barn or account among them."""
     _plant_look_alikes(mongo_db)
     _seed_some_rows(motor, mongo_db)
     _store_server_rows(mongo_db)
     untagged = _untagged(mongo_db)
 
     would = teardown.teardown(mongo_db, delete_file=lambda key: None, dry_run=True)
-    assert would["left"] == LEFT and _untagged(mongo_db) == untagged
+    assert would["left"] == LEFT and would["swept"] == SWEPT and _untagged(mongo_db) == untagged
 
     removed = teardown.teardown(mongo_db, delete_file=lambda key: None)
-    assert removed["left"] == LEFT
+    assert removed["left"] == LEFT and removed["swept"] == SWEPT
     assert removed["rows"] == {"audit_log": 1, "barns": 1, "documents": 1, "horses": 1, "users": 3}
-    assert _untagged(mongo_db) == untagged, "no row without the tag was removed or changed"
+    gone = {("tasks", "task_1"), ("tasks", "task_2"), (teardown.SESSIONS, "session_1"), ("notifications", "notice_1")}
+    expected = {name: [row for row in rows if (name, row["id"]) not in gone] for name, rows in untagged.items()}
+    assert _untagged(mongo_db) == {name: rows for name, rows in expected.items() if rows}
     assert teardown.count_tagged(mongo_db) == {}
     assert teardown.count_left(mongo_db) == {}, "with the tagged barns gone, nothing says whose those rows were"
 
@@ -506,7 +528,7 @@ def test_those_rows_are_counted_before_anything_is_removed(motor, mongo_db, monk
     before = teardown.snapshot(mongo_db)
     deleted = []
 
-    def fails(database, ids=None):
+    def fails(database, ids=None, **leaving):
         raise RuntimeError("the count could not be read")
     with monkeypatch.context() as patched:
         patched.setattr(teardown, "count_left", fails)
@@ -517,12 +539,12 @@ def test_those_rows_are_counted_before_anything_is_removed(motor, mongo_db, monk
     seen = []
     counted = teardown.count_left
 
-    def watched(database, ids=None):
-        seen.append(teardown.count_tagged(database))
-        return counted(database, ids)
+    def watched(database, ids=None, **leaving):
+        seen.append((teardown.count_tagged(database), counted(database)))
+        return counted(database, ids, **leaving)
     monkeypatch.setattr(teardown, "count_left", watched)
     removed = teardown.teardown(mongo_db, delete_file=deleted.append)
-    assert seen == [removed["rows"]], "every tagged row was still there when the count was taken"
+    assert seen[0] == (removed["rows"], NAMING), "every row was still there when the count was taken"
     assert removed["left"] == LEFT and sorted(deleted) == ["sample/coggins.pdf", "sample/photo-1.jpg"]
 
 
@@ -531,13 +553,188 @@ def test_what_is_reported_about_those_rows_is_counts_and_collection_names(motor,
 
     _seed_some_rows(motor, mongo_db)
     _store_server_rows(mongo_db)
-    left = teardown.teardown(mongo_db, delete_file=lambda key: None)["left"]
-    assert set(left) <= set(SERVER_ROWS) and all(isinstance(count, int) for count in left.values())
+    removed = teardown.teardown(mongo_db, delete_file=lambda key: None)
+    left, swept = removed["left"], removed["swept"]
+    assert set(left) | set(swept) <= set(SERVER_ROWS)
+    assert all(isinstance(count, int) for count in [*left.values(), *swept.values()])
     lines = running.left_lines(left)
-    assert lines[0].endswith("4 in 3 collections.")
-    assert lines[1:] == ["  notifications: 1", "  tasks: 2", "  user_sessions: 1"]
-    said = "\n".join(lines)
+    assert lines[0].endswith("3 in 3 collections.")
+    assert lines[1:] == ["  audit_log: 1", "  notifications: 1", "  pasture_notes: 1"]
+    said = "\n".join(lines + running.swept_lines(swept))
+    assert running.swept_lines(swept)[0].endswith("4 in 3 collections.")
+    assert running.swept_lines(swept)[1:] == ["  notifications: 1", f"  {teardown.SESSIONS}: 1", "  tasks: 2"]
+    assert "would be removed" in running.swept_lines(swept, would=True)[0]
     for rows in SERVER_ROWS.values():
         for row in rows:
             assert not any(str(value) in said for key, value in row.items() if key != "_id")
-    assert running.left_lines({}) == []
+    assert running.left_lines({}) == [] and running.swept_lines({}) == []
+
+
+# ---- the sweep -------------------------------------------------------------------------------------------
+
+#: The collections of a plan or a comp: never swept, and no untagged row of them is ever removed.
+PLAN_COLLECTIONS = ("account_subscriptions", "account_usage_limits", "billing_actions", "subscriptions")
+#: What the sweep never takes: a barn, a plan or a comp, an account, an audit row.
+NEVER_SWEPT = ("barns", "barn", *PLAN_COLLECTIONS, "payments", "users", "audit_log", "backlog_audit_events",
+               "horse_ledger_audit", "sms_consent_records", "plans", "subscription_plans")
+
+
+def test_the_sweep_is_one_fixed_list_and_takes_no_barn_plan_account_or_audit_row():
+    assert list(teardown.SWEPT) == sorted(set(teardown.SWEPT)), "named once each, in one place"
+    assert not set(teardown.SWEPT) & set(NEVER_SWEPT)
+    assert teardown.SESSIONS not in teardown.SWEPT and kept.COLLECTION not in teardown.SWEPT
+    assert teardown.MEMBERSHIPS in teardown.SWEPT
+    assert sorted(teardown.PLAN_COLLECTIONS) == sorted(PLAN_COLLECTIONS) and teardown.AUDIT == "audit_log"
+    assert not {*teardown.PLAN_COLLECTIONS, teardown.AUDIT} & set(teardown.SWEPT)
+
+
+# ---- what a refresh keeps -----------------------------------------------------------------------------------
+
+#: A barn maker the seed recorded, with the barn it made: the rows the seed's run wrote (tagged), and the rows a
+#: platform administrator's comp wrote before that (untagged), as measured on the app's comp and barn creation.
+MAKER, BARN, WORKSPACE = "user_maker", "barn_kept", "barn_workspace"
+
+
+def _made_barn(database, slot="first", maker=MAKER, barn=BARN):
+    kept.record_account(database, slot, maker)
+    kept.record_barn(database, slot, barn)
+    database.users.insert_one({"id": maker, "barn_id": barn, **TAG})
+    database.barns.insert_one({"id": barn, "subscription_tier_code": "a tier", **TAG})
+    database[teardown.MEMBERSHIPS].insert_one({"id": f"member_{maker}", "barn_id": barn, "account_id": barn,
+                                               "user_id": maker, **TAG})
+    for name in kept.PLAN_ROWS:
+        database[name].insert_one({"id": f"{name}_{barn}", "account_id": barn, **TAG})
+
+
+def _comp(database, maker=MAKER, barn=BARN):
+    """The untagged rows a comp leaves for a barn maker once the barn is made."""
+    database.subscriptions.insert_one({"id": f"plan_{barn}", "barn_id": barn, "owner_user_id": maker})
+    database.billing_actions.insert_one({"id": f"comp_{maker}", "barn_id": WORKSPACE, "owner_user_id": maker})
+    database.barns.insert_one({"id": f"{WORKSPACE}_{maker}", "owner_user_id": maker, "plan_moved_to_barn_id": barn})
+    database.audit_log.insert_one({"id": f"audit_comp_{maker}", "action": "comp"})
+
+
+def _the_rest(database, maker=MAKER, barn=BARN):
+    """Tagged rows of the same run that a refresh does not keep: the barn's horse, the maker's session and
+    preferences, another account and its membership."""
+    database.horses.insert_one({"id": "horse_in_the_barn", "barn_id": barn, **TAG})
+    database[teardown.SESSIONS].insert_one({"id": "session_maker", "user_id": maker, **TAG})
+    database.notification_preferences.insert_one({"id": "quiet_maker", "user_id": maker, **TAG})
+    database.users.insert_one({"id": "user_invited", "barn_id": barn, **TAG})
+    database[teardown.MEMBERSHIPS].insert_one({"id": "member_invited", "barn_id": barn, "user_id": "user_invited",
+                                               **TAG})
+
+
+def _keep_rows(database):
+    return {name: sorted(_clean(row)["id"] if "id" in row else _clean(row)["slot"]
+                         for row in database[name].find({"$and": [tags.TAG_FILTER, selector]}))
+            for name, selector in kept.keep_set(database).items()}
+
+
+def test_the_keep_set_is_each_barn_makers_record_account_barn_membership_and_plan_rows(mongo_db):
+    """The one exception to a refresh, defined in one place (``kept.keep_set``)."""
+    assert kept.keep_set(mongo_db) == {}
+    kept.record_account(mongo_db, "second", "user_waiting")       # signed up; the barn's creation was refused
+    assert kept.keep_set(mongo_db) == {kept.COLLECTION: {"slot": {"$in": ["second"]}},
+                                       "users": {"id": {"$in": ["user_waiting"]}}}
+    _made_barn(mongo_db)
+    _the_rest(mongo_db)
+    assert kept.makers(mongo_db) == {"first": kept.Maker("first", MAKER, BARN),
+                                     "second": kept.Maker("second", "user_waiting", None)}
+    assert kept.keep_set(mongo_db) == {
+        kept.COLLECTION: {"slot": {"$in": ["first", "second"]}},
+        "users": {"id": {"$in": [MAKER, "user_waiting"]}},
+        "barns": {"id": {"$in": [BARN]}},
+        teardown.MEMBERSHIPS: {"$or": [{"barn_id": BARN, "user_id": MAKER}]},
+        "account_subscriptions": {"account_id": {"$in": [BARN]}},
+        "account_usage_limits": {"account_id": {"$in": [BARN]}}}
+    assert _keep_rows(mongo_db) == {kept.COLLECTION: ["first", "second"], "users": [MAKER],
+                                    "barns": [BARN], teardown.MEMBERSHIPS: [f"member_{MAKER}"],
+                                    "account_subscriptions": [f"account_subscriptions_{BARN}"],
+                                    "account_usage_limits": [f"account_usage_limits_{BARN}"]}
+    assert all(tags.is_tagged(row) for row in mongo_db[kept.COLLECTION].find({}))
+
+
+def test_a_refresh_keeps_the_keep_set_and_every_untagged_plan_row_and_removes_the_rest(mongo_db):
+    _made_barn(mongo_db)
+    _comp(mongo_db)
+    _the_rest(mongo_db)
+    keep = {name: [_clean(row) for row in mongo_db[name].find({"$and": [tags.TAG_FILTER, selector]})]
+            for name, selector in kept.keep_set(mongo_db).items()}
+    untagged = _untagged(mongo_db)
+    removed = teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert removed["rows"] == {"horses": 1, teardown.SESSIONS: 1, "notification_preferences": 1, "users": 1,
+                               teardown.MEMBERSHIPS: 1}
+    assert removed["kept"] == {name: len(rows) for name, rows in keep.items()}
+    assert removed["plans"] == {"barns": 1, "billing_actions": 1, "subscriptions": 1}
+    assert {name: [_clean(row) for row in mongo_db[name].find(tags.TAG_FILTER)]
+            for name in teardown.count_tagged(mongo_db)} == keep, "the kept rows are unchanged"
+    assert _untagged(mongo_db) == untagged, "no untagged row is touched"
+    # A second refresh keeps the same, and finds nothing else.
+    again = teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert again["rows"] == {} and again["kept"] == removed["kept"]
+
+
+def test_everything_removes_the_kept_rows_too_and_never_an_untagged_row(mongo_db):
+    from scripts.sample_barn import run as running
+
+    _made_barn(mongo_db)
+    _comp(mongo_db)
+    _the_rest(mongo_db)
+    untagged = _untagged(mongo_db)
+    removed = teardown.teardown(mongo_db, delete_file=lambda key: None, everything=True)
+    assert teardown.count_tagged(mongo_db) == {} and removed["kept"] == {}
+    assert removed["rows"][kept.COLLECTION] == 1 and removed["rows"]["users"] == 2
+    assert _untagged(mongo_db) == untagged
+    # The comp's rows stay, pointing at a barn and an account that are gone: the report lists them by collection.
+    assert removed["plans"] == {"barns": 1, "billing_actions": 1, "subscriptions": 1}
+    lines = running.plans_lines(removed["plans"], everything=True)
+    assert lines[0].endswith("needs a new plan before its barn can be made where payment comes before access.")
+    assert "3 in 3 collections" in lines[0]
+    assert lines[1:] == ["  barns: 1", "  billing_actions: 1", "  subscriptions: 1"]
+    assert not any(value in "\n".join(lines) for value in (MAKER, BARN, WORKSPACE))
+
+
+@pytest.mark.parametrize("everything", [False, True], ids=["refresh", "everything"])
+@pytest.mark.parametrize("name", teardown.SWEPT)
+def test_each_collection_of_the_sweep_loses_the_rows_that_name_a_kept_barn_too(mongo_db, name, everything):
+    _made_barn(mongo_db)
+    mongo_db[name].insert_many([{"id": "row_in_the_barn", "barn_id": BARN},
+                                {"id": "row_elsewhere", "barn_id": "barn_lookalike"}])
+    removed = teardown.teardown(mongo_db, delete_file=lambda key: None, everything=everything)
+    assert removed["swept"].get(name) == 1
+    assert [row["id"] for row in mongo_db[name].find({"id": {"$in": ["row_in_the_barn", "row_elsewhere"]}})] == [
+        "row_elsewhere"]
+
+
+def test_a_refresh_sweeps_an_outside_accounts_membership_and_keeps_its_account_and_the_makers_sessions(mongo_db):
+    _made_barn(mongo_db)
+    _the_rest(mongo_db)
+    mongo_db.users.insert_one({"id": "user_outside", "barn_id": BARN})
+    mongo_db[teardown.MEMBERSHIPS].insert_one({"id": "member_outside", "barn_id": BARN, "user_id": "user_outside"})
+    mongo_db[teardown.SESSIONS].insert_many([{"id": "session_capture", "user_id": MAKER},
+                                             {"id": "session_invited", "user_id": "user_invited"}])
+    removed = teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert removed["swept"] == {teardown.MEMBERSHIPS: 1, teardown.SESSIONS: 1}
+    assert mongo_db.users.count_documents({"id": "user_outside"}) == 1, "no account goes"
+    assert [row["id"] for row in mongo_db[teardown.MEMBERSHIPS].find({})] == [f"member_{MAKER}"]
+    # The kept barn maker's own session, stored at a capture, is left to expire; a removed account's goes.
+    assert [row["id"] for row in mongo_db[teardown.SESSIONS].find({})] == ["session_capture"]
+    assert removed["left"] == {teardown.SESSIONS: 1, "users": 1}
+
+
+def test_a_kept_barn_holds_nothing_after_a_refresh_but_what_is_kept_and_what_is_never_removed(mongo_db):
+    _made_barn(mongo_db)
+    _comp(mongo_db)
+    _the_rest(mongo_db)
+    mongo_db.tasks.insert_one({"id": "task_server", "barn_id": BARN})
+    mongo_db.users.insert_one({"id": "user_outside", "barn_id": BARN})
+    mongo_db.audit_log.insert_one({"id": "audit_capture", "barn_id": BARN})
+    assert teardown.holds(mongo_db, BARN) == {"horses": 1, teardown.MEMBERSHIPS: 1, "tasks": 1}
+    teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert teardown.holds(mongo_db, BARN) == {}
+    # A row the sweep does not take, and a tagged row a refresh does not keep, are both held.
+    mongo_db.pasture_notes.insert_one({"id": "note_server", "barn_id": BARN})
+    mongo_db.horses.insert_one({"id": "horse_tagged", "barn_id": BARN, **TAG})
+    assert teardown.holds(mongo_db, BARN) == {"horses": 1, "pasture_notes": 1}
+    assert teardown.holds(mongo_db, "barn_lookalike") == {}

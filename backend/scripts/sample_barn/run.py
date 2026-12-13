@@ -32,10 +32,11 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from scripts.sample_barn import VERSION, locks, packs, screens, sends, settings, tags, teardown
+from scripts.sample_barn import VERSION, kept, locks, packs, screens, sends, settings, tags, teardown
 from scripts.sample_barn.cast import ONE_PERSON, PARTS, SEVERAL_HORSES, Cast, CastError, address_problems
 from scripts.sample_barn.clock import BARN_ZONE, Anchor
 from scripts.sample_barn.driver import Driver
+from scripts.sample_barn.packs import people
 
 
 @dataclass
@@ -67,7 +68,11 @@ class Report:
     anchor: str
     app_env: str = ""                                              # the APP_ENV the run was given
     removed_first: Dict[str, int] = field(default_factory=dict)
+    swept_first: Dict[str, int] = field(default_factory=dict)      # untagged rows the removal first swept
+    kept_first: Dict[str, int] = field(default_factory=dict)       # the barn makers' rows the removal first kept
     left_first: Dict[str, int] = field(default_factory=dict)       # untagged rows that named the barn removed first
+    plans_first: Dict[str, int] = field(default_factory=dict)      # untagged rows of a plan or comp that name it
+    waiting: List[Tuple[str, str]] = field(default_factory=list)   # (slot, cast key) of barn makers waiting for a plan
     built: List[str] = field(default_factory=list)
     off: Dict[str, List[str]] = field(default_factory=dict)       # pack -> the switches that are off
     rows_off: List[int] = field(default_factory=list)              # screen rows left as gaps by a switch
@@ -86,7 +91,11 @@ class Report:
                f"Ran with APP_ENV {self.app_env or 'not set'}."]
         if self.removed_first:
             out.append(f"Removed the previous sample barn first: {sum(self.removed_first.values())} rows.")
+        out.extend(swept_lines(self.swept_first, "the previous sample barn"))
+        out.extend(kept_lines(self.kept_first))
         out.extend(left_lines(self.left_first, "the previous sample barn"))
+        out.extend(plans_lines(self.plans_first, everything=False))
+        out.extend(waiting_lines(self.waiting))
         out.append("Packs built: " + (", ".join(self.built) or "none") + ".")
         for name, switches in sorted(self.off.items()):
             out.append(f"Pack not built (gap): {name}: off or missing in this environment: {', '.join(switches)}.")
@@ -114,6 +123,62 @@ class Report:
                        f"teardown removes them.")
         out.extend(self.notes)
         return out
+
+
+def swept_lines(swept: Mapping[str, int], whose: str = "the sample barn", *, would: bool = False) -> List[str]:
+    """What a report says about the rows without the tag that a running
+    server stored for a sample barn or a sample account, and that the sweep
+    removed with it (``teardown.sweep``): how many, by collection. Counts
+    only."""
+    if not swept:
+        return []
+    verb = "would be removed" if would else "removed"
+    return ([f"Rows without the tag stored by a running server for {whose} or one of its accounts, {verb} with "
+             f"it: {sum(swept.values())} in {len(swept)} collections."]
+            + [f"  {name}: {count}" for name, count in sorted(swept.items())])
+
+
+def kept_lines(kept_rows: Mapping[str, int], *, would: bool = False) -> List[str]:
+    """What a report says about the rows a refresh kept (``kept.keep_set``): how many, by collection."""
+    if not kept_rows:
+        return []
+    verb = "would be kept" if would else "kept"
+    return ([f"The barn makers' accounts and barns, {verb} for the next run (teardown --all removes them): "
+             f"{sum(kept_rows.values())} rows in {len(kept_rows)} collections."]
+            + [f"  {name}: {count}" for name, count in sorted(kept_rows.items())])
+
+
+def plans_lines(plans: Mapping[str, int], *, everything: bool) -> List[str]:
+    """What a report says about the untagged rows of a plan or a comp that name a sample barn or account
+    (``teardown.plans_left``): how many, by collection, and, where the barns and accounts were removed, that a later
+    run needs a new plan for its barn makers."""
+    if not plans:
+        return []
+    if not everything:
+        return ([f"Rows of a plan or a comp, without the tag, for the sample barns and accounts, left as they are: "
+                 f"{sum(plans.values())} in {len(plans)} collections."]
+                + [f"  {name}: {count}" for name, count in sorted(plans.items())])
+    return ([f"Rows of a plan or a comp, without the tag, that point at a barn or an account just removed, left as "
+             f"they are: {sum(plans.values())} in {len(plans)} collections. A later run signs the barn makers up "
+             f"again, and each new account needs a new plan before its barn can be made where payment comes "
+             f"before access."]
+            + [f"  {name}: {count}" for name, count in sorted(plans.items())])
+
+
+#: How a report begins its account of a run that stopped at the barn step.
+WAITING = "Stopped at the barns' creation: the target asks for payment before access."
+
+
+def waiting_lines(waiting: List[Tuple[str, str]]) -> List[str]:
+    """What a report says about a run that stopped at the barn step (``people.WaitingForPlans``): which barn makers
+    wait for a plan, by slot and cast key, and what to do."""
+    if not waiting:
+        return []
+    return ([f"{WAITING} These barn makers have an account and no barn, and wait for a plan: "
+             f"{len(waiting)}. Nothing was written past the barn step."]
+            + [f"  the {slot} barn's maker: {key}" for slot, key in waiting]
+            + ["Once a platform administrator has given each of them a plan, run the seed again with the same cast "
+               "and settings: it signs them in, makes the barns and carries on."])
 
 
 def left_lines(left: Mapping[str, int], whose: str = "the sample barn") -> List[str]:
@@ -203,17 +268,41 @@ class NotRemoved(RuntimeError):
     of its files stayed, and so did their rows. Nothing new was built.
 
     The rest of that barn's rows were removed first: ``removed`` counts
-    them, by collection. ``left`` is the count of untagged rows that named
+    them, by collection, and ``swept`` the untagged rows the sweep took with
+    them. ``left`` is the count of untagged rows that named
     that barn or one of its accounts, by collection. The barn and its
     accounts are gone by now, so no later run can count them: whoever stops
     here says it."""
 
     def __init__(self, files: int, left: Optional[Mapping[str, int]] = None,
-                 removed: Optional[Mapping[str, int]] = None) -> None:
+                 removed: Optional[Mapping[str, int]] = None, swept: Optional[Mapping[str, int]] = None) -> None:
         self.files = files
         self.left: Dict[str, int] = dict(left or {})
         self.removed: Dict[str, int] = dict(removed or {})
+        self.swept: Dict[str, int] = dict(swept or {})
         super().__init__(f"{files} files of the sample barn that was there could not be removed; their rows were kept")
+
+
+class KeptNotEmpty(RuntimeError):
+    """A barn a refresh kept holds rows that are not the sample's (``teardown.holds``), by slot then collection.
+    Nothing was built: a barn is never filled on top of them."""
+
+    def __init__(self, held: Mapping[str, Mapping[str, int]]) -> None:
+        self.held: Dict[str, Dict[str, int]] = {slot: dict(counts) for slot, counts in held.items()}
+        super().__init__("a kept barn holds rows that are not the sample's: " + "; ".join(
+            f"the {slot} barn: " + ", ".join(f"{name} {count}" for name, count in sorted(counts.items()))
+            for slot, counts in sorted(self.held.items())))
+
+
+def require_kept_empty(database) -> None:
+    """Each barn a refresh kept holds nothing but what the sample keeps in it (``teardown.holds``). Raises
+    ``KeptNotEmpty`` naming each collection and count; called once the removal is done and before anything is
+    built."""
+    held = {maker.slot: teardown.holds(database, maker.barn_id) for maker in kept.makers(database).values()
+            if maker.barn_id}
+    held = {slot: counts for slot, counts in held.items() if counts}
+    if held:
+        raise KeptNotEmpty(held)
 
 
 class NoFileStore(RuntimeError):
@@ -325,11 +414,22 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
     undo those.
 
     The sample barn that was there is removed first, its files through
-    ``delete_file``. Where a file cannot be removed (or no way to remove
-    one was given) its row stays, and the run stops there with
-    ``NotRemoved``: a barn is never built on top of what is left.
+    ``delete_file``, but the barn makers' accounts and barns, which this
+    refresh keeps (``kept.keep_set``). Where a file cannot be removed (or no
+    way to remove one was given) its row stays, and the run stops there with
+    ``NotRemoved``: a barn is never built on top of what is left. A kept barn
+    that still holds rows that are not the sample's stops the run there too,
+    with ``KeptNotEmpty``, before anything is built.
+
+    Where the target asks for payment before access and a barn maker's
+    account has no plan yet, the barn step (``packs/people``) is refused at
+    the barn's creation. Once both barn makers have been tried, the run stops
+    there, cleanly: the report's ``waiting`` names them, by slot and cast key,
+    and nothing past the barn step was written. The next run, once they have
+    their plans, signs them in and carries on.
     """
     require_locks(env, database)
+    settings.require_none_retired(env)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
     require_parts(cast, env)
     require_addresses(cast, env)
@@ -338,9 +438,13 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
     # Before the guard on sending: the file store is reached over the network, which the guard refuses.
     removed = teardown.teardown(database, delete_file=delete_file)
     report.removed_first = removed["rows"]
+    report.swept_first = removed["swept"]
+    report.kept_first = removed["kept"]
     report.left_first = removed["left"]
+    report.plans_first = removed["plans"]
     if removed["files_failed"]:
-        raise NotRemoved(removed["files_failed"], removed["left"], removed["rows"])
+        raise NotRemoved(removed["files_failed"], removed["left"], removed["rows"], removed["swept"])
+    require_kept_empty(database)
     with sends.nothing_leaves() as held, tags.tagging(database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim) as tally:
         run = Run(driver=Driver(client, cast.private_words()), cast=cast, anchor=anchor, env=env,
                   database=database, held=held)
@@ -359,6 +463,9 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
                 settle()
                 report.notices_waiting = notices_waiting(database)
                 report.notices_failed = notices_failed(database)
+        except people.WaitingForPlans as waiting:
+            # A clean stop at the barn step: the report says who waits, and the next run carries on.
+            report.waiting = list(waiting.waiting)
         except Exception as stopped:
             _carry_foreign(stopped, tally.foreign)
             raise
@@ -401,11 +508,15 @@ def _carry_foreign(stopped: BaseException, foreign: Mapping[str, int]) -> None:
         pass
 
 
-def remove(database, env: Mapping[str, str], *, delete_file=None, dry_run: bool = False) -> Dict[str, Any]:
+def remove(database, env: Mapping[str, str], *, delete_file=None, dry_run: bool = False,
+           everything: bool = False) -> Dict[str, Any]:
     """Remove the sample barn from ``database``: every tagged row and the
-    files those rows name. Every lock first, as for a seed."""
+    files those rows name, but the barn makers' accounts and barns, which a
+    refresh keeps (``kept.keep_set``); with ``everything``, those too. Every
+    lock first, as for a seed."""
     require_locks(env, database)
-    return teardown.teardown(database, delete_file=delete_file, dry_run=dry_run)
+    settings.require_none_retired(env)
+    return teardown.teardown(database, delete_file=delete_file, dry_run=dry_run, everything=everything)
 
 
 def seeded_for(database) -> Optional[date]:
@@ -450,6 +561,7 @@ def check(client, database, env: Mapping[str, str], cast: Cast, *, today: bool =
     seeded for the day this runs (the script asks ``seeded_today``); where it
     was not, the reads that follow the app's clock are not made."""
     require_locks(env, database)
+    settings.require_none_retired(env)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
     require_addresses(cast, env)
     with sends.nothing_leaves(), tags.tagging(database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim):

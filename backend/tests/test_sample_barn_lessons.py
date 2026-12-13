@@ -280,7 +280,7 @@ def seeded(app_client, mongo_client):
             second = _second_run(app_client, database, env_off, casting.build(fewer), child)
             yield SimpleNamespace(database=database, before=before, first=first, second=second, env_off=env_off)
         finally:
-            running.remove(database, env)
+            running.remove(database, env, everything=True)
             after = teardown.snapshot(database)
             _emptied(database)
             assert after == before, "the removal left rows behind"

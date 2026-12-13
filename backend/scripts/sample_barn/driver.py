@@ -130,6 +130,11 @@ class Driver:
     def _failed(self, method: str, path: str, response) -> StepFailed:
         return StepFailed(method, path, response.status_code, _without(self.private, _answer_code(response)))
 
+    def refusal(self, method: str, path: str, response) -> StepFailed:
+        """The step failure ``response`` makes, to be told apart from another or raised: its status and its code,
+        with the private words taken out."""
+        return self._failed(method, path, response)
+
     def call(self, method: str, path: str, body: Optional[Mapping[str, Any]] = None, *,
              expect: tuple = (200, 201)) -> Any:
         """A request with no sign-in (sign-up, accepting an invitation)."""

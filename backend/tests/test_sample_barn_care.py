@@ -191,7 +191,7 @@ def seeded(app_client, mongo_client):
                 openings=_tagged(database, "lesson_openings"), events=_tagged(database, "training_events"))
             yield SimpleNamespace(database=database, before=before, env=env, anchor=anchor, first=seen, bare=left)
         finally:
-            running.remove(database, env)
+            running.remove(database, env, everything=True)
             after = teardown.snapshot(database)
             _emptied(database)
             assert after == before, "the removal left rows behind"
