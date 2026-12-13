@@ -83,7 +83,7 @@ test("the card lists handoffs with words for their status, and reads no document
   show();
   const card = await screen.findByTestId("provider-document-handoffs");
   expect(card).toHaveTextContent("Nobody is notified.");
-  expect(card).toHaveTextContent("If your access to a horse ends, its handoffs leave this list and can no longer be withdrawn here, but their recipients keep them: withdraw one first if they should not.");
+  expect(card).toHaveTextContent("If your access to a horse ends, its handoffs stay in this list so you can still withdraw them; until you do, their recipients keep them.");
   const active = within(card).getByTestId("provider-document-handoff-pdh1");
   expect(active).toHaveTextContent("Comet · Visit results");
   expect(active).toHaveTextContent("2 documents · to 1 person");

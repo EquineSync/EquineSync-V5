@@ -317,17 +317,64 @@ def test_a_repeat_withdraw_writes_one_audit_row(client, isolated_app_database, e
     assert db.audit_log.count_documents({"action": "provider.document.handoff_withdrawn"}) == 1
 
 
-def test_a_provider_who_lost_the_grant_no_longer_lists_the_handoff_but_recipients_keep_it(
+# A row on a horse the provider no longer holds a grant for carries exactly these keys: what the hand-off row stored
+# when it was made, counts of its stored lists, and the mark. A field added to provider_view later must not reach it.
+ENDED_KEYS = {"id", "horse_name", "purpose", "purpose_note", "status", "created_at", "withdrawn_at",
+              "document_count", "recipient_count", "access_ended"}
+
+
+def test_a_provider_whose_grant_ended_still_lists_the_handoff_from_what_it_stored_and_recipients_keep_it(
+        client, isolated_app_database, enabled):
+    """A grant ending does not erase what was handed off: its recipients keep reading it, so the provider keeps the
+    row, to withdraw it. The row is answered from the hand-off row alone (the horse's name as stored when it was made,
+    and counts of its stored lists): no id of the horse, its barn, its documents or its people, and nothing read about
+    them now. A row whose grant holds is answered as before."""
+    db = seed(isolated_app_database)
+    made = handoff(client, recipient_user_ids=[TRAINER], purpose="other", purpose_note="Insurance form").json()
+    hid = made["id"]
+    kept = handoff(client, horse_id="pdh-horse-2", document_ids=["d-other-horse"], recipient_user_ids=[MANAGER])
+    assert kept.status_code == 201, kept.text
+    db.horse_provider_assignments.update_one({"id": "pdh-hpa"}, {"$set": {"status": "revoked"}})
+    # Renamed after the hand-off: the row still says the stored name, so nothing about the horse was read now.
+    db.horses.update_one({"id": "pdh-horse"}, {"$set": {"name": "Renamed later"}})
+    db.provider_documents.update_one({"id": "d-lab"}, {"$set": {"archived_at": "2026-10-27T00:00:00+00:00"}})
+    r = client.get(LIST, headers=VET_H())
+    assert r.status_code == 200, r.text
+    listed = {i["id"]: i for i in r.json()["items"]}
+    assert set(listed) == {hid, kept.json()["id"]}
+    assert set(listed[hid]) == ENDED_KEYS
+    assert listed[hid] == {"id": hid, "horse_name": "Bella", "purpose": "other", "purpose_note": "Insurance form",
+                           "status": "active", "created_at": made["created_at"], "withdrawn_at": None,
+                           "document_count": 2, "recipient_count": 1, "access_ended": True}
+    assert listed[kept.json()["id"]] == kept.json()     # unmarked and unchanged
+    # The attributable history stays with the recipient the provider chose.
+    assert [i["id"] for i in received(client, TRAINER, "trainer")] == [hid]
+    dl = client.get(f"/api/me/document-handoffs/{hid}/documents/d-report/download",
+                    headers=headers(TRAINER, "trainer"))
+    assert dl.status_code == 200
+    # Making a new one on that horse still needs the grant.
+    again = handoff(client, recipient_user_ids=[TRAINER])
+    assert again.status_code == 404, again.text
+    assert db.provider_document_handoffs.count_documents({}) == 2
+
+
+def test_a_provider_whose_grant_ended_withdraws_the_handoff_and_its_recipients_then_read_nothing(
         client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     hid = handoff(client, recipient_user_ids=[TRAINER]).json()["id"]
     db.horse_provider_assignments.update_one({"id": "pdh-hpa"}, {"$set": {"status": "revoked"}})
-    listed = client.get("/api/service-provider/document-handoffs", headers=VET_H()).json()["items"]
-    assert listed == []
-    # The attributable history stays with the recipient the provider chose.
-    assert [i["id"] for i in received(client, TRAINER, "trainer")] == [hid]
+    r = client.post(f"{LIST}/{hid}/withdraw", headers=VET_H())
+    assert r.status_code == 200, r.text
+    # The withdrawal's answer is the same trimmed row: no id of the horse or its documents leaves here either.
+    assert set(r.json()) == ENDED_KEYS
+    assert (r.json()["status"], r.json()["access_ended"], bool(r.json()["withdrawn_at"])) == ("withdrawn", True, True)
+    again = client.post(f"{LIST}/{hid}/withdraw", headers=VET_H())
+    assert again.status_code == 200 and set(again.json()) == ENDED_KEYS, again.text
+    listed = client.get(LIST, headers=VET_H()).json()["items"]
+    assert [(i["id"], i["status"], i["access_ended"]) for i in listed] == [(hid, "withdrawn", True)]
+    assert received(client, TRAINER, "trainer") == []
     dl = client.get(f"/api/me/document-handoffs/{hid}/documents/d-lab/download", headers=headers(TRAINER, "trainer"))
-    assert dl.status_code == 200
+    assert dl.status_code == 404
 
 
 @pytest.mark.parametrize("field,value", [("primary_owner_id", OUTSIDER), ("owner_user_id", OUTSIDER),
