@@ -135,6 +135,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(status_code=422, detail={
                 "code": "not_a_docusign_agreement",
                 "message": "This document is an in-app acknowledgement, not a DocuSign agreement."})
+        from core import template_approvals
+        if template_approvals.enabled():
+            # FF-30-R001 PR A: only an approved template is issued; refused before anything is claimed or sent.
+            template_approvals.require(await _load_template_or_404(db, user, doc["template_id"]),
+                                       refused=template_approvals.SEND)
         barn_id = resolve_barn_id(user)
 
         async def agreement_text():
