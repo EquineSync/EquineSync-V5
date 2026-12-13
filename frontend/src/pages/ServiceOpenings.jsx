@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { operationError, useOperationalContext } from "../hooks/useOperationalRecovery";
 import { activeBarn, api, fmtDate } from "../lib/api";
 import { ADMIN_ROLES } from "../lib/permissions";
+import ServiceOpeningInquiries from "./ServiceOpeningInquiries";
 
 export const SERVICE_OPENINGS_ROLES = [...ADMIN_ROLES, "trainer"];
 
@@ -32,6 +33,7 @@ function OpeningsWorkspace() {
   const { user, requestConfig, capture, lock, locked } = useOperationalContext();
   const [list, setList] = useState({ phase: "loading", items: [] });
   const [form, setForm] = useState(null);
+  const [selectedOpening, setSelectedOpening] = useState(null);
   const [closing, setClosing] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -46,6 +48,7 @@ function OpeningsWorkspace() {
     const sequence = ++readSequence.current;
     const accepts = () => current() && sequence === readSequence.current;
 
+    setSelectedOpening(null);
     setList({ phase: "loading", items: [] });
     setClosing(null);
     setNotice("");
@@ -150,6 +153,7 @@ function OpeningsWorkspace() {
         <>
           {!form && (
             <button type="button" className="btn-primary" disabled={!canEdit} onClick={() => {
+              setSelectedOpening(null);
               setForm(EMPTY_FORM);
               setClosing(null);
               setError("");
@@ -205,6 +209,17 @@ function OpeningsWorkspace() {
                         {opening.starts_on && <p className="text-sm text-equine-inkMuted">Starts {fmtDate(opening.starts_on)}</p>}
                         {opening.status === "open" && <p className="text-sm text-equine-inkMuted">Places free: {opening.places_free}</p>}
                       </div>
+                      {services.includes(opening.service) && !form && (
+                        <button type="button" className="btn-secondary" disabled={!canEdit}
+                          aria-expanded={selectedOpening === opening.id}
+                          aria-label={`${selectedOpening === opening.id ? "Hide" : "View"} inquiries for ${opening.label}`}
+                          onClick={() => {
+                            setClosing(null);
+                            setSelectedOpening(selectedOpening === opening.id ? null : opening.id);
+                          }}>
+                          {selectedOpening === opening.id ? "Hide inquiries" : "View inquiries"}
+                        </button>
+                      )}
                       {opening.status === "open" && !form && (
                         closing === opening.id ? (
                           <div className="space-y-2">
@@ -220,12 +235,15 @@ function OpeningsWorkspace() {
                             </div>
                           </div>
                         ) : (
-                          <button type="button" className="btn-secondary" disabled={!canEdit} onClick={() => setClosing(opening.id)}>
+                          <button type="button" className="btn-secondary" disabled={!canEdit} onClick={() => { setSelectedOpening(null); setClosing(opening.id); }}>
                             Close opening
                           </button>
                         )
                       )}
                     </div>
+                    {selectedOpening === opening.id && services.includes(opening.service) && (
+                      <ServiceOpeningInquiries opening={opening} onWritingChange={setBusy} />
+                    )}
                   </Card>
                 </li>
               ))}
