@@ -108,3 +108,34 @@ test("the panel offers per-item Retry only for a retryable failure", async () =>
   expect(refused).toHaveTextContent("your current access refused it");
   expect(within(refused).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 });
+
+test("focus returns to the toggle when a row action disappears while the panel stays open", async () => {
+  const user = userEvent.setup();
+  const failed = { id: "retry", kind: "task_complete", state: "failed", errorStatus: 401 };
+  const pending = { id: "pending", kind: "task_complete", state: "queued" };
+  let publish;
+  subscribe.mockImplementation((update) => {
+    publish = update;
+    update([failed, pending]);
+    return () => {};
+  });
+
+  render(<SyncHeaderBadge />);
+  const toggle = screen.getByTestId("sync-header-toggle");
+  await user.tab();
+  expect(toggle).toHaveFocus();
+  await user.keyboard("{Enter}");
+  const list = screen.getByTestId("sync-header-items-list");
+  await user.tab();
+  expect(screen.getByRole("button", { name: "Retry now" })).toHaveFocus();
+  await user.tab();
+  const retry = within(list).getByRole("button", { name: "Retry" });
+  expect(retry).toHaveFocus();
+
+  act(() => publish([pending]));
+  expect(retry).not.toBeInTheDocument();
+  expect(list).toBeInTheDocument();
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  expect(toggle).toHaveAccessibleName("Waiting to sync 1");
+  expect(toggle).toHaveFocus();
+});
