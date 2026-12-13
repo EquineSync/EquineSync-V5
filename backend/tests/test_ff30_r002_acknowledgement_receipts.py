@@ -1040,6 +1040,60 @@ def test_a_check_that_cant_be_read_is_said_never_a_500(run, monkeypatch, press, 
     run(scenario)
 
 
+@pytest.mark.parametrize("press", ["first offer", "tell them again"])
+def test_a_membership_read_that_fails_is_a_503_never_not_a_member(run, monkeypatch, press):
+    # Review 10 of the follow-up: someone who belongs to this barn through a facility membership, while that store
+    # can't be read, is never taken for someone who left the barn (422): it is the worded 503, and the press can be
+    # tried again.
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    import core.acknowledgement_receipts as ar
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import ServerSelectionTimeoutError
+    real_find = AsyncIOMotorCollection.find
+
+    def find(self, *args, **kwargs):
+        if self.name == "account_memberships":
+            raise ServerSelectionTimeoutError("the membership store is down")
+        return real_find(self, *args, **kwargs)
+
+    async def scenario(db, api):
+        await member_elsewhere(db, "bob", home_role="trainer", home_barn="home-barn", role_here="rider")
+        rid = await new_request(api, subject="bob")
+        if press == "tell them again":
+            real_tell = ar._tell
+
+            async def missed(*_a, **_k):
+                raise RuntimeError("the bell is down")
+            monkeypatch.setattr(ar, "_tell", missed)
+            assert (await offer(api, rid)).status_code == 200
+            monkeypatch.setattr(ar, "_tell", real_tell)
+        before = await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        monkeypatch.setattr(AsyncIOMotorCollection, "find", find)
+        r = await (tell_again(api, rid) if press == "tell them again" else offer(api, rid))
+        monkeypatch.setattr(AsyncIOMotorCollection, "find", real_find)
+        assert r.status_code == 503, r.text
+        assert r.json()["detail"]["code"] == "acknowledgement_not_checked"
+        assert await db.document_requests.find_one({"id": rid}, {"_id": 0}) == before
+        assert await db.notifications.count_documents({}) == 0
+    run(scenario)
+
+
+def test_only_a_read_that_failed_is_said_as_not_checked(run, monkeypatch):
+    # Review 10 of the follow-up: a fault that isn't a failed read (a bug) is never dressed as "try again".
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    import core.acknowledgement_receipts as ar
+
+    async def broken(*_a, **_k):
+        raise RuntimeError("a fault, not a read that failed")
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        monkeypatch.setattr(ar, "_adult", broken)
+        with pytest.raises(RuntimeError):
+            await offer(api, rid)
+    run(scenario)
+
+
 def test_a_second_offer_of_one_already_told_is_already_offered_even_when_the_check_cant_be_read(run, monkeypatch):
     # Review 9 of the follow-up: once they were told, a second offer reads nothing about them; it is "already offered"
     # (the screen then reads the list again), never a 503 that no retry can change while the read stays down.

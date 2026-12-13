@@ -85,7 +85,8 @@ async def _role_here(db, request: Dict[str, Any]) -> Optional[str]:
     subject = await db.users.find_one({"id": request["subject_user_id"]}, {"_id": 0, "password_hash": 0})
     if not principal_is_current(subject):
         return None
-    for entry in await barns_for(db, {**subject, "barn_id": resolve_barn_id(subject)}):
+    # strict: a membership store that can't be read is a failed read (the worded 503), never "not a member" (review 10).
+    for entry in await barns_for(db, {**subject, "barn_id": resolve_barn_id(subject)}, strict=True):
         if entry.get("barn_id") == request["barn_id"]:
             return entry.get("role")
     return None
@@ -120,7 +121,8 @@ async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str,
     request (it is marked sent and the person told), so a fresh offer waits on template approval as sending does
     (core/template_approvals, COMMS_FEATURES=approved_template_issuance; ``template`` is the request's own). An offer
     already made answers "already offered" first, whatever that switch says, and before the person's age and role are
-    read again: those decide a fresh offer, and a missed notice is still sent (lead's review of #1950)."""
+    read again: those decide a fresh offer. An offer recorded as not told is told then, if they can still answer it
+    (lead's review of #1950); one kept before that was recorded reads as told."""
     from core import agreement_texts as texts
     from core.document_workflows import WORKFLOW_IN_HOUSE_ACKNOWLEDGEMENT
     if request.get("workflow_kind") != WORKFLOW_IN_HOUSE_ACKNOWLEDGEMENT:
