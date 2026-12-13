@@ -429,3 +429,69 @@ def test_the_providers_row_says_how_many_of_its_documents_can_still_be_opened(cl
     r = client.post(f"{LIST}/{hid}/withdraw", headers=VET_H())
     assert r.status_code == 200 and r.json()["openable_documents"] is None, r.text
     assert row()["status"] == "withdrawn" and row()["openable_documents"] is None
+
+
+def test_a_withdraw_whose_grant_read_fails_withdraws_nothing_and_a_retry_records_it_once(
+        client, isolated_app_database, enabled, monkeypatch):
+    """Withdraw reads the provider's grants to choose the shape of its answer. That read comes before the write, so a
+    failed read withdraws nothing and owes no audit row; the retry withdraws and records it once."""
+    from fastapi import HTTPException
+    from core import provider_access
+    db = seed(isolated_app_database)
+    hid = handoff(client, recipient_user_ids=[TRAINER]).json()["id"]
+    real = provider_access.provider_granted_horse_ids
+
+    async def unavailable(db_, user):
+        raise HTTPException(503, "Provider access is temporarily unavailable")
+    monkeypatch.setattr(provider_access, "provider_granted_horse_ids", unavailable)
+    r = client.post(f"{LIST}/{hid}/withdraw", headers=VET_H())
+    assert r.status_code == 503, r.text
+    assert db.provider_document_handoffs.find_one({"id": hid})["status"] == "active"
+    monkeypatch.setattr(provider_access, "provider_granted_horse_ids", real)
+    assert [i["id"] for i in received(client, TRAINER, "trainer")] == [hid]
+    again = client.post(f"{LIST}/{hid}/withdraw", headers=VET_H())
+    assert again.status_code == 200 and again.json()["status"] == "withdrawn", again.text
+    assert db.audit_log.count_documents({"action": "provider.document.handoff_withdrawn"}) == 1
+    assert received(client, TRAINER, "trainer") == []
+
+
+def test_the_list_reads_documents_only_for_active_handoffs_whose_grant_holds(monkeypatch):
+    """A row whose grant has ended is answered from what it stored, and a withdrawn row counts nothing, so neither has
+    its documents read. Fakes stand in for the two collections and record the one documents query the list makes."""
+    from core import provider_access
+    queries = []
+
+    class Cursor:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def sort(self, *args, **kwargs):
+            return self
+
+        async def to_list(self, length):
+            return list(self.rows)
+
+    class Collection:
+        def __init__(self, rows, record=False):
+            self.rows, self.record = rows, record
+
+        def find(self, query, projection=None):
+            if self.record:
+                queries.append(query)
+            return Cursor(self.rows)
+
+    def row(hid, horse, status, documents):
+        return {"id": hid, "horse_id": horse, "horse_name": "H", "barn_id": BARN, "provider_user_id": VET,
+                "purpose": "visit_results", "purpose_note": None, "document_ids": documents,
+                "recipient_user_ids": [OWNER], "status": status, "created_at": "2026-12-01T00:00:00+00:00",
+                "withdrawn_at": None}
+    rows = [row("h-kept", "horse-kept", "active", ["d-kept"]), row("h-ended", "horse-gone", "active", ["d-gone"]),
+            row("h-old", "horse-kept", "withdrawn", ["d-old"])]
+    db = {handoffs.COLLECTION: Collection(rows), handoffs.pdocs.COLLECTION: Collection([], record=True)}
+
+    async def granted(db_, user):
+        return ["horse-kept"]
+    monkeypatch.setattr(provider_access, "provider_granted_horse_ids", granted)
+    listed = asyncio.run(handoffs.list_for_provider(db, {"id": VET}))
+    assert queries == [{"id": {"$in": ["d-kept"]}, "provider_user_id": VET}]
+    assert [(r["id"], r.get("access_ended")) for r in listed] == [("h-kept", None), ("h-ended", True), ("h-old", None)]

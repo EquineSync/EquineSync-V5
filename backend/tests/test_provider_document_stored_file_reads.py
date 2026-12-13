@@ -217,3 +217,42 @@ def test_an_attach_whose_file_is_discarded_after_its_check_is_refused_before_any
         _, _, item = await real(db, actor, draft, attachment)
         assert (item["state"], item.get("dependencies")) == ("discarded", [])
     scenario(run)
+
+
+def test_an_attach_whose_file_is_discarded_after_the_preflight_is_refused_by_its_own_check_as_saving_nothing(
+        monkeypatch):
+    """The command re-runs its check after its receipt is claimed (the first read of the file is the preflight's, the
+    second the command's own). A discard landing between the two is refused by that check, which writes nothing, so
+    the refusal is recorded on the receipt as saving nothing, as a refusal at the guarded write is: the same request
+    again answers the same, and no document row or upload is recorded."""
+    from core import provider_editor_commands as commands
+    from core import recovery_attachments
+
+    async def run(c, db, actor):
+        record = await world(c, db, actor, monkeypatch)
+        body, draft, attachment = await ready_to_attach(c)
+        real, reads_of_the_file = commands.manifest, []
+
+        async def read_then_discard(db_, user, draft_id, attachment_id):
+            found = await real(db_, user, draft_id, attachment_id)
+            reads_of_the_file.append(attachment_id)
+            if len(reads_of_the_file) == 1:
+                gone = await recovery_attachments.discard(db_, user, draft_id, attachment_id)
+                assert gone["discarded"] is True
+            return found
+
+        monkeypatch.setattr(commands, "manifest", read_then_discard)
+        made = await c.post(ATTACH, json=body)
+        assert reads_of_the_file == [attachment, attachment]
+        assert made.status_code == 200, made.text
+        said = made.json()
+        assert (said["state"], said.get("rejection_code"), said.get("requires_source_review")) == (
+            "rejected", "module_action_not_applied", True), said
+        assert said["message"] == "Preserve the complete file in this provider editor first"
+        again = await c.post(ATTACH, json=body)
+        assert again.status_code == 200 and again.json() == said, again.text
+        assert await db.provider_documents.count_documents({}) == 0
+        assert uploads(record) == []
+        _, _, item = await real(db, actor, draft, attachment)
+        assert (item["state"], item.get("dependencies")) == ("discarded", [])
+    scenario(run)
