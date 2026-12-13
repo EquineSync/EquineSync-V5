@@ -420,20 +420,9 @@ async def expire_provider_checkout(db, invoice_id: str, obj: Dict[str, Any]):
         return ledger.STATUS_FAILED, f"invoice_expiry_requires_reconciliation {invoice_id}", invoice_id
     if _provider_expiry_applied(existing, obj):
         return ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
-    if (not _provider_session_matches(existing, obj) or existing.get("status") not in {"open", "overdue"}
-            or existing.get("settlement_status") not in (None, "awaiting_authorization")
-            or existing.get("stripe_payment_intent_id")):
-        # A bank transfer's session records `awaiting_authorization` until the payer authorises it; Stripe expires
-        # only a session never completed, so an authorised (`processing`) or later state is not this session's expiry.
+    if not provider_expiry_applies(existing, obj):
         return ledger.STATUS_FAILED, f"invoice_expiry_requires_reconciliation {invoice_id}", invoice_id
-    changed = await db.provider_invoices.update_one(_provider_event_scope(existing), {"$set": {
-        "stripe_checkout_session_id": None, "settlement_status": None, "payment_attempt_status": "expired",
-        "last_expired_checkout_session_id": obj["id"],
-    }, "$unset": {
-        # Who opened the expired attempt (FF-27-R010): a later checkout records its own payer only with payer
-        # designation on, so a later attempt's returned transfer must not reach this one's (the fourth review).
-        "checkout_payer": "",
-    }})
+    changed = await db.provider_invoices.update_one(_provider_event_scope(existing), provider_expiry_update(obj))
     if changed.matched_count != 1:
         # The ledger lets a delivery still processing be delivered again (the first review): one whose write matched
         # nothing because the other delivery of this expiry wrote first is applied, not failed.
@@ -442,6 +431,30 @@ async def expire_provider_checkout(db, invoice_id: str, obj: Dict[str, Any]):
             return ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
         return ledger.STATUS_FAILED, f"invoice_changed_during_expiry {invoice_id}", invoice_id
     return ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
+
+
+def provider_expiry_applies(existing: Dict[str, Any], obj: Dict[str, Any]) -> bool:
+    """Whether the session `obj`'s expiry releases this provider invoice: exactly the recorded session, for the amount
+    and currency it was charged, on an open or overdue invoice holding no other change and recording nothing authorised,
+    returned, settled or paid. The webhook's rule, which the checkout release step (FF-33-R001 PR 5) applies to a session
+    Stripe reports expired and unpaid, read fresh. A bank transfer's session records `awaiting_authorization` until the
+    payer authorises it; Stripe expires only a session never completed, so an authorised (`processing`) or later state
+    is not this session's expiry."""
+    return bool(_provider_session_matches(existing, obj) and existing.get("status") in {"open", "overdue"}
+                and existing.get("settlement_status") in (None, "awaiting_authorization")
+                and not existing.get("stripe_payment_intent_id"))
+
+
+def provider_expiry_update(obj: Dict[str, Any]) -> Dict[str, Any]:
+    """What an expiry writes: the session cleared and its expiry recorded, as the barn webhook records it."""
+    return {"$set": {
+        "stripe_checkout_session_id": None, "settlement_status": None, "payment_attempt_status": "expired",
+        "last_expired_checkout_session_id": obj["id"],
+    }, "$unset": {
+        # Who opened the expired attempt (FF-27-R010): a later checkout records its own payer only with payer
+        # designation on, so a later attempt's returned transfer must not reach this one's (the fourth review).
+        "checkout_payer": "",
+    }}
 
 
 def _provider_expiry_applied(row, obj) -> bool:

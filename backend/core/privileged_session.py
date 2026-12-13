@@ -168,6 +168,8 @@ _STEP_UP_FINANCIAL_REPAIR = {
     ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup"),  # FF-33-R001 PR 3 (Finance, 24 Nov 2026)
     ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-settle"),  # FF-33-R001, Q33 (Finance, 29 Nov 2026)
     ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-settle"),  # FF-33-R001, Q33 (Finance, 29 Nov 2026)
+    ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-release"),  # FF-33-R001 PR 5, Q4 (Finance, 12 Dec 2026)
+    ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-release"),  # FF-33-R001 PR 5, Q4 (Finance, 12 Dec 2026)
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05 (Finance, 9 Nov 2026)
     ("POST", "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync"),
     ("POST", "/api/admin/billing/payouts/backfill"),

@@ -1500,13 +1500,16 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                 groups["upcoming_next_4h"].append(t)
             else:
                 groups["later_today"].append(t)
-        from core import care_task_reassignment
+        from core import care_task_reassignment, manager_pulse
         return {"anchor_date": iso(start), "timezone": str(tz.key), "local_date": start.astimezone(tz).date().isoformat(),
                 "groups": groups, "counts": {k: len(v) for k, v in groups.items()},
                 # FF-21-R003: the board offers Reassign only while the move is governed (a reason, a staff check, a
                 # compare-and-set and a reassignment record); off, POST /tasks/{id}/reassign moves a task with none of
                 # them (only the task's event log notes the move).
-                "care_reassignment_enabled": care_task_reassignment.enabled()}
+                "care_reassignment_enabled": care_task_reassignment.enabled(),
+                # FF-29-R005 (the lead, #1701 comment 7667143793): Today mounts the manager pulse only while this says
+                # it is on, so with COMMS_FEATURES=manager_pulse off no pulse read is sent and nothing is drawn.
+                "manager_pulse_enabled": manager_pulse.enabled()}
 
     @router.post("/tasks")
     async def create_task(body: AdHocTaskIn, user=Depends(get_current_user),

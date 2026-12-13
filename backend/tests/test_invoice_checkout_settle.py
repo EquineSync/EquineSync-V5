@@ -579,6 +579,10 @@ def test_a_bind_its_own_events_are_still_releasing_is_answered_as_such(monkeypat
         assert "resend that event" in r.text and "a later checkout" not in r.text, r.text
         assert "Dashboard for 15 days" in r.text and "stripe events resend" in r.text and "for 30" in r.text
         assert "older event cannot be resent" in r.text and "invoice then stays held" in r.text
+        # Past the limits, a returned transfer's invoice stays held, and an expiry's is released by the checkout release
+        # step (FF-33-R001 PR 5), written out.
+        assert (" If it was a returned bank transfer, the invoice then stays held. If it was an expiry, release the "
+                "invoice with the checkout release step (FF-33-R001 PR 5, Q4 on #1670).") in r.text, r.text
         assert "not bound by the checkout lookup" not in r.text
         assert fake.reads == [] and await _state(db, row) == held and await _settle_rows(db) == []
         assert not [a for a in sink if a["action"].startswith("admin.billing.invoice.checkout_settle")]

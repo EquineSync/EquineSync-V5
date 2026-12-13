@@ -226,16 +226,19 @@ def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
     assert "once the session is paid" not in step
     if status in ("complete", "expired"):
         assert "may since have been paid" not in step, step
-    # Past Stripe's resend limits an expired session's invoice stays held (its release is not built); any other may be
-    # paid, and the settle step follows instead (the review of the settle PR).
+    # Past Stripe's resend limits an expired session's invoice is released by the checkout release step (FF-33-R001
+    # PR 5); any other may be paid, and the settle step follows instead (the review of the settle PR).
+    release = " Past that, release the invoice with the checkout release step (FF-33-R001 PR 5, Q4 on #1670)."
     if status == "expired":
-        assert " The invoice then stays held." in step and "checkout settle step" not in step, step
+        assert release in step and "checkout settle step" not in step, step
     else:
-        assert " The invoice then stays held." not in step and "checkout settle step" in step, step
+        assert release not in step and "checkout settle step" in step, step
         # A complete session is a bank transfer: it is settled or returned, and cannot expire (the third review).
         held = (" If it was returned instead, and that event can no longer be resent, the invoice stays held."
                 if status == "complete" else
-                " If it expired or was returned instead, and that event can no longer be resent, the invoice stays held.")
+                " If it expired instead, and that event can no longer be resent, release the invoice with the checkout "
+                "release step (FF-33-R001 PR 5, Q4 on #1670); if it was returned instead, and that event can no longer "
+                "be resent, the invoice stays held.")
         assert held in step, step
 
 
@@ -288,11 +291,11 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                     if lookup_mod.SETTLE_STEP_IF_PAID in text and (kept == "paid" or expired_then
                                                               or lookup_mod.SETTLE_STEP in text):
                         wrong.append((case, "a session paid, possibly paid, or expired at the bind told what follows if paid since"))
-                    # Past the limits the invoice stays held only where nothing can settle it: said outright for an
-                    # expired session, and otherwise only of a session that expired or was returned (the reviews of the
-                    # settle PR). It is never told to settle the invoice and, unconditionally, that it stays held.
-                    if "checkout settle step" in text and lookup_mod.STAYS_HELD in text:
-                        wrong.append((case, "tells the operator to settle the invoice and that it stays held"))
+                    # Past the limits an expired session is released by the release step (FF-33-R001 PR 5): said
+                    # outright for an expired session, and otherwise only of a session that expired (the reviews of the
+                    # settle PR). It is never told to settle the invoice and, unconditionally, to release it.
+                    if "checkout settle step" in text and lookup_mod.RELEASE_PAST_LIMIT in text:
+                        wrong.append((case, "tells the operator to settle the invoice and to release it"))
                     if lookup_mod.SETTLE_STEP_IF_PAID in text and not (lookup_mod.UNPAID_PAST_LIMIT in text
                                                                      or lookup_mod.RETURNED_PAST_LIMIT in text):
                         wrong.append((case, "a session that may have expired or been returned omits that it stays held"))
@@ -304,7 +307,7 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                         wrong.append((case, "a bank transfer still to settle is told it may have expired"))
                     if (lookup_mod.SETTLE_STEP_IF_PAID in text and not complete_then
                             and lookup_mod.UNPAID_PAST_LIMIT not in text):  # the fourth review: both ways
-                        wrong.append((case, "a session that may have expired is not told it then stays held"))
+                        wrong.append((case, "a session that may have expired is not told what follows its expiry"))
                     asked = bool(resend_word.search(without_limit.lower()))
                     if lookup_mod.RESEND_LIMIT in text and not asked:
                         wrong.append((case, "names the resend limits with no resend to make"))
@@ -1270,12 +1273,13 @@ def test_a_session_stripe_expired_more_than_30_days_ago_is_left_for_the_release(
             assert body["bound_session"]["status"] == "expired"
             assert "`stripe events resend` for 30" in body["next_step"]
             # The next step names when the 30 days end, measured from the session's scheduled expiry as the lookup
-            # measures, and does not suggest that a release will rescue a bound attempt that misses them.
+            # measures, and the release step for a bound attempt that misses them (FF-33-R001 PR 5).
             ends = datetime.fromtimestamp(session["expires_at"], tz=timezone.utc) + timedelta(days=30)
             deadline = (" For this session's expiry event, the 30 days from its scheduled expiry time end at "
                         f"{ends.strftime('%d %b %Y %H:%M UTC')} (sooner if it was expired early by hand).")
             assert body["next_step"].endswith(
-                " an older event cannot be resent. The invoice then stays held." + deadline), body
+                " an older event cannot be resent. Past that, release the invoice with the checkout release step "
+                "(FF-33-R001 PR 5, Q4 on #1670)." + deadline), body
             assert ends - datetime.now(timezone.utc) < timedelta(days=1)  # under a day left at 29 days and 6 minutes
             # A lookup again, as after a lost answer, is answered from the lookup's row and names the same end.
             again = await _lookup(db, row)

@@ -117,6 +117,41 @@ def test_switched_off_the_route_is_not_found(client, db, monkeypatch):
     assert response.status_code == 404, response.text
 
 
+# The read that gives Today its timezone says whether the pulse is on (the lead, #1701 comment 7667143793), so Today
+# mounts the card only then: switched off, barn management's Today sends no pulse read and draws nothing, whatever
+# that read would have ended in.
+def today(client, user="mgr"):
+    response = client.get("/api/tasks/today", headers=h(user))
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_switched_on_todays_read_says_the_pulse_is_on(client, db):
+    assert today(client)["manager_pulse_enabled"] is True
+
+
+@pytest.mark.parametrize("value", ["", "acknowledgement_receipts", "manager_pulse_off"])
+def test_switched_off_todays_read_says_the_pulse_is_off(client, db, monkeypatch, value):
+    monkeypatch.setenv("COMMS_FEATURES", value)
+    assert today(client)["manager_pulse_enabled"] is False
+
+
+def test_todays_read_takes_the_pulse_switch_from_the_pulse_itself(client, db, monkeypatch):
+    """No copy of the switch: the field is whatever manager_pulse.enabled() answers, as the route's own 404 is."""
+    from core import manager_pulse
+    monkeypatch.setattr(manager_pulse, "enabled", lambda: False)
+    assert today(client)["manager_pulse_enabled"] is False
+    monkeypatch.setenv("COMMS_FEATURES", "")
+    monkeypatch.setattr(manager_pulse, "enabled", lambda: True)
+    assert today(client)["manager_pulse_enabled"] is True
+
+
+@pytest.mark.parametrize("user", ["trainer1", "groom1"])
+def test_other_staff_read_the_same_field(client, db, user):
+    """The switch is the deployment's (COMMS_FEATURES), not the reader's: the card itself draws only for barn management."""
+    assert today(client, user)["manager_pulse_enabled"] is True
+
+
 @pytest.mark.parametrize("user,allowed", [("mgr", True), ("bo", True), ("adm", True), ("trainer1", False),
                                           ("groom1", False), ("own1", False)])
 def test_only_barn_management_reads_it(client, db, user, allowed):

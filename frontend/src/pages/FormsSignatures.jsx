@@ -273,6 +273,8 @@ export default function FormsSignatures() {
                     </div>
                     <StatusPill tone="neutral">{template.status}</StatusPill>
                   </div>
+                  {/* FF-30-R001 PR A: whether it may be issued, in words (only with approved_template_issuance on). */}
+                  {template.approval?.message && <p className="mt-2 text-[12.5px] text-equine-ink">{template.approval.message}</p>}
                   <AgreementTextCard template={template} refreshKey={textsKey} />
                 </div>
               ))}

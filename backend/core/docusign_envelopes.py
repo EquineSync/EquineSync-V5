@@ -619,7 +619,8 @@ def _prepare_envelope(doc, title, text_row, signers, send_mode, e, sandbox_inbox
 
 async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row=None, signers=None,
                send_mode: str, extra_update: Dict[str, Any], prepare_boarding_issue=None, boarding_recovery_only=False,
-               env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+               env: Optional[Mapping[str, str]] = None,
+               new_envelope_refused: Optional["SendRefused"] = None) -> Dict[str, Any]:
     """Claim the request, find or create its one envelope, and record it.
     Returns the fields written. Raises SendRefused.
 
@@ -628,7 +629,11 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     lookup shows there is none; claims never overwrite it. A later attempt
     looks up every envelope carrying the request id since the first
     uncertain attempt and adopts the oldest, recorded with what the attempt
-    that created it sent."""
+    that created it sent.
+
+    ``new_envelope_refused`` (FF-30-R001 PR A: the template isn't approved for issuing) lets an earlier attempt's
+    envelope still be found and recorded, but creates none: when the lookup finds nothing, the request is put back as
+    it was before this attempt (which made no provider POST) and the refusal is raised."""
     import asyncio
     from core import agreement_text_receipts as receipts
     from core import boarding_agreement_terms as boarding
@@ -650,7 +655,9 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     claim = {"$set": {f"{SEND_FIELD}.state": CLAIMED, f"{SEND_FIELD}.attempt_id": attempt_id,
                       f"{SEND_FIELD}.claimed_at": now.isoformat()}, "$inc": {f"{SEND_FIELD}.attempts": 1}}
     attempt = {"attempt_id": attempt_id, "claimed_at": now.isoformat()}
-    if contents is not None:
+    if contents is not None and new_envelope_refused is None:
+        # Written ahead of the provider POST. An attempt that may only look (new envelopes refused) never posts, so it
+        # leaves nothing here: only attempts that may have sent stay on record for a later lookup.
         claim["$push"] = {f"{SEND_FIELD}.uncertain": {**attempt, "contents": contents}}
     key = {"id": doc["id"], "barn_id": doc["barn_id"], "provider_envelope_id": None}
     mine = {**key, f"{SEND_FIELD}.attempt_id": attempt_id}
@@ -718,6 +725,17 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
             if not released.matched_count:
                 raise SendRefused(409, "send_superseded", "Another attempt is checking this boarding agreement.")
             raise SendRefused(409, "boarding_reconfirm_required", "No recoverable envelope was found.")
+        if new_envelope_refused is not None:
+            # This attempt wrote nothing ahead (no entry in ``uncertain``), so only its claim is put back.
+            put_back = {"$inc": {f"{SEND_FIELD}.attempts": -1}}
+            kept = {f"{SEND_FIELD}.{k}": earlier_send[k] for k in ("state", "claimed_at", "attempt_id") if k in earlier_send}
+            gone = {f"{SEND_FIELD}.{k}": "" for k in ("state", "claimed_at", "attempt_id") if k not in earlier_send}
+            if kept:
+                put_back["$set"] = kept
+            if gone:
+                put_back["$unset"] = gone
+            await db[collection].update_one(mine, put_back)
+            raise new_envelope_refused
         if prepare_boarding_issue is not None:
             # Lookup was empty. Only now read current eligibility and wording.
             # A claim with no journal entry has made no provider POST.
