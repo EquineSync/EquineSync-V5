@@ -51,7 +51,8 @@ def reserved_test_domain(address: Optional[str]) -> Optional[str]:
 
 
 def _holds_reserved_addresses() -> bool:
-    """Everywhere but the test suite (APP_ENV=test, which CI and conftest set). There every send keeps today's path:
+    """Everywhere but the test suite (APP_ENV=test, which CI sets, and conftest sets unless APP_ENV is already set).
+    There every send keeps today's path:
     conftest sets only a placeholder key, so tests that send stub the provider themselves, and many send to reserved
     addresses on purpose."""
     return os.environ.get("APP_ENV", "").strip().lower() != "test"

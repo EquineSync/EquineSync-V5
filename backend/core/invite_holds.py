@@ -30,10 +30,15 @@ logger = logging.getLogger(__name__)
 SAVED = "saved"
 HELD = "held_for_guardian"
 FAILED = frozenset({"error", "failed"})
-# Only outside production (no mail key, or a sandbox domain): today's words stay, for whoever is testing. In
-# production these read "saved" too: mail to a reserved test domain (mailer.reserved_test_domain) answers dev_logged
-# there, and an adult's showing it while a held minor's reads "saved" would tell the two apart.
-NOT_SENT_OUTSIDE_PRODUCTION = frozenset({"dev_logged", "sandbox"})
+# The provider refused the send (mailer answers "sandbox" for a rejected send from an unverified domain). That send
+# really happened and failed, so while the policy is on its word stays in every environment, like a failure's: a held
+# invite never reaches the provider, so it never reads "sandbox" either.
+REFUSED = frozenset({"sandbox"})
+# Never handed to the provider. Outside APP_ENV=production its word stays, for whoever is testing locally. Under
+# APP_ENV=production, which staging runs too, it reads "saved": mail to a reserved test domain
+# (mailer.reserved_test_domain) answers dev_logged there, and an adult's showing it while a held minor's reads "saved"
+# would tell the two apart.
+NOT_SENT_OUTSIDE_PRODUCTION = frozenset({"dev_logged"})
 
 # What a sender reads of each send. A real send also records the provider's message id, which a held one has none of,
 # so anything beyond these would tell the two apart (review of this change, 15 Nov 2026).
@@ -110,7 +115,9 @@ def public_invite(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 
     def collapse(s: Dict[str, Any]) -> Dict[str, Any]:
         status = s.get("status")
-        word = status if status in FAILED or (shows_not_sent and status in NOT_SENT_OUTSIDE_PRODUCTION) else SAVED
+        kept = (status in FAILED or (on and status in REFUSED)
+                or (shows_not_sent and status in NOT_SENT_OUTSIDE_PRODUCTION))
+        word = status if kept else SAVED
         return {"status": word, **({"resend": True} if s.get("resend") else {})}
     out["sends"] = [collapse(s) if (on or marked(s)) else s for s in raw_sends]
     return out

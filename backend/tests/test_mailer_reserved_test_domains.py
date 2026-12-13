@@ -1,7 +1,8 @@
 """Mail for a reserved test domain (RFC 2606: example.com/.net/.org, and the example, test, invalid and localhost
 top-level names) is never handed to the provider outside the test suite. It is answered as an environment without a
-mail service answers, so every caller handles it as it already does. Inside the suite (APP_ENV=test) the provider is
-stubbed and reserved addresses still take the real path, which is what the rest of the suite relies on.
+mail service answers, so every caller handles it as it already does. Inside the suite (APP_ENV=test) reserved
+addresses still take the real path, which is what the rest of the suite relies on; tests that send stub the provider
+themselves.
 
 No app, no database and no network: the provider module is replaced by a recorder for each test.
 """
@@ -102,8 +103,9 @@ def test_reserved_test_domain_reads_only_the_domain(address, expected):
 
 
 # C47 (core/invite_holds.py): while the minor sender policy is on, what a sender reads of a send must not tell a held
-# minor's invitation from an adult's. A held one reads "saved". In production a reserved address's send now answers
-# dev_logged, so there it must read "saved" too; outside production the "not sent" words stay for whoever is testing.
+# minor's invitation from an adult's. A held one reads "saved". Under APP_ENV=production (staging runs it too) a
+# reserved address's send now answers dev_logged, so there it must read "saved" too; elsewhere the "not sent" word
+# stays for whoever is testing. A send the provider refused ("sandbox") really happened, so its word stays everywhere.
 from core import invite_holds  # noqa: E402
 
 SENDS = [{"status": "dev_logged"}, {"status": "sandbox", "resend": True}, {"status": "error"},
@@ -115,18 +117,30 @@ def _invite():
 
 
 @pytest.mark.parametrize("env", ["production", "prod", "Production"])
-def test_in_production_a_send_that_was_not_handed_over_reads_saved_like_a_held_one(monkeypatch, env):
+def test_in_production_a_send_never_handed_to_the_provider_reads_saved_like_a_held_one(monkeypatch, env):
     monkeypatch.setenv("APP_ENV", env)
     monkeypatch.setattr(invite_holds, "in_effect", lambda: True)
     out = invite_holds.public_invite(_invite())
-    assert out["sends"] == [{"status": "saved"}, {"status": "saved", "resend": True}, {"status": "error"},
+    assert out["sends"] == [{"status": "saved"}, {"status": "sandbox", "resend": True}, {"status": "error"},
                             {"status": "saved"}, {"status": "saved"}]
     assert "held_for_guardian" not in out
 
 
-@pytest.mark.parametrize("env", ["test", "development", "staging", ""])
+@pytest.mark.parametrize("env", ["test", "development", "local", ""])
 def test_outside_production_the_not_sent_words_stay(monkeypatch, env):
     monkeypatch.setenv("APP_ENV", env)
     monkeypatch.setattr(invite_holds, "in_effect", lambda: True)
     out = invite_holds.public_invite(_invite())
     assert [s["status"] for s in out["sends"]] == ["dev_logged", "sandbox", "error", "saved", "saved"]
+
+
+@pytest.mark.parametrize("env", ["production", "development"])
+def test_with_the_policy_off_a_send_written_under_it_still_reads_saved(monkeypatch, env):
+    # Turning the policy off must not reveal which sends it held: those written under it keep their one word, and a
+    # failure still reads as failed.
+    monkeypatch.setenv("APP_ENV", env)
+    monkeypatch.setattr(invite_holds, "in_effect", lambda: False)
+    row = {"id": "inv_1", "email": "rider@example.com",
+           "sends": [{**s, invite_holds.MARKER: True} for s in SENDS]}
+    out = invite_holds.public_invite(row)
+    assert [s["status"] for s in out["sends"]] == ["saved", "saved", "error", "saved", "saved"]
