@@ -1202,3 +1202,35 @@ def test_a_second_offer_racing_the_first_records_the_version_it_finds(run, monke
         assert refused.value.detail() == {"code": "acknowledgement_already_offered",
                                           "message": "This acknowledgement has already been offered."}
     run(scenario)
+
+
+def test_a_racing_second_offer_audits_the_version_and_state_through_the_route(run, monkeypatch):
+    # Review 7: through the route, a press whose read came before the first offer was written still audits the version
+    # offered and the request as sent.
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core import acknowledgement_receipts as ar
+    import routes.document_signatures as ds
+    real_tell, real_load = ar._tell, ds._load_request_or_404
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        template = await db.document_templates.find_one({"id": "tpl-ack"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER, created_by="mgr", expected_latest_version=1)
+        stale = await db.document_requests.find_one({"id": rid}, {"_id": 0})   # read before the first offer
+
+        async def broken(*_args, **_kwargs):
+            raise RuntimeError("bell down")
+        monkeypatch.setattr(ar, "_tell", broken)
+        await offer(api, rid)
+        monkeypatch.setattr(ar, "_tell", real_tell)
+
+        async def stale_load(*_args, **_kwargs):
+            return dict(stale)
+        monkeypatch.setattr(ds, "_load_request_or_404", stale_load)
+        r = await offer(api, rid)
+        monkeypatch.setattr(ds, "_load_request_or_404", real_load)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "acknowledgement_already_offered", r.text
+        logged = await db.audit_log.find_one({"action": "document_request.acknowledgement_retold"}, {"_id": 0})
+        assert logged["metadata"]["version"] == 2
+        assert logged["metadata"]["status"] == "sent" and logged["metadata"]["local_status"] == "sent"
+    run(scenario)

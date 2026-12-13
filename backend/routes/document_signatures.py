@@ -942,7 +942,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             if refused.told_now:   # already offered, and this press sent the notice that had been missed
                 await audit.record(action="document_request.acknowledgement_retold", user=user, request=request,
                                    resource_type="document_request", resource_id=doc["id"],
-                                   metadata={**audit_safe_document_metadata(doc), "version": refused.offered_version},
+                                   metadata={**audit_safe_document_metadata({**doc, "status": "sent", "local_status": "sent"}),
+                                             "version": refused.offered_version},
                                    _db=database)
             raise HTTPException(status_code=refused.status, detail=refused.detail())
         await audit.record(action="document_request.acknowledgement_offered", user=user, request=request,
