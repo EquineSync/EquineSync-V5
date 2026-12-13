@@ -692,9 +692,12 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     audience = None
     try:
         from core import message_notices
-        audience = await message_notices.readers(db, doc)
+        from core.message_ack_required import FIELD
+        # FF-28-R009 PR 2: a message that asks also learns, in the same pass, who reads it where Acknowledge is offered.
+        seen = await message_notices.admissions(db, doc, acknowledging=doc.get(FIELD) is True)
+        audience = sorted(seen)
         from core import message_outcomes
-        await message_outcomes.record_send(db, doc, audience)
+        await message_outcomes.record_send(db, doc, seen)
     except Exception:
         logger.exception("message outcomes not recorded for %s", doc["id"])
     try:
@@ -746,6 +749,12 @@ async def acknowledge_message(db, user: Dict[str, Any], message_id: str, expecte
     row = await readable_message(db, user, message_id)
     if row.get("from_user_id") == user.get("id"):
         raise HTTPException(409, "You sent this message")
+    # FF-29-R012 PR 3 (COMMS_FEATURES=preference_version_check): while messages can be corrected, an acknowledgment
+    # says which wording it is of, so one that names none can't count for a correction its reader never saw.
+    from core import comms_features
+    if expected_version is None and comms_features.enabled(comms_features.PREFERENCE_VERSION_CHECK) \
+            and comms_features.enabled(comms_features.MESSAGE_CORRECTIONS):
+        raise HTTPException(422, "Say which wording of this message you read, then acknowledge again.")
     if expected_version is not None and expected_version != current_wording(row):
         raise HTTPException(409, "This message was just corrected. Read the current wording and acknowledge again.")
     version = current_wording(row)

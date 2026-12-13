@@ -23,6 +23,9 @@ second record or moves a state back. Each state is its own field:
   hold reason tells them about a recipient's contact details.
 * Acknowledgment is read from the message itself (``read_by`` with its
   correction version, FF-28-R011), so it can never disagree with it.
+* ``acknowledge_offered`` (FF-28-R009 PR 2, only on a message that asks
+  people to acknowledge it): whether they read it where Acknowledge is
+  offered, at send time. Only they are counted as asked.
 
 The sender (while still in the message's barn, or a provider, whose messages
 live in the horse's barn) and the barn's management (who read the barn's
@@ -38,7 +41,7 @@ from __future__ import annotations
 
 import hashlib
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from fastapi import Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -88,8 +91,19 @@ def _channel_states(message: Dict[str, Any], user_id: str) -> Dict[str, Dict[str
 
 async def record_send(db, message: Dict[str, Any], readers: Iterable[str]) -> int:
     """One record per person the message names (and per minor it was held
-    from). Idempotent: an existing record is left as it is."""
+    from). Idempotent: an existing record is left as it is. ``readers`` are
+    who can read it in the app; the send passes message_notices.admissions,
+    which also says, for each, whether Acknowledge is offered to them."""
     from core.message_notices import addressees
+    # FF-28-R009 PR 2 (switched): a message that asks records, for each person, whether they read it where Acknowledge
+    # is offered. Only they are counted as asked (core/message_ack_required.outcome_state), fixed as it is sent. Given
+    # only ids, it is worked out here, so nobody is ever recorded as not offered by mistake.
+    from core.message_ack_required import FIELD
+    asks = message.get(FIELD) is True
+    if asks and not isinstance(readers, Mapping):
+        from core.message_notices import admissions
+        readers = await admissions(db, message, acknowledging=True)
+    offered = {str(u) for u, ok in readers.items() if ok} if asks else set()
     admitted = {str(r) for r in readers}
     named = addressees(message)
     policy = message.get("minor_recipient_policy") or {}
@@ -107,6 +121,8 @@ async def record_send(db, message: Dict[str, Any], readers: Iterable[str]) -> in
         doc = {"_id": outcome_key(message["id"], uid), "message_id": message["id"], "barn_id": message.get("barn_id"),
                "recipient_user_id": uid, "in_app": in_app, "channels": _channel_states(message, uid),
                "guardian_copy": uid in guardian_copies, "recorded_at": _now()}
+        if asks:
+            doc["acknowledge_offered"] = uid in offered
         result = await db[COLLECTION].update_one({"_id": doc["_id"]}, {"$setOnInsert": doc}, upsert=True)
         written += 1 if getattr(result, "upserted_id", None) is not None else 0
     return written
@@ -154,6 +170,9 @@ async def view(db, message: Dict[str, Any]) -> Dict[str, Any]:
     recipients: List[Dict[str, Any]] = []
     counts = {"recipients": 0, "available": 0, "not_available": 0, "guardian_instead": 0,
               "notified": 0, "not_notified": 0, "acknowledged": 0}
+    from core import message_ack_required  # FF-28-R009 PR 2 (switched): who was asked against who has acknowledged
+    asked = message_ack_required.requested(message)
+    tally = {"requested": 0, "acknowledged": 0, "outstanding": 0}
     for row in sorted(rows, key=lambda r: names.get(r["recipient_user_id"], "Member").lower()):
         uid = row["recipient_user_id"]
         acknowledged_at = _acknowledged(message, uid)
@@ -165,6 +184,12 @@ async def view(db, message: Dict[str, Any]) -> Dict[str, Any]:
         recipients.append({"key": str(len(recipients)), "name": names.get(uid, "Member"),
                            "in_app": row["in_app"], "notice": notice, "acknowledged_at": acknowledged_at,
                            "actions": actions})
+        if asked:
+            state = message_ack_required.outcome_state(acknowledged_at, row)
+            recipients[-1]["acknowledgment"] = state
+            if state != "not_counted":
+                tally["requested"] += 1
+                tally[state] += 1
         counts["recipients"] += 1
         counts[row["in_app"]] = counts.get(row["in_app"], 0) + 1
         if notice == "notified":
@@ -174,9 +199,12 @@ async def view(db, message: Dict[str, Any]) -> Dict[str, Any]:
         if acknowledged_at:
             counts["acknowledged"] += 1
     scope = _scope(message, bool(rows))
-    return {"message_id": message["id"], "recorded": bool(rows), "scope": scope, "scope_note": SCOPE_NOTES.get(scope),
-            "counts": counts, "recipients": recipients,
-            "channels_note": "Email and text are not sent for messages; people read them in EquineSync."}
+    out = {"message_id": message["id"], "recorded": bool(rows), "scope": scope, "scope_note": SCOPE_NOTES.get(scope),
+           "counts": counts, "recipients": recipients,
+           "channels_note": "Email and text are not sent for messages; people read them in EquineSync."}
+    if asked:
+        out["acknowledgment"] = tally
+    return out
 
 
 def register_routes(router, db, get_current_user) -> None:

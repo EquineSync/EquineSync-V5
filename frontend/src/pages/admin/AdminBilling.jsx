@@ -18,6 +18,7 @@
 import React, { useEffect, useState } from "react";
 import { Receipt, Activity, AlertTriangle, Landmark } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
+import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
 
@@ -112,7 +113,7 @@ function PaymentsTab() {
       })
       .catch((e) => {
         if (cancelled) return;
-        setErr(e?.response?.data?.detail || "Failed to load payments.");
+        setErr(adminReadError(e, "Failed to load payments."));
         setLoading(false);
       });
     return () => { cancelled = true; setErr(null); };
@@ -242,7 +243,7 @@ function EventsTab() {
       })
       .catch((e) => {
         if (cancelled) return;
-        setErr(e?.response?.data?.detail || "Failed to load webhook events.");
+        setErr(adminReadError(e, "Failed to load webhook events."));
         setLoading(false);
       });
     return () => { cancelled = true; setErr(null); };
@@ -397,7 +398,7 @@ function DunningTab() {
       })
       .catch((e) => {
         if (cancelled) return;
-        setErr(e?.response?.data?.detail || "Failed to load dunning status.");
+        setErr(adminReadError(e, "Failed to load dunning status."));
         setLoading(false);
       });
     return () => { cancelled = true; setErr(null); };
@@ -545,7 +546,7 @@ function KycResync({ account, onDone }) {
       if (privilegedSessionCode(error) === "step_up_required") {
         setNotice("Enter your authenticator code in the box that opened, then press Read again. Nothing was read yet.");
       } else {
-        setNotice(error?.response?.data?.detail || "Stripe could not be read. Nothing was changed.");
+        setNotice(adminErrorText(error, "Stripe could not be read. Nothing was changed."));
       }
     } finally {
       setBusy(false);
@@ -584,7 +585,7 @@ function KycPayoutsTab() {
   useEffect(() => {
     api.get("/admin/billing/kyc/accounts")
       .then((r) => setRoster(r.data))
-      .catch((e) => setErr(e?.response?.data?.detail || "Could not load the KYC roster."));
+      .catch((e) => setErr(adminReadError(e, "Could not load the KYC roster.")));
   }, [reloads]);
 
   useEffect(() => { setDetail(null); }, [selected]);  // never show one account while the next one loads
@@ -594,7 +595,7 @@ function KycPayoutsTab() {
     let current = true;  // an answer for an account no longer open is dropped
     api.get(`/admin/billing/kyc/accounts/${selected.kind}/${selected.id}`)
       .then((r) => { if (current) setDetail(r.data); })
-      .catch((e) => { if (current) setErr(e?.response?.data?.detail || "Could not load the account."); });
+      .catch((e) => { if (current) setErr(adminReadError(e, "Could not load the account.")); });
     return () => { current = false; };
   }, [selected, reloads]);
 

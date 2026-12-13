@@ -77,6 +77,8 @@ _MESSAGE_RESPONSE_PRIVATE_FIELDS = {
     "delivery_recipient_policy",
     # FF-28-R011: the request ids that made each correction (retry matching).
     "correction_requests",
+    # FF-28-R009 PR 2: shown only through core/message_ack_required.annotate, and only while its switch is on.
+    "acknowledgment_required",
 }
 
 

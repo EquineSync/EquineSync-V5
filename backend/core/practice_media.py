@@ -377,6 +377,12 @@ async def _labels(db, user, rows):
     (the membership check the photo form applies to its reviewer); the rider's own
     profile names their trainer under the same switch. A former barn's consent,
     or any other, keeps only its date.
+
+    A consent a saved report holds (``_held_by``) is labelled with the words that
+    report was made against, not with what the item reads now: its photo stays
+    open when the item is reworded or archived, and the family practice view shows
+    those words with the report. Its item need not be active; the switch and the
+    rider rule above still apply.
     """
     here = resolve_barn_id(user)
     wanted = [row for row in rows if row.get("barn_id") == here]
@@ -391,13 +397,29 @@ async def _labels(db, user, rows):
     item_ids = sorted({row["item_id"] for row in wanted})
     items = {i["id"]: i async for i in db[pa.ITEMS].find({"barn_id": here, "id": {"$in": item_ids}, "status": "active"},
                                                          {"_id": 0, "id": 1, "rider_id": 1, "text": 1})}
+    bound = {row["report_request_id"]: row for row in wanted
+             if row.get("bound_body_hash") and isinstance(row.get("report_request_id"), str)}
+    held = {}
+    if bound:
+        # Read by request id as well as by consent: the reports' unique index is on barn and request id.
+        async for report in db[pa.REPORTS].find(
+                {"barn_id": here, "request_id": {"$in": sorted(bound)},
+                 "private_consent_id": {"$in": [row["_id"] for row in bound.values()]}},
+                {**_REPORT_TERMS, "item_text_at_report": 1}):
+            consent = bound[report["request_id"]]
+            if _held_by(consent, report):
+                held[consent["_id"]] = report
     reviewers, labels = {}, {}
     for row in wanted:
-        item, rider = items.get(row["item_id"]), riders.get(row["rider_id"])
-        if (not item or not rider or item.get("rider_id") != rider["id"] or not isinstance(item.get("text"), str)
-                or not item["text"].strip()):
+        rider, report = riders.get(row["rider_id"]), held.get(row["_id"])
+        if report is not None:
+            text, owner = report.get("item_text_at_report"), report["rider_id"]
+        else:
+            item = items.get(row["item_id"]) or {}
+            text, owner = item.get("text"), item.get("rider_id")
+        if not rider or owner != rider["id"] or not isinstance(text, str) or not text.strip():
             continue
-        label = {"item_text": _shortened(item["text"])}
+        label = {"item_text": _shortened(text)}
         if len(riders) > 1:
             label["rider_name"] = _name(rider.get("full_name")) or "Rider"
         reviewer = row.get("reviewer_id")
@@ -417,7 +439,9 @@ async def outstanding(db, user):
     # This personal withdrawal surface serves no file details. Its labels come only from
     # what the grantor can already see (_labels), never from a former barn.
     query = {**await _withdrawal_scope(db, user), "revoked_at": None, "expires_at": {"$gt": datetime.now(timezone.utc)}}
-    fields = {"effective_at": 1, "barn_id": 1, "item_id": 1, "rider_id": 1, "reviewer_id": 1}
+    fields = {"effective_at": 1, "barn_id": 1, "item_id": 1, "rider_id": 1, "reviewer_id": 1,
+              # what _held_by compares a consent with its saved report on
+              "bound_body_hash": 1, "report_request_id": 1, "guardian_id": 1, "item_version": 1}
     rows = await db[COLLECTION].find(query, fields).sort([("effective_at", -1), ("_id", 1)]).to_list(None)
     try:
         labels = await _labels(db, user, rows)

@@ -153,7 +153,7 @@ def _require_billing_action(user: Dict[str, Any], key: str) -> None:
     ``execute`` set while it is on. That is the founder alone on the money
     actions, the financial repairs, the policy changes and the batches, and SA BA
     on the KYC review and reminders. A role the row records only as eligible for
-    a later D-04 delegation (BA on the money actions, PA BA on eight repairs)
+    a later D-04 delegation (BA on the money actions, PA BA on ten repairs)
     runs nothing."""
     _require_platform_billing_authority(user, platform_authority.roles(key, _BILLING_PLATFORM_ROLES))
 
@@ -167,6 +167,22 @@ async def _held_state(collection, invoice_id: str, projection: Dict[str, int], s
         logger.exception("checkout settle %s: the invoice could not be read for its held answer", action_id)
         return {"status": "not_read", "settlement_status": "not_read"} if "settlement_status" in projection else {
             "status": "not_read", "command_state": "not_read"}
+
+
+async def _hold_now(collection, invoice_id: str, state, action_id: str, receipts=None,
+                    claim_id: Optional[str] = None) -> Dict[str, Any]:
+    """A checkout release or lookup refused because the invoice changed while Stripe was read: the invoice's hold as it
+    is now, with its claim's receipt (from `receipts`, by `claim_id`) where it has one, for its audit note (`state`),
+    each field `not_read` when either cannot be read. The refusal stands either way, and this call wrote nothing
+    (CodeRabbit round 2 on #1928, and its review; the lookups in its follow-up)."""
+    try:
+        invoice = await collection.find_one({"id": invoice_id}, {"_id": 0}) or {}
+        receipt = await receipts.find_one({"_id": claim_id}) if receipts is not None and claim_id else None
+        return state(invoice, receipt)
+    except Exception:
+        logger.exception("checkout release or lookup %s: the invoice could not be read for its refused outcome",
+                         action_id)
+        return dict.fromkeys(state({}, None), "not_read")
 
 
 def _require_comp_authority(user: Dict[str, Any]) -> None:
@@ -2054,8 +2070,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                   "Open it again to see the latest.")
                 entry = await lookup.insert_row(db, {**row, "verdict": lookup.CHANGED_DURING_READ, "session_id": None})
                 act.outcome_override, act.status_override = "refused", 409
+                # `after` is the hold as it is now, with its claim's receipt, as the release records it (CodeRabbit
+                # round 2 on #1928).
+                from core import checkout_release as release
                 act.note(verdict=lookup.CHANGED_DURING_READ, session_id=None, billing_action_id=entry["id"],
-                         before=before, after=before)
+                         before=before,
+                         after=await _hold_now(db.invoices, invoice_id, release.barn_hold, act.action_id,
+                                               receipts=db[lookup.commands.COLLECTION], claim_id=command["id"]))
             elif record is None:
                 act.note(verdict=verdict, session_id=None, billing_action_id=entry["id"], before=before, after=before)
             else:
@@ -2138,7 +2159,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         own_expiry = receipt_state == "expired" and expired_session
         if (expired_session or invoice.get("settlement_status") == "returned") and not (
                 matching_receipt and (own_expiry or (active_session and receipt_state == "returned"))):
-            raise HTTPException(409, settle.RELEASING + lookup.RESEND_LIMIT + lookup.STAYS_HELD)
+            raise HTTPException(409, settle.RELEASING + lookup.RESEND_LIMIT + lookup.RELEASING_PAST_LIMIT)
         if not matching_receipt or not (active_session or own_expiry):
             raise HTTPException(409, settle.NOT_BOUND)
         if ended or (receipt_state == "settled" and not finishing):
@@ -2162,7 +2183,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if (latest.get("financial_command") or {}).get("id") != command["id"]:
                 claim = " The original checkout claim is no longer held."
             elif ended:
-                claim = " " + settle.RELEASING + lookup.RESEND_LIMIT + lookup.STAYS_HELD
+                claim = " " + settle.RELEASING + lookup.RESEND_LIMIT + lookup.RELEASING_PAST_LIMIT
             else:
                 claim = " The original checkout claim is still held." + settle.RETRY_PAYMENT_CONDITION
             raise HTTPException(409, receipt_note + observed + claim)
@@ -2366,10 +2387,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def look_up_lost_provider_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
                                                      user=Depends(get_current_user)):
         """FF-33-R001 PR 3: the checkout lookup for a provider invoice whose Stripe reply was lost (rules in
-        core/provider_checkout_lookup.py): bind the one session that matches the attempt, so its own payment
-        webhooks finish it (an expiry does not release a provider invoice yet, FF-33-R001 PR 4). Reads Stripe,
-        never writes to it; no money moves. Every answer but a bind leaves the invoice held. Behind its own switch,
-        FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714); the barn lookup's checkout_lookup does not open it.
+        core/provider_checkout_lookup.py): bind the one session that matches the attempt, so its own webhooks
+        finish it (a payment, or an expiry, which releases a provider invoice behind the same switch, FF-33-R001
+        PR 4). Reads Stripe, never writes to it; no money moves. Every answer but a bind leaves the invoice held.
+        Behind its own switch, FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714); the barn lookup's
+        checkout_lookup does not open it.
         Its gate is H3's, born matching its matrix row: the billing set while IDENTITY_FEATURES=platform_role_matrix
         is off, the founder alone while it is on (PA BA eligible only under a D-04 delegation, so they run nothing)."""
         _require_billing_action(user, "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup")  # FF-42-R001 H3
@@ -2390,13 +2412,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(409, refused)
             # An earlier lookup bound this checkout and its answer may have been lost: answer again from
             # its row, with the deliveries to resend. Stripe is not read and nothing is written.
-            try:
-                resend = await lookup.events_to_resend(db, earlier["session_id"], before=lookup.now_iso(),
-                                                       collection=plookup.EVENTS)
+            try:  # with whether its expiry is recorded as ignored (the first review of FF-33-R001 PR 4)
+                resend, ignored = await plookup.deliveries(db, earlier["session_id"])
             except Exception:
                 logger.exception("provider checkout lookup: the webhook record could not be read for %s", invoice_id)
-                resend = None
-            raise HTTPException(409, plookup.already_bound(earlier, resend))
+                resend = ignored = None
+            raise HTTPException(409, plookup.already_bound(earlier, resend, ignored=ignored))
         effect = invoice["financial_effect"]
         young = lookup.too_recent(effect["started_at"], datetime.now(timezone.utc))
         if young:
@@ -2424,6 +2445,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(502, lookup.UNREADABLE_EXPIRY)
         if too_old:
             verdict, session = lookup.EXPIRED_PAST_RESEND, None  # Q32: left held, for the release
+        if verdict == lookup.BOUND and session.get("status") == "expired":
+            # Q32's reason holds for an expiry recorded as ignored, whose resend is a duplicate: not bound, and left
+            # held for the release (the second review of FF-33-R001 PR 4). Unread, nothing is bound or written.
+            try:
+                ignored_before = await plookup.expiry_ignored(db, session["id"])
+            except Exception:
+                logger.exception("provider checkout lookup: the webhook record could not be read for %s", invoice_id)
+                raise HTTPException(503, plookup.RECORD_UNREADABLE)
+            if ignored_before:
+                verdict, session = plookup.EXPIRY_IGNORED, None
         record, projection, basis = None, None, None
         if verdict == lookup.BOUND:
             projection = project_provider_invoice({**invoice, "financial_effect": None})
@@ -2464,7 +2495,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         candidate = session["id"] if record is not None else None
         before = {"claim_state": effect.get("state"), "session_id": None}
         sessions_seen = [s["id"] for s in listed]
-        bound, resend, entry, refused_detail = False, [], None, None
+        bound, resend, ignored, entry, refused_detail = False, [], False, None, None
         # Stripe has been read; from here the lookup is audited fail-closed: a durable intent row before
         # anything is written, and an outcome row after ("uncertain" if its transaction cannot be confirmed).
         async with audit.required_action(
@@ -2503,19 +2534,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                   "Open it again to see the latest.")
                 entry = await lookup.insert_row(db, {**row, "verdict": lookup.CHANGED_DURING_READ, "session_id": None})
                 act.outcome_override, act.status_override = "refused", 409
+                # `after` is the hold as it is now, as the release records it (CodeRabbit round 2 on #1928).
+                from core import checkout_release as release
                 act.note(verdict=lookup.CHANGED_DURING_READ, session_id=None, billing_action_id=entry["id"],
-                         before=before, after=before)
+                         before=before,
+                         after=await _hold_now(db.provider_invoices, invoice_id, release.provider_hold, act.action_id))
             elif record is None:
                 act.note(verdict=verdict, session_id=None, billing_action_id=entry["id"], before=before, after=before)
             else:
                 bound = True
-                try:
-                    resend = await lookup.events_to_resend(db, candidate, before=lookup.now_iso(),
-                                                           collection=plookup.EVENTS)
+                try:  # with whether its expiry is recorded as ignored (the first review of FF-33-R001 PR 4)
+                    resend, ignored = await plookup.deliveries(db, candidate)
                 except Exception:
                     logger.exception("provider checkout lookup %s: the webhook record could not be read",
                                      act.action_id)
-                    resend = None
+                    resend = ignored = None
                 act.note(verdict=verdict, session_id=candidate, billing_action_id=entry["id"], before=before,
                          after={"claim_state": "completed", "session_id": candidate})
         if refused_detail is not None:
@@ -2534,7 +2567,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "sessions": listed,
             "bound_session": plookup.shown(session, []) if bound else None,
             "events_to_resend": resend,
-            "next_step": (plookup.bound_next_step(session, resend, now=datetime.now(timezone.utc), basis=basis) if bound
+            "next_step": (plookup.bound_next_step(session, resend, now=datetime.now(timezone.utc), basis=basis,
+                                                  ignored=ignored) if bound
                           else plookup.next_step(verdict, projection)),
             "action": entry,
         }
@@ -2561,13 +2595,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if invoice.get("status") in settle_paid:
             raise HTTPException(409, settle.already(invoice.get("stripe_payment_intent_id")))
         bind, session_id = invoice.get("checkout_lookup_bind") or {}, invoice.get("stripe_checkout_session_id")
+        not_here = (f"This invoice is {invoice.get('status')}, so it is not settled here; nothing was read or "
+                    "changed.")
+        if bind.get("session_id") and bind["session_id"] != session_id:
+            # Bound once, then released by its own expiry, the only write that clears a provider invoice's session
+            # (FF-33-R001 PR 4), perhaps with a later checkout's session recorded since: as the barn answers it (the
+            # second review of PR 4), an invoice no longer open or overdue by its status first (the fourth). A later
+            # checkout whose reply was lost holds its claim with no session, and its own events cannot settle it, so
+            # it is answered as the claim it is (the third review of PR 4).
+            if invoice.get("status") not in {"open", "overdue"}:
+                raise HTTPException(409, not_here)
+            if invoice.get("financial_effect"):
+                raise HTTPException(409, settle.other_claim((invoice.get("financial_effect") or {}).get("kind")))
+            raise HTTPException(409, settle.RELEASED_BY_EXPIRY)
         if not bind or not session_id or bind.get("session_id") != session_id:
             raise HTTPException(409, settle.NOT_BOUND)
         if invoice.get("financial_effect"):  # bound, and another claim holds it now (the eleventh review)
             raise HTTPException(409, settle.other_claim((invoice.get("financial_effect") or {}).get("kind")))
         if invoice.get("status") not in {"open", "overdue"}:
-            raise HTTPException(409, f"This invoice is {invoice.get('status')}, so it is not settled here; nothing was "
-                                     "read or changed.")
+            raise HTTPException(409, not_here)
         try:
             client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         except ValueError:  # no key configured: answered, never an unhandled error
@@ -2710,6 +2756,222 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "invoice_id": invoice_id, "session_id": session_id, "payment_intent_id": intent_ref, "differs": [],
                 "next_step": settle.SETTLED_STEP + (settle.row_unrecorded(act.action_id) if entry is None else ""),
                 "action": entry, "row_recorded": entry is not None}
+
+    async def _released(release, *, audit_action: str, ledger_action: str, resource_type: str,
+                        invoice: Dict[str, Any], hold: str, claim_key: str, claim_id: Optional[str],
+                        session_id: Optional[str], listed: list, window: Optional[Dict[str, int]], reason: str,
+                        user: Dict[str, Any], request: Request, write, before: Dict[str, Any],
+                        after: Dict[str, Any], collection, hold_now, receipts=None,
+                        extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """The checkout release step's audited write and answer, once Stripe's negative answer is in (FF-33-R001 PR 5):
+        a durable intent row before anything is written, the release and its row in one transaction (`write`), and an
+        outcome row after ("uncertain" if the transaction cannot be confirmed; "refused" if the invoice moved while
+        Stripe was read, when nothing is written, with the invoice's hold as it is now, read from `collection` and its
+        claim's receipt from `receipts` by `hold_now`, CodeRabbit round 2 on #1928)."""
+        sessions_seen = [s["id"] for s in listed]
+        refused_detail = None
+        async with audit.required_action(
+            action=audit_action, user=user, request=request, resource_type=resource_type, resource_id=invoice["id"],
+            metadata={"hold": hold, claim_key: claim_id, "session_id": session_id, "sessions_seen": sessions_seen,
+                      "window": window, "reason": reason, "before": before},
+        ) as act:
+            row = release.ledger_entry(
+                action=ledger_action, release_id=act.action_id, invoice=invoice, hold=hold, claim_key=claim_key,
+                claim_id=claim_id, session_id=session_id, sessions_seen=sessions_seen, window=window, reason=reason,
+                user=user, now=lookup.now_iso(), extra=extra)
+            act.effect_started()
+            try:
+                entry = await write(row)
+            except Exception:
+                logger.exception("checkout release %s: its transaction could not be confirmed", act.action_id)
+                raise HTTPException(500, release.unconfirmed(act.action_id))
+            if entry is None:
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(verdict=release.CHANGED_DURING_READ, billing_action_id=None, before=before,
+                         after=await _hold_now(collection, invoice["id"], hold_now, act.action_id,
+                                               receipts=receipts, claim_id=claim_id))
+                refused_detail = release.held(release.CHANGED_DURING_READ, hold=hold, sessions=listed,
+                                              text=release.CHANGED)
+            else:
+                act.note(verdict=release.RELEASED, billing_action_id=entry["id"], before=before, after=after)
+        if refused_detail is not None:
+            raise HTTPException(409, refused_detail)
+        summary = act.summary()
+        try:
+            await release.note_audit(db, act.action_id, summary["audit_outcome_recorded"], action=ledger_action)
+            entry, status_stored = {**entry, "audit_outcome_recorded": summary["audit_outcome_recorded"]}, True
+        except Exception:
+            logger.exception("checkout release %s: the audit outcome status was not stored on its row", act.action_id)
+            status_stored = False
+        return {"audit": summary, "audit_status_stored": status_stored, "verdict": release.RELEASED, "released": True,
+                "hold": hold, "invoice_id": invoice["id"], "session_id": session_id, "sessions": listed,
+                "next_step": release.RELEASED_STEP[hold], "action": entry}
+
+    async def _read_session(release, client, session_id: str) -> Dict[str, Any]:
+        """The recorded session, read fresh from Stripe; 502 when Stripe cannot be read, before anything is written."""
+        try:
+            return lookup.plain(await asyncio.to_thread(client.v1.checkout.sessions.retrieve, session_id))
+        except stripe.StripeError as exc:
+            logger.warning("checkout release: Stripe could not be read (%s)", type(exc).__name__)
+            raise HTTPException(502, release.STRIPE_UNREADABLE)
+
+    async def _list_window(release, client, started_at: str):
+        """Every session Stripe created in the attempt's window and whether the list was read to its end; 502 when
+        Stripe cannot be read, before anything is written."""
+        gte, lte = lookup.window(started_at)
+        try:
+            sessions, complete = await asyncio.to_thread(lookup.list_sessions, client, gte=gte, lte=lte)
+        except stripe.StripeError as exc:
+            logger.warning("checkout release: Stripe could not be read (%s)", type(exc).__name__)
+            raise HTTPException(502, release.STRIPE_UNREADABLE)
+        return sessions, complete, {"gte": gte, "lte": lte}
+
+    async def _deliveries_settled(release, collection: str, session_id: str, hold: str, listed: list) -> None:
+        """409 when a delivery of the session's events is still being processed (an unknown state, D-04); 503 when the
+        webhook record cannot be read. Nothing is written either way."""
+        try:
+            busy = await release.delivery_processing(db, collection, session_id)
+        except Exception:
+            logger.exception("checkout release: the webhook record could not be read for %s", session_id)
+            raise HTTPException(503, release.RECORD_UNREADABLE)
+        if busy:
+            raise HTTPException(409, release.held(release.DELIVERY_PROCESSING, hold=hold, sessions=listed))
+
+    def _stripe_client_or_503():
+        try:
+            return stripe_client(os.environ.get("STRIPE_API_KEY"))
+        except ValueError:  # no key configured: answered, never an unhandled error
+            raise HTTPException(503, lookup.STRIPE_NOT_CONFIGURED)
+
+    @router.post("/admin/billing/invoices/{invoice_id}/checkout-release")
+    async def release_held_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
+                                            user=Depends(get_current_user)):
+        """FF-33-R001 PR 5 (Q4 on #1670): release a barn invoice's checkout hold on a complete negative answer from
+        Stripe (rules in core/checkout_release.py): a lost reply's claim when every session Stripe holds for the
+        attempt's window was expired unpaid, or a recorded session Stripe reports expired unpaid, as its expiry
+        releases it. Reads Stripe, never writes to it; no money moves. Anything else leaves the invoice held.
+        Behind FINANCE_FEATURES=checkout_lookup; the gate is the lookup's (H3, a financial repair)."""
+        _require_billing_action(user, "POST /api/admin/billing/invoices/{invoice_id}/checkout-release")  # FF-42-R001 H3
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the lookup
+        if not finance_features.enabled(finance_features.CHECKOUT_LOOKUP):
+            raise HTTPException(404, "Not found")
+        from core import checkout_release as release
+        from routes import barn_invoice_payments as barn_hooks
+        invoice = await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if not invoice:
+            raise HTTPException(404, "Invoice not found")
+        refused = release.barn_refusal(invoice)
+        if refused:
+            raise HTTPException(409, refused)
+        command = invoice.get("financial_command")
+        details = {}
+        if command:  # a session recorded with no claim has no receipt (CodeRabbit on #1928)
+            receipt = await db[lookup.commands.COLLECTION].find_one({"_id": command["id"]})
+            if not release.barn_receipt_matches(receipt, invoice):
+                raise HTTPException(409, release.RECEIPT_MOVED)
+            details = receipt.get("details") or {}
+        common = dict(audit_action=release.BARN_AUDIT_ACTION, ledger_action=release.BARN_LEDGER_ACTION,
+                      resource_type="invoice", invoice=invoice, claim_key="command_id",
+                      claim_id=(command or {}).get("id"), reason=body.reason, user=user, request=request,
+                      collection=db.invoices, hold_now=release.barn_hold,
+                      receipts=db[lookup.commands.COLLECTION], extra={"barn_id": invoice.get("barn_id")})
+        if command and not command.get("session_id"):  # a lost reply's claim
+            early = release.window_open(command["started_at"], release.now())
+            if early:
+                raise HTTPException(409, early)
+            elsewhere = await lookup.recorded_elsewhere(db, invoice_id, command["id"])
+            half = lookup.half_written(invoice, elsewhere, step="The checkout release step")
+            if half:
+                raise HTTPException(409, release.held(release.HALF_WRITTEN, hold=release.CLAIM,
+                                                      text=half + release.NOTHING_RELEASED))
+            sessions, complete, window = await _list_window(release, _stripe_client_or_503(), command["started_at"])
+            _, _, listed = lookup.classify(sessions, invoice_id=invoice_id, details=details, gte=window["gte"],
+                                           lte=window["lte"], recorded_elsewhere=elsewhere)
+            reason = release.LIST_INCOMPLETE if not complete else release.answer(listed)
+            if reason:
+                raise HTTPException(409, release.held(reason, hold=release.CLAIM, sessions=listed))
+            return await _released(
+                release, **common, hold=release.CLAIM, session_id=None, listed=listed, window=window,
+                write=lambda row: release.release_barn_claim(db, invoice, row, now=row["created_at"]),
+                before={"command_state": "processing", "session_id": None},
+                after={"command_state": None, "receipt_state": "released"})
+        session_id = command["session_id"] if command else invoice["stripe_checkout_session_id"]  # a recorded session
+        session = await _read_session(release, _stripe_client_or_503(), session_id)
+        listed = [{**lookup.shown(session, details),
+                   **({} if command else {"differs": []})}]  # with no claim, no attempt was frozen to compare
+        reason = release.answer([session])
+        if reason:
+            raise HTTPException(409, release.held(reason, hold=release.SESSION, sessions=listed))
+        await _deliveries_settled(release, lookup.EVENTS, session_id, release.SESSION, listed)
+        if not barn_hooks.expiry_applies(invoice, session):  # the webhook's own rule for this expiry
+            raise HTTPException(409, release.held(release.NOT_RELEASABLE, hold=release.SESSION, sessions=listed))
+        fields = barn_hooks.expiry_fields(session)
+        return await _released(
+            release, **common, hold=release.SESSION, session_id=session_id, listed=listed, window=None,
+            write=lambda row: release.release_barn_session(db, invoice, row, fields=fields, now=row["created_at"]),
+            before={"command_state": (command or {}).get("state"), "session_id": session_id},
+            after={"command_state": None, "session_id": None, "receipt_state": "expired" if command else None})
+
+    @router.post("/admin/billing/provider-invoices/{invoice_id}/checkout-release")
+    async def release_held_provider_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
+                                                     user=Depends(get_current_user)):
+        """FF-33-R001 PR 5 (Q4 on #1670): the checkout release step for a provider invoice (rules in
+        core/checkout_release.py): a lost reply's pending claim, or a recorded session Stripe reports expired unpaid,
+        as its expiry releases it. Reads Stripe, never writes to it; no money moves. Anything else leaves the invoice
+        held. Behind its lookup's switch, FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714); the gate is the
+        lookup's (H3, a financial repair)."""
+        _require_billing_action(user, "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-release")  # FF-42-R001 H3
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the lookup
+        if not finance_features.enabled(finance_features.PROVIDER_CHECKOUT_LOOKUP):
+            raise HTTPException(404, "Not found")
+        from core import checkout_release as release
+        from core import provider_checkout_lookup as plookup
+        from routes import service_provider_payments as provider_hooks
+        invoice = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if not invoice:
+            raise HTTPException(404, "Invoice not found")
+        refused = release.provider_refusal(invoice)
+        if refused:
+            raise HTTPException(409, refused)
+        effect = invoice.get("financial_effect")
+        common = dict(audit_action=release.PROVIDER_AUDIT_ACTION, ledger_action=release.PROVIDER_LEDGER_ACTION,
+                      resource_type="provider_invoice", invoice=invoice, claim_key="effect_id",
+                      claim_id=(effect or {}).get("id"), reason=body.reason, user=user, request=request,
+                      collection=db.provider_invoices, hold_now=release.provider_hold)
+        if effect:  # a lost reply's pending claim
+            if invoice.get("stripe_checkout_session_id"):
+                raise HTTPException(409, release.held(release.HALF_WRITTEN, hold=release.CLAIM, text=(
+                    "This invoice records a Stripe session beside its held checkout, so its state is not known; it "
+                    "needs manual reconciliation." + release.NOTHING_RELEASED)))
+            early = release.window_open(effect["started_at"], release.now())
+            if early:
+                raise HTTPException(409, early)
+            sessions, complete, window = await _list_window(release, _stripe_client_or_503(), effect["started_at"])
+            listed = [plookup.shown(s, None) for s in plookup.candidates(
+                sessions, invoice_id=invoice_id, gte=window["gte"], lte=window["lte"],
+                elsewhere=plookup.recorded_elsewhere(invoice))]
+            reason = release.LIST_INCOMPLETE if not complete else release.answer(listed)
+            if reason:
+                raise HTTPException(409, release.held(reason, hold=release.CLAIM, sessions=listed))
+            return await _released(
+                release, **common, hold=release.CLAIM, session_id=None, listed=listed, window=window,
+                write=lambda row: release.release_provider_claim(db, invoice, row, now=row["created_at"]),
+                before={"claim_state": "pending", "session_id": None}, after={"claim_state": release.RELEASED})
+        session_id = invoice["stripe_checkout_session_id"]  # a recorded session
+        session = await _read_session(release, _stripe_client_or_503(), session_id)
+        listed = [plookup.shown(session, None)]
+        reason = release.answer([session])
+        if reason:
+            raise HTTPException(409, release.held(reason, hold=release.SESSION, sessions=listed))
+        await _deliveries_settled(release, plookup.EVENTS, session_id, release.SESSION, listed)
+        if not provider_hooks.provider_expiry_applies(invoice, session):  # the webhook's own rule for this expiry
+            raise HTTPException(409, release.held(release.NOT_RELEASABLE, hold=release.SESSION, sessions=listed))
+        update = provider_hooks.provider_expiry_update(session)
+        return await _released(
+            release, **common, hold=release.SESSION, session_id=session_id, listed=listed, window=None,
+            write=lambda row: release.release_provider_session(db, invoice, row, update=update),
+            before={"session_id": session_id, "settlement_status": invoice.get("settlement_status")},
+            after={"session_id": None, "settlement_status": None})
 
     @router.post("/admin/billing/barn-credit/applications/{entry_id}/give-back")
     async def give_back_abandoned_barn_credit(entry_id: str, body: BarnCreditGiveBackBody, request: Request,

@@ -4,7 +4,7 @@ import { api, activeBarn } from "../lib/api";
 import useProtectedDraft from "./useProtectedDraft";
 
 // Explicit online commands only. Restoring a pending receipt never replays it.
-export default function useCommunicationDraft({ adapter, subjectId, recordId, sourceVersion, form, setForm, emptyForm, command, receiptPath, onSuccess, label, enabled = true, onLock, onError, validate, onLeaveSubmit, lockForm }) {
+export default function useCommunicationDraft({ adapter, subjectId, recordId, sourceVersion, form, setForm, emptyForm, command, receiptPath, onSuccess, label, enabled = true, onLock, onError, validate, onLeaveSubmit, lockForm, onRestored }) {
   const { user } = useAuth();
   const barnId = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
   const requestContext = useMemo(() => ({ _expectedUser: user?.id, _expectedBarn: barnId }), [user?.id, barnId]);
@@ -17,7 +17,8 @@ export default function useCommunicationDraft({ adapter, subjectId, recordId, so
   useEffect(() => () => { generation.current += 1; }, []);
   const recovery = useProtectedDraft({ adapter, subjectId, recordId, sourceVersion, enabled,
     value: { form, pendingCreate }, resetToken: epoch, label,
-    onRestore: saved => { setForm({ ...emptyForm, ...saved.form }); setPending(saved.pendingCreate || null); },
+    // onRestored: every restore, at open or of a copy chosen under Review retained copies (FF-28-R010 PR 1).
+    onRestore: saved => { setForm({ ...emptyForm, ...saved.form }); setPending(saved.pendingCreate || null); onRestored?.(saved); },
     onLock: () => { generation.current += 1; locked.current = false; setForm(lockForm || emptyForm); setPending(null); setBusy(false); setError(""); onLock?.(); },
     onDiscard: () => { setForm(emptyForm); setPending(null); setError(""); },
     onSubmit: () => onLeaveSubmit ? onLeaveSubmit() : submit(),

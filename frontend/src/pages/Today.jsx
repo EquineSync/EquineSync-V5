@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { api } from "../lib/api";
 import { withMergedHorses } from "../lib/ownerNeeded";
@@ -22,6 +22,7 @@ import { SyncHeaderBadge } from "../components/today/SyncBadges";
 import SyncConflictsCard from "../components/SyncConflictsCard";
 import ScheduleConflictsCard from "../components/ScheduleConflictsCard";
 import CareWatch from "../components/CareWatch";
+import ManagerPulse from "../components/ManagerPulse";
 import CareHomeLink from "../components/CareHomeLink";
 import LegacyNotesReview from "../components/LegacyNotesReview";
 import PendingWrites from "../components/PendingWrites";
@@ -76,7 +77,52 @@ const UNCHECKED_MANY = "sent. Held instructions couldn't be checked, so these ma
  * one-thumb workflows, offline-tolerant sync queue, optimistic UI.
  */
 export default function Today() {
+  const location = useLocation();
+  // FF-29-R005 PR 1: a link to /today?missId= followed from the manager pulse brings that miss, and its acknowledge
+  // form, into view: on a phone the miss is below the pulse, which can be long. Care's list may not have the miss yet
+  // (arriving from another page, or still reading), so where the browser can watch for it Today waits for its row, for
+  // up to 30 seconds, and brings it into view once. The reader scrolling, touching or typing on the page first ends the
+  // wait, so the page doesn't jump under them, and Care drawing the list again later never pulls the page back.
+  useEffect(() => {
+    const missId = new URLSearchParams(location.search).get("missId");
+    if (!missId) return undefined;
+    const moves = ["wheel", "touchstart", "pointerdown", "keydown"];
+    let watching = null;
+    let done = false;
+    const stop = () => {
+      done = true;
+      watching?.disconnect();
+      watching = null;
+      moves.forEach((name) => window.removeEventListener(name, stop, true));
+    };
+    const bring = () => {
+      if (done) return true;
+      const row = [...document.querySelectorAll("[data-testid^='care-miss-']")]
+        .find((el) => el.getAttribute("data-testid") === `care-miss-${missId}`);
+      if (!row) return false;
+      stop();
+      row.scrollIntoView?.({ block: "center" });
+      return true;
+    };
+    moves.forEach((name) => window.addEventListener(name, stop, { capture: true, passive: true }));
+    const timer = setTimeout(() => {
+      if (bring() || typeof MutationObserver === "undefined") return;
+      watching = new MutationObserver(bring);
+      watching.observe(document.body, { childList: true, subtree: true });
+    }, 0);
+    const giveUp = setTimeout(stop, 30000);
+    return () => { clearTimeout(timer); clearTimeout(giveUp); stop(); };
+  }, [location.key, location.search]);
   const [data, setData] = useState(null);
+  // FF-29-R005 (the lead, #1701 comment 7667143793): whether the manager pulse is on, as this page's own read last
+  // answered (manager_pulse_enabled), taken with the timezone from a read of both the day and the horses. A refused or
+  // failed refresh leaves it as it was: a card already up stays, and Today's refreshes read it no more (its own Retry, and
+  // a failed boundary's Try again, still read when pressed). Until a read answers, it is off,
+  // so no pulse read is sent. An ended sign-in turns it off until a read answers. The page's seal (a change of account,
+  // barn or role without a reload, or a sign-in ended elsewhere) turns it off for good, since Today reads nothing more:
+  // no pulse, nor the boundary of one that failed to draw (whose Try again would read again after the seal: for the new
+  // account, after a change of account), stays up.
+  const [pulseOn, setPulseOn] = useState(false);
   const [horses, setHorses] = useState({});
   // Restore last-used filter from sessionStorage so a phone-lock/reopen
   // mid-feed-round doesn't wipe the current staff filter. Per OPERATIONAL_SIMULATION
@@ -98,6 +144,9 @@ export default function Today() {
     failureShown.current = kind;
     setReadFailed(kind);
     if (!keepCardState) setCardsHidden(kind === "signedOut");
+    // An ended sign-in also forgets whether the pulse is on: only an answered read can say so again, so a refusal that
+    // shows the cards again never brings the pulse back on an answer from before (the switch may have gone off since).
+    if (!keepCardState && kind === "signedOut") setPulseOn(false);
   }, []);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   // Optimistic overlay: { [task_id]: 'completed' | 'skipped' }
@@ -110,7 +159,7 @@ export default function Today() {
   // FF-01-R006 (R006-1c-4): the lock also ends the spinner and the sync time, as the engine task pages' lock ends their
   // loading. The page is sealed from then on: if the read that was out comes back, it is out of scope and shows nothing,
   // so it can never end them.
-  const scope = useOperationalContext(() => { setData(null); showFailure(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); setLoading(false); setLastSyncedAt(null); submissions.current.clear(); feedReviews.current.clear(); });
+  const scope = useOperationalContext(() => { setData(null); setPulseOn(false); showFailure(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); setLoading(false); setLastSyncedAt(null); submissions.current.clear(); feedReviews.current.clear(); });
 
   const { capture, requestConfig } = scope;
   // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off).
@@ -184,6 +233,7 @@ export default function Today() {
       const map = {};
       horseRows.forEach((h) => { map[h.id] = h; });
       setData(day);
+      setPulseOn(day?.manager_pulse_enabled === true);
       setHorses(map);
       // A newer read that failed still stands: these tasks are shown, marked as possibly out of date.
       showFailure(newest ? null : "failed");
@@ -505,10 +555,22 @@ export default function Today() {
           <WidgetBoundary name="DocumentReviewQueue" what="Documents to review" testid="document-review-queue-boundary">
             <DocumentReviewQueue className="mb-6" timezone={data?.timezone} />
           </WidgetBoundary>
+          {/* FF-29-R005 PR 1 (COMMS_FEATURES=manager_pulse): barn management's pulse of current exceptions. It reads
+              once, like the cards above, so a 401 removes it too. It is mounted only while this page's latest answered
+              read says the pulse is on (the lead, #1701 comment 7667143793), so with the switch off, or before that read
+              answers, no pulse read is sent and nothing is drawn. A card already up when a refresh fails stays as it
+              was; Today's refreshes read it no more. The card itself draws only for barn management. */}
+          {pulseOn && (
+            <WidgetBoundary name="ManagerPulse" what="Manager pulse" testid="manager-pulse-boundary">
+              <ManagerPulse className="mb-6" timezone={data?.timezone} />
+            </WidgetBoundary>
+          )}
         </>
       )}
       {/* G1 WS-E: missed care to acknowledge, horses on stall rest */}
-      <CareWatch recoveryMissId={new URLSearchParams(window.location.search).get("missId")} />
+      {/* FF-29-R005 PR 1: the address as the router has it, so a link to /today?missId= followed within the app opens the
+          acknowledge form at once (window.location changed under the router, but nothing re-read it until the next refresh). */}
+      <CareWatch recoveryMissId={new URLSearchParams(location.search).get("missId")} />
       <LegacyNotesReview />
       {/* FF-01-R006 (R006-1b), the lead (23 Nov 2026): a held-instruction check that could not run is said, with Try
           again. Completion still goes ahead: the server enforces the hold. */}

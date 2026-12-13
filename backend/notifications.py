@@ -1325,7 +1325,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         if unread_only or view == "unread":
             q["read_at"] = None
         if view == "action":
-            q["event_type"] = {"$in": sorted(actions.TRACKED)}
+            q["event_type"] = {"$in": sorted(actions.tracked())}
             candidates = await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(200).to_list(200)
             items = [n for n in await actions.annotate(db, candidates, user) if n.get("action_needed")][:size]
         else:

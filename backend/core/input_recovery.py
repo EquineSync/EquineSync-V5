@@ -390,6 +390,12 @@ def validate_payload(adapter, payload, context=None):
             fail(422, "recovery_schema_invalid", "Choose at most 20 invoice attachments.")
         for ref in refs:
             _object(ref, {"private_draft_id", "private_attachment_id"})
+    if adapter == "message_composer":
+        # FF-28-R010 PR 1: as a participant reply's attachment_ids, at most 20 distinct ids of 1-256 characters.
+        ids = (payload.get("form") or {}).get("draft_attachment_ids", [])
+        if (not isinstance(ids, list) or len(ids) > 20 or any(not isinstance(x, str) or not x or len(x) > 256 for x in ids)
+                or len(set(ids)) != len(ids)):
+            fail(422, "recovery_schema_invalid", "A message draft keeps at most 20 different files.")
     if adapter == "invoice_composer" and "lines" in payload:
         if not isinstance(payload["lines"], list):
             fail(422, "recovery_schema_invalid", "Invoice recovery lines must be a list.")

@@ -86,13 +86,21 @@ async def _session(db, user: Dict[str, Any], barn_id: Optional[str]) -> Optional
 
 
 async def _participant_reads(db, session: Dict[str, Any], message: Dict[str, Any]) -> bool:
-    """The participant inbox's own checks for this session."""
+    """The participant inbox's own checks for this session. A participant reply
+    (FF-28-R001 PR 3) is read in its conversation, so its root must pass them too:
+    the reply names everyone on the root, guardian copies included, and a guardian
+    copy who can't open the root can't read the reply either."""
     from core import participant_inbox as inbox
+    from core.participant_replies import MARKER
     try:
         context = await inbox.current_context(db, session)
         if not context:
             return False
         await inbox.authorize_row(db, session, context, message)
+        if message.get(MARKER) is True:
+            root = await db.messages.find_one({"id": message.get("inbox_root_id"), "barn_id": message.get("barn_id")},
+                                              {"_id": 0})
+            await inbox.authorize_row(db, session, context, root)
         return True
     except HTTPException:
         return False
@@ -111,16 +119,20 @@ def _role(user: Dict[str, Any]) -> str:
     return str(user.get("role") or "").strip().lower()
 
 
-async def readers(db, message: Dict[str, Any]) -> List[str]:
-    """The people the message names who can read it in the app now."""
+async def admissions(db, message: Dict[str, Any], *, acknowledging: bool = False) -> Dict[str, bool]:
+    """The people the message names who can read it in the app now (``readers``), each with whether they read it where
+    Acknowledge is offered: the participant inbox or the staff messages page, as the role their membership in the
+    message's barn gives. A provider's own session offers no Acknowledge. Only with ``acknowledging`` (FF-28-R009 PR 2,
+    a message that asks) is a provider admitted from their own session also looked up here; without it the lookups
+    are exactly what they were, and such a provider reads False."""
     from core.account_memberships import principal_is_current
     from core.barn_scope import BARN_STAFF_ROLES, message_visible_to
     from core import participant_inbox as inbox
     from core.provider_access import PROVIDER_ROLES
     ids = addressees(message)
     if not ids:
-        return []
-    out: List[str] = []
+        return {}
+    out: Dict[str, bool] = {}
     for user in await db.users.find({"id": {"$in": ids}}, {"_id": 0, "password_hash": 0}).to_list(len(ids)):
         if not principal_is_current(user):
             continue
@@ -128,22 +140,29 @@ async def readers(db, message: Dict[str, Any]) -> List[str]:
         # is in; someone may also read it in the message's barn with the role
         # their membership there gives. Either admits them.
         admitted = _role(user) in PROVIDER_ROLES and await _provider_reads(db, user)
-        if not admitted:
+        offered = False
+        if not admitted or acknowledging:
             session = await _session(db, user, message.get("barn_id"))
             role = _role(session or {})
             if not session:
-                admitted = False
+                here = False
             elif role in inbox.PARTICIPANT_ROLES:
-                admitted = await _participant_reads(db, session, message)
+                here = offered = await _participant_reads(db, session, message)
             elif role in BARN_STAFF_ROLES:
-                admitted = message_visible_to(session, message)
+                here = offered = message_visible_to(session, message)
             elif role in PROVIDER_ROLES:
-                admitted = await _provider_reads(db, session)
+                here = admitted or await _provider_reads(db, session)
             else:
-                admitted = False
+                here = False
+            admitted = admitted or here
         if admitted:
-            out.append(user["id"])
-    return sorted(out)
+            out[user["id"]] = offered
+    return out
+
+
+async def readers(db, message: Dict[str, Any]) -> List[str]:
+    """The people the message names who can read it in the app now."""
+    return sorted(await admissions(db, message))
 
 
 async def current_readers(db, event: Dict[str, Any]) -> List[str]:
@@ -153,10 +172,13 @@ async def current_readers(db, event: Dict[str, Any]) -> List[str]:
     return await readers(db, message) if message else []
 
 
-async def emit(db, message: Dict[str, Any], sender: Dict[str, Any], audience: Optional[List[str]] = None) -> Optional[str]:
+async def emit(db, message: Dict[str, Any], sender: Dict[str, Any], audience: Optional[List[str]] = None,
+               conversation_id: Optional[str] = None) -> Optional[str]:
     """One notice event per message (a retried send adds nothing). Returns its
     id, or None when no one but the sender can read the message. ``audience``
-    is the readers already worked out for this send, if any."""
+    is the readers already worked out for this send, if any. ``conversation_id``
+    is what the bell opens: the message itself, or for a reply (FF-28-R001 PR 3)
+    its conversation's root."""
     from core.participant_inbox import safe_name, text
     if audience is None:
         audience = await readers(db, message)
@@ -170,7 +192,8 @@ async def emit(db, message: Dict[str, Any], sender: Dict[str, Any], audience: Op
         "recipient_user_ids": audience,
         "payload_snapshot": {"title": f"New message from {safe_name(sender.get('full_name'))}",
                              "subject": text(message.get("subject"))[:MAX_SUBJECT] or "New message",
-                             "message_id": message["id"], "conversation_id": message["id"], "priority": "routine"},
+                             "message_id": message["id"], "conversation_id": conversation_id or message["id"],
+                             "priority": "routine"},
     }
     await db.task_events.update_one({"id": eid}, {"$setOnInsert": event}, upsert=True)
     # Delivered in this request through the dispatcher's own path (readers

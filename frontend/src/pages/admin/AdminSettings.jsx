@@ -11,6 +11,7 @@ import {
   ShieldCheck, Mail, CreditCard, Globe, Clock,
 } from "lucide-react";
 import { api, fmtDateTime } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 
 const Pill = ({ truthy, trueLabel = "On", falseLabel = "Off", testid }) => (
   <span
@@ -67,7 +68,7 @@ export default function AdminSettings() {
       })
       .catch((e) => {
         if (cancelled) return;
-        setErr(e?.response?.data?.detail || "Failed to load settings.");
+        setErr(adminReadError(e, "Failed to load settings."));
         setLoading(false);
       });
     return () => { cancelled = true; };

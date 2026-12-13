@@ -240,7 +240,9 @@ def test_a_minor_is_never_a_recipient(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     db.users.update_one({"id": OWNER}, {"$set": {"minor_status": "minor_13_to_17"}})
     r = handoff(client)
-    assert r.status_code == 422 and "minor" in r.json()["detail"]
+    # The refusal says only what is so. It does not tell the provider to name a guardian: a guardian is not among
+    # the people a hand-off can be read by (the owner, the trainer, the barn's admin and managers).
+    assert r.status_code == 422 and r.json()["detail"] == "Documents are not handed to a minor.", r.text
     assert db.provider_document_handoffs.count_documents({}) == 0
 
 
@@ -264,12 +266,15 @@ def test_a_recipient_the_owner_removed_from_the_horse_reads_nothing(client, isol
     assert [x["id"] for x in received(client, OWNER, "horse_owner")] == [hid]     # the owner still reads
 
 
-def test_a_protected_recovery_document_is_not_handed_off(client, isolated_app_database, enabled):
+def test_an_uploaded_document_with_no_stored_file_is_not_handed_off(client, isolated_app_database, enabled):
+    """A row marked uploaded that names neither an object-storage key nor protected recovery storage. No writer makes
+    one today; it is refused rather than handed off and then found unreadable. A document kept in protected recovery
+    storage (a dashboard upload) is handed off: test_provider_document_handoff_dashboard_uploads.py, with real bytes."""
     db = seed(isolated_app_database)
-    db.provider_documents.insert_one({k: v for k, v in doc("d-protected", storage_provider="protected_recovery").items()
-                                      if k != "storage_key"})
-    r = handoff(client, document_ids=["d-protected"])
-    assert r.status_code == 422 and "protected" in r.json()["detail"]
+    db.provider_documents.insert_one({k: v for k, v in doc("d-nowhere").items() if k != "storage_key"})
+    r = handoff(client, document_ids=["d-nowhere"])
+    assert r.status_code == 409 and r.json()["detail"] == "This document has no stored file to hand off.", r.text
+    assert db.provider_document_handoffs.count_documents({}) == 0
 
 
 def test_every_handoff_route_is_404_while_off_even_with_a_malformed_body(client, isolated_app_database, monkeypatch):
