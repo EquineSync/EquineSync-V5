@@ -45,7 +45,9 @@ export default function SentAgreementText({ doc }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [copy, setCopy] = useState(null);
+  const [rechecking, setRechecking] = useState(false);
   const heading = useRef(null);
+  const checks = useRef(0);
   const justLoaded = useRef(false);
   const isOpen = useRef(false);
   const regionId = `sent-text-${doc.id}`;
@@ -59,6 +61,33 @@ export default function SentAgreementText({ doc }) {
     }
   }, [open, copy]);
 
+  const read = () => {
+    const url = `/owner-portal/documents/${encodeURIComponent(doc.id)}/sent-text`;
+    // FF-30-R004: a card listed from another of this person's barns names it; the server checks the membership.
+    return doc.barn_id ? api.get(url, { params: { barn_id: doc.barn_id } }) : api.get(url);
+  };
+
+  // FF-30-R013 PR A: the text sent never changes, so it is kept once read, but whether it is current can change, so
+  // each reopen asks again. Until the answer comes the notice says it is checking; a failed check says it couldn't be
+  // checked, never the earlier answer. Only the latest check counts, and it never moves focus.
+  const recheck = async () => {
+    const mine = ++checks.current;
+    setRechecking(true);
+    let fresh = { current_version: null, newer_version_since_sent: null };
+    try {
+      const { data } = await read();
+      if (data?.sha256 === copy.sha256) {
+        fresh = { current_version: data.current_version ?? null, newer_version_since_sent: data.newer_version_since_sent ?? null,
+          copy_status: data.copy_status };
+      }
+    } catch {
+      // fresh stays unknown
+    }
+    if (mine !== checks.current) return;
+    setCopy(current => ({ ...current, ...fresh }));
+    setRechecking(false);
+  };
+
   const toggle = async () => {
     if (open) {
       isOpen.current = false;
@@ -67,13 +96,15 @@ export default function SentAgreementText({ doc }) {
     }
     isOpen.current = true;
     setOpen(true);
-    if (copy || loading) return;
+    if (loading) return;
+    if (copy) {
+      if ("newer_version_since_sent" in copy) recheck();
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      const url = `/owner-portal/documents/${encodeURIComponent(doc.id)}/sent-text`;
-      // FF-30-R004: a card listed from another of this person's barns names it; the server checks the membership.
-      const { data } = await (doc.barn_id ? api.get(url, { params: { barn_id: doc.barn_id } }) : api.get(url));
+      const { data } = await read();
       // Text that arrives after it was hidden again doesn't take focus on the next open.
       justLoaded.current = isOpen.current;
       setCopy(data);
@@ -114,7 +145,9 @@ export default function SentAgreementText({ doc }) {
             </h3>
             {/* FF-30-R013 PR A (signer_copy_version_notice): in words, whether the agreement changed since this copy. */}
             {"newer_version_since_sent" in copy && (
-              <p role="status" className="text-[12.5px] text-equine-ink">{versionNotice(copy, doc.status)}</p>
+              <p role="status" className="text-[12.5px] text-equine-ink">
+                {rechecking ? "Checking whether this is the current version…" : versionNotice(copy, doc.status)}
+              </p>
             )}
             {copy.test_mode && (
               <div className="text-[12.5px] text-equine-inkMuted">

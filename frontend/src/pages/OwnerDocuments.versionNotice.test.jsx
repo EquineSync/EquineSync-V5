@@ -92,3 +92,87 @@ test("switched off (no notice in the answer) the pane is as before", async () =>
   expect(screen.getByLabelText("Agreement text").textContent).toBe(COPY.text);
   for (const words of [CHANGED, CURRENT, UNKNOWN]) expect(screen.queryByText(words)).toBeNull();
 });
+
+// The text sent never changes, so it is kept once read; whether it is current can, so it is checked again on each reopen.
+const toggleButton = name => screen.getByRole("button", { name });
+const hide = async () => { await act(async () => { fireEvent.click(toggleButton("Hide the agreement you were sent")); }); };
+// A person's click focuses the button, which fireEvent.click alone doesn't.
+const reopen = async () => {
+  const button = toggleButton("Read the agreement you were sent");
+  button.focus();
+  await act(async () => { fireEvent.click(button); });
+};
+const sentTextCalls = () => api.get.mock.calls.filter(([url]) => url.endsWith("/sent-text")).length;
+const answer = copy => api.get.mockImplementation(url => {
+  if (url === "/owner-portal/documents") return Promise.resolve({ data: { documents: [doc], live_signing_enabled: false } });
+  return typeof copy === "function" ? copy() : Promise.resolve({ data: copy });
+});
+
+test("reopening checks again whether it is current, and the copy sent is still what is shown", async () => {
+  await open({ ...COPY, current_version: 3, newer_version_since_sent: false });
+  expect(screen.getByText(CURRENT)).toBeInTheDocument();
+  await hide();
+  let arrive;
+  answer(() => new Promise(resolve => { arrive = resolve; }));
+  await reopen();
+  expect(sentTextCalls()).toBe(2);
+  expect(screen.getByText("Checking whether this is the current version…")).toHaveAttribute("role", "status");
+  expect(screen.queryByText(CURRENT)).toBeNull();
+  expect(screen.getByLabelText("Agreement text").textContent).toBe(COPY.text);
+  await act(async () => { arrive({ data: { ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: "sent" } }); });
+  expect(screen.getByText(CHANGED)).toHaveAttribute("role", "status");
+  expect(screen.queryByText(CURRENT)).toBeNull();
+  expect(screen.getByLabelText("Agreement text").textContent).toBe(COPY.text);
+  expect(toggleButton("Hide the agreement you were sent")).toHaveFocus();
+});
+
+test("a check on reopening that fails says it couldn't be checked, never the earlier answer", async () => {
+  await open({ ...COPY, current_version: 3, newer_version_since_sent: false });
+  await hide();
+  answer(() => Promise.reject(new Error("Network Error")));
+  await reopen();
+  expect(screen.getByText(UNKNOWN)).toHaveAttribute("role", "status");
+  expect(screen.queryByText(CURRENT)).toBeNull();
+  expect(screen.getByLabelText("Agreement text").textContent).toBe(COPY.text);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("switched off (no notice in the answer) reopening reads nothing again", async () => {
+  await open(COPY);
+  await hide();
+  await reopen();
+  expect(sentTextCalls()).toBe(1);
+  expect(screen.getByLabelText("Agreement text").textContent).toBe(COPY.text);
+});
+
+test("a check that finds a different copy than the one shown doesn't describe the one shown", async () => {
+  await open({ ...COPY, current_version: 3, newer_version_since_sent: false });
+  await hide();
+  answer({ ...COPY, sha256: "b".repeat(64), version: 4, text: "Boarding agreement\n1. Board is due on the 5th.\n",
+    current_version: 4, newer_version_since_sent: false });
+  await reopen();
+  expect(screen.getByText(UNKNOWN)).toHaveAttribute("role", "status");
+  expect(screen.queryByText(CURRENT)).toBeNull();
+  expect(screen.getByLabelText("Agreement text").textContent).toBe(COPY.text);
+  expect(screen.getByRole("heading", { name: "Version 3, as sent to you on date(2026-11-10T12:00:00Z)" })).toBeInTheDocument();
+  expect(screen.getByText("a".repeat(64))).toBeInTheDocument();
+  expect(screen.queryByText("b".repeat(64))).toBeNull();
+});
+
+test("only the latest check counts when two overlap", async () => {
+  await open({ ...COPY, current_version: 3, newer_version_since_sent: false });
+  const pending = [];
+  answer(() => new Promise(resolve => { pending.push(resolve); }));
+  await hide();
+  await reopen();
+  await hide();
+  await reopen();
+  expect(pending).toHaveLength(2);
+  // The older check answering first neither ends the checking nor shows its answer.
+  await act(async () => { pending[0]({ data: { ...COPY, current_version: 3, newer_version_since_sent: false, copy_status: "sent" } }); });
+  expect(screen.getByText("Checking whether this is the current version…")).toHaveAttribute("role", "status");
+  expect(screen.queryByText(CURRENT)).toBeNull();
+  await act(async () => { pending[1]({ data: { ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: "sent" } }); });
+  expect(screen.getByText(CHANGED)).toHaveAttribute("role", "status");
+  expect(screen.queryByText(CURRENT)).toBeNull();
+});
