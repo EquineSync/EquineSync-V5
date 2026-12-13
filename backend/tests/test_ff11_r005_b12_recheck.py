@@ -1276,3 +1276,63 @@ def test_an_update_with_no_recorded_readers_is_proven_to_reach_only_an_owner_nam
                "published_at": pub._ago(days=2)}
         assert await publication.reaches(db, doc, ["own2"]) is (through == "directly")
     pub._scenario(check)
+
+
+@pytest.mark.requires_mongo
+def test_held_tell_after_profile_write_preserves_unknown_on_clear_and_replay(
+    mongo, monkeypatch
+):
+    from core import care_ledger_turnout, editor_commands
+
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    request_id = "care-profile-written-history-missing"
+    planner = {**care.MANAGER, "role": "trainer"}
+
+    async def check(db):
+        await care.seed(db)
+        async with _drafts_client(db, care.MANAGER) as client:
+            data = await care._tell(client, dict(care.MOVED))
+            await _held(client, data, request_id=request_id)
+            body = await care._editor_body(client, request_id, data)
+
+            # The route has written the profile when it reaches this call.
+            with monkeypatch.context() as fault:
+                interrupted = care._fails_once(
+                    fault, care_ledger_turnout, "write_horse_fields"
+                )
+                first = await client.post(SAVE, json=body)
+            assert interrupted == [True]
+            assert first.status_code == 503, first.text
+
+        key = editor_commands.identity(care.MANAGER, ADAPTER, "save", request_id)
+        claim = await db[editor_commands.COLLECTION].find_one(key)
+        assert claim is not None and claim["state"] == "pending"
+        assert not claim.get("result")
+
+        profile = await db.horse_care_profiles.find_one({"horse_id": "horse"})
+        assert profile is not None
+        mark = profile["_owner_told"]
+        assert mark["by"] == care.MANAGER["id"]
+        assert mark["reviewed_version"] == data["owner_reviewed_version"]
+        assert mark["care_plan_change_id"]
+        assert await care._effects(db) == ([], [], 0)
+
+        await care._now_only_a_turnout_plan_editor(db, planner)
+        answers = []
+        async with _drafts_client(db, planner) as client:
+            for clear in (False, True, True):
+                response = await client.post(
+                    HELD_SAVE, json={**DESCRIPTOR, "clear": clear}
+                )
+                assert response.status_code == 200, response.text
+                answers.append(response.json())
+
+        assert await db.horse_care_profiles.find_one({"horse_id": "horse"}) == profile
+        assert await care._effects(db) == ([], [], 0)
+        assert answers == [
+            {"change_saved": None, "cleared": False},
+            {"change_saved": None, "cleared": True},
+            {"change_saved": None, "cleared": True},
+        ]
+
+    care.run_db(check)
