@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts.sample_barn import locks, settings, tags, teardown
+from scripts.sample_barn import locks, screens, settings, tags, teardown
 
 BACKEND = Path(__file__).resolve().parents[1]
 FIXTURE = BACKEND / "tests" / "fixtures" / "sample_barn_cast.json"
@@ -445,6 +445,9 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     assert code == 0 and "Every read answered and held what its screen shows." in checked, checked[-2000:]
     assert f"and where {len(outdoors)} horses that live outdoors are shown." in checked
     assert "behind rows 1, 2, 3, 4, 12 and the homes of" in checked
+    for_today = [line for line in checked.splitlines() if line.startswith("  Read for today: ")]
+    assert len(for_today) == sum(1 for read in screens.screen(3).reads if read.at_today) == 2
+    assert all(line.startswith("  Read for today: row 3: ") and "seed again" in line for line in for_today)
     not_read = [line for line in checked.splitlines() if "Not read (gap): row 12: barn_manager GET " in line]
     assert len(not_read) == (0 if switch else 2)
     assert all(f"{SWITCH}={LOCATIONS}" in line for line in not_read)
