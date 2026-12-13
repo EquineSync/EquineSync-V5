@@ -105,7 +105,7 @@ def test_lock_one_says_nothing_about_a_non_production_environment():
     "mongodb://%65sproduction-shard-00-02.example.mongodb.net:27017/",
     "mongodb+srv://esproduction-pl-0.example.mongodb.net/",
     "mongodb+srv://seed:not-a-real?secret@esproduction.example.mongodb.net/?retryWrites=true",
-    "mongodb+srv://seed:not?a@real-secret@esproduction.example.mongodb.net/",
+    "mongodb+srv://seed:not?a@real-secret@esproduction.example.mongodb.net/admin",
 ], ids=["a seed list with an escaped letter", "a seed list with an escaped capital", "member hosts",
         "an escaped member host", "an endpoint host", "a password with an unescaped question mark",
         "a password with an unescaped question mark and at-sign"])
@@ -134,8 +134,12 @@ def test_lock_one_reads_the_cluster_from_the_first_part_of_the_host_name_only(ur
     "mongodb+srv://staging cluster.example.net/",
     "mongodb+srv://%zz.example.net/",
     "mongodb+srv://staging-cluster.example.mongodb.net?retryWrites=true",
-], ids=["an escaped slash", "two names", "a space", "a broken escape", "options with no slash before them"])
+    "mongodb+srv://seed:not?a@real-secret@esproduction.example.mongodb.net/",
+], ids=["an escaped slash", "two names", "a space", "a broken escape", "options with no slash before them",
+        "a question mark before a slash with nothing after it"])
 def test_a_seed_list_name_that_is_not_a_plain_host_name_cannot_be_read(url):
+    """The last two the driver refuses too: with nothing after the first slash, a question mark before it is taken
+    for options with no slash before them."""
     env = _with(STAGING, MONGO_URL=url)
     assert locks.second_lock_refusal(env) == "MONGO_URL could not be read"
     with pytest.raises(locks.Refused):
