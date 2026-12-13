@@ -163,7 +163,7 @@ def _check(env, cast_path) -> int:
     for line in left:
         print(f"  Not read: {line}.")
     for line in not_built:
-        print(f"  Not read (gap): {line}.")
+        print(f"  Not read: {line}.")
     for label, read in made:
         if read.at_today:
             print(f"  Read for today: {label}: {read.role} GET {read.path} follows the app's clock and holds on "

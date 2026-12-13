@@ -77,11 +77,12 @@ GAPS: Tuple[Gap, ...] = (
         "A package purchase becomes active only through the payment provider's webhook or a platform "
         "administrator's resync, and the seed does neither; the shop is a checkout screen, and the seed writes no "
         "plan, price or checkout."),
-    Gap((5,), "The group lesson is full, with one rider waitlisted, on its next date after the seed ran, and only "
-              "until that date has passed.",
-        "Only a family may join a group date or its waitlist, and only a date still ahead by the app's clock. "
-        "Staff see both counts on the opening's roster once the date is picked; a family sees the date full on "
-        "its group lessons and its place on its own waitlist. Seed shortly before a capture.", seen=True),
+    Gap((5,), "The group lesson is full, with one rider waitlisted, on its next date after the seed ran, and a "
+              "family sees it so only until the opening's notice before that date starts.",
+        "Only a family may join a group date or its waitlist, and only a date still ahead by the app's clock and "
+        "outside the opening's notice (the app's default, 24 hours). A family's group lessons list a date only "
+        "while it is outside that notice, so the full date leaves that list 24 hours before it starts; staff see "
+        "both counts on the opening's roster for that date. Seed shortly before a capture.", seen=True),
     Gap((5,), "The show is a training event; the Shows page is not seeded.",
         "The Shows page keeps free-text records, with no entries, ride times, hauling or costs; the training event "
         "has them all."),
@@ -89,10 +90,11 @@ GAPS: Tuple[Gap, ...] = (
         "The sample barn's screens carry no amounts, so the estimate is not built and its panel is not among the "
         "screens checked."),
     Gap((5,), "A minor rider is not entered in the show.",
-        "An event entry for a minor needs the guardian's consent to event sign-up; the seed records only the "
-        "consent a lesson needs."),
+        "The app enters a minor once a guardian's consent to event sign-up is recorded; the seed records a "
+        "guardian's consent for the lesson workflow only, so this is the seed's limit, not the app's."),
     Gap((5,), "A rider with no horse of their own rides lessons on no named horse, and is not entered in the show.",
-        "The cast names no school horse, and a show entry is a rider on a horse of their own."),
+        "The cast names no school horse. The app would enter a rider on no horse or on another horse of the "
+        "barn; the seed enters riders on their own horses, so this is the seed's choice, not the app's limit."),
     Gap((6,), "No AI proposal awaits review.",
         "A lesson change proposal needs a draft job, and a draft job is made only by a live call to the model "
         "provider, which the seed never makes and never writes around. The automation drafts are templates, not "

@@ -210,6 +210,17 @@ NOTICE_CLAIM_TOKEN = "sample-barn-seed"
 #: in. One place, so a ruling changes one thing.
 QUIET_PREFERENCES = {"email_enabled": False, "push_enabled": False, "digest_enabled": False}
 
+#: Said in every run's report. A server running on the target reads the barn on
+#: its own schedule; the seed starts none of these jobs and cannot stop one. The
+#: two named here mail owners, and the scheduled passes are held for a person
+#: whose Email or digest switch is off (``owner_digest._resolve_owner_email``),
+#: which ``QUIET_PREFERENCES`` sets. A person who turns one back on is mailed.
+SCHEDULED_JOBS = (
+    "Scheduled jobs on the target read this barn too: the owner daily digest (off with DISABLE_OWNER_DIGEST) and "
+    "the weekly recap (off with DISABLE_OWNER_WEEKLY_RECAP) mail each owner about their horses and, where "
+    "COMMS_FEATURES names owner_update_email, the owner updates published here. Each sample person's Email and "
+    "digest switches are off, which holds both. Check the target's scheduled jobs before a seed.")
+
 
 def _claim() -> Dict[str, str]:
     """The seed's claim on a notice, in the dispatcher's own field and form,

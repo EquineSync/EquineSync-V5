@@ -64,6 +64,8 @@ def _emptied(database) -> None:
     env = {**os.environ, "DB_NAME": database.name, locks.SECOND_SETTING: database.name}
     assert locks.refusal(env) is None and database.name != locks.STAGING_DATABASE, (
         "this module empties the app's database, so it runs only against a MongoDB on this machine")
+    # And of the server itself, before any row is deleted: a port on this machine can lead to a server elsewhere.
+    locks.require_server_unlocked(env, database.client.list_database_names())
     for name in database.list_collection_names():
         if not name.startswith("system."):
             database[name].delete_many({})

@@ -250,6 +250,48 @@ def test_every_sample_person_has_mail_push_and_text_notices_off(seeded):
         assert row.get("inbox_enabled") is True
 
 
+def test_the_owner_digests_have_something_to_say_and_mail_no_sample_person(seeded, monkeypatch):
+    """A server on the target runs the owner daily digest and the weekly recap on its own schedule, over the barn the
+    seed left. With the app's owner-update email on, the daily digest has something for a sample owner (the owner
+    updates the seed published among it), and every pass, daily and weekly, holds it by that person's own Email and
+    digest switches, which the seed turned off. Nothing is mailed and nothing is stored. The report names both jobs."""
+    import owner_digest
+    from core.db import db as app_db
+    from core.minor_communication import HELD_SWITCHED_OFF
+
+    features = {part.strip() for part in os.environ.get("COMMS_FEATURES", "").split(",") if part.strip()}
+    monkeypatch.setenv("COMMS_FEATURES", ",".join(sorted(features | {"owner_update_email", "dispatch_ledger"})))
+    letters = []
+
+    async def send(**letter):
+        letters.append(letter)
+        return {"status": "sent"}
+
+    owners = [row["id"] for row in seeded.database.users.find({**tags.TAG_FILTER, "role": "horse_owner"}, {"id": 1})]
+    assert owners
+
+    async def passes():
+        mailer = {"send": send}
+        said = {owner: await owner_digest.send_digest_to_owner(app_db, mailer, owner, dry_run=True) for owner in owners}
+        daily = await owner_digest.run_daily_digest_pass(app_db, mailer)
+        weekly = await owner_digest.run_weekly_recap_pass(app_db, mailer)
+        held = {owner: await owner_digest.send_digest_to_owner(app_db, mailer, owner, recurring=True)
+                for owner in owners}
+        return said, daily, weekly, held
+
+    with tags.tagging(seeded.database.name) as tally:     # anything a pass stored would be counted here
+        said, daily, weekly, held = seeded.client.portal.call(passes)
+    assert letters == [] and daily["sent"] == 0 and weekly["sent"] == 0
+    assert tally.tagged == {} and tally.foreign == {}
+    with_something = [owner for owner, answer in said.items() if answer["reason"] == "dry_run"]
+    assert any(said[owner]["preview"]["payload"].get("owner_updates") for owner in with_something), (
+        "the daily digest had no owner update for any sample owner, so this shows nothing")
+    for owner in with_something:
+        assert held[owner]["sent"] is False and held[owner]["reason"] == HELD_SWITCHED_OFF
+    for report in (seeded.first, seeded.second):
+        assert sends.SCHEDULED_JOBS in report.lines()
+
+
 def test_the_look_alike_notice_was_left_alone(seeded):
     row = seeded.database.task_events.find_one({"id": "event_lookalike"})
     assert row["dispatched_at"] == "2026-01-01T00:00:00+00:00" and "dispatch_claim" not in row

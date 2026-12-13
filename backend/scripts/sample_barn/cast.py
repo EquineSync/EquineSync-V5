@@ -116,6 +116,14 @@ OLDEST_RIDER = 120
 #: route, so the lesson guard refuses the child's lessons (``packs/lessons.under_13``). The cast is read before
 #: the app is loaded, so the number is kept here; a test holds it to the app's own band.
 YOUNGEST_IN_LESSONS = 13
+#: The trainer's operating centre lists the trainer's first lessons by start time, this many
+#: (``routes/trainer_operating_center.py``: ``limit=100``), and counts the ones still to come among them. The
+#: lessons pack books each rider ``LESSONS_A_RIDER`` (``lessons.WEEKS_BEFORE``, the anchor's week and
+#: ``lessons.WEEKS_AFTER``: a test holds the two together), so every lesson is in that list for at most
+#: ``MOST_RIDERS_IN_LESSONS`` riders who have lessons. More stop the run where the file names a trainer who teaches.
+TRAINER_LESSON_LIST = 100
+LESSONS_A_RIDER = 5
+MOST_RIDERS_IN_LESSONS = TRAINER_LESSON_LIST // LESSONS_A_RIDER
 
 
 #: A part's kind: what its value in the cast's ``parts`` is.
@@ -1088,6 +1096,12 @@ def check(sheet: Any, env: Optional[Mapping[str, str]] = None) -> List[str]:
                 problems.append(f"{where}.kind is not the building's kind for {row['name']}")
 
     parts = _check_parts(sheet, names, keys, _rows(sheet, "horses", []), problems, people)
+    given = sheet.get("parts")
+    if isinstance(given, Mapping) and given.get(LESSON_TRAINER) is not None:
+        taking = [row for row in _rows(sheet, "people", []) if _has_lessons(row)]
+        if len(taking) > MOST_RIDERS_IN_LESSONS:
+            problems.append(f"people: {len(taking)} people ride and have lessons, and the trainer's lesson list "
+                            f"holds every lesson of at most {MOST_RIDERS_IN_LESSONS}")
 
     carried: Dict[str, int] = {}
     for index, row in enumerate(_rows(sheet, "skit_moments", problems)):
@@ -1117,6 +1131,14 @@ def check(sheet: Any, env: Optional[Mapping[str, str]] = None) -> List[str]:
                 # A moment that carries a part is about that part's horses and no others.
                 problems.append(f"{where}.horse names a horse that parts.{part} does not (name {position + 1})")
     return problems
+
+
+def _has_lessons(row: Any) -> bool:
+    """A row of ``people`` who rides, with an age the seed takes, and is not a child the app bands under 13."""
+    if not isinstance(row, Mapping) or row.get("rides") is not True or row.get("role") not in RIDING_ROLES:
+        return False
+    age = _whole(row.get("age"), OLDEST_RIDER)
+    return age is not None and not (row["role"] == "minor_rider" and age < YOUNGEST_IN_LESSONS)
 
 
 def _check_rider(where: str, row: Mapping[str, Any], problems: List[str]) -> None:

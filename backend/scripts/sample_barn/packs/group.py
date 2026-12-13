@@ -10,8 +10,11 @@ and on the family's own routes:
   (``POST /my-lessons/group-lessons/waitlist``).
 
 Which date is next is the app's to say, by its own clock: the first family asks for the dates it may join
-(``GET /my-lessons/group-lessons``) and the joins take the opening's first. The date is not an anchor day, so the
-reads that show it full and waitlisted follow the app's clock, as today's board does.
+(``GET /my-lessons/group-lessons``) and the joins take the opening's first. The opening's weekday is the
+anchor's ``DAYS_ON`` days on. A run is anchored on today by the app's clock (``clock.anchor_now``), so that date is
+at least two days ahead when the seed runs, and a family keeps seeing it until the opening's notice before it
+starts (the app's default, 24 hours: the seed sends none). The date is not an anchor day, so the reads that show it
+full and waitlisted follow the app's clock, as today's board does.
 
 A family is an adult who signs in and may act for a rider: themselves where they ride, or their child
 (``cast.families``). Staff are refused by the app. Where the cast has fewer families than a full date with one
@@ -61,10 +64,18 @@ def taking_part(cast) -> Tuple[List[Tuple[Any, Any]], Optional[Tuple[Any, Any]]]
     return families[:GROUP_CAPACITY], families[GROUP_CAPACITY]
 
 
-def why_not_full(cast) -> Optional[str]:
-    """Why the group date is not full with one rider waitlisted, or None where it is."""
+def why_no_opening(cast) -> Optional[str]:
+    """Why no group opening is published from ``cast``, or None where one is."""
     if cast.part_person(casting.LESSON_TRAINER) is None:
         return "the cast leaves out the trainer who teaches (parts.lesson_trainer)"
+    return None
+
+
+def why_not_full(cast) -> Optional[str]:
+    """Why the group date is not full with one rider waitlisted, or None where it is."""
+    why = why_no_opening(cast)
+    if why:
+        return why
     have = len(cast.families())
     if have < families_needed():
         return (f"the cast has {have} {'family' if have == 1 else 'families'} who may join, and a full date with "

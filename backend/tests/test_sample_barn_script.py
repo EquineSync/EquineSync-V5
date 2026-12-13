@@ -550,6 +550,13 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     before_check = clock.anchor_now().today
     code, _, checked = run_script(["check", "--cast", str(FIXTURE)], **switches)
     after_check = clock.anchor_now().today
+    if after_check != before_check:
+        # Midnight at the barn fell while the check ran. The check settles once, before its reads, whether it runs
+        # on the day the barn was seeded for, so a read of today's board made after midnight finds the day's urgent
+        # job overdue. Checked again, wholly on the new day: nothing below is loosened.
+        before_check = after_check
+        code, _, checked = run_script(["check", "--cast", str(FIXTURE)], **switches)
+        after_check = clock.anchor_now().today
     assert code == 0 and "Every read answered and held what its screen shows." in checked, checked[-2000:]
     assert f"and where {len(outdoors)} horses that live outdoors are shown." in checked
     # The reads that follow the app's clock are read where the check runs on the day the barn was seeded for, and

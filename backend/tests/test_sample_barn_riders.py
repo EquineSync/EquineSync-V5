@@ -233,6 +233,51 @@ def test_a_lesson_trainer_who_is_nobody_stops_the_run(sheet):
     _stops(sheet, f"parts.{cast.LESSON_TRAINER} does not name a person")
 
 
+# ---- how many riders the trainer's week holds -----------------------------------------------------------------
+
+def _taking_lessons(sheet):
+    """The file's people who ride and have lessons: every rider but a child the app bands under 13."""
+    return [row for row in sheet["people"] if row.get("rides")
+            and not (row["role"] == "minor_rider" and row["age"] < cast.YOUNGEST_IN_LESSONS)]
+
+
+def _more_riders(sheet, how_many):
+    """``how_many`` more adults who ride, each a copy of the file's first adult rider who does not sign in."""
+    template = next(row for row in sheet["people"] if row.get("rides") and row["role"] == "horse_owner"
+                    and not row.get("signs_in"))
+    for number in range(how_many):
+        sheet["people"].append({**template, "key": f"{template['key']}_{number}",
+                                "display_name": f"{template['display_name']} {number}"})
+
+
+def test_the_lessons_a_rider_has_and_the_most_riders_fit_the_trainers_list_and_the_day():
+    """Every lesson the pack books is in the trainer's operating-centre list (it lists the trainer's first lessons
+    by start, ``cast.TRAINER_LESSON_LIST`` of them, and counts those still to come), and the last rider's lesson
+    ends on its own day."""
+    assert cast.LESSONS_A_RIDER == lessons.WEEKS_BEFORE + 1 + lessons.WEEKS_AFTER
+    assert cast.MOST_RIDERS_IN_LESSONS * cast.LESSONS_A_RIDER <= cast.TRAINER_LESSON_LIST
+    weekday, hour = lessons.slot(cast.MOST_RIDERS_IN_LESSONS - 1)
+    assert weekday < lessons.LESSON_DAYS and hour * 60 + lessons.LESSON_MINUTES <= 24 * 60
+
+
+def test_as_many_riders_as_the_trainers_list_holds_are_taken(sheet):
+    _more_riders(sheet, cast.MOST_RIDERS_IN_LESSONS - len(_taking_lessons(sheet)))
+    assert len(_taking_lessons(sheet)) == cast.MOST_RIDERS_IN_LESSONS
+    cast.build(sheet)
+
+
+def test_one_rider_more_than_the_trainers_list_holds_stops_the_run(sheet):
+    _more_riders(sheet, cast.MOST_RIDERS_IN_LESSONS - len(_taking_lessons(sheet)) + 1)
+    _stops(sheet, f"people: {cast.MOST_RIDERS_IN_LESSONS + 1} people ride and have lessons, and the trainer's "
+                  f"lesson list holds every lesson of at most {cast.MOST_RIDERS_IN_LESSONS}")
+
+
+def test_with_the_trainer_left_out_no_lesson_is_booked_and_any_number_may_ride(sheet):
+    sheet["parts"][cast.LESSON_TRAINER] = None
+    _more_riders(sheet, cast.MOST_RIDERS_IN_LESSONS)
+    cast.build(sheet)
+
+
 def test_no_problem_quotes_a_name_from_the_file(sheet):
     names = {row["display_name"] for row in sheet["people"]}
     index = _rider(sheet, "adult")

@@ -10,8 +10,10 @@ Two seed runs against the app's test database, the training packs' switches on:
    and no lessons, the group date is not filled, the show is not built, and the report says each.
 
 What each run stored is read back before the next. The group date is the app's next date, by its own clock, at
-any anchor, so its reads are made right after the first run. Every body the three packs send is kept, and none
-holds an amount.
+any anchor, so its reads are made right after the first run. A script run is anchored on today, which puts that
+date at least two days ahead; this module's anchors are pinned on other days, so the opening's weekday is counted to
+land where a run on today would put it (``_days_on_from_today``), whatever the hour the module runs at. Every body
+the three packs send in the first run is kept, and none holds an amount.
 
 People are named by role or by their place in the cast, never by name. Nothing here counts the cast.
 """
@@ -64,6 +66,8 @@ def _emptied(database) -> None:
     env = {**os.environ, "DB_NAME": database.name, locks.SECOND_SETTING: database.name}
     assert locks.refusal(env) is None and database.name != locks.STAGING_DATABASE, (
         "this module empties the app's database, so it runs only against a MongoDB on this machine")
+    # And of the server itself, before any row is deleted: a port on this machine can lead to a server elsewhere.
+    locks.require_server_unlocked(env, database.client.list_database_names())
     for name in database.list_collection_names():
         if not name.startswith("system."):
             database[name].delete_many({})
@@ -132,6 +136,23 @@ def _fewer_families(sheet):
     return changed, child["key"]
 
 
+def _days_on_from_today(anchor):
+    """The days from ``anchor`` the group opening's weekday is counted (``group.DAYS_ON``) so that it falls on
+    the weekday ``group.DAYS_ON`` days after today at the barn, as on a run anchored on today."""
+    return (clock.anchor_now().today - anchor).days % 7 + group.DAYS_ON
+
+
+def _own_horse(cast, person):
+    """The name of the first horse the file gives ``person``, or None."""
+    return next((horse.name for horse in cast.horses if horse.owner == person.key), None)
+
+
+def _show_pairs(cast):
+    """Every adult who rides, on each horse the file gives them, in the file's order."""
+    return [(person, horse) for person in cast.riders() if person.role != "minor_rider"
+            for horse in cast.horses if horse.owner == person.key]
+
+
 def _users(database):
     return {str(row.get("email") or "").lower(): row["id"] for row in _tagged(database, "users")}
 
@@ -175,7 +196,7 @@ def _first_run(app_client, database, env, cast, sent):
         staff = keeper.request(
             "POST", "/my-lessons/group-lessons/join", expect=(),
             json={"request_id": uuid.uuid4().hex, "opening_id": opening, "date": day, "rider_id": rider_id})
-        seen.staff_join = staff.status_code
+        seen.staff_join = (staff.status_code, staff.text)
         # An opening of one place is refused: the group's capacity is the app's least.
         trainer = hands.as_(teacher.key)
         one = trainer.request("POST", "/lesson-openings", expect=(), json={
@@ -183,7 +204,7 @@ def _first_run(app_client, database, env, cast, sent):
             "weekday": 0, "start": group.START, "duration_min": group.MINUTES, "valid_from": MONTH_END.isoformat(),
             "group": True, "capacity": group.GROUP_CAPACITY - 1,
             "eligible": [{"rider_id": rider_id}], "show_names": True})
-        seen.one_place = one.status_code
+        seen.one_place = (one.status_code, one.text)
         events = keeper.get("/training-events")["items"]
         seen.events = events
         shows = [row for row in events if row.get("kind") == show.KIND]
@@ -231,6 +252,7 @@ def seeded(app_client, mongo_client):
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv(TRAINING_SETTING, TRAINING_ON)
+        patch.setattr(group, "DAYS_ON", _days_on_from_today(MONTH_END))
         _emptied(database)
         before = teardown.snapshot(database)
         env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD,
@@ -329,7 +351,7 @@ def test_a_rider_rides_the_first_of_their_own_horses_and_one_with_none_rides_no_
         rider_id = _rider_id(seeded.first, person)
         own = {row.get("horse_id") for row in seeded.first.lessons
                if row["rider_id"] == rider_id and not row.get("group_opening_id")}
-        name = lessons.own_horse(cast, person)
+        name = _own_horse(cast, person)
         assert own == ({horses[name]} if name else {None}), f"riders[{index}]"
 
 
@@ -338,7 +360,8 @@ def test_a_rider_rides_the_first_of_their_own_horses_and_one_with_none_rides_no_
 def test_the_group_opening_has_the_apps_least_capacity_and_the_families_riders(seeded):
     first = seeded.first
     assert len(first.openings) == 1 and first.openings[0]["capacity"] == group.GROUP_CAPACITY
-    assert 400 <= first.one_place < 500, "the app refuses a group of one place"
+    status, text = first.one_place
+    assert status == 422 and "capacity" in text, "the app refuses a group of one place"
     riders = {_rider_id(first, rider) for _, rider in first.cast.families()[:group.families_needed()]}
     eligible = {entry.get("rider_id") for entry in first.openings[0].get("eligible") or []}
     assert eligible == riders
@@ -372,7 +395,8 @@ def test_the_third_familys_join_is_refused_as_full_and_its_rider_waits(seeded):
 
 def test_staff_are_no_family_and_see_both_counts_on_the_roster(seeded):
     first = seeded.first
-    assert 400 <= first.staff_join < 500
+    status, text = first.staff_join
+    assert status == 403, text
     assert first.roster["booked_count"] == group.GROUP_CAPACITY
     assert first.roster["waitlist_count"] == 1
     assert first.roster["capacity"] == group.GROUP_CAPACITY
@@ -394,7 +418,7 @@ def test_the_show_is_one_training_event_of_kind_show(seeded):
 
 def test_the_shows_division_is_full_and_its_last_entry_waits(seeded):
     cast, event = seeded.first.cast, seeded.first.event
-    pairs = show.pairs(cast)
+    pairs = _show_pairs(cast)
     assert len(pairs) >= 2, "the fixture has two adult riders' horses to enter"
     division = event["divisions"][0]
     assert division["capacity"] == len(pairs) - 1
@@ -422,9 +446,17 @@ def test_every_entered_ride_has_the_time_the_seeds_list_gave_it_by_import(seeded
     start = MONTH_END + dt.timedelta(days=show.SHOW_IN_DAYS)
     imported = [body for pack, method, path, body in sent if path.endswith("/ride-time-imports")]
     assert len(imported) == 1 and imported[0]["source_name"] == show.SOURCE_NAME
-    times = [row["ride_time"] for row in imported[0]["rows"]]
-    assert times == [show.ride_time(start, index) for index in range(len(entered))]
-    assert sorted(entry["ride_time"]["at"] for entry in entered) == sorted(times)
+    rows = imported[0]["rows"]
+    times = [row["ride_time"] for row in rows]
+    assert len(rows) == len(entered) and len(set(times)) == len(times), "one time for each entered ride"
+    days = {(start + dt.timedelta(days=offset)).isoformat() for offset in range(show.SHOW_DAYS)}
+    assert all(time[:10] in days for time in times), "every ride is on a day of the show"
+    # Each entered ride has the time the list gave its rider and horse.
+    riders = {row["id"]: row["full_name"] for row in seeded.first.riders}
+    horses = {horse_id: name for name, horse_id in seeded.first.horses.items()}
+    given = {(row["rider_name"], row["horse_name"]): row["ride_time"] for row in rows}
+    assert {(riders[entry["rider_id"]], horses[entry["horse_id"]]): entry["ride_time"]["at"] for entry in entered} \
+        == given
     assert {entry["ride_time"]["ring"] for entry in entered} == {show.RING}
     applied = [path for pack, method, path, body in sent if path.endswith("/apply")]
     assert len(applied) == 1 and len({entry["ride_time"].get("source_import_id") for entry in entered}) == 1

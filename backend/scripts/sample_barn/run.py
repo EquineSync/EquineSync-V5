@@ -102,6 +102,7 @@ class Report:
         mail = self.held.get("mail_not_sent") or {}
         out.append(f"Sent: nothing. Mail the app would have sent and did not: {sum(mail.values())}. "
                    f"Outbound requests refused: {len(self.held.get('refused') or [])}.")
+        out.append(sends.SCHEDULED_JOBS)
         out.append(f"Notices delivered inside the app only: {self.notices_settled}.")
         if self.notices_failed:
             out.append(f"Notices the app could not deliver and gave up on: {self.notices_failed}. Nobody was told "
@@ -427,7 +428,10 @@ def check(client, database, env: Mapping[str, str], cast: Cast, *, today: bool =
     the rows are tagged, and nothing can leave. Returns the problems, each
     naming a role and a route. A read behind a switch that is off in ``env``
     is not made (``screens.reads_off`` lists those), nor one whose part the
-    cast leaves out (``screens.reads_left_out``). ``today`` says the barn was
+    cast leaves out (``screens.reads_left_out``), nor one that depends on a
+    piece the cast does not let be built (``screens.reads_not_built``: the
+    weekly lessons, the group opening or date, the show or its full
+    division). ``today`` says the barn was
     seeded for the day this runs (the script asks ``seeded_today``); where it
     was not, the reads that follow the app's clock are not made."""
     require_locks(env, database)

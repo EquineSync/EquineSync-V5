@@ -8,11 +8,14 @@
 - A minor rider's lessons need the guardian's consent to the lesson workflow. The barn's keeper (its manager,
   where the cast has one) records it on the app's route for it
   (``POST /student-profiles/{id}/guardian-consents``), for that workflow only, with an evidence reference that
-  says the row is sample data. A minor rider the app bands under 13 gets a rider record and no lessons (``people``
-  makes their profile without a band, as the profile route says to, and the lesson guard refuses a minor whose band
-  it cannot read).
+  says the row is sample data. A minor rider the app bands under 13 gets a rider record and no lessons: the staff
+  route for a profile refuses the under-13 band, so ``people`` makes the profile without one, and the lesson guard
+  refuses a minor whose band it cannot read.
 - The trainer of the part ``lesson_trainer`` books each rider one lesson a week (``POST /lessons``), on the
   rider's own day and hour, from ``WEEKS_BEFORE`` weeks before the anchor's week to ``WEEKS_AFTER`` weeks after.
+  Days and hours go to the riders who have lessons, in the file's order. A cast with more of them than
+  ``casting.MOST_RIDERS_IN_LESSONS`` stops before anything is written: every lesson then fits the trainer's
+  operating-centre list, and the last hour ends on its own day.
   A rider who owns horses rides the first of them in the file; one who owns none rides no named horse. Each
   lesson before the anchor's day is then marked complete (``POST /lessons/{id}/complete``).
 
@@ -60,7 +63,8 @@ def _request_id() -> str:
 
 
 def slot(index: int) -> Tuple[int, int]:
-    """The rider at ``index`` among the riders: their lesson's day of the week (0 is Monday) and hour."""
+    """The ``index``-th rider who has lessons, in the file's order: their lesson's day of the week (0 is Monday) and
+    hour."""
     return index % LESSON_DAYS, FIRST_HOUR + index // LESSON_DAYS
 
 
@@ -113,6 +117,15 @@ def _lessons(run, trainer, index: int, person, rider_id: str) -> List[str]:
     return made
 
 
+def why_none(cast) -> Optional[str]:
+    """Why no weekly lesson is booked from ``cast``, or None where one is."""
+    if cast.part_person(casting.LESSON_TRAINER) is None:
+        return "the cast leaves out the trainer who teaches (parts.lesson_trainer)"
+    if not [person for person in cast.riders() if not under_13(person)]:
+        return "the cast has no rider who has lessons"
+    return None
+
+
 def under_13(person) -> bool:
     """A minor rider whose age the app bands under 13. Their profile has no band (``people``), and the lesson guard
     refuses a minor whose band it cannot read, so they get a rider record and no lessons."""
@@ -125,7 +138,8 @@ def build(run) -> None:
     made = run.made.setdefault("lessons", {"riders": {}, "lessons": {}})
     # The keeper is the barn's manager where the cast has one (``people``).
     keeper = run.driver.as_(run.made["keeper"])
-    for index, person in enumerate(cast.riders()):
+    taught = 0                                     # the riders given a day and an hour so far
+    for person in cast.riders():
         made["riders"][person.key] = _rider_record(run, keeper, person)
         if under_13(person):
             run.note("A minor rider under 13 has a rider record and no lessons: the staff route for a rider's "
@@ -136,5 +150,6 @@ def build(run) -> None:
             _consent(run, keeper, person)
         # Where the cast leaves the trainer out on purpose, no lesson is booked; the report lists the part.
         if teacher is not None:
-            made["lessons"][person.key] = _lessons(run, run.driver.as_(teacher.key), index, person,
+            made["lessons"][person.key] = _lessons(run, run.driver.as_(teacher.key), taught, person,
                                                    made["riders"][person.key])
+            taught += 1

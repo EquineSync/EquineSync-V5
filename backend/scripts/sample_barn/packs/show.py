@@ -6,18 +6,21 @@ Everything is the trainer of the part ``lesson_trainer``'s work, on the app's ow
 
 - the event (``POST /training-events``), ``SHOW_IN_DAYS`` days after the anchor and ``SHOW_DAYS`` days long, with
   one division, which is opened (``POST /training-events/{id}/status``);
-- an entry for each adult rider on each horse of their own, in the file's order
+- an entry for each adult rider on each horse of their own, in the file's order, at most ``MOST_ENTRIES``
   (``POST /training-events/{id}/entries``). The division holds one entry fewer than there are, so the app enters
-  all but the last and puts the last on the division's waitlist;
+  all but the last and puts the last on the division's waitlist. Where the file has more, the rest are not entered
+  and the run's report says how many;
 - the ride times, composed here as the show office's list and imported (``POST .../ride-time-imports``), then
   applied to the rows the app matched (``POST .../ride-time-imports/{id}/apply``). Ride times are never written
   any other way;
-- one trailer trip to the show and one home (``POST /training-events/{id}/trips``), each carrying the entered
-  horses and driven by the trainer.
+- one trailer trip to the show and one home (``POST /training-events/{id}/trips``), each carrying every entered
+  horse (at most ``MOST_ON_A_TRIP``, the app's most for one trip) and driven by the trainer.
 
 No amount is sent: the event's cost estimate is not built (no prices on the sample barn's screens). A minor
-rider is not entered: an event entry for a minor needs the guardian's consent to event sign-up, which the seed
-does not record. Event changes send no notices (``core/training_events.HELD_LANES``).
+rider is not entered: the app enters a minor once a guardian's consent to event sign-up is recorded, and the seed
+records a guardian's consent for the lesson workflow only. A rider with no horse of their own is not entered either:
+the app would take one on no horse or on another horse of the barn, and the seed enters riders on their own horses.
+Event changes send no notices (``core/training_events.HELD_LANES``).
 
 Where the cast has fewer than two entries, the division has no cap and nobody waits: the run's report says so.
 """
@@ -59,23 +62,38 @@ ENTERED = "entered"
 MATCHED = "matched"
 #: The most horses one trip carries (``core/training_event_logistics.MAX_LOAD``).
 MOST_ON_A_TRIP = 12
+#: The most entries the show takes: as many as one trip carries are entered, and one more waits.
+MOST_ENTRIES = MOST_ON_A_TRIP + 1
 
 
 def _request_id() -> str:
     return uuid.uuid4().hex
 
 
-def pairs(cast) -> List[Tuple[Any, Any]]:
-    """Each entry the show takes: an adult rider on a horse of their own, riders in the file's order and each
-    rider's horses in the file's order."""
+def all_pairs(cast) -> List[Tuple[Any, Any]]:
+    """Every adult rider on each horse of their own: riders in the file's order and each rider's horses in the
+    file's order."""
     return [(person, horse) for person in cast.riders() if person.role != "minor_rider"
             for horse in cast.horses_of(person.key)]
 
 
-def why_not_full(cast) -> Optional[str]:
-    """Why the show's division is not full with one entry waitlisted, or None where it is."""
+def pairs(cast) -> List[Tuple[Any, Any]]:
+    """Each entry the show takes: the first ``MOST_ENTRIES`` of ``all_pairs``."""
+    return all_pairs(cast)[:MOST_ENTRIES]
+
+
+def why_no_event(cast) -> Optional[str]:
+    """Why the show is not made from ``cast``, or None where it is."""
     if cast.part_person(casting.LESSON_TRAINER) is None:
         return "the cast leaves out the trainer who teaches (parts.lesson_trainer)"
+    return None
+
+
+def why_not_full(cast) -> Optional[str]:
+    """Why the show's division is not full with one entry waitlisted, or None where it is."""
+    why = why_no_event(cast)
+    if why:
+        return why
     have = len(pairs(cast))
     if have < 2:
         return (f"the cast has {have} adult {'rider' if have == 1 else 'riders'} on a horse of their own, and a full "
@@ -108,6 +126,10 @@ def build(run) -> None:
     capacity = None if why else len(entering) - 1
     if why:
         run.note(f"The show's division is not full and nobody waits: {why}.")
+    more = len(all_pairs(cast)) - len(entering)
+    if more > 0:
+        run.note(f"Adult riders' horses not entered in the show: {more}. One trailer trip carries at most "
+                 f"{MOST_ON_A_TRIP} horses, so the show takes {MOST_ON_A_TRIP} entries and one waiting.")
     event = trainer.post("/training-events", {
         "request_id": _request_id(), "title": TITLE, "kind": KIND, "start_date": start.isoformat(),
         "end_date": end.isoformat(), "divisions": [{"name": DIVISION, "capacity": capacity, "waitlist": True}]})
@@ -137,7 +159,7 @@ def build(run) -> None:
         trainer.post(f"/training-events/{event['id']}/ride-time-imports/{imported['id']}/apply", {
             "request_id": _request_id(), "import_version": imported["import_version"], "rows": matched})
 
-    load = [run.made["horses"][horse.name] for _, horse in entered][:MOST_ON_A_TRIP]
+    load = [run.made["horses"][horse.name] for _, horse in entered]
     for direction, label, departs, arrives in TRIPS:
         day = start if direction == "to_event" else end
         trainer.post(f"/training-events/{event['id']}/trips", {

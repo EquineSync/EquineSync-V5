@@ -177,8 +177,8 @@ UNDER_13 = "under_13"
 def _guarded_rider(run, keeper, person) -> None:
     """A child rider's profile, linked to the guardian's account. Where the cast gives the child an age, the
     profile carries the app's band for it, which the lesson guard reads; the profile route takes a band, not an
-    age, and no date of birth is sent. Under 13 the route refuses the band, so the profile is made without one,
-    as the route's own answer says to."""
+    age, and no date of birth is sent. Under 13 the route refuses the band (422), so the profile is made without
+    one."""
     body = {"display_name": person.display_name}
     band = age_band(person)
     if band is not None and band != UNDER_13:

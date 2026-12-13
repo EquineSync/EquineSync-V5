@@ -45,12 +45,19 @@ JOINED = "who joined the group date"
 WAITLISTED = "waitlisted on the group date"
 #: Selections a cast may leave empty: then there is nobody to read as, and
 #: that is not a problem.
-MAY_BE_NOBODY = (WITHOUT_A_HORSE, FAMILIES)
+MAY_BE_NOBODY = (WITH_A_HORSE, WITHOUT_A_HORSE, FAMILIES)
 
-#: A piece of the barn a read depends on that a cast may not let be built:
-#: the group lesson's next date, full with one rider waitlisted. Where it is
-#: not built the read is not made, and the check says why.
+#: A piece of the barn a read depends on that a cast may not let be built.
+#: Where it is not built the read is not made, and the check says why. The
+#: weekly lessons: none without the trainer who teaches, or with no rider who
+#: has lessons.
+LESSONS_GIVEN = "the weekly lessons"
+#: The group lesson's opening, published by that trainer.
+GROUP_OPENING = "the group opening"
+#: The group lesson's next date, full with one rider waitlisted.
 GROUP_DATE = "the group date"
+#: The show: the training event, by that trainer.
+SHOW_EVENT = "the show"
 #: The show's division, full with one entry on its waitlist, with ride
 #: times and the trailer there and back.
 SHOW_FULL = "the show's full division"
@@ -180,14 +187,16 @@ SCREENS: Tuple[Screen, ...] = (
     Screen(5, "Lesson calendar and show entries", "a week of lessons, some full, one waitlisted, packages with "
                                                   "credits, a show with entries, ride times, hauling and costs", (
         # The trainer who teaches: lessons given and lessons to come, and the trainer's own home.
-        Read("trainer", "/lessons", people=LESSON_TRAINER,
+        Read("trainer", "/lessons", people=LESSON_TRAINER, built=LESSONS_GIVEN,
              matching=(("", (("completed", True),), 1), ("", (("completed", False),), 1))),
-        Read("trainer", "/trainer/operating-center", people=LESSON_TRAINER, present=("upcoming_lessons",)),
-        Read("barn_manager", "/lessons", present=("",)),
+        Read("trainer", "/trainer/operating-center", people=LESSON_TRAINER, built=LESSONS_GIVEN,
+             present=("upcoming_lessons",)),
+        Read("barn_manager", "/lessons", built=LESSONS_GIVEN, present=("",)),
         # Each family: its rider and their lessons.
-        Read("horse_owner", "/my-lessons", people=FAMILIES, present=("riders", "lessons")),
+        Read("horse_owner", "/my-lessons", people=FAMILIES, built=LESSONS_GIVEN, present=("riders", "lessons")),
         # The group lesson: published, its next date full, and one rider waiting. The date follows the app's clock.
-        Read("barn_manager", "/lesson-openings", present=("openings",), needs=(LESSONS_SWITCH,)),
+        Read("barn_manager", "/lesson-openings", built=GROUP_OPENING, present=("openings",),
+             needs=(LESSONS_SWITCH, GROUP_SWITCH)),
         Read("horse_owner", "/my-lessons/group-lessons", people=JOINED, built=GROUP_DATE, at_today=True,
              matching=(("dates", (("places_left", 0),), 1),), needs=(LESSONS_SWITCH, GROUP_SWITCH)),
         Read("horse_owner", "/my-lessons/group-lessons/waitlist", people=WAITLISTED, built=GROUP_DATE,
@@ -198,7 +207,7 @@ SCREENS: Tuple[Screen, ...] = (
              needs=(LESSONS_SWITCH, GROUP_SWITCH)),
         # The show: a training event with entries, one waiting, ride times, and the trailer there and back. Its
         # cost estimate is left out: no prices on screen.
-        Read("barn_manager", "/training-events", matching=(("items", (("kind", SHOW_KIND),), 1),),
+        Read("barn_manager", "/training-events", built=SHOW_EVENT, matching=(("items", (("kind", SHOW_KIND),), 1),),
              needs=(EVENTS_SWITCH,)),
         Read("barn_manager", "/training-events/{event}", built=SHOW_FULL, present=("entries.0.ride_time.at",),
              matching=(("entries", (("state", "entered"),), 1), ("entries", (("state", "waitlisted"),), 1)),
@@ -385,11 +394,16 @@ def needed_part(read: Read) -> str:
 def why_not_built(read: Read, cast) -> Optional[str]:
     """Why the piece ``read`` depends on was not built from ``cast``, or None
     where it was (or the read depends on none)."""
+    from scripts.sample_barn.packs import group, lessons, show
+    if read.built == LESSONS_GIVEN:
+        return lessons.why_none(cast)
+    if read.built == GROUP_OPENING:
+        return group.why_no_opening(cast)
     if read.built == GROUP_DATE:
-        from scripts.sample_barn.packs import group
         return group.why_not_full(cast)
+    if read.built == SHOW_EVENT:
+        return show.why_no_event(cast)
     if read.built == SHOW_FULL:
-        from scripts.sample_barn.packs import show
         return show.why_not_full(cast)
     return None
 
@@ -397,9 +411,11 @@ def why_not_built(read: Read, cast) -> Optional[str]:
 def reads_not_built(reads: Iterable[Tuple[str, Read]], cast) -> List[str]:
     """The reads that are not made because the cast does not let the piece
     they depend on be built: one line each, naming the row, the role, the
-    route and why."""
+    route and why. A read the cast leaves out by its part
+    (``reads_left_out``) is listed there and not here."""
     return [f"{label}: {read.role} GET {read.path}: not built: {why}"
-            for label, read in reads for why in (why_not_built(read, cast),) if why]
+            for label, read in reads for why in (why_not_built(read, cast),)
+            if why and not reads_left_out([(label, read)], cast)]
 
 
 def readers(cast, read: Read) -> List[Any]:
@@ -459,7 +475,9 @@ def problems(driver, cast, password_for: Callable[[str], str], reads: Iterable[T
     pairs a label (``row 1``, ``home``) with a read. ``env`` is the
     environment the check runs with: a read behind a switch that is off
     there is not made (``reads_off`` lists it as a gap). A read whose part
-    the cast leaves out is not made (``reads_left_out``). ``today`` says the
+    the cast leaves out is not made (``reads_left_out``), nor one that
+    depends on a piece the cast does not let be built (``reads_not_built``).
+    ``today`` says the
     barn was seeded for the day the check runs; where it was not, a read
     that follows the app's clock is not made (``reads_another_day``)."""
     found: List[str] = []
