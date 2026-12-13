@@ -791,9 +791,11 @@ def test_the_fixture_gives_some_stalled_horses_the_keys_only_some_horses_carry(s
             row["feed"]["hay"], row["feed"]["morning"], row["feed"]["evening"], row["feed"]["supplements"])
         assert (horse.turnout.when, horse.turnout.place, list(horse.turnout.companions)) == (
             row["turnout"]["when"], row["turnout"]["place"], row["turnout"]["with"])
-        assert (horse.hooves.shoes, horse.hooves.farrier_weeks, horse.hooves.note) == (
-            row["hooves"]["shoes"], row["hooves"]["farrier_weeks"], row["hooves"].get("note"))
+        assert (horse.hooves.shod, horse.hooves.shoes, horse.hooves.farrier_weeks, horse.hooves.note) == (
+            row["hooves"]["shod"], row["hooves"]["shoes"], row["hooves"]["farrier_weeks"], row["hooves"].get("note"))
         assert horse.care_quirk == row["care_quirk"]
+    assert {"none", "front", "all"} <= {row["hooves"]["shod"] for row in carrying}
+    assert any(isinstance(row["hooves"].get("farrier_weeks_made_up"), bool) for row in carrying)
 
 
 def test_an_album_name_and_the_made_up_marks_are_not_read(sheet):
@@ -855,15 +857,41 @@ def _details_wrong(sheet, case):
     if case == "hooves without shoes":
         del horses[pair]["hooves"]["shoes"]
         return f"horses[{pair}].hooves.shoes is not text"
+    weeks = f"horses[{pair}].hooves.farrier_weeks is not a whole number of weeks from 1 to {cast.MAX_FARRIER_WEEKS}"
     if case == "farrier weeks that are not whole":
         horses[pair]["hooves"]["farrier_weeks"] = 6.5
-        return f"horses[{pair}].hooves.farrier_weeks is not a whole number of weeks from 1 to {cast.MAX_FARRIER_WEEKS}"
+        return weeks
     if case == "no farrier weeks at all":
         horses[pair]["hooves"]["farrier_weeks"] = 0
-        return f"horses[{pair}].hooves.farrier_weeks is not a whole number of weeks from 1 to {cast.MAX_FARRIER_WEEKS}"
-    if case == "farrier weeks over the longest":
+        return weeks
+    if case == "farrier weeks that are missing":
+        del horses[pair]["hooves"]["farrier_weeks"]
+        return weeks
+    if case == "farrier weeks given as true":
+        horses[pair]["hooves"]["farrier_weeks"] = True
+        return weeks
+    if case == "more farrier weeks than the longest interval":
         horses[pair]["hooves"]["farrier_weeks"] = cast.MAX_FARRIER_WEEKS + 1
-        return f"horses[{pair}].hooves.farrier_weeks is not a whole number of weeks from 1 to {cast.MAX_FARRIER_WEEKS}"
+        return weeks
+    shod = f"horses[{pair}].hooves.shod is not one of {', '.join(cast.SHOD)}"
+    if case == "hooves that do not say which feet are shod":
+        del horses[pair]["hooves"]["shod"]
+        return shod
+    if case == "feet shod in a way the seed has no word for":
+        horses[pair]["hooves"]["shod"] = MARKER
+        return shod
+    if case == "shod feet given as a list":
+        horses[pair]["hooves"]["shod"] = [cast.SHOD[-1]]
+        return shod
+    if case == "shod feet in capitals":
+        horses[pair]["hooves"]["shod"] = cast.SHOD[-1].upper()
+        return shod
+    if case == "a key under hooves that the seed does not read":
+        horses[pair]["hooves"]["pads"] = MARKER
+        return f"horses[{pair}].hooves.pads is not a key the seed reads under hooves"
+    if case == "a made-up mark under hooves that is not true or false":
+        horses[pair]["hooves"]["farrier_weeks_made_up"] = MARKER
+        return f"horses[{pair}].hooves.farrier_weeks_made_up is not true or false"
     if case == "a hoof note that is blank":
         horses[pair]["hooves"]["note"] = ""
         return f"horses[{pair}].hooves.note is not text"
@@ -932,8 +960,11 @@ DETAILS_WRONG = (
     "a key given as null", "feed without its hay", "feed with a meal that is not text",
     "supplements that are not a list", "feed without its supplements", "supplements under a misspelt key",
     "hooves that are not an object", "hooves without shoes",
-    "farrier weeks that are not whole", "no farrier weeks at all", "farrier weeks over the longest",
-    "a hoof note that is blank",
+    "farrier weeks that are not whole", "no farrier weeks at all", "farrier weeks that are missing",
+    "farrier weeks given as true", "more farrier weeks than the longest interval",
+    "hooves that do not say which feet are shod", "feet shod in a way the seed has no word for",
+    "shod feet given as a list", "shod feet in capitals", "a key under hooves that the seed does not read",
+    "a made-up mark under hooves that is not true or false", "a hoof note that is blank",
     "turnout on a horse that lives outdoors", "turnout that is not an object", "turnout at dusk",
     "turnout at a place that is not an outdoor place", "turnout in a turnout paddock",
     "turnout without its companions", "companions under a misspelt key", "a pair's turnout in a turnout paddock",
@@ -960,6 +991,62 @@ def test_a_detail_of_the_wrong_shape_stops_the_run_and_names_the_place(sheet, ca
     assert MARKER not in str(stopped.value), "a problem names the place, never the value found there"
     for row in sheet["horses"]:
         assert row["name"] not in str(stopped.value)
+
+
+def test_a_key_under_hooves_that_holds_one_of_the_files_names_is_not_echoed(sheet):
+    """The key is part of the place only when it holds no word of a name in the file."""
+    index = next(index for index, row in enumerate(sheet["horses"]) if "hooves" in row)
+    word = sheet["horses"][0]["name"].split()[0].lower()
+    sheet["horses"][index]["hooves"][f"{word}_shoes"] = "set"
+    sheet["horses"][index]["hooves"][f"{word}_made_up"] = "yes"
+    problems = cast.check(sheet)
+    assert f"a key of horses[{index}].hooves is not a key the seed reads under hooves" in problems
+    assert f"a key of horses[{index}].hooves is not true or false" in problems
+    assert not [problem for problem in problems if word in problem.lower()]
+
+
+def test_the_longest_and_the_shortest_farrier_interval_are_taken(sheet):
+    index = next(index for index, row in enumerate(sheet["horses"]) if "hooves" in row)
+    for weeks in (1, cast.MAX_FARRIER_WEEKS):
+        sheet["horses"][index]["hooves"]["farrier_weeks"] = weeks
+        assert cast.build(sheet).horses[index].hooves.farrier_weeks == weeks
+
+
+def test_a_made_up_mark_under_hooves_is_checked_and_kept_nowhere(sheet):
+    """True or false, on any of the keys there. The built cast is the same with it and without it."""
+    index = next(index for index, row in enumerate(sheet["horses"]) if "hooves" in row)
+    plain = copy.deepcopy(sheet)
+    for key in [key for key in plain["horses"][index]["hooves"] if key.endswith("_made_up")]:
+        del plain["horses"][index]["hooves"][key]
+    for value in (True, False):
+        sheet["horses"][index]["hooves"]["farrier_weeks_made_up"] = value
+        assert cast.check(sheet) == [] and cast.build(sheet) == cast.build(plain)
+
+
+def _shod(sheet):
+    return next(index for index, row in enumerate(sheet["horses"])
+                if "hooves" in row and "feed" in row and "turnout" in row)
+
+
+def test_an_unknown_key_beside_hooves_on_the_same_horse_is_ignored(sheet):
+    """The file is read by the keys the seed uses. Beside ``hooves``, and inside ``feed`` and ``turnout``, a key
+    the seed does not read changes nothing."""
+    index = _shod(sheet)
+    plain = cast.build(copy.deepcopy(sheet))
+    sheet["horses"][index]["extra"] = 1
+    sheet["horses"][index]["feed"]["extra"] = 1
+    sheet["horses"][index]["turnout"]["extra"] = 1
+    assert cast.check(sheet) == [] and cast.build(sheet) == plain
+
+
+def test_an_unknown_key_under_hooves_stops_the_run(sheet):
+    """Under ``hooves`` every key is one the seed reads or a made-up mark: each changes the farrier history the
+    app is given, so a misspelt one would seed a different history with no sign of it."""
+    index = _shod(sheet)
+    sheet["horses"][index]["hooves"]["extra"] = 1
+    assert cast.check(sheet) == [f"horses[{index}].hooves.extra is not a key the seed reads under hooves"]
+    with pytest.raises(cast.CastError):
+        cast.build(sheet)
 
 
 def test_three_horses_that_all_name_each_other_are_one_group(sheet):

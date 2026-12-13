@@ -46,6 +46,7 @@ def test_every_pack_says_what_a_pack_must_say():
         assert pack.ROWS and all(screens.screen(row).row == row for row in pack.ROWS)
         assert all(isinstance(switch, Switch) for switch in pack.SWITCHES)
         assert all(isinstance(line, str) and line for line in pack.PRODUCTION_BRANCHES)
+        assert all(part in casting.PARTS for part in pack.PARTS), "a pack needs only parts of the table"
         assert set(getattr(pack, "NEEDS", ())) <= set(names), "a pack needs only packs built before it"
         assert callable(pack.build)
         names.append(pack.NAME)
@@ -385,3 +386,39 @@ def test_each_way_an_outdoor_horse_can_be_shown_wrongly_is_a_problem_that_names_
     refused["/barn-location-share"] = (403, None)
     assert screens.outdoor_problems(_Driver(_Session(refused)), cast, lambda key: "unused", ON) == [
         "outdoors: barn_manager GET /barn-location-share answered 403"]
+
+
+# ---- today's board: the seeded jobs are looked for among everything due --------------------------------------
+
+def _board_reads():
+    return [read for read in screens.screen(3).reads if read.path == "/tasks/today"]
+
+
+def _job(**fields):
+    return {"category": screens.JOB_CATEGORY, "status": "due", "priority": "standard", **fields}
+
+
+def _feed(count):
+    return [{"category": "feeding", "status": "overdue", "priority": "critical"} for _ in range(count)]
+
+
+def test_the_board_is_read_by_the_barns_manager_and_its_staff_for_the_seeded_jobs():
+    reads = _board_reads()
+    assert sorted(read.role for read in reads) == ["barn_manager", "barn_staff"]
+    assert all(read.matching and read.at_today for read in reads)
+
+
+def test_a_board_with_the_two_overdue_jobs_and_the_urgent_one_among_feed_tasks_is_whole():
+    due = _feed(6) + [_job(status="overdue") for _ in range(screens.OVERDUE_JOBS)] + [_job(priority="critical")]
+    for read in _board_reads():
+        assert screens.answer_problems({"groups": {"due_now": due}}, read, "here") == []
+
+
+@pytest.mark.parametrize("lacking", ["an overdue job", "the urgent job"])
+def test_feed_tasks_do_not_stand_in_for_a_seeded_job(lacking):
+    overdue = [_job(status="overdue") for _ in range(screens.OVERDUE_JOBS - (lacking == "an overdue job"))]
+    urgent = [] if lacking == "the urgent job" else [_job(priority="critical")]
+    due = _feed(screens.PENDING_MINIMUM * 4) + overdue + urgent
+    for read in _board_reads():
+        found = screens.answer_problems({"groups": {"due_now": due}}, read, "here")
+        assert len(found) == 1 and found[0].startswith("here: groups.due_now holds fewer than")

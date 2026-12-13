@@ -9,6 +9,12 @@ Nothing is counted here or anywhere else in the package. How many people,
 horses and skit moments there are, which stalls are filled and which are on
 hold, and which horses live outdoors and where, is whatever the file says.
 
+Which horse or person a piece of the story is about is said by the file's
+``parts`` (the table is ``PARTS``, below), and a skit moment may say which
+part it belongs to. A moment's words are reached only through its part,
+and only where a person types them (``Cast.typed_text``); no pack in this
+change reads a moment's words yet.
+
 ``load`` checks the whole file before the seed writes anything, and reports
 every problem it finds at once. A problem names the place in the file
 (``horses[3].owner``), never the value found there: the cast used on staging
@@ -46,10 +52,15 @@ SKIT_HORSE_SEPARATOR = ", "
 #: The longest a horse goes between farrier visits, in weeks.
 MAX_FARRIER_WEEKS = 26
 
+#: The longest care quirk, in characters: the most one staff note holds (the
+#: app's own limit, which a test holds this to). A longer one is refused
+#: before any write, not shortened and not left out.
+LONGEST_CARE_QUIRK = 2000
+
 #: The top-level keys the seed reads. A place in the file is named by these
 #: and by a row's number, never by another key: a key the seed does not read
 #: can be anything, a name among them.
-SECTIONS = ("barn", "people", "horses", "skit_moments", "stalls_on_hold", "outdoor_places")
+SECTIONS = ("barn", "people", "horses", "skit_moments", "stalls_on_hold", "outdoor_places", "parts")
 
 #: The reserved fictional numbers a sample person's phone may be: 555-0100 to
 #: 555-0199, with or without an area code and the country code 1.
@@ -87,6 +98,53 @@ ROLES: Dict[str, Role] = {
     "provider_farrier": Role(INVITED, None, "farrier"),
     "second_barn_manager": Role(CREATES_SECOND_BARN, None),
 }
+
+
+#: A part's kind: what its value in the cast's ``parts`` is.
+ONE_HORSE = "one horse"                 # a horse's name
+SEVERAL_HORSES = "several horses"       # a list of two or more horses' names
+ONE_PERSON = "one person"               # a person's key
+
+
+@dataclass(frozen=True)
+class Part:
+    kind: str       # ONE_HORSE, SEVERAL_HORSES or ONE_PERSON
+    pack: str       # the pack that uses it
+    what: str       # one line on what it is
+
+
+#: The parts of the sample barn's story: which horse or person each piece of
+#: it is about. This is the whole table. The cast's top-level ``parts``
+#: object maps each name here to a value of its kind, and nothing is ever
+#: chosen by position or read out of prose:
+#:
+#: - a part that a pack of the run needs and the file does not have stops
+#:   the run before any write, and the part is named;
+#: - a part given the value ``null`` is left out on purpose: its pack leaves
+#:   that piece out, and the run's report lists it as left out by the cast;
+#: - a value of the wrong kind, or a name that is not in this table, stops
+#:   the run.
+PARTS: Dict[str, Part] = {
+    "sale_horse": Part(ONE_HORSE, "sale", "the horse being sold: listed for sale, and its move to the second "
+                                          "barn started"),
+    "held_update_horse": Part(ONE_HORSE, "updates", "the horse whose sensitive owner update is held for review"),
+    "kept_apart": Part(SEVERAL_HORSES, "herd", "horses that are never put in one turnout group; no two of them "
+                                               "may be at one outdoor place at one time of day by the file's own "
+                                               "lives_in or turnout"),
+    "special_feed_horse": Part(ONE_HORSE, "herd", "the horse on the special feed, whatever its place in the file; "
+                                                  "where the file gives it a feed of its own, that is the feed"),
+}
+
+#: The part whose horses are kept apart at turnout (``herd``).
+KEPT_APART = "kept_apart"
+
+#: A skit moment's text is promised word for word only where a person types it.
+TYPED = "typed"
+
+
+def parts_table() -> List[Tuple[str, str, str, str]]:
+    """The table as rows for a reader: name, kind, pack, what it is."""
+    return [(name, part.kind, part.pack, part.what) for name, part in PARTS.items()]
 
 
 class CastError(RuntimeError):
@@ -145,11 +203,23 @@ class Turnout:
     companions: Tuple[str, ...] = ()
 
 
+#: Which feet are shod (a horse's ``hooves.shod``). The file states it; the
+#: seed reads it from nothing else, and matches nothing against ``shoes``.
+SHOD = ("none", "front", "hind", "all")
+#: The keys the seed reads under a horse's ``hooves``. Any other key there
+#: stops the run, but for one that ends in ``MADE_UP``: that is the keeper's
+#: own record of what was invented, true or false, and is written nowhere.
+HOOVES_KEYS = ("shod", "shoes", "farrier_weeks", "note")
+MADE_UP = "_made_up"
+
+
 @dataclass(frozen=True)
 class Hooves:
-    """How a horse is shod and how often the farrier comes (a horse's ``hooves``)."""
-    shoes: str
-    farrier_weeks: int
+    """Which feet are shod, how the file words it, and how often the farrier
+    comes (a horse's ``hooves``)."""
+    shod: str                           # one of SHOD
+    shoes: str                          # the file's wording, kept as written
+    farrier_weeks: int                  # weeks between visits, 1 to MAX_FARRIER_WEEKS
     note: Optional[str] = None
 
 
@@ -186,12 +256,13 @@ class SkitMoment:
     data: Optional[str]
     exact_text: Optional[str]
     text_kind: Optional[str]
+    part: Optional[str] = None          # the part this moment belongs to, where the file says
 
     @property
     def typed(self) -> bool:
         """A phrase a person types: promised word for word. Anywhere else the
         screen's own words stand."""
-        return self.text_kind == "typed" and bool(self.exact_text)
+        return self.text_kind == TYPED and bool(self.exact_text)
 
 
 @dataclass(frozen=True)
@@ -203,6 +274,7 @@ class Cast:
     horses: Tuple[Horse, ...]
     skit_moments: Tuple[SkitMoment, ...]
     holds: Tuple[Tuple[str, str], ...]          # (stall, reason)
+    parts: Tuple[Tuple[str, Any], ...] = ()     # (part, its value: None, a name or key, or a tuple of names)
     address: str = ""                           # barn.address
     state: str = ""                             # barn.state
     country: str = ""                           # barn.country
@@ -251,6 +323,52 @@ class Cast:
             if entry.name == name:
                 return entry
         raise KeyError(name)
+
+    # ---- parts -----------------------------------------------------------
+    def has_part(self, part: str) -> bool:
+        """The file has ``part``, with a value or left out on purpose."""
+        return part in dict(self.parts)
+
+    def left_out(self, part: str) -> bool:
+        """The file has ``part`` with the value null: left out on purpose."""
+        return self.has_part(part) and dict(self.parts)[part] is None
+
+    def _part(self, part: str, *kinds: str) -> Any:
+        # A part that is not in ``PARTS``, or is asked for as another kind, is a mistake in the code.
+        if PARTS[part].kind not in kinds:
+            raise KeyError(part)
+        return dict(self.parts).get(part)
+
+    def part_horse(self, part: str) -> Optional[Horse]:
+        """The horse that plays ``part``, or None where the file leaves it out."""
+        name = self._part(part, ONE_HORSE)
+        return None if name is None else self.horse(name)
+
+    def part_horses(self, part: str) -> Tuple[Horse, ...]:
+        """The horses that play ``part``, in the file's order; none where the file leaves it out."""
+        value = self._part(part, ONE_HORSE, SEVERAL_HORSES)
+        names = () if value is None else (value,) if isinstance(value, str) else value
+        return tuple(self.horse(name) for name in names)
+
+    def part_person(self, part: str) -> Optional[Person]:
+        """The person who plays ``part``, or None where the file leaves it out."""
+        key = self._part(part, ONE_PERSON)
+        return None if key is None else self.person(key)
+
+    def parts_missing(self, needed) -> List[str]:
+        """Which of the parts ``needed`` the file does not have at all."""
+        return [part for part in needed if not self.has_part(part)]
+
+    def typed_text(self, part: str) -> Optional[str]:
+        """The words a person types in the skit moment that carries ``part``,
+        to be stored word for word. None where no moment carries the part,
+        or where its text is not typed: the screen's own words stand."""
+        if part not in PARTS:
+            raise KeyError(part)
+        for moment in self.skit_moments:
+            if moment.part == part:
+                return moment.exact_text if moment.typed else None
+        return None
 
     def horses_of(self, owner_key: str) -> List[Horse]:
         return [entry for entry in self.horses if entry.owner == owner_key]
@@ -375,10 +493,47 @@ def _feed(where: str, value: Any, problems: List[str]) -> None:
         problems.append(f"{where}.supplements is not a list of text")
 
 
-def _hooves(where: str, value: Any, problems: List[str]) -> None:
+_KEY_NAME = re.compile(r"[a-z][a-z0-9_]{0,39}")
+
+
+def _key_place(where: str, key: str, sheet: Mapping[str, Any]) -> str:
+    """The place of a key the seed has no name for. The key is part of the
+    place when it reads as one (lower-case letters, digits and underscores)
+    and holds no word of one of the file's own names, alone or run together
+    with other letters; otherwise the place is the object it sits in."""
+    words = _name_words(sheet)
+    # A name run together with other letters ("<name>note") is still a name: a word of two letters or more is
+    # looked for anywhere in the key, a single letter only as a word of its own.
+    if (_KEY_NAME.fullmatch(key) and not set(re.findall(r"[^\W\d_]+", key)) & words
+            and not any(word in key for word in words if len(word) > 1)):
+        return f"{where}.{key}"
+    return f"a key of {where}"
+
+
+def _hooves(where: str, value: Any, sheet: Mapping[str, Any], problems: List[str]) -> None:
+    """A horse's ``hooves``. This is the one object of the file whose every
+    key is accounted for: a key the seed reads (``HOOVES_KEYS``) or a
+    made-up mark (true or false, read nowhere). Any other key stops the run
+    and is named by its place.
+
+    The two rules meet here. Everywhere else, beside ``hooves`` on the same
+    horse and inside ``feed`` and ``turnout`` too, a key the seed does not
+    read is ignored: a misspelt one there drops a detail, and nothing is
+    written wrongly from it. Each key under ``hooves`` changes a record the
+    app writes (which feet are shod, the interval, the next visit due), so a
+    misspelt one ignored here would seed a different farrier history with no
+    sign of it."""
     if not isinstance(value, Mapping):
         problems.append(f"{where} is not an object")
         return
+    for key in value:
+        if key.endswith(MADE_UP):
+            if not isinstance(value[key], bool):
+                problems.append(f"{_key_place(where, key, sheet)} is not true or false")
+        elif key not in HOOVES_KEYS:
+            problems.append(f"{_key_place(where, key, sheet)} is not a key the seed reads under hooves")
+    if not isinstance(value.get("shod"), str) or value["shod"] not in SHOD:
+        problems.append(f"{where}.shod is not one of {', '.join(SHOD)}")
     if not _text(value.get("shoes")):
         problems.append(f"{where}.shoes is not text")
     weeks = _whole(value.get("farrier_weeks"))
@@ -847,12 +1002,18 @@ def check(sheet: Any, env: Optional[Mapping[str, str]] = None) -> List[str]:
         for field in ("personality", "nicknames"):
             if field in row and _texts(row[field]) is None:
                 problems.append(f"{where}.{field} is not a list of text")
-        if "care_quirk" in row and not _text(row["care_quirk"]):
-            problems.append(f"{where}.care_quirk is not text")
+        if "care_quirk" in row:
+            quirk = _text(row["care_quirk"])
+            if not quirk:
+                problems.append(f"{where}.care_quirk is not text")
+            elif len(quirk) > LONGEST_CARE_QUIRK:
+                problems.append(f"{where}.care_quirk is longer than the {LONGEST_CARE_QUIRK} characters a staff "
+                                f"note holds")
         if "feed" in row:
             _feed(f"{where}.feed", row["feed"], problems)
         if "hooves" in row:
-            _hooves(f"{where}.hooves", row["hooves"], problems)
+            # The one object whose every key is accounted for; everywhere else an unknown key is ignored (``_hooves``).
+            _hooves(f"{where}.hooves", row["hooves"], sheet, problems)
         if "turnout" in row:
             if lives_in in layout.LIVES_IN and lives_in != layout.STALL:
                 problems.append(f"{where}.turnout is given for a horse that does not live in a stall")
@@ -874,8 +1035,25 @@ def check(sheet: Any, env: Optional[Mapping[str, str]] = None) -> List[str]:
             elif row.get("kind") != kind:
                 problems.append(f"{where}.kind is not the building's kind for {row['name']}")
 
+    parts = _check_parts(sheet, names, keys, _rows(sheet, "horses", []), problems)
+
+    carried: Dict[str, int] = {}
     for index, row in enumerate(_rows(sheet, "skit_moments", problems)):
         where = f"skit_moments[{index}]"
+        part = row.get("part") if "part" in row else None
+        if "part" in row:
+            if not isinstance(part, str) or part not in PARTS:
+                problems.append(f"{where}.part is not a part the seed knows")
+                part = None
+            elif part in carried:
+                problems.append(f"{where}.part repeats skit_moments[{carried[part]}].part")
+            else:
+                carried[part] = index
+                given = sheet.get("parts")
+                if not isinstance(given, Mapping) or given.get(part) is None:
+                    # A moment cannot be about a piece the file leaves out, or does not have.
+                    problems.append(f"{where}.part is a part the file's parts leaves out")
+                    part = None
         horse = row.get("horse")
         if not isinstance(horse, str) or not horse.strip():
             problems.append(f"{where}.horse is missing")
@@ -883,7 +1061,95 @@ def check(sheet: Any, env: Optional[Mapping[str, str]] = None) -> List[str]:
         for position, name in enumerate(horse.split(SKIT_HORSE_SEPARATOR)):
             if name.strip() not in names:
                 problems.append(f"{where}.horse names a horse that is not in horses (name {position + 1})")
+            elif part is not None and name.strip() not in parts.get(part, ()):
+                # A moment that carries a part is about that part's horses and no others.
+                problems.append(f"{where}.horse names a horse that parts.{part} does not (name {position + 1})")
     return problems
+
+
+def _check_parts(sheet: Mapping[str, Any], names: Mapping[str, int], keys: Mapping[str, int],
+                 horses: List[Mapping[str, Any]], problems: List[str]) -> Dict[str, Tuple[str, ...]]:
+    """Check the file's ``parts``. Returns, for each part that names horses
+    correctly, those horses' names."""
+    parts = sheet.get("parts")
+    if parts is None:
+        return {}
+    if not isinstance(parts, Mapping):
+        problems.append("parts is not an object")
+        return {}
+    for position, name in enumerate(parts):
+        if name not in PARTS:
+            # The name is the file's own text, so it is not echoed.
+            problems.append(f"parts holds a part the seed does not know (entry {position + 1})")
+    good: Dict[str, Tuple[str, ...]] = {}
+    for name, part in PARTS.items():
+        if name not in parts or parts[name] is None:
+            continue
+        value, where = parts[name], f"parts.{name}"
+        # A name is read without the spaces around it, as the horses' own names are.
+        if part.kind == ONE_HORSE:
+            if not isinstance(value, str):
+                problems.append(f"{where} is not one horse's name or null")
+            elif value.strip() not in names:
+                problems.append(f"{where} does not name a horse")
+            else:
+                good[name] = (value.strip(),)
+        elif part.kind == SEVERAL_HORSES:
+            if not isinstance(value, list) or not all(isinstance(entry, str) for entry in value):
+                problems.append(f"{where} is not a list of horses' names or null")
+                continue
+            seen: Dict[str, int] = {}
+            wrong = False
+            for index, entry in enumerate(entry.strip() for entry in value):
+                if entry not in names:
+                    problems.append(f"{where}[{index}] does not name a horse")
+                    wrong = True
+                elif entry in seen:
+                    problems.append(f"{where}[{index}] repeats {where}[{seen[entry]}]")
+                    wrong = True
+                else:
+                    seen[entry] = index
+            if not wrong and len(value) < 2:
+                problems.append(f"{where} names fewer than two horses")
+            elif not wrong:
+                good[name] = tuple(entry.strip() for entry in value)
+        else:
+            if not _key(value, keys):
+                problems.append(f"{where} does not name a person")
+
+    # Horses kept apart are never together. Those the seed deals into the turnout paddocks (stalled, with no
+    # turnout of their own) each need a paddock to themselves among them. And no two may be at one outdoor place
+    # at one time of day: a horse that lives outdoors is at its place day and night, and a stalled horse with a
+    # turnout of its own is at that turnout's place by day or by night. The file's own turnout is not filler,
+    # so a part does not quietly override it: the two disagreeing stops the run.
+    apart = good.get(KEPT_APART, ())
+    where = f"parts.{KEPT_APART}"
+    living = {row["name"].strip(): row for row in horses if isinstance(row.get("name"), str)}
+    dealt = [name for name in apart if living.get(name, {}).get("lives_in") == layout.STALL
+             and "turnout" not in living.get(name, {})]
+    if len(dealt) > len(layout.PADDOCKS):
+        problems.append(f"{where} names more stalled horses with no turnout of their own than the building has "
+                        f"turnout paddocks")
+    placed: List[Tuple[int, str, Tuple[Any, ...], bool]] = []
+    for index, name in enumerate(apart):
+        row = living.get(name, {})
+        if row.get("lives_in") != layout.STALL:
+            place, times, lives = row.get("place"), TURNOUT_WHEN, True
+        elif isinstance(row.get("turnout"), Mapping) and row["turnout"].get("when") in TURNOUT_WHEN:
+            place, times, lives = row["turnout"].get("place"), (row["turnout"]["when"],), False
+        else:
+            continue                  # no turnout, or one whose time of day is wrong (named where it is checked)
+        if not isinstance(place, str):
+            continue
+        for other, other_place, other_times, other_lives in placed:
+            if other_place == place and set(times) & set(other_times):
+                problems.append(f"{where}[{index}] lives in the same outdoor place as {where}[{other}]"
+                                if lives and other_lives else
+                                f"{where}[{index}] is at the same outdoor place as {where}[{other}] at the same "
+                                f"time of day")
+                break
+        placed.append((index, place, tuple(times), lives))
+    return good
 
 
 def _built_feed(value: Any) -> Optional[Feed]:
@@ -902,7 +1168,7 @@ def _built_turnout(value: Any) -> Optional[Turnout]:
 def _built_hooves(value: Any) -> Optional[Hooves]:
     if value is None:
         return None
-    return Hooves(shoes=value["shoes"].strip(), farrier_weeks=_whole(value["farrier_weeks"]),
+    return Hooves(shod=value["shod"], shoes=value["shoes"].strip(), farrier_weeks=_whole(value["farrier_weeks"]),
                   note=_text(value.get("note")))
 
 
@@ -932,12 +1198,17 @@ def build(sheet: Any, env: Optional[Mapping[str, str]] = None) -> Cast:
     moments = tuple(
         SkitMoment(skit=_text(row.get("skit")) or "", horses=tuple(name.strip() for name in row["horse"].split(SKIT_HORSE_SEPARATOR)),
                    screen=_text(row.get("screen")), data=_text(row.get("data")),
-                   exact_text=_text(row.get("exact_text")), text_kind=_text(row.get("text_kind")))
+                   exact_text=_text(row.get("exact_text")), text_kind=_text(row.get("text_kind")),
+                   part=row.get("part"))
         for row in sheet["skit_moments"])
     holds = tuple((row["stall"], _text(row.get("reason")) or "") for row in sheet["stalls_on_hold"])
     barn = sheet["barn"]
+    parts = tuple((part, tuple(entry.strip() for entry in value) if isinstance(value, list)
+                   else value.strip() if isinstance(value, str) else value)
+                  for part, value in (sheet.get("parts") or {}).items())
     return Cast(barn_name=barn["name"].strip(), second_barn_name=barn["second_barn"].strip(),
                 time_zone=barn["time_zone"], people=people, horses=horses, skit_moments=moments, holds=holds,
+                parts=parts,
                 address=_text(barn["address"]), state=_text(barn["state"]), country=_text(barn["country"]),
                 second_address=_text(barn["second_barn_address"]), second_state=_text(barn["second_barn_state"]),
                 second_country=_text(barn["second_barn_country"]), addresses=_addresses(sheet))

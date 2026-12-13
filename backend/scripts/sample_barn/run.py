@@ -10,8 +10,11 @@ Order, and why:
    the script has already checked them, and then both asked of the server
    that was actually reached. The functions here are the only way rows get
    written.
-2. The passwords of the people who sign in. A missing one stops the run here,
-   before any write.
+2. The passwords of the people who sign in, then the cast's parts (each part
+   the packs read is named, or null to leave it out on purpose) and its
+   addresses (each in a domain ``SAMPLE_BARN_ADDRESS_DOMAINS`` names). A
+   missing password, a missing part or an address elsewhere stops the run
+   here, before any write.
 3. The old sample barn is removed. A re-run builds the barn again around
    today's anchor, so everything moves to the new day. This comes before the
    guard on sending goes up: removing a file is a request to the file store,
@@ -25,11 +28,12 @@ Order, and why:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from scripts.sample_barn import VERSION, locks, packs, screens, sends, settings, tags, teardown
-from scripts.sample_barn.cast import Cast, CastError, address_problems
-from scripts.sample_barn.clock import Anchor
+from scripts.sample_barn.cast import PARTS, Cast, CastError, address_problems
+from scripts.sample_barn.clock import BARN_ZONE, Anchor
 from scripts.sample_barn.driver import Driver
 
 
@@ -44,6 +48,7 @@ class Run:
     held: Any = None                                # sends.Held: the letters the app would have mailed, in memory
     made: Dict[str, Any] = field(default_factory=dict)      # what earlier packs left for later ones (ids by key)
     notes: List[str] = field(default_factory=list)          # things the report should say
+    settle: Callable[[], int] = lambda: 0                   # deliver, in the app only, the notices queued so far
 
     def password(self, person_key: str) -> str:
         return settings.password_for(person_key, self.env)
@@ -66,6 +71,7 @@ class Report:
     off: Dict[str, List[str]] = field(default_factory=dict)       # pack -> the switches that are off
     rows_off: List[int] = field(default_factory=list)              # screen rows left as gaps by a switch
     reads_off: List[str] = field(default_factory=list)             # reads of built rows that a switch leaves out
+    left_out: List[str] = field(default_factory=list)              # pieces the cast leaves out on purpose
     rows: Dict[str, int] = field(default_factory=dict)             # tagged rows now in the database, by collection
     foreign: Dict[str, int] = field(default_factory=dict)          # writes that reached a row the seed did not make
     held: Dict[str, Any] = field(default_factory=dict)             # what was stopped from being sent
@@ -87,6 +93,8 @@ class Report:
             out.append("Screen rows left as gaps by a switch: " + ", ".join(str(row) for row in sorted(self.rows_off)) + ".")
         for line in self.reads_off:
             out.append(f"Screen read not available (gap): {line}.")
+        for line in self.left_out:
+            out.append(f"Left out by the cast: {line}.")
         out.append(f"Tagged rows: {sum(self.rows.values())} in {len(self.rows)} collections.")
         for name, count in sorted(self.rows.items()):
             out.append(f"  {name}: {count}")
@@ -256,18 +264,37 @@ def require_locks(env: Mapping[str, str], database) -> None:
     locks.require_server_unlocked(env, _database_names(database))
 
 
+def require_parts(cast: Cast, env: Mapping[str, str]) -> None:
+    """Every part a pack of this run needs is in the cast. A part left out
+    on purpose is there too, with the value null. Raises ``CastError``
+    naming each part that is missing; nothing has been written."""
+    missing = [f"parts.{part} is missing: the {pack.NAME} pack needs it (to leave it out on purpose, give it "
+               f"the value null)"
+               for pack in packs.to_build(env) for part in pack.PARTS if not cast.has_part(part)]
+    if missing:
+        raise CastError(missing)
+
+
+def left_out(cast: Cast, built: List[str]) -> List[str]:
+    """The parts the cast leaves out on purpose, of the packs that were
+    built: one line each, naming the part, its pack and what it is."""
+    return [f"parts.{part} (the {pack.NAME} pack): {PARTS[part].what}"
+            for pack in packs.all_packs() if pack.NAME in built for part in pack.PARTS if cast.left_out(part)]
+
+
 def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *,
          delete_file: Optional[Callable[[str], Any]] = None) -> Report:
     """Build the sample barn in ``database`` through ``client`` (the app).
 
     ``database`` is the plain (blocking) handle on the same database the app
     writes to. Raises ``locks.Refused``, ``settings.MissingSetting``,
-    ``cast.CastError`` (an address at a domain the settings do not name) or
-    ``driver.StepFailed``; nothing is written before the first three can. A
-    run that stops part way, on a refused step or on an error nobody
-    expected, carries on that error as ``foreign`` the count of its writes
-    that reached rows it did not make, by collection, as a finished run's
-    report does: the teardown cannot undo those.
+    ``cast.CastError`` (a part a pack needs is missing, or an address is at
+    a domain the settings do not name) or ``driver.StepFailed``; nothing is
+    written before the first three can. A run that stops part way, on a
+    refused step or on an error nobody expected, carries on that error as
+    ``foreign`` the count of its writes that reached rows it did not make,
+    by collection, as a finished run's report does: the teardown cannot
+    undo those.
 
     The sample barn that was there is removed first, its files through
     ``delete_file``. Where a file cannot be removed (or no way to remove
@@ -276,6 +303,7 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
     """
     require_locks(env, database)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
+    require_parts(cast, env)
     require_addresses(cast, env)
 
     report = Report(version=VERSION, anchor=anchor.today.isoformat(), app_env=(env.get("APP_ENV") or "").strip())
@@ -288,12 +316,19 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
     with sends.nothing_leaves() as held, tags.tagging(database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim) as tally:
         run = Run(driver=Driver(client, cast.private_words()), cast=cast, anchor=anchor, env=env,
                   database=database, held=held)
+
+        def settle() -> int:
+            done = settle_notices(run.driver, database)
+            report.notices_settled += done
+            return done
+
+        run.settle = settle
         try:
             try:
-                _build_packs(run, report, env, database)
+                _build_packs(run, report, env)
             finally:
                 # A run that stops half way still delivers what it queued, in the app only.
-                report.notices_settled += settle_notices(run.driver, database)
+                settle()
                 report.notices_waiting = notices_waiting(database)
                 report.notices_failed = notices_failed(database)
         except Exception as stopped:
@@ -307,22 +342,26 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
     built_rows = [row for row in screens.supplied_rows()
                   if any(row in pack.ROWS for pack in packs.all_packs() if pack.NAME in report.built)]
     report.reads_off = screens.reads_off(screens.row_reads(built_rows), env)
+    report.left_out = left_out(cast, report.built)
     report.rows = teardown.count_tagged(database)
     return report
 
 
-def _build_packs(run: Run, report: Report, env: Mapping[str, str], database) -> None:
-    """Build each pack whose switches are on and whose needed packs were built, in order."""
+def _build_packs(run: Run, report: Report, env: Mapping[str, str]) -> None:
+    """Build each pack whose switches are on and whose needed packs were built, in order. A pack that is not
+    built says, where it has words for it, what that leaves out (``not_built``)."""
     for pack in packs.all_packs():
         off = packs.switches_off(pack, env)
         missing = [name for name in getattr(pack, "NEEDS", ()) if name not in report.built]
         if off or missing:
             report.off[pack.NAME] = [str(switch) for switch in off] + [f"pack {name}" for name in missing]
             report.rows_off.extend(row for row in pack.ROWS if row not in report.rows_off)
+            for line in getattr(pack, "not_built", lambda cast: [])(run.cast):
+                run.note(line)
             continue
         pack.build(run)
         report.built.append(pack.NAME)
-        report.notices_settled += settle_notices(run.driver, database)
+        run.settle()
 
 
 def _carry_foreign(stopped: BaseException, foreign: Mapping[str, int]) -> None:
@@ -341,13 +380,44 @@ def remove(database, env: Mapping[str, str], *, delete_file=None, dry_run: bool 
     return teardown.teardown(database, delete_file=delete_file, dry_run=dry_run)
 
 
-def check(client, database, env: Mapping[str, str], cast: Cast) -> List[str]:
+def seeded_for(database) -> Optional[date]:
+    """The day the sample barn in ``database`` was seeded for, at the barn:
+    the day of the urgent job the ``today`` pack sets, whose window is that
+    whole day. None where there is no such job: the ``today`` pack did not
+    run to its end (the herd pack's feed tasks, which follow the app's clock,
+    may be there all the same), or the barn was seeded by a version whose
+    urgent job has another title."""
+    from scripts.sample_barn.packs import today as today_pack
+    row = database.tasks.find_one({**tags.TAG_FILTER, "category": "custom", "priority": "critical",
+                                   "title": today_pack.urgent_job()["title"]}, {"_id": 0, "scheduled_at": 1})
+    if not row or not row.get("scheduled_at"):
+        return None
+    value = row["scheduled_at"]
+    when = value if isinstance(value, datetime) else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if when.tzinfo is None:                   # the driver hands a stored date back without its zone: it is UTC
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone(BARN_ZONE).date()
+
+
+def seeded_today(database, today: date) -> bool:
+    """Whether the sample barn in ``database`` was seeded for ``today``. Where
+    no day can be read the answer is yes, so no read is held back: the reads
+    that follow the app's clock are made, and on a barn seeded for another
+    day they report what they lack instead of being named as not read."""
+    seeded = seeded_for(database)
+    return seeded is None or seeded == today
+
+
+def check(client, database, env: Mapping[str, str], cast: Cast, *, today: bool = True) -> List[str]:
     """Sign in as each sample person and call the reads behind each supplied
     screen and each home, then look at where the horses that live outdoors
     are shown. A sign-in stores a session row, so every lock comes first,
     the rows are tagged, and nothing can leave. Returns the problems, each
     naming a role and a route. A read behind a switch that is off in ``env``
-    is not made (``screens.reads_off`` lists those)."""
+    is not made (``screens.reads_off`` lists those), nor one whose part the
+    cast leaves out (``screens.reads_left_out``). ``today`` says the barn was
+    seeded for the day this runs (the script asks ``seeded_today``); where it
+    was not, the reads that follow the app's clock are not made."""
     require_locks(env, database)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
     require_addresses(cast, env)
@@ -358,5 +428,5 @@ def check(client, database, env: Mapping[str, str], cast: Cast) -> List[str]:
         def password_for(key: str) -> str:
             return settings.password_for(key, env)
 
-        return (screens.problems(driver, cast, password_for, reads, env)
+        return (screens.problems(driver, cast, password_for, reads, env, today=today)
                 + screens.outdoor_problems(driver, cast, password_for, env))

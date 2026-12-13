@@ -26,6 +26,7 @@ from scripts.sample_barn.driver import StepFailed
 
 NAME = "people"
 ROWS = (1,)
+PARTS = ()
 PRODUCTION_BRANCHES = (
     "POST /invites: outside production, and only where no mail service is configured, the answer also carries "
     "the invitation link (dev_accept_url). The seed never reads it: it takes the link from the letter the app "

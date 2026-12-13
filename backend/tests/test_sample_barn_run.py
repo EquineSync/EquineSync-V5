@@ -312,7 +312,7 @@ def test_a_run_that_stops_part_way_carries_its_writes_to_rows_it_did_not_make(mo
         asyncio.run(write())
 
     class Writes:
-        NAME, ROWS, SWITCHES, NEEDS = "writes", (), (), ()
+        NAME, ROWS, SWITCHES, NEEDS, PARTS = "writes", (), (), (), ()
 
         @staticmethod
         def build(run):

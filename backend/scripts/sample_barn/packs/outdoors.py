@@ -24,6 +24,7 @@ from scripts.sample_barn.packs import Switch
 
 NAME = "outdoors"
 ROWS = (12,)
+PARTS = ()
 PRODUCTION_BRANCHES = ()
 SWITCHES = (Switch("FACILITY_FEATURES", "locations"),)
 NEEDS = ("people", "places", "herd")

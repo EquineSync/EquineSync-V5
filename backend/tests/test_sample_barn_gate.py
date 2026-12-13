@@ -38,7 +38,7 @@ from scripts.sample_barn import cast as casting
 from scripts.sample_barn import clock, gaps, locks, screens, sends, settings, tags, teardown
 from scripts.sample_barn import run as running
 from scripts.sample_barn.driver import Driver, StepFailed
-from scripts.sample_barn.packs import all_packs, people
+from scripts.sample_barn.packs import all_packs, people, quirks
 
 BACKEND = Path(__file__).resolve().parents[1]
 FIXTURE = BACKEND / "tests" / "fixtures" / "sample_barn_cast.json"
@@ -102,6 +102,17 @@ def _ask(session, method, path, body=None):
     return _answer(session.request(method, path, expect=(), **({"json": body} if body is not None else {})))
 
 
+def _asked(session, cast, read, database):
+    """The read's route as the person would ask it. Where it holds ``{horse}``: a horse the read is about, as the
+    person's own session lists it; where that listing is refused, any sample horse, so that what answers is the
+    route itself and not a horse that is missing."""
+    if "{horse}" not in read.path:
+        return read.path
+    ids, _ = screens._horse_ids(session, cast, read)
+    horse_id = ids[0] if ids else database.horses.find_one(tags.TAG_FILTER, {"id": 1})["id"]
+    return read.path.replace("{horse}", horse_id)
+
+
 def _signup_body(cast, person, role):
     """The sign-up a sample person would send in ``role``: every value the cast's, no plan named."""
     country, state = people.where(cast, person)
@@ -157,7 +168,8 @@ def gated(app_client, mongo_client):
     with pytest.MonkeyPatch.context() as patch:
         patch.delenv(paywall_gate.DISABLE_ENV, raising=False)
         patch.setenv(GATE_SETTING, ",".join(GATED_ROLES))
-        patch.setenv("FACILITY_FEATURES", "locations")   # the packs' one switch, on: every pack is built
+        patch.setenv("FACILITY_FEATURES", "locations")   # the packs' family switch, on
+        patch.delenv(quirks.SETTING, raising=False)       # the app's staff-notes routes are off in this module
         seen.covers = paywall_gate.snapshot()
         env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD,
                settings.ADDRESS_DOMAINS_SETTING: FIXTURE_DOMAINS}
@@ -236,7 +248,7 @@ def gated(app_client, mongo_client):
                     me = session.get("/auth/me")
                     seen.barn_exists[person.key] = SimpleNamespace(
                         role=person.role, app_role=me.get("role"), asked_to_pay=me.get("payment_required"),
-                        reads=[_ask(session, "GET", read.path) for _, read in reads
+                        reads=[_ask(session, "GET", _asked(session, cast, read, database)) for _, read in reads
                                if read.role == person.role and not screens.reads_off([("", read)], env)])
                 # People with no account (an owner on record, a child rider's profile) are made in the manager's
                 # session: what that session is answered when it tries.
@@ -262,7 +274,8 @@ def gated(app_client, mongo_client):
                 swap.setattr(people, "barn_and_owner", another_way)
                 seen.other_way = running.seed(app_client, database, env, cast, clock.Anchor(ANCHOR))
             seen.handed = handed
-            seen.other_way_problems = running.check(app_client, database, env, cast)
+            # Seeded for the pinned day, not the day this runs: the reads that follow the app's clock are not made.
+            seen.other_way_problems = running.check(app_client, database, env, cast, today=False)
             seen.other_way_barns = {row["id"]: row for row in database.barns.find(
                 {**tags.TAG_FILTER, "source": "self_serve_signup"})}
             yield seen
@@ -365,7 +378,7 @@ def test_what_the_test_comped_was_removed_with_everything_else(gated):
 
 def test_when_the_gate_goes_on_the_barns_management_is_refused_and_the_people_it_invited_are_not(gated):
     cast = gated.cast
-    assert gated.ungated.built == [pack.NAME for pack in all_packs()]
+    assert gated.ungated.built == [pack.NAME for pack in all_packs() if pack is not quirks]
     refused, let_in = set(), set()
     for person in cast.sign_ins():
         seen = gated.barn_exists[person.key]
@@ -417,7 +430,7 @@ def test_one_function_hands_the_packs_each_barn_and_its_owners_session(gated):
     makers = [cast.arriving(casting.CREATES_FIRST_BARN)[0].key, cast.arriving(casting.CREATES_SECOND_BARN)[0].key]
     assert [key for key, _, _ in gated.handed] == makers
     assert {barn_id for _, barn_id, _ in gated.handed} == set(gated.other_way_barns)
-    assert gated.other_way.built == [pack.NAME for pack in all_packs()]
+    assert gated.other_way.built == [pack.NAME for pack in all_packs() if pack is not quirks]
     assert gated.other_way.foreign == {}
     assert gated.other_way_problems == []
 

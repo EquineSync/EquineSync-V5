@@ -24,22 +24,49 @@ from scripts.sample_barn import layout
 from scripts.sample_barn.packs import Switch
 
 
+#: Which horses a read's ``{horse}`` stands for: every horse the signed-in
+#: person can list, each horse of the owner who signs in, each horse the
+#: cast gives a care quirk, or (any other word) the horse the cast names for
+#: that part.
+EVERY_HORSE = "every"
+OWN_HORSES = "own"
+QUIRK_HORSES = "with a care quirk"
+
+
 @dataclass(frozen=True)
 class Read:
     """One read route behind a screen.
 
     ``role`` is the cast role of the person who signs in. ``path`` is a GET
-    under ``/api``. ``present`` are dotted paths into the answer that must
-    each hold a value; ``any_of`` are paths of which at least one must. The
-    empty path is the answer itself. A value is held when it is a non-empty
-    list, object or text, a number other than zero, or true. ``needs`` are
-    the switches the route sits behind: where one is off the read cannot be
-    made, and the check lists it as a gap.
+    under ``/api``; where it holds ``{horse}`` the read is made once for each
+    horse ``horses`` names. ``present`` are dotted paths into the answer that
+    must each hold a value; ``any_of`` are paths of which at least one must.
+    ``at_least`` pairs a path with the fewest entries its list may hold;
+    ``matching`` names a path, the fields an entry of its list must hold
+    and the fewest such entries; and ``equals`` pairs a path with the value
+    it must be. The empty path is the
+    answer itself, and a number in a path is a place in a list. A value is
+    held when it is a non-empty list, object or text, a number other than
+    zero, or true. ``needs`` are the switches the route sits behind: where
+    one is off the read cannot be made, and the check says so.
+
+    ``part`` is the cast's part the piece behind the read depends on; a read
+    whose ``{horse}`` is a part's horse depends on that part. Where the cast
+    leaves the part out the piece was not built, so the read is not made and
+    the check says so. ``at_today`` marks a read whose answer follows the
+    app's own clock (what is due now): it holds on the day the barn was
+    seeded for, and is not made on any other.
     """
     role: str
     path: str
     present: Tuple[str, ...] = ()
     any_of: Tuple[str, ...] = ()
+    at_least: Tuple[Tuple[str, int], ...] = ()
+    matching: Tuple[Tuple[str, Tuple[Tuple[str, Any], ...], int], ...] = ()
+    equals: Tuple[Tuple[str, Any], ...] = ()
+    horses: str = ""
+    part: str = ""
+    at_today: bool = False
     needs: Tuple[Switch, ...] = ()
 
 
@@ -51,6 +78,22 @@ class Screen:
     reads: Tuple[Read, ...] = ()
 
 
+#: An owner's feed holds at least this many updates (row 2), and every horse
+#: at least this many care entries (the capture list's own numbers).
+FEED_MINIMUM = 10
+CARE_ENTRIES_MINIMUM = 6
+#: Today's board holds two overdue jobs and one urgent one (row 3): jobs a person entered on the task form
+#: (category ``custom``), told apart from the feed tasks the app lays out, which also crowd the same group.
+OVERDUE_JOBS = 2
+URGENT_JOBS = 1
+JOB_CATEGORY = "custom"
+PENDING_MINIMUM = OVERDUE_JOBS + URGENT_JOBS
+#: The parts rows 2 and 4 depend on, and the switch the passport read sits behind.
+HELD_UPDATE_HORSE = "held_update_horse"
+SALE_HORSE = "sale_horse"
+PASSPORT_SWITCH = Switch("HLC_FEATURES", "passport_projection")
+#: The app mounts a horse's staff notes, where a care quirk is kept, only where this is on.
+STAFF_NOTES_SWITCH = Switch("CARE_STAFF_NOTES_ENABLED")
 #: The switch the facility map's reads sit behind.
 LOCATIONS_SWITCH = Switch("FACILITY_FEATURES", "locations")
 
@@ -65,10 +108,35 @@ SCREENS: Tuple[Screen, ...] = (
         Read("barn_manager", "/feature-modules/stall-map", present=("records",)),
         Read("barn_owner", "/dashboard/summary", present=("total_horses", "feed_today_total")),
     )),
-    Screen(2, "Owner's update feed", "ten or more updates from barn entries, one sensitive update held"),
-    Screen(3, "Task list with pending items", "today's tasks with two overdue and one urgent (data only)"),
+    Screen(2, "Owner's update feed", "ten or more updates from barn entries, one sensitive update held", (
+        Read("horse_owner", "/owner-updates", at_least=(("", FEED_MINIMUM),)),
+        Read("barn_manager", "/owner-updates?status=pending_review", present=("",), part=HELD_UPDATE_HORSE),
+    )),
+    Screen(3, "Task list with pending items", "today's tasks with two overdue and one urgent (data only)", (
+        # The board puts an overdue job that is not critical, and a job that is due, in one group: the two
+        # overdue jobs and the urgent one are there all of the seeded day. Feed tasks share the group, so the
+        # jobs are looked for by what they are, not counted among everything due.
+        *(Read(role, "/tasks/today", at_today=True, matching=(
+            ("groups.due_now", (("category", JOB_CATEGORY), ("status", "overdue")), OVERDUE_JOBS),
+            ("groups.due_now", (("category", JOB_CATEGORY), ("priority", "critical")), URGENT_JOBS)))
+          for role in ("barn_manager", "barn_staff")),
+    )),
     Screen(4, "Horse passport and ledger", "18 months of care, vaccinations, Coggins, farrier, vet visits, a sale in "
-                                           "progress with its transfer step"),
+                                           "progress with its transfer step", (
+        Read("barn_manager", "/vet-records?horse_id={horse}", horses=EVERY_HORSE, at_least=(("", CARE_ENTRIES_MINIMUM),)),
+        Read("barn_manager", "/farrier-history?horse_id={horse}", horses=EVERY_HORSE, present=("",)),
+        Read("barn_manager", "/horse-ledger/{horse}", horses=SALE_HORSE,
+             present=("identity.name", "health.vet_records_recent"), equals=(("listing", "for_sale"),)),
+        Read("barn_manager", "/horse-moves", present=("",), part=SALE_HORSE),
+        Read("barn_manager", "/horses/{horse}/passport", horses=SALE_HORSE, present=("fields.name.value",),
+             needs=(PASSPORT_SWITCH,)),
+        Read("horse_owner", "/horse-ledger/{horse}/owner-summary", horses=OWN_HORSES, present=("summary_cards",)),
+        Read("horse_owner", "/horses/{horse}/passport", horses=OWN_HORSES, present=("fields.name.value",),
+             needs=(PASSPORT_SWITCH,)),
+        # The staff notes on the ledger's care tab: each horse the cast gives a care quirk has its note.
+        Read("barn_manager", "/horses/{horse}/staff-notes", horses=QUIRK_HORSES, present=("items.0.text",),
+             needs=(STAFF_NOTES_SWITCH,)),
+    )),
     Screen(5, "Lesson calendar and show entries", "a week of lessons, some full, one waitlisted, packages with "
                                                   "credits, a show with entries, ride times, hauling and costs"),
     Screen(6, "AI suggestion awaiting review", "one proposal with Accept and Edit"),
@@ -127,12 +195,18 @@ def supplied_rows() -> List[int]:
 
 
 def value_at(answer: Any, path: str) -> Any:
-    """The value at a dotted path of an answer, or None where the path ends early."""
+    """The value at a dotted path of an answer, or None where the path ends
+    early. A number in the path is a place in a list."""
     value = answer
     for part in (path.split(".") if path else ()):
-        if not isinstance(value, dict) or part not in value:
+        if isinstance(value, list) and part.isdigit():
+            if int(part) >= len(value):
+                return None
+            value = value[int(part)]
+        elif isinstance(value, dict) and part in value:
+            value = value[part]
+        else:
             return None
-        value = value[part]
     return value
 
 
@@ -144,17 +218,81 @@ def holds(value: Any) -> bool:
     return bool(value)
 
 
-def read_problems(session, read: Read, label: str) -> List[str]:
-    """What is wrong with one read as one signed-in person."""
-    response = session.request("GET", read.path, expect=())
-    where = f"{label}: {read.role} GET {read.path}"
-    if response.status_code != 200:
-        return [f"{where} answered {response.status_code}"]
-    answer = response.json()
+def answer_problems(answer: Any, read: Read, where: str) -> List[str]:
+    """What an answer lacks of what its read asks for."""
     found = [f"{where}: {path or 'the answer'} is empty" for path in read.present if not holds(value_at(answer, path))]
     if read.any_of and not any(holds(value_at(answer, path)) for path in read.any_of):
         found.append(f"{where}: none of {', '.join(read.any_of)} holds anything")
+    for path, fewest in read.at_least:
+        value = value_at(answer, path)
+        if not isinstance(value, list) or len(value) < fewest:
+            found.append(f"{where}: {path or 'the answer'} holds fewer than {fewest}")
+    for path, fields, fewest in read.matching:
+        value = value_at(answer, path)
+        entries = value if isinstance(value, list) else []
+        if sum(1 for entry in entries if isinstance(entry, dict)
+               and all(entry.get(field) == wanted for field, wanted in fields)) < fewest:
+            said = " and ".join(f"{field} {wanted}" for field, wanted in fields)
+            found.append(f"{where}: {path or 'the answer'} holds fewer than {fewest} with {said}")
+    for path, wanted in read.equals:
+        if value_at(answer, path) != wanted:
+            found.append(f"{where}: {path or 'the answer'} is not {wanted}")
     return found
+
+
+def read_problems(session, read: Read, label: str, horse_id: Optional[str] = None) -> List[str]:
+    """What is wrong with one read as one signed-in person. The route is
+    named as the read writes it: a horse's id is never printed."""
+    path = read.path.replace("{horse}", horse_id) if horse_id else read.path
+    response = session.request("GET", path, expect=())
+    where = f"{label}: {read.role} GET {read.path}"
+    if response.status_code != 200:
+        return [f"{where} answered {response.status_code}"]
+    return answer_problems(response.json(), read, where)
+
+
+def _horse_ids(session, cast, read: Read) -> Tuple[List[str], Optional[str]]:
+    """The ids ``{horse}`` stands for in ``read`` for this person, or why there are none."""
+    if read.horses == OWN_HORSES:
+        answer = session.request("GET", "/owner/horses", expect=())
+        rows = (answer.json().get("items") or []) if answer.status_code == 200 else []
+        ids = [row.get("id") for row in rows if row.get("id")]
+        return ids, None if ids else "the person has no horse of their own"
+    answer = session.request("GET", "/horses", expect=())
+    rows = answer.json() if answer.status_code == 200 and isinstance(answer.json(), list) else []
+    if read.horses == EVERY_HORSE:
+        ids = [row.get("id") for row in rows if row.get("id")]
+        return ids, None if ids else "the person can list no horse"
+    if read.horses == QUIRK_HORSES:
+        names = {horse.name for horse in cast.horses if horse.care_quirk}
+        ids = [row.get("id") for row in rows if row.get("name") in names and row.get("id")]
+        # A cast with no care quirk has nothing to read here, and that is not a problem.
+        return ids, None if len(ids) == len(names) else "a horse with a care quirk is not among the person's horses"
+    horse = cast.part_horse(read.horses)
+    if horse is None:
+        return [], f"the cast names no horse for the part {read.horses}"
+    ids = [row.get("id") for row in rows if row.get("name") == horse.name and row.get("id")]
+    return ids, None if ids else f"the horse of the part {read.horses} is not among the person's horses"
+
+
+def needed_part(read: Read) -> str:
+    """The cast's part ``read`` depends on, or the empty text."""
+    return read.part or (read.horses if read.horses not in ("", EVERY_HORSE, OWN_HORSES, QUIRK_HORSES) else "")
+
+
+def reads_left_out(reads: Iterable[Tuple[str, Read]], cast) -> List[str]:
+    """The reads that are not made because the cast leaves their part out
+    on purpose: one line each, naming the row, the role, the route and the
+    part."""
+    return [f"{label}: {read.role} GET {read.path}: left out by the cast: parts.{part}"
+            for label, read in reads for part in (needed_part(read),) if part and cast.left_out(part)]
+
+
+def reads_another_day(reads: Iterable[Tuple[str, Read]]) -> List[str]:
+    """The reads that hold only on the day the barn was seeded for: one line
+    each. A check made for another day does not make them."""
+    return [f"{label}: {read.role} GET {read.path}: follows the app's clock, so it is read on the seeded day only"
+            for label, read in reads if read.at_today]
 
 
 def _off(read: Read, env: Optional[Mapping[str, str]]) -> List[str]:
@@ -172,14 +310,21 @@ def reads_off(reads: Iterable[Tuple[str, Read]], env: Mapping[str, str]) -> List
 
 
 def problems(driver, cast, password_for: Callable[[str], str], reads: Iterable[Tuple[str, Read]],
-             env: Optional[Mapping[str, str]] = None) -> List[str]:
+             env: Optional[Mapping[str, str]] = None, *, today: bool = True) -> List[str]:
     """Sign in as every sample person each read names and check it. ``reads``
     pairs a label (``row 1``, ``home``) with a read. ``env`` is the
     environment the check runs with: a read behind a switch that is off
-    there is not made (``reads_off`` lists it as a gap)."""
+    there is not made (``reads_off`` lists it as a gap). A read whose part
+    the cast leaves out is not made (``reads_left_out``). ``today`` says the
+    barn was seeded for the day the check runs; where it was not, a read
+    that follows the app's clock is not made (``reads_another_day``)."""
     found: List[str] = []
     for label, read in reads:
-        if _off(read, env):
+        where = f"{label}: {read.role} GET {read.path}"
+        if _off(read, env) or (read.at_today and not today):
+            continue
+        part = needed_part(read)
+        if part and cast.left_out(part):
             continue
         people = [person for person in cast.sign_ins() if person.role == read.role]
         if not people:
@@ -187,7 +332,16 @@ def problems(driver, cast, password_for: Callable[[str], str], reads: Iterable[T
         for person in people:
             session = (driver.as_(person.key) if driver.signed_in(person.key)
                        else driver.sign_in(person.key, person.email, password_for(person.key)))
-            found.extend(read_problems(session, read, label))
+            if "{horse}" not in read.path:
+                found.extend(read_problems(session, read, label))
+                continue
+            ids, why = _horse_ids(session, cast, read)
+            if why:
+                found.append(f"{where}: {why}")
+            for horse_id in ids:
+                for problem in read_problems(session, read, label, horse_id):
+                    if problem not in found:
+                        found.append(problem)
     return found
 
 

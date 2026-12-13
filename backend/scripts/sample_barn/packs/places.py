@@ -17,6 +17,7 @@ from scripts.sample_barn.packs.grounds import PADDOCK_CAPACITY
 
 NAME = "places"
 ROWS = (12,)
+PARTS = ()
 PRODUCTION_BRANCHES = ()
 SWITCHES = (Switch("FACILITY_FEATURES", "locations"),)
 NEEDS = ("people",)

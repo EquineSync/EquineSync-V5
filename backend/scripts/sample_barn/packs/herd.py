@@ -28,22 +28,34 @@ because it is not turned out from a stall. It has a feed plan and an
 emergency contact like any horse. Where it lives is recorded by the
 ``outdoors`` pack, on the app's own path for that.
 
+Where the cast names a part, the part wins over the seed's filler. The
+horses of ``parts.kept_apart`` are never dealt into one group, and the horse
+of ``parts.special_feed_horse`` is on the special feed, whatever its place
+in the file and wherever it lives. The file's own ``feed`` and ``turnout``
+are not filler: where the horse on the special feed has a ``feed`` of its
+own, that is its special feed, in the file's words; and a file whose own
+turnout puts two kept-apart horses in one place at one time is refused
+before any write (``cast.check``).
+
 What else some horses carry: ``personality`` and ``nicknames`` have no field
-in the app and are a listed gap; ``hooves`` and ``care_quirk`` are used by
-later packs: the farrier's visits in the care history, and a staff note on
-the horse for the quirk. The run says so for each (``NOT_HELD``,
-``NOT_YET``).
+in the app and are a listed gap, and the run says so (``NOT_HELD``).
+``hooves`` is read by the ``history`` pack, which builds the farrier's
+visits, and ``care_quirk`` by the ``quirks`` pack, which writes it as a
+staff note where the app has that route mounted.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any, Dict, List, Tuple
 
+from scripts.sample_barn import cast as casting
 from scripts.sample_barn import layout
 from scripts.sample_barn.packs import grounds
 
 NAME = "herd"
 ROWS = (1,)
+SPECIAL_FEED = "special_feed_horse"
+PARTS = (casting.KEPT_APART, SPECIAL_FEED)
 PRODUCTION_BRANCHES = ()
 SWITCHES = ()
 NEEDS = ("people", "grounds")
@@ -51,11 +63,9 @@ NEEDS = ("people", "grounds")
 #: The cast's way of saying a value is not settled yet.
 TO_CONFIRM = "(to confirm)"
 
-#: What the run says of the fields some horses carry that this pack does not record. Never dropped silently.
+#: What the run says of the fields some horses carry that the app cannot hold. Never dropped silently.
 NOT_HELD = ("A horse's personality and nicknames are not recorded: the app has one barn name for a horse and no "
             "field for further nicknames or for a personality.")
-NOT_YET = ("A horse's hooves (shoes, farrier interval, note) and care quirk are checked and not recorded by the "
-           "packs built so far: they are used where the farrier's visits and the horse's staff notes are built.")
 
 #: The reason an identity correction gives for a value the add-a-horse form has no field for.
 SEX_REASON = "Recorded from the horse's arrival paperwork"
@@ -77,6 +87,10 @@ RATIONS: Tuple[Dict[str, Any], ...] = (
     {"hay_type": "Timothy and alfalfa mix", "hay_lbs": 5, "grain_type": "Ration balancer", "grain_lbs": 1,
      "instructions": "Slow-feed hay net"},
 )
+#: The special feed: the ration of the horse the cast names for it, and of no other horse.
+SPECIAL_RATION: Dict[str, Any] = {
+    "hay_type": "Soaked timothy", "hay_lbs": 6, "grain_type": "Low-starch pellet", "grain_lbs": 1,
+    "instructions": "Soak the hay for thirty minutes before feeding"}
 MEALS = ("morning", "evening")
 
 
@@ -162,16 +176,53 @@ def own_groups(horses) -> List[OwnGroup]:
     return groups
 
 
-def turnout_groups(horses) -> Dict[str, List[str]]:
+def rations(special: bool) -> Tuple[Dict[str, Any], ...]:
+    """The rations fed: the barn's own, and the seed's special feed where a horse is on it."""
+    return RATIONS + ((SPECIAL_RATION,) if special else ())
+
+
+def on_special_ration(special) -> bool:
+    """Whether the seed's own special ration is fed: the cast names a horse
+    for the special feed and gives that horse no ``feed`` of its own. Where
+    the file gives the horse's feed, that feed is its special feed."""
+    return special is not None and special.feed is None
+
+
+def ration_of(horses, special=None) -> Dict[str, int]:
+    """Which ration each horse without a ``feed`` of its own is on, as a
+    place in ``rations``: the one its place in the cast lands on, except the
+    horse on the seed's special ration (``special``, or None), which is on
+    that. A horse with a ``feed`` of its own is on none of them; its entry
+    is its place's ration and is not used."""
+    return {horse.name: len(RATIONS) if on_special_ration(special) and horse.name == special.name
+            else index % len(RATIONS) for index, horse in enumerate(horses)}
+
+
+def turnout_groups(horses, apart=()) -> Dict[str, List[str]]:
     """Which horses go out together, by paddock, where the cast does not
     say: the horses that live in a stall and have no ``turnout`` of their
-    own, in stall order, dealt across the paddocks in turn. A horse that
-    lives outdoors is in no group."""
+    own, in stall order. A horse that lives outdoors is in no group.
+
+    The horses the cast keeps apart (``apart``) are placed first, each in a
+    paddock of its own, so no two of them share a group. Every other horse
+    then goes to the paddock with the fewest horses so far, the first such
+    paddock in the building's order. With nobody kept apart that is plain
+    dealing in turn. ``cast.check`` has already refused a file that keeps
+    more dealt horses apart than there are paddocks."""
     order = {stall: index for index, stall in enumerate(layout.stalls())}
+    stalled = sorted((horse for horse in horses if horse.lives_in == layout.STALL and horse.turnout is None),
+                     key=lambda entry: order[entry.stall])
+    alone = {horse.name for horse in apart}
     groups: Dict[str, List[str]] = {paddock: [] for paddock in layout.PADDOCKS}
-    stalled = [horse for horse in horses if horse.lives_in == layout.STALL and horse.turnout is None]
-    for index, horse in enumerate(sorted(stalled, key=lambda entry: order[entry.stall])):
-        groups[layout.PADDOCKS[index % len(layout.PADDOCKS)]].append(horse.name)
+    first = [entry for entry in stalled if entry.name in alone]
+    if len(first) > len(layout.PADDOCKS):
+        raise ValueError("more stalled horses are kept apart than there are paddocks")
+    for paddock, horse in zip(layout.PADDOCKS, first):
+        groups[paddock].append(horse.name)
+    for horse in stalled:
+        if horse.name not in alone:
+            fewest = min(layout.PADDOCKS, key=lambda paddock: len(groups[paddock]))
+            groups[fewest].append(horse.name)
     return {paddock: names for paddock, names in groups.items() if names}
 
 
@@ -188,16 +239,17 @@ def _owner_id(run, horse) -> str:
     return made["people"].get(horse.owner) or made["owner_records"][horse.owner]
 
 
-def _feed_templates(keeper) -> List[Dict[str, str]]:
+def _feed_templates(keeper, fed: Tuple[Dict[str, Any], ...]) -> List[Dict[str, str]]:
     """One feed template per ration and meal; returns, per ration, the template id of each meal."""
     by_ration = []
-    for ration in RATIONS:
+    for ration in fed:
         by_ration.append({meal: keeper.post("/feed-templates", {"meal": meal, **ration})["id"] for meal in MEALS})
     return by_ration
 
 
 def ration_index(horses, name: str) -> int:
-    """Which of the barn's rations a horse without a ``feed`` of its own is on: by its place in the file."""
+    """Which of the barn's rations a horse's place in the file lands on (``ration_of`` says which ration a
+    horse is on, the special feed included)."""
     return [horse.name for horse in horses].index(name) % len(RATIONS)
 
 
@@ -205,18 +257,21 @@ def build(run) -> None:
     cast = run.cast
     keeper = run.driver.as_(run.made["keeper"])
     horses = run.made.setdefault("horses", {})
-    groups = turnout_groups(cast.horses)
+    groups = turnout_groups(cast.horses, cast.part_horses(casting.KEPT_APART))
     paddock_of = {name: paddock for paddock, names in groups.items() for name in names}
     given = own_groups(cast.horses)
     group_of = {name: group for group in given for name in group.names}
-    templates = _feed_templates(keeper)
+    special = cast.part_horse(SPECIAL_FEED)
+    fed = rations(on_special_ration(special))
+    on = ration_of(cast.horses, special)
+    templates = _feed_templates(keeper, fed)
 
     for horse in cast.horses:
-        ration = ration_index(cast.horses, horse.name)
+        ration = on[horse.name]
         stalled = horse.lives_in == layout.STALL
         body: Dict[str, Any] = {"name": horse.name, "owner_id": _owner_id(run, horse), **measures(horse),
                                 "feed_plan": (own_feed_plan_text(horse.feed) if horse.feed
-                                              else feed_plan_text(RATIONS[ration]))}
+                                              else feed_plan_text(fed[ration]))}
         if stalled and horse.name in group_of:
             body.update({"stall": horse.stall, "turnout_group": group_of[horse.name].label,
                          "turnout_schedule": group_of[horse.name].when})
@@ -228,6 +283,8 @@ def build(run) -> None:
             if value is not None:
                 body[field] = value
         horse_id = horses[horse.name] = keeper.post("/horses", body)["id"]
+        run.made.setdefault("herd", {})[horse.name] = {"group": body.get("turnout_group"), "feed_plan": body["feed_plan"],
+                                                       "when": body.get("turnout_schedule")}
 
         if _settled(horse.sex):
             keeper.post(f"/horses/{horse_id}/corrections", {"reason": SEX_REASON, "updates": {"sex": horse.sex}})
@@ -237,8 +294,6 @@ def build(run) -> None:
             run.note("Markings are not recorded: the app has no route that writes a horse's markings.")
         if horse.personality or horse.nicknames:
             run.note(NOT_HELD)
-        if horse.hooves is not None or horse.care_quirk:
-            run.note(NOT_YET)
 
         if stalled:
             keeper.post("/feature-modules/stall-map/records",
@@ -253,12 +308,12 @@ def build(run) -> None:
             run.note("A horse whose owner has no phone number in the cast has no emergency contact.")
 
         if horse.feed:
-            fed = {meal: keeper.post("/feed-templates", template)["id"]
-                   for meal, template in own_templates(horse.feed).items()}
+            meals = {meal: keeper.post("/feed-templates", template)["id"]
+                     for meal, template in own_templates(horse.feed).items()}
         else:
-            fed = templates[ration]
+            meals = templates[ration]
         for meal in MEALS:
-            keeper.put(f"/horses/{horse_id}/feed/{fed[meal]}", {"on": True})
+            keeper.put(f"/horses/{horse_id}/feed/{meals[meal]}", {"on": True})
 
     for paddock, names in groups.items():
         keeper.post("/feature-modules/pasture-schedule/records", {"data": {
