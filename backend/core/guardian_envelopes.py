@@ -122,9 +122,13 @@ async def _notify(db, *, user_ids: List[str], parent: Dict[str, Any], event: str
 
 async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: List[str], countersigner: Optional[Dict[str, str]],
                   title: str, text_row: Dict[str, Any], send_mode: str, extra_update: Dict[str, Any],
-                  env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+                  env: Optional[Mapping[str, str]] = None,
+                  new_envelope_refused: Optional[envelopes.SendRefused] = None) -> Dict[str, Any]:
     """Send one envelope per guardian (each idempotent through
-    docusign_envelopes.send). Returns {"sent": [...], "refused": {gid: code}}."""
+    docusign_envelopes.send). Returns {"sent": [...], "refused": {gid: code}}.
+
+    With ``new_envelope_refused`` (FF-30-R001 PR A) no new copy is made: only a guardian whose copy an earlier attempt
+    may already have sent is looked for (docusign_envelopes.send), and nobody else is given a copy row."""
     if parent.get(CONSENT_FIELD) or parent.get("local_status") == "completed":
         # Completed with no consent only while a signed guardian copy is being checked (FF-30-R006 F1b).
         raise envelopes.SendRefused(409, "already_signed", "A guardian has already signed this agreement.")
@@ -170,6 +174,14 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                                         "This agreement's text has changed since its copies were sent, so the rest "
                                         "can't be sent from this request. A new request sends the current text to "
                                         "every verified guardian, so those who already received a copy get it again.")
+    if new_envelope_refused is not None:
+        for gid in list(missing):
+            earlier = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
+                                                    {"_id": 0, f"{envelopes.SEND_FIELD}.uncertain": 1})
+            if not ((earlier or {}).get(envelopes.SEND_FIELD) or {}).get("uncertain"):
+                missing.remove(gid)
+                refused[gid] = new_envelope_refused.code
+                errors[gid] = new_envelope_refused
     for gid in missing:
         plan = ([countersigner] if countersigner else []) + [{"role": "guardian", "user_id": gid}]
         try:
@@ -187,7 +199,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             continue
         try:
             await envelopes.send(db, collection=collection, doc=child, title=title, text_row=text_row, signers=signers,
-                                 send_mode=send_mode, extra_update={}, env=env)
+                                 send_mode=send_mode, extra_update={}, env=env, new_envelope_refused=new_envelope_refused)
             sent.append(gid)
             new.append(gid)
         except envelopes.SendRefused as refusal:

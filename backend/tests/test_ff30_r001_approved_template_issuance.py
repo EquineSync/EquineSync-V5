@@ -16,6 +16,9 @@ from fastapi import FastAPI
 from core import agreement_texts as texts
 from core.document_workflows import build_template_contract
 from core.mongo import mongo_client_kwargs
+from datetime import datetime, timedelta, timezone
+
+from core import guardian_envelopes as fanout
 from test_docusign_sending import AGREEMENT, BARN, MANAGER, ds, minor_setup, request_row, user  # noqa: F401
 
 ISSUING = "docusign_send,approved_template_issuance"
@@ -170,4 +173,105 @@ def test_switched_off_the_sandbox_envelope_route_is_as_before(run, ds, sandbox):
         r = await sandbox_envelope(api)
         assert r.status_code == 200, r.text
         assert len(sandbox) == 1
+    run(scenario)
+
+
+# ------------------------------------------------- what an earlier attempt already sent is still found and recorded
+
+async def stale(db):
+    """As test_docusign_sending.make_stale, for the request and any guardian copy: an attempt that stopped long ago."""
+    then = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+    await db.document_requests.update_many({}, {"$set": {"docusign_send.claimed_at": then}})
+
+
+async def unconfirmed_send(db, api, ds, monkeypatch):  # noqa: F811
+    """A send made before the switch went on, whose outcome DocuSign never confirmed."""
+    monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
+    ds.create_result = RuntimeError("timeout after DocuSign accepted it")
+    r = await send(api)
+    assert r.status_code in (409, 502), r.text
+    ds.create_result = None
+    await stale(db)
+    monkeypatch.setenv("COMMS_FEATURES", ISSUING)
+
+
+def test_switched_on_a_retry_still_records_the_envelope_an_earlier_send_made(run, ds, monkeypatch):  # noqa: F811
+    async def scenario(db, api):
+        await db.document_requests.insert_one(request_row())
+        await unconfirmed_send(db, api, ds, monkeypatch)
+        [earlier] = (await db.document_requests.find_one({"id": "req-1"}))["docusign_send"]["uncertain"]
+        ds.existing = [{"envelope_id": "env-earlier", "status": "sent", "attempt_id": earlier["attempt_id"],
+                        "created": "2026-12-01T09:00:00Z"}]
+        r = await send(api)
+        assert r.status_code == 200, r.text
+        assert len(ds.created) == 1 and ds.lookups == ["req-1"]          # looked, and created nothing new
+        row = await db.document_requests.find_one({"id": "req-1"}, {"_id": 0})
+        assert row["provider_envelope_id"] == "env-earlier" and row["docusign_send"]["adopted_earlier_envelope"] is True
+    run(scenario)
+
+
+def test_switched_on_a_retry_that_finds_nothing_creates_nothing_and_keeps_the_earlier_attempt(run, ds, monkeypatch):  # noqa: F811
+    async def scenario(db, api):
+        await db.document_requests.insert_one(request_row())
+        await unconfirmed_send(db, api, ds, monkeypatch)
+        before = await db.document_requests.find_one({"id": "req-1"}, {"_id": 0})
+        r = await send(api)
+        assert r.status_code == 409 and r.json()["detail"] == SEND_REFUSED, r.text
+        assert len(ds.created) == 1 and ds.lookups == ["req-1"]
+        # As it was: the earlier attempt stays on record for a later lookup, and this one left nothing behind.
+        assert await db.document_requests.find_one({"id": "req-1"}, {"_id": 0}) == before
+    run(scenario)
+
+
+def test_switched_on_checking_an_earlier_boarding_envelope_is_never_refused_for_approval(run, ds, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("COMMS_FEATURES", ISSUING)
+
+    async def scenario(db, api):
+        await db.document_requests.insert_one(request_row(boarding_term={"effective_from": "2027-01-01",
+                                                                         "effective_through": "2027-06-30",
+                                                                         "continuation": "none"}))
+        r = await api.post("/api/document-signatures/requests/req-1/docusign-send", json={"boarding_recovery_only": True})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "boarding_reconfirm_required", r.text
+        assert ds.created == []
+    run(scenario)
+
+
+def test_switched_on_a_guardian_copy_is_looked_for_but_no_new_copy_is_made(run, ds, monkeypatch):  # noqa: F811
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})       # dad gets no copy the first time
+        await unconfirmed_send(db, api, ds, monkeypatch)
+        assert await db.document_requests.count_documents({fanout.PARENT_FIELD: "req-1"}) == 1
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        r = await send(api)
+        assert r.status_code == 409 and r.json()["detail"] == SEND_REFUSED, r.text
+        assert len(ds.created) == 1 and len(ds.lookups) == 1               # mom's copy looked for; nothing created
+        assert await db.document_requests.count_documents({fanout.PARENT_FIELD: "req-1"}) == 1   # no copy made for dad
+    run(scenario)
+
+
+# ------------------------------------------------------------------------- the other refusals come first, as before
+
+def test_switched_on_a_request_already_sent_is_still_said_to_be_sent(run, ds, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("COMMS_FEATURES", ISSUING)
+
+    async def scenario(db, api):
+        await db.document_requests.insert_one(request_row(provider_envelope_id="env-0"))
+        r = await send(api)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "already_sent", r.text
+    run(scenario)
+
+
+def test_switched_on_a_minors_request_is_refused_before_the_guardian_check_records_anything(run, ds, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("COMMS_FEATURES", ISSUING)
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.document_requests.delete_many({})
+        r = await api.post("/api/document-signatures/requests", headers={"X-Editor-Request-ID": "request-0002"},
+                           json={"template_id": "tpl-1", "subject_student_profile_id": "sp-teen",
+                                 "guardian_user_ids": ["mom", "stranger"]})
+        assert r.status_code == 409 and r.json()["detail"] == CREATE_REFUSED, r.text
+        assert await db.audit_log.count_documents({}) == 0
+        assert await db.document_requests.count_documents({}) == 0
     run(scenario)
