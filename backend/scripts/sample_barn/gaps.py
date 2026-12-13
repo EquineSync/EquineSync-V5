@@ -190,7 +190,7 @@ GATE: Tuple[GateLine, ...] = (
              "platform administrator's comp (of the person's plan, which makes the account's own workspace, then "
              "of a barn plan on that workspace). Making the barn moves the plan onto it.",
              "Not alone. The first run signs them up, stops cleanly at this step having written nothing past it, "
-             "and names them by cast key; it never pays, comps a plan or acts as a platform administrator. Once a "
+             "and names them by slot and role; it never pays, comps a plan or acts as a platform administrator. Once a "
              "platform administrator has given each a plan, the next run signs them in, makes the barns and "
              "carries on. A refresh keeps their accounts and barns, so later runs need no new plan; teardown --all "
              "removes them, and a run after it needs a new plan for each."),

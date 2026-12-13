@@ -452,7 +452,8 @@ def test_on_a_target_that_asks_for_payment_first_the_script_stops_at_the_barns_a
         run_script, mongo_db):
     """Payment before access for barn owners (the app's gate roles setting). Each barn maker signs up and is
     refused at the barn's creation with the app's ``payment_required``; the seed stops there, cleanly, and exits
-    ``WAITING``. It names, by cast key, the barn makers who wait for a plan, and wrote nothing past the barn step.
+    ``WAITING``. It names, by slot and the cast's role, the barn makers who wait for a plan (never by key or name:
+    in the fixture a key is a first name), and wrote nothing past the barn step.
     Run again before any plan exists, it signs the same two accounts in, signs nobody up, and stops the same way.
     A plain teardown keeps the two accounts for the next run; ``teardown --all`` removes them and leaves nothing."""
     from scripts import seed_sample_barn
@@ -462,12 +463,14 @@ def test_on_a_target_that_asks_for_payment_first_the_script_stops_at_the_barns_a
     makers = _makers(sheet)
     assert len(makers) == 2
     gate = {"PAYWALL_GATE_ROLES": "barn_owner,horse_owner,trainer"}
-    waiting = [f"  the {slot} barn's maker: {key}" for slot, key in zip(kept.SLOTS, makers)]
+    waiting = [f"  the {slot} barn's maker: the cast's {role}"
+               for slot, role in zip(kept.SLOTS, ("barn_owner", "second_barn_manager"))]
 
     code, _, stopped = run_script(["seed", "--cast", str(FIXTURE)], **gate)
     assert code == seed_sample_barn.WAITING, stopped[-2000:]
     assert f"{running.WAITING} These barn makers have an account and no barn, and wait for a plan: 2." in stopped
     assert [line for line in stopped.splitlines() if line.startswith("  the ")] == waiting
+    assert not {key.lower() for key in makers} & set(re.findall(r"[a-z0-9_]+", stopped.lower()))
     assert "run the seed again with the same cast and settings" in stopped
     assert "Packs built: none." in stopped and "Stopped part way" not in stopped and "Gaps:" not in stopped
     accounts = sorted(row["id"] for row in mongo_db.users.find({"sample_barn": True}))

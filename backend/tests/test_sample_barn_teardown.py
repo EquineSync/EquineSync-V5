@@ -9,6 +9,7 @@ and nothing else. Mutants of the teardown's filter fail a named test here:
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorCollection
@@ -604,6 +605,8 @@ def _made_barn(database, slot="first", maker=MAKER, barn=BARN):
                                                "user_id": maker, **TAG})
     for name in kept.PLAN_ROWS:
         database[name].insert_one({"id": f"{name}_{barn}", "account_id": barn, **TAG})
+    for action in kept.MADE_AUDIT:
+        database[teardown.AUDIT].insert_one({"id": f"audit_{action}_{barn}", "action": action, "barn_id": barn, **TAG})
 
 
 def _comp(database, maker=MAKER, barn=BARN):
@@ -623,6 +626,9 @@ def _the_rest(database, maker=MAKER, barn=BARN):
     database.users.insert_one({"id": "user_invited", "barn_id": barn, **TAG})
     database[teardown.MEMBERSHIPS].insert_one({"id": "member_invited", "barn_id": barn, "user_id": "user_invited",
                                                **TAG})
+    database[teardown.AUDIT].insert_one({"id": "audit_horse_added", "action": "horse.created", "barn_id": barn, **TAG})
+    database[teardown.AUDIT].insert_one({"id": "audit_made_elsewhere", "action": kept.MADE_AUDIT[0],
+                                         "barn_id": "barn_lookalike", **TAG})
 
 
 def _keep_rows(database):
@@ -647,11 +653,13 @@ def test_the_keep_set_is_each_barn_makers_record_account_barn_membership_and_pla
         "barns": {"id": {"$in": [BARN]}},
         teardown.MEMBERSHIPS: {"$or": [{"barn_id": BARN, "user_id": MAKER}]},
         "account_subscriptions": {"account_id": {"$in": [BARN]}},
-        "account_usage_limits": {"account_id": {"$in": [BARN]}}}
+        "account_usage_limits": {"account_id": {"$in": [BARN]}},
+        teardown.AUDIT: {"barn_id": {"$in": [BARN]}, "action": {"$in": list(kept.MADE_AUDIT)}}}
     assert _keep_rows(mongo_db) == {kept.COLLECTION: ["first", "second"], "users": [MAKER],
                                     "barns": [BARN], teardown.MEMBERSHIPS: [f"member_{MAKER}"],
                                     "account_subscriptions": [f"account_subscriptions_{BARN}"],
-                                    "account_usage_limits": [f"account_usage_limits_{BARN}"]}
+                                    "account_usage_limits": [f"account_usage_limits_{BARN}"],
+                                    teardown.AUDIT: sorted(f"audit_{action}_{BARN}" for action in kept.MADE_AUDIT)}
     assert all(tags.is_tagged(row) for row in mongo_db[kept.COLLECTION].find({}))
 
 
@@ -664,7 +672,7 @@ def test_a_refresh_keeps_the_keep_set_and_every_untagged_plan_row_and_removes_th
     untagged = _untagged(mongo_db)
     removed = teardown.teardown(mongo_db, delete_file=lambda key: None)
     assert removed["rows"] == {"horses": 1, teardown.SESSIONS: 1, "notification_preferences": 1, "users": 1,
-                               teardown.MEMBERSHIPS: 1}
+                               teardown.MEMBERSHIPS: 1, teardown.AUDIT: 2}
     assert removed["kept"] == {name: len(rows) for name, rows in keep.items()}
     assert removed["plans"] == {"barns": 1, "billing_actions": 1, "subscriptions": 1}
     assert {name: [_clean(row) for row in mongo_db[name].find(tags.TAG_FILTER)]
@@ -742,14 +750,35 @@ def test_a_row_the_keep_set_names_goes_only_with_everything_even_without_the_tag
         assert teardown.holds(mongo_db, BARN) == {}
 
 
+def test_the_audit_rows_a_refresh_keeps_are_the_apps_own_record_of_a_barn_made_by_sign_up_and_of_a_plan_moved():
+    from core import barn_plan
+
+    assert kept.MADE_AUDIT == ("barn.created_by_signup", barn_plan.AUDIT_ACTION)
+    route = (Path(__file__).resolve().parents[1] / "routes" / "barn_joining.py").read_text(encoding="utf-8")
+    assert route.count(f'action="{kept.MADE_AUDIT[0]}"') == 1
+
+
+def test_a_refresh_keeps_how_a_kept_barn_was_made_in_the_audit_trail_and_everything_removes_it_with_the_barn(
+        mongo_db):
+    """The audit rows of a kept barn's creation and of its plan's move onto it (the seed's run wrote them, so they
+    carry the tag) stay with the barn; the barn's other tagged audit rows, and those of a barn that is not kept, go.
+    ``everything`` removes them with the barn."""
+    _made_barn(mongo_db)
+    _the_rest(mongo_db)
+    teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert sorted(row["id"] for row in mongo_db[teardown.AUDIT].find({})) == sorted(
+        f"audit_{action}_{BARN}" for action in kept.MADE_AUDIT)
+    teardown.teardown(mongo_db, delete_file=lambda key: None, everything=True)
+    assert mongo_db[teardown.AUDIT].count_documents({}) == 0
+
+
 def test_a_kept_barn_holds_nothing_after_a_refresh_but_what_is_kept_and_what_is_never_removed(mongo_db):
     _made_barn(mongo_db)
     _comp(mongo_db)
     _the_rest(mongo_db)
     mongo_db.tasks.insert_one({"id": "task_server", "barn_id": BARN})
-    mongo_db.users.insert_one({"id": "user_outside", "barn_id": BARN})
     mongo_db.audit_log.insert_one({"id": "audit_capture", "barn_id": BARN})
-    assert teardown.holds(mongo_db, BARN) == {"horses": 1, teardown.MEMBERSHIPS: 1, "tasks": 1}
+    assert teardown.holds(mongo_db, BARN) == {"horses": 1, teardown.MEMBERSHIPS: 1, "tasks": 1, "users": 1}
     teardown.teardown(mongo_db, delete_file=lambda key: None)
     assert teardown.holds(mongo_db, BARN) == {}
     # A row the sweep does not take, and a tagged row a refresh does not keep, are both held.
@@ -757,3 +786,19 @@ def test_a_kept_barn_holds_nothing_after_a_refresh_but_what_is_kept_and_what_is_
     mongo_db.horses.insert_one({"id": "horse_tagged", "barn_id": BARN, **TAG})
     assert teardown.holds(mongo_db, BARN) == {"horses": 1, "pasture_notes": 1}
     assert teardown.holds(mongo_db, "barn_lookalike") == {}
+
+
+def test_an_outside_account_whose_own_barn_is_a_kept_barn_is_held_after_a_refresh(mongo_db):
+    """An account from outside the sample that joined a kept barn keeps its account (no removal takes one), and its
+    membership is swept. Its own barn (``users.barn_id``, where the app puts it when no other barn is named) is
+    still the kept barn, so a run would fill the barn that account opens: the kept barn holds it. The barn maker's
+    own account names the barn too, and is kept: it is never held."""
+    _made_barn(mongo_db)
+    mongo_db.users.insert_one({"id": "user_outside", "barn_id": BARN})
+    mongo_db[teardown.MEMBERSHIPS].insert_one({"id": "member_outside", "barn_id": BARN, "user_id": "user_outside"})
+    teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert mongo_db.users.count_documents({"id": "user_outside", "barn_id": BARN}) == 1, "no account changes"
+    assert mongo_db[teardown.MEMBERSHIPS].count_documents({"id": "member_outside"}) == 0
+    assert teardown.holds(mongo_db, BARN) == {"users": 1}
+    mongo_db.users.update_one({"id": "user_outside"}, {"$set": {"barn_id": "barn_of_its_own"}})
+    assert teardown.holds(mongo_db, BARN) == {}

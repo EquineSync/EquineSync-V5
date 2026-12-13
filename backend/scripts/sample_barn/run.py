@@ -27,13 +27,12 @@ Order, and why:
 """
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from scripts.sample_barn import VERSION, kept, locks, packs, screens, sends, settings, tags, teardown
-from scripts.sample_barn.cast import ONE_PERSON, PARTS, SEVERAL_HORSES, Cast, CastError, address_problems
+from scripts.sample_barn.cast import PARTS, Cast, CastError, address_problems, no_parts_problem
 from scripts.sample_barn.clock import BARN_ZONE, Anchor
 from scripts.sample_barn.driver import Driver
 from scripts.sample_barn.packs import people
@@ -72,7 +71,7 @@ class Report:
     kept_first: Dict[str, int] = field(default_factory=dict)       # the barn makers' rows the removal first kept
     left_first: Dict[str, int] = field(default_factory=dict)       # untagged rows that named the barn removed first
     plans_first: Dict[str, int] = field(default_factory=dict)      # untagged rows of a plan or comp that name it
-    waiting: List[Tuple[str, str]] = field(default_factory=list)   # (slot, cast key) of barn makers waiting for a plan
+    waiting: List[Tuple[str, str]] = field(default_factory=list)   # (slot, cast role) of makers waiting for a plan
     built: List[str] = field(default_factory=list)
     off: Dict[str, List[str]] = field(default_factory=dict)       # pack -> the switches that are off
     rows_off: List[int] = field(default_factory=list)              # screen rows left as gaps by a switch
@@ -148,18 +147,20 @@ def kept_lines(kept_rows: Mapping[str, int], *, would: bool = False) -> List[str
             + [f"  {name}: {count}" for name, count in sorted(kept_rows.items())])
 
 
-def plans_lines(plans: Mapping[str, int], *, everything: bool) -> List[str]:
+def plans_lines(plans: Mapping[str, int], *, everything: bool, would: bool = False) -> List[str]:
     """What a report says about the untagged rows of a plan or a comp that name a sample barn or account
-    (``teardown.plans_left``): how many, by collection, and, where the barns and accounts were removed, that a later
-    run needs a new plan for its barn makers."""
+    (``teardown.plans_left``): how many, by collection, and, where the barns and accounts were removed (``would``:
+    would be, by a dry run), that a later run needs a new plan for its barn makers."""
     if not plans:
         return []
     if not everything:
         return ([f"Rows of a plan or a comp, without the tag, for the sample barns and accounts, left as they are: "
                  f"{sum(plans.values())} in {len(plans)} collections."]
                 + [f"  {name}: {count}" for name, count in sorted(plans.items())])
-    return ([f"Rows of a plan or a comp, without the tag, that point at a barn or an account just removed, left as "
-             f"they are: {sum(plans.values())} in {len(plans)} collections. A later run signs the barn makers up "
+    removed = ("would point at a barn or an account teardown --all would remove, and would be left as they are"
+               if would else "point at a barn or an account just removed, left as they are")
+    return ([f"Rows of a plan or a comp, without the tag, that {removed}: "
+             f"{sum(plans.values())} in {len(plans)} collections. A later run signs the barn makers up "
              f"again, and each new account needs a new plan before its barn can be made where payment comes "
              f"before access."]
             + [f"  {name}: {count}" for name, count in sorted(plans.items())])
@@ -171,12 +172,13 @@ WAITING = "Stopped at the barns' creation: the target asks for payment before ac
 
 def waiting_lines(waiting: List[Tuple[str, str]]) -> List[str]:
     """What a report says about a run that stopped at the barn step (``people.WaitingForPlans``): which barn makers
-    wait for a plan, by slot and cast key, and what to do."""
+    wait for a plan, by slot and the cast's role (one person a role: ``cast.check``), and what to do. Never by key:
+    a key can be a name, and no name reaches a terminal."""
     if not waiting:
         return []
     return ([f"{WAITING} These barn makers have an account and no barn, and wait for a plan: "
              f"{len(waiting)}. Nothing was written past the barn step."]
-            + [f"  the {slot} barn's maker: {key}" for slot, key in waiting]
+            + [f"  the {slot} barn's maker: the cast's {role}" for slot, role in waiting]
             + ["Once a platform administrator has given each of them a plan, run the seed again with the same cast "
                "and settings: it signs them in, makes the barns and carries on."])
 
@@ -285,13 +287,40 @@ class NotRemoved(RuntimeError):
 
 class KeptNotEmpty(RuntimeError):
     """A barn a refresh kept holds rows that are not the sample's (``teardown.holds``), by slot then collection.
-    Nothing was built: a barn is never filled on top of them."""
+    Nothing was built: a barn is never filled on top of them.
+
+    The refresh was done first: ``removed``, ``swept``, ``kept``, ``left`` and ``plans`` are its counts, by
+    collection (``teardown.teardown``), filled in by ``seed``."""
 
     def __init__(self, held: Mapping[str, Mapping[str, int]]) -> None:
         self.held: Dict[str, Dict[str, int]] = {slot: dict(counts) for slot, counts in held.items()}
+        self.removed: Dict[str, int] = {}
+        self.swept: Dict[str, int] = {}
+        self.kept: Dict[str, int] = {}
+        self.left: Dict[str, int] = {}
+        self.plans: Dict[str, int] = {}
         super().__init__("a kept barn holds rows that are not the sample's: " + "; ".join(
             f"the {slot} barn: " + ", ".join(f"{name} {count}" for name, count in sorted(counts.items()))
             for slot, counts in sorted(self.held.items())))
+
+    def lines(self) -> List[str]:
+        """What the script says when a run stops here: the stop, what to do, and what the refresh did. Counts and
+        collection names only."""
+        out = [f"Stopped before building anything: {self}.",
+               "The removal sweeps only the collections it names; these rows are not among them, and a barn is never "
+               "filled on top of rows that are not the sample's."]
+        if any(ACCOUNTS in counts for counts in self.held.values()):
+            out.append(f"Under {ACCOUNTS}: an account from outside the sample whose own barn is still a kept barn. "
+                       "No removal takes an account: give it another barn of its own, or run teardown --all to start "
+                       "again from new barn makers.")
+        out.append(f"The rest of the previous sample barn was removed first: {sum(self.removed.values())} rows.")
+        whose = "the previous sample barn"
+        return (out + swept_lines(self.swept, whose) + kept_lines(self.kept) + left_lines(self.left, whose)
+                + plans_lines(self.plans, everything=False))
+
+
+#: Where the app keeps accounts: an outside account a kept barn holds is counted here.
+ACCOUNTS = "users"
 
 
 def require_kept_empty(database) -> None:
@@ -363,21 +392,9 @@ def require_parts(cast: Cast, env: Mapping[str, str]) -> None:
     missing = [f"parts.{part} is missing: the {pack} pack needs it (to leave it out on purpose, give it "
                f"the value null)" for part, pack in needed]
     if needed and not cast.parts:
-        example = json.dumps({"parts": {part: _placeholder(PARTS[part]) for part, _ in needed}})[1:-1]
-        missing.insert(0, 'The cast file has no "parts" (or an empty one): the top-level key that says which horse '
-                          f"or person plays each part of the story. For example: {example}")
+        missing.insert(0, no_parts_problem(part for part, _ in needed))
     if missing:
         raise CastError(missing)
-
-
-def _placeholder(part) -> Any:
-    """What the example in ``require_parts`` gives a part of ``part``'s kind: words in angle brackets, never a
-    name from a file."""
-    if part.kind == SEVERAL_HORSES:
-        return ["<a horse's name>", "<another horse's name>"]
-    if part.kind == ONE_PERSON:
-        return f"<a {(part.role or 'person').replace('_', ' ')}'s key>"
-    return "<a horse's name>"
 
 
 def _parts_of(built) -> List[Tuple[str, str]]:
@@ -424,8 +441,8 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
     Where the target asks for payment before access and a barn maker's
     account has no plan yet, the barn step (``packs/people``) is refused at
     the barn's creation. Once both barn makers have been tried, the run stops
-    there, cleanly: the report's ``waiting`` names them, by slot and cast key,
-    and nothing past the barn step was written. The next run, once they have
+    there, cleanly: the report's ``waiting`` names them, by slot and the cast's
+    role, and nothing past the barn step was written. The next run, once they have
     their plans, signs them in and carries on.
     """
     require_locks(env, database)
@@ -444,7 +461,12 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
     report.plans_first = removed["plans"]
     if removed["files_failed"]:
         raise NotRemoved(removed["files_failed"], removed["left"], removed["rows"], removed["swept"])
-    require_kept_empty(database)
+    try:
+        require_kept_empty(database)
+    except KeptNotEmpty as held:
+        held.removed, held.swept, held.kept = dict(removed["rows"]), dict(removed["swept"]), dict(removed["kept"])
+        held.left, held.plans = dict(removed["left"]), dict(removed["plans"])
+        raise
     with sends.nothing_leaves() as held, tags.tagging(database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim) as tally:
         run = Run(driver=Driver(client, cast.private_words()), cast=cast, anchor=anchor, env=env,
                   database=database, held=held)

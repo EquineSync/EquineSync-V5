@@ -747,13 +747,17 @@ def test_the_run_says_which_of_a_horses_details_it_did_not_record(seeded):
 
 def test_a_second_run_removes_the_first_but_the_barn_makers_and_builds_the_barn_again(seeded):
     """The refresh the second run starts with removes every tagged row of the first but what it keeps: each barn
-    maker's account, the barn they made, their membership of it, and the seed's record of them. The barns are the
-    first run's, and every other row is made again."""
+    maker's account, the barn they made, their membership of it, the audit row of its creation (with no plan, none
+    moved onto it), and the seed's record of them. The barns are the first run's, and every other row is made
+    again."""
     removed, kept_rows = seeded.second.removed_first, seeded.second.kept_first
     assert {name: removed.get(name, 0) + kept_rows.get(name, 0) for name in seeded.after_first.rows} \
         == seeded.after_first.rows
     makers = len(people.MAKERS)
-    assert kept_rows == {"account_memberships": makers, "barns": makers, kept.COLLECTION: makers, "users": makers}
+    assert kept_rows == {"account_memberships": makers, "audit_log": makers, "barns": makers, kept.COLLECTION: makers,
+                         "users": makers}
+    assert seeded.database.audit_log.count_documents({**tags.TAG_FILTER, "action": kept.MADE_AUDIT[0],
+                                                      "barn_id": {"$in": seeded.after_first.barns}}) == makers
     assert sorted(row["id"] for row in seeded.database.barns.find(tags.TAG_FILTER, {"id": 1})) \
         == seeded.after_first.barns
     assert any(line.startswith("The barn makers' accounts and barns, kept for the next run") and

@@ -61,8 +61,9 @@ PLAN_NAMED_BY = {"account_subscriptions": {"barn": ("account_id",)},
                  "billing_actions": {"barn": ("barn_id",), "account": ("owner_user_id",)},
                  "subscriptions": {"barn": ("barn_id",), "account": ("owner_user_id",)},
                  "barns": {"account": ("owner_user_id",)}}
-#: The app's audit trail: append-only. Never removed untagged; never swept.
-AUDIT = "audit_log"
+#: The app's audit trail: append-only. Never removed untagged; never swept. A refresh keeps the tagged rows of how a
+#: kept barn was made (``kept.MADE_AUDIT``).
+AUDIT = kept.AUDIT
 
 #: The collections the sweep takes rows from: those that name a barn the seed made (``barn_id``). One list, in one
 #: place, and a collection joins it only with a test (``tests/test_sample_barn_teardown.py`` runs one for each).
@@ -84,9 +85,10 @@ MEMBERSHIPS = kept.MEMBERSHIPS
 SESSIONS = "refresh_tokens"
 
 #: What a kept barn may hold of its own when a run fills it, by collection: none of these is counted by ``holds``.
-#: The barn's own row names it by ``id``; accounts are never swept (an account from outside that joined it keeps its
-#: account, and its membership goes); its plan's rows and its audit trail stay by design; and the seed's record.
-NOT_HELD = frozenset({"barns", "users", AUDIT, kept.COLLECTION, *PLAN_COLLECTIONS})
+#: The barn's own row names it by ``id``; its plan's rows and its audit trail stay by design; and the seed's record.
+#: Accounts are counted: no removal takes one, and an account from outside that joined the barn keeps it while its
+#: membership goes, so where its own barn (``barn_id``) is still the kept barn, the barn holds it.
+NOT_HELD = frozenset({"barns", AUDIT, kept.COLLECTION, *PLAN_COLLECTIONS})
 
 
 def _collections(database) -> List[str]:

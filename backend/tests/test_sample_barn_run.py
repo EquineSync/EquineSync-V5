@@ -137,17 +137,21 @@ def test_the_report_says_what_a_refresh_swept_kept_and_left_of_a_plan_counts_onl
                              "they are: 2 in 1 collections.")
     assert lines[at + 7] == "  subscriptions: 2"
     assert running.kept_lines({}) == [] and running.plans_lines({}, everything=True) == []
+    # A dry run of teardown --all removes nothing: its plan rows would point at a barn and an account it would remove.
+    would = running.plans_lines({"subscriptions": 2}, everything=True, would=True)
+    assert "would point at a barn or an account teardown --all would remove" in would[0]
+    assert "just removed" not in would[0] and "needs a new plan" in would[0] and would[1:] == ["  subscriptions: 2"]
     assert "would be kept" in running.kept_lines({"users": 1}, would=True)[0]
 
 
-def test_a_run_that_stopped_at_the_barn_step_says_who_waits_by_slot_and_cast_key_and_what_to_do():
+def test_a_run_that_stopped_at_the_barn_step_says_who_waits_by_slot_and_role_and_what_to_do():
     report = running.Report(version="v", anchor="2027-01-31",
-                            waiting=[("first", "a_working_key"), ("second", "another_working_key")])
+                            waiting=[("first", "barn_owner"), ("second", "second_barn_manager")])
     lines = report.lines()
     at = next(index for index, line in enumerate(lines) if line.startswith(running.WAITING))
     assert lines[at].endswith("wait for a plan: 2. Nothing was written past the barn step.")
-    assert lines[at + 1:at + 3] == ["  the first barn's maker: a_working_key",
-                                    "  the second barn's maker: another_working_key"]
+    assert lines[at + 1:at + 3] == ["  the first barn's maker: the cast's barn_owner",
+                                    "  the second barn's maker: the cast's second_barn_manager"]
     assert lines[at + 3].startswith("Once a platform administrator has given each of them a plan, run the seed again")
     assert running.waiting_lines([]) == []
     assert not any(line.startswith(running.WAITING) for line in running.Report(version="v", anchor="a").lines())
@@ -192,12 +196,41 @@ def test_a_kept_barn_that_holds_a_row_the_sweep_does_not_take_stops_the_seed_bef
     mongo_db.pasture_notes.insert_many([{"id": "note-a", "barn_id": "barn-kept"},
                                         {"id": "note-b", "barn_id": "barn-kept"}])
     mongo_db.tasks.insert_one({"id": "task-a", "barn_id": "barn-kept"})          # swept: not held
+    mongo_db.horses.insert_one({"id": "horse-a", "barn_id": "barn-kept", **tags.tag_fields()})   # removed: not held
     with pytest.raises(running.KeptNotEmpty) as stopped:
         running.seed(_Untouchable(), mongo_db, _local(mongo_url, mongo_db), casting.load(FIXTURE), clock.anchor_now())
     assert stopped.value.held == {"first": {"pasture_notes": 2}}
     assert str(stopped.value) == "a kept barn holds rows that are not the sample's: the first barn: pasture_notes 2"
     assert mongo_db.pasture_notes.count_documents({}) == 2 and mongo_db.tasks.count_documents({}) == 0
     assert mongo_db.barns.count_documents({"id": "barn-kept"}) == 1 and mongo_db.users.count_documents({}) == 1
+    # The removal was done before the stop: what it removed, swept and kept is said, as for any other stop.
+    assert (stopped.value.removed, stopped.value.swept) == ({"horses": 1}, {"tasks": 1})
+    assert stopped.value.kept == {"barns": 1, kept.COLLECTION: 1, "users": 1}
+    lines = stopped.value.lines()
+    assert lines[0] == f"Stopped before building anything: {stopped.value}."
+    assert "The rest of the previous sample barn was removed first: 1 rows." in lines
+    assert [line for line in lines if line.startswith("  ")] == [
+        "  tasks: 1", "  barns: 1", f"  {kept.COLLECTION}: 1", "  users: 1", "  pasture_notes: 2"]
+    assert not any("users" in line and "own barn" in line for line in lines), "no account is held here"
+
+
+def test_an_account_from_outside_that_still_opens_a_kept_barn_stops_the_seed_and_says_what_to_do(mongo_url, mongo_db):
+    """An account from outside the sample that joined a kept barn keeps its account through a refresh, and its own
+    barn is still the kept barn: the run stops before anything is built, and says how to go on."""
+    from scripts.sample_barn import kept, tags
+
+    kept.record_account(mongo_db, "first", "user-maker")
+    kept.record_barn(mongo_db, "first", "barn-kept")
+    mongo_db.users.insert_many([{"id": "user-maker", "barn_id": "barn-kept", **tags.tag_fields()},
+                                {"id": "user-outside", "barn_id": "barn-kept"}])
+    mongo_db.barns.insert_one({"id": "barn-kept", **tags.tag_fields()})
+    mongo_db.account_memberships.insert_one({"id": "member-outside", "barn_id": "barn-kept",
+                                             "user_id": "user-outside"})
+    with pytest.raises(running.KeptNotEmpty) as stopped:
+        running.seed(_Untouchable(), mongo_db, _local(mongo_url, mongo_db), casting.load(FIXTURE), clock.anchor_now())
+    assert stopped.value.held == {"first": {"users": 1}} and stopped.value.swept == {"account_memberships": 1}
+    assert mongo_db.users.count_documents({"id": "user-outside", "barn_id": "barn-kept"}) == 1, "no account changes"
+    assert any("own barn" in line and "teardown --all" in line for line in stopped.value.lines())
 
 
 # ---- files of a barn that is being replaced ----------------------------------------------------------------

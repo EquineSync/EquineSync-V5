@@ -32,6 +32,11 @@ SLOTS = ("first", "second")
 PLAN_ROWS = {"account_subscriptions": "account_id", "account_usage_limits": "account_id"}
 #: Where the app keeps a barn maker's own membership of the barn it made.
 MEMBERSHIPS = "account_memberships"
+#: The app's audit trail, and the audit rows that record how a kept barn came to be: made by sign-up
+#: (``routes/barn_joining``), and its plan moved onto it (``core/barn_plan.AUDIT_ACTION``). The seed's run wrote them,
+#: so they carry the tag; a refresh keeps them with the barn, and the plan's own rows never say it again.
+AUDIT = "audit_log"
+MADE_AUDIT = ("barn.created_by_signup", "billing.barn_plan_moved")
 
 
 @dataclass(frozen=True)
@@ -76,8 +81,9 @@ def keep_set(database) -> Dict[str, Dict[str, Any]]:
     """The exception to a refresh, in one place: for each collection, a selector of the tagged rows a refresh keeps.
 
     For each barn maker the seed recorded: the record itself, the account's row, and, once the barn is made, the
-    barn's row, the maker's own membership of it and the barn's plan rows (``PLAN_ROWS``). Nothing else: every other
-    tagged row goes, the barn makers' sessions and preferences among them, and the next run makes them again."""
+    barn's row, the maker's own membership of it, the barn's plan rows (``PLAN_ROWS``) and the audit rows of how
+    the barn was made (``MADE_AUDIT``). Nothing else: every other tagged row goes, the barn makers' sessions and
+    preferences and the rest of the barn's audit rows among them, and the next run makes them again."""
     found = makers(database)
     if not found:
         return {}
@@ -93,6 +99,7 @@ def keep_set(database) -> Dict[str, Dict[str, Any]]:
                                      for maker in sorted(made, key=lambda entry: entry.slot)]}
         for name, field in PLAN_ROWS.items():
             keep[name] = {field: {"$in": barns}}
+        keep[AUDIT] = {"barn_id": {"$in": barns}, "action": {"$in": list(MADE_AUDIT)}}
     return keep
 
 

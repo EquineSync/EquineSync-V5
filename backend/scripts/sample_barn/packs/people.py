@@ -28,7 +28,7 @@ from urllib.parse import parse_qs, urlparse
 
 from scripts.sample_barn import cast as casting
 from scripts.sample_barn import kept, sends
-from scripts.sample_barn.driver import StepFailed
+from scripts.sample_barn.driver import StepFailed, refused_with
 
 NAME = "people"
 ROWS = (1,)
@@ -49,14 +49,16 @@ GUARDIAN_RELATIONSHIP = "guardian"
 #: The one refusal of a barn's creation that is a clean stop: the target asks for payment before access
 #: (``core/paywall_gate``). Any other answer but 201 fails the run.
 PAYMENT_REQUIRED = (402, "payment_required")
+#: The app's answer to a sign-in with an address and a password it does not hold together.
+SIGN_IN_REFUSED = 401
 #: The barn makers: the slot each barn is recorded under, and how its maker arrives, in the order they are made.
 MAKERS = (("first", casting.CREATES_FIRST_BARN), ("second", casting.CREATES_SECOND_BARN))
 
 
 class WaitingForPlans(RuntimeError):
-    """The target asks for payment before access, and each barn maker in ``waiting`` (slot and cast key, in the
-    order the barns are made) has an account and no barn: the barn can be made once a platform administrator gives
-    the account a plan. Nothing but the barn step was written."""
+    """The target asks for payment before access, and each barn maker in ``waiting`` (slot and the cast's role, in
+    the order the barns are made; never a key, which can be a name) has an account and no barn: the barn can be
+    made once a platform administrator gives the account a plan. Nothing but the barn step was written."""
 
     def __init__(self, waiting) -> None:
         self.waiting = list(waiting)
@@ -141,10 +143,9 @@ def open_barn(run, session, barn_name: str) -> Optional[str]:
         "name": barn_name, "facility_type": FACILITY_TYPE, "timezone": run.cast.time_zone})
     if answer.status_code == 201:
         return answer.json()["barn"]["id"]
-    refused = run.driver.refusal("POST", path, answer)
-    if (refused.status, refused.code) == PAYMENT_REQUIRED:
+    if refused_with(answer, *PAYMENT_REQUIRED):
         return None
-    raise refused
+    raise run.driver.refusal("POST", path, answer)
 
 
 def barn_and_owner(run, slot: str, person, barn_name: str, address: str,
@@ -166,7 +167,13 @@ def barn_and_owner(run, slot: str, person, barn_name: str, address: str,
         session = _signed_in(run, person)
         kept.record_account(run.database, slot, session.user_id)
     else:
-        session = _signed_in(run, person)
+        try:
+            session = _signed_in(run, person)
+        except StepFailed as refused:
+            if refused.status != SIGN_IN_REFUSED:
+                raise
+            raise NotKept(slot, "the cast's barn maker cannot sign in to the account a refresh kept (the app "
+                                f"answered {SIGN_IN_REFUSED})") from None
         if session.user_id != maker.user_id:
             raise NotKept(slot, "the cast's barn maker signs in to another account than the one a refresh kept")
         if maker.barn_id:
@@ -260,7 +267,7 @@ def build(run) -> None:
              "second": (cast.second_barn_name, cast.second_address, SECOND_FACILITY_ROLE)}
     makers = [(slot, cast.arriving(arrives)[0]) for slot, arrives in MAKERS]
     handed = [(slot, person, *barn_and_owner(run, slot, person, *barns[slot])) for slot, person in makers]
-    waiting = [(slot, person.key) for slot, person, barn_id, _ in handed if barn_id is None]
+    waiting = [(slot, person.role) for slot, person, barn_id, _ in handed if barn_id is None]
     if waiting:
         raise WaitingForPlans(waiting)
     for slot, person, barn_id, session in handed:

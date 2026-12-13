@@ -47,7 +47,7 @@ list or a missing value.
 
 Where the target asks for payment before access, the first ``seed`` signs the
 two barn makers up, meets the refusal at each barn's creation and stops there,
-having written nothing else: it names, by cast key, the barn makers who wait
+having written nothing else: it names, by slot and role, the barn makers who wait
 for a plan, and exits with status 3. Once a platform administrator has given
 each a plan, the same command signs them in and carries on.
 
@@ -214,7 +214,7 @@ def _teardown(env, dry_run: bool, everything: bool = False) -> int:
         print(line)
     for line in run.left_lines(removed["left"]):
         print(line)
-    for line in run.plans_lines(removed["plans"], everything=everything):
+    for line in run.plans_lines(removed["plans"], everything=everything, would=dry_run):
         print(line)
     if removed["files_failed"]:
         print(f"{removed['files_failed']} files could not be removed; their rows were kept. {run.FILES_LEFT_HINT}")
@@ -271,8 +271,8 @@ def main(argv=None) -> int:
               f"before access.")
         return FAILED
     except KeptNotEmpty as held:
-        print(f"Stopped before building anything: {held}. The removal sweeps only the collections it names; these "
-              f"rows are not among them, and a barn is never filled on top of rows that are not the sample's.")
+        for line in held.lines():
+            print(line)
         return FAILED
     except NotRemoved as left:
         print(f"Stopped before building anything: {left}. {FILES_LEFT_HINT}")

@@ -186,6 +186,15 @@ def _untagged_in(database, names):
     return {name: every.get(name, []) for name in names}
 
 
+def _made_audit(database):
+    """The audit rows of how each kept barn was made (``kept.MADE_AUDIT``), with the tag or without: (barn, action,
+    tagged, row), sorted."""
+    rows = database.audit_log.find({"barn_id": {"$in": kept.kept_barns(database)},
+                                    "action": {"$in": list(kept.MADE_AUDIT)}})
+    return sorted((row["barn_id"], row["action"], tags.is_tagged(row), repr(sorted(row.items())))
+                  for row in rows)
+
+
 def _spy(client, calls):
     """A stand-in for the client's ``request`` that records each request as (method, path, status, code) and hands
     the answer back unchanged."""
@@ -369,8 +378,10 @@ def gated(app_client, mongo_client):
                 runs.barns = {maker.slot: database.barns.find_one({"id": maker.barn_id})
                               for maker in kept.makers(database).values()}
                 runs.plans_before_refresh = _untagged_in(database, PLAN_AND_AUDIT)
+                runs.made_audit_before_refresh = _made_audit(database)
                 runs.refreshed = _run(app_client, database, env, cast)
                 runs.plans_after_refresh = _untagged_in(database, PLAN_AND_AUDIT)
+                runs.made_audit_after_refresh = _made_audit(database)
                 runs.barns_after_refresh = {slot: database.barns.find_one({"id": row["id"]})
                                             for slot, row in runs.barns.items()}
                 hands = Driver(app_client, cast.private_words())
@@ -409,8 +420,8 @@ def test_the_gate_covers_the_three_roles_named(gated):
 
 
 def _waiting(gated):
-    """The barn makers as a waiting report names them: (slot, cast key), in the order the barns are made."""
-    return [(slot, person.key) for slot, person in gated.runs.makers]
+    """The barn makers as a waiting report names them: (slot, the cast's role), in the order the barns are made."""
+    return [(slot, person.role) for slot, person in gated.runs.makers]
 
 
 def test_on_a_gated_target_the_seed_stops_cleanly_at_the_barns_creation_and_names_the_makers_who_wait(gated):
@@ -422,7 +433,7 @@ def test_on_a_gated_target_the_seed_stops_cleanly_at_the_barns_creation_and_name
     lines = first.report.lines()
     assert [line for line in lines if line.startswith(running.WAITING)]
     assert [line for line in lines if line.startswith("  the ")] == [
-        f"  the {slot} barn's maker: {key}" for slot, key in _waiting(gated)]
+        f"  the {slot} barn's maker: the cast's {role}" for slot, role in _waiting(gated)]
 
 
 def test_the_stopped_run_made_the_makers_accounts_and_wrote_nothing_past_the_barn_step(gated):
@@ -616,7 +627,12 @@ def test_a_refresh_keeps_the_barns_and_their_plans_and_makes_neither_again(gated
     assert refreshed.report.waiting == [] and refreshed.report.built == runs.resumed.report.built
     assert refreshed.makers == runs.resumed.makers
     assert refreshed.report.kept_first == {"account_memberships": 2, "account_subscriptions": 2,
-                                           "account_usage_limits": 2, "barns": 2, kept.COLLECTION: 2, "users": 2}
+                                           "account_usage_limits": 2, "audit_log": 4, "barns": 2,
+                                           kept.COLLECTION: 2, "users": 2}
+    # The record of how each kept barn was made, its creation and its plan's move onto it, stays with the barn.
+    assert [(barn, action) for barn, action, _, _ in runs.made_audit_before_refresh] == sorted(
+        (maker.barn_id, action) for maker in refreshed.makers.values() for action in kept.MADE_AUDIT)
+    assert runs.made_audit_after_refresh == runs.made_audit_before_refresh
     assert {slot: me.get("barn_id") for slot, me in runs.me.items()} == {
         slot: maker.barn_id for slot, maker in refreshed.makers.items()}
     for slot, barn in runs.barns.items():
@@ -653,6 +669,11 @@ def test_no_credential_appears_in_a_report_or_in_the_log(gated):
     for row in sheet["people"]:
         names |= {row[field] for field in ("display_name", "email", "phone") if row.get(field)}
     assert not [line for line in texts if any(name in line for name in names)]
+    # A person's key, and each part of their name, in any case: in the fixture a key is a first name.
+    words = set()
+    for row in sheet["people"]:
+        words |= {row["key"].lower()} | {part.lower() for part in row["display_name"].split() if len(part) >= 3}
+    assert not [line for line in texts if words & set(re.findall(r"[a-z0-9_]+", line.lower()))]
 
 
 def test_only_a_payment_required_refusal_of_a_barn_is_a_clean_stop_and_any_other_answer_but_201_fails():
@@ -685,6 +706,57 @@ def test_only_a_payment_required_refusal_of_a_barn_is_a_clean_stop_and_any_other
         with pytest.raises(StepFailed) as failed:
             people.open_barn(run, Session(Answer(status, body)), "a barn")
         assert (failed.value.method, failed.value.path, failed.value.status) == ("POST", "/barn-access/create", status)
+
+
+@pytest.mark.parametrize("word", ["pay", "MEN", "Ent", "requi", "red"])
+def test_the_clean_stop_reads_the_apps_own_code_whatever_words_the_run_keeps_out_of_what_it_shows(word):
+    """The run takes the cast's private words out of every answer it shows (a part of a name can sit inside the
+    app's code). The stop at the 402 is told by the code as the app gave it, so a cast whose names hold such a word
+    still stops cleanly; another refusal still fails, and shows the code with the word taken out."""
+    class Answer:
+        def __init__(self, status, body):
+            self.status_code, self._body = status, body
+
+        def json(self):
+            return self._body
+
+    class Session:
+        def __init__(self, answer):
+            self.answer = answer
+
+        def request(self, method, path, **kwargs):
+            return self.answer
+
+    run = SimpleNamespace(driver=Driver(None, (word,)), cast=SimpleNamespace(time_zone="America/New_York"))
+    assert people.open_barn(run, Session(Answer(402, {"detail": {"code": "payment_required"}})), "a barn") is None
+    with pytest.raises(StepFailed) as failed:
+        people.open_barn(run, Session(Answer(409, {"detail": {"code": "payment_required_elsewhere"}})), "a barn")
+    assert failed.value.status == 409 and word.lower() not in failed.value.code.lower()
+    assert f"({failed.value.code})" in str(failed.value)
+
+
+@pytest.mark.parametrize("status", [401, 503])
+def test_a_recorded_barn_maker_who_cannot_sign_in_stops_as_not_kept_and_another_failure_fails_the_step(
+        mongo_db, status):
+    """A barn maker the seed recorded signs in again, from the same inputs. Where the app refuses the sign-in
+    (the cast's address or the password setting changed since), no plain teardown helps: the run stops as for a
+    kept account that is not the cast's, which points at ``teardown --all``. Any other failure is the step's."""
+    kept.record_account(mongo_db, "first", "user-recorded")
+
+    class Hands:
+        def sign_in(self, key, email, password):
+            raise StepFailed("POST", "/auth/login", status, "a code")
+
+    run = SimpleNamespace(database=mongo_db, driver=Hands(), password=lambda key: "not-a-real-password")
+    person = SimpleNamespace(key="a_working_key", email="unused")
+    expected = people.NotKept if status == 401 else StepFailed
+    with pytest.raises(expected) as stopped:
+        people.barn_and_owner(run, "first", person, "a barn", "an address", "a role")
+    if status == 401:
+        assert stopped.value.slot == "first" and "cannot sign in" in str(stopped.value)
+    else:
+        assert stopped.value.status == 503
+    assert kept.makers(mongo_db) == {"first": kept.Maker("first", "user-recorded", None)}
 
 
 def test_only_that_function_signs_anyone_up_or_creates_a_barn():
