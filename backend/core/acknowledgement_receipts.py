@@ -43,8 +43,10 @@ class Refused(Exception):
     def __init__(self, status: int, code: str, message: str, **extra: Any):
         super().__init__(message)
         self.status, self.code, self.message, self.extra = status, code, message, extra
-        # A second offer that sent a missed notice says so to the route, which audits it as telling them; never shown.
+        # A second offer that sent a missed notice says so to the route, which audits it as telling them, with the
+        # version offered as its own fresh read found it; neither is ever shown.
         self.told_now = False
+        self.offered_version: Optional[int] = None
 
     def detail(self) -> Dict[str, Any]:
         return {"code": self.code, "message": self.message, **self.extra}
@@ -184,6 +186,7 @@ async def _already_offered(db, collection: str, request: Dict[str, Any], reader_
         told_now = await _tell_if_possible(db, collection, request=request, now=_now())
     refused = Refused(409, "acknowledgement_already_offered", "This acknowledgement has already been offered.")
     refused.told_now = told_now
+    refused.offered_version = (earlier.get("offered") or {}).get("version")
     raise refused
 
 

@@ -1157,6 +1157,8 @@ def test_a_second_offer_that_tells_them_is_audited_as_telling_them(run, monkeypa
 
     async def scenario(db, api):
         rid = await new_request(api)
+        template = await db.document_templates.find_one({"id": "tpl-ack"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER, created_by="mgr", expected_latest_version=1)
 
         async def broken(*_args, **_kwargs):
             raise RuntimeError("bell down")
@@ -1170,7 +1172,33 @@ def test_a_second_offer_that_tells_them_is_audited_as_telling_them(run, monkeypa
         assert (await offer(api, rid)).status_code == 409
         assert await db.audit_log.count_documents({"action": "document_request.acknowledgement_retold"}) == 1
         logged = await db.audit_log.find_one({"action": "document_request.acknowledgement_retold"}, {"_id": 0})
-        assert logged["metadata"]["version"] == 1   # as the retell route records it
+        assert logged["metadata"]["version"] == 2   # the version offered, as the retell route records it
         assert (await tell_again(api, rid)).status_code == 200
         assert await db.audit_log.count_documents({"action": "document_request.acknowledgement_retold"}) == 1
+    run(scenario)
+
+
+def test_a_second_offer_racing_the_first_records_the_version_it_finds(run, monkeypatch):
+    # Review 6: an offer whose own read came before another offer was written still audits the version offered.
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core import acknowledgement_receipts as ar
+    real_tell = ar._tell
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+
+        async def broken(*_args, **_kwargs):
+            raise RuntimeError("bell down")
+        monkeypatch.setattr(ar, "_tell", broken)
+        await offer(api, rid)
+        monkeypatch.setattr(ar, "_tell", real_tell)
+        stale = {k: v for k, v in (await db.document_requests.find_one({"id": rid}, {"_id": 0})).items()
+                 if k != "acknowledgement"}   # the read a press made before the first offer was written
+        with pytest.raises(ar.Refused) as refused:
+            await ar.offer(db, collection="document_requests", request=stale, user=PEOPLE["mgr"],
+                           reader_roles={"horse_owner", "parent", "rider"})
+        assert refused.value.code == "acknowledgement_already_offered"
+        assert (refused.value.told_now, refused.value.offered_version) == (True, 1)
+        assert refused.value.detail() == {"code": "acknowledgement_already_offered",
+                                          "message": "This acknowledgement has already been offered."}
     run(scenario)
