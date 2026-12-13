@@ -184,6 +184,9 @@ AUTHORITY: Mapping[str, Authority] = MappingProxyType({
     # FF-33-R001, Q33 on #1670: the settle step for a checkout each lookup bound, behind that lookup's own switch.
     "POST /api/admin/billing/invoices/{invoice_id}/checkout-settle": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-settle": _a("SA", eligible="PA BA"),
+    # FF-33-R001 PR 5 (Q4 on #1670): the release step on Stripe's complete negative answer, behind each lookup's switch.
+    "POST /api/admin/billing/invoices/{invoice_id}/checkout-release": _a("SA", eligible="PA BA"),
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-release": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/kyc/reminders/run": _a("SA BA"),
     "GET /api/admin/billing/barn-platform-fee": _a("SA PA BA AUD", section="billing"),
@@ -288,6 +291,8 @@ H3 = frozenset({
     "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup",  # FF-33-R001 PR 3, born enforced
     "POST /api/admin/billing/invoices/{invoice_id}/checkout-settle",  # FF-33-R001, Q33 on #1670: born enforced
     "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-settle",  # FF-33-R001, Q33: born enforced
+    "POST /api/admin/billing/invoices/{invoice_id}/checkout-release",  # FF-33-R001 PR 5, Q4 on #1670: born enforced
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-release",  # FF-33-R001 PR 5, Q4: born enforced
     "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back",
     "POST /api/admin/provider-invoices/run",
     "POST /api/admin/billing/trainer-package-purchases/{purchase_id}/resync",

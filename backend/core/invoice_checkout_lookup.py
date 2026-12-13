@@ -34,12 +34,13 @@ sets its fields in memory before they are recorded, and that result is lost
 with the request, so a bind keeps the invoice's stored guard fields; the guard
 runs again on the next payment action. Every other
 answer is reported and the invoice stays held. A complete negative answer does
-not release the hold: that is a later PR (plan #1670, Q4).
+not release the hold here: the checkout release step does (FF-33-R001 PR 5, Q4 on
+#1670; core/checkout_release.py), reading Stripe again.
 
 A session Stripe expired more than RESEND_WINDOW ago is not bound (Q32): a bind's
 only exit is the session's expiry event, and Stripe resends an event for 30 days
 at most, so it is recorded as EXPIRED_PAST_RESEND and the claim stays
-processing, where the release acts. One expired more recently is bound, and its
+processing, where the checkout release step acts. One expired more recently is bound, and its
 next step names when the 30 days end, as does a lookup again (from its row). An
 expired session with no readable expiry time is answered 502, as an unreadable
 Stripe is, before anything is written.
@@ -86,6 +87,10 @@ INCOMPLETE = "incomplete"
 QUOTE_CHANGED = "quote_changed"
 EXPIRED_PAST_RESEND = "expired_past_resend"
 
+# FF-33-R001 PR 5 (Q4 on #1670): what releases a hold no event can finish (core/checkout_release.py). Each answer that
+# said the release was not available yet names it.
+RELEASE_STEP = "the checkout release step (FF-33-R001 PR 5, Q4 on #1670)"
+
 EVENTS = "barn_invoice_billing_events"
 LEDGER_ACTION = "invoice.checkout_lookup"
 CHANGED_DURING_READ = "changed_during_read"
@@ -93,7 +98,7 @@ AUDIT_ACTION = "admin.billing.invoice.checkout_lookup"
 
 NEXT_STEP = {
     NOT_FOUND: ("Stripe has no Checkout Session for this attempt in the window read. The invoice stays held; "
-                "releasing it is not available yet."),
+                f"release it with {RELEASE_STEP}, which reads Stripe again."),
     MISMATCH: ("Stripe has a Checkout Session for this invoice whose amount, currency, mode or recipient differs from "
                "the attempt. Nothing was bound and the invoice stays held; review the session in Stripe."),
     AMBIGUOUS: ("Stripe has more than one Checkout Session for this invoice in the attempt's window. Nothing was bound "
@@ -106,7 +111,7 @@ NEXT_STEP = {
     EXPIRED_PAST_RESEND: ("Stripe expired this attempt's Checkout Session unpaid more than 30 days ago. Stripe resends "
                           "an event for 30 days at most (with `stripe events resend`), so binding the session would "
                           "leave the invoice held with no way out. Nothing was bound and the invoice stays held: an "
-                          "attempt this old needs the release, which is not available yet."),
+                          f"attempt this old needs the release: {RELEASE_STEP}."),
 }
 
 
@@ -127,21 +132,23 @@ def refusal(invoice: Dict[str, Any]) -> Optional[str]:
     if command.get("kind") != "checkout":
         return "This invoice is held by another change, not a checkout; there is nothing to look up."
     if command.get("session_id"):
-        return "This checkout already has its Stripe session recorded; its own webhooks finish it."
+        return ("This checkout already has its Stripe session recorded; its own webhooks finish it. If Stripe has "
+                "expired it unpaid and its expiry event can no longer be resent, release the invoice with "
+                f"{RELEASE_STEP}.")
     if command.get("state") != "processing":
         return "This checkout is not waiting on a lost Stripe reply; there is nothing to look up."
     return None
 
 
-def half_written(invoice: Dict[str, Any], elsewhere: Iterable[str]) -> Optional[str]:
+def half_written(invoice: Dict[str, Any], elsewhere: Iterable[str], *, step: str = "This lookup") -> Optional[str]:
     """Why a session on the invoice stops the lookup, or None. A session an earlier attempt recorded
     stays on the invoice after some endings (a returned bank transfer releases the claim and keeps it),
     and a new checkout is then allowed; any other session there is this attempt's own, written by a
-    checkout that stopped between its two writes."""
+    checkout that stopped between its two writes. `step` names what was asked (the checkout release step asks too)."""
     recorded = invoice.get("stripe_checkout_session_id")
     if recorded and recorded not in set(elsewhere):
         return ("This invoice records a Stripe session that its checkout claim does not: the checkout stopped between "
-                "its two writes, so no webhook can finish it. This lookup does not cover that; it needs manual "
+                f"its two writes, so no webhook can finish it. {step} does not cover that; it needs manual "
                 "reconciliation.")
     return None
 
@@ -431,13 +438,20 @@ async def note_audit(db, lookup_id: str, recorded: Optional[bool], *, action: st
 
 RESEND_LIMIT = (" Stripe resends an event from its Dashboard for 15 days after the event was created, and with "
                 "`stripe events resend` for 30; an older event cannot be resent.")
-# What follows the limits where nothing else can finish the attempt: an expired session, whose release is not built
-# (FF-33-R001 PR 5). Where the session may be paid, the settle step follows instead (the review of the settle PR: an
+# What follows the limits where no event can finish the attempt any more: for an expired session, the checkout release
+# step (FF-33-R001 PR 5). Where the session may be paid, the settle step follows instead (the review of the settle PR: an
 # answer never says both).
-STAYS_HELD = " The invoice then stays held."
+RELEASE_PAST_LIMIT = f" Past that, release the invoice with {RELEASE_STEP}."
+# The settle step's answer for a checkout its own events ended, an expiry or a returned bank transfer, whose release of
+# the claim has not finished (`checkout_settle.RELEASING`): what follows the limits for each.
+RELEASING_PAST_LIMIT = (" If it was a returned bank transfer, the invoice then stays held. If it was an expiry, release "
+                        f"the invoice with {RELEASE_STEP}.")
 # And beside the settle step for a session not paid at the bind, what else it can have become (the second review of
-# the settle PR): an expiry or a returned bank transfer whose event can no longer be resent leaves the invoice held.
-UNPAID_PAST_LIMIT = " If it expired or was returned instead, and that event can no longer be resent, the invoice stays held."
+# the settle PR): an expiry whose event can no longer be resent needs the release step, and a returned bank transfer's
+# leaves the invoice held.
+UNPAID_PAST_LIMIT = (" If it expired instead, and that event can no longer be resent, release the invoice with "
+                     f"{RELEASE_STEP}; if it was returned instead, and that event can no longer be resent, the invoice "
+                     "stays held.")
 # A session complete but unpaid is a bank transfer: it settles or is returned, and cannot expire (the third review).
 RETURNED_PAST_LIMIT = " If it was returned instead, and that event can no longer be resent, the invoice stays held."
 
@@ -539,7 +553,7 @@ def already_bound(row: Dict[str, Any], resend: Optional[List[Dict[str, Any]]]) -
                           # since returned (CodeRabbit on #1783).
                           + (SETTLE_STEP if paid else SETTLE_STEP_IF_PAID
                              + (RETURNED_PAST_LIMIT if status == "complete" else UNPAID_PAST_LIMIT)
-                             if status != "expired" else STAYS_HELD)
+                             if status != "expired" else RELEASE_PAST_LIMIT)
                           + resend_deadline(status, row.get("session_expires_at")))}
 
 
@@ -589,7 +603,7 @@ def bound_next_step(session: Dict[str, Any], resend: Optional[List[Dict[str, Any
         settle = SETTLE_STEP_IF_PAID + (RETURNED_PAST_LIMIT if bank_transfer else UNPAID_PAST_LIMIT)
     else:
         settle = ""
-    text += (RESEND_LIMIT + (settle or STAYS_HELD)) if asks else settle
+    text += (RESEND_LIMIT + (settle or RELEASE_PAST_LIMIT)) if asks else settle
     return text + resend_deadline(status, expires)
 
 
