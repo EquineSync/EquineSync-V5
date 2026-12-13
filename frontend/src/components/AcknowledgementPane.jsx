@@ -9,6 +9,8 @@ const WORDS = {
   offered: version => `Offered to you in the app (version ${version}). Read it, then accept or refuse it.`,
   accepted: version => `You accepted version ${version} in the app. This isn't a legal signature.`,
   refused: version => `You refused version ${version} in the app.`,
+  // Answered elsewhere, and neither its own record nor the list could be read again: never "offered" with no way to answer.
+  elsewhere: () => "You've already answered this acknowledgement. Refresh to see your answer.",
 };
 
 function refusalText(err) {
@@ -31,8 +33,9 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   const statusLine = useRef(null);
   const reasonBox = useRef(null);
   const refuseButton = useRef(null);
-  // This person's own answer, once given here, says where it stands even before (or without) the list reloading.
-  const state = ANSWERED[text?.receipt?.decision] || ack.state;
+  // This person's own answer, once given here, says where it stands even before (or without) the list reloading. An
+  // answer known only to have been given elsewhere gives way to the list's, once the list has it.
+  const state = ANSWERED[text?.receipt?.decision] || (text?.receipt && ack.state === "offered" ? "elsewhere" : ack.state);
   const url = `/owner-portal/documents/${encodeURIComponent(doc.id)}/acknowledgement`;
   // FF-30-R004: a card listed from another of this person's barns names it; the server checks the membership.
   const scope = doc.barn_id ? { params: { barn_id: doc.barn_id } } : null;

@@ -62,13 +62,15 @@ async def _adult(db, request: Dict[str, Any]) -> bool:
 async def _role_here(db, request: Dict[str, Any]) -> Optional[str]:
     """The person's role in the request's own barn, as the barn switcher reads it (core/active_barn.barns_for): their
     home role there, or an active facility membership's. None when they aren't a member of that barn, or their account
-    isn't current (suspended, ended, pending or rejected), so they couldn't sign in to answer it."""
+    isn't current (suspended, ended, pending or rejected), so they couldn't sign in to answer it. A row with no barn
+    stored is read in the barn it signs in to (core/tenancy.resolve_barn_id, as get_current_user reads it)."""
     from core.account_memberships import principal_is_current
     from core.active_barn import barns_for
+    from core.tenancy import resolve_barn_id
     subject = await db.users.find_one({"id": request["subject_user_id"]}, {"_id": 0, "password_hash": 0})
     if not principal_is_current(subject):
         return None
-    for entry in await barns_for(db, subject):
+    for entry in await barns_for(db, {**subject, "barn_id": resolve_barn_id(subject)}):
         if entry.get("barn_id") == request["barn_id"]:
             return entry.get("role")
     return None

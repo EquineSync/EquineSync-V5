@@ -441,3 +441,18 @@ def test_an_account_that_cant_sign_in_is_never_offered_one(run, monkeypatch):
         assert "acknowledgement" not in await db.document_requests.find_one({"id": rid}, {"_id": 0})
         assert await db.notifications.count_documents({}) == 0
     run(scenario)
+
+
+@pytest.mark.parametrize("stored", [{}, {"barn_id": ""}, {"barn_id": None}])
+def test_a_legacy_account_with_no_barn_stored_is_read_in_the_primary_barn(run, stored):
+    """A users row with no barn stored signs in to the primary barn (core/tenancy.resolve_barn_id, as get_current_user
+    reads it), so that is where it can open My Documents and answer: its home role counts there, as it would anywhere."""
+    from core import acknowledgement_receipts as receipts
+    from core.tenancy import PRIMARY_BARN_ID
+
+    async def scenario(db, api):
+        await db.users.insert_one({"id": "legacy", "role": "horse_owner", "full_name": "Lee Legacy", "email": "l@example.test",
+                                   "account_status": "active", "minor_status": "adult", **stored})
+        assert await receipts._role_here(db, {"subject_user_id": "legacy", "barn_id": PRIMARY_BARN_ID}) == "horse_owner"
+        assert await receipts._role_here(db, {"subject_user_id": "legacy", "barn_id": BARN}) is None
+    run(scenario)

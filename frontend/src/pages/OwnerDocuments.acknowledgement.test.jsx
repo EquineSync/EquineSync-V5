@@ -167,4 +167,36 @@ test("answered elsewhere and the list can't be refreshed: it reads its own answe
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
   expect(within(card()).getByText("You refused version 1 in the app.")).toHaveFocus();
   expect(screen.queryByRole("button", { name: "I accept this acknowledgement" })).toBeNull();
+  expect(screen.getByText("Your documents couldn't be refreshed, so they may be out of date.")).toBeInTheDocument();
+});
+
+// Review 4: with its own record and the list both unreadable, it never says it is still offered with no way to answer.
+test("answered elsewhere and nothing can be read again: it says it was already answered, never still offered", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "acknowledgement_already_decided",
+    message: "You've already responded to this acknowledgement." } } } });
+  api.get.mockImplementation(() => Promise.reject(new Error("Network Error")));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(within(card()).getByText("You've already answered this acknowledgement. Refresh to see your answer."))
+    .toHaveFocus();
+  expect(within(card()).queryByText(/Offered to you in the app/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "I accept this acknowledgement" })).toBeNull();
+  expect(screen.getByText("You've already responded to this acknowledgement.")).toBeInTheDocument();
+  expect(screen.getByText("Your documents couldn't be refreshed, so they may be out of date.")).toBeInTheDocument();
+});
+
+test("answered elsewhere, its own record unreadable but the list reloaded: the list's answer is shown", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "acknowledgement_already_decided",
+    message: "You've already responded to this acknowledgement." } } } });
+  listed = [doc("accepted")];
+  api.get.mockImplementation(url => url === "/owner-portal/documents"
+    ? Promise.resolve({ data: { documents: listed, live_signing_enabled: false } }) : Promise.reject(new Error("Network Error")));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
+  expect(within(card()).queryByText(/already answered/)).toBeNull();
 });
