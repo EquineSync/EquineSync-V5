@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import AdminTestimonialConsents, { TestimonialConsentsEntry, requestBody } from "./AdminTestimonialConsents";
 import AdminReports from "./AdminReports";
 import { api } from "../../lib/api";
+import { READ_NOT_SHOWN } from "../../lib/adminErrorText";
 import { sealRecovery } from "../../lib/recoveryLifecycle";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -577,6 +578,26 @@ describe("recording a request", () => {
     expect(await screen.findByTestId("admin-testimonial-consents-form-notice")).toHaveTextContent(NOTICE);
     await waitFor(() => expect(reads()).toHaveLength(before + 1));
     expect(reads().at(-1)[1].params).toEqual({ status: "requested" });
+  });
+  // The person search reads /admin/portal/users, which is refused when its access row cannot be saved
+  // (core/audit_policy.py). That refusal's detail is an object; the search draws the read's own words for it.
+  test("the person search draws a refused audit record, a list and a string each as a line", async () => {
+    const refuse = (detail, status) => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data: { detail } } });
+    const search = async (detail, status) => {
+      serve({ [ROUTE]: { items: [] }, "/admin/portal/users": refuse(detail, status) });
+      fireEvent.change(screen.getByTestId("admin-testimonial-consents-search"), { target: { value: "ada" } });
+      fireEvent.click(screen.getByTestId("admin-testimonial-consents-search-submit"));
+      await waitFor(() => expect(screen.getByTestId("admin-testimonial-consents-form-notice")).toBeInTheDocument());
+      return screen.getByTestId("admin-testimonial-consents-form-notice");
+    };
+    serve({ [ROUTE]: { items: [] } });
+    page();
+    fireEvent.click(await screen.findByTestId("admin-testimonial-consents-new"));
+    const audit = { code: "audit_unavailable", message: "The audit store did not confirm this action's record, so it was not performed." };
+    expect(await search(audit, 503)).toHaveTextContent(READ_NOT_SHOWN);
+    expect(document.body.textContent).not.toMatch(/not performed|\[object Object\]/);
+    expect(await search([{ loc: ["query", "q"], msg: "too long", type: "value_error" }], 422)).toHaveTextContent("People could not be searched.");
+    expect(await search("Platform admin role required.", 403)).toHaveTextContent("Platform admin role required.");
   });
 });
 

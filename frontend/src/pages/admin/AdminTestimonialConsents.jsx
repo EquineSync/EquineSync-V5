@@ -19,6 +19,7 @@ import { activeBarn, api, fmtDate, fmtDateTime } from "../../lib/api";
 import { getPlatformRole } from "../../lib/permissions";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
+import { adminReadError } from "../../lib/adminErrorText";
 import { localInvoiceDate as localDay } from "../../lib/invoiceLocalDate";
 import { CHANNEL_LABEL, MEDIUM_LABEL, STATUS_LABEL, detailOf, incentiveWords, named, unclearAnswer } from "../../lib/testimonialConsents";
 
@@ -269,7 +270,7 @@ function RequestForm({ capture, requestConfig, onClose, onChanged, onUnclear }) 
       const { data } = await api.get("/admin/portal/users", { ...requestConfig, params: { q: query.trim(), limit: 10 } });
       if (current()) setFound(Array.isArray(data?.items) ? data.items : []);
     } catch (error) {
-      if (current()) setNotice(detailOf(error, "People could not be searched."));
+      if (current()) setNotice(adminReadError(error, "People could not be searched."));
     }
   };
 
