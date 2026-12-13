@@ -4,7 +4,7 @@ import { StatusPill } from "../../components/Primitives";
 import { ConfirmStep, FIELD, LinksEditor, TextStep, cleanLinks } from "./DisputeFields";
 import {
   GONE, KIND_LABEL, OPEN, OUTCOME_STATE, RESOLUTION, ROUTE, TREATMENT, TREATMENT_STATE, dollars, linkLabel, nextWords,
-  UNRECORDED, errorInPlaceOfAnswer, refusal, stageOf, statusOf, stepWords, treatmentBlocked, when,
+  UNRECORDED, errorInPlaceOfAnswer, refusal, sentence, stageOf, statusOf, stepWords, treatmentBlocked, when,
 } from "./disputeWords";
 
 // FF-27-R008: one dispute case, with the steps this reader may take at its status.
@@ -432,17 +432,24 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
     } catch (error) {
       if (!current()) return false;
       const status = error?.response?.status;
-      if (status === 409 || !error?.response || errorInPlaceOfAnswer(error)) {
-        // The case moved, the answer was lost, or an error came back in its place: the server's own read is what is
-        // true now, and that read's answer decides the words. A case that left the list (GONE) has no row to say
-        // anything under. The stamp is taken now, before the read: a list read sent from here on reads the case as
-        // it stands after this answer.
+      const refusedHere = status === 409 || status === 404;
+      if (refusedHere || !error?.response || errorInPlaceOfAnswer(error)) {
+        // The case moved, the server no longer finds it for this reader (404), the answer was lost, or an error came
+        // back in its place: the server's own read is what is true now, and that read's answer decides the words. A
+        // case that left the list (GONE: the read was answered 404, so this reader is no party to it) has no row to
+        // say anything under. The stamp is taken now, before the read: a list read sent from here on reads the case
+        // as it stands after this answer.
         const since = disputes.stamp();
         const fresh = await disputes.refresh(row.id);
         if (current() && fresh !== GONE) {
-          setForm(null);
-          const first = status === 409 ? refusal(error, "The case changed.") : error?.response ? ERRORED : UNKNOWN;
-          const read = `${first} ${status === 409 ? "The case was read again; this is where it stands now." : "The case was read again; check it before trying again."}`;
+          // What was typed stays in its open form unless the case is known to have moved: a 409 says so, and so does
+          // a read that brings a higher version, since every write raises it (the step's own, when its answer was
+          // lost, or someone else's). The same version means this step was not recorded.
+          if (status === 409 || (fresh && fresh.version > row.version)) setForm(null);
+          const first = status === 409 ? refusal(error, "The case changed.")
+            : status === 404 ? sentence(refusal(error, "The case was not found."))
+              : error?.response ? ERRORED : UNKNOWN;
+          const read = `${first} ${refusedHere ? "The case was read again; this is where it stands now." : "The case was read again; check it before trying again."}`;
           // onceRead: what this notice becomes if the list is read afresh later (useDisputes.load). If a list read
           // sent since the stamp is already in place, the case has been read again and the notice says so now.
           said = fresh || disputes.readSince(since) ? { ok: false, text: read }

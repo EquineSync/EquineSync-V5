@@ -141,6 +141,10 @@ export function refusal(error, fallback) {
   return fallback;
 }
 
+// Words that end as a sentence, for joining to a second one: the server's 404 sentences ("Case not found") carry no
+// full stop.
+export const sentence = (words) => (/[.!?]$/.test(words.trim()) ? words.trim() : `${words.trim()}.`);
+
 // An error in place of an answer: the app server's own failure (500, plain text) or a gateway's page (502, 504). It
 // does not say whether a write was recorded. A 5xx that carries the server's own sentence is not this: it is shown in
 // those words. One reaches a write through lib/api: a write answered 401 is sent again after a session refresh, and

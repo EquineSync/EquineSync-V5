@@ -146,7 +146,7 @@ test.each([
   [409, "The provider's account is not a current provider account."],
   [404, "Version not found"],
   [404, "Listing not found"],
-])("a decision refused because things changed (%i %s) clears the answer and reads the queue again", async (status, detail) => {
+])("a decision refused because things changed (%i %s) reads the queue again, and keeps the answer while the version is still listed", async (status, detail) => {
   api.post.mockRejectedValueOnce({ response: { status, data: { detail } } });
   show();
   await openRow();
@@ -155,7 +155,7 @@ test.each([
   fireEvent.click(screen.getByTestId("admin-directory-decision-save"));
   expect(await screen.findByTestId("admin-directory-decision-notice")).toHaveTextContent(`${detail} The queue was read again.`);
   await waitFor(() => expect(queueReads()).toBe(2));
-  expect(screen.getByLabelText("Reason (the provider sees this)")).toHaveValue("");
+  expect(screen.getByLabelText("Reason (the provider sees this)")).toHaveValue("Fine.");
 });
 
 test.each([

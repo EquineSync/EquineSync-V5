@@ -8,7 +8,9 @@ import { GONE, LIST_LIMIT, ROUTE, isServed } from "./disputeWords";
 // shows, and nothing is sent, until it has answered 200 with a list. A refusal
 // (402, 403, 404) hides it again; a failed first load says nothing about the
 // switch, so it stays hidden; a failed reload after a good one says so.
-const HIDDEN = { available: false, items: [], kinds: null, failed: false };
+// listRead: the number of the latest list read that is in place (0: none). A screen that took a stamp at some moment
+// compares the two to say, as it draws, whether the list has been read since.
+const HIDDEN = { available: false, items: [], kinds: null, failed: false, listRead: 0 };
 // Every write to a case raises its version (core/dispute_cases._act, core/invoice_disputes), so of two reads of one
 // case the higher version is the newer, whichever answered last.
 const newerThan = (shown, row) => Boolean(shown) && shown.version > row.version;
@@ -55,7 +57,7 @@ export default function useDisputes() {
           .map((row) => (newerThan(shown.get(row.id), row) ? shown.get(row.id) : row));
         const brought = new Set(rows.map((row) => row.id));
         const kept = before.items.filter((item) => !brought.has(item.id) && placed.current[item.id] >= sent);
-        return { available: true, items: [...kept, ...rows], failed: false, kinds };
+        return { available: true, items: [...kept, ...rows], failed: false, kinds, listRead: sent };
       });
       // The list is every case as the server had it at some moment after this read was sent. A notice that said its
       // case could not be read again carries the words for once it has been (onceRead) and the count of list reads
