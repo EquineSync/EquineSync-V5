@@ -241,11 +241,38 @@ def test_ae3_a_store_that_does_not_acknowledge_turns_every_fail_closed_read_into
     assert store.actions.count(ACCESS_ACTION) == 19   # the 404 tried no access row
 
 
+@pytest.fixture
+def editor_source_targets(actor):
+    facility_id = uuid.uuid4().hex
+    actor.db.barns.insert_one({
+        "id": facility_id, "name": "G1b review barn", "contact_email": "g1b-barn@example.com",
+        "population": "customer",
+    })
+    user_id = uuid.uuid4().hex
+    actor.db.users.insert_one({
+        "id": user_id, "full_name": "G1b review user", "email": f"g1b-{user_id}@example.com",
+        "role": "horse_owner", "barn_id": facility_id,
+    })
+    return {"facility": facility_id, "user": user_id, "ticket": actor.ids["{ticket_ref}"]}
+
+
+@pytest.mark.parametrize(
+    ("adapter", "target", "field", "expected"),
+    [
+        ("admin_facility_editor", "facility", "contact_email", "g1b-barn@example.com"),
+        ("admin_facility_status_editor", "facility", "name", "G1b review barn"),
+        ("admin_support_editor", "ticket", "subject", "P01-E2 ticket"),
+        ("admin_user_action_editor", "user", "full_name", "G1b review user"),
+    ],
+    ids=["facility", "facility-status", "support", "user-action"],
+)
 @pytest.mark.parametrize("store_down", [False, True], ids=["acknowledged", "audit-outage"])
-def test_g1b_support_editor_source_requires_acknowledged_access(actor, monkeypatch, store_down):
-    path = "/api/editor-sources/admin_support_editor"
-    ticket_ref = actor.ids["{ticket_ref}"]
-    params = {"subject_id": ticket_ref, "review": "true"}
+def test_g1b_editor_source_requires_acknowledged_access(
+    actor, editor_source_targets, monkeypatch, adapter, target, field, expected, store_down,
+):
+    path = f"/api/editor-sources/{adapter}"
+    subject_id = editor_source_targets[target]
+    params = {"subject_id": subject_id, "review": "true"}
     if store_down:
         store = _Refusing()
         monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
@@ -263,7 +290,7 @@ def test_g1b_support_editor_source_requires_acknowledged_access(actor, monkeypat
     assert response.status_code == 200
     body = response.json()
     assert body["source_version"]
-    assert body["review"][0]["values"]["subject"] == "P01-E2 ticket"
+    assert body["review"][0]["values"][field] == expected
     assert len(rows) == 1
     row = rows[0]
     assert row["barn_id"] == audit.PLATFORM_AUDIT_BARN_ID
@@ -276,8 +303,8 @@ def test_g1b_support_editor_source_requires_acknowledged_access(actor, monkeypat
         "query_keys_total": 2,
         "required": True,
     }
-    assert ticket_ref not in str(row)
-    assert "P01-E2 ticket" not in str(row)
+    assert subject_id not in str(row)
+    assert expected not in str(row)
 
 
 def test_ae3b_a_read_that_is_not_fail_closed_still_answers_when_the_store_is_down(actor, monkeypatch):
