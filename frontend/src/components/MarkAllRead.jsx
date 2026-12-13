@@ -13,7 +13,8 @@ export const NOT_HERE = "Messages can't be marked as read from this account here
 // `show`: whether the list has something to mark; the button is drawn only then (and only with `asOf`, when that list was
 // read), and what was said stays either way. `onMarked` reads the list again once the mark is kept. `focusAfter`: where
 // focus goes if the button had it and is then taken away (the list emptied).
-// `settled`: the list has finished reading (a reload that briefly empties it never takes a standing failure away).
+// `settled`: the list has read successfully (a reload that briefly empties it, or a read that fails, never takes a
+// standing failure away).
 export default function MarkAllRead({ request, show, asOf, onMarked, focusAfter, settled = true }) {
   const offered = Boolean(show && asOf);
   const [state, setState] = useState("idle");
@@ -41,7 +42,9 @@ export default function MarkAllRead({ request, show, asOf, onMarked, focusAfter,
     } catch (err) {
       const status = err?.response?.status;
       if (!live.current) return;
-      if (nothingToMark.current) setState("idle");
+      // Refused on its way back (another session or barn took over, lib/api): whether it was kept isn't known, so
+      // nothing is said of it; the page asks for the session to be confirmed (review 6).
+      if (err?.refusedOnReturn || nothingToMark.current) setState("idle");
       else setState(status === 404 ? "unavailable" : [403, 409].includes(status) ? "not_here" : "failed");
     } finally {
       busy.current = false;

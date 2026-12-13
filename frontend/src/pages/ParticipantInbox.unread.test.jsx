@@ -284,3 +284,16 @@ test("a mark that fails after a finished read left nothing to mark says nothing"
   await act(async () => { fail({ response: { status: 503 } }); });
   expect(screen.queryByText("Messages couldn't be marked as read. Try again.")).toBeNull();
 });
+
+test("a failure already said stays through a list read that fails", async () => {
+  listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto()], next_cursor: null, unread_as_of: "2026-12-13T15:00:00.000000+00:00" };
+  mount("/messaging/unread", "unread");
+  await screen.findByText("Plan");
+  api.post.mockRejectedValue({ response: { status: 503 } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
+  await screen.findByText("Messages couldn't be marked as read. Try again.");
+  api.get.mockImplementation(url => (url === "/messages/inbox" ? Promise.reject({ response: { status: 503 } }) : Promise.resolve({ data: {} })));
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByRole("button", { name: "Retry Messages" });
+  expect(screen.getByText("Messages couldn't be marked as read. Try again.")).toBeInTheDocument();
+});

@@ -168,3 +168,14 @@ test("a failure that lands while the list is still reading is said", async () =>
   await act(async () => { fail({ response: { status: 503 } }); });
   expect(screen.getByRole("alert")).toHaveTextContent("Messages couldn't be marked as read. Try again.");
 });
+
+// Review 6: an answer refused on its way back (another session took over) may or may not have been kept, so nothing is
+// said of it; the page's own notice asks for the session to be confirmed.
+test("an answer the session refused on its way back says nothing", async () => {
+  api.post.mockRejectedValue(Object.assign(new Error("earlier session"), { refusedOnReturn: true }));
+  render(<Page />);
+  fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Mark all as read" })).not.toHaveAttribute("aria-disabled"));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText("Everything sent to you so far is marked as read.")).toBeNull();
+});
