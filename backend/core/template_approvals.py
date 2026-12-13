@@ -11,7 +11,7 @@ with that writer.
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
 
@@ -34,7 +34,15 @@ def state(template: Dict[str, Any]) -> Dict[str, str]:
     return dict(NOT_APPROVED)
 
 
+def refusal(template: Optional[Dict[str, Any]], *, refused: str) -> Optional[Dict[str, str]]:
+    """Why nothing may be issued from this template (None when it may be). A missing template is not approved."""
+    if enabled() and state(template or {})["state"] == CODE:
+        return {"code": CODE, "dependency": DEPENDENCY, "message": f"{refused} {WAITS}"}
+    return None
+
+
 def require(template: Dict[str, Any], *, refused: str) -> None:
     """Refuse issuing from a template that isn't approved, naming what issuing waits on. Writes nothing."""
-    if enabled() and state(template)["state"] == CODE:
-        raise HTTPException(status_code=409, detail={"code": CODE, "dependency": DEPENDENCY, "message": f"{refused} {WAITS}"})
+    detail = refusal(template, refused=refused)
+    if detail:
+        raise HTTPException(status_code=409, detail=detail)

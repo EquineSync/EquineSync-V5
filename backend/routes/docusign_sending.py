@@ -77,14 +77,23 @@ def _refusal(refused) -> Dict[str, Any]:
 
 
 async def _earlier_attempts(db, doc) -> bool:
-    """Whether an earlier attempt for this request, or for one of its guardian copies, may have created an envelope
-    that a send looks for (docusign_envelopes.send keeps such attempts in ``uncertain``)."""
+    """Whether an earlier send may have left something a send still finds and records: an attempt for this request,
+    or for one of its guardian copies, that may have created an envelope (docusign_envelopes.send keeps those in
+    ``uncertain``), or a guardian copy that went but that the request doesn't record yet (guardian_envelopes.fan_out
+    catches the request up)."""
     from core import guardian_envelopes as fanout
     if (doc.get(envelopes.SEND_FIELD) or {}).get("uncertain"):
         return True
-    return bool(await db[DOCUMENT_REQUESTS_COLLECTION].count_documents(
-        {fanout.PARENT_FIELD: doc["id"], "barn_id": doc["barn_id"], "provider_envelope_id": None,
-         f"{envelopes.SEND_FIELD}.uncertain.0": {"$exists": True}}, limit=1))
+    recorded = {str(g) for g in (doc.get(fanout.FANOUT_FIELD) or {}).get("sent_user_ids") or []}
+    copies = db[DOCUMENT_REQUESTS_COLLECTION].find(
+        {fanout.PARENT_FIELD: doc["id"], "barn_id": doc["barn_id"],
+         "$or": [{"provider_envelope_id": None, f"{envelopes.SEND_FIELD}.uncertain.0": {"$exists": True}},
+                 {"provider_envelope_id": {"$ne": None}}]},
+        {"_id": 0, "provider_envelope_id": 1, "guardian_user_id": 1})
+    async for copy in copies:
+        if not copy.get("provider_envelope_id") or str(copy.get("guardian_user_id")) not in recorded:
+            return True
+    return False
 
 
 async def boarding_issue_signers(db, doc, user, barn_id, requested_counter):
@@ -153,16 +162,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
         new_envelope_refused = None
         if template_approvals.enabled():
             # FF-30-R001 PR A: nothing is issued from a template that isn't approved, and the refusal writes nothing.
-            # An envelope an earlier attempt may have made (a send DocuSign never confirmed, a boarding check) is
-            # still looked for and recorded, but no new one is created (docusign_envelopes.send).
-            try:
+            # What an earlier send may have left (an envelope DocuSign never confirmed, a boarding check, a guardian
+            # copy the request doesn't record yet) is still found and recorded, but nothing new is created
+            # (docusign_envelopes.send, guardian_envelopes.fan_out). Finding needs no template, so it isn't required.
+            if body.boarding_recovery_only or await _earlier_attempts(db, doc):
+                from core.document_workflows import DOCUMENT_TEMPLATES_COLLECTION
+                template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one(
+                    {"id": doc["template_id"], "barn_id": doc["barn_id"]}, {"_id": 0})
+                refused = template_approvals.refusal(template, refused=template_approvals.SEND)
+                if refused:
+                    new_envelope_refused = envelopes.SendRefused(409, refused["code"], refused["message"])
+            else:
                 template_approvals.require(await _load_template_or_404(db, user, doc["template_id"]),
                                            refused=template_approvals.SEND)
-            except HTTPException as refused:
-                if not body.boarding_recovery_only and not await _earlier_attempts(db, doc):
-                    raise
-                new_envelope_refused = envelopes.SendRefused(refused.status_code, refused.detail["code"],
-                                                             refused.detail["message"])
         barn_id = resolve_barn_id(user)
 
         async def agreement_text():
@@ -305,9 +317,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         retry_sent_nothing = bool(outcome.get("sent_nothing_new"))
         if not outcome["sent"] or retry_sent_nothing:
             errors = list(outcome.get("errors", {}).values())
-            if new_envelope_refused is not None and all(e is new_envelope_refused for e in errors):
+            if new_envelope_refused is not None:
                 # FF-30-R001 PR A: nothing earlier was found, and nothing new may be sent: say why, not "try again".
-                raise HTTPException(status_code=new_envelope_refused.status, detail=_refusal(new_envelope_refused))
+                # Any other failure (a lookup that couldn't be made, a copy still being sent) is said first.
+                others = [e for e in errors if e is not new_envelope_refused]
+                if not others:
+                    raise HTTPException(status_code=new_envelope_refused.status, detail=_refusal(new_envelope_refused))
+                errors = others
             first = next((e for e in errors if e.provider_error), errors[0] if errors else None)
             code = first.code if first else next(iter(outcome["refused"].values()), "not_sent")
             detail = {"code": code, "message": (first.message if first and code == "send_in_progress" else

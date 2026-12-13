@@ -243,10 +243,12 @@ def test_switched_on_a_guardian_copy_is_looked_for_but_no_new_copy_is_made(run, 
         await unconfirmed_send(db, api, ds, monkeypatch)
         assert await db.document_requests.count_documents({fanout.PARENT_FIELD: "req-1"}) == 1
         await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        before = await db.document_requests.find({}, {"_id": 0}).sort("id", 1).to_list(None)
         r = await send(api)
         assert r.status_code == 409 and r.json()["detail"] == SEND_REFUSED, r.text
         assert len(ds.created) == 1 and len(ds.lookups) == 1               # mom's copy looked for; nothing created
-        assert await db.document_requests.count_documents({fanout.PARENT_FIELD: "req-1"}) == 1   # no copy made for dad
+        # No copy made for dad, and mom's copy and the request are as they were.
+        assert await db.document_requests.find({}, {"_id": 0}).sort("id", 1).to_list(None) == before
     run(scenario)
 
 
@@ -274,4 +276,66 @@ def test_switched_on_a_minors_request_is_refused_before_the_guardian_check_recor
         assert r.status_code == 409 and r.json()["detail"] == CREATE_REFUSED, r.text
         assert await db.audit_log.count_documents({}) == 0
         assert await db.document_requests.count_documents({}) == 0
+    run(scenario)
+
+
+def test_switched_on_a_retry_whose_template_is_gone_says_not_found(run, ds, monkeypatch):  # noqa: F811
+    async def scenario(db, api):
+        await db.document_requests.insert_one(request_row())
+        await unconfirmed_send(db, api, ds, monkeypatch)
+        await db.document_templates.delete_many({})
+        r = await send(api)
+        assert r.status_code == 404, r.text
+        assert len(ds.created) == 1
+    run(scenario)
+
+
+def test_switched_on_a_guardian_copy_that_cant_be_looked_for_says_so_not_approval(run, ds, monkeypatch):  # noqa: F811
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        await unconfirmed_send(db, api, ds, monkeypatch)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        ds.lookup_error = RuntimeError("DocuSign down")
+        r = await send(api)
+        assert r.status_code == 502 and r.json()["detail"]["code"] == "docusign_unreachable", r.text
+        assert len(ds.created) == 1
+    run(scenario)
+
+
+def test_switched_on_a_request_whose_copy_went_but_was_not_recorded_is_caught_up(run, ds, monkeypatch):  # noqa: F811
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
+        assert (await send(api)).status_code == 200
+        # The send stopped after mom's copy was recorded but before the request was.
+        await db.document_requests.update_one({"id": "req-1"}, {"$unset": {fanout.FANOUT_FIELD: ""},
+                                                                "$set": {"status": "draft", "local_status": "draft"}})
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        monkeypatch.setenv("COMMS_FEATURES", ISSUING)
+        r = await send(api)
+        assert r.status_code == 200, r.text
+        assert r.json()["docusign_send"]["guardian_copies_sent"] == 1
+        parent = await db.document_requests.find_one({"id": "req-1"}, {"_id": 0})
+        assert parent[fanout.FANOUT_FIELD]["sent_user_ids"] == ["mom"] and parent["local_status"] == "sent"
+        assert len(ds.created) == 1                                          # dad was given no copy
+        assert await db.document_requests.count_documents({fanout.PARENT_FIELD: "req-1"}) == 1
+    run(scenario)
+
+
+def test_switched_on_a_confirmed_boarding_send_that_finds_nothing_creates_nothing(run, ds, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("COMMS_FEATURES", ISSUING)
+
+    async def scenario(db, api):
+        earlier = {"attempt_id": "a-1", "claimed_at": "2026-12-01T09:00:00+00:00",
+                   "contents": {"account_id": "acct", "mode": "sandbox"}}
+        await db.document_requests.insert_one(request_row(
+            boarding_term={"effective_from": "2027-01-01", "effective_through": "2027-06-30", "continuation": "none"},
+            docusign_send={"state": "unresolved", "attempts": 1, "uncertain": [earlier]}))
+        before = await db.document_requests.find_one({"id": "req-1"}, {"_id": 0})
+        r = await api.post("/api/document-signatures/requests/req-1/docusign-send", json={"boarding_confirmed_mode": "sandbox"})
+        assert r.status_code == 409 and r.json()["detail"] == SEND_REFUSED, r.text
+        assert ds.lookups == ["req-1"] and ds.created == []
+        assert await db.document_requests.find_one({"id": "req-1"}, {"_id": 0}) == before
     run(scenario)
