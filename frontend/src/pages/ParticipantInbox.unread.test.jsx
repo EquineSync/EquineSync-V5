@@ -255,3 +255,32 @@ test("a failure goes once a finished read leaves nothing to mark", async () => {
   await screen.findByText("No unread conversations.");
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+// Review 5: a failure that lands after a read that failed is still said: that read showed nothing either way.
+test("a mark that fails after the list itself failed to read is said", async () => {
+  listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto()], next_cursor: null, unread_as_of: "2026-12-13T15:00:00.000000+00:00" };
+  mount("/messaging/unread", "unread");
+  await screen.findByText("Plan");
+  let fail;
+  api.post.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
+  api.get.mockImplementation(url => (url === "/messages/inbox" ? Promise.reject({ response: { status: 503 } }) : Promise.resolve({ data: {} })));
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByRole("button", { name: "Retry Messages" });
+  await act(async () => { fail({ response: { status: 503 } }); });
+  expect(screen.getByText("Messages couldn't be marked as read. Try again.")).toBeInTheDocument();
+});
+
+test("a mark that fails after a finished read left nothing to mark says nothing", async () => {
+  listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto()], next_cursor: null, unread_as_of: "2026-12-13T15:00:00.000000+00:00" };
+  mount("/messaging/unread", "unread");
+  await screen.findByText("Plan");
+  let fail;
+  api.post.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
+  listResult = { scope: "ordinary_addressed", state: "empty", items: [], next_cursor: null, unread_as_of: "2026-12-13T16:00:00.000000+00:00" };
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByText("No unread conversations.");
+  await act(async () => { fail({ response: { status: 503 } }); });
+  expect(screen.queryByText("Messages couldn't be marked as read. Try again.")).toBeNull();
+});

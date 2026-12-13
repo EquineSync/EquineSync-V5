@@ -157,3 +157,14 @@ test("a failure that lands once there is nothing to mark says nothing", async ()
   await act(async () => { fail({ response: { status: 503 } }); });
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+test("a failure that lands while the list is still reading is said", async () => {
+  let fail;
+  api.post.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+  const heading = { current: null };
+  const { rerender } = render(<MarkAllRead request={REQUEST} show asOf={AS_OF} onMarked={() => {}} focusAfter={heading} />);
+  fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+  rerender(<MarkAllRead request={REQUEST} show={false} asOf={AS_OF} onMarked={() => {}} focusAfter={heading} settled={false} />);
+  await act(async () => { fail({ response: { status: 503 } }); });
+  expect(screen.getByRole("alert")).toHaveTextContent("Messages couldn't be marked as read. Try again.");
+});
