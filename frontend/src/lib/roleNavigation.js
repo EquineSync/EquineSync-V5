@@ -7,6 +7,7 @@ const dashboardFor = (profile) => DASHBOARD_PATHS[profile] || "/dashboard";
 
 const item = (to, label, icon, extra = {}) => ({ to, label, icon, ...extra });
 export const FINANCIAL_DASHBOARD_ROUTE = "/financial-dashboard";
+const SERVICE_OPENINGS_ITEM = item("/operations/service-openings", "Service openings", "clipboard");
 
 export const PLATFORM_NAVIGATION = [
   {
@@ -57,6 +58,7 @@ export const FACILITY_ADMIN_NAVIGATION = [
       // FF-37-R009 PR A: the page has been live for the financial roles (App.js, ROLE_GROUPS.financial); now it is linked.
       item(FINANCIAL_DASHBOARD_ROUTE, "Financial Dashboard", "reports"),
       item("/lesson-packages", "Lesson Packages", "calendar"),
+      SERVICE_OPENINGS_ITEM,
       item("/forms-signatures", "Documents", "documents"),
       item("/inventory", "Inventory", "clipboard"),
       item("/reports", "Reports", "reports"),
@@ -99,6 +101,7 @@ export const MANAGER_NAVIGATION = [
       item("/barn-locations", "Facility", "map"),
       item("/stall-map", "Stalls & Locations", "map"),
       item("/inventory", "Inventory", "clipboard"),
+      SERVICE_OPENINGS_ITEM,
       item("/billing", "Billing", "billing"),
       item(FINANCIAL_DASHBOARD_ROUTE, "Financial Dashboard", "reports"),
       item("/forms-signatures", "Documents", "documents"),
@@ -135,6 +138,7 @@ export const TRAINER_NAVIGATION = [
     label: "Program",
     items: [
       item("/barn-locations", "Facility", "map"),
+      SERVICE_OPENINGS_ITEM,
       // No reports item here: /reports is the barn-management reports page
       // (barn:manage on the backend, ROLE_GROUPS.admin on the route), so the
       // link answered 403 for trainers. A trainer reports surface is future work.
@@ -169,6 +173,7 @@ export const BARN_OWNER_NAVIGATION = [
       item("/stall-map", "Stalls & Locations", "map"),
       item("/arena-schedule", "Schedule", "calendar"),
       item("/inventory", "Inventory", "clipboard"),
+      SERVICE_OPENINGS_ITEM,
       item("/equipment", "Equipment", "facility"),
       item("/reports", "Reports", "reports"),
       item(FINANCIAL_DASHBOARD_ROUTE, "Financial Dashboard", "reports"),
