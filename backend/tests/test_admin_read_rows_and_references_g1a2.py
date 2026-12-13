@@ -123,8 +123,8 @@ def _older_rows(actor) -> dict:
               "actor_user_id": actor.uid, "actor_email": actor.email, "barn_id": actor.barn,
               "resource_type": "user", "resource_id": actor.uid, "metadata": {}}
     actor.db.audit_log.insert_one(dict(longer))
-    made = actor.db.audit_log.find_one({"action": "support.ticket.create", "actor_user_id": actor.uid})
-    assert made and made.get("barn_id") == actor.barn and made.get("resource_id") == actor.ticket["id"], made
+    made = actor.db.audit_log.find_one({"action": "support.ticket.create", "resource_id": actor.ticket["id"]})
+    assert made and (made.get("barn_id"), made.get("actor_user_id")) == (actor.barn, actor.uid), made
     return {"support.ticket.create", "permission.denied", LONGER}
 
 
@@ -199,22 +199,33 @@ def test_rr3_the_full_trail_still_shows_every_read(actor):
 
 
 def test_rr4_the_support_tickets_recent_list_shows_what_was_done_and_no_read(actor):
-    """The ticket's own row first, then 21 views of the ticket (the list is the newest 20)."""
+    """The ticket's own row and a row whose action only starts with the letters of
+    `admin.portal.me` first, then an Assist read row about the ticket and 21 views of it (the
+    list is the newest 20). No route writes the second or third about a ticket today, so they
+    are put in as rows. The two older rows are listed; Assist's read is left out here too."""
+    def row(action, ts):
+        return {"id": uuid.uuid4().hex, "ts": ts, "action": action, "outcome": "success", "actor_email": actor.email,
+                "barn_id": actor.barn, "resource_type": "support_ticket", "resource_id": actor.ticket["id"],
+                "metadata": {}}
+
+    actor.db.audit_log.insert_many([row(LONGER, "2026-12-01T00:00:01+00:00"),
+                                    row("admin.assist.read.account", "2026-12-01T00:00:02+00:00")])
     url = f"/api/admin/portal/support/{_admin_ref('st', actor.ticket['_id'])}"
     for _ in range(21):
         assert actor.client.get(url, headers=actor.headers).status_code == 200
     assert actor.db.audit_log.count_documents(
         {"action": "admin.portal.read.support_detail", "resource_id": actor.ticket["id"]}) >= 21
     actions = [a["action"] for a in actor.client.get(url, headers=actor.headers).json()["recent_activity"]]
-    assert "support.ticket.create" in actions, actions
+    assert {"support.ticket.create", LONGER} <= set(actions), actions
     assert not [a for a in actions if _is_read(a)], actions
 
 
 def test_rr5_the_subscriptions_recent_list_shows_what_was_done_and_no_read(actor):
-    """The list joins rows under two resource types. One action row and one read row are put in
-    under each (no route writes a row under `admin_portal` with a subscription's id today, so
-    these are rows, not requests), then eleven views of the subscription (the list is the
-    newest ten). Both actions are listed and no read is."""
+    """The list joins rows under two resource types. Action rows and read rows of each kind
+    (the portal's, the access row, Assist's, `admin.portal.me`) are put in under them (no
+    route writes a row under `admin_portal` with a subscription's id today, so these are rows,
+    not requests), then eleven views of the subscription (the list is the newest ten). The
+    three that are not reads are listed and no read is."""
     sub = f"sub_g1a2{uuid.uuid4().hex[:12]}"
     actor.db.subscriptions.insert_one({
         "_id": LETTERS, "id": sub, "barn_id": actor.barn, "owner_user_id": actor.uid, "plan_id": "starter_barn",
@@ -228,8 +239,11 @@ def test_rr5_the_subscriptions_recent_list_shows_what_was_done_and_no_read(actor
     actor.db.audit_log.insert_many([
         row("admin.billing.comp.grant", "subscription", "2026-12-01T00:00:01+00:00"),
         row("admin.portal.subscription.flagged", "admin_portal", "2026-12-01T00:00:02+00:00"),
+        row(LONGER, "subscription", "2026-12-01T00:00:02+00:00"),
         row("admin.portal.read.subscription_detail", "admin_portal", "2026-12-01T00:00:03+00:00"),
-        row("admin.read.access", "subscription", "2026-12-01T00:00:04+00:00")])
+        row("admin.read.access", "subscription", "2026-12-01T00:00:04+00:00"),
+        row("admin.assist.read.account", "subscription", "2026-12-01T00:00:05+00:00"),
+        row(PORTAL_ME, "admin_portal", "2026-12-01T00:00:06+00:00")])
     url = f"/api/admin/portal/subscriptions/{_admin_ref('as', LETTERS)}"
     for _ in range(11):
         assert actor.client.get(url, headers=actor.headers).status_code == 200
@@ -237,7 +251,8 @@ def test_rr5_the_subscriptions_recent_list_shows_what_was_done_and_no_read(actor
         {"action": "admin.portal.read.subscription_detail", "resource_type": "subscription", "resource_id": sub}) >= 11
     listed = actor.client.get(url, headers=actor.headers).json()["recent_activity"]
     assert sorted((a["action"], a["resource_type"]) for a in listed) == [
-        ("admin.billing.comp.grant", "subscription"), ("admin.portal.subscription.flagged", "admin_portal")], listed
+        ("admin.billing.comp.grant", "subscription"), (LONGER, "subscription"),
+        ("admin.portal.subscription.flagged", "admin_portal")], listed
 
 
 def test_rr6_the_facilitys_recent_list_shows_what_was_done_and_no_read(actor):
@@ -259,6 +274,8 @@ def test_rr6_the_facilitys_recent_list_shows_what_was_done_and_no_read(actor):
         "metadata": {"held": 1}})
     _load_portal(actor, 10)
     _view(actor)
+    _assist_view(actor)                           # Assist's read is filed under the reader's barn too
+    assert actor.db.audit_log.count_documents({"barn_id": actor.barn, "action": "admin.assist.read.account"}) == 1
     assert actor.db.audit_log.count_documents({"barn_id": actor.barn, "action": PORTAL_ME}) >= 10
     assert actor.db.audit_log.count_documents({"barn_id": actor.barn, "action": {"$regex": "^admin\\.portal\\.read\\."}}) >= 5
     url = f"/api/admin/portal/facilities/{actor.barn}"
