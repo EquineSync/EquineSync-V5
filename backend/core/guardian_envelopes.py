@@ -247,10 +247,23 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False},
              "local_status": {"$ne": "completed"}},
             {"$set": {"status": "sent", "local_status": "sent", "provider_status": "sent"}})
-        await _notify(db, user_ids=sent, parent=parent, event="guardian_copies_sent",
+        # A copy found has the status DocuSign reports for it, which may already be signed or ended, and no webhook for
+        # it will come again (it had no envelope id when one came). Its guardian isn't told it was sent to sign, and the
+        # request is settled from it below.
+        found_ended = []
+        if new_envelope_refused is not None:
+            for gid in new:
+                found = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
+                                                      {"_id": 0})
+                if (found or {}).get("local_status") in TERMINAL:
+                    found_ended.append(found)
+        ended_ids = {str(found.get("guardian_user_id")) for found in found_ended}
+        await _notify(db, user_ids=[g for g in sent if str(g) not in ended_ids], parent=parent, event="guardian_copies_sent",
                       title=f"{title}: sent to each guardian",
                       summary="Each of the child's guardians has been sent this agreement to sign. "
                               "The first signature completes it and the other copies are cancelled.")
+        for found in found_ended:
+            await settle(db, collection=collection, child=found, env=env)
         # A guardian may have signed while later copies were still being sent:
         # settle again so a copy sent after the first signature is voided.
         current = await db[collection].find_one({"id": parent["id"], "barn_id": parent["barn_id"]}, {"_id": 0, CONSENT_FIELD: 1})

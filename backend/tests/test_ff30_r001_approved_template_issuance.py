@@ -569,3 +569,71 @@ def test_switched_on_a_guardian_whose_copy_ended_is_not_told_it_was_sent(run, ds
         told = await db.notifications.find({"event_type": "document_request.guardian_copies_sent"}, {"_id": 0}).to_list(None)
         assert sorted(n["user_id"] for n in told) == ["dad"]
     run(scenario)
+
+
+# ------------------------------------------------------------------------------------------ CodeRabbit on #1944
+
+def test_switched_on_a_guardian_copy_found_already_signed_settles_the_request(run, ds, monkeypatch):  # noqa: F811
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
+        assert (await send(api)).status_code == 200                            # mom's copy went
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        ds.create_result = RuntimeError("lost")
+        await send(api)                                                          # dad's copy: outcome unknown
+        ds.create_result = None
+        await stale(db)
+        template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=AGREEMENT + "3. Fly spray provided.\n", created_by="mgr",
+                                expected_latest_version=1)
+        dad = await db.document_requests.find_one({fanout.PARENT_FIELD: "req-1", "guardian_user_id": "dad"}, {"_id": 0})
+        ds.existing = [{"envelope_id": "env-dad", "status": "completed",
+                        "attempt_id": dad["docusign_send"]["uncertain"][0]["attempt_id"], "created": "2026-12-01T09:00:00Z"}]
+        monkeypatch.setenv("COMMS_FEATURES", ISSUING)
+        r = await send(api)
+        assert r.status_code == 200, r.text
+        parent = await db.document_requests.find_one({"id": "req-1"}, {"_id": 0})
+        # DocuSign already has dad's signature: the request records his consent now, not only once a webhook comes.
+        assert parent["local_status"] == "completed" and parent.get(fanout.CONSENT_FIELD), parent
+        assert len(ds.created) == 2
+        # He signed already: he isn't told he has been sent it to sign.
+        assert await db.notifications.count_documents({"user_id": "dad",
+                                                       "event_type": "document_request.guardian_copies_sent"}) == 0
+    run(scenario)
+
+
+def test_switched_on_a_lookup_that_fails_leaves_no_attempt_on_record_that_could_never_send(run, ds, monkeypatch):  # noqa: F811
+    async def scenario(db, api):
+        await db.document_requests.insert_one(request_row())
+        await unconfirmed_send(db, api, ds, monkeypatch)
+        [earlier] = (await db.document_requests.find_one({"id": "req-1"}))["docusign_send"]["uncertain"]
+        ds.lookup_error = RuntimeError("DocuSign down")
+        r = await send(api)
+        assert r.status_code == 502 and r.json()["detail"]["code"] == "docusign_unreachable", r.text
+        row = await db.document_requests.find_one({"id": "req-1"}, {"_id": 0})
+        assert row["docusign_send"]["uncertain"] == [earlier]                # only the attempt that may have sent
+        ds.lookup_error = None
+        ds.existing = [{"envelope_id": "env-earlier", "status": "sent", "attempt_id": earlier["attempt_id"],
+                        "created": "2026-12-01T09:00:00Z"}]
+        r = await send(api)
+        assert r.status_code == 200 and len(ds.created) == 1, r.text          # still found and recorded later
+    run(scenario)
+
+
+def test_switched_on_a_boarding_check_reads_no_template_at_all(run, ds, monkeypatch):  # noqa: F811
+    from core import template_approvals
+    monkeypatch.setenv("COMMS_FEATURES", ISSUING)
+
+    def unreadable(*_args, **_kwargs):
+        raise RuntimeError("template read failed")
+
+    async def scenario(db, api):
+        await db.document_requests.insert_one(request_row(boarding_term={"effective_from": "2027-01-01",
+                                                                         "effective_through": "2027-06-30",
+                                                                         "continuation": "none"}))
+        monkeypatch.setattr(template_approvals, "refusal", unreadable)
+        monkeypatch.setattr(template_approvals, "require", unreadable)
+        r = await api.post("/api/document-signatures/requests/req-1/docusign-send", json={"boarding_recovery_only": True})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "boarding_reconfirm_required", r.text
+    run(scenario)

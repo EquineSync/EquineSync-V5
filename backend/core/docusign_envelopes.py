@@ -655,7 +655,9 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     claim = {"$set": {f"{SEND_FIELD}.state": CLAIMED, f"{SEND_FIELD}.attempt_id": attempt_id,
                       f"{SEND_FIELD}.claimed_at": now.isoformat()}, "$inc": {f"{SEND_FIELD}.attempts": 1}}
     attempt = {"attempt_id": attempt_id, "claimed_at": now.isoformat()}
-    if contents is not None:
+    if contents is not None and new_envelope_refused is None:
+        # Written ahead of the provider POST. An attempt that may only look (new envelopes refused) never posts, so it
+        # leaves nothing here: only attempts that may have sent stay on record for a later lookup.
         claim["$push"] = {f"{SEND_FIELD}.uncertain": {**attempt, "contents": contents}}
     key = {"id": doc["id"], "barn_id": doc["barn_id"], "provider_envelope_id": None}
     mine = {**key, f"{SEND_FIELD}.attempt_id": attempt_id}
@@ -724,7 +726,8 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                 raise SendRefused(409, "send_superseded", "Another attempt is checking this boarding agreement.")
             raise SendRefused(409, "boarding_reconfirm_required", "No recoverable envelope was found.")
         if new_envelope_refused is not None:
-            put_back = {"$inc": {f"{SEND_FIELD}.attempts": -1}, "$pull": {f"{SEND_FIELD}.uncertain": {"attempt_id": attempt_id}}}
+            # This attempt wrote nothing ahead (no entry in ``uncertain``), so only its claim is put back.
+            put_back = {"$inc": {f"{SEND_FIELD}.attempts": -1}}
             kept = {f"{SEND_FIELD}.{k}": earlier_send[k] for k in ("state", "claimed_at", "attempt_id") if k in earlier_send}
             gone = {f"{SEND_FIELD}.{k}": "" for k in ("state", "claimed_at", "attempt_id") if k not in earlier_send}
             if kept:

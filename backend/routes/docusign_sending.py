@@ -166,7 +166,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # copy the request doesn't record yet) is still found and recorded, but nothing new is created
             # (docusign_envelopes.send, guardian_envelopes.fan_out). It isn't refused for a missing template here: a
             # boarding check needs none, and a send that renders the text still reads it (agreement_text, 404).
-            if body.boarding_recovery_only or await _earlier_attempts(db, doc):
+            if body.boarding_recovery_only:
+                pass  # a check only looks for an earlier envelope; docusign_envelopes.send creates none for it
+            elif await _earlier_attempts(db, doc):
                 from core.document_workflows import DOCUMENT_TEMPLATES_COLLECTION
                 template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one(
                     {"id": doc["template_id"], "barn_id": doc["barn_id"]}, {"_id": 0})
