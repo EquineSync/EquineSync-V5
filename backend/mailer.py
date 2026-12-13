@@ -24,6 +24,39 @@ logger = logging.getLogger("equinesync.mailer")
 
 TEMPLATES_DIR = Path(__file__).parent / "email_templates"
 
+#: RFC 2606 reserves these names for documentation and testing: mail addressed to them reaches nobody, and handing it
+#: to the provider only earns a bounce against the sending domain. A domain is reserved when it is one of these second-
+#: level names or under one, or when its top-level label is one of the reserved top-level names. Sample and test people
+#: (the staging sample barn among them) are given such addresses so that nothing sent to them can reach a person.
+RESERVED_TEST_DOMAINS = frozenset({"example.com", "example.net", "example.org"})
+RESERVED_TEST_TOP_LEVEL = frozenset({"example", "test", "invalid", "localhost"})
+
+
+def reserved_test_domain(address: Optional[str]) -> Optional[str]:
+    """The reserved name an address is at, or None. Only the part after the last "@" is read; a trailing ">" (as in
+    "Name <a@example.com>") and a trailing dot are ignored, and case does not matter. Anything but a string is None."""
+    if not isinstance(address, str):
+        return None
+    text = address.strip().rstrip(">").strip()
+    if "@" not in text:
+        return None
+    domain = text.rpartition("@")[2].strip().rstrip(".").lower()
+    if not domain:
+        return None
+    for name in RESERVED_TEST_DOMAINS:
+        if domain == name or domain.endswith("." + name):
+            return name
+    top = domain.rpartition(".")[2]
+    return top if top in RESERVED_TEST_TOP_LEVEL else None
+
+
+def _holds_reserved_addresses() -> bool:
+    """Everywhere but the test suite (APP_ENV=test, which CI sets, and conftest sets unless APP_ENV is already set).
+    There every send keeps today's path:
+    conftest sets only a placeholder key, so tests that send stub the provider themselves, and many send to reserved
+    addresses on purpose."""
+    return os.environ.get("APP_ENV", "").strip().lower() != "test"
+
 
 class SafeDict(dict):
     def __missing__(self, key):
@@ -103,6 +136,13 @@ async def send(
             "[mailer:DEV] Email NOT sent (RESEND_API_KEY missing). to=%s subject=%s preview=%s",
             to, subject, (html or "")[:160].replace("\n", " ") + "…",
         )
+        return {"status": "dev_logged", "dev": True}
+
+    # A reserved test address is answered as an environment without a mail service answers: every caller already
+    # handles that ("not configured"), and nothing is handed to the provider. The log names the reserved name only.
+    reserved = reserved_test_domain(to) if _holds_reserved_addresses() else None
+    if reserved:
+        logger.info("[mailer] not handed to the provider: reserved test domain %s template=%s", reserved, template)
         return {"status": "dev_logged", "dev": True}
 
     import resend  # local import keeps optional dep light
