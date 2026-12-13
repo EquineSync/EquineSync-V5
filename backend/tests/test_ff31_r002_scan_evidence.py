@@ -113,6 +113,7 @@ def test_a_clean_verdict_on_the_submitted_bytes_is_bound_and_kept_as_evidence(cl
     assert row["scan_state"] == "clean" and ev["bound"] is True and ev["reason"] is None
     assert (ev["sha256"], ev["storage_key"], ev["storage_version"], ev["byte_size"]) == (SHA, key, "v1", len(PDF))
     assert ev["retention_eligible"] is True and ev["identity_kind"] == "version"
+    assert row["scan_result"].get("sha256") == SHA  # digest read by the day-90 retention consumer
     assert db.attachment_scan_submissions.count_documents({"attachment_id": att}) == 1
     assert _download(client, ADMIN, _sent(client, att), att).status_code == 200
 
