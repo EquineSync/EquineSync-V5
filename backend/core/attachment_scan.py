@@ -12,6 +12,22 @@ A file confirmed while the switch was off has no state, and counts as not clean 
 record a result for it. With the switch off no state is written when a file arrives and nothing is gated. The one
 exception is ``record_result``, the scanner's writer, which works either way, so files can be scanned before the
 switch goes on.
+
+FF-31-R002 PR C (``COMMS_FEATURES=attachment_read_recheck``, dormant) rechecks every read against the file's state now:
+- a file is **withheld** once someone withholds it (the uploader or barn management: core/attachment_withholding.py),
+  or once a scan finds it infected. A list shows a neutral placeholder in its place, ``{"id", "withheld": true}``,
+  with no filename, and nothing opens it. The message itself stays;
+- with the gate on too, a file sent before the gate (no scan state) stays readable while a background scan runs, an
+  unavailable answer for it included (founder 3e1-2: "They stay open while they're scanned"); a new file waits for a
+  clean result, as under PR B alone;
+- a withheld file is never clean enough to send;
+- a clean result counts, for sending and for reading, only when it is bound to the exact bytes scanned (B34 controls,
+  core/attachment_scan_evidence.py): a scanner's answer names the API's own submission of the file's retained object,
+  and the object is still that one when it is read, and when it is sent;
+- so clean is final only for the verdict that made it: a bound clean answer replaces a clean state bound to nothing
+  (recorded under the gate alone) or to another submission, and an infected answer closes a clean file. Every answer
+  is kept, with its evidence, in ``scan_verdicts``.
+With the recheck off, everything is as PR B left it.
 """
 from __future__ import annotations
 
@@ -21,6 +37,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from core import comms_features
 
 GATE = "attachment_scan_gate"
+RECHECK = "attachment_read_recheck"
 
 PENDING = "pending"
 CLEAN = "clean"
@@ -32,6 +49,9 @@ RESULTS = (CLEAN, INFECTED, UNAVAILABLE)
 # (Python ==) doesn't count; every database check uses this, so all of them agree.
 CLEAN_MATCH: Dict[str, Any] = {"$eq": CLEAN, "$not": {"$type": "array"}}
 
+# With the recheck on, a clean result counts only with evidence bound to the bytes scanned (B34 controls).
+BOUND_MATCH: Dict[str, Any] = {"$eq": True, "$not": {"$type": "array"}}   # as CLEAN_MATCH: never a list holding it
+
 # What a sender is told when a file they chose hasn't been found clean. It reads true in every state, an infected
 # file included, and only the uploader ever sees it.
 NOT_CLEAN = "A file hasn't passed its safety check, so it can't be sent."
@@ -39,6 +59,84 @@ NOT_CLEAN = "A file hasn't passed its safety check, so it can't be sent."
 
 def enabled() -> bool:
     return comms_features.enabled(GATE)
+
+
+def recheck_enabled() -> bool:
+    return comms_features.enabled(RECHECK)
+
+
+def _exactly(value: Any) -> Dict[str, Any]:
+    """Exactly this value, never a stored list holding it (CLEAN_MATCH's rule), so Python and the database agree."""
+    return {"$eq": value, "$not": {"$type": "array"}}
+
+
+def withheld(row: Optional[Dict[str, Any]]) -> bool:
+    """With the recheck on: withheld by someone (any ``withheld`` field: only the writer sets one, and a malformed one
+    still withholds), or found infected. Never true with the recheck off."""
+    row = row or {}
+    return recheck_enabled() and ("withheld" in row or row.get("scan_state") == INFECTED)
+
+
+def _bound(row: Optional[Dict[str, Any]]) -> bool:
+    return ((((row or {}).get("scan_result") or {}).get("evidence") or {}).get("bound")) is True
+
+
+def _clean(row: Optional[Dict[str, Any]]) -> bool:
+    """A clean result that counts: with the recheck on, only one bound to the bytes scanned."""
+    return (row or {}).get("scan_state") == CLEAN and (not recheck_enabled() or _bound(row))
+
+
+def _sent_before_the_gate(row: Dict[str, Any]) -> bool:
+    """No scan state (confirmed before the gate), or a background scan of such a file that came back unavailable."""
+    return "scan_state" not in row or (row.get("scan_legacy") is True and row.get("scan_state") == UNAVAILABLE)
+
+
+def readable(row: Optional[Dict[str, Any]]) -> bool:
+    """Whether a sent file may be listed and opened now. A file with no row is readable only while the gate is off."""
+    if row is None:
+        return not enabled()
+    if withheld(row):
+        return False
+    if not enabled() or _clean(row):
+        return True
+    return recheck_enabled() and _sent_before_the_gate(row)
+
+
+def withheld_clause() -> Dict[str, Any]:
+    """``withheld`` as a filter on message attachments (recheck on)."""
+    return {"$or": [{"withheld": {"$exists": True}}, {"scan_state": _exactly(INFECTED)}]}
+
+
+async def withheld_ids(db, ids: Iterable[Any]) -> set:
+    """Of these file ids, those with any withheld row. A file is judged by id, however many rows it has (review 1:
+    legacy duplicates), so one withheld copy withholds them all. Empty, with nothing read, while the recheck is off."""
+    wanted = sorted({i for i in (ids or []) if isinstance(i, str)})
+    if not (recheck_enabled() and wanted):
+        return set()
+    rows = await db.message_attachments.find({"id": {"$in": wanted}, **withheld_clause()},
+                                             {"_id": 0, "id": 1}).to_list(None)
+    return {r["id"] for r in rows if isinstance(r.get("id"), str)}
+
+
+async def readable_file(db, query: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The one row a download may open: it matches ``query`` and ``readable_clause``, and no copy of the same file is
+    withheld (review 1). None otherwise."""
+    row = await db.message_attachments.find_one({**query, **readable_clause()}, {"_id": 0})
+    if row and isinstance(row.get("id"), str) and row["id"] in await withheld_ids(db, [row["id"]]):
+        return None
+    return row
+
+
+def readable_clause() -> Dict[str, Any]:
+    """``readable`` as a filter on message attachments. With the recheck off it is PR B's ``clean_clause``."""
+    if not recheck_enabled():
+        return clean_clause()
+    parts: List[Dict[str, Any]] = [{"withheld": {"$exists": False}}, {"$nor": [{"scan_state": _exactly(INFECTED)}]}]
+    if enabled():
+        parts.append({"$or": [{"scan_state": dict(CLEAN_MATCH), "scan_result.evidence.bound": dict(BOUND_MATCH)},
+                              {"scan_state": {"$exists": False}},
+                              {"scan_legacy": _exactly(True), "scan_state": _exactly(UNAVAILABLE)}]})
+    return {"$and": parts}
 
 
 def _now_iso() -> str:
@@ -51,13 +149,19 @@ def new_file_fields(at: str) -> Dict[str, Any]:
 
 
 def clean_clause() -> Dict[str, Any]:
-    """A filter on message attachments that keeps only clean files. Matches everything while the switch is off."""
-    return {"scan_state": dict(CLEAN_MATCH)} if enabled() else {}
+    """A filter on message attachments that keeps only files that may be sent: clean ones while the gate is on, and
+    none that is withheld while the recheck is on. Matches everything while both are off."""
+    clause: Dict[str, Any] = {"scan_state": dict(CLEAN_MATCH)} if enabled() else {}
+    if recheck_enabled():
+        clause.update({"withheld": {"$exists": False}, "$nor": [{"scan_state": _exactly(INFECTED)}]})
+        if enabled():
+            clause["scan_result.evidence.bound"] = dict(BOUND_MATCH)
+    return clause
 
 
 def is_clean(row: Optional[Dict[str, Any]]) -> bool:
-    """Whether a file may be sent, listed or opened. Always true while the switch is off."""
-    return not enabled() or (row or {}).get("scan_state") == CLEAN
+    """Whether a file may be sent. Always true while both switches are off."""
+    return (not enabled() or _clean(row)) and not withheld(row)
 
 
 async def clean_attachments_only(db, rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -65,6 +169,8 @@ async def clean_attachments_only(db, rows: Iterable[Dict[str, Any]]) -> List[Dic
     them all. The rows are changed in place and returned. While the switch is off they are returned untouched,
     with no read."""
     rows = list(rows)
+    if recheck_enabled():
+        return await _recheck(db, rows)
     if not enabled():
         return rows
     ids = sorted({a["id"] for row in rows for a in _files(row) if _string_id(a)})
@@ -83,6 +189,39 @@ async def clean_attachments_only(db, rows: Iterable[Dict[str, Any]]) -> List[Dic
     return rows
 
 
+async def _recheck(db, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """PR C: each file of each message as it stands now, with one read for them all. A withheld one becomes a
+    placeholder with no filename, a readable one stays, any other is left out. With legacy duplicate rows for one id,
+    any withheld copy withholds it, and otherwise any readable copy keeps it."""
+    ids = sorted({a["id"] for row in rows for a in _files(row) if _string_id(a)})
+    copies: Dict[str, List[Dict[str, Any]]] = {}
+    held = await withheld_ids(db, ids)
+    if ids:
+        fields = {"_id": 0, "id": 1, "scan_state": 1, "scan_legacy": 1, "withheld": 1,
+                  "scan_result.evidence.bound": 1}   # B34: a clean result counts only when bound
+        for found in await db.message_attachments.find({"id": {"$in": ids}}, fields).to_list(None):
+            if isinstance(found.get("id"), str):
+                copies.setdefault(found["id"], []).append(found)
+    for row in rows:
+        if row.get("attachments"):
+            shown = []
+            for entry in _files(row):
+                if not _string_id(entry):
+                    continue
+                these = copies.get(entry["id"]) or []
+                if entry["id"] in held or any(withheld(c) for c in these):
+                    shown.append({"id": entry["id"], "withheld": True})
+                elif any(readable(c) for c in these) if these else readable(None):
+                    shown.append(entry)
+            row["attachments"] = shown
+    return rows
+
+
+def placeholder(asset: Dict[str, Any]) -> Dict[str, Any]:
+    """What a reader sees in place of a withheld file: its id, and that it is withheld. Never its name or type."""
+    return {"id": asset["id"], "withheld": True}
+
+
 def _files(row: Dict[str, Any]) -> List[Any]:
     files = row.get("attachments")
     return files if isinstance(files, list) else []
@@ -99,7 +238,8 @@ async def clean_attachments_of(db, row: Optional[Dict[str, Any]]) -> Optional[Di
     return row
 
 
-async def record_result(db, attachment_id: str, *, state: str, scanner: str, at: Optional[str] = None) -> bool:
+async def record_result(db, attachment_id: str, *, state: str, scanner: str, at: Optional[str] = None,
+                        submission_id: Optional[str] = None, scanned_sha256: Any = None) -> bool:
     """Record a scanner's answer for one confirmed file. This is the only writer of a result.
 
     Moves a file from pending, unavailable or no state (a file confirmed before the switch) to ``state``, and from
@@ -107,17 +247,52 @@ async def record_result(db, attachment_id: str, *, state: str, scanner: str, at:
     infected (final), when its stored state is anything else (unknown or malformed: it stays as it is, and held), or
     when the same answer at the same moment is already recorded. Two final answers (clean or infected) for the same
     file can't both land: the second finds the first's final state. An unavailable answer can be followed by another:
-    that is the retry."""
+    that is the retry.
+
+    With the recheck on (B34 controls), a clean answer must be bound to the bytes scanned: it names the API's own
+    submission (``submission_id``, from core/attachment_scan_evidence.submit), and any hash the scanner reports for
+    what it scanned (``scanned_sha256``) must equal the submission's. An answer that isn't bound changes no state and
+    returns False. A bound clean answer's evidence is the file's ``scan_result.evidence``, and it moves only the copies
+    on the submitted object. Every answer under the recheck, one that moves nothing included, is kept with its
+    evidence in each copy's ``scan_verdicts`` (the last 20). Under the recheck, clean is final only for the verdict
+    that made it so (review 5):
+    - a bound clean answer also replaces a clean state that isn't bound (one recorded under the gate alone, before the
+      binding) or that is bound to another submission (an earlier object);
+    - an infected answer, bound or not, closes a clean file too: infected always closes;
+    - an unavailable answer never moves a clean file."""
     if state not in RESULTS:
         raise ValueError(f"a scan result is one of {RESULTS}")
     if not isinstance(attachment_id, str) or not attachment_id:
         return False   # an id, never a filter
     at = at or _now_iso()
-    changed = await db.message_attachments.update_one(
-        {"id": attachment_id, "status": "uploaded", "$or": [
-            # exactly pending or unavailable: $in alone would also take an array holding one of them
-            {"scan_state": {"$in": [PENDING, UNAVAILABLE], "$not": {"$type": "array"}}},
-            {"scan_state": {"$exists": False}}]},   # a file confirmed before the switch
-        {"$set": {"scan_state": state, "scan_state_at": at,
-                  "scan_result": {"state": state, "scanner": scanner, "at": at}}})
-    return changed.modified_count == 1
+    result = {"scan_state": state, "scan_state_at": at, "scan_result": {"state": state, "scanner": scanner, "at": at}}
+    file = {"id": attachment_id, "status": "uploaded"}
+    # A file confirmed before the switch has no state: PR C marks it, so it stays readable while it's scanned. Every
+    # copy of the file takes the answer (review 1: legacy duplicate rows share an id, and one answer is about the file).
+    moves: List[tuple] = [
+        ({"scan_state": {"$exists": False}}, {"scan_legacy": True}),
+        # exactly pending or unavailable: $in alone would also take an array holding one of them
+        ({"scan_state": {"$in": [PENDING, UNAVAILABLE], "$not": {"$type": "array"}}}, {})]
+    scope: Dict[str, Any] = {}
+    if recheck_enabled():
+        from core import attachment_scan_evidence
+        evidence = await attachment_scan_evidence.bind(db, attachment_id, submission_id=submission_id,
+                                                       scanned_sha256=scanned_sha256)
+        verdict = {"state": state, "scanner": scanner, "at": at, "evidence": evidence}
+        await db.message_attachments.update_many(
+            file, {"$push": {"scan_verdicts": {"$each": [verdict], "$slice": -20}}})
+        result["scan_result"]["evidence"] = evidence
+        if state == CLEAN:
+            if not evidence["bound"]:
+                return False
+            scope = attachment_scan_evidence.copies(evidence)
+            moves.append(({"scan_state": dict(CLEAN_MATCH), "$nor": [{
+                "scan_result.evidence.bound": dict(BOUND_MATCH),
+                "scan_result.evidence.submission_id": evidence["submission_id"]}]}, {}))
+        elif state == INFECTED:
+            moves.append(({"scan_state": dict(CLEAN_MATCH)}, {}))
+    moved = 0
+    for where, extra in moves:
+        changed = await db.message_attachments.update_many({**file, **where, **scope}, {"$set": {**result, **extra}})
+        moved += changed.modified_count
+    return moved > 0

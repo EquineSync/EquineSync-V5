@@ -233,7 +233,7 @@ function Conversation({ root, barn, request }) {
         <p className="whitespace-pre-wrap mt-3 text-[color:var(--es-text)]">{m.body}</p>
         {m.correction && <CorrectionLineage versions={m.correction.versions} correctedAt={m.correction.corrected_at} formatTime={messageTime} testId={`participant-lineage-${m.id}`} />}
         {m.correction && !m.author.is_self && (dto.capabilities.acknowledge === true || m.correction.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} />}
-        {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.filename).join(", ")}. Downloads are not available in this view.</div>}
+        {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.withheld ? "File withheld" : a.filename).join(", ")}. Downloads are not available in this view.</div>}
       </li>)}</ol>
       {draftError && <><p role="alert">{draftError}</p><button className="btn-secondary min-h-11" onClick={load}>Retry saved reply check</button>{mayDiscard && <DiscardStuckReply key={stuck.map(copy => `${copy.draft_id}:${copy.revision}`).join()} copies={stuck} onScreen={wordsInBox} saved={drafts.length > 0} request={request} onDiscarded={discarded} onRefused={acknowledgmentRefused} />}</>}
       {!binding && drafts.length > 1 && <div><p>Choose the saved reply you want to review. No new reply will be sent.</p>{drafts.map((row, i) => <button key={row.draft_id} className="btn-secondary min-h-11 mr-2 mt-2" onClick={() => setBinding(row)}>Continue saved reply {i + 1}</button>)}</div>}

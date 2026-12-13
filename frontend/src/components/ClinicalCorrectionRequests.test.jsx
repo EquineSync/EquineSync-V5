@@ -263,3 +263,14 @@ test("a failed read says nothing on a page with no entry it could apply to", asy
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(screen.queryByTestId("correction-ask-failed")).toBeNull();
 });
+
+test("FF-31-R002 PR C: a withheld evidence file shows in words, with nothing to open, and is never cited", async () => {
+  const vet = { id: "v1", horse_id: "h1", title: "Lameness exam", date: "2026-11-02", can_correct: true };
+  staff([{ ...forStaff, collection: "vet_records", record_id: "v1", attachments: [{ id: "att_0", withheld: true }, { id: "att_1", filename: "photo.pdf" }] }],
+    vet, VET_FIELDS, "vet-records");
+  expect(await screen.findByTestId("correction-request-file-withheld-att_0")).toHaveTextContent("File withheld");
+  expect(screen.queryByTestId("correction-request-file-att_0")).toBeNull();
+  expect(screen.getByTestId("correction-request-file-att_1")).toHaveTextContent("photo.pdf");
+  fireEvent.click(screen.getByTestId("correction-request-correct-ccr_1"));
+  expect(screen.getByTestId("correction-evidence")).toHaveValue("/api/clinical-correction-requests/ccr_1/evidence/att_1");
+});

@@ -129,6 +129,10 @@ test("no acknowledgment/read mutation or external control is offered on opening"
  expect(await screen.findByText('<script>alert("x")</script>')).toBeVisible(); expect(document.querySelector("script")).toBeNull();
  expect(screen.getByText(/private.pdf/)).toBeVisible(); expect(screen.queryByRole("button", { name: /private.pdf/ })).toBeNull(); expect(api.post).not.toHaveBeenCalled();
 });
+test("FF-31-R002 PR C: a withheld file shows in words, with no name", async () => {
+ thread = dto("root", { messages: [{ ...dto().messages[0], attachments: [{ id: "f", filename: "plan.pdf" }, { id: "g", withheld: true }] }] }); mount();
+ expect(await screen.findByText(/plan\.pdf, File withheld\./)).toBeVisible();
+});
 test("bounded saved-reply pagination reaches original-context draft before offering fresh reply", async () => {
  const call = jest.fn(); getDrafts = config => { call(config.params); return Promise.resolve({ data: config.params.after ? { drafts: [{ draft_id: "old", subject_id: "root", record_id: "root", source_version: V }], has_more: false, next_after: null } : { drafts: [], has_more: true, next_after: "page-next" } }); };
  mockRestore = { form: { body: "Original pending", attachment_ids: [] }, pendingCreate: { request_id: "saved-request-1", state: "unknown" } };mount(); await screen.findByRole("button", { name: "Check original reply" });
