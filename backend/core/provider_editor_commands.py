@@ -193,11 +193,18 @@ def register_documents(router,db,get_current_user):
     async def preflight(body,user,context,base):await checked(body,user,context,base)
     async def attach(body,request,user,context,base,request_id):
         horse,draft,item,meta=await checked(body,user,context,base);identity=command_id(user,adapter,request_id)
-        # The file can be discarded between the check above and this write, which matches only a ready file. A
-        # write that matched nothing is refused in the check's own words before the document or its audit row is
-        # written. matched_count, not modified_count: a repeat of the command adds the same dependency again.
+        # The file can be discarded between the check above and this write, which matches only a ready file. A write
+        # that matched nothing is refused in the check's own words before the document or its audit row is written,
+        # and recorded on the receipt as saving nothing (provider_document_editor is in core/editor_commands
+        # RELEASED_WORKSPACE_ADAPTERS), so the dashboard releases the attempt and a repeat of the request gets the
+        # same refusal. A repeat never reaches here: it is answered from its receipt.
         claimed=await db[COLLECTION].update_one({'_id':item['_id'],'state':'ready'},{'$addToSet':{'dependencies':{'kind':'provider_document','target_id':identity,'state':'accepted','policy':'official_record_controls'}},'$set':{'dependency_inventory':'official_reference'}})
-        if claimed.matched_count!=1:raise HTTPException(409,'Preserve the complete file in this provider editor first')
+        if claimed.matched_count!=1:
+            from core.editor_commands import ModuleActionNotApplied
+            from core.tenancy import resolve_barn_id
+            raise ModuleActionNotApplied({'actor_id':user['id'],'barn_id':resolve_barn_id(user),'request_id':request_id,
+                'action':'attach','subject_id':context.get('subject_id'),'target_id':None,'effect':'not_recorded'},
+                'Preserve the complete file in this provider editor first')
         row={'_id':identity,'id':identity,'barn_id':horse['barn_id'],'horse_id':horse['id'],'horse_name':horse.get('name'),'provider_user_id':user['id'],'provider_name':user.get('full_name'),'kind':body.kind,'title':body.title.strip()[:160] or meta['name'],'filename':meta['name'],'mime_type':meta['type'],'byte_size':meta['size'],'sha256':meta['sha256'],'storage_provider':'protected_recovery','private_draft_id':draft['draft_id'],'private_attachment_id':item['attachment_id'],'status':'uploaded','created_at':now(),'uploaded_at':now()}
         await db.provider_documents.update_one({'_id':identity},{'$setOnInsert':row},upsert=True)
         from core import audit
