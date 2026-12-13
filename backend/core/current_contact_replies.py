@@ -17,16 +17,20 @@ A tie is any one of these, read now:
 
 This reads who holds the relation, not what a fresh compose would offer: nothing here drops someone routed through a
 guardian. The minor rules and the block check run where they always have, in the send itself. A read that fails is
-never taken for "no tie": it answers as the route's own "couldn't be stored just now" (503, ``MESSAGE_NOT_SENT``), and
-the send command is declined as not stored, so the draft can be sent again.
+never taken for "no tie": whatever it raises (bar a 4xx refusal, which none of these reads gives), it answers as the
+route's own "couldn't be stored just now" (503, ``MESSAGE_NOT_SENT``), as compose_message does before its commit, and
+the send command is declined as not stored, so the draft can be sent again. The failure is logged by class and code.
 
 Nothing here says why someone isn't tied. The route answers the same refusal it gives for anyone else no one may write to.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 from core import comms_features
+
+logger = logging.getLogger(__name__)
 
 
 def enabled() -> bool:
@@ -36,16 +40,19 @@ def enabled() -> bool:
 async def untied(db, sender: Dict[str, Any], others: Iterable[Optional[str]], barn_id: Optional[str]) -> Set[str]:
     """Which of these people have no current tie to the sender in this barn. Empty means the reply may go out."""
     from fastapi import HTTPException
-    from pymongo.errors import PyMongoError
     from core.provider_messaging import MESSAGE_NOT_SENT
     try:
         return await _untied(db, sender, others, barn_id)
-    except PyMongoError:
-        raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
     except HTTPException as error:
-        if error.status_code >= 500:          # a read that couldn't be made (provider access's own 503)
-            raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
-        raise
+        if error.status_code < 500:
+            raise
+        failure = error                       # a read that couldn't be made (provider access's own 503)
+    except Exception as error:                # noqa: BLE001 - as compose_message before its commit: nothing stored
+        failure = error
+    # Class and code only: a database error's text can carry key values and host names.
+    logger.warning("reply tie read for sender %s not stored: %s code=%s", sender.get("id"), type(failure).__name__,
+                   getattr(failure, "code", getattr(failure, "status_code", None)))
+    raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
 
 
 async def _untied(db, sender: Dict[str, Any], others: Iterable[Optional[str]], barn_id: Optional[str]) -> Set[str]:
@@ -62,8 +69,10 @@ async def _untied(db, sender: Dict[str, Any], others: Iterable[Optional[str]], b
     left -= _guardian_links(me, minors)
     if left:
         left -= await _on_a_shared_horse(db, sender, left, barn_id)
-    # A named minor's guardian comes along with them. (A minor who isn't tied keeps the reply refused on their own.)
-    left -= {guardian for uid, row in minors.items() if uid != me for guardian in row.get("guardian_user_ids") or []}
+    # A tied minor's guardian comes along with them. Only a tied one: odd guardian data (a minor recorded as their own
+    # guardian, or as another named minor's) must never tie a minor who has no tie of their own.
+    left -= {guardian for uid, row in minors.items() if uid != me and uid not in left
+             for guardian in row.get("guardian_user_ids") or []}
     return left
 
 

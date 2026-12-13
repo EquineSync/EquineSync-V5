@@ -14,7 +14,7 @@ as test_participant_send_standing.
 """
 import pytest
 
-from test_broadcast_audiences import BARN, membership, user
+from test_broadcast_audiences import BARN
 from test_message_corrections import on_mongo  # noqa: F401
 from test_participant_send_standing import mine, send, written
 
@@ -415,4 +415,91 @@ def test_an_owner_answering_a_provider_whose_grant_on_their_horse_names_another_
         await db.horse_provider_assignments.update_one({"horse_id": "h-1"}, {"$set": {"barn_id": "barn-b"}})
         assert refused(await send(as_("owner-1"), "vet-1"))
         assert await mine(db, "owner-1") == 0
+    on_mongo(scenario)
+
+
+# --- review 2 -------------------------------------------------------------------------------------------------------
+
+def tie_reads(monkeypatch, read, fail=None):
+    """Record (and with ``fail``, fail) the calls of ``read`` made from the tie step itself, never the route's own."""
+    import importlib
+    import sys
+    module, name = read.rsplit(".", 1)
+    real = getattr(importlib.import_module(module), name)
+    calls = []
+
+    async def spy(*args, **kwargs):
+        if sys._getframe(1).f_globals.get("__name__") == "core.current_contact_replies":
+            calls.append(name)
+            if fail is not None:
+                raise fail
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(read, spy)
+    return calls
+
+
+def test_provider_access_unavailable_during_a_tie_read_stores_nothing_and_says_so(on_mongo, switched, monkeypatch):  # noqa: F811
+    """Provider access's own 503 (its barns read failed) answers as "couldn't be stored", never as the refusal."""
+    from fastapi import HTTPException
+    switched(ON)
+
+    async def scenario(db, as_, seed, audits):
+        await grant(db, "h-2")
+        await written(db, "vet-1", "owner-1")
+        calls = tie_reads(monkeypatch, "core.provider_access.provider_grants",
+                          HTTPException(503, "Provider access is temporarily unavailable"))
+        response = await send(as_("owner-1"), "vet-1", request_id="send-000010")
+        assert response.status_code == 503 and response.json()["detail"]["code"] == "message_not_sent", response.text
+        assert calls == ["provider_grants"]
+        command = await db.message_send_commands.find_one({}, {"_id": 0})
+        assert command["state"] == "rejected" and command.get("reason") == "not_stored", command
+    on_mongo(scenario)
+
+
+def test_any_other_failure_of_a_tie_read_stores_nothing_and_says_so(on_mongo, switched, monkeypatch):  # noqa: F811
+    """As compose_message does before its commit: whatever a tie read raises, nothing was stored, and it says so."""
+    switched(ON)
+
+    async def scenario(db, as_, seed, audits):
+        await written(db, "owner-2", "owner-1")
+        calls = tie_reads(monkeypatch, "core.owner_conversations.own_horses", TypeError("a horse id that won't sort"))
+        response = await send(as_("owner-1"), "owner-2", request_id="send-000011")
+        assert response.status_code == 503 and response.json()["detail"]["code"] == "message_not_sent", response.text
+        assert calls == ["own_horses"]
+        command = await db.message_send_commands.find_one({}, {"_id": 0})
+        assert command["state"] == "rejected" and command.get("reason") == "not_stored", command
+    on_mongo(scenario)
+
+
+def test_a_reply_to_staff_alone_reads_no_minor_or_horse(on_mongo, switched, monkeypatch):  # noqa: F811
+    switched(ON)
+
+    async def scenario(db, as_, seed, audits):
+        await written(db, "mgr", "owner-2", participant_user_ids=["owner-2", "groom-1"])
+        minors = tie_reads(monkeypatch, "core.minor_communication.resolve_minor_recipients")
+        horses = tie_reads(monkeypatch, "core.owner_conversations.own_horses")
+        assert (await send(as_("owner-2"), "mgr", participant_user_ids=["mgr", "groom-1"])).status_code == 200
+        assert minors == [] and horses == []
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("guardians", [["teen-1"], ["kid-1"]])
+def test_a_minor_with_no_tie_is_never_tied_by_being_named_as_a_guardian(on_mongo, switched, guardians):  # noqa: F811
+    """Odd guardian data (a minor recorded as their own guardian, or as another named minor's) never ties that minor:
+    only a minor who is tied brings their guardians along."""
+    switched("message_corrections,current_contact_replies")
+
+    async def scenario(db, as_, seed, audits):
+        for i, guardian in enumerate(guardians):
+            await db.guardian_links.insert_one({"id": f"gl-odd-{i}", "barn_id": BARN, "student_profile_id": "sp-teen",
+                                                "guardian_user_id": guardian, "status": "active",
+                                                "authority_scopes": ["COMMUNICATION"], "version": 1})
+        if guardians == ["kid-1"]:
+            await db.guardian_links.insert_one({"id": "gl-odd-k", "barn_id": BARN, "student_profile_id": "sp-kid",
+                                                "guardian_user_id": "teen-1", "status": "active",
+                                                "authority_scopes": ["COMMUNICATION"], "version": 1})
+        from core.current_contact_replies import untied
+        owner = next(u for u in seed["users"] if u["id"] == "owner-1")
+        named = {"teen-1"} if guardians == ["teen-1"] else {"teen-1", "kid-1"}
+        assert await untied(db, owner, named, BARN) == named
     on_mongo(scenario)
