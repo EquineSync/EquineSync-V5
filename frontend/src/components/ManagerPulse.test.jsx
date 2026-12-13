@@ -211,7 +211,9 @@ test.each([404, 403])("an answer of %i (switched off, or not for this reader) sh
   api.get.mockImplementation(() => Promise.reject({ response: { status } }));
   const { container } = show();
   await waitFor(() => expect(api.get).toHaveBeenCalled());
-  await waitFor(() => expect(container).toBeEmptyDOMElement());
+  // Nothing is drawn before the first answer either, so the answer is let land before anything is checked.
+  await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+  expect(container).toBeEmptyDOMElement();
 });
 
 test("without the barn's zone yet, its times are on the viewer's clock, never a made-up zone", async () => {

@@ -183,6 +183,30 @@ test('switched on, the card draws nothing until its first answer',async()=>{
   expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care');
 });
 
+test("switched off between Today's read and the pulse's own (a 404), Today shows no trace of it",async()=>{
+  pulse=()=>Promise.reject({response:{status:404}});
+  await show();
+  await act(async()=>{await new Promise(r=>setTimeout(r,20));});
+  expect(asked()).toBe(1);
+  expect(screen.queryByText('Manager pulse')).toBeNull();
+  expect(screen.queryByTestId('manager-pulse')).toBeNull();
+  expect(screen.queryByText("The manager pulse couldn't be loaded.")).toBeNull();
+});
+
+test("after a 401, a change of account without a reload never mounts a pulse for the new account",async()=>{
+  let view;
+  await act(async()=>{view=render(<MemoryRouter><Today/></MemoryRouter>);});
+  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care');
+  withDay(()=>Promise.reject({response:{status:401}}));
+  await refresh();
+  expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+  mockUser={id:'mgr2',role:'barn_manager',barn_id:'barn'};
+  await act(async()=>{view.rerender(<MemoryRouter><Today/></MemoryRouter>);});
+  await act(async()=>{await new Promise(r=>setTimeout(r,20));});
+  expect(screen.queryByTestId('manager-pulse')).toBeNull();
+  expect(asked()).toBe(1);
+});
+
 test("switched off between Today's reads, the card goes and nothing more is asked",async()=>{
   await show();
   expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care');

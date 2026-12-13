@@ -115,8 +115,9 @@ export default function Today() {
   }, [location.key, location.search]);
   const [data, setData] = useState(null);
   // FF-29-R005 (the lead, #1701 comment 7667143793): whether the manager pulse is on, as this page's own read last
-  // answered (manager_pulse_enabled). Only an answered read changes it: a refused or failed refresh leaves the pulse as
-  // it was, as it leaves the cards beside it. Until a read answers, it is off, so no pulse read is sent.
+  // answered (manager_pulse_enabled). A refused or failed refresh leaves the pulse as it was, as it leaves the cards
+  // beside it. Until a read answers, it is off, so no pulse read is sent; the page's seal (a change of account, barn or
+  // role without a reload) turns it off again, so no pulse card mounts for the new account.
   const [pulseOn, setPulseOn] = useState(false);
   const [horses, setHorses] = useState({});
   // Restore last-used filter from sessionStorage so a phone-lock/reopen
