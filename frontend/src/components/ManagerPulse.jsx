@@ -2,7 +2,10 @@
 // Each source says when it was read. Each item keeps four things apart, in words: the reader's own notice, the
 // acknowledgment (with the action taken and why, for missed care), a response, and the work itself. Reading a notice or
 // acknowledging never completes the work, so it stays here until it is done. Need help is said as it is; nothing here
-// turns it on. With the switch off the server answers 404, and for anyone else 403: the card shows nothing then.
+// turns it on. Today mounts the card only once its own read says the pulse is on (manager_pulse_enabled; the lead,
+// #1701 comment 7667143793), so once that read says off nothing is read or drawn. Until the first answer the card draws
+// nothing, as ScheduleConflictsCard does while it loads; a 404 (switched off since) or a 403 (not for this reader)
+// hides it. A first read that fails says so, with Retry.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
@@ -103,17 +106,19 @@ function Source({ source, timezone }) {
 export default function ManagerPulse({ className = "", timezone }) {
   const { user } = useAuth();
   const allowed = MANAGEMENT.includes(user?.role);
-  const [state, setState] = useState({ phase: "loading", view: null });
+  // "first": the first read is out, and nothing is drawn. "loading": a Retry is out, in the card that said it failed.
+  const [state, setState] = useState({ phase: "first", view: null });
   const latest = useRef(0);
   // A change of account, barn or role without a reload seals the card, as it seals Today: what was read is cleared, an
   // answer still out is dropped, and this card reads nothing more. (If a 401 had hidden Today's read-once cards, Today's
-  // own lock shows them again, and a new card then reads for the new account, as the cards beside it do.)
+  // own lock shows them again, but Today forgets whether the pulse is on, both when a sign-in ends and at its seal, so no
+  // new pulse card mounts or reads for the new account; Today reads nothing more until the page is opened again.)
   const { capture, locked, requestConfig } = useOperationalContext(() => setState({ phase: "hidden", view: null }));
   const load = useCallback(() => {
     const scoped = capture();
     if (!allowed || !scoped()) return;
     const seq = ++latest.current;
-    setState((s) => ({ ...s, phase: s.view ? "refreshing" : "loading" }));
+    setState((s) => ({ ...s, phase: s.view ? "refreshing" : s.phase === "first" ? "first" : "loading" }));
     api.get("/manager-pulse", { ...requestConfig, timeout: 15000 })
       .then((r) => {
         if (seq !== latest.current || !scoped()) return;
@@ -130,7 +135,7 @@ export default function ManagerPulse({ className = "", timezone }) {
   }, [allowed, capture, requestConfig]);
   useEffect(() => { load(); return () => { latest.current += 1; }; }, [load]);
 
-  if (!allowed || locked || state.phase === "hidden") return null;
+  if (!allowed || locked || state.phase === "hidden" || state.phase === "first") return null;
   return (
     <div className={`rounded-xl border border-equine-silver/20 bg-white p-4 ${className}`} data-testid="manager-pulse">
       <h2 className="text-[16px] font-semibold text-equine-ink">Manager pulse</h2>

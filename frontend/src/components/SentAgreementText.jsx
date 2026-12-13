@@ -105,6 +105,9 @@ export default function SentAgreementText({ doc }) {
     setError(null);
     try {
       const { data } = await read();
+      // An answer that isn't the copy (a sign-in page, a number, a list) is a failed read, said as one: nothing that
+      // isn't an object is kept, so nothing below reads into it (the lead, #1701 comment 7667143793).
+      if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("The sent text answered in a shape this pane cannot read");
       // Text that arrives after it was hidden again doesn't take focus on the next open.
       justLoaded.current = isOpen.current;
       setCopy(data);

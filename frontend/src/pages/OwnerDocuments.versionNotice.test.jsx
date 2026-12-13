@@ -176,3 +176,18 @@ test("only the latest check counts when two overlap", async () => {
   expect(screen.getByText(CHANGED)).toHaveAttribute("role", "status");
   expect(screen.queryByText(CURRENT)).toBeNull();
 });
+
+// The lead (#1701 comment 7667143793): `"newer_version_since_sent" in copy` throws when a 200 answer is not an object.
+// Such an answer is a failed read, said as one, and the rest of the page stays; reopening never throws either.
+test.each([["text", "<!doctype html><title>Sign in</title>"], ["a number", 7], ["a list", [COPY]]])(
+  "an answer that is %s, not the copy, is a failed read and never breaks the page", async (_what, body) => {
+    await open(body);
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't load the agreement text. Try again.");
+    expect(screen.queryByRole("heading", { name: /as sent to you/ })).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    const toggle = screen.getByRole("button", { name: "Hide the agreement you were sent" });
+    await act(async () => { fireEvent.click(toggle); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the agreement you were sent" })); });
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't load the agreement text. Try again.");
+    expect(screen.getByText("Agreement r1")).toBeInTheDocument();
+  });
