@@ -33,6 +33,11 @@ from scripts.sample_barn.driver import Driver
 from scripts.sample_barn.packs import all_packs, grounds, herd, outdoors, people, places
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
+
+#: The domains of the fixture's own addresses, as the run's setting names them.
+FIXTURE_DOMAINS = ",".join(sorted({row["email"].rpartition("@")[2]
+                                   for row in json.loads(FIXTURE.read_text(encoding="utf-8"))["people"]
+                                   if row.get("email")}))
 PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
 
 HOLD_POLICY = "minor_sender_policy"           # COMMS_FEATURES: invitations are mailed after the route answers
@@ -96,7 +101,8 @@ def seeded(app_client, mongo_client):
             database[name].insert_many([dict(row) for row in rows])
         before = teardown.snapshot(database)
 
-        env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD}
+        env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD,
+               settings.ADDRESS_DOMAINS_SETTING: FIXTURE_DOMAINS}
         first_cast = casting.build(sheet)
         first = running.seed(app_client, database, env, first_cast, clock.Anchor(MONTH_END))
         after_first = SimpleNamespace(untagged=_untagged(database), rows=dict(first.rows))

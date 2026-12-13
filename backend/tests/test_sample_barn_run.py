@@ -3,6 +3,7 @@ then both asked again of the server that was reached. ``run.seed``, ``run.remove
 it before a row is read or written, and before the app is asked for anything."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,11 +15,17 @@ from scripts.sample_barn import run as running
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
 
+#: The domains of the fixture's own addresses, as the run's setting names them.
+FIXTURE_DOMAINS = ",".join(sorted({row["email"].rpartition("@")[2]
+                                   for row in json.loads(FIXTURE.read_text(encoding="utf-8"))["people"]
+                                   if row.get("email")}))
+
 LOCAL = {"APP_ENV": "development", "MONGO_URL": "mongodb://localhost:27017", "DB_NAME": "equinesync_local",
-         locks.SECOND_SETTING: "equinesync_local", settings.PASSWORD_SETTING: "not-a-real-password"}
+         locks.SECOND_SETTING: "equinesync_local", settings.PASSWORD_SETTING: "not-a-real-password",
+         settings.ADDRESS_DOMAINS_SETTING: FIXTURE_DOMAINS}
 REMOTE = {"APP_ENV": "staging", "MONGO_URL": "mongodb://member-00.example.net:27017,member-01.example.net:27017/",
           "DB_NAME": locks.STAGING_DATABASE, locks.SECOND_SETTING: locks.STAGING_DATABASE,
-          settings.PASSWORD_SETTING: "not-a-real-password"}
+          settings.PASSWORD_SETTING: "not-a-real-password", settings.ADDRESS_DOMAINS_SETTING: FIXTURE_DOMAINS}
 
 
 class _Untouchable:
@@ -120,7 +127,7 @@ def test_the_report_counts_the_untagged_rows_that_named_the_barn_it_removed_firs
 
 def _local(mongo_url, mongo_db):
     return {"APP_ENV": "test", "MONGO_URL": mongo_url, "DB_NAME": mongo_db.name, locks.SECOND_SETTING: mongo_db.name,
-            settings.PASSWORD_SETTING: "not-a-real-password"}
+            settings.PASSWORD_SETTING: "not-a-real-password", settings.ADDRESS_DOMAINS_SETTING: FIXTURE_DOMAINS}
 
 
 def test_the_seed_does_not_build_on_files_it_could_not_remove(mongo_url, mongo_db):
@@ -262,3 +269,69 @@ def test_the_way_to_remove_a_file_is_the_apps_own_store(monkeypatch):
     assert asked == [], "the store is not asked for until there is a file to remove"
     remove("sample/one.pdf")
     assert asked == ["sample/one.pdf"]
+
+
+# ---- the cast's addresses, judged again before the first write ---------------------------------------------
+
+@pytest.mark.parametrize("writer", ["seed", "check"])
+@pytest.mark.parametrize("domains", [None, "other.example.net"], ids=["no domain named", "another domain named"])
+def test_a_run_judges_the_casts_addresses_after_the_locks_and_before_anything_else(writer, domains):
+    """Whatever built the cast, the run itself judges its addresses: past the locks, before the database or the
+    app is asked for anything. The problem names the setting, never an address."""
+    env = {key: value for key, value in LOCAL.items() if key != settings.ADDRESS_DOMAINS_SETTING}
+    if domains is not None:
+        env[settings.ADDRESS_DOMAINS_SETTING] = domains
+    database = _database("equinesync_local", ["admin", "local", "equinesync_local"])
+    with pytest.raises(casting.CastError) as stopped:
+        _writers(env, database)[writer]()                    # the cast read without the settings: its shape alone
+    assert all(settings.ADDRESS_DOMAINS_SETTING in problem for problem in stopped.value.problems)
+    assert "@" not in str(stopped.value) and FIXTURE_DOMAINS not in str(stopped.value)
+
+
+# ---- a run that stops part way says what it wrote to rows it did not make ---------------------------------
+
+def test_a_run_that_stops_part_way_carries_its_writes_to_rows_it_did_not_make(mongo_url, mongo_db, monkeypatch):
+    """The teardown cannot undo a write to a row the seed did not make. A finished run's report counts them; a run
+    that stops part way carries the same count, by collection, on the error it stops with."""
+    import asyncio
+
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    from scripts.sample_barn.driver import StepFailed
+
+    mongo_db.tasks.insert_one({"id": "theirs", "title": "kept"})
+
+    def write_as_the_app_does(title):
+        """A write through Motor, as the app's routes make one (the tagging watches Motor's own methods)."""
+        async def write():
+            client = AsyncIOMotorClient(mongo_url)
+            try:
+                await client[mongo_db.name].tasks.update_one({"id": "theirs"}, {"$set": {"title": title}})
+            finally:
+                client.close()
+        asyncio.run(write())
+
+    class Writes:
+        NAME, ROWS, SWITCHES, NEEDS = "writes", (), (), ()
+
+        @staticmethod
+        def build(run):
+            write_as_the_app_does("changed")
+            raise StepFailed("POST", "/somewhere", 409, "refused")
+
+    class Breaks(Writes):
+        @staticmethod
+        def build(run):
+            write_as_the_app_does("changed again")
+            raise KeyError("a-name-that-is-never-printed")
+
+    for pack, error in ((Writes, StepFailed), (Breaks, KeyError)):
+        monkeypatch.setattr(running.packs, "all_packs", lambda pack=pack: (pack,))
+        with pytest.raises(error) as stopped:
+            running.seed(_Untouchable(), mongo_db, _local(mongo_url, mongo_db), casting.load(FIXTURE),
+                         clock.anchor_now())
+        assert stopped.value.foreign == {"tasks": 1}
+        assert running.foreign_lines(stopped.value.foreign) == [
+            "Rows the seed did not make were written to (the teardown cannot undo these): tasks x1."]
+    assert mongo_db.tasks.find_one({"id": "theirs"})["title"] == "changed again", "both writes reached the row"
+    assert running.foreign_lines({}) == [] and running.foreign_lines(None) == []

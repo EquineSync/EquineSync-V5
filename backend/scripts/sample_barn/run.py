@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional
 
 from scripts.sample_barn import VERSION, locks, packs, screens, sends, settings, tags, teardown
-from scripts.sample_barn.cast import Cast
+from scripts.sample_barn.cast import Cast, CastError, address_problems
 from scripts.sample_barn.clock import Anchor
 from scripts.sample_barn.driver import Driver
 
@@ -90,9 +90,7 @@ class Report:
         out.append(f"Tagged rows: {sum(self.rows.values())} in {len(self.rows)} collections.")
         for name, count in sorted(self.rows.items()):
             out.append(f"  {name}: {count}")
-        if self.foreign:
-            out.append("Rows the seed did not make were written to (the teardown cannot undo these): "
-                       + ", ".join(f"{name} x{count}" for name, count in sorted(self.foreign.items())) + ".")
+        out.extend(foreign_lines(self.foreign))
         mail = self.held.get("mail_not_sent") or {}
         out.append(f"Sent: nothing. Mail the app would have sent and did not: {sum(mail.values())}. "
                    f"Outbound requests refused: {len(self.held.get('refused') or [])}.")
@@ -182,6 +180,14 @@ def _database_names(database) -> Any:
         return None
 
 
+def foreign_lines(foreign: Optional[Mapping[str, int]]) -> List[str]:
+    """What a run wrote to rows it did not make, by collection: counts only. One line, or none."""
+    if not foreign:
+        return []
+    return ["Rows the seed did not make were written to (the teardown cannot undo these): "
+            + ", ".join(f"{name} x{count}" for name, count in sorted(foreign.items())) + "."]
+
+
 class NotRemoved(RuntimeError):
     """The sample barn that was there could not be removed whole: ``files``
     of its files stayed, and so did their rows. Nothing new was built.
@@ -232,6 +238,16 @@ def app_file_remover() -> Callable[[str], None]:
     return remove
 
 
+def require_addresses(cast: Cast, env: Mapping[str, str]) -> None:
+    """Every address in the cast is at a domain the run's settings name
+    (``cast.address_problems``), whatever built the cast. Raises
+    ``CastError`` naming the setting and the places; nothing has been
+    written."""
+    problems = address_problems(cast.addresses, env)
+    if problems:
+        raise CastError(problems)
+
+
 def require_locks(env: Mapping[str, str], database) -> None:
     """Every lock, before a write: the environment's two, the connected
     database being the one they checked, then both again of the server."""
@@ -245,8 +261,13 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
     """Build the sample barn in ``database`` through ``client`` (the app).
 
     ``database`` is the plain (blocking) handle on the same database the app
-    writes to. Raises ``locks.Refused``, ``settings.MissingSetting`` or
-    ``driver.StepFailed``; nothing is written before the first two can.
+    writes to. Raises ``locks.Refused``, ``settings.MissingSetting``,
+    ``cast.CastError`` (an address at a domain the settings do not name) or
+    ``driver.StepFailed``; nothing is written before the first three can. A
+    run that stops part way, on a refused step or on an error nobody
+    expected, carries on that error as ``foreign`` the count of its writes
+    that reached rows it did not make, by collection, as a finished run's
+    report does: the teardown cannot undo those.
 
     The sample barn that was there is removed first, its files through
     ``delete_file``. Where a file cannot be removed (or no way to remove
@@ -255,6 +276,7 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
     """
     require_locks(env, database)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
+    require_addresses(cast, env)
 
     report = Report(version=VERSION, anchor=anchor.today.isoformat(), app_env=(env.get("APP_ENV") or "").strip())
     # Before the guard on sending: the file store is reached over the network, which the guard refuses.
@@ -267,21 +289,16 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
         run = Run(driver=Driver(client, cast.private_words()), cast=cast, anchor=anchor, env=env,
                   database=database, held=held)
         try:
-            for pack in packs.all_packs():
-                off = packs.switches_off(pack, env)
-                missing = [name for name in getattr(pack, "NEEDS", ()) if name not in report.built]
-                if off or missing:
-                    report.off[pack.NAME] = [str(switch) for switch in off] + [f"pack {name}" for name in missing]
-                    report.rows_off.extend(row for row in pack.ROWS if row not in report.rows_off)
-                    continue
-                pack.build(run)
-                report.built.append(pack.NAME)
+            try:
+                _build_packs(run, report, env, database)
+            finally:
+                # A run that stops half way still delivers what it queued, in the app only.
                 report.notices_settled += settle_notices(run.driver, database)
-        finally:
-            # A run that stops half way still delivers what it queued, in the app only.
-            report.notices_settled += settle_notices(run.driver, database)
-            report.notices_waiting = notices_waiting(database)
-            report.notices_failed = notices_failed(database)
+                report.notices_waiting = notices_waiting(database)
+                report.notices_failed = notices_failed(database)
+        except Exception as stopped:
+            _carry_foreign(stopped, tally.foreign)
+            raise
         report.foreign = dict(tally.foreign)
         report.held = held.summary()
         report.notes = list(run.notes)
@@ -292,6 +309,29 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
     report.reads_off = screens.reads_off(screens.row_reads(built_rows), env)
     report.rows = teardown.count_tagged(database)
     return report
+
+
+def _build_packs(run: Run, report: Report, env: Mapping[str, str], database) -> None:
+    """Build each pack whose switches are on and whose needed packs were built, in order."""
+    for pack in packs.all_packs():
+        off = packs.switches_off(pack, env)
+        missing = [name for name in getattr(pack, "NEEDS", ()) if name not in report.built]
+        if off or missing:
+            report.off[pack.NAME] = [str(switch) for switch in off] + [f"pack {name}" for name in missing]
+            report.rows_off.extend(row for row in pack.ROWS if row not in report.rows_off)
+            continue
+        pack.build(run)
+        report.built.append(pack.NAME)
+        report.notices_settled += settle_notices(run.driver, database)
+
+
+def _carry_foreign(stopped: BaseException, foreign: Mapping[str, int]) -> None:
+    """Put on the error that stopped a run the count of its writes to rows it did not make, by collection, so
+    whoever reports the stop can say it (``foreign_lines``). Counts only."""
+    try:
+        stopped.foreign = dict(foreign)
+    except AttributeError:      # an error that takes no attribute: there is then no count to say
+        pass
 
 
 def remove(database, env: Mapping[str, str], *, delete_file=None, dry_run: bool = False) -> Dict[str, Any]:
@@ -310,6 +350,7 @@ def check(client, database, env: Mapping[str, str], cast: Cast) -> List[str]:
     is not made (``screens.reads_off`` lists those)."""
     require_locks(env, database)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
+    require_addresses(cast, env)
     with sends.nothing_leaves(), tags.tagging(database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim):
         reads = screens.home_reads(cast) + screens.row_reads(screens.supplied_rows())
         driver = Driver(client, cast.private_words())

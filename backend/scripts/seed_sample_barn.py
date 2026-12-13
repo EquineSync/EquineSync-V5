@@ -15,12 +15,17 @@ and ``SAMPLE_BARN_DATABASE`` must name the same database as ``DB_NAME``, which
 must be the staging database or a database on this machine. Both are then
 asked again of the server that was reached, before the app is imported and
 before anything is written: a server that holds a production database is
-refused, and so is a remote server that does not already hold the target.
+refused, and so is a server the URL names as remote that does not already hold
+the target.
 
 The cast (the people and horses) is input: a JSON file named with ``--cast``.
 None is kept in this repository except a test fixture. Passwords come from
-``SAMPLE_BARN_PASSWORD``. A missing cast or password stops the run before
-anything is written, and the message names what is missing, never a value.
+``SAMPLE_BARN_PASSWORD``. Every address in the cast must be at a domain
+``SAMPLE_BARN_ADDRESS_DOMAINS`` names (comma-separated), and every phone
+number in it must be one of 555-0100 to 555-0199. A missing cast, password or
+domain setting, or an address or number outside those, stops the run before
+anything is written, and the message names what is missing or where, never a
+value.
 Nothing is printed about a person, a password or a connection.
 
 ``seed`` removes the previous sample barn and builds it again around today's
@@ -50,7 +55,7 @@ if str(BACKEND) not in sys.path:
 
 from scripts.sample_barn import cast as cast_file     # noqa: E402  (none of these imports the app)
 from scripts.sample_barn.driver import StepFailed     # noqa: E402
-from scripts.sample_barn.run import FILES_LEFT_HINT, NotRemoved, left_lines        # noqa: E402
+from scripts.sample_barn.run import FILES_LEFT_HINT, NotRemoved, foreign_lines, left_lines        # noqa: E402
 from scripts.sample_barn import clock, gaps, locks, sends, settings   # noqa: E402
 
 REFUSED, FAILED = 2, 1
@@ -87,7 +92,7 @@ def _database(env):
 
 
 def _seed(env, cast_path) -> int:
-    cast = cast_file.load(cast_path)
+    cast = cast_file.load(cast_path, env)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
 
     database = _database(env)
@@ -115,7 +120,7 @@ def _seed(env, cast_path) -> int:
 
 
 def _check(env, cast_path) -> int:
-    cast = cast_file.load(cast_path)
+    cast = cast_file.load(cast_path, env)
     settings.require_passwords([person.key for person in cast.sign_ins()], env)
     database = _database(env)
     sends.quiet_environment(env)
@@ -200,7 +205,10 @@ def main(argv=None) -> int:
             print(line)
         return FAILED
     except StepFailed as failed:
-        print(f"Stopped part way: {failed}. Every row written so far is tagged; run the teardown, or the seed again.")
+        print(f"Stopped part way: {failed}. Every row the seed made so far is tagged; run the teardown, or the seed "
+              f"again.")
+        for line in foreign_lines(failed.foreign):
+            print(line)
         if failed.status == PAYMENT_ASKED:
             print("The app asked for payment before access at that step. Where the target does that for barn "
                   "owners, a barn made by sign-up cannot be made or managed until it has a plan, and the seed "
@@ -219,7 +227,9 @@ def main(argv=None) -> int:
         # it. So an error nobody expected is reported by its kind and by where it was raised, and no more.
         print(f"Stopped on an error the seed did not expect: {type(unexpected).__name__}, raised at "
               f"{_raised_at(unexpected)}. What the error said is not shown: it can hold a name, an address or "
-              f"a connection. Any row written so far is tagged; run the teardown, or the seed again.")
+              f"a connection. Any row the seed made so far is tagged; run the teardown, or the seed again.")
+        for line in foreign_lines(getattr(unexpected, "foreign", None)):
+            print(line)
         return FAILED
 
 

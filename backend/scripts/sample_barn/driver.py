@@ -24,6 +24,8 @@ class StepFailed(RuntimeError):
     def __init__(self, method: str, path: str, status: int, code: str) -> None:
         super().__init__(f"{method} {path} answered {status}{f' ({code})' if code else ''}")
         self.method, self.path, self.status, self.code = method, path, status, code
+        # The run's writes to rows it did not make, by collection, up to the stop (``run.seed`` fills it in).
+        self.foreign: Dict[str, int] = {}
 
 
 def _answer_code(response) -> str:

@@ -14,6 +14,13 @@ every problem it finds at once. A problem names the place in the file
 (``horses[3].owner``), never the value found there: the cast used on staging
 describes real people, and nothing about them belongs in a terminal or a log.
 
+A key the seed does not read is ignored, with one exception: every text in
+the file, under any key, must be one the app can be sent, may hold a phone
+number only from ``RESERVED_PHONES``, and may hold an address only at a
+domain the run's settings name (``settings.ADDRESS_DOMAINS_SETTING``). The
+target's own background jobs read what the seed wrote, so no number or
+address in the file may reach a person outside the sample barn.
+
 Nothing here imports from the app.
 """
 from __future__ import annotations
@@ -25,7 +32,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
-from scripts.sample_barn import clock, layout
+from scripts.sample_barn import clock, layout, settings
 
 #: Where each barn is, as the app's sign-up asks for it: the first barn's
 #: keys, then the second's.
@@ -35,6 +42,18 @@ BARN_PLACE_FIELDS: Tuple[str, ...] = ("address", "state", "country",
 #: A skit moment's ``horse`` is one string; one that names several horses
 #: separates them with this.
 SKIT_HORSE_SEPARATOR = ", "
+
+#: The longest a horse goes between farrier visits, in weeks.
+MAX_FARRIER_WEEKS = 26
+
+#: The top-level keys the seed reads. A place in the file is named by these
+#: and by a row's number, never by another key: a key the seed does not read
+#: can be anything, a name among them.
+SECTIONS = ("barn", "people", "horses", "skit_moments", "stalls_on_hold", "outdoor_places")
+
+#: The reserved fictional numbers a sample person's phone may be: 555-0100 to
+#: 555-0199, with or without an area code and the country code 1.
+RESERVED_PHONES = "555-0100 to 555-0199"
 
 # How a person comes to exist in the app. Each is a path the app itself has.
 CREATES_FIRST_BARN = "creates_first_barn"      # signs up as a barn owner and creates the barn
@@ -190,6 +209,8 @@ class Cast:
     second_address: str = ""                    # barn.second_barn_address
     second_state: str = ""                      # barn.second_barn_state
     second_country: str = ""                    # barn.second_barn_country
+    # Every address in the file, read or not: (place, domain, whether the place is a person's own email).
+    addresses: Tuple[Tuple[str, str, bool], ...] = ()
 
     # ---- people ----------------------------------------------------------
     def person(self, key: str) -> Person:
@@ -360,8 +381,9 @@ def _hooves(where: str, value: Any, problems: List[str]) -> None:
         return
     if not _text(value.get("shoes")):
         problems.append(f"{where}.shoes is not text")
-    if not _whole(value.get("farrier_weeks")):
-        problems.append(f"{where}.farrier_weeks is not a whole number of weeks, 1 or more")
+    weeks = _whole(value.get("farrier_weeks"))
+    if not weeks or weeks > MAX_FARRIER_WEEKS:
+        problems.append(f"{where}.farrier_weeks is not a whole number of weeks from 1 to {MAX_FARRIER_WEEKS}")
     if "note" in value and not _text(value["note"]):
         problems.append(f"{where}.note is not text")
 
@@ -518,12 +540,152 @@ def _rows(sheet: Mapping[str, Any], name: str, problems: List[str]) -> List[Mapp
     return kept
 
 
-def check(sheet: Any) -> List[str]:
-    """Every problem with a cast, each named by its place in the file. An
-    empty list means the seed can be built from it."""
+
+# ---- every text in the file, read or not: sendable, and holding no one's address or number --------------------
+#
+# The two rules below are the one exception to "a key the seed does not read is ignored". The cast on staging
+# describes real people, and the target's own background jobs read whatever the seed wrote; so no text in the
+# file, under any key, may hold an address outside the named domains or a phone number outside the reserved
+# range, and every text must be one the app can be sent. A place is named by its section and row only.
+
+_ADDRESS = re.compile(r"[^\s@<>()\[\]{},;:\"'/\\]+@([^\s@<>()\[\]{},;:\"'/\\]+\.[^\s@<>()\[\]{},;:\"'/\\]+)")
+#: Digits written as a phone number is: in groups, with spaces, dots, hyphens or brackets between them. It is
+#: taken for one when it has seven digits or more and a group of three or more (so a list of small numbers is not).
+_PHONE_SHAPED = re.compile(r"\+?\(?\d[\d().\- ]*\d\)?")
+SHORTEST_PHONE = 7
+SHORTEST_PHONE_GROUP = 3
+#: A date or a time of day is not a phone number.
+_DATE_OR_TIME = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?")
+_RESERVED_DIGITS = re.compile(r"1?(?:\d{3})?55501\d{2}")
+
+
+def _reserved_phone(text: str) -> bool:
+    """A phone number written with digits and the usual marks only, that is
+    one of ``RESERVED_PHONES``."""
+    written = text.strip()
+    return (re.fullmatch(r"\+?[\d ().\-]+", written) is not None
+            and _RESERVED_DIGITS.fullmatch(re.sub(r"\D", "", written)) is not None)
+
+
+def _every_text(sheet: Any) -> List[Tuple[Tuple[Any, ...], str, bool]]:
+    """Every text in the file, keys among them, in the file's order: the
+    first three steps of its path, the text, and whether it is a key. Walked
+    without recursion, so a file nested as deep as the reader allows is
+    walked too."""
+    found: List[Tuple[Tuple[Any, ...], str, bool]] = []
+    stack: List[Tuple[Tuple[Any, ...], Any]] = [((), sheet)]
+    while stack:
+        path, value = stack.pop()
+        if isinstance(value, str):
+            found.append((path, value, False))
+        elif isinstance(value, Mapping):
+            children = []
+            for key, item in value.items():
+                step = (path + (key,))[:3]
+                found.append((step, key, True))
+                children.append((step, item))
+            stack.extend(reversed(children))
+        elif isinstance(value, list):
+            stack.extend(reversed([((path + (index,))[:3], item) for index, item in enumerate(value)]))
+    return found
+
+
+def _place(path: Tuple[Any, ...]) -> str:
+    """Where ``path`` is, by section and row: never by a key the seed does not read."""
+    if not path or path[0] not in SECTIONS:
+        return "a top-level key the seed does not read"
+    if len(path) > 1 and isinstance(path[1], int):
+        return f"{path[0]}[{path[1]}]"
+    return str(path[0])
+
+
+def _own_field(path: Tuple[Any, ...], is_key: bool) -> Optional[str]:
+    """``email`` or ``phone`` where the text is a person's own email or phone, else None."""
+    if is_key or len(path) != 3 or path[0] != "people" or not isinstance(path[1], int):
+        return None
+    return path[2] if path[2] in ("email", "phone") else None
+
+
+def _unique(items: List[str]) -> List[str]:
+    return list(dict.fromkeys(items))
+
+
+def _text_problems(sheet: Any) -> List[str]:
+    """Text the app cannot be sent, and phone numbers outside the reserved
+    range, wherever they are in the file."""
     problems: List[str] = []
+    for path, text, is_key in _every_text(sheet):
+        place = _place(path)
+        try:
+            text.encode("utf-8")
+        except UnicodeEncodeError:
+            # A lone surrogate escape (\\ud800) reads as text, and fails part way through a run when it is sent.
+            problems.append(f"{place} holds text that cannot be written as UTF-8")
+            continue
+        own = _own_field(path, is_key)
+        if own == "phone":
+            if text.strip() and not _reserved_phone(text):
+                problems.append(f"{place}.phone is not a number from {RESERVED_PHONES}")
+            continue
+        if own == "email":
+            continue
+        for found in _PHONE_SHAPED.finditer(_DATE_OR_TIME.sub(" ", text)):
+            groups = re.findall(r"\d+", found.group())
+            if sum(map(len, groups)) < SHORTEST_PHONE or max(map(len, groups)) < SHORTEST_PHONE_GROUP:
+                continue
+            if not _RESERVED_DIGITS.fullmatch("".join(groups)):
+                problems.append(f"{place} holds a number written as a phone number that is not one of "
+                                f"{RESERVED_PHONES}")
+                break
+    return _unique(problems)
+
+
+def _addresses(sheet: Any) -> Tuple[Tuple[str, str, bool], ...]:
+    """Every address in the file: its place, its domain in lower case, and
+    whether the place is a person's own email (judged whole, as the app
+    stores it)."""
+    found: List[Tuple[str, str, bool]] = []
+    for path, text, is_key in _every_text(sheet):
+        place = _place(path)
+        if _own_field(path, is_key) == "email":
+            if text.strip():
+                address = _address_the_app_takes(text) or text.strip().lower()
+                found.append((f"{place}.email", address.rpartition("@")[2].rstrip("."), True))
+            continue
+        for match in _ADDRESS.finditer(text):
+            found.append((place, match.group(1).rstrip(".").lower(), False))
+    return tuple(found)
+
+
+def address_problems(addresses: Tuple[Tuple[str, str, bool], ...], env: Mapping[str, str]) -> List[str]:
+    """Every address must be at a domain ``settings.ADDRESS_DOMAINS_SETTING``
+    names; with it unset, any address at all stops the run. Names the
+    setting and the places, never an address or a domain."""
+    if not addresses:
+        return []
+    allowed = settings.address_domains(env)
+    setting = settings.ADDRESS_DOMAINS_SETTING
+    if not allowed:
+        return [f"{setting} is not set, and the cast holds addresses: "
+                + ", ".join(_unique([place for place, _, _ in addresses]))]
+    return _unique([f"{place} is at a domain {setting} does not name" if own
+                    else f"{place} holds an address at a domain {setting} does not name"
+                    for place, domain, own in addresses if domain not in allowed])
+
+
+def check(sheet: Any, env: Optional[Mapping[str, str]] = None) -> List[str]:
+    """Every problem with a cast, each named by its place in the file. An
+    empty list means the seed can be built from it.
+
+    With ``env``, the run's settings, every address is also judged by the
+    domains they name (``address_problems``). The seed's run judges them
+    again before its first write (``run.require_addresses``), whatever
+    built the cast."""
     if not isinstance(sheet, Mapping):
         return ["the cast is not a JSON object"]
+    problems: List[str] = _text_problems(sheet)
+    if env is not None:
+        problems.extend(address_problems(_addresses(sheet), env))
 
     barn = sheet.get("barn")
     if not isinstance(barn, Mapping):
@@ -744,10 +906,10 @@ def _built_hooves(value: Any) -> Optional[Hooves]:
                   note=_text(value.get("note")))
 
 
-def build(sheet: Any) -> Cast:
+def build(sheet: Any, env: Optional[Mapping[str, str]] = None) -> Cast:
     """The cast a checked sheet describes. Raises ``CastError`` naming every
-    problem when the sheet is wrong."""
-    problems = check(sheet)
+    problem when the sheet is wrong (with ``env``, its addresses too)."""
+    problems = check(sheet, env)
     if problems:
         raise CastError(problems)
     people = tuple(
@@ -778,12 +940,13 @@ def build(sheet: Any) -> Cast:
                 time_zone=barn["time_zone"], people=people, horses=horses, skit_moments=moments, holds=holds,
                 address=_text(barn["address"]), state=_text(barn["state"]), country=_text(barn["country"]),
                 second_address=_text(barn["second_barn_address"]), second_state=_text(barn["second_barn_state"]),
-                second_country=_text(barn["second_barn_country"]))
+                second_country=_text(barn["second_barn_country"]), addresses=_addresses(sheet))
 
 
-def load(path: Any) -> Cast:
+def load(path: Any, env: Optional[Mapping[str, str]] = None) -> Cast:
     """Read and check the cast file at ``path``. Raises ``CastError`` when no
-    file is named, when it cannot be read, or when it is wrong."""
+    file is named, when it cannot be read, or when it is wrong (with ``env``,
+    its addresses judged by the run's settings too)."""
     if not path or not str(path).strip():
         raise CastError(["no cast file was named"])
     try:
@@ -798,4 +961,4 @@ def load(path: Any) -> Cast:
         raise CastError(["the cast file is not valid JSON"]) from None
     except RecursionError:
         raise CastError(["the cast file nests too deeply to read"]) from None
-    return build(sheet)
+    return build(sheet, env)
