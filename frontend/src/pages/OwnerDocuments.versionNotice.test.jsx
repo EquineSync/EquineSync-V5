@@ -48,6 +48,25 @@ test.each(["voided", "expired", "declined"])("for a %s agreement it says nothing
     + "version is 4. Ask the sender if you need the current one.")).toHaveAttribute("role", "status");
 });
 
+const NO_SIGN = "This agreement's text has changed since your copy was sent. Your copy is version 3; the current "
+  + "version is 4. Ask the sender if you need the current one.";
+
+// A guardian reads their own copy, whose status can differ from the agreement's (core/guardian_envelopes.settle).
+test.each([
+  ["completed", "voided", "another guardian signed and this copy was voided"],
+  ["completed", "sent", "another guardian signed and this copy is not yet voided"],
+  ["sent", "declined", "this copy was declined while another is still open"],
+])("agreement %s, own copy %s (%s): nothing is said about signing that copy", async (status, own) => {
+  await open({ ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: own }, status);
+  expect(screen.getByText(NO_SIGN)).toHaveAttribute("role", "status");
+});
+
+test("a guardian whose own copy is the one signed is told so", async () => {
+  await open({ ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: "completed" }, "completed");
+  expect(screen.getByText("This agreement's text has changed since your copy was sent. Your copy is version 3; the current "
+    + "version is 4. The copy you were sent is the one you signed. Ask the sender if you need the current one.")).toBeInTheDocument();
+});
+
 test("a copy that is still current says so", async () => {
   await open({ ...COPY, current_version: 3, newer_version_since_sent: false });
   expect(screen.getByText(CURRENT)).toHaveAttribute("role", "status");

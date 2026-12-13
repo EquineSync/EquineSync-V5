@@ -4,7 +4,8 @@ is signed or resent for them. When the current version can't be read, that is sa
 
 Real Mongo; DocuSign HTTP is faked, through test_signer_copies' harness."""
 from core import agreement_texts as texts
-from test_docusign_sending import AGREEMENT, ds, on_mongo, request_row, send  # noqa: F401
+from core import guardian_envelopes as fanout
+from test_docusign_sending import AGREEMENT, ds, minor_setup, on_mongo, request_row, send  # noqa: F401
 from test_signer_copies import ON, REQUESTS, as_person, sent_text
 
 NOTICE = ON + ",signer_copy_version_notice"
@@ -24,6 +25,7 @@ def test_a_copy_that_is_still_current_says_so(on_mongo, ds, monkeypatch):  # noq
         assert (await send(api)).status_code == 200
         body = (await as_person(db, "owner", path=sent_text())).json()
         assert body["version"] == 1 and body["current_version"] == 1 and body["newer_version_since_sent"] is False
+        assert body["copy_status"] == "sent"
     on_mongo(scenario)
 
 
@@ -104,6 +106,25 @@ def test_a_later_version_with_the_same_text_is_not_a_change(on_mongo, ds, monkey
     on_mongo(scenario)
 
 
+def test_each_guardian_is_told_the_status_of_their_own_copy_not_the_agreements(on_mongo, ds, monkeypatch):  # noqa: F811
+    """Mom signed, so the agreement is completed and dad's copy was voided. Dad never signed: the answer says his own
+    copy is voided, so the page never tells him the copy he was sent is the one he signed."""
+    monkeypatch.setenv("COMMS_FEATURES", NOTICE)
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        assert (await send(api)).json()["docusign_send"]["guardian_copies_sent"] == 2
+        for uid, status in (("mom", "completed"), ("dad", "voided")):
+            await db[REQUESTS].update_one({fanout.PARENT_FIELD: "req-1", "guardian_user_id": uid},
+                                          {"$set": {"status": status, "local_status": status}})
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"status": "completed", "local_status": "completed"}})
+        await newer_version(db)
+        for uid, status in (("mom", "completed"), ("dad", "voided")):
+            body = (await as_person(db, uid, path=sent_text())).json()
+            assert body["newer_version_since_sent"] is True and body["copy_status"] == status, (uid, body)
+    on_mongo(scenario)
+
+
 def test_switched_off_the_copy_reads_as_before(on_mongo, ds, monkeypatch):  # noqa: F811
     monkeypatch.setenv("COMMS_FEATURES", ON)
 
@@ -112,5 +133,5 @@ def test_switched_off_the_copy_reads_as_before(on_mongo, ds, monkeypatch):  # no
         await send(api)
         await newer_version(db)
         body = (await as_person(db, "owner", path=sent_text())).json()
-        assert body["version"] == 1 and "current_version" not in body and "newer_version_since_sent" not in body
+        assert body["version"] == 1 and not {"current_version", "newer_version_since_sent", "copy_status"} & set(body)
     on_mongo(scenario)

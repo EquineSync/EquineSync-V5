@@ -161,17 +161,21 @@ async def read(db, *, request: Dict[str, Any], user_id: str) -> Dict[str, Any]:
 
 
 async def _current_version(db, *, copy: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
-    """FF-30-R013 PR A: the agreement's current version (the template's newest intact one) and whether it is newer
-    than the copy sent. Both are None when it can't be read (a version fails its check, a malformed row, or the read
-    fails): the copy is never said to be current then, and the notice never fails the read of the copy itself. A later
-    version with the same text as the copy is not a change. The copy sent stays what is shown and what is signed."""
+    """FF-30-R013 PR A: the agreement's current version (the template's newest intact one), whether it is newer than
+    the copy sent, and the status of this reader's own copy (a guardian's copy can be voided or declined while the
+    agreement is completed or still open, core/guardian_envelopes.settle). The version and whether it is newer are None
+    when it can't be read (a version fails its check, a malformed row, or the read fails): the copy is never said to be
+    current then, and the notice never fails the read of the copy itself. The newest version is never older than the
+    copy's, which is one of its versions, so it is newer exactly when its text differs: a later version with the same
+    text is not a change. The copy sent stays what is shown and what is signed."""
     from core import agreement_texts as texts
+    own = {"copy_status": copy.get("local_status") or copy.get("status")}
     try:
         latest = await texts.latest(db, barn_id=copy["barn_id"], template_id=str(row.get("template_id") or ""))
     except Exception:
         logger.exception("current agreement version not read for request %s", copy.get("id"))
         latest = None
     if not latest:
-        return {"current_version": None, "newer_version_since_sent": None}
-    return {"current_version": latest["version"],
-            "newer_version_since_sent": latest["version"] > row["version"] and latest.get("sha256") != row.get("sha256")}
+        return {"current_version": None, "newer_version_since_sent": None, **own}
+    return {"current_version": latest["version"], "newer_version_since_sent": latest.get("sha256") != row.get("sha256"),
+            **own}

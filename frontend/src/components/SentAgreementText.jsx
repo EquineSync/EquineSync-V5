@@ -16,13 +16,21 @@ function fileName(title, version) {
   return `${base} (version ${version}).txt`;
 }
 
-// Whether the copy sent is the one this person signs, signed, or (voided, expired, declined) neither.
-const SIGNED = ["completed", "signed"], CLOSED = ["voided", "expired", "declined"];
+// Whether the copy sent is the one this person signs, signed, or neither. It goes by this reader's own copy
+// (copy_status): a guardian's copy can be voided or declined while the agreement is completed or still open. Nothing
+// is said about signing once their copy or the agreement is closed, or someone else's copy completed it. Any other
+// status (sent, viewed, provider_attention, or one not known here) is a copy still to sign.
+const SIGNED = "completed", CLOSED = ["voided", "expired", "declined"];
+
+function signingSentence(own, agreement) {
+  if (own === SIGNED) return "The copy you were sent is the one you signed. ";
+  if ([own, agreement].some(status => status === SIGNED || CLOSED.includes(status))) return "";
+  return "The copy you were sent is the one you sign. ";
+}
 
 function versionNotice(copy, status) {
   if (copy.newer_version_since_sent === true) {
-    const signing = SIGNED.includes(status) ? "The copy you were sent is the one you signed. "
-      : CLOSED.includes(status) ? "" : "The copy you were sent is the one you sign. ";
+    const signing = signingSentence(copy.copy_status || status, status);
     return `This agreement's text has changed since your copy was sent. Your copy is version ${copy.version}; the current version is ${copy.current_version}. `
       + `${signing}Ask the sender if you need the current one.`;
   }
