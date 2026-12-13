@@ -207,22 +207,26 @@ async def notify(db,user,root_id,key,message_id):
     in the app, through the one message notice path (core/message_notices.emit): one event per reply, readers asked of
     the read paths (the reply names everyone on the conversation but its sender), the bell only, and the bell opens the
     conversation. The decision is kept on the send command, so a replayed receipt says the same. It never undoes the
-    stored reply: a notice that can't be queued is said in the receipt."""
+    stored reply. A read that fails before the event is queued decides nothing: the notice stays pending (the
+    receipt says notice_pending), so the next send, replay or receipt read tries again (section 2 of #1701 comment
+    7667143793)."""
     from core import message_notices
+    failed=False
     try:
         reply=await db.messages.find_one({'id':message_id,MARKER:True,'inbox_root_id':root_id},{'_id':0})
         sender=await db.users.find_one({'id':user['id']},{'_id':0,'full_name':1}) or {}
         queued=await message_notices.emit(db,reply,sender,conversation_id=root_id) if reply else None
-        unsent={'status':'not_emitted','reason':'no_other_reader'}
     except Exception:
         logger.exception('participant reply notice not sent at once for %s',message_id)
-        queued,unsent=None,{'status':'not_emitted','reason':'notice_not_queued'}
+        queued,failed=None,True
     if not queued:
         # Queued earlier (emit saves the event first, and a request can end before its decision is kept), or queued
         # here but not dispatched at once: either way the dispatcher's own passes deliver it.
         queued=await already_queued(db,message_id)
-        if queued is None:
-            return   # unknown: left pending, so a later settle decides (emit adds nothing twice)
+        if queued is None or (failed and not queued):
+            # Unknown, or failed before queueing: left pending, so a later settle decides (emit adds nothing twice).
+            return
+    unsent={'status':'not_emitted','reason':'no_other_reader'}
     await keep(db,key,{'status':'emitted'} if queued else unsent,message_id)
 
 
