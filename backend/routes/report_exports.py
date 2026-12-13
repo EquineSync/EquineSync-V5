@@ -157,6 +157,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return provider_invoice_report_rows(user, rows)
             if collection == "horse_provider_assignments":
                 return await _with_provider_names(barn_id, rows)
+            if collection == "document_requests":
+                from core import acknowledgement_receipts   # call time: harnesses stub core modules
+                if acknowledgement_receipts.enabled():
+                    return [{**r, **acknowledgement_receipts.report_fields(r)} for r in rows]
             return rows
         return await selection.select_records(db[collection], query, sort_field,
             lambda raw: _selects(collection, raw, filters, period, zone), project, until=until)

@@ -148,12 +148,17 @@ test("an answer already given elsewhere moves focus to where it now stands", asy
   expect(within(card()).getByText("You refused version 1 in the app.")).toHaveFocus();
 });
 
-test("Refuse moves focus to its confirmation, and Cancel back to Refuse", async () => {
+// Review 2 of the follow-up: focus goes to what refusing means, never onto the button that refuses (a repeated Enter
+// would refuse at once), and that button names what it means too.
+test("Refuse moves focus to what refusing means, and Cancel back to Refuse", async () => {
   wire("offered");
   await show();
   await openText();
   fireEvent.click(screen.getByRole("button", { name: "Refuse" }));
-  expect(screen.getByRole("button", { name: "Refuse this acknowledgement" })).toHaveFocus();
+  const meaning = screen.getByText("Refusing records that you don't accept this version.");
+  expect(meaning).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Refuse this acknowledgement" })).toHaveAccessibleDescription(
+    "Refusing records that you don't accept this version.");
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.getByRole("button", { name: "Refuse" })).toHaveFocus();
 });

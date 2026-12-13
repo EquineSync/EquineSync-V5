@@ -124,14 +124,14 @@ test("an offer whose notice couldn't be sent says so, and Tell them in the app t
   api.post.mockResolvedValue({ data: { acknowledgement: { state: "offered", version: 2, told: true } } });
   const { update, setOnOffered } = mount();
   await act(async () => { update({ request: notTold }); });
-  expect(screen.getByText(LINE)).toBeInTheDocument();
-  expect(screen.getByText(NOT_TOLD)).toBeInTheDocument();
+  // In the line itself, so whoever is taken there hears it (review 2).
+  expect(screen.getByRole("status")).toHaveTextContent(`${LINE} ${NOT_TOLD}`);
   setOnOffered(() => { update({ request: told }); return Promise.resolve(); });   // the reload brings "told"
   const button = screen.getByRole("button", { name: "Tell them in the app: Arena rules" });
   button.focus();
   await act(async () => { fireEvent.click(button); });
   expect(api.post).toHaveBeenCalledWith("/document-signatures/requests/r1/acknowledgement-notice");
-  expect(screen.queryByText(NOT_TOLD)).toBeNull();
+  expect(screen.queryByText(new RegExp(NOT_TOLD))).toBeNull();
   expect(screen.queryByRole("button", { name: /Tell them in the app/ })).toBeNull();
   await waitFor(() => expect(screen.getByText(LINE)).toHaveFocus());
 });
@@ -139,7 +139,8 @@ test("an offer whose notice couldn't be sent says so, and Tell them in the app t
 test("a notice told already, or an offer from before this was recorded, offers no Tell them again", async () => {
   const { update } = mount();
   await act(async () => { update({ request: told }); });
-  expect(screen.queryByText(NOT_TOLD)).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent(LINE);
+  expect(screen.queryByText(new RegExp(NOT_TOLD))).toBeNull();
   await act(async () => { update({ request: offered }); });
   expect(screen.queryByRole("button", { name: /Tell them in the app/ })).toBeNull();
 });
@@ -198,4 +199,32 @@ test("someone who moved to another control while telling keeps it", async () => 
   refresh.focus();
   await act(async () => { update({ request: told }); reload(); });
   expect(refresh).toHaveFocus();
+});
+
+// Review 2: answered meanwhile, the reload takes the button away; focus goes to the line saying where it stands, and
+// why nothing was sent stays on the page.
+test("an answer given meanwhile moves focus to the line the reload brings, and says why nothing was sent", async () => {
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "acknowledgement_already_decided",
+    message: "They've already responded to this acknowledgement, so there's nothing to tell them." } } } });
+  const accepted = { ...base, acknowledgement: { state: "accepted", version: 2 } };
+  const { update, setOnOffered } = mount();
+  await act(async () => { update({ request: notTold }); });
+  setOnOffered(() => { update({ request: accepted }); return Promise.resolve(); });
+  const button = screen.getByRole("button", { name: "Tell them in the app: Arena rules" });
+  button.focus();
+  await act(async () => { fireEvent.click(button); });
+  await waitFor(() => expect(screen.getByText("Accepted in the app (version 2). This isn't a legal signature.")).toHaveFocus());
+  expect(screen.getByRole("alert")).toHaveTextContent("They've already responded");
+});
+
+test("an offer whose notice failed says so in the line focus moves to", async () => {
+  api.post.mockResolvedValue({ data: {} });
+  const { update, setOnOffered } = mount();
+  setOnOffered(() => { update({ request: notTold }); return Promise.resolve(); });
+  const button = screen.getByRole("button", { name: "Offer in the app: Arena rules" });
+  button.focus();
+  await act(async () => { fireEvent.click(button); });
+  const line = screen.getByRole("status");
+  await waitFor(() => expect(line).toHaveFocus());
+  expect(line).toHaveTextContent(NOT_TOLD);
 });

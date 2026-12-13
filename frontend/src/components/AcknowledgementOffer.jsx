@@ -29,7 +29,7 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
   // Telling again here takes the button away once the reload says they were told: focus that went with it lands on
   // the line, once, unless the person has gone on meanwhile.
   const toldHere = useRef(false);
-  const told = ack?.told !== false;
+  const told = ack?.told !== false;   // answered, or no offer at all, reads as told: nothing is waiting to be told
   useEffect(() => {
     if (!toldHere.current || busy) return;
     toldHere.current = false;
@@ -47,12 +47,15 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
   if (!enabled || request.workflow_kind !== "in_house_acknowledgement") return null;
   if (ack) {
     if (!WORDS[ack.state]) return null;
+    const notTold = ack.state === "offered" && !told;
+    // Not told is said in the line itself, so whoever focus takes there hears it (review 2).
     const line = (
       <p ref={statusLine} tabIndex={-1} role="status" className="mt-2 text-[12.5px] text-equine-ink focus:outline-none">
-        {WORDS[ack.state](ack.version)}
+        {WORDS[ack.state](ack.version)}{notTold ? ` ${NOT_TOLD}` : ""}
       </p>
     );
-    if (ack.state !== "offered" || told) return line;
+    const alert = error && <div role="alert" className="text-[12.5px] text-equine-clay">{error}</div>;
+    if (!notTold) return alert ? <div className="space-y-1">{line}{alert}</div> : line;
     const tellAgain = async () => {
       if (busy) return;
       setBusy(true);
@@ -65,8 +68,12 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
       } catch (err) {
         const detail = err?.response?.data?.detail;
         setError(detail && typeof detail.message === "string" ? detail.message : "They couldn't be told. Try again.");
-        // Answered, or no longer offered, meanwhile: read the list again, so it says where it stands.
-        if (["acknowledgement_already_decided", "acknowledgement_not_offered"].includes(detail?.code)) await onOffered?.();
+        // Answered, or no longer offered, meanwhile: read the list again, so it says where it stands. That takes this
+        // button away, so focus that went with it moves to the line, and the words above stay (review 2).
+        if (["acknowledgement_already_decided", "acknowledgement_not_offered"].includes(detail?.code)) {
+          toldHere.current = true;
+          await onOffered?.();
+        }
       } finally {
         setBusy(false);
       }
@@ -74,14 +81,13 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
     return (
       <div ref={container} className="space-y-1">
         {line}
-        <p className="text-[12.5px] text-equine-ink">{NOT_TOLD}</p>
         {/* aria-disabled, not disabled, while it is sent: a disabled button would drop keyboard focus. */}
         <button type="button" onClick={tellAgain} aria-disabled={busy || undefined}
           aria-label={`${busy ? "Telling them in the app" : "Tell them in the app"}: ${request.display_name}`}
           className="btn-secondary text-[12px] py-2 px-4 min-h-11 aria-disabled:opacity-50">
           {busy ? "Telling them in the app…" : "Tell them in the app"}
         </button>
-        {error && <div role="alert" className="text-[12.5px] text-equine-clay">{error}</div>}
+        {alert}
       </div>
     );
   }

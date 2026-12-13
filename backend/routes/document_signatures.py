@@ -956,12 +956,14 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         _require_document_manager(user)
         doc = await _load_request_or_404(database, user, request_id)
         try:
-            told = await acknowledgement_receipts.retell(database, collection=DOCUMENT_REQUESTS_COLLECTION, request=doc)
+            told, changed = await acknowledgement_receipts.retell(database, collection=DOCUMENT_REQUESTS_COLLECTION,
+                                                                  request=doc, reader_roles=OWNER_DOCUMENT_ROLES)
         except acknowledgement_receipts.Refused as refused:
             raise HTTPException(status_code=refused.status, detail=refused.detail())
-        await audit.record(action="document_request.acknowledgement_retold", user=user, request=request,
-                           resource_type="document_request", resource_id=doc["id"],
-                           metadata={**audit_safe_document_metadata(doc), "version": told["version"]}, _db=database)
+        if changed:   # recorded when it told them, not on a press that changed nothing
+            await audit.record(action="document_request.acknowledgement_retold", user=user, request=request,
+                               resource_type="document_request", resource_id=doc["id"],
+                               metadata={**audit_safe_document_metadata(doc), "version": told["version"]}, _db=database)
         return {"request_id": doc["id"], "acknowledgement": told}
 
     @router.post("/document-signatures/requests/{request_id}/sandbox-envelope")

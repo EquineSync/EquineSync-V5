@@ -115,12 +115,15 @@ ALLOWED_FIELDS: Dict[str, Tuple[str, ...]] = {
                                    "notes", "created_at"),
     # FF-37-R011: these drafts come from fixed rules, so the number they carry is not a confidence; it is not exported.
     "automation_suggestions": _STAMPS + ("suggestion_type", "subject", "summary", "status"),
-    # Compliance (lead's review of #1950): what Forms & Signatures and My Documents show of a request. Never the
-    # acknowledgement (who offered, who answered and how, the hashes), who must sign or has, the guardian copies, the
-    # DocuSign attempt, the signed copy's storage, the boarding term or any account id (core/document_workflows
+    # Compliance (lead's review of #1950): what Forms & Signatures and My Documents show of a request, and its template
+    # (the report has always led with it). An acknowledgement offered in the app is reported as those screens say it,
+    # its state and version (core/acknowledgement_receipts.report_fields, with that switch on). Never the
+    # acknowledgement itself (who offered, who answered and how, the hashes), who must sign or has, the guardian copies,
+    # the DocuSign attempt, the signed copy's storage, the boarding term or any account id (core/document_workflows
     # PRIVATE_DOCUMENT_FIELDS and more).
-    "document_requests": _STAMPS + ("display_name", "document_type", "minor_status", "required_signer_count", "status",
-                                    "purpose", "due_at", "expires_at"),
+    "document_requests": _STAMPS + ("template_id", "display_name", "document_type", "minor_status",
+                                    "required_signer_count", "status", "purpose", "due_at", "expires_at",
+                                    "acknowledgement_state", "acknowledgement_version"),
 }
 # What a dose correction shows on screen: when, what, why, and the values before and after; not who (an account id).
 CORRECTION_FIELDS = ("at", "action", "reason", "before", "after")
