@@ -293,7 +293,7 @@ def test_gate_waits_for_every_shard_and_runs_even_when_one_fails():
 def test_shards_skip_drafts_and_have_their_own_timeout():
     shards = _workflow()["jobs"]["backend-shards"]
     assert "draft == false" in shards["if"]
-    assert shards["timeout-minutes"] == 30
+    assert shards["timeout-minutes"] == 40
     assert shards["strategy"]["fail-fast"] is False
 
 
