@@ -104,8 +104,11 @@ def test_lock_one_says_nothing_about_a_non_production_environment():
     "mongodb://esproduction-shard-00-00.example.mongodb.net:27017,esproduction-shard-00-01.example.mongodb.net:27017/",
     "mongodb://%65sproduction-shard-00-02.example.mongodb.net:27017/",
     "mongodb+srv://esproduction-pl-0.example.mongodb.net/",
+    "mongodb+srv://seed:not-a-real?secret@esproduction.example.mongodb.net/?retryWrites=true",
+    "mongodb+srv://seed:not?a@real-secret@esproduction.example.mongodb.net/",
 ], ids=["a seed list with an escaped letter", "a seed list with an escaped capital", "member hosts",
-        "an escaped member host", "an endpoint host"])
+        "an escaped member host", "an endpoint host", "a password with an unescaped question mark",
+        "a password with an unescaped question mark and at-sign"])
 def test_lock_one_refuses_the_production_cluster_however_the_connection_spells_it(url):
     """The driver reads an escaped letter as the letter, and a cluster's members and endpoints carry its name with
     a suffix. Lock two passes each of these (the staging name on a remote host), so only lock one refuses."""
@@ -130,7 +133,8 @@ def test_lock_one_reads_the_cluster_from_the_first_part_of_the_host_name_only(ur
     "mongodb+srv://one.example.net,two.example.net/",
     "mongodb+srv://staging cluster.example.net/",
     "mongodb+srv://%zz.example.net/",
-], ids=["an escaped slash", "two names", "a space", "a broken escape"])
+    "mongodb+srv://staging-cluster.example.mongodb.net?retryWrites=true",
+], ids=["an escaped slash", "two names", "a space", "a broken escape", "options with no slash before them"])
 def test_a_seed_list_name_that_is_not_a_plain_host_name_cannot_be_read(url):
     env = _with(STAGING, MONGO_URL=url)
     assert locks.second_lock_refusal(env) == "MONGO_URL could not be read"
@@ -328,7 +332,7 @@ def test_a_forwarded_port_to_a_production_server_is_refused_by_the_server():
 
 
 def test_the_server_check_of_lock_two_refuses_a_remote_database_that_does_not_exist_yet():
-    """The seed never creates a database on a remote server."""
+    """The seed creates no database on a host the URL names as remote."""
     names = ["admin", "local", "some_other_database"]
     assert locks.server_production_refusal(names) is None, "lock one's check does not decide this"
     assert locks.server_target_refusal(STAGING, names) == "the target database does not exist on the remote server"

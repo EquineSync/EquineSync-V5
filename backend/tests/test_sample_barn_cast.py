@@ -1138,3 +1138,159 @@ def test_the_second_barns_manager_has_one_spelling(sheet):
     index = _index(sheet["people"], role="second_barn_manager")
     sheet["people"][index]["role"] = "_".join(sheet["barn"]["second_barn"].lower().split()[:2] + ["manager"])
     assert f"people[{index}].role is not a role the seed knows" in cast.check(sheet)
+
+
+def test_the_longest_farrier_interval_is_accepted(sheet):
+    row = next(row for row in sheet["horses"] if "hooves" in row)
+    row["hooves"]["farrier_weeks"] = cast.MAX_FARRIER_WEEKS
+    assert cast.check(sheet) == []
+
+
+# ---- every text in the file: no address outside the named domains, no number outside the reserved range ------
+
+DOMAINS = cast.settings.ADDRESS_DOMAINS_SETTING
+OUTSIDE_DOMAIN = "never-printed.example.org"
+
+
+def _fixture_domains(sheet):
+    return ",".join(sorted({row["email"].rpartition("@")[2] for row in sheet["people"] if row.get("email")}))
+
+
+def test_the_fixtures_addresses_pass_where_the_setting_names_their_domains(sheet):
+    assert cast.check(sheet, {DOMAINS: _fixture_domains(sheet)}) == []
+    assert cast.build(sheet, {DOMAINS: _fixture_domains(sheet)}).addresses
+
+
+@pytest.mark.parametrize("written", ["{domains}", " {DOMAINS} ", "other.example.net, @{domains}"],
+                         ids=["as written", "in capitals with spaces", "among others, after an at-sign"])
+def test_the_setting_is_read_without_case_or_spaces_or_a_leading_at_sign(sheet, written):
+    domains = _fixture_domains(sheet)
+    assert cast.check(sheet, {DOMAINS: written.format(domains=domains, DOMAINS=domains.upper())}) == []
+
+
+@pytest.mark.parametrize("value", [None, "", " , "], ids=["not set", "empty", "only commas"])
+def test_with_no_domain_named_a_cast_that_holds_an_address_stops_and_names_the_setting_never_an_address(sheet, value):
+    env = {} if value is None else {DOMAINS: value}
+    problems = cast.check(sheet, env)
+    assert len(problems) == 1 and problems[0].startswith(f"{DOMAINS} is not set, and the cast holds addresses: ")
+    assert "@" not in problems[0] and _fixture_domains(sheet) not in problems[0]
+    with pytest.raises(cast.CastError):
+        cast.build(sheet, env)
+
+
+def test_a_cast_with_no_address_needs_no_domain_named(sheet):
+    for row in sheet["people"]:
+        row.pop("email", None)
+        row["signs_in"] = False
+    assert not any(problem.startswith(DOMAINS) for problem in cast.check(sheet, {}))
+
+
+def _plant(sheet, where, text):
+    """Put ``text`` at one kind of place in the file; return the place the problem names."""
+    person = _index(sheet["people"], role="horse_owner")
+    if where == "a person's own email":
+        sheet["people"][person]["email"] = text
+        return f"people[{person}].email"
+    if where == "a person's own phone":
+        sheet["people"][person]["phone"] = text
+        return f"people[{person}].phone"
+    if where == "a person's note":
+        sheet["people"][person]["note"] = f"reach them on {text} after six"
+        return f"people[{person}]"
+    if where == "a key the seed does not read, on a horse":
+        sheet["horses"][0]["contact_for_the_vet"] = {"who": [text]}
+        return "horses[0]"
+    if where == "a key the seed does not read, at the top":
+        sheet["contacts_kept_aside"] = [{"one": text}]
+        return "a top-level key the seed does not read"
+    if where == "a skit moment's typed words":
+        sheet["skit_moments"][0]["exact_text"] = f"Text me at {text}"
+        return "skit_moments[0]"
+    raise AssertionError(where)
+
+
+PLACES = ("a person's note", "a key the seed does not read, on a horse", "a key the seed does not read, at the top",
+          "a skit moment's typed words")
+
+
+@pytest.mark.parametrize("where", ("a person's own email",) + PLACES)
+def test_an_address_at_a_domain_not_named_stops_the_run_and_names_the_place_never_the_address(sheet, where):
+    env = {DOMAINS: _fixture_domains(sheet)}
+    place = _plant(sheet, where, f"someone@{OUTSIDE_DOMAIN}")
+    problems = cast.check(sheet, env)
+    said = (f"{place} is at a domain {DOMAINS} does not name" if place.endswith(".email")
+            else f"{place} holds an address at a domain {DOMAINS} does not name")
+    assert problems == [said]
+    assert OUTSIDE_DOMAIN not in " ".join(problems) and "someone" not in " ".join(problems)
+    with pytest.raises(cast.CastError):
+        cast.build(sheet, env)
+
+
+@pytest.mark.parametrize("where", ("a person's own phone",) + PLACES)
+@pytest.mark.parametrize("number", ["212-555-1234", "+1 (415) 867 5309", "+44 20 7946 0958", "5550199 ext 2"],
+                         ids=["a working exchange", "a number with its country code", "a number abroad",
+                              "a reserved number with more after it"])
+def test_a_phone_number_outside_the_reserved_range_stops_the_run_wherever_it_is(sheet, where, number):
+    """No setting is needed for this: a number is judged by the range alone, with or without the run's settings."""
+    place = _plant(sheet, where, number)
+    problems = cast.check(sheet)
+    said = (f"{place} is not a number from {cast.RESERVED_PHONES}" if place.endswith(".phone")
+            else f"{place} holds a number written as a phone number that is not one of {cast.RESERVED_PHONES}")
+    if number == "5550199 ext 2" and not place.endswith(".phone"):
+        # In running text the number itself is the reserved one; only a person's own phone must be a number alone.
+        assert problems == []
+        return
+    assert problems == [said]
+    assert number not in " ".join(problems)
+
+
+@pytest.mark.parametrize("number", ["555-0100", "555-0199", "+1 555 0142", "(212) 555-0101", "1-212-555-0150",
+                                    "2125550177", "+1.212.555.0101"])
+@pytest.mark.parametrize("where", ("a person's own phone",) + PLACES)
+def test_a_reserved_number_passes_in_the_usual_ways_of_writing_one(sheet, where, number):
+    _plant(sheet, where, number)
+    assert cast.check(sheet) == []
+
+
+@pytest.mark.parametrize("text", ["2026-12-13", "2026-12-13 07:30", "2026-12-13T07:30:00", "10 12 14 16",
+                                  "4500 dollars", "15.2 hands", "stalls A1 to A12"])
+def test_a_date_a_time_or_a_few_numbers_in_a_row_are_not_taken_for_a_phone_number(sheet, text):
+    _plant(sheet, "a person's note", text)
+    assert cast.check(sheet) == []
+
+
+@pytest.mark.parametrize("where", ["a person's name", "a horse's name", "a key the seed does not read, on a horse",
+                                   "a key the seed does not read, at the top", "a key itself"])
+def test_text_that_cannot_be_written_as_utf8_stops_the_run_and_names_the_place(sheet, where):
+    """A lone surrogate escape reads as text, and would fail part way through a run when the app is sent it."""
+    lone = "\ud800"
+    if where == "a person's name":
+        sheet["people"][0]["display_name"] += lone
+        place = "people[0]"
+    elif where == "a horse's name":
+        sheet["horses"][1]["name"] += lone
+        place = "horses[1]"
+    elif where == "a key the seed does not read, on a horse":
+        sheet["horses"][1]["kept_aside"] = "a" + lone
+        place = "horses[1]"
+    elif where == "a key the seed does not read, at the top":
+        sheet["kept_aside"] = {"words": ["a" + lone]}
+        place = "a top-level key the seed does not read"
+    else:
+        sheet["horses"][1]["a" + lone] = "words"
+        place = "horses[1]"
+    problems = cast.check(sheet)
+    assert f"{place} holds text that cannot be written as UTF-8" in problems
+    with pytest.raises(cast.CastError):
+        cast.build(sheet)
+
+
+def test_a_file_read_with_the_runs_settings_judges_its_addresses(sheet, tmp_path):
+    env = {DOMAINS: _fixture_domains(sheet)}
+    sheet["people"][0]["note"] = f"also someone@{OUTSIDE_DOMAIN}"
+    path = tmp_path / "cast.json"
+    path.write_text(json.dumps(sheet), encoding="utf-8")
+    assert cast.load(path).addresses, "read without the settings, the file's shape alone is judged"
+    with pytest.raises(cast.CastError) as stopped:
+        cast.load(path, env)
+    assert stopped.value.problems == [f"people[0] holds an address at a domain {DOMAINS} does not name"]

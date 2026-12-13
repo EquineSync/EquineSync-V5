@@ -12,10 +12,17 @@ Nothing here imports from the app.
 """
 from __future__ import annotations
 
-from typing import Iterable, List, Mapping
+from typing import FrozenSet, Iterable, List, Mapping
 
 #: One password shared by every sample sign-in.
 PASSWORD_SETTING = "SAMPLE_BARN_PASSWORD"
+
+#: The domains every address in the cast must be at, comma-separated. With it
+#: unset, a cast that holds any address stops the run before anything is
+#: written. The target's own background jobs (reminders, digests, the notice
+#: dispatcher once the seed's claim lapses) read the rows the seed wrote, so an
+#: address there must be one that reaches nobody outside the sample barn.
+ADDRESS_DOMAINS_SETTING = "SAMPLE_BARN_ADDRESS_DOMAINS"
 
 #: The app's own minimum for a password at sign-up (``routes/auth.py``).
 MIN_PASSWORD_LENGTH = 8
@@ -48,3 +55,11 @@ def require_passwords(person_keys: Iterable[str], env: Mapping[str, str]) -> Non
     """Fail, before anything is written, if any sign-in has no password."""
     for key in person_keys:
         password_for(key, env)
+
+
+def address_domains(env: Mapping[str, str]) -> FrozenSet[str]:
+    """The domains ``ADDRESS_DOMAINS_SETTING`` names, in lower case. Empty
+    when it is not set."""
+    raw = env.get(ADDRESS_DOMAINS_SETTING) or ""
+    return frozenset(part.strip().lstrip("@").strip().lower() for part in raw.split(",")
+                     if part.strip().lstrip("@").strip())

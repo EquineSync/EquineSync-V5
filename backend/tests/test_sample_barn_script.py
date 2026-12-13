@@ -19,6 +19,11 @@ from scripts.sample_barn import locks, screens, settings, tags, teardown
 
 BACKEND = Path(__file__).resolve().parents[1]
 FIXTURE = BACKEND / "tests" / "fixtures" / "sample_barn_cast.json"
+
+#: The domains of the fixture's own addresses, as the run's setting names them.
+FIXTURE_DOMAINS = ",".join(sorted({row["email"].rpartition("@")[2]
+                                   for row in json.loads(FIXTURE.read_text(encoding="utf-8"))["people"]
+                                   if row.get("email")}))
 PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
 
 # Runs the script's main(), then says which of the app's modules the process ended up holding and how many
@@ -48,6 +53,7 @@ def run_script(mongo_url, mongo_db):
             "PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", ""),
             "APP_ENV": "test", "MONGO_URL": mongo_url, "DB_NAME": mongo_db.name,
             locks.SECOND_SETTING: mongo_db.name, settings.PASSWORD_SETTING: PASSWORD,
+            settings.ADDRESS_DOMAINS_SETTING: FIXTURE_DOMAINS,
             "JWT_SECRET": "test-only-secret-for-the-sample-barn-script",
             # Set, so a developer's own settings file cannot supply them.
             "STRIPE_API_KEY": "", "RESEND_API_KEY": "",
@@ -243,6 +249,7 @@ def test_a_refusal_by_the_server_says_nothing_was_written(monkeypatch, capsys, m
     monkeypatch.setenv("DB_NAME", mongo_db.name)
     monkeypatch.setenv(locks.SECOND_SETTING, mongo_db.name)
     monkeypatch.setenv(settings.PASSWORD_SETTING, PASSWORD)
+    monkeypatch.setenv(settings.ADDRESS_DOMAINS_SETTING, FIXTURE_DOMAINS)
     monkeypatch.setenv("STRIPE_API_KEY", "")
     locks.require_unlocked(os.environ)                   # the environment's locks pass: the refusal is the server's
 
@@ -255,6 +262,71 @@ def test_a_refusal_by_the_server_says_nothing_was_written(monkeypatch, capsys, m
         assert "Refused: the server holds a production database. Nothing was written." in printed
         assert "Nothing was read or written." not in printed and PASSWORD not in printed
     assert _nothing_written(mongo_db)
+
+
+def test_a_seed_without_the_address_domains_stops_before_writing_and_names_the_setting(run_script, mongo_db):
+    """The fixture holds addresses. With no domain named for them the seed stops before its first write, and
+    what it prints names the setting and the places, never an address."""
+    sheet = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    addresses = [row["email"] for row in sheet["people"] if row.get("email")]
+    assert addresses, "the fixture holds addresses"
+    for command in (["seed", "--cast", str(FIXTURE)], ["check", "--cast", str(FIXTURE)]):
+        code, loaded, output = run_script(command, **{settings.ADDRESS_DOMAINS_SETTING: ""})
+        assert code == 2 and loaded == []
+        assert "Stopped before writing anything. The cast file:" in output
+        assert f"{settings.ADDRESS_DOMAINS_SETTING} is not set, and the cast holds addresses:" in output
+        assert "people[0].email" in output
+        assert "@" not in output and not any(address in output for address in addresses)
+        assert PASSWORD not in output
+    assert _nothing_written(mongo_db)
+
+
+def _stops_part_way(monkeypatch, mongo_db, stop):
+    from scripts import seed_sample_barn
+
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("DB_NAME", mongo_db.name)
+    monkeypatch.setenv(locks.SECOND_SETTING, mongo_db.name)
+    monkeypatch.setenv(settings.PASSWORD_SETTING, PASSWORD)
+    monkeypatch.setenv(settings.ADDRESS_DOMAINS_SETTING, FIXTURE_DOMAINS)
+    monkeypatch.setenv("STRIPE_API_KEY", "")
+
+    def stops(env, cast_path):
+        raise stop
+    monkeypatch.setattr(seed_sample_barn, "_seed", stops)
+    return seed_sample_barn.main(["seed", "--cast", str(FIXTURE)])
+
+
+def test_a_seed_that_stops_part_way_prints_its_writes_to_rows_it_did_not_make(monkeypatch, capsys, mongo_db):
+    """``run.seed`` puts the count of the run's writes to rows it did not make on the stop; the script prints
+    it there, by collection, counts only."""
+    from scripts import seed_sample_barn
+    from scripts.sample_barn.driver import StepFailed
+
+    stop = StepFailed("POST", "/api/tasks", 422, "a-code")
+    stop.foreign = {"tasks": 2, "horses": 1}
+    assert _stops_part_way(monkeypatch, mongo_db, stop) == seed_sample_barn.FAILED
+    printed = capsys.readouterr().out
+    assert "Stopped part way: POST /api/tasks answered 422 (a-code)." in printed
+    assert ("Rows the seed did not make were written to (the teardown cannot undo these): horses x1, tasks x2."
+            in printed)
+
+    stop = StepFailed("POST", "/api/tasks", 422, "")
+    assert _stops_part_way(monkeypatch, mongo_db, stop) == seed_sample_barn.FAILED
+    printed = capsys.readouterr().out
+    assert "Stopped part way" in printed and "Rows the seed did not make" not in printed, "no writes, no line"
+
+
+def test_an_error_nobody_expected_prints_the_writes_to_rows_the_seed_did_not_make(monkeypatch, capsys, mongo_db):
+    from scripts import seed_sample_barn
+
+    stop = KeyError("a-name-that-is-never-printed")
+    stop.foreign = {"tasks": 1}
+    assert _stops_part_way(monkeypatch, mongo_db, stop) == seed_sample_barn.FAILED
+    printed = capsys.readouterr().out
+    assert "Stopped on an error the seed did not expect: KeyError" in printed
+    assert "Rows the seed did not make were written to (the teardown cannot undo these): tasks x1." in printed
+    assert "never-printed" not in printed
 
 
 def test_the_scripts_teardown_removes_the_files_tagged_rows_name_through_the_apps_own_store(
@@ -320,6 +392,7 @@ def test_an_error_nobody_expected_is_reported_by_its_kind_and_place_never_its_wo
     monkeypatch.setenv("DB_NAME", mongo_db.name)
     monkeypatch.setenv(locks.SECOND_SETTING, mongo_db.name)
     monkeypatch.setenv(settings.PASSWORD_SETTING, PASSWORD)
+    monkeypatch.setenv(settings.ADDRESS_DOMAINS_SETTING, FIXTURE_DOMAINS)
     monkeypatch.setenv("STRIPE_API_KEY", "")
     locks.require_unlocked(os.environ)
 
@@ -348,7 +421,7 @@ def test_on_a_target_that_asks_for_payment_first_the_script_stops_names_the_step
     code, _, stopped = run_script(["seed", "--cast", str(FIXTURE)], **gate)
     assert code == 1, stopped[-2000:]
     assert "Stopped part way: POST /barn-access/create answered 402 (payment_required)." in stopped
-    assert "Every row written so far is tagged; run the teardown, or the seed again." in stopped
+    assert "Every row the seed made so far is tagged; run the teardown, or the seed again." in stopped
     assert "The app asked for payment before access at that step." in stopped
     assert "a person who creates a barn" in stopped and "Packs built" not in stopped
     assert mongo_db.users.count_documents({"sample_barn": True}) == 1 and "barns" not in mongo_db.list_collection_names()

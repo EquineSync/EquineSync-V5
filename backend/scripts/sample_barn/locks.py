@@ -25,9 +25,14 @@ imported or connected. Then of the server itself, after connecting and before
 the first write (``require_server_unlocked``), because the environment can
 pass both locks and still reach the wrong server: a host can be named by an
 address or an alias that carries no production name, and a port on this
-machine can be forwarded to another server. The server is asked which databases it
-holds: lock one refuses a server that holds a production database, and lock
-two refuses to create the target on a server that is not on this machine.
+machine can be forwarded to another server. The server is asked which
+databases it holds, and nothing else. Lock one refuses a server that holds a
+production database, whatever the URL names. Lock two refuses to create the
+target database on a remote server: where any host the URL names is not on
+this machine, the target must already be on the server. Where every host the
+URL names is on this machine, lock two asks the server nothing: a port on this
+machine forwarded to another server, or replica-set members found from a seed
+on this machine, are judged by lock one's check of the server alone.
 
 A refusal never echoes a connection string, a database name or any other
 value.
@@ -83,8 +88,14 @@ def _hosts(url: str) -> Optional[Set[str]]:
     unescaping, never by how the URL happens to spell it."""
     if url.startswith("mongodb+srv://"):
         rest = url[len("mongodb+srv://"):]
-        host = rest.split("/", 1)[0].split("?", 1)[0].rsplit("@", 1)[-1]
-        host = unquote_plus(host)
+        # In the driver's order (``pymongo.uri_parser.parse_uri``): the host list ends at the first "/", and the
+        # user's part of it at the last "@". So a "?" or an "@" a password leaves unescaped is the password's.
+        host_part, _, path_part = rest.partition("/")
+        if not host_part:
+            host_part, path_part = path_part, ""
+        if not path_part and "?" in host_part:
+            return None     # options with no "/" before them: the driver refuses the URL, and so is it here
+        host = unquote_plus(host_part.rpartition("@")[2])
         host = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
         # A seed list is one host name. Anything else is not read, and so is refused.
         return {_SRV + host} if _PLAIN_HOST.fullmatch(host) else None
@@ -264,9 +275,13 @@ def server_production_refusal(names: Any) -> Optional[str]:
 
 
 def server_target_refusal(env: Mapping[str, str], names: Any) -> Optional[str]:
-    """Lock two, asked of the server. When any host is not on this machine,
-    the target database must already be among ``names``: the seed never
-    creates a database on a remote server."""
+    """Lock two, asked of the server. When any host the URL names is not on
+    this machine, the target database must already be among ``names``: the
+    seed creates no database on a host the URL names as remote. When every
+    host the URL names is on this machine, nothing more is asked: where the
+    connection really leads (a forwarded port, members a seed on this machine
+    reports) is not read here, and only ``server_production_refusal`` judges
+    that server."""
     listed = _names(names)
     if listed is None:
         return _UNREADABLE

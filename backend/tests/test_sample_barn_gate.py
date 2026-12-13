@@ -25,6 +25,7 @@ Expectations about people are read from the cast fixture. No person, horse or ba
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import re
 import uuid
@@ -41,6 +42,11 @@ from scripts.sample_barn.packs import all_packs, people, quirks
 
 BACKEND = Path(__file__).resolve().parents[1]
 FIXTURE = BACKEND / "tests" / "fixtures" / "sample_barn_cast.json"
+
+#: The domains of the fixture's own addresses, as the run's setting names them.
+FIXTURE_DOMAINS = ",".join(sorted({row["email"].rpartition("@")[2]
+                                   for row in json.loads(FIXTURE.read_text(encoding="utf-8"))["people"]
+                                   if row.get("email")}))
 PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
 ANCHOR = dt.date(2027, 1, 31)
 
@@ -165,7 +171,8 @@ def gated(app_client, mongo_client):
         patch.setenv("FACILITY_FEATURES", "locations")   # the packs' family switch, on
         patch.delenv(quirks.SETTING, raising=False)       # the app's staff-notes routes are off in this module
         seen.covers = paywall_gate.snapshot()
-        env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD}
+        env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD,
+               settings.ADDRESS_DOMAINS_SETTING: FIXTURE_DOMAINS}
         seen.before = teardown.snapshot(database)
         try:
             # 1. The seed itself, from an empty target.

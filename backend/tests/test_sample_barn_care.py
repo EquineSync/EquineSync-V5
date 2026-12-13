@@ -35,6 +35,10 @@ from scripts.sample_barn.driver import Driver
 from scripts.sample_barn.packs import all_packs, herd, history, quirks, sale, today, updates
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
+#: The domains of the fixture's own addresses, as the run's setting names them.
+FIXTURE_DOMAINS = ",".join(sorted({row["email"].rpartition("@")[2]
+                                   for row in json.loads(FIXTURE.read_text(encoding="utf-8"))["people"]
+                                   if row.get("email")}))
 PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
 LEAP_DAY = dt.date(2028, 2, 29)
 SWITCHES = {"FACILITY_FEATURES": "locations", "HLC_FEATURES": "passport_projection", quirks.SETTING: "true"}
@@ -115,7 +119,8 @@ def seeded(app_client, mongo_client):
             patch.setenv(name, value)
         _emptied(database)
         before = teardown.snapshot(database)
-        env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD}
+        env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD,
+               settings.ADDRESS_DOMAINS_SETTING: FIXTURE_DOMAINS}
         try:
             cast = casting.build(sheet)
             first = running.seed(app_client, database, env, cast, anchor)
