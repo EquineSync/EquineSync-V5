@@ -12,7 +12,7 @@ import urllib.request
 
 import httpx
 import pytest
-import requests
+import urllib3
 
 from scripts.sample_barn import sends
 
@@ -75,8 +75,8 @@ def _attempts():
                 await client.post(NOWHERE, json={"to": "nobody"})
         asyncio.run(go())
 
-    def with_requests():
-        requests.post(NOWHERE, json={"to": "nobody"}, timeout=2)
+    def with_urllib3():
+        urllib3.PoolManager().request("POST", NOWHERE, body=b"{}", timeout=2)
 
     def with_urllib():
         urllib.request.urlopen(NOWHERE, timeout=2)
@@ -96,7 +96,7 @@ def _attempts():
                 await session.post(NOWHERE, json={"to": "nobody"})
         asyncio.run(go())
 
-    return {"httpx": with_httpx, "httpx (async)": with_async_httpx, "urllib3": with_requests,
+    return {"httpx": with_httpx, "httpx (async)": with_async_httpx, "urllib3": with_urllib3,
             "http.client": with_urllib, "smtplib": with_smtp, "resend": with_resend, "aiohttp": with_aiohttp}
 
 
@@ -116,10 +116,10 @@ def test_the_ways_out_are_put_back_when_the_block_ends():
     assert all(getattr(owner, name) is original for owner, name, original in before)
 
 
-def test_a_request_to_the_app_in_this_process_is_not_an_outbound_call(app_client):
+def test_a_request_to_the_app_in_this_process_is_not_an_outbound_call(client):
     """The seed reaches the app's routes in-process. That is not a way out, and it must keep working."""
     with sends.nothing_leaves() as held:
-        response = app_client.get("/api/health")
+        response = client.get("/api/health")
     assert response.status_code == 200
     assert held.attempts == []
 
