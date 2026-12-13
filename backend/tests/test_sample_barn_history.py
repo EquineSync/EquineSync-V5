@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -223,6 +224,57 @@ def test_a_horse_keeps_its_farrier_service_and_the_services_differ():
 
 
 # ---- today's board ----------------------------------------------------------------------------------------
+
+def test_the_feeds_the_board_calls_overdue_are_ticked_off_by_the_shifts_groom_at_the_meals_time(anchor):
+    """The pack's own steps, with a stand-in for the app's board: each feed the board calls overdue is ticked off
+    once, by the groom who works that meal's shift, at its time moved by its meal's minutes. A feed that is only
+    due, and a job that is not a feed, are left alone."""
+    loaded = cast.load(FIXTURE)
+    staff = {person.shift: person.key for person in loaded.people
+             if person.role == "barn_staff" and person.signs_in and person.shift}
+    assert set(today.MEAL_SHIFT.values()) <= set(staff), "the fixture has a groom on each shift"
+    feeds = [{"id": f"feed-{meal}", "category": "feed", "status": "overdue", "payload": {"meal": meal},
+              "scheduled_at": anchor.iso(0, hour, 0)}
+             for meal, hour in (("morning", 6), ("midday", 12), ("evening", 17))]
+    board = {"groups": {"due_now": feeds + [
+        {"id": "feed-due", "category": "feed", "status": "due", "payload": {"meal": "evening"},
+         "scheduled_at": anchor.iso(0, 18, 0)},
+        {"id": "job", "category": "custom", "status": "overdue", "scheduled_at": anchor.iso(0, 7, 0)}]}}
+    ticked, made = [], iter(range(10))
+
+    class Session:
+        def __init__(self, who):
+            self.who = who
+
+        def get(self, path):
+            assert path == "/tasks/today"
+            return board
+
+        def post(self, path, body):
+            if path == "/tasks/bulk-complete":
+                ticked.extend((self.who, item["task_id"], item["completed_at"]) for item in body["items"])
+                return {"succeeded": len(body["items"])}
+            assert path == "/tasks"
+            return {"task": {"id": f"made-{next(made)}"}}
+
+    class StandIn:
+        def as_(self, who):
+            return Session(who)
+
+    manager = next(person.key for person in loaded.people if person.role == "barn_manager")
+    people = {person.key: f"user-{person.key}" for person in loaded.people}
+    run = SimpleNamespace(cast=loaded, anchor=anchor, driver=StandIn(), made={"keeper": manager, "people": people})
+    today.build(run)
+
+    expected = []
+    for task in feeds:
+        meal = task["payload"]["meal"]
+        at = dt.datetime.fromisoformat(task["scheduled_at"]) + dt.timedelta(minutes=today.FEED_DONE_MINUTES.get(
+            meal, today.DEFAULT_FEED_DONE_MINUTES))
+        expected.append((staff[today.MEAL_SHIFT[meal]], task["id"], at))
+    assert sorted((who, task_id, dt.datetime.fromisoformat(done)) for who, task_id, done in ticked) == sorted(expected)
+    assert run.made["today"]["feeds_ticked_off"] == len(feeds)
+
 
 def test_the_urgent_jobs_window_is_the_whole_of_the_anchors_day_however_long_it_is(anchor):
     scheduled_at, before, after = today.urgent_window(anchor)

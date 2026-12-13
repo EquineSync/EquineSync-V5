@@ -413,39 +413,37 @@ def test_where_the_app_asks_the_owner_first_the_sale_has_them_agree_as_themselve
 
 
 
-def test_every_feed_that_was_past_when_the_barn_was_seeded_is_ticked_off_by_its_shift_at_its_meals_time(seeded):
-    """The app lays out feed tasks from yesterday on, by its own clock. Every feed of a day before the one the barn
-    was made on was past when the board was read, so each has a completion: by the groom on that meal's shift, at
-    the feed's time moved by its meal's minutes. No feed is ticked off twice."""
+def test_every_feed_past_its_window_before_the_barn_was_made_is_ticked_off_by_its_shift_at_its_meals_time(seeded):
+    """The app calls a feed overdue once its window has ended, by its own clock. A feed whose window ended before
+    the barn was made was overdue when the board was read, so it has a completion. Every completion of a feed is
+    by the groom on that meal's shift, at the feed's time moved by its meal's minutes, and no feed has two. Which
+    feeds were past depends on the hour the seed ran; ``test_sample_barn_history.py`` ticks off past feeds of each
+    meal through a stand-in at any hour."""
     everything = seeded.first.everything
-    zone = clock.BARN_ZONE
-    made_on = min(dt.datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00")).astimezone(zone).date()
-                  for row in everything["barns"])
+
+    def when(value):
+        return dt.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+
+    made = min(when(row["created_at"]) for row in everything["barns"])
     users = {str(row.get("email") or "").lower(): row["id"] for row in everything["users"]}
     groom = {person.shift: users[person.email]
              for person in seeded.first.cast.sign_ins() if person.role == "barn_staff" and person.shift}
     assert set(today.MEAL_SHIFT.values()) <= set(groom), "the fixture has a groom on each shift"
 
     feeds = {row["id"]: row for row in seeded.first.tasks if row.get("category") == "feed"}
+    assert feeds, "the app lays out the feeds of the plans the seed switched on"
     done = [row for row in everything.get("task_completions", []) if row["task_id"] in feeds]
     assert len({row["task_id"] for row in done}) == len(done), "no feed is ticked off twice"
     by_task = {row["task_id"]: row for row in done}
-
-    def scheduled(task):
-        return dt.datetime.fromisoformat(str(task["scheduled_at"]).replace("Z", "+00:00"))
-
-    earlier = [task for task in feeds.values() if scheduled(task).astimezone(zone).date() < made_on]
-    assert earlier, "the app lays out yesterday's feeds"
-    assert all(task["id"] in by_task for task in earlier), "every feed of an earlier day is ticked off"
+    past = [task for task in feeds.values() if task.get("window_end") and when(task["window_end"]) < made]
+    assert all(task["id"] in by_task for task in past), "every feed past its window is ticked off"
     for task_id, completion in by_task.items():
         task = feeds[task_id]
         meal = (task.get("payload") or {}).get("meal")
         moved = today.FEED_DONE_MINUTES.get(meal, today.DEFAULT_FEED_DONE_MINUTES)
-        given = dt.datetime.fromisoformat(str(completion["completed_at"]).replace("Z", "+00:00"))
-        assert given == scheduled(task) + dt.timedelta(minutes=moved), meal
+        assert when(completion["completed_at"]) == when(task["scheduled_at"]) + dt.timedelta(minutes=moved), meal
         assert completion["completed_by_user_id"] == groom[today.MEAL_SHIFT[meal]], meal
         assert completion["outcome"] == "done"
-
 
 
 def test_the_day_the_barn_was_seeded_for_is_read_from_the_barn(seeded):
