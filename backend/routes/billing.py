@@ -2250,6 +2250,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                              fee_view=fee_view, pricing=pricing, charge=charge, rail=rail, is_live=is_live)},
         )
         if guarded and bound.matched_count != 1:
+            # Stripe holds a session this invoice does not record; it expires unpaid on its own. Logged with its claim,
+            # so its expiry can be traced to this checkout (the review of CodeRabbit round 1).
+            logger.warning("invoice %s checkout: session %s was not recorded, as claim %s was gone once Stripe made it",
+                           invoice_id, session_obj["id"], command["id"])
             raise HTTPException(409, checkout_release.UNBOUND)
         await financial_commands.finish(db, existing, command, state="provider_pending", session_id=session_obj["id"],
                                         release=False, only_from=only_from)

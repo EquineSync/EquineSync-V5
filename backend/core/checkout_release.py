@@ -117,17 +117,21 @@ RELEASED_STEP = {
 
 def unconfirmed(release_id: str) -> str:
     """The answer when the release's transaction cannot be confirmed. The release and its billing-actions row are written
-    together or not at all, so that row, found by this release's id, says which; whatever holds the invoice now does not,
-    as another hold may have come or gone since (CodeRabbit on #1928)."""
+    together or not at all, so that row, found by this release's id, says it was written; whatever holds the invoice now
+    does not, as another hold may have come or gone since (CodeRabbit on #1928). A commit whose reply was lost can still
+    land later, so a missing row does not say nothing was written; a release run again writes only while the hold it
+    releases is there, so it is written once (the review of CodeRabbit round 1)."""
     return ("The release could not confirm whether it was written; it is written whole or not at all, with its "
-            f"billing-actions row, which has release_id {release_id}. If that row is there, this release was written; "
-            "if not, nothing was written and the release can be run again.")
+            f"billing-actions row, which has release_id {release_id}. Once that row is there, this release was written. "
+            "Run the release again: it writes only while the hold it releases is still there, so it is never written "
+            "twice.")
 
 
 # With the release's switch on, a barn checkout asks Stripe for its session only within this long of taking its claim
-# (CodeRabbit on #1928). Its Stripe call is one attempt that ends within 80 seconds (`core/stripe_client.py`), so the
-# session is created more than ten minutes (the clock difference the window's start allows) before the last second
-# Stripe lists for the attempt: a release, which waits until that second has passed, sees it.
+# (CodeRabbit on #1928). It sends that request as soon as this check passes, as one attempt (`core/stripe_client.py`
+# sets no retries), and Stripe creates the session when it receives it. That leaves fifteen minutes before the last
+# second Stripe lists for the attempt, less the ten minutes of clock difference the window's start allows, for the
+# request to reach Stripe: a release, which waits until that second has passed, sees the session.
 ASK_STRIPE_WITHIN = timedelta(minutes=45)
 CHECKOUT_LATE = ("This payment took too long to start, so it was stopped before Stripe was asked; nothing was charged. "
                  "Try again.")
@@ -147,15 +151,15 @@ def checkout_clock() -> datetime:
 
 def checkout_in_time(started_at: str, at: datetime) -> bool:
     """Whether a checkout whose claim started at `started_at` may still ask Stripe for its session at `at`."""
-    return at < datetime.fromisoformat(started_at) + ASK_STRIPE_WITHIN
+    return at < lookup._started(started_at) + ASK_STRIPE_WITHIN
 
 
 def window_open(started_at: str, at: datetime) -> Optional[str]:
     """Why a lost reply's claim cannot be released yet, or None: Stripe's list of the attempt's window is a complete
-    answer only once the window has closed. With this switch on, the checkout asks Stripe within `ASK_STRIPE_WITHIN` of
-    its claim, and that call ends within 80 seconds (`core/stripe_client.py`), so no session it made can be created
-    after the window's hour. Stripe's `created[lte]` takes in the whole of the window's last second, so the window
-    closes one second after it (the second review of PR 5)."""
+    answer only once the window has closed. With the barn release's switch on, the barn checkout asks Stripe within
+    `ASK_STRIPE_WITHIN` of its claim; the provider checkout asks as soon as its claim is written, and refuses to offer a
+    session once its claim was released (`financial_effect_claims.complete`). Stripe's `created[lte]` takes in the
+    whole of the window's last second, so the window closes one second after it (the second review of PR 5)."""
     _, lte = lookup.window(started_at)
     closes = datetime.fromtimestamp(lte + 1, tz=timezone.utc)
     if at < closes:
@@ -188,6 +192,12 @@ def held(reason: str, *, hold: str, sessions: Iterable[Dict[str, Any]] = (), tex
             "next_step": text or STEPS.get((hold, reason)) or CHANGED}
 
 
+# What a session's invoice records while the session can still expire: nothing, or a bank transfer the payer has not
+# authorised yet (both checkouts record that when they make the session). Authorised, settled or returned is a payment's
+# hold, not the session's (`billing_projection`, `provider_expiry_applies`) (the review of CodeRabbit round 1).
+EXPIRABLE_SETTLEMENT = (None, "awaiting_authorization")
+
+
 def barn_refusal(invoice: Dict[str, Any]) -> Optional[str]:
     """Why this barn invoice has no checkout hold to release, or None."""
     if program_bound(invoice):
@@ -195,8 +205,11 @@ def barn_refusal(invoice: Dict[str, Any]) -> Optional[str]:
     command = invoice.get("financial_command")
     if not command:
         # A session recorded with no claim, as before claims were kept, holds an open invoice as a claimed one does
-        # (`billing_projection`), and its expiry may release it (`webhook_matches`) (CodeRabbit on #1928).
-        if invoice.get("stripe_checkout_session_id") and invoice.get("status") in {"open", "overdue"}:
+        # (`billing_projection`), and its expiry may release it (`webhook_matches`) (CodeRabbit on #1928). Only until
+        # the payer authorises its payment: then the payment holds the invoice, and Stripe does not expire the session
+        # (the review of CodeRabbit round 1).
+        if (invoice.get("stripe_checkout_session_id") and invoice.get("status") in {"open", "overdue"}
+                and invoice.get("settlement_status") in EXPIRABLE_SETTLEMENT and not invoice.get("payment_pending")):
             return None
         return NOTHING_TO_RELEASE
     if command.get("kind") != "checkout":
@@ -220,13 +233,14 @@ def barn_receipt_matches(receipt: Optional[Dict[str, Any]], invoice: Dict[str, A
 
 def provider_refusal(invoice: Dict[str, Any]) -> Optional[str]:
     """Why this provider invoice has no checkout hold to release, or None. An open invoice that records its checkout's
-    session is held by it (`project_provider_invoice`); whether that session's expiry may release it is the webhook's
-    rule, asked once Stripe is read."""
+    session is held by it (`project_provider_invoice`) until the payer authorises its payment (`EXPIRABLE_SETTLEMENT`);
+    whether that session's expiry may release it is the webhook's rule, asked once Stripe is read."""
     effect = invoice.get("financial_effect")
     if effect:
         return OTHER_CHANGE if effect.get("kind") != "checkout" else (
             None if effect.get("state") == "pending" else NOT_WAITING)
-    if invoice.get("stripe_checkout_session_id") and invoice.get("status") in {"open", "overdue"}:
+    if (invoice.get("stripe_checkout_session_id") and invoice.get("status") in {"open", "overdue"}
+            and invoice.get("settlement_status") in EXPIRABLE_SETTLEMENT):
         return None
     return NOTHING_TO_RELEASE
 

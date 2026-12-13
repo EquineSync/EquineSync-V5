@@ -467,9 +467,9 @@ def test_a_recorded_session_stripe_does_not_report_expired_unpaid_is_not_release
 
 
 _WEBHOOK_REFUSES = {
-    # The webhook's own rule for an expiry (`provider_expiry_applies`): it refuses these, so the release does too.
+    # The webhook's own rule for an expiry (`provider_expiry_applies`): it refuses these, so the release does too. An
+    # authorised transfer is refused before Stripe is read (`authorised_session` in REFUSED_UNREAD).
     "payment_intent_recorded": {"stripe_payment_intent_id": "pi_elsewhere"},
-    "transfer_authorised": {"settlement_status": "processing"},
     "amount_differs": {"amount_charged_cents": 1},
 }
 
@@ -567,8 +567,16 @@ REFUSED_UNREAD = {
     "completed_claim": "neither waiting on a lost Stripe reply nor recording its session",
     "half_written": "records a Stripe session beside its held checkout",
     "void_with_session": "This invoice is not held by a checkout; there is nothing to release.",
+    # A session the payer has authorised, or whose payment settled or was returned, is not the checkout's to release:
+    # Stripe expires only a session never completed (`provider_expiry_applies`) (the review of CodeRabbit round 1).
+    "authorised_session": "This invoice is not held by a checkout; there is nothing to release.",
+    "settled_session": "This invoice is not held by a checkout; there is nothing to release.",
+    "returned_session": "This invoice is not held by a checkout; there is nothing to release.",
     "unknown": "Invoice not found",
 }
+
+_SESSION_STATES = {"void_with_session": {"status": "void"}, "authorised_session": {"settlement_status": "processing"},
+                   "settled_session": {"settlement_status": "settled"}, "returned_session": {"settlement_status": "returned"}}
 
 
 @pytest.mark.parametrize("case", list(REFUSED_UNREAD))
@@ -576,10 +584,10 @@ def test_a_hold_the_release_does_not_cover_is_refused_before_stripe_is_read(monk
     """Each is answered from the stored invoice alone: Stripe is neither listed nor read, and nothing is written."""
     async def check(c, world):
         db = world.db
-        if case == "void_with_session":
+        if case in _SESSION_STATES:
             row, session = await _opened(c, world)
             _expire(session)
-            await db.provider_invoices.update_one({"id": row["id"]}, {"$set": {"status": "void"}})
+            await db.provider_invoices.update_one({"id": row["id"]}, {"$set": _SESSION_STATES[case]})
         else:
             row = await _issue(c, world)
             if case not in ("not_held", "unknown"):
@@ -634,6 +642,13 @@ def test_a_release_whose_write_cannot_be_confirmed_is_answered_uncertain(monkeyp
         # found; it does not read the outcome from whatever holds the invoice now (CodeRabbit on #1928).
         detail = r.json()["detail"]
         assert f"release_id {outcome['metadata']['action_id']}" in detail and "Open the invoice" not in detail, detail
+        # A commit whose reply was lost can still land after the answer, so a missing row does not say nothing was
+        # written; the release is run again, and its conditioned write lands once (the review of CodeRabbit round 1).
+        assert "nothing was written" not in detail and "Run the release again" in detail, detail
+        monkeypatch.setattr("core.checkout_release._write", write)
+        assert (await _release(db, row)).status_code == 200
+        assert len(await _rows(db)) == 1
+    from core.checkout_release import _write as write
     run(check, monkeypatch)
 
 

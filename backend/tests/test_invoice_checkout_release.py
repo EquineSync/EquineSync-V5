@@ -11,6 +11,7 @@ FINANCE_FEATURES=checkout_lookup.
 Real loopback Mongo (PAYER_TEST_MONGO_URL); Stripe is always a fake that never leaves the process.
 """
 import asyncio
+import logging
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -606,9 +607,19 @@ REFUSED_UNREAD = {
     "receipt_of_another_invoice": "claim receipt is missing or has moved on; nothing was read or released",
     "session_receipt_settled": "claim receipt is missing or has moved on; nothing was read or released",
     "session_receipt_of_another_session": "claim receipt is missing or has moved on; nothing was read or released",
-    # A session recorded with no claim holds only an open or overdue invoice (CodeRabbit on #1928).
+    # A session recorded with no claim holds only an open or overdue invoice (CodeRabbit on #1928), and only while the
+    # payer has not authorised its payment: a payment authorised, settled or returned is not the checkout's to release
+    # (`billing_projection`), and Stripe expires only a session never completed (the review of CodeRabbit round 1).
     "no_claim_paid": "This invoice is not held by a checkout; there is nothing to release.",
+    "no_claim_authorised": "This invoice is not held by a checkout; there is nothing to release.",
+    "no_claim_settled": "This invoice is not held by a checkout; there is nothing to release.",
+    "no_claim_returned": "This invoice is not held by a checkout; there is nothing to release.",
+    "no_claim_payment_pending": "This invoice is not held by a checkout; there is nothing to release.",
 }
+
+_NO_CLAIM = {"no_claim_paid": {"status": "paid"}, "no_claim_authorised": {"settlement_status": "processing"},
+             "no_claim_settled": {"settlement_status": "settled"}, "no_claim_returned": {"settlement_status": "returned"},
+             "no_claim_payment_pending": {"payment_pending": True}}
 
 
 @pytest.mark.parametrize("case", list(REFUSED_UNREAD))
@@ -618,10 +629,10 @@ def test_a_hold_the_release_does_not_cover_is_refused_before_stripe_is_read(monk
     async def check(c, db, actors, actor):
         fake = _Stripe(lose_reply=not case.startswith(("session_", "no_claim")))
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
-        if case == "no_claim_paid":
+        if case in _NO_CLAIM:
             assert (await _checkout(c, row)).status_code == 200
             _expire(fake.sessions[-1])
-            await db.invoices.update_one({"id": row["id"]}, {"$set": {"financial_command": None, "status": "paid"}})
+            await db.invoices.update_one({"id": row["id"]}, {"$set": {"financial_command": None, **_NO_CLAIM[case]}})
         elif case == "credit_command":
             await db.invoices.update_one({"id": row["id"]}, {"$set": {"financial_command": {
                 "id": "cmd_x", "kind": "credit", "state": "processing"}}})
@@ -723,16 +734,20 @@ def test_a_checkout_asks_stripe_only_before_45_minutes_from_its_claim():
     assert checkout_in_time(start, limit - timedelta(seconds=1))
     assert not checkout_in_time(start, limit)
     assert not checkout_in_time(start, limit + timedelta(seconds=1))
+    # A start with no zone is read as UTC, as the window reads it (`invoice_checkout_lookup.window`).
+    assert checkout_in_time("2026-12-01T10:00:00.700000", limit - timedelta(seconds=1))
+    assert not checkout_in_time("2026-12-01T10:00:00.700000", limit)
 
 
 def test_a_session_asked_for_in_time_is_created_inside_the_attempts_window():
-    """The latest instant a checkout may ask Stripe, its call's 80 seconds (`core/stripe_client.py`, one attempt) and
-    the ten minutes of clock difference the window's start allows all fall before the last second Stripe lists."""
+    """From the latest instant a checkout may ask Stripe, with the ten minutes of clock difference the window's start
+    allows, its one request (`core/stripe_client.py` sets no retries) has more than four minutes to reach Stripe before
+    the last second Stripe lists for the attempt (the review of CodeRabbit round 1)."""
     from core.checkout_release import ASK_STRIPE_WITHIN
     for start in ("2026-12-01T10:00:00+00:00", "2026-12-01T10:00:00.999999+00:00"):
         _, lte = stripe_window(start)
-        latest = datetime.fromisoformat(start) + ASK_STRIPE_WITHIN + timedelta(seconds=80) + timedelta(minutes=10)
-        assert latest.timestamp() <= lte, (start, latest)
+        latest = datetime.fromisoformat(start) + ASK_STRIPE_WITHIN + timedelta(minutes=10)
+        assert lte - latest.timestamp() > 4 * 60, (start, latest)
 
 
 @pytest.mark.parametrize("switches", ["checkout_lookup", ""], ids=["on", "off"])
@@ -795,10 +810,14 @@ def test_a_release_that_lands_while_a_checkouts_checks_stall_is_not_undone(monke
 
 
 @pytest.mark.parametrize("switches", ["checkout_lookup", ""], ids=["on", "off"])
-def test_a_checkout_whose_claim_is_gone_once_its_session_is_made_offers_no_url(monkeypatch, switches):
+def test_a_checkout_whose_claim_is_gone_once_its_session_is_made_offers_no_url(monkeypatch, caplog, switches):
     """The claim is released while Stripe makes the session (not by the release, which lists a session asked for in
     time, but by anything that could). With the release's switch on, the checkout does not offer that session's URL: it
-    is not recorded on the invoice, and the receipt stays as it was left. Switched off, it answers as before."""
+    is not recorded on the invoice, the receipt stays as it was left, and the session it leaves is logged with its claim
+    (the review of CodeRabbit round 1). Switched off, it answers as before."""
+    caplog.set_level(logging.WARNING, logger="equinesync.billing")
+    claims = []
+
     async def check(c, db, actors, actor):
         fake = _Stripe(lose_reply=False)
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, features=switches, db=db)
@@ -809,6 +828,7 @@ def test_a_checkout_whose_claim_is_gone_once_its_session_is_made_offers_no_url(m
             client = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], directConnection=True)
             try:
                 command = client[db.name].invoices.find_one({"id": row["id"]})["financial_command"]
+                claims.append(command["id"])
                 client[db.name].invoices.update_one({"id": row["id"]}, {"$set": {"financial_command": None}})
                 client[db.name].invoice_financial_commands.update_one({"_id": command["id"]},
                                                                       {"$set": {"state": "released"}})
@@ -826,29 +846,41 @@ def test_a_checkout_whose_claim_is_gone_once_its_session_is_made_offers_no_url(m
         assert stored["financial_command"] is None and not stored.get("stripe_checkout_session_id"), stored
         [receipt] = await _receipts(db, row)
         assert receipt["state"] == "released" and "session_id" not in receipt, receipt
+        [logged] = [rec for rec in caplog.records if rec.name == "equinesync.billing" and rec.levelno == logging.WARNING
+                    and fake.sessions[-1]["id"] in rec.getMessage()]
+        assert claims[0] in logged.getMessage() and row["id"] in logged.getMessage(), logged.getMessage()
     asyncio.run(scenario(check, monkeypatch))
+    if not switches:
+        assert not [rec for rec in caplog.records if rec.name == "equinesync.billing" and rec.levelno >= logging.WARNING
+                    and "not recorded" in rec.getMessage()]
 
 
-@pytest.mark.parametrize("status", ["open", "overdue"])
-def test_a_session_recorded_with_no_claim_is_released_as_its_expiry_would(monkeypatch, status):
+@pytest.mark.parametrize("status, rail", [("open", "card"), ("overdue", "card"), ("open", "bank_transfer")],
+                         ids=["open", "overdue", "bank_transfer_not_authorised"])
+def test_a_session_recorded_with_no_claim_is_released_as_its_expiry_would(monkeypatch, status, rail):
     """An open or overdue invoice can record its checkout's session with no claim, as invoices did before claims were
     kept: the invoice is held by it (`billing_projection`) and the barn webhook's expiry accepts that shape
-    (`webhook_matches`). While Stripe reports the session open nothing is released; once Stripe reports it expired
-    unpaid, the release writes what that expiry writes, with no claim or receipt to release (CodeRabbit on #1928)."""
+    (`webhook_matches`). A bank transfer's session records `awaiting_authorization` until the payer authorises it, and
+    Stripe can still expire it. While Stripe reports the session open nothing is released or written; once Stripe
+    reports it expired unpaid, the release writes what that expiry writes, with no claim or receipt to release
+    (CodeRabbit on #1928)."""
     async def check(c, db, actors, actor):
         fake = _Stripe(lose_reply=False)
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
-        assert (await _checkout(c, row)).status_code == 200
+        assert (await _checkout(c, row, rail)).status_code == 200
         session = fake.sessions[-1]
         await db.invoices.update_one({"id": row["id"]}, {"$set": {"financial_command": None, "status": status}})
+        assert (await _stored(db, row))["settlement_status"] == (
+            "awaiting_authorization" if rail == "bank_transfer" else None)
         receipts = await _receipts(db, row)
+        held = await _stored(db, row)
         sink = []
         capture_audit(monkeypatch, sink)
         r = await _release(db, row)
         assert r.status_code == 409, r.text
         assert (r.json()["detail"]["reason"], r.json()["detail"]["hold"]) == ("session_open", "session"), r.text
+        assert await _stored(db, row) == held and await _receipts(db, row) == receipts and await _rows(db) == []
         _expire(session)
-        held = await _stored(db, row)
         r = await _release(db, row)
         assert r.status_code == 200, r.text
         body = r.json()
@@ -1012,6 +1044,13 @@ def test_a_release_whose_write_cannot_be_confirmed_is_answered_uncertain(monkeyp
         # found; it does not read the outcome from whatever holds the invoice now (CodeRabbit on #1928).
         detail = r.json()["detail"]
         assert f"release_id {outcome['metadata']['action_id']}" in detail and "Open the invoice" not in detail, detail
+        # A commit whose reply was lost can still land after the answer, so a missing row does not say nothing was
+        # written; the release is run again, and its conditioned write lands once (the review of CodeRabbit round 1).
+        assert "nothing was written" not in detail and "Run the release again" in detail, detail
+        monkeypatch.setattr("core.checkout_release._write", write)
+        assert (await _release(db, row)).status_code == 200
+        assert len(await _rows(db)) == 1
+    from core.checkout_release import _write as write
     asyncio.run(scenario(check, monkeypatch))
 
 
