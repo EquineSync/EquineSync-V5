@@ -1,0 +1,18 @@
+{
+ "items": [
+  {
+   "adapter": "message_composer",
+   "can_export": true,
+   "can_restore": false,
+   "discarded_at": null,
+   "draft_id": "7e415e27-d184-4881-b892-3886f018013b",
+   "record_id": null,
+   "restore_until": null,
+   "revision": 1,
+   "state": "active",
+   "subject_id": null,
+   "updated_at": "2026-12-12T20:37:26.546385+00:00"
+  }
+ ],
+ "next_after": null
+}

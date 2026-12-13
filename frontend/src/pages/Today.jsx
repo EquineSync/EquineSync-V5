@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { api } from "../lib/api";
 import { withMergedHorses } from "../lib/ownerNeeded";
@@ -22,6 +22,7 @@ import { SyncHeaderBadge } from "../components/today/SyncBadges";
 import SyncConflictsCard from "../components/SyncConflictsCard";
 import ScheduleConflictsCard from "../components/ScheduleConflictsCard";
 import CareWatch from "../components/CareWatch";
+import ManagerPulse from "../components/ManagerPulse";
 import CareHomeLink from "../components/CareHomeLink";
 import LegacyNotesReview from "../components/LegacyNotesReview";
 import PendingWrites from "../components/PendingWrites";
@@ -76,6 +77,42 @@ const UNCHECKED_MANY = "sent. Held instructions couldn't be checked, so these ma
  * one-thumb workflows, offline-tolerant sync queue, optimistic UI.
  */
 export default function Today() {
+  const location = useLocation();
+  // FF-29-R005 PR 1: a link to /today?missId= followed from the manager pulse brings that miss, and its acknowledge
+  // form, into view: on a phone the miss is below the pulse, which can be long. Care's list may not have the miss yet
+  // (arriving from another page, or still reading), so where the browser can watch for it Today waits for its row, for
+  // up to 30 seconds, and brings it into view once. The reader scrolling, touching or typing on the page first ends the
+  // wait, so the page doesn't jump under them, and Care drawing the list again later never pulls the page back.
+  useEffect(() => {
+    const missId = new URLSearchParams(location.search).get("missId");
+    if (!missId) return undefined;
+    const moves = ["wheel", "touchstart", "pointerdown", "keydown"];
+    let watching = null;
+    let done = false;
+    const stop = () => {
+      done = true;
+      watching?.disconnect();
+      watching = null;
+      moves.forEach((name) => window.removeEventListener(name, stop, true));
+    };
+    const bring = () => {
+      if (done) return true;
+      const row = [...document.querySelectorAll("[data-testid^='care-miss-']")]
+        .find((el) => el.getAttribute("data-testid") === `care-miss-${missId}`);
+      if (!row) return false;
+      stop();
+      row.scrollIntoView?.({ block: "center" });
+      return true;
+    };
+    moves.forEach((name) => window.addEventListener(name, stop, { capture: true, passive: true }));
+    const timer = setTimeout(() => {
+      if (bring() || typeof MutationObserver === "undefined") return;
+      watching = new MutationObserver(bring);
+      watching.observe(document.body, { childList: true, subtree: true });
+    }, 0);
+    const giveUp = setTimeout(stop, 30000);
+    return () => { clearTimeout(timer); clearTimeout(giveUp); stop(); };
+  }, [location.key, location.search]);
   const [data, setData] = useState(null);
   const [horses, setHorses] = useState({});
   // Restore last-used filter from sessionStorage so a phone-lock/reopen
@@ -505,10 +542,18 @@ export default function Today() {
           <WidgetBoundary name="DocumentReviewQueue" what="Documents to review" testid="document-review-queue-boundary">
             <DocumentReviewQueue className="mb-6" timezone={data?.timezone} />
           </WidgetBoundary>
+          {/* FF-29-R005 PR 1 (COMMS_FEATURES=manager_pulse): barn management's pulse of current exceptions. It reads
+              once, like the cards above, so a 401 removes it too. It shows nothing while the switch is off, or for
+              anyone else. */}
+          <WidgetBoundary name="ManagerPulse" what="Manager pulse" testid="manager-pulse-boundary">
+            <ManagerPulse className="mb-6" timezone={data?.timezone} />
+          </WidgetBoundary>
         </>
       )}
       {/* G1 WS-E: missed care to acknowledge, horses on stall rest */}
-      <CareWatch recoveryMissId={new URLSearchParams(window.location.search).get("missId")} />
+      {/* FF-29-R005 PR 1: the address as the router has it, so a link to /today?missId= followed within the app opens the
+          acknowledge form at once (window.location changed under the router, but nothing re-read it until the next refresh). */}
+      <CareWatch recoveryMissId={new URLSearchParams(location.search).get("missId")} />
       <LegacyNotesReview />
       {/* FF-01-R006 (R006-1b), the lead (23 Nov 2026): a held-instruction check that could not run is said, with Try
           again. Completion still goes ahead: the server enforces the hold. */}
