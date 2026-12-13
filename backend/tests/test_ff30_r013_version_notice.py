@@ -34,13 +34,20 @@ def test_a_newer_version_is_named_and_the_copy_sent_is_still_what_is_shown(on_mo
 
     async def scenario(db, api):
         await db[REQUESTS].insert_one(request_row())
-        await send(api)
+        assert (await send(api)).status_code == 200
+        assert len(ds.created) == 1
+        sent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        created, lookups = list(ds.created), list(ds.lookups)
         await newer_version(db)
-        body = (await as_person(db, "owner", path=sent_text())).json()
-        assert body["version"] == 1 and body["text"] == AGREEMENT
-        assert body["current_version"] == 2 and body["newer_version_since_sent"] is True
-        # Nothing was resent or signed for them.
+        for _ in range(2):   # read, and read again on reopening
+            body = (await as_person(db, "owner", path=sent_text())).json()
+            assert body["version"] == 1 and body["text"] == AGREEMENT
+            assert body["current_version"] == 2 and body["newer_version_since_sent"] is True
+        # Nothing was resent or signed for them (the lead, #1701 comment 7667143793): the DocuSign fake made no envelope
+        # and looked none up, and the request is the one sent, its envelope and send record unchanged.
+        assert ds.created == created and ds.lookups == lookups
         request = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert request == sent
         assert request.get("status") not in {"signed", "completed"}
     on_mongo(scenario)
 

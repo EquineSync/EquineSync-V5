@@ -33,7 +33,9 @@ function signingSentence(own, agreement) {
 function versionNotice(copy, status) {
   if (copy.newer_version_since_sent === true) {
     const signing = signingSentence(copy.copy_status || status, status);
-    return `This agreement's text has changed since your copy was sent. Your copy is version ${copy.version}; the current version is ${copy.current_version}. `
+    // The lead (#1701 comment 7667143793): said also to a signer whose agreement is completed, whose agreement did not
+    // change, so it names a newer version issued, not a change to their agreement.
+    return `A newer version of this agreement has been issued since your copy was sent. Your copy is version ${copy.version}; the current version is ${copy.current_version}. `
       + `${signing}Ask the sender if you need the current one.`;
   }
   if (copy.newer_version_since_sent === false) return "This is the current version.";
