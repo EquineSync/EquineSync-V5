@@ -602,10 +602,10 @@ test("someone back in the card who presses a lone modifier there gets the answer
   listed = [doc("refused")];
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refuse this acknowledgement" })); });
   document.activeElement.blur();
-  fireEvent.keyDown(document.body, { key: "Tab", shiftKey: true });     // lands where focus was: the page
   const box = screen.getByLabelText("Why (optional)");
-  box.focus();
-  fireEvent.keyDown(box, { key: "Control" });
+  box.focus();                                                   // back in the reason box
+  fireEvent.wheel(document.body);                                // the wheel outside: gone on
+  fireEvent.keyDown(box, { key: "Control" });                     // a lone Ctrl in the box: here again
   await act(async () => { answer({ data: { request_id: "r1", receipt: { decision: "refuse", version: 1 } } }); });
   expect(within(card()).getByText("You refused version 1 in the app.")).toHaveFocus();
 });
