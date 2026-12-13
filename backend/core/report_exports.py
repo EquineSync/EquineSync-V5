@@ -37,8 +37,10 @@ import zipfile
 import textwrap
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 from xml.sax.saxutils import escape
+
+from core.barn_scope import BARN_MANAGEMENT_ROLES
 
 FORMAT_XLSX = "xlsx"
 FORMAT_PDF = "pdf"
@@ -163,6 +165,8 @@ class Source:
     read_capability: str
     preferred_columns: Tuple[str, ...] = ()
     sort_field: str = "created_at"
+    # Beyond the capability, the only roles whose own screens show these records; None: everyone who holds it.
+    roles: Optional[FrozenSet[str]] = None
 
 
 @dataclass
@@ -262,9 +266,15 @@ FAMILIES: Dict[str, Family] = {
         [
             Source("health_documents", "Health documents", "health_documents", "health:read",
                    ("id", "horse_name", "document_type", "expires_at", "shared_with", "notes", "created_at")),
+            # The lead's review of #1962: an export shows a reader no more than their own screens show them. Forms &
+            # Signatures lists the barn's requests to its management only (routes/document_signatures
+            # DOCUMENT_MANAGER_ROLES), so only they are offered this source. After its id (every source leads with
+            # it), it names a request as that screen does, all fields its fence keeps (ALLOWED_FIELDS).
             Source("document_requests", "Document requests", "document_requests", "document_forms:read",
-                   ("id", "template_id", "title", "recipient_user_id", "status", "acknowledged_at", "requested_at",
-                    "created_at")),
+                   ("id", "display_name", "document_type", "status", "acknowledgement_state", "acknowledgement_version",
+                    "due_at", "expires_at", "purpose", "minor_status", "required_signer_count", "created_at",
+                    "updated_at", "template_id"),
+                   roles=BARN_MANAGEMENT_ROLES),
             Source("digital_forms", "Forms & signatures", "digital_forms", "document_forms:read",
                    ("id", "form_name", "recipient", "status", "signed_at", "created_at")),
         ],

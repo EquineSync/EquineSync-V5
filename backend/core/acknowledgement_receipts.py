@@ -158,13 +158,24 @@ async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str,
 async def _cannot_answer(db, request: Dict[str, Any], reader_roles: Iterable[str],
                          telling: bool = True) -> Optional[Refused]:
     """Why the person can't answer it in the app now (read again: a minor's acknowledgement is a guardian's, and they
-    must open My Documents in the request's barn), or None. Worded for offering it, or for telling them again."""
-    if not await _adult(db, request):
+    must open My Documents in the request's barn), or None. Worded for offering it, or for telling them again. A read
+    that fails is raised as a worded 503 (the lead's review of #1962): nothing is written and nobody is told, and the
+    press can be tried again."""
+    try:
+        adult = await _adult(db, request)
+        role_here = await _role_here(db, request) if adult else None
+    except Exception as failure:  # noqa: BLE001 - said, never a 500
+        logger.warning("acknowledgement reader for request %s not checked: %s", request.get("id"), type(failure).__name__)
+        raise Refused(503, "acknowledgement_not_checked",
+                      "Whether they can answer it in the app couldn't be checked just now, so they weren't told. Try again."
+                      if telling else
+                      "Whether they can answer it in the app couldn't be checked just now. Nothing changed. Try again.")
+    if not adult:
         if telling:
             return Refused(422, GUARDIAN[0], "This person now reads as a minor, whose acknowledgement is given by a "
                                              "guardian, so they can't be told about it in the app.")
         return Refused(422, *GUARDIAN)
-    if await _role_here(db, request) not in set(reader_roles):
+    if role_here not in set(reader_roles):
         return Refused(422, "acknowledgement_reader_not_available",
                        "This person can't open My Documents in this barn, where it's read and answered, so they can't be "
                        + ("told about it in the app." if telling else "offered it in the app."))

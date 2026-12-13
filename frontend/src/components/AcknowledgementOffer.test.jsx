@@ -251,3 +251,28 @@ test("a failure to tell them goes once a later reload shows them told", async ()
   await act(async () => { update({ request: told }); });
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+// The lead's review of #1962: a refusal the facility gate says in plain words (a read-only barn: core/tenancy
+// READ_ONLY_DETAIL) reaches the manager as it is, never "Try again", which can't work; a 404 is not available now.
+const READ_ONLY = "This barn is read-only until the subscription payment is made. Viewing and exporting records still work.";
+const UNAVAILABLE = "This acknowledgement isn't available in the app now.";
+
+
+test.each([[403, READ_ONLY, READ_ONLY], [404, "Not Found", UNAVAILABLE]])(
+  "an offer refused %s is said in words that fit it, never to try again", async (status, detail, words) => {
+    api.post.mockRejectedValue({ response: { status, data: { detail } } });
+    mount();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Offer in the app: Arena rules" })); });
+    expect(screen.getByRole("alert")).toHaveTextContent(words);
+    expect(screen.queryByText(/Try again/)).toBeNull();
+  });
+
+test.each([[403, READ_ONLY, READ_ONLY], [404, "Not Found", UNAVAILABLE]])(
+  "telling them again refused %s is said in words that fit it, never to try again", async (status, detail, words) => {
+    api.post.mockRejectedValue({ response: { status, data: { detail } } });
+    const { update } = mount();
+    update({ request: notTold });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Tell them in the app: Arena rules" })); });
+    expect(screen.getByRole("alert")).toHaveTextContent(words);
+    expect(screen.queryByText(/Try again/)).toBeNull();
+  });

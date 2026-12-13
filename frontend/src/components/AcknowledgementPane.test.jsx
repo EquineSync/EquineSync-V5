@@ -48,3 +48,27 @@ test("focus moves once per answer: a later change to the card never takes it, ev
   expect(screen.getByText("You accepted version 1 in the app. This isn't a legal signature.")).not.toHaveFocus();
   expect(document.body).toHaveFocus();
 });
+
+// The lead's review of #1962: a refusal the facility gate says in plain words (a read-only barn: core/tenancy
+// READ_ONLY_DETAIL) reaches the person as it is, never "Try again", which can't work; a 404 is not available now.
+const READ_ONLY = "This barn is read-only until the subscription payment is made. Viewing and exporting records still work.";
+
+test.each([
+  [403, READ_ONLY, READ_ONLY],
+  [404, "Not Found", "This acknowledgement isn't available in the app now."],
+])("an answer refused %s is said in words that fit it, never to try again", async (status, detail, words) => {
+  api.get.mockResolvedValueOnce({ data: offered });
+  api.post.mockRejectedValue({ response: { status, data: { detail } } });
+  render(<AcknowledgementPane doc={doc} onDecided={() => Promise.resolve()} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the acknowledgement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(screen.getByRole("alert")).toHaveTextContent(words);
+  expect(screen.queryByText(/Try again/)).toBeNull();
+});
+
+test("reading it while it isn't available says so, never to try again", async () => {
+  api.get.mockRejectedValue({ response: { status: 404, data: { detail: "Not Found" } } });
+  render(<AcknowledgementPane doc={doc} onDecided={() => Promise.resolve()} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the acknowledgement" })); });
+  expect(screen.getByRole("alert")).toHaveTextContent("This acknowledgement isn't available in the app now.");
+});

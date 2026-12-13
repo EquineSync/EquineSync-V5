@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { focusDropped, placeFocus, useMovedAway } from "../lib/answerFocus";
+import { refusalWords } from "../lib/acknowledgementRefusal";
 
 // FF-30-R002 PR B (COMMS_FEATURES=acknowledgement_receipts): an acknowledgement offered to this person in the app. They
 // read exactly the text offered (core/acknowledgement_receipts.py checks it against its hash), then accept or refuse
@@ -17,9 +18,7 @@ const WORDS = {
 };
 
 function refusalText(err) {
-  const detail = err?.response?.data?.detail;
-  if (detail && typeof detail.message === "string") return detail.message;
-  return "That didn't go through. Try again.";
+  return refusalWords(err, "That didn't go through. Try again.");
 }
 
 export default function AcknowledgementPane({ doc, onDecided }) {

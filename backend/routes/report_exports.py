@@ -38,6 +38,7 @@ from fastapi.responses import JSONResponse
 from core import health_module_fence as health_fence
 from core import automation_visibility as automation_access
 from core import audit
+from core import barn_scope
 from core import comms_features
 from core import report_exports as rx
 from core import report_selection as selection
@@ -271,8 +272,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if fmt == rx.FORMAT_MANIFEST:return content
         return _file_response(content, fmt, filename, skipped=skipped, row_count=row_count, context=context)
 
-    def _source_readable(user, capability):
-        return can(user, capability) and (capability != "financial:read" or financial_read_allowed(user))
+    def _source_readable(user, source):
+        # Its capability, and (for a source only some roles' screens show) the reader's role (rx.Source.roles). A role
+        # that changes before release is refused there (report_selection.current_actor compares the actor's stamp).
+        capability = source.read_capability
+        return can(user, capability) and (capability != "financial:read" or financial_read_allowed(user)) and (
+            source.roles is None or barn_scope.role_of(user) in source.roles)
 
     def _family(family):
         fam = rx.FAMILIES.get((family or "").strip().lower())
@@ -289,7 +294,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     def _specs(fam, user):
         specs = []; skipped = []
         for source in fam.sources:
-            if not _source_readable(user, source.read_capability):
+            if not _source_readable(user, source):
                 skipped.append(source.key); continue
             specs.append({"key": source.key, "label": source.label, "collection": source.collection,
                 "capability": source.read_capability, "sort_field": source.sort_field,
@@ -306,10 +311,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         items = []
         for fam in rx.FAMILIES.values():
             view = rx.family_view(fam)
-            for src in view["sources"]:
-                src["readable"] = can(user, src["read_capability"]) and (
-                    src["read_capability"] != "financial:read" or financial_read_allowed(user)
-                )
+            for source, src in zip(fam.sources, view["sources"]):
+                src["readable"] = _source_readable(user, source)
             view["readable"] = any(src["readable"] for src in view["sources"])
             items.append(view)
         out = {"items": items, "count": len(items), "formats": list(rx.FORMATS),
@@ -369,7 +372,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     def _public_setting(doc, user):
         definition = doc.get("definition") or {}
         fam = rx.FAMILIES.get(definition.get("family"))
-        readable = bool(fam) and any(_source_readable(user, s.read_capability) for s in fam.sources)
+        readable = bool(fam) and any(_source_readable(user, s) for s in fam.sources)
         return {"id": doc.get("id"), "name": doc.get("name"), "definition": definition, "readable": readable,
                 "created_at": doc.get("created_at"), "updated_at": doc.get("updated_at")}
 

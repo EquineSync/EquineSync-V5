@@ -901,6 +901,11 @@ def test_the_compliance_export_releases_only_what_forms_and_signatures_shows(run
         allowed = set(rx.ALLOWED_FIELDS["document_requests"])
         assert set(section["columns"]) <= allowed, sorted(set(section["columns"]) - allowed)
         assert set(section["columns"]) == allowed   # every allowed field is carried by one of these two rows
+        # The lead's review of #1962, 2(a): after its id (every source leads with it), what the screens name a request
+        # by, in this order, every one a field the fence keeps.
+        assert section["columns"] == ["id", "display_name", "document_type", "status", "acknowledgement_state",
+                                      "acknowledgement_version", "due_at", "expires_at", "purpose", "minor_status",
+                                      "required_signer_count", "created_at", "updated_at", "template_id"]
         # Where it stands in the app, as Forms & Signatures says it (review 2): the state and version, never who or how.
         rows = {row["id"]: row for row in section["rows"]}
         assert (rows[rid]["acknowledgement_state"], rows[rid]["acknowledgement_version"]) == ("refused", 1)
@@ -925,6 +930,113 @@ def test_a_refusal_keeps_no_reason(run, monkeypatch):
         receipt = (await db.document_requests.find_one({"id": rid}, {"_id": 0}))["acknowledgement"]["receipt"]
         assert "reason" not in receipt and "reason" not in r.json()["receipt"]
         assert "Private reason" not in json.dumps((await read(api, rid)).json())
+    run(scenario)
+
+
+async def compliance_export(db, who, *, preview=False):
+    """The Compliance report family's export, as ``who`` (a role in BARN), through the real reports route."""
+    from routes.report_exports import build_router as reports_router
+    person = {"id": f"{who}-1", "role": who, "barn_id": BARN, "full_name": who.title(), "email": f"{who}@example.test"}
+
+    async def current():
+        return person
+    app = FastAPI()
+    app.include_router(reports_router(db=db, get_current_user=current), prefix="/api")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as reports:
+        families = (await reports.get("/api/reports/families")).json()
+        # The preview (report_settings) shows what a download would hold, under the same fences.
+        exported = await (reports.post("/api/reports/families/compliance/preview", json={}) if preview else
+                          reports.post("/api/reports/families/compliance/export", json={"format": "manifest"}))
+    compliance = next(f for f in families["items"] if f["key"] == "compliance")
+    readable = {src["key"]: src["readable"] for src in compliance["sources"]}
+    return readable, exported
+
+
+def test_an_old_reason_kept_on_a_receipt_is_never_shown(run, monkeypatch):
+    # The lead's review of #1962, item 4: a receipt written before the reason was dropped may still carry one. Neither
+    # the person's reads, management's reads nor the export show it.
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        await db.barns.insert_one({"id": BARN, "name": "Home", "status": "active"})
+        rid = await new_request(api)
+        await offer(api, rid)
+        assert (await decide(api, rid, "refuse", await stored(db))).status_code == 200
+        await db.document_requests.update_one({"id": rid}, {"$set": {"acknowledgement.receipt.reason": "Private reason"}})
+        reads = [await read(api, rid), await api.get("/api/owner-portal/documents", headers=as_("owner")),
+                 await api.get("/api/document-signatures/requests", headers=as_("mgr")),
+                 await api.get(f"/api/document-signatures/requests/{rid}", headers=as_("mgr"))]
+        _, exported = await compliance_export(db, "admin")
+        for answer in [*reads, exported]:
+            assert answer.status_code == 200, answer.text
+            assert "Private reason" not in answer.text and '"reason"' not in answer.text, answer.request.url
+    run(scenario)
+
+
+@pytest.mark.parametrize("preview", [False, True], ids=["download", "preview"])
+def test_a_trainers_compliance_export_carries_no_document_requests(run, monkeypatch, preview):
+    # The lead's review of #1962, 2(b): an export shows a reader no more than their own screens show them. Forms &
+    # Signatures lists the barn's requests to its management only, so a trainer's Compliance export (they hold
+    # document_forms:read and reporting:read) carries no document_requests: not their purpose, their minor status or
+    # where an acknowledgement stands.
+    monkeypatch.setenv("COMMS_FEATURES", f"{ON},report_settings" if preview else ON)
+
+    async def scenario(db, api):
+        await db.barns.insert_one({"id": BARN, "name": "Home", "status": "active"})
+        rid = await new_request(api)
+        await offer(api, rid)
+        assert (await decide(api, rid, "refuse", await stored(db))).status_code == 200
+        await db.document_requests.update_one({"id": rid}, {"$set": {"purpose": "Winter board",
+                                                                     "minor_status": "minor_13_to_17"}})
+        readable, exported = await compliance_export(db, "trainer", preview=preview)
+        assert readable["document_requests"] is False and readable["digital_forms"] is True
+        assert exported.status_code == 200, exported.text
+        body = exported.json()
+        assert "document_requests" in body["skipped_sources"]
+        assert not [s for s in body["sections"] if s.get("source_key") == "document_requests"]
+        for words in ("Winter board", "minor_13_to_17", "refused", "acknowledgement_state", "Arena rules"):
+            assert words not in exported.text, words
+        # Management's still carries them.
+        readable, exported = await compliance_export(db, "barn_manager", preview=preview)
+        assert readable["document_requests"] is True
+        assert "Winter board" in exported.text and "refused" in exported.text
+    run(scenario)
+
+
+@pytest.mark.parametrize("unreadable", ["_adult", "_role_here"])
+@pytest.mark.parametrize("press", ["first offer", "second offer", "tell them again"])
+def test_a_check_that_cant_be_read_is_said_never_a_500(run, monkeypatch, press, unreadable):
+    # The lead's review of #1962, item 3: whether they can answer it is read again (age, membership). A read that fails
+    # is a worded 503, nothing is written and nobody is told; the press can be tried again.
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    import core.acknowledgement_receipts as ar
+    from pymongo.errors import PyMongoError
+
+    async def fails(*_a, **_k):
+        raise PyMongoError("unreadable")
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        if press != "first offer":
+            real = ar._tell
+
+            async def missed(*_a, **_k):
+                raise RuntimeError("the bell is down")
+            monkeypatch.setattr(ar, "_tell", missed)
+            assert (await offer(api, rid)).status_code == 200
+            monkeypatch.setattr(ar, "_tell", real)
+        before = await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        monkeypatch.setattr(ar, unreadable, fails)
+        r = await (tell_again(api, rid) if press == "tell them again" else offer(api, rid))
+        assert r.status_code == 503, r.text
+        assert r.json()["detail"]["code"] == "acknowledgement_not_checked"
+        assert r.json()["detail"]["message"] == (
+            "Whether they can answer it in the app couldn't be checked just now, so they weren't told. Try again."
+            if press == "tell them again" else
+            "Whether they can answer it in the app couldn't be checked just now. Nothing changed. Try again.")
+        assert await db.document_requests.find_one({"id": rid}, {"_id": 0}) == before
+        assert await db.notifications.count_documents({}) == 0
+        assert await db.audit_log.count_documents({"action": "document_request.acknowledgement_retold"}) == 0
     run(scenario)
 
 

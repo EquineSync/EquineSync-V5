@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import { focusDropped, placeFocus, useMovedAway } from "../lib/answerFocus";
+import { refusalWords } from "../lib/acknowledgementRefusal";
 
 // FF-30-R002 PR B (COMMS_FEATURES=acknowledgement_receipts): barn management offers an adult's in-house acknowledgement
 // in the app (core/acknowledgement_receipts.py pins its template's newest stored text), and the request then says in
@@ -73,7 +74,7 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
       } catch (err) {
         const detail = err?.response?.data?.detail;
         const stays = ["acknowledgement_already_decided", "acknowledgement_not_offered"].includes(detail?.code);
-        setTellError({ message: detail && typeof detail.message === "string" ? detail.message : "They couldn't be told. Try again.", stays });
+        setTellError({ message: refusalWords(err, "They couldn't be told. Try again."), stays });
         // Answered, or no longer offered, meanwhile: read the list again, so it says where it stands. That takes this
         // button away, so focus that went with it moves to the line, and the words above stay (review 2).
         if (stays) {
@@ -122,7 +123,7 @@ export default function AcknowledgementOffer({ request, enabled, onOffered }) {
       await onOffered?.();
     } catch (err) {
       const detail = err?.response?.data?.detail;
-      setError(detail && typeof detail.message === "string" ? detail.message : "It couldn't be offered. Try again.");
+      setError(refusalWords(err, "It couldn't be offered. Try again."));
       // Offered already (elsewhere, or by an earlier try): read the list again, so it says so and the button goes, and
       // focus moves to that line as it does for an offer made here.
       if (detail?.code === "acknowledgement_already_offered") {
