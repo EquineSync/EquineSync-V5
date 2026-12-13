@@ -676,3 +676,58 @@ def test_a_guardian_already_tied_is_not_read_again(on_mongo, switched, monkeypat
         assert await untied(db, owner, {"kid-1", "mom-1"}, BARN) == set()
         assert read == []
     on_mongo(scenario)
+
+
+
+# --- review 7 -------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("ended", ["inactive", "archived"])
+def test_a_guardian_whose_only_minor_record_has_ended_still_comes_along(on_mongo, switched, ended):  # noqa: F811
+    """An ended record says nothing about the person now (the Training ruling, as core.leasee_grants reads "a known minor
+    is no guardian"). The minor rules still read it and list mom-1 as 13 to 17, but no live record says so, so mom-1 is a
+    guardian the rules add and comes along with the tied minor. (Whether this step should read ended records as the
+    message rules do is asked of the lead on #1701; this pins the reading it has now.)"""
+    switched("message_corrections,current_contact_replies")
+
+    async def scenario(db, as_, seed, audits):
+        await co_own(db, "h-1", "kid-1")
+        profile = {"id": "sp-mom", "barn_id": BARN, "user_id": "mom-1", "minor_status": "minor_13_to_17"}
+        profile.update({"status": "inactive"} if ended == "inactive" else {"archived_at": "2026-11-01T10:00:00+00:00"})
+        await db.student_profiles.insert_one(profile)
+        from core import minor_communication
+        [mom] = await minor_communication.resolve_minor_recipients(db, barn_id=BARN, user_ids=["mom-1"])
+        assert mom["minor_status"] == "minor_13_to_17"     # the rules read the ended record: the shape this test is about
+        from core.current_contact_replies import untied
+        owner = next(u for u in seed["users"] if u["id"] == "owner-1")
+        assert await untied(db, owner, {"kid-1", "mom-1"}, BARN) == set()
+    on_mongo(scenario)
+
+
+def test_a_failed_known_minor_read_stores_nothing_and_says_so(on_mongo, switched, monkeypatch):  # noqa: F811
+    """The check for a guardian recorded as a minor is a tie read like the others: when it fails, the guardian is never
+    taken for "comes along" or for "refused". The reply answers "couldn't be stored just now" (503) and its send command
+    is declined as not stored."""
+    switched("message_corrections,current_contact_replies")
+    import sys
+    from pymongo.errors import AutoReconnect
+    from core import leasee_grants
+    real, failed = leasee_grants._known_minor, []
+
+    async def broken(db, uid, barn_id):
+        if sys._getframe(1).f_globals.get("__name__") == "core.current_contact_replies":
+            failed.append(uid)
+            raise AutoReconnect("the read failed")
+        return await real(db, uid, barn_id)
+
+    async def scenario(db, as_, seed, audits):
+        await co_own(db, "h-1", "teen-1")
+        await written(db, "teen-1", "owner-1", participant_user_ids=["owner-1", "aunt-1"], guardian_user_ids=["aunt-1"])
+        monkeypatch.setattr(leasee_grants, "_known_minor", broken)
+        response = await send(as_("owner-1"), "teen-1", participant_user_ids=["teen-1", "aunt-1"],
+                              guardian_user_ids=["aunt-1"], request_id="send-000014")
+        assert response.status_code == 503 and response.json()["detail"]["code"] == "message_not_sent", response.text
+        assert failed == ["aunt-1"]
+        assert await mine(db, "owner-1") == 0
+        command = await db.message_send_commands.find_one({}, {"_id": 0})
+        assert command["state"] == "rejected" and command.get("reason") == "not_stored", command
+    on_mongo(scenario)
