@@ -37,6 +37,9 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   const pane = useRef(null);
   // Focus moves once, when this person's own answer lands, never again when a later reload changes the card.
   const focusOnAnswer = useRef(false);
+  // Whether, while an answer was out, the person pointed at or focused something outside this card: then they have
+  // gone on, and the answer landing never pulls focus back to it.
+  const movedAway = useRef(false);
   const reasonBox = useRef(null);
   const refuseButton = useRef(null);
   // This person's own answer, once given here, says where it stands even before (or without) the list reloading. An
@@ -124,20 +127,33 @@ export default function AcknowledgementPane({ doc, onDecided }) {
 
   // The buttons go once it is answered, so focus moves to the line saying where it now stands.
   useEffect(() => {
-    if (answered && state !== "offered" && state !== "checking" && focusOnAnswer.current) {
+    if (answered && state !== "offered" && focusOnAnswer.current) {
       focusOnAnswer.current = false;
-      // Only if focus is still here, or was dropped when the buttons went: never taken from wherever they went next.
-      const here = document.activeElement;
-      if (!here || here === document.body || pane.current?.contains(here)) statusLine.current?.focus();
+      if (!movedAway.current) statusLine.current?.focus();
     }
   }, [answered, state]);
+  // While an answer is out, anything pointed at or focused outside this card counts as going on elsewhere.
+  useEffect(() => {
+    if (!busy) return undefined;
+    movedAway.current = false;
+    const away = event => {
+      if (!pane.current?.contains(event.target)) movedAway.current = true;
+    };
+    document.addEventListener("pointerdown", away, true);
+    document.addEventListener("focusin", away, true);
+    return () => {
+      document.removeEventListener("pointerdown", away, true);
+      document.removeEventListener("focusin", away, true);
+    };
+  }, [busy]);
   // Refuse opens the reason, and Cancel goes back: focus follows, so it isn't left on a button that went.
   useEffect(() => {
     if (focusOn === "reason") reasonBox.current?.focus();
     if (focusOn === "refuse") refuseButton.current?.focus();
   }, [focusOn, refusing]);
 
-  const undecided = text && !text.receipt && ack.state === "offered";
+  // Nothing is offered while it checks where it stands: the server has already said it was answered.
+  const undecided = text && !text.receipt && ack.state === "offered" && !checking;
   return (
     <div ref={pane} className="mt-4 space-y-2" data-testid={`acknowledgement-pane-${doc.id}`}>
       {WORDS[state] && (

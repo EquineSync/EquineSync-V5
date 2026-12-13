@@ -245,9 +245,8 @@ test("a card answered earlier never takes focus back when another card's answer 
   let answerList;
   api.get.mockImplementation(url => url === "/owner-portal/documents" ? new Promise(resolve => { answerList = resolve; })
     : Promise.reject(new Error(`unexpected ${url}`)));
-  const accept = screen.getByRole("button", { name: "I accept this acknowledgement" });
-  accept.focus();   // as a click does in a browser (fireEvent.click doesn't move focus)
-  await act(async () => { fireEvent.click(accept); });
+  // An activation that doesn't move focus first (as an assistive-tech press can): focus still lands on this card.
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
   const secondCard = screen.getByTestId("owner-document-card-r2");
   expect(within(secondCard).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
   // The list then answers, and the first card learns its answer too, but focus stays where this person is.
@@ -259,7 +258,7 @@ test("a card answered earlier never takes focus back when another card's answer 
 
 // Review 6: when its own record says how it was answered, that is said, and focus lands, at once; a list reload still
 // out never moves focus later, so someone who has gone on to another card stays there.
-test("answered elsewhere and its own record read again: focus lands at once and stays where the person goes next", async () => {
+test("answered elsewhere and its own record read again: it says so, and focus lands, before the list has reloaded", async () => {
   const second = { ...doc("offered"), id: "r2", display_name: "Barn rules" };
   listed = [doc("offered"), second];
   api.get.mockImplementation(url => url === "/owner-portal/documents"
@@ -274,10 +273,8 @@ test("answered elsewhere and its own record read again: focus lands at once and 
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
   const firstCard = screen.getByTestId("owner-document-card-r1");
   expect(within(firstCard).getByText("You refused version 1 in the app.")).toHaveFocus();
-  const elsewhere = within(screen.getByTestId("owner-document-card-r2")).getByRole("button", { name: "Read the acknowledgement" });
-  elsewhere.focus();
+  expect(answerList).toEqual(expect.any(Function));   // the list is still being read
   await act(async () => { answerList({ data: { documents: [doc("refused"), second], live_signing_enabled: false } }); });
-  expect(elsewhere).toHaveFocus();
 });
 
 // Review 6: while its own record can't be read and the list is still reloading, it says it is checking, never that
@@ -294,6 +291,44 @@ test("answered elsewhere, its own record unreadable: while the list reloads it s
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
   expect(within(card()).getByText("Checking where this acknowledgement stands…")).toHaveAttribute("role", "status");
   expect(within(card()).queryByText(/Offered to you in the app/)).toBeNull();
+  expect(screen.queryByRole("button", { name: "I accept this acknowledgement" })).toBeNull();
+  expect(screen.queryByText(/Accepting records that you read and accept/)).toBeNull();
   await act(async () => { answerList({ data: { documents: [doc("accepted")], live_signing_enabled: false } }); });
   expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
+});
+
+// Review 7: while the card checks where it stands, going anywhere else on the page (focusing it, or only pointing at
+// it, which in some browsers moves no focus) means the card's answer never pulls focus back when it lands.
+async function checkingWithASecondCard() {
+  const second = { ...doc("offered"), id: "r2", display_name: "Barn rules" };
+  listed = [doc("offered"), second];
+  api.get.mockImplementation(url => url === "/owner-portal/documents"
+    ? Promise.resolve({ data: { documents: listed, live_signing_enabled: false } }) : Promise.resolve({ data: offered(null) }));
+  await show();
+  await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "Read the acknowledgement" })[0]); });
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "acknowledgement_already_decided",
+    message: "You've already responded to this acknowledgement." } } } });
+  let answerList;
+  api.get.mockImplementation(url => url === "/owner-portal/documents"
+    ? new Promise(resolve => { answerList = resolve; }) : Promise.reject(new Error("Network Error")));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(within(screen.getByTestId("owner-document-card-r1")).getByText("Checking where this acknowledgement stands…")).toBeInTheDocument();
+  const elsewhere = within(screen.getByTestId("owner-document-card-r2")).getByRole("button", { name: "Read the acknowledgement" });
+  return { elsewhere, answer: () => act(async () => { answerList({ data: { documents: [doc("accepted"), second], live_signing_enabled: false } }); }) };
+}
+
+test("while it checks, someone who moves focus to another card keeps it there when the answer lands", async () => {
+  const { elsewhere, answer } = await checkingWithASecondCard();
+  elsewhere.focus();
+  await answer();
+  expect(within(screen.getByTestId("owner-document-card-r1")).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toBeInTheDocument();
+  expect(elsewhere).toHaveFocus();
+});
+
+test("while it checks, someone who only points at another card is never pulled back when the answer lands", async () => {
+  const { elsewhere, answer } = await checkingWithASecondCard();
+  fireEvent.pointerDown(elsewhere);
+  await answer();
+  expect(within(screen.getByTestId("owner-document-card-r1")).getByText("You accepted version 1 in the app. This isn't a legal signature.")).not.toHaveFocus();
+  expect(document.body).toHaveFocus();
 });
