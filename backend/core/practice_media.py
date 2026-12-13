@@ -93,15 +93,23 @@ async def _photo_member(db, actor, user_id, roles):
     return person
 
 
-async def _parties(db, actor, item, guardian_id):
-    """Rebuild both current principals in this barn, even on the reviewer's read."""
+async def _parties(db, actor, item, guardian_id, *, held=None):
+    """Rebuild both current principals in this barn, even on the reviewer's read.
+
+    ``held`` is a consent that a saved report holds (``_held_by``). Its item terms were fixed
+    when the family reported, so they are read from the consent: editing, moving, archiving or
+    restoring the item afterwards does not close the photo. Every check on the people is still
+    made, as for any other read.
+    """
     barn = resolve_barn_id(actor)
+    terms = held if held is not None else {"version": item["version"], "item_version": item["text_version"]}
     try:
         guardian = await _photo_member(db, actor, guardian_id, own_lessons.ROLES)
         rider = await pa._family_rider(db, guardian, item["rider_id"])
         student_id = rider.get("student_profile_id")
         reviewer = rider.get("trainer_id")
-        if not reviewer or reviewer == guardian_id or item["barn_id"] != barn or item["status"] != "active":
+        if (not reviewer or reviewer == guardian_id or item["barn_id"] != barn
+                or (held is None and item["status"] != "active")):
             deny()
         trainer = await _photo_member(db, actor, reviewer, {"trainer"})
         await pa._require_author(db, trainer, rider)
@@ -118,7 +126,7 @@ async def _parties(db, actor, item, guardian_id):
                     and ms.guardian_link_stands(link, student=student, required_scope=ms.AUTHORITY_SCOPE_MEDIA_RELEASE)
                     and ms.guardian_link_stands(link, student=student, required_scope=ms.AUTHORITY_SCOPE_LESSON_PARTICIPATION)):
                 return ({"barn_id": barn, "rider_id": rider["id"], "student_id": student_id, "item_id": item["id"],
-                         "version": item["version"], "item_version": item["text_version"], "guardian_id": guardian_id,
+                         "version": terms["version"], "item_version": terms["item_version"], "guardian_id": guardian_id,
                          "guardian_link_id": link["id"], "reviewer_id": reviewer}, trainer.get("full_name"))
     except HTTPException:
         pass
@@ -186,15 +194,39 @@ async def grant(db, user, item_id, body):
     return {"consent_id": consent}
 
 
-async def _authorized(db, user, consent, *, reviewer=False):
+def _consent_key(consent):
     if not isinstance(consent, str) or not re.fullmatch("[0-9a-f]{64}", consent):
         invalid()
-    query = {"_id": consent, "barn_id": resolve_barn_id(user), **_live()}
+    return consent
+
+
+# What a saved report is compared with its consent on.
+_REPORT_TERMS = {"_id": 0, "barn_id": 1, "private_consent_id": 1, "body_hash": 1, "request_id": 1,
+                 "rider_id": 1, "item_id": 1, "item_version": 1, "reported_by_user_id": 1}
+
+
+def _held_by(row, report):
+    """Whether this saved report holds the consent: it names it and agrees with it on the body,
+    the request, the reporter, the rider and the item text.
+
+    ``bound_body_hash`` alone does not say so. A report binds its consent before its own insert,
+    so a failed insert leaves a bound consent that no report holds.
+    """
+    return bool(report and row.get("bound_body_hash")
+                and report.get("private_consent_id") == row["_id"] and report.get("barn_id") == row["barn_id"]
+                and report.get("body_hash") == row["bound_body_hash"]
+                and report.get("request_id") == row["report_request_id"]
+                and report.get("reported_by_user_id") == row["guardian_id"]
+                and all(report.get(key) == row[key] for key in ("rider_id", "item_id", "item_version")))
+
+
+async def _authorized(db, user, consent, *, reviewer=False, report=None):
+    query = {"_id": _consent_key(consent), "barn_id": resolve_barn_id(user), **_live()}
     row = await db[COLLECTION].find_one(query, {"content": 0})
     if not row or (user["id"] != row["guardian_id"] and not (reviewer and user["id"] == row["reviewer_id"])):
         deny()
     item = await pa._item(db, user, row["item_id"])
-    scope, _ = await _parties(db, user, item, row["guardian_id"])
+    scope, _ = await _parties(db, user, item, row["guardian_id"], held=row if _held_by(row, report) else None)
     current = await db[COLLECTION].find_one({"_id": consent, **scope, **_live()}, {"content": 0})
     if not current or _consent_id(current) != consent:
         deny()
@@ -256,9 +288,16 @@ async def for_report(db, user, item, evidence, request_id):
         raise HTTPException(422, "Photos and files cannot be attached yet; describe the practice in the note.")
     if not isinstance(evidence, dict) or set(evidence) != {"consent_id"}:
         invalid()
-    row = await _authorized(db, user, evidence["consent_id"])
-    if (row.get("uploaded") is not True or row["report_request_id"] != request_id
-            or row["item_id"] != item["id"] or row["version"] != item["version"]):
+    consent = _consent_key(evidence["consent_id"])
+    # An exact retry of a report that was saved finds that report here. It holds its consent, so
+    # an item changed since then does not refuse the retry. Any other report needs a consent
+    # granted on the item's current version.
+    saved = await db[pa.REPORTS].find_one(
+        {"barn_id": item["barn_id"], "request_id": request_id, "private_consent_id": consent,
+         "reported_by_user_id": user["id"]}, _REPORT_TERMS)
+    row = await _authorized(db, user, consent, report=saved)
+    if (row.get("uploaded") is not True or row["report_request_id"] != request_id or row["item_id"] != item["id"]
+            or (row["version"] != item["version"] and not _held_by(row, saved))):
         deny()
     return row["_id"]
 
@@ -275,15 +314,11 @@ async def bind_report(db, user, item, consent, request_id, body_hash):
 
 
 async def report_consent(db, user, report_id):
-    report = await db[pa.REPORTS].find_one({"id": report_id, "barn_id": resolve_barn_id(user)},
-                                           {"private_consent_id": 1, "body_hash": 1, "request_id": 1, "rider_id": 1, "item_id": 1,
-                                            "item_version": 1, "reported_by_user_id": 1})
+    report = await db[pa.REPORTS].find_one({"id": report_id, "barn_id": resolve_barn_id(user)}, _REPORT_TERMS)
     if not report or not report.get("private_consent_id"):
         deny()
-    row = await _authorized(db, user, report["private_consent_id"], reviewer=True)
-    if (not row.get("bound_body_hash") or row["bound_body_hash"] != report.get("body_hash")
-            or report["request_id"] != row["report_request_id"] or report["reported_by_user_id"] != row["guardian_id"]
-            or any(report[k] != row[k] for k in ("rider_id", "item_id", "item_version"))):
+    row = await _authorized(db, user, report["private_consent_id"], reviewer=True, report=report)
+    if not _held_by(row, report):
         deny()
     return row
 
@@ -342,6 +377,12 @@ async def _labels(db, user, rows):
     (the membership check the photo form applies to its reviewer); the rider's own
     profile names their trainer under the same switch. A former barn's consent,
     or any other, keeps only its date.
+
+    A consent a saved report holds (``_held_by``) is labelled with the words that
+    report was made against, not with what the item reads now: its photo stays
+    open when the item is reworded or archived, and the family practice view shows
+    those words with the report. Its item need not be active; the switch and the
+    rider rule above still apply.
     """
     here = resolve_barn_id(user)
     wanted = [row for row in rows if row.get("barn_id") == here]
@@ -356,13 +397,29 @@ async def _labels(db, user, rows):
     item_ids = sorted({row["item_id"] for row in wanted})
     items = {i["id"]: i async for i in db[pa.ITEMS].find({"barn_id": here, "id": {"$in": item_ids}, "status": "active"},
                                                          {"_id": 0, "id": 1, "rider_id": 1, "text": 1})}
+    bound = {row["report_request_id"]: row for row in wanted
+             if row.get("bound_body_hash") and isinstance(row.get("report_request_id"), str)}
+    held = {}
+    if bound:
+        # Read by request id as well as by consent: the reports' unique index is on barn and request id.
+        async for report in db[pa.REPORTS].find(
+                {"barn_id": here, "request_id": {"$in": sorted(bound)},
+                 "private_consent_id": {"$in": [row["_id"] for row in bound.values()]}},
+                {**_REPORT_TERMS, "item_text_at_report": 1}):
+            consent = bound[report["request_id"]]
+            if _held_by(consent, report):
+                held[consent["_id"]] = report
     reviewers, labels = {}, {}
     for row in wanted:
-        item, rider = items.get(row["item_id"]), riders.get(row["rider_id"])
-        if (not item or not rider or item.get("rider_id") != rider["id"] or not isinstance(item.get("text"), str)
-                or not item["text"].strip()):
+        rider, report = riders.get(row["rider_id"]), held.get(row["_id"])
+        if report is not None:
+            text, owner = report.get("item_text_at_report"), report["rider_id"]
+        else:
+            item = items.get(row["item_id"]) or {}
+            text, owner = item.get("text"), item.get("rider_id")
+        if not rider or owner != rider["id"] or not isinstance(text, str) or not text.strip():
             continue
-        label = {"item_text": _shortened(item["text"])}
+        label = {"item_text": _shortened(text)}
         if len(riders) > 1:
             label["rider_name"] = _name(rider.get("full_name")) or "Rider"
         reviewer = row.get("reviewer_id")
@@ -382,7 +439,9 @@ async def outstanding(db, user):
     # This personal withdrawal surface serves no file details. Its labels come only from
     # what the grantor can already see (_labels), never from a former barn.
     query = {**await _withdrawal_scope(db, user), "revoked_at": None, "expires_at": {"$gt": datetime.now(timezone.utc)}}
-    fields = {"effective_at": 1, "barn_id": 1, "item_id": 1, "rider_id": 1, "reviewer_id": 1}
+    fields = {"effective_at": 1, "barn_id": 1, "item_id": 1, "rider_id": 1, "reviewer_id": 1,
+              # what _held_by compares a consent with its saved report on
+              "bound_body_hash": 1, "report_request_id": 1, "guardian_id": 1, "item_version": 1}
     rows = await db[COLLECTION].find(query, fields).sort([("effective_at", -1), ("_id", 1)]).to_list(None)
     try:
         labels = await _labels(db, user, rows)

@@ -39,6 +39,17 @@ from core.entitlements import is_entitlement_active_status  # noqa: E402
 from test_account_lifecycle import _FakeDB as _LifecycleDB, _adult  # noqa: E402
 from test_admin_portal_dunning import _FakeDB as _AdminDB, _client as _admin_client, _sub_row as _admin_sub_row  # noqa: E402
 from test_dunning_engine import _FakeDB as _DunningDB, _FakeStripeClient, _sub_row as _stripe_sub_row  # noqa: E402
+import pytest  # noqa: E402
+from audit_test_support import fake_audit_store  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _acknowledging_audit_store(monkeypatch):
+    """D-08a: the admin dunning view is a fail-closed read (the autouse store in
+    test_admin_portal_dunning does not travel with the import), so the fake app gets an
+    in-memory acknowledging audit store; the read is refused with 503 otherwise."""
+    return fake_audit_store(monkeypatch)
+
 
 RAW_ORIGINAL = "2000000123456789"
 T0 = 1_780_000_000_000

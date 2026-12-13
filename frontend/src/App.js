@@ -39,6 +39,8 @@ import Feed from "./pages/Feed";
 import Billing from "./pages/Billing";
 import BillingDrafts from "./pages/BillingDrafts";
 import MessagingEntry from "./pages/MessagingEntry";
+import MessageDrafts from "./pages/MessageDrafts";
+import MessagesUnread from "./pages/MessagesUnread";
 import { BroadcastReceived, BroadcastsReceived, BroadcastThread } from "./pages/Broadcasts";
 import BroadcastSender from "./pages/BroadcastSender";
 import OwnerPortal from "./pages/OwnerPortal";
@@ -168,6 +170,8 @@ import { GroupVisitsList, GroupVisitDetail, OwnerGroupVisit } from "./pages/Care
 import { GROUP_VISIT_MANAGEMENT_ROLES, GROUP_VISIT_OWNER_SIDE_ROLES } from "./lib/groupVisitsCapability";
 import { InstructionReviewsPage, InstructionReviewStatus } from "./pages/CareInstructionReviews";
 import { INSTRUCTION_REVIEW_LEAD_ROLES, INSTRUCTION_REVIEW_STAFF_ROLES } from "./lib/instructionReviews";
+import { STAFF_ROLES as CARE_HELP_STAFF_ROLES } from "./lib/careHelp";
+import CareNeedHelp from "./pages/CareNeedHelp";
 import InboxGmail, { InboxGmailCallback } from "./pages/InboxGmail";
 import NativeGmailReturn from "./components/NativeGmailReturn";
 import TrainingEventDutiesResults from "./pages/TrainingEventDutiesResults";
@@ -546,6 +550,10 @@ function App() {
               <Route path="/handoff-reports" element={permit(<HandoffReports />, ROLE_GROUPS.admin)} />
               <Route path="/time-clock" element={permit(<TimeClock />, ROLE_GROUPS.admin)} />
               <Route path="/messaging" element={<MessagingEntry />} />
+              {/* FF-28-R001 PR 1: Messages' Drafts view, dormant (COMMS_FEATURES=messages_navigation); off, it goes to /messaging. */}
+              <Route path="/messaging/drafts" element={<MessageDrafts />} />
+              {/* FF-28-R001 Unread: the inbox read as Unread, where offered (with opened_state on too); otherwise it goes to /messaging. */}
+              <Route path="/messaging/unread" element={<MessagesUnread />} />
               {/* FF-28-R006, R007: the backend decides who may read; bell notices link here. */}
               <Route path="/broadcasts" element={<BroadcastSender />} />
               <Route path="/broadcasts/received" element={<BroadcastsReceived />} />
@@ -592,6 +600,7 @@ function App() {
               <Route path="/owner/group-visits" element={permit(<GroupVisitsList />, GROUP_VISIT_OWNER_ROLES)} />
               <Route path="/owner/group-visits/:gid" element={permit(<OwnerGroupVisit />, GROUP_VISIT_OWNER_ROLES)} />
               <Route path="/care/instruction-reviews" element={permit(<InstructionReviewsPage />, INSTRUCTION_REVIEW_STAFF_ROLES)} />
+              <Route path="/care/help" element={permit(<CareNeedHelp />, CARE_HELP_STAFF_ROLES)} />
               <Route path="/care/instruction-reviews/horses/:horseId" element={permit(<InstructionReviewStatus />, INSTRUCTION_REVIEW_LEAD_ROLES)} />
               <Route path="/training-events/:eventId/duties" element={permit(<TrainingEventDutiesResults section="duties" />, TRAINING_EVENT_ROLES)} />
               <Route path="/training-events/:eventId/results" element={permit(<TrainingEventDutiesResults section="results" />, TRAINING_EVENT_ROLES)} />

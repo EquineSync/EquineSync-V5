@@ -37,6 +37,7 @@ import OwnerReadsHint from "../components/OwnerReadsHint";
 import CareChecklistPanel from "../components/CareChecklistPanel";
 import CarePlanSnapshot from "../components/CarePlanSnapshot";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
+import DocumentHandoffsReceived from "../components/DocumentHandoffsReceived";
 import { useAuth } from "../context/AuthContext";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
@@ -709,6 +710,8 @@ export default function CareLedgerTab({ horseId }) {
         {/* G1 A9 (D-V11): the horse's certificates; staff read, the owner or a provider adds */}
         <HorseDocumentsSection horseId={horseId} testid="staff-horse-documents" />
         <ProviderDocumentsList horseId={horseId} testid="staff-provider-documents" />
+        {/* FF-26-R006: documents a provider handed to this person for this horse (hidden while there are none). */}
+        <DocumentHandoffsReceived horseId={horseId} testid="staff-document-handoffs" />
         <DailyChecksSection
           horseId={horseId}
           checks={data.daily_checks_recent || []}

@@ -7,6 +7,7 @@
 import React, { useEffect, useState } from "react";
 import { X, History } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
 
 const formatTs = (iso) => {
@@ -25,7 +26,7 @@ export default function AdminAuditLogDrawer({ auditRef, open, onClose }) {
     let cancelled = false;
     api.get(`/admin/portal/audit-logs/${auditRef}`)
       .then((r) => { if (!cancelled) { setRow(r.data.row); setErr(null); } })
-      .catch((e) => { if (!cancelled) setErr(e?.response?.data?.detail || "Could not load audit row."); })
+      .catch((e) => { if (!cancelled) setErr(adminReadError(e, "Could not load audit row.")); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [open, auditRef]);

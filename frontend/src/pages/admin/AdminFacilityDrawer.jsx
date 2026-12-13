@@ -26,6 +26,7 @@ import {
   X, Building2, CreditCard, History, Heart, Pencil, Power, RotateCcw,
 } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
+import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import { requestRecoveryLeave } from "../../lib/recoveryLifecycle";
 import UserStatusBadge from "./UserStatusBadge";
 
@@ -105,7 +106,7 @@ function FacilityEditForm({ barn, onCancel, onSaved, onError }) {
       }
       await editor.execute("edit",body);
     } catch (e) {
-      const detail = e?.response?.data?.detail || "Could not save changes.";
+      const detail = adminErrorText(e, "Could not save changes.");
       setLocalErr(detail);
       onError?.(detail);
     }
@@ -194,7 +195,7 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
       });
 
     } catch (e) {
-      setLocalErr(e?.response?.data?.detail || "Could not disable.");
+      setLocalErr(adminErrorText(e, "Could not disable."));
     }
   };
 
@@ -280,7 +281,7 @@ function ConfirmReenable({ barnId, onCancel, onDone }) {
     try {
       await editor.execute("reenable",{});
     } catch (e) {
-      setLocalErr(e?.response?.data?.detail || "Could not re-enable.");
+      setLocalErr(adminErrorText(e, "Could not re-enable."));
     }
   };
 
@@ -357,7 +358,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
       setCanWrite(Boolean(caps?.facilities_write));
       setCanStatus(Boolean(caps?.facilities_status_write ?? caps?.facilities_write));
     }).catch((e) => {
-      if (!cancelled && current()) setErr(e?.response?.data?.detail || "Could not load facility.");
+      if (!cancelled && current()) setErr(adminReadError(e, "Could not load facility."));
     }).finally(() => {
       if (!cancelled && current()) setLoading(false);
     });

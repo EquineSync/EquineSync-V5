@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { PracticeFileChoice, PrivatePracticeFile, uploadPracticeFile } from "./PrivatePracticeFile";
+import { PracticeReportItemNote } from "./PracticeReportItemNote";
 import { api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { barnTime, LESSON_TIME } from "../lib/barnTime";
@@ -23,7 +24,7 @@ function Report({ report, media }) {
   return <li className="mt-2 border-l-2 border-equine-hairline pl-3" data-testid={`practice-report-${report.id}`}>
     <p className="text-sm">Practised {dayText(report.practiced_on)}{report.note ? `: ${report.note}` : ""}</p>
     <p className="text-[12px] text-equine-inkMuted">{report.label}</p>
-    {report.item_changed_since && <p className="text-[12px] text-equine-inkMuted">The item has changed since this report.</p>}
+    <PracticeReportItemNote report={report} />
     {media && <PrivatePracticeFile reportId={report.id} family />}
     {report.response && <p className="text-sm mt-1">Trainer's reply: {report.response.text}</p>}
   </li>;

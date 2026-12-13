@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import { getPlatformRole } from "../../lib/permissions";
 import { useAuth } from "../../context/AuthContext";
 import AdminKpiCards from "./AdminKpiCards";
@@ -40,7 +41,7 @@ export default function AdminDashboard() {
     let cancelled = false;
     api.get("/admin/portal/me")
       .then((r) => { if (!cancelled) setMe(r.data); })
-      .catch((e) => { if (!cancelled) setMeErr(e?.response?.data?.detail || "Failed to load admin context."); });
+      .catch((e) => { if (!cancelled) setMeErr(adminReadError(e, "Failed to load admin context.")); });
     api.get("/admin/portal/kpis")
       .then((r) => { if (!cancelled) setKpis(r.data); })
       .catch(() => { if (!cancelled) setKpiErr(true); })

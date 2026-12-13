@@ -625,7 +625,13 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             barn_filter(user),
             {"_id": 0},
         ).sort("created_at", -1).to_list(500)
-        return {"templates": [_projection(row) for row in rows]}
+        listed = [_projection(row) for row in rows]
+        from core import template_approvals  # call time: harnesses stub core modules
+        if template_approvals.enabled():
+            # FF-30-R001 PR A: each template's approval, read-only.
+            for row, out in zip(rows, listed):
+                out["approval"] = template_approvals.state(row)
+        return {"templates": listed}
 
     @router.post("/document-signatures/templates")
     async def create_document_template(
@@ -674,6 +680,11 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         from core import owner_document_contexts  # call time: harnesses stub core modules
         listed = [_manager_request_row(row) for row in rows]
         await boarding_agreement_terms.annotate_draft_offers(database, rows, listed, user)
+        from core import docusign_envelopes  # call time: harnesses stub core modules
+        if docusign_envelopes.enabled():
+            # FF-30-R005 PR A: the stored text version a send would use (never the text).
+            from routes.docusign_sending import annotate_send_texts
+            await annotate_send_texts(database, rows, listed, resolve_barn_id(user))
         if docusign_signed_copies.enabled():
             # FF-30-R006 F1c: where each signed copy stands; management may open a kept one.
             from core import signed_copy_readers
@@ -700,6 +711,10 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             except owner_document_contexts.ContextError as refused:
                 raise HTTPException(status_code=422, detail={"code": refused.code, "message": refused.message})
         template = await _load_template_or_404(database, user, body.template_id)
+        from core import template_approvals
+        async with refusal_writes_nothing():
+            # FF-30-R001 PR A: only an approved template is issued; the refusal writes nothing.
+            template_approvals.require(template, refused=template_approvals.CREATE)
         lease = None
         if body.leasee_grant_id:  # FF-07-R002: the lease this agreement starts when its envelope completes
             from core import lease_agreements
@@ -841,6 +856,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             raise HTTPException(status_code=422, detail="Document request is not a DocuSign provider-signature workflow")
 
         template = await _load_template_or_404(database, user, doc["template_id"])
+        from core import template_approvals
+        template_approvals.require(template, refused=template_approvals.SEND)  # FF-30-R001 PR A
         student = await _load_student_profile(database, user, doc.get("subject_student_profile_id"))
         if student:
             gate = await _enforce_document_guard(

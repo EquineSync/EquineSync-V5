@@ -203,11 +203,20 @@ def _report_view(row: Dict[str, Any], items: Dict[str, Dict[str, Any]], *, staff
     item = items.get(row["item_id"]) or {}
     response = row.get("response")
     shown = response if staff or (response and response.get("shared") is True) else None
+    changed = bool(item) and item.get("text_version") != row["item_version"]
     view = {"id": row["id"], "item_id": row["item_id"], "item_version": row["item_version"],
-            "item_changed_since": bool(item) and item.get("text_version") != row["item_version"],
+            "item_changed_since": changed,
             "practiced_on": row["practiced_on"], "note": row.get("note"), "kind": "self_report",
             "label": "Self-reported practice. Not a lesson or an assessment.", "reported_at": row["reported_at"],
             "response": {k: shown.get(k) for k in ("text", "shared", "responded_at")} if shown else None}
+    # The words the report was made against, where the item was reworded since or is not active.
+    # A reworded item is listed with its new words, and the family's list shows no text for an
+    # archived one. (The trainer's page still lists an archived item's text, so there the row
+    # repeats it.) A report's photo stays open after such a change, so its reader needs the words
+    # it belongs to. Sent only on a report this reader is already given.
+    reported = row.get("item_text_at_report")
+    if reported and (changed or item.get("status") != "active"):
+        view["item_text_at_report"] = reported
     if staff:
         view["reported_by_user_id"] = row.get("reported_by_user_id")
     return view
@@ -300,7 +309,7 @@ async def change_item(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str,
     if "text" in sets:
         await _guard_minor_contact(db, user, rider)
     if sets.get("status", row.get("status")) == "active" and ("text" in sets or row.get("status") != "active"):
-        # new words on a listed item, or an archived item put back (the family never sees archived items)
+        # new words on a listed item, or an archived item put back (an archived item is off the family's list)
         await _guard_contact_block(db, user, rider)
     result = await db[ITEMS].update_one({"id": row["id"], "barn_id": row["barn_id"], "version": row["version"]}, update)
     if result.modified_count != 1:

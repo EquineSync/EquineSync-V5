@@ -3,8 +3,8 @@ import { api } from "../../lib/api";
 import { StatusPill } from "../../components/Primitives";
 import { ConfirmStep, FIELD, LinksEditor, TextStep, cleanLinks } from "./DisputeFields";
 import {
-  KIND_LABEL, OPEN, OUTCOME_STATE, RESOLUTION, ROUTE, TREATMENT, TREATMENT_STATE, dollars, linkLabel, nextWords,
-  UNRECORDED, refusal, stageOf, statusOf, stepWords, treatmentBlocked, when,
+  GONE, KIND_LABEL, OPEN, OUTCOME_STATE, RESOLUTION, ROUTE, TREATMENT, TREATMENT_STATE, dollars, linkLabel, nextWords,
+  UNRECORDED, errorInPlaceOfAnswer, refusal, stageOf, statusOf, stepWords, treatmentBlocked, when,
 } from "./disputeWords";
 
 // FF-27-R008: one dispute case, with the steps this reader may take at its status.
@@ -12,8 +12,17 @@ import {
 // "reader" (reads only: the horse owner of an invoice someone else pays, or a
 // co-owner's shared view). The server re-checks every step and fences it on its
 // own read; a 409 means the case moved, so it is read again and shown as it is.
+// What is said after that read depends on its answer: only a read that put the
+// case in place is called "read again".
 
-const UNKNOWN = "The answer did not arrive, so it is not known whether this step was recorded. The case was read again; check it before trying again.";
+const UNKNOWN = "The answer did not arrive, so it is not known whether this step was recorded.";
+// The app server's own failure (500, plain text) or a gateway's page (502, 504): neither says whether the step was
+// recorded (disputeWords.errorInPlaceOfAnswer). A 5xx with the server's own sentence is shown in those words.
+const ERRORED = "An error came back, so it is not known whether this step was recorded.";
+const NOT_READ_AGAIN = "The case could not be read again, so what is shown may be out of date. Reload the page before trying again.";
+// core/dispute_cases.withdraw clears the case's hold; only an invoice case holds anything (a visit complaint has no invoice).
+const WITHDRAW = "Withdraw this case? It closes the case.";
+const WITHDRAW_INVOICE = "Withdraw this case? It closes the case and releases any hold on the invoice.";
 const AMOUNT = /^\d+(?:\.\d{1,2})?$/;
 
 function Block({ title, children, testid }) {
@@ -309,7 +318,7 @@ function PayerSteps({ row, busy, form, setForm, run }) {
         : <div><Opener label="Add evidence" busy={busy} onClick={() => setForm("evidence")} testid={t("evidence-open")} /></div>)}
       {(status === "draft" || open) && (
         <div>
-          <ConfirmStep label="Withdraw" question="Withdraw this case? It closes the case and releases any hold on the invoice." confirm="Yes, withdraw"
+          <ConfirmStep label="Withdraw" question={row.invoice_id ? WITHDRAW_INVOICE : WITHDRAW} confirm="Yes, withdraw"
             busy={busy} onConfirm={() => run("withdraw", undefined)} testid={t("withdraw")} />
         </div>
       )}
@@ -423,11 +432,22 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
     } catch (error) {
       if (!current()) return false;
       const status = error?.response?.status;
-      if (status === 409 || !error?.response) {
-        // The case moved, or the answer was lost: the server's own read is what is true now.
-        const words = status === 409 ? `${refusal(error, "The case changed.")} The case was read again; this is where it stands now.` : UNKNOWN;
-        await disputes.refresh(row.id);
-        if (current()) { setForm(null); said = { ok: false, text: words }; }
+      if (status === 409 || !error?.response || errorInPlaceOfAnswer(error)) {
+        // The case moved, the answer was lost, or an error came back in its place: the server's own read is what is
+        // true now, and that read's answer decides the words. A case that left the list (GONE) has no row to say
+        // anything under. The stamp is taken now, before the read: a list read sent from here on reads the case as
+        // it stands after this answer.
+        const since = disputes.stamp();
+        const fresh = await disputes.refresh(row.id);
+        if (current() && fresh !== GONE) {
+          setForm(null);
+          const first = status === 409 ? refusal(error, "The case changed.") : error?.response ? ERRORED : UNKNOWN;
+          const read = `${first} ${status === 409 ? "The case was read again; this is where it stands now." : "The case was read again; check it before trying again."}`;
+          // onceRead: what this notice becomes if the list is read afresh later (useDisputes.load). If a list read
+          // sent since the stamp is already in place, the case has been read again and the notice says so now.
+          said = fresh || disputes.readSince(since) ? { ok: false, text: read }
+            : { ok: false, text: `${first} ${NOT_READ_AGAIN}`, onceRead: read, since };
+        }
       } else {
         said = { ok: false, text: refusal(error, "This step was refused. Nothing was changed.") };
       }

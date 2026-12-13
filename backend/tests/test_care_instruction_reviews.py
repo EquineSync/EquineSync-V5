@@ -292,6 +292,7 @@ def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, 
                                "core/horse_merge_preview.py",    # reads whether reviews are on; writes nothing
                                "core/horse_merge_registry.py",   # a name in a list of collections writes nothing
                                "core/horse_merge_run.py",        # a care plan brought across: through record_change
+                               "core/notification_actions.py",   # FF-29-R012: reads open needs for Action needed; writes nothing
                                "routes/backlog.py",              # a Health Care Logs dose given: asks the hold
                                "routes/care.py",
                                "routes/care_instruction_reviews.py", "routes/care_lifecycle.py",

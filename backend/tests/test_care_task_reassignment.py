@@ -824,5 +824,6 @@ def test_the_board_reads_the_switch_through_the_module_itself(monkeypatch):
 def test_the_switch_field_is_only_a_boolean_beside_the_board(on):
     """The board answers exactly these keys, and the new field is a boolean (only the key set is compared)."""
     body = _board(_seeded_db())
-    assert set(body) == {"anchor_date", "timezone", "local_date", "groups", "counts", "care_reassignment_enabled"}
+    assert set(body) == {"anchor_date", "timezone", "local_date", "groups", "counts", "care_reassignment_enabled",
+                         "manager_pulse_enabled"}   # FF-29-R005: whether Today mounts the manager pulse
     assert isinstance(body["care_reassignment_enabled"], bool)

@@ -156,9 +156,9 @@ describe('the request is exactly what the server reads',()=>{
     expect(api.post).toHaveBeenCalledTimes(1);
     const [path,body,config]=api.post.mock.calls[0];
     expect(path).toBe('/tasks/hay/reassign');
-    expect(Object.keys(body).sort()).toEqual(['assignee_role','assignee_user_id','client_reassign_id','expected_assignee_user_id','reason']);
+    expect(Object.keys(body).sort()).toEqual(['assignee_role','assignee_user_id','client_reassign_id','expected_assignee_role','expected_assignee_user_id','reason']);
     expect(body).toEqual({assignee_user_id:'groom-2',assignee_role:null,reason:'Covering the show',
-      client_reassign_id:expect.any(String),expected_assignee_user_id:'groom-1'});
+      client_reassign_id:expect.any(String),expected_assignee_user_id:'groom-1',expected_assignee_role:null});
     expect(body.client_reassign_id.length).toBeGreaterThan(0);
     expect(body.client_reassign_id.length).toBeLessThanOrEqual(128);
     expect(config).toEqual({_expectedUser:'lead',_expectedBarn:'barn'});
@@ -171,7 +171,7 @@ describe('the request is exactly what the server reads',()=>{
     const [path,body]=api.post.mock.calls[0];
     expect(path).toBe('/tasks/gate/reassign');
     expect(body).toEqual({assignee_user_id:null,assignee_role:'working_student',reason:'Groom is off today',
-      client_reassign_id:expect.any(String),expected_assignee_user_id:null});
+      client_reassign_id:expect.any(String),expected_assignee_user_id:null,expected_assignee_role:null});
   });
   test('a move that lands says where it went, closes the form and reads the board again',async()=>{
     api.post.mockResolvedValue({data:{task:{},reassignment:{id:'trs_1'},replayed:false}});
@@ -201,7 +201,7 @@ describe('refusals: the server\'s words where it sends a string or {code, messag
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('reassign-hay-problem')).toHaveTextContent('Say why this task is moving.');
   });
-  // core/care_task_reassignment.py sends `current` with stale and conflict only (:180-182, :214-215).
+  // core/care_task_reassignment.py sends `current` with the stale and conflict refusals only.
   test.each([
     ['care_reassign_stale','This task was moved since you opened it; reload it.',true],
     ['care_reassign_conflict','This task was just moved by someone else; reload it.',true],

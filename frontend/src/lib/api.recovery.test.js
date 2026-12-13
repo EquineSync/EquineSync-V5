@@ -7,7 +7,9 @@ beforeEach(() => { localStorage.clear(); sessionIdentity.set({ id: "person-a", b
 afterEach(() => jest.restoreAllMocks());
 test("same-barn account change rejects a queued request before its adapter runs", async () => {
   const adapter = jest.fn(async (config) => response(config)); sessionIdentity.set({ id: "person-b", barn_id: "barn-a" });
-  await expect(api.post("/safe-fixture", {}, { adapter, _expectedUser: "person-a", _expectedBarn: "barn-a" })).rejects.toThrow("another session");
+  const stopped = api.post("/safe-fixture", {}, { adapter, _expectedUser: "person-a", _expectedBarn: "barn-a" });
+  await expect(stopped).rejects.toThrow("another session");
+  await expect(stopped).rejects.toMatchObject({ notSent: true });
   expect(adapter).not.toHaveBeenCalled();
 });
 test("active-barn change rejects a queued request before its adapter runs", async () => {
@@ -44,7 +46,9 @@ test("ordinary domain requests capture their author before a 401 retry", async (
 test("another tab changing the token cannot use stale in-memory authority", async () => {
   localStorage.setItem("equine_token", "other-person-token");
   const adapter = jest.fn(async (config) => response(config));
-  await expect(api.post("/invoices", {}, { adapter })).rejects.toThrow("another tab");
+  const stopped = api.post("/invoices", {}, { adapter });
+  await expect(stopped).rejects.toThrow("another tab");
+  await expect(stopped).rejects.toMatchObject({ notSent: true });
   expect(adapter).not.toHaveBeenCalled(); expect(sessionIdentity.get()).toBeNull();
 });
 
@@ -52,7 +56,9 @@ test("a detected external token change blocks every later domain request until c
   localStorage.setItem("equine_token", "other-person-token");
   const adapter = jest.fn(async (config) => response(config));
   await expect(api.get("/private-fixture", { adapter })).rejects.toThrow(/another tab|confirm/);
-  await expect(api.post("/invoices", { lines: [] }, { adapter })).rejects.toThrow(/confirm/i);
+  const stopped = api.post("/invoices", { lines: [] }, { adapter });
+  await expect(stopped).rejects.toThrow(/confirm/i);
+  await expect(stopped).rejects.toMatchObject({ notSent: true });
   expect(adapter).not.toHaveBeenCalled();
   expect(tokens.getAccess()).toBe("other-person-token");
 });
@@ -334,4 +340,24 @@ test("Google password confirmation refusal does not refresh or repeat the reques
   await expect(api.post("/auth/google/unlink", {}, { adapter })).rejects.toMatchObject({ response: { status: 401 } });
   expect(refreshing).not.toHaveBeenCalled();
   expect(adapter).toHaveBeenCalledTimes(1);
+});
+test("a request stopped before it goes says it was not sent; an answer set aside after it went does not", async () => {
+  activeBarn.set("barn-b");
+  const unsent = jest.fn(async (config) => response(config));
+  const stopped = await api.post("/safe-fixture", {}, { adapter: unsent, _expectedUser: "person-a", _expectedBarn: "barn-a" }).catch((e) => e);
+  expect(unsent).not.toHaveBeenCalled();
+  expect(stopped.notSent).toBe(true);
+  activeBarn.set("barn-a");
+  const sent = jest.fn(async (config) => { activeBarn.set("barn-b"); return response(config); });   // the barn changes while it is on its way
+  const discarded = await api.post("/safe-fixture", {}, { adapter: sent, _expectedUser: "person-a", _expectedBarn: "barn-a" }).catch((e) => e);
+  expect(sent).toHaveBeenCalledTimes(1);
+  expect(discarded.message).toBe("The response belongs to an earlier session or barn.");
+  expect(discarded.notSent).toBeUndefined();
+});
+test("a request queued under an earlier confirmed session is stopped before it goes, and says it was not sent", async () => {
+  const adapter = jest.fn(async (config) => response(config));
+  const stopped = api.post("/safe-fixture", {}, { adapter, _expectedSessionVersion: -1 });
+  await expect(stopped).rejects.toThrow("This request belongs to an earlier confirmed session.");
+  await expect(stopped).rejects.toMatchObject({ notSent: true });
+  expect(adapter).not.toHaveBeenCalled();
 });
