@@ -23,6 +23,9 @@ matches the one the copy recorded when it was sent.
 from __future__ import annotations
 
 from typing import Any, Dict, Iterable, Optional, Set
+import logging
+
+logger = logging.getLogger(__name__)
 
 FEATURE = "signer_document_copies"
 
@@ -141,7 +144,7 @@ async def read(db, *, request: Dict[str, Any], user_id: str) -> Dict[str, Any]:
                               "The stored text of the copy you were sent can't be found, so it can't be shown.")
     if row.get("sha256") != reference["sha256"]:
         raise failed
-    return {
+    result = {
         "request_id": request["id"],
         "title": str(request.get("display_name") or "Agreement"),
         "version": row["version"],
@@ -151,3 +154,24 @@ async def read(db, *, request: Dict[str, Any], user_id: str) -> Dict[str, Any]:
         "test_mode": ((copy.get(envelopes.SEND_FIELD) or {}).get("sent") or {}).get("mode") == envelopes.MODE_SANDBOX,
         "text": row["text"],
     }
+    from core import comms_features
+    if comms_features.enabled(comms_features.SIGNER_COPY_VERSION_NOTICE):
+        result.update(await _current_version(db, copy=copy, row=row))
+    return result
+
+
+async def _current_version(db, *, copy: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
+    """FF-30-R013 PR A: the agreement's current version (the template's newest intact one) and whether it is newer
+    than the copy sent. Both are None when it can't be read (a version fails its check, a malformed row, or the read
+    fails): the copy is never said to be current then, and the notice never fails the read of the copy itself. A later
+    version with the same text as the copy is not a change. The copy sent stays what is shown and what is signed."""
+    from core import agreement_texts as texts
+    try:
+        latest = await texts.latest(db, barn_id=copy["barn_id"], template_id=str(row.get("template_id") or ""))
+    except Exception:
+        logger.exception("current agreement version not read for request %s", copy.get("id"))
+        latest = None
+    if not latest:
+        return {"current_version": None, "newer_version_since_sent": None}
+    return {"current_version": latest["version"],
+            "newer_version_since_sent": latest["version"] > row["version"] and latest.get("sha256") != row.get("sha256")}

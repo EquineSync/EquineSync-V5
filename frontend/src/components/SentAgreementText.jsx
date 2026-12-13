@@ -16,6 +16,20 @@ function fileName(title, version) {
   return `${base} (version ${version}).txt`;
 }
 
+// Whether the copy sent is the one this person signs, signed, or (voided, expired, declined) neither.
+const SIGNED = ["completed", "signed"], CLOSED = ["voided", "expired", "declined"];
+
+function versionNotice(copy, status) {
+  if (copy.newer_version_since_sent === true) {
+    const signing = SIGNED.includes(status) ? "The copy you were sent is the one you signed. "
+      : CLOSED.includes(status) ? "" : "The copy you were sent is the one you sign. ";
+    return `This agreement's text has changed since your copy was sent. Your copy is version ${copy.version}; the current version is ${copy.current_version}. `
+      + `${signing}Ask the sender if you need the current one.`;
+  }
+  if (copy.newer_version_since_sent === false) return "This is the current version.";
+  return "Whether this is the current version couldn't be checked.";
+}
+
 export default function SentAgreementText({ doc }) {
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -88,6 +102,10 @@ export default function SentAgreementText({ doc }) {
             <h3 ref={heading} tabIndex={-1} className="font-medium text-equine-ink text-[14px] focus:outline-none">
               Version {copy.version}, as sent to you{copy.sent_at ? ` on ${fmtDate(copy.sent_at)}` : ""}
             </h3>
+            {/* FF-30-R013 PR A (signer_copy_version_notice): in words, whether the agreement changed since this copy. */}
+            {"newer_version_since_sent" in copy && (
+              <p role="status" className="text-[12.5px] text-equine-ink">{versionNotice(copy, doc.status)}</p>
+            )}
             {copy.test_mode && (
               <div className="text-[12.5px] text-equine-inkMuted">
                 Test mode: this copy's email went to the test inbox, not to you.

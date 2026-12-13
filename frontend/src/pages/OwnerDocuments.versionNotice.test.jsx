@@ -1,0 +1,67 @@
+// FF-30-R013 PR A (COMMS_FEATURES=signer_copy_version_notice): the copy a signer was sent says, in words, whether the
+// agreement's text has changed since. Their copy stays what is shown and what they sign; the notice acts on nothing.
+import React from "react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+
+jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, fmtDate: value => `date(${value})` }));
+import { api } from "../lib/api";
+import OwnerDocuments from "./OwnerDocuments";
+
+const COPY = { request_id: "r1", title: "Boarding agreement", version: 3, sha256: "a".repeat(64), sent_at: "2026-11-10T12:00:00Z",
+  text: "Boarding agreement\n1. Board is due on the 1st.\n" };
+const doc = { id: "r1", kind: "document_request", display_name: "Agreement r1", document_type: "boarding_facility_services_agreement",
+  status: "sent", required_signer_count: 1, sent_text_available: true };
+const CHANGED = "This agreement's text has changed since your copy was sent. Your copy is version 3; the current version is 4. "
+  + "The copy you were sent is the one you sign. Ask the sender if you need the current one.";
+const CURRENT = "This is the current version.";
+const UNKNOWN = "Whether this is the current version couldn't be checked.";
+
+async function open(copy, status = "sent") {
+  api.get.mockImplementation(url => {
+    if (url === "/owner-portal/documents") return Promise.resolve({ data: { documents: [{ ...doc, status }], live_signing_enabled: false } });
+    if (url.endsWith("/sent-text")) return Promise.resolve({ data: copy });
+    return Promise.reject(new Error(`unexpected ${url}`));
+  });
+  await act(async () => { render(<OwnerDocuments />); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the agreement you were sent" })); });
+}
+
+beforeEach(() => jest.clearAllMocks());
+
+test("a newer version is said in words, with both versions, and the copy sent is still what is shown", async () => {
+  await open({ ...COPY, current_version: 4, newer_version_since_sent: true });
+  const notice = screen.getByText(CHANGED);
+  expect(notice).toHaveAttribute("role", "status");
+  expect(screen.getByRole("heading", { name: "Version 3, as sent to you on date(2026-11-10T12:00:00Z)" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Agreement text").textContent).toBe(COPY.text);
+});
+
+test("for a signed agreement the copy sent is the one they signed", async () => {
+  await open({ ...COPY, current_version: 4, newer_version_since_sent: true }, "completed");
+  expect(screen.getByText("This agreement's text has changed since your copy was sent. Your copy is version 3; the current "
+    + "version is 4. The copy you were sent is the one you signed. Ask the sender if you need the current one.")).toHaveAttribute("role", "status");
+});
+
+test.each(["voided", "expired", "declined"])("for a %s agreement it says nothing about signing that copy", async (status) => {
+  await open({ ...COPY, current_version: 4, newer_version_since_sent: true }, status);
+  expect(screen.getByText("This agreement's text has changed since your copy was sent. Your copy is version 3; the current "
+    + "version is 4. Ask the sender if you need the current one.")).toHaveAttribute("role", "status");
+});
+
+test("a copy that is still current says so", async () => {
+  await open({ ...COPY, current_version: 3, newer_version_since_sent: false });
+  expect(screen.getByText(CURRENT)).toHaveAttribute("role", "status");
+  expect(screen.queryByText(CHANGED)).toBeNull();
+});
+
+test("when the current version can't be checked it says so, never that the copy is current", async () => {
+  await open({ ...COPY, current_version: null, newer_version_since_sent: null });
+  expect(screen.getByText(UNKNOWN)).toHaveAttribute("role", "status");
+  expect(screen.queryByText(CURRENT)).toBeNull();
+});
+
+test("switched off (no notice in the answer) the pane is as before", async () => {
+  await open(COPY);
+  expect(screen.getByLabelText("Agreement text").textContent).toBe(COPY.text);
+  for (const words of [CHANGED, CURRENT, UNKNOWN]) expect(screen.queryByText(words)).toBeNull();
+});
