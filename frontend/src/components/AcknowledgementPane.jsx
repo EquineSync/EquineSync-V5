@@ -11,6 +11,8 @@ const WORDS = {
   refused: version => `You refused version ${version} in the app.`,
   // Answered elsewhere, and neither its own record nor the list could be read again: never "offered" with no way to answer.
   elsewhere: () => "You've already answered this acknowledgement. Refresh to see your answer.",
+  // Answered elsewhere, its own record unreadable, while the list is still being read again.
+  checking: () => "Checking where this acknowledgement stands…",
 };
 
 function refusalText(err) {
@@ -29,15 +31,18 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   const [refusing, setRefusing] = useState(false);
   const [reason, setReason] = useState("");
   const [answered, setAnswered] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [focusOn, setFocusOn] = useState(null);
   const statusLine = useRef(null);
+  const pane = useRef(null);
   // Focus moves once, when this person's own answer lands, never again when a later reload changes the card.
   const focusOnAnswer = useRef(false);
   const reasonBox = useRef(null);
   const refuseButton = useRef(null);
   // This person's own answer, once given here, says where it stands even before (or without) the list reloading. An
   // answer known only to have been given elsewhere gives way to the list's, once the list has it.
-  const state = ANSWERED[text?.receipt?.decision] || (text?.receipt && ack.state === "offered" ? "elsewhere" : ack.state);
+  const state = ANSWERED[text?.receipt?.decision]
+    || (ack.state === "offered" && (checking ? "checking" : text?.receipt ? "elsewhere" : null)) || ack.state;
   const url = `/owner-portal/documents/${encodeURIComponent(doc.id)}/acknowledgement`;
   // FF-30-R004: a card listed from another of this person's barns names it; the server checks the membership.
   const scope = doc.barn_id ? { params: { barn_id: doc.barn_id } } : null;
@@ -62,6 +67,15 @@ export default function AcknowledgementPane({ doc, onDecided }) {
     }
   };
 
+  // The list read again. A failure there is said by the list itself; it never undoes the answer shown here.
+  const reload = async () => {
+    try {
+      await onDecided?.();
+    } catch {
+      // nothing more to say here
+    }
+  };
+
   const respond = async decision => {
     if (busy) return;
     setBusy(true);
@@ -74,24 +88,34 @@ export default function AcknowledgementPane({ doc, onDecided }) {
       setRefusing(false);
       focusOnAnswer.current = true;
       setAnswered(true);
-      await onDecided?.();
+      await reload();
     } catch (err) {
       setError(refusalText(err));
       // Answered elsewhere (another tab): reload, so where it stands is shown and the choice isn't offered again.
       if (err?.response?.data?.detail?.code === "acknowledgement_already_decided") {
-        // Read its own record again for the answer given, so where it stands is shown even if the list can't reload.
+        // Read its own record again for the answer given, so where it stands is shown, and focus lands there, at once.
+        let own = null;
         try {
           const { data } = await (scope ? api.get(url, scope) : api.get(url));
-          if (data?.receipt) setText(data);
+          if (data?.receipt) own = data;
         } catch {
           // the list reload below may still say
         }
-        await onDecided?.();
-        // Only once the list has answered or failed: with no answer read anywhere, it says it was answered elsewhere
-        // (never still offered), and never while the list could still say what the answer was.
-        setText(current => ({ ...current, receipt: current.receipt || { decision: "elsewhere" } }));
-        focusOnAnswer.current = true;
-        setAnswered(true);
+        if (own) {
+          setText(own);
+          focusOnAnswer.current = true;
+          setAnswered(true);
+          await reload();
+        } else {
+          // Not read: it says it is checking while the list is read again, then where the list says it stands, or, with
+          // no answer read anywhere, that it was answered elsewhere (never still offered).
+          setChecking(true);
+          await reload();
+          setChecking(false);
+          setText(current => ({ ...current, receipt: current.receipt || { decision: "elsewhere" } }));
+          focusOnAnswer.current = true;
+          setAnswered(true);
+        }
       }
     } finally {
       setBusy(false);
@@ -100,9 +124,11 @@ export default function AcknowledgementPane({ doc, onDecided }) {
 
   // The buttons go once it is answered, so focus moves to the line saying where it now stands.
   useEffect(() => {
-    if (answered && state !== "offered" && focusOnAnswer.current) {
+    if (answered && state !== "offered" && state !== "checking" && focusOnAnswer.current) {
       focusOnAnswer.current = false;
-      statusLine.current?.focus();
+      // Only if focus is still here, or was dropped when the buttons went: never taken from wherever they went next.
+      const here = document.activeElement;
+      if (!here || here === document.body || pane.current?.contains(here)) statusLine.current?.focus();
     }
   }, [answered, state]);
   // Refuse opens the reason, and Cancel goes back: focus follows, so it isn't left on a button that went.
@@ -113,7 +139,7 @@ export default function AcknowledgementPane({ doc, onDecided }) {
 
   const undecided = text && !text.receipt && ack.state === "offered";
   return (
-    <div className="mt-4 space-y-2" data-testid={`acknowledgement-pane-${doc.id}`}>
+    <div ref={pane} className="mt-4 space-y-2" data-testid={`acknowledgement-pane-${doc.id}`}>
       {WORDS[state] && (
         <p ref={statusLine} tabIndex={-1} role="status" className="text-[12.5px] text-equine-ink focus:outline-none">
           {WORDS[state](ack.version)}
