@@ -1,0 +1,121 @@
+"""FF-28-R008 PR 3 (#1701 item 14), switched behind COMMS_FEATURES=current_contact_replies: a reply from someone who isn't
+barn staff goes out only while the addressee and everyone named has a current tie to the sender (the lead's ruling, #1701
+comment 7666995650). ``core.provider_messaging.may_write_back`` reads it after today's two conditions hold.
+
+A tie is any one of these, read now:
+
+1. **Barn staff of this barn**, management included, by their role here as the horse-care resolver reads it
+   (``core.message_recipients.members``). A member answering the barn's own staff is answering the barn.
+2. **A horse both stand on now.** The sender stands on a horse they own (``core.owner_conversations.own_horses``) or, for
+   a provider, on a horse of one of their current grants in this barn. The other person stands on it as an owner (a
+   co-owner too) or as a provider holding a current grant for it. A removed custodian stands on nothing for that horse,
+   on either side. Its trainer and its assigned care staff are barn staff here, read as such by the resolver, so tie 1
+   already holds for them.
+3. **A guardian link**, as the minor rules resolve it now (``core.minor_communication.resolve_minor_recipients``): the
+   sender's own current guardian, or a minor the sender currently guards. A guardian those rules add for a minor on the
+   message counts alongside that minor, once the minor is tied.
+
+This reads who holds the relation, not what a fresh compose would offer: nothing here drops someone routed through a
+guardian. The minor rules and the block check run where they always have, in the send itself. A read that fails raises:
+it is never taken for "no tie".
+
+Nothing here says why someone isn't tied. The route answers the same refusal it gives for anyone else no one may write to.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, Iterable, List, Optional, Set
+
+from core import comms_features
+
+
+def enabled() -> bool:
+    return comms_features.enabled(comms_features.CURRENT_CONTACT_REPLIES)
+
+
+async def untied(db, sender: Dict[str, Any], others: Iterable[Optional[str]], barn_id: Optional[str]) -> Set[str]:
+    """Which of these people have no current tie to the sender in this barn. Empty means the reply may go out."""
+    me = str(sender.get("id") or "")
+    left = {str(uid).strip() for uid in others if str(uid or "").strip()} - {me}
+    if not left or not barn_id:
+        return left
+    left -= await _staff_here(db, left, barn_id)
+    if not left:
+        return left
+    minors = await _minors(db, me, left, barn_id)
+    left -= _guardian_links(me, minors)
+    if left:
+        left -= await _on_a_shared_horse(db, sender, left, barn_id)
+    # A minor's guardian comes along with a minor who is tied, however that minor is.
+    named_minors = {uid: row for uid, row in minors.items() if uid != me}
+    left -= {guardian for uid, row in named_minors.items() if uid not in left
+             for guardian in row.get("guardian_user_ids") or []}
+    return left
+
+
+async def _staff_here(db, people: Set[str], barn_id: str) -> Set[str]:
+    from core import barn_scope, message_recipients
+    found = await message_recipients.members(db, barn_id, named_ids=sorted(people), care_roles=[])
+    return {uid for uid, person in found.items() if uid in people and barn_scope.is_barn_staff(person)}
+
+
+async def _minors(db, me: str, people: Set[str], barn_id: str) -> Dict[str, Dict[str, Any]]:
+    from core import minor_communication
+    resolved = await minor_communication.resolve_minor_recipients(db, barn_id=barn_id, user_ids=[me, *sorted(people)])
+    return {str(row["user_id"]): row for row in resolved if row.get("user_id")}
+
+
+def _guardian_links(me: str, minors: Dict[str, Dict[str, Any]]) -> Set[str]:
+    mine = set((minors.get(me) or {}).get("guardian_user_ids") or [])          # the sender's own current guardians
+    guarded = {uid for uid, row in minors.items() if uid != me and me in (row.get("guardian_user_ids") or [])}
+    return mine | guarded
+
+
+async def _on_a_shared_horse(db, sender: Dict[str, Any], people: Set[str], barn_id: str) -> Set[str]:
+    from core.horse_documents import owner_user_ids
+    horses = await _senders_horses(db, sender, barn_id)
+    if not horses:
+        return set()
+    # An owner is never a removed custodian (core.horse_ledger_grants.is_removed_custodian): taking someone off a horse
+    # takes them off its owners, so the owners named on it now are the ones who stand on it.
+    tied = {uid for horse in horses for uid in owner_user_ids(horse) if uid in people}
+    rest = people - tied
+    if rest:
+        tied |= await _providers_on(db, rest, {horse["id"]: horse for horse in horses}, barn_id)
+    return tied
+
+
+async def _senders_horses(db, sender: Dict[str, Any], barn_id: str) -> List[Dict[str, Any]]:
+    """The horses this barn's sender stands on now, never one they were removed from. Each read keeps its bound."""
+    from core import owner_conversations
+    from core.horse_ledger_grants import is_removed_custodian
+    from core.horse_scope import NOT_MERGED
+    from core.provider_access import is_provider_user, provider_grants
+    owned, _more = await owner_conversations.own_horses(db, sender)
+    horses = {horse["id"]: horse for horse in owned if horse.get("id") and horse.get("barn_id") == barn_id}
+    if is_provider_user(sender):
+        granted = sorted({grant["horse_id"] for grant in await provider_grants(db, sender)
+                          if grant.get("barn_id") == barn_id and grant.get("horse_id")} - set(horses))[:200]
+        if granted:
+            for horse in await db.horses.find({"id": {"$in": granted}, "barn_id": barn_id, **NOT_MERGED,
+                                               "archived_at": {"$in": [None, ""]}, "deleted_at": {"$in": [None, ""]}},
+                                              {"_id": 0}).to_list(len(granted)):
+                horses[horse["id"]] = horse
+    return [horse for horse in horses.values() if not is_removed_custodian(sender, horse)]
+
+
+async def _providers_on(db, people: Set[str], horses: Dict[str, Dict[str, Any]], barn_id: str) -> Set[str]:
+    """Providers among these people holding a current grant, in this barn, for one of these horses, and not removed from
+    it. One users read for them all; one grant read per provider named (bounded by the message's own cap)."""
+    from core.horse_ledger_grants import is_removed_custodian
+    from core.provider_access import is_provider_user, provider_grants
+    rows = await db.users.find({"id": {"$in": sorted(people)}}, {"_id": 0, "password_hash": 0}).to_list(len(people))
+    tied = set()
+    for row in rows:
+        if not is_provider_user(row):
+            continue
+        for grant in await provider_grants(db, row):
+            horse = horses.get(grant.get("horse_id"))
+            if horse and grant.get("barn_id") == barn_id and not is_removed_custodian(row, horse):
+                tied.add(str(row["id"]))
+                break
+    return tied

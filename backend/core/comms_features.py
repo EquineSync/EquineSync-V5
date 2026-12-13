@@ -61,6 +61,9 @@ PREFERENCE_VERSION_CHECK = "preference_version_check"
 PARTICIPANT_REPLY_NOTICES = "participant_reply_notices"
 # FF-30-R001 PR A (#1701 item 17): an agreement is issued only from an approved template; nothing approves one yet.
 APPROVED_TEMPLATE_ISSUANCE = "approved_template_issuance"
+# FF-28-R008 PR 3 (#1701 item 14): a reply goes out only while everyone on it has a current tie to the sender. See
+# core/current_contact_replies.py.
+CURRENT_CONTACT_REPLIES = "current_contact_replies"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
