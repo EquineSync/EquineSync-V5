@@ -287,11 +287,6 @@ OLDEST = 99
 #: A height in hands as JSON writes it: whole hands (one or two digits, not
 #: starting with a nought), then at most a point and the inches over, 0 to 3.
 _HANDS = re.compile(r"[1-9][0-9]?(\.[0-3])?")
-#: The most digits a whole number of the file may have. A longer one is not a
-#: number the seed reads: it is refused where it is read, and ignored where
-#: it is not.
-LONGEST_WHOLE = 30
-
 
 class _Written(float):
     """A number the file wrote with a point or an exponent: the number JSON
@@ -301,8 +296,10 @@ class _Written(float):
 
 
 class _TooLong:
-    """A whole number of the file with more than ``LONGEST_WHOLE`` digits.
-    Not a number, so every check refuses it; never printed."""
+    """A whole number of the file with more digits than Python reads as one
+    (``sys.get_int_max_str_digits``: 4300 unless set otherwise). Not a
+    number, so every check refuses it where it is read, and it is ignored
+    where it is not; never printed."""
 
 
 def _read_fraction(text: str) -> float:
@@ -312,7 +309,10 @@ def _read_fraction(text: str) -> float:
 
 
 def _read_whole(text: str) -> Any:
-    return int(text) if len(text.lstrip("-")) <= LONGEST_WHOLE else _TooLong()
+    try:
+        return int(text)
+    except ValueError:                    # more digits than Python reads as a whole number
+        return _TooLong()
 
 
 def _parse(text: str) -> Any:
@@ -361,7 +361,7 @@ def _hooves(where: str, value: Any, problems: List[str]) -> None:
     if not _text(value.get("shoes")):
         problems.append(f"{where}.shoes is not text")
     if not _whole(value.get("farrier_weeks")):
-        problems.append(f"{where}.farrier_weeks is not a whole number of weeks")
+        problems.append(f"{where}.farrier_weeks is not a whole number of weeks, 1 or more")
     if "note" in value and not _text(value["note"]):
         problems.append(f"{where}.note is not text")
 
@@ -580,14 +580,14 @@ def check(sheet: Any) -> List[str]:
                 problems.append(f"{where}.email repeats people[{addresses[address]}].email")
             elif signs_in:
                 addresses[address] = index
-        if role.no_sign_in == GUARDED_RIDER and not _text(row.get("guardian")):
+        if role.no_sign_in == GUARDED_RIDER and "guardian" not in row:
             problems.append(f"{where}.guardian is missing")
     for index, row in enumerate(people):
-        guardian = row.get("guardian")
-        if guardian is None:
+        # A guardian that is there names a person, whoever carries it: null, blank or not text names nobody.
+        if "guardian" not in row:
             continue
         where = f"people[{index}].guardian"
-        guardian = _key(guardian, keys)
+        guardian = _key(row["guardian"], keys)
         if not guardian:
             problems.append(f"{where} does not name a person")
         elif keys[guardian] == index:
@@ -692,9 +692,11 @@ def check(sheet: Any) -> List[str]:
         if "hooves" in row:
             _hooves(f"{where}.hooves", row["hooves"], problems)
         if "turnout" in row:
-            if lives_in != layout.STALL:
+            if lives_in in layout.LIVES_IN and lives_in != layout.STALL:
                 problems.append(f"{where}.turnout is given for a horse that does not live in a stall")
-            elif _turnout_shape(f"{where}.turnout", row["turnout"], sheet, problems):
+            # Where the horse lives is not known when ``lives_in`` is wrong (named above): the turnout's own
+            # shape is still checked, and it goes out with no group until that is put right.
+            elif _turnout_shape(f"{where}.turnout", row["turnout"], sheet, problems) and lives_in == layout.STALL:
                 turnouts[index] = row["turnout"]
     carrying = {index for index, row in enumerate(horse_rows) if "turnout" in row}
     _turnout_groups(horse_rows, turnouts, carrying, names, problems)
@@ -794,4 +796,6 @@ def load(path: Any) -> Cast:
         sheet = _parse(text)
     except ValueError:
         raise CastError(["the cast file is not valid JSON"]) from None
+    except RecursionError:
+        raise CastError(["the cast file nests too deeply to read"]) from None
     return build(sheet)
