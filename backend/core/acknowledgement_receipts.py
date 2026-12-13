@@ -27,6 +27,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, Optional, Tuple
 
+from pymongo.errors import PyMongoError
+
 from core import comms_features
 
 logger = logging.getLogger(__name__)
@@ -164,7 +166,7 @@ async def _cannot_answer(db, request: Dict[str, Any], reader_roles: Iterable[str
     try:
         adult = await _adult(db, request)
         role_here = await _role_here(db, request) if adult else None
-    except Exception as failure:  # noqa: BLE001 - said, never a 500
+    except PyMongoError as failure:   # a read that failed; anything else is a fault, and is left to be seen as one
         logger.warning("acknowledgement reader for request %s not checked: %s", request.get("id"), type(failure).__name__)
         raise Refused(503, "acknowledgement_not_checked",
                       "Whether they can answer it in the app couldn't be checked just now, so they weren't told. Try again."
@@ -193,7 +195,9 @@ async def _already_offered(db, collection: str, request: Dict[str, Any], reader_
     # Only someone who can still answer it is told (review 2 of the follow-up): never a person who now reads as a minor
     # or has left the barn.
     told_now = False
-    if earlier.get("offered") and not earlier.get("receipt") and not await _cannot_answer(db, request, reader_roles, telling=False):
+    # Once told, nothing about them is read (review 9): the answer is "already offered" even while that read fails.
+    if (earlier.get("offered") and not earlier.get("receipt") and earlier["offered"].get("notice") == NOT_TOLD
+            and not await _cannot_answer(db, request, reader_roles, telling=False)):
         told_now = await _tell_if_possible(db, collection, request=request, now=_now())
     refused = Refused(409, "acknowledgement_already_offered", "This acknowledgement has already been offered.")
     refused.told_now = told_now

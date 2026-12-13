@@ -72,3 +72,15 @@ test("reading it while it isn't available says so, never to try again", async ()
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the acknowledgement" })); });
   expect(screen.getByRole("alert")).toHaveTextContent("This acknowledgement isn't available in the app now.");
 });
+
+// Review 9 of the follow-up: only a refusal (403) is said in the server's plain words; a sign-in answer's words
+// ("Not authenticated", "Invalid token") are for the app, not the person.
+test.each(["Not authenticated", "Invalid token"])("a sign-in answer (%s) is never shown as it comes", async (detail) => {
+  api.get.mockResolvedValueOnce({ data: offered });
+  api.post.mockRejectedValue({ response: { status: 401, data: { detail } } });
+  render(<AcknowledgementPane doc={doc} onDecided={() => Promise.resolve()} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Read the acknowledgement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(screen.getByRole("alert")).toHaveTextContent("That didn't go through. Try again.");
+  expect(screen.queryByText(detail)).toBeNull();
+});

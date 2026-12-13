@@ -1040,6 +1040,26 @@ def test_a_check_that_cant_be_read_is_said_never_a_500(run, monkeypatch, press, 
     run(scenario)
 
 
+def test_a_second_offer_of_one_already_told_is_already_offered_even_when_the_check_cant_be_read(run, monkeypatch):
+    # Review 9 of the follow-up: once they were told, a second offer reads nothing about them; it is "already offered"
+    # (the screen then reads the list again), never a 503 that no retry can change while the read stays down.
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    import core.acknowledgement_receipts as ar
+    from pymongo.errors import PyMongoError
+
+    async def fails(*_a, **_k):
+        raise PyMongoError("unreadable")
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        assert (await offer(api, rid)).status_code == 200
+        monkeypatch.setattr(ar, "_adult", fails)
+        r = await offer(api, rid)
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "acknowledgement_already_offered"
+    run(scenario)
+
+
 def test_a_manager_of_another_barn_cant_offer_it(run, monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", ON)
     monkeypatch.setitem(PEOPLE, "far", {"id": "far", "role": "barn_manager", "barn_id": "far-barn",
