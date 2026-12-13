@@ -114,6 +114,10 @@ export default function Today() {
     return () => { clearTimeout(timer); clearTimeout(giveUp); stop(); };
   }, [location.key, location.search]);
   const [data, setData] = useState(null);
+  // FF-29-R005 (the lead, #1701 comment 7667143793): whether the manager pulse is on, as this page's own read last
+  // answered (manager_pulse_enabled). Only an answered read changes it: a refused or failed refresh leaves the pulse as
+  // it was, as it leaves the cards beside it. Until a read answers, it is off, so no pulse read is sent.
+  const [pulseOn, setPulseOn] = useState(false);
   const [horses, setHorses] = useState({});
   // Restore last-used filter from sessionStorage so a phone-lock/reopen
   // mid-feed-round doesn't wipe the current staff filter. Per OPERATIONAL_SIMULATION
@@ -147,7 +151,7 @@ export default function Today() {
   // FF-01-R006 (R006-1c-4): the lock also ends the spinner and the sync time, as the engine task pages' lock ends their
   // loading. The page is sealed from then on: if the read that was out comes back, it is out of scope and shows nothing,
   // so it can never end them.
-  const scope = useOperationalContext(() => { setData(null); showFailure(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); setLoading(false); setLastSyncedAt(null); submissions.current.clear(); feedReviews.current.clear(); });
+  const scope = useOperationalContext(() => { setData(null); setPulseOn(false); showFailure(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); setLoading(false); setLastSyncedAt(null); submissions.current.clear(); feedReviews.current.clear(); });
 
   const { capture, requestConfig } = scope;
   // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off).
@@ -221,6 +225,7 @@ export default function Today() {
       const map = {};
       horseRows.forEach((h) => { map[h.id] = h; });
       setData(day);
+      setPulseOn(day?.manager_pulse_enabled === true);
       setHorses(map);
       // A newer read that failed still stands: these tasks are shown, marked as possibly out of date.
       showFailure(newest ? null : "failed");
@@ -543,11 +548,14 @@ export default function Today() {
             <DocumentReviewQueue className="mb-6" timezone={data?.timezone} />
           </WidgetBoundary>
           {/* FF-29-R005 PR 1 (COMMS_FEATURES=manager_pulse): barn management's pulse of current exceptions. It reads
-              once, like the cards above, so a 401 removes it too. It shows nothing while the switch is off, or for
-              anyone else. */}
-          <WidgetBoundary name="ManagerPulse" what="Manager pulse" testid="manager-pulse-boundary">
-            <ManagerPulse className="mb-6" timezone={data?.timezone} />
-          </WidgetBoundary>
+              once, like the cards above, so a 401 removes it too. It is mounted only once this page's own read says the
+              pulse is on (the lead, #1701 comment 7667143793): switched off, or before that read answers, no pulse read
+              is sent and nothing is drawn, however anything ends. The card itself draws only for barn management. */}
+          {pulseOn && (
+            <WidgetBoundary name="ManagerPulse" what="Manager pulse" testid="manager-pulse-boundary">
+              <ManagerPulse className="mb-6" timezone={data?.timezone} />
+            </WidgetBoundary>
+          )}
         </>
       )}
       {/* G1 WS-E: missed care to acknowledge, horses on stall rest */}

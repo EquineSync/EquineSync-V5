@@ -1,5 +1,6 @@
-// FF-29-R005 PR 1 (COMMS_FEATURES=manager_pulse): Today carries barn management's pulse, in its own boundary. With the
-// switch off the route answers 404 and Today shows no trace of it; other roles' Today never asks for it.
+// FF-29-R005 PR 1 (COMMS_FEATURES=manager_pulse): Today carries barn management's pulse, in its own boundary. Today's
+// own read says whether the pulse is on (manager_pulse_enabled, the lead, #1701 comment 7667143793): switched off,
+// Today never asks for it and shows no trace of it, whatever state anything ends in; other roles' Today never asks.
 import React from 'react';
 import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter,Route,Routes,useNavigate} from 'react-router-dom';
@@ -33,7 +34,7 @@ import served from '../components/__fixtures__/manager_pulse.json';
 let pulse;
 beforeEach(()=>{jest.clearAllMocks();sessionStorage.clear();mockUser={id:'mgr',role:'barn_manager',barn_id:'barn'};mockRowLate=false;mockRowId=null;
   pulse=()=>Promise.resolve({data:JSON.parse(JSON.stringify(served))});
-  api.get.mockImplementation(path=>path==='/tasks/today'?Promise.resolve({data:{groups:{},counts:{},timezone:'America/Denver'}})
+  api.get.mockImplementation(path=>path==='/tasks/today'?Promise.resolve({data:{groups:{},counts:{},timezone:'America/Denver',manager_pulse_enabled:true}})
     :path==='/horses'?Promise.resolve({data:[]}):path==='/manager-pulse'?pulse():Promise.reject({response:{status:404}}));});
 const show=async()=>{await act(async()=>{render(<MemoryRouter><Today/></MemoryRouter>);});};
 const asked=()=>api.get.mock.calls.filter(([path])=>path==='/manager-pulse').length;
@@ -67,7 +68,7 @@ beforeEach(()=>{synced=0;});
 const refresh=async()=>{synced+=1;await act(async()=>{mockSyncListener(Array.from({length:synced},(_,i)=>({id:`q${i}`,state:'synced',task_id:`t${i}`,kind:'single'})));});};
 const withDay=(day)=>api.get.mockImplementation(path=>path==='/tasks/today'?day()
   :path==='/horses'?Promise.resolve({data:[]}):path==='/manager-pulse'?pulse():Promise.reject({response:{status:404}}));
-const answered=()=>Promise.resolve({data:{groups:{},counts:{},timezone:'America/Denver'}});
+const answered=()=>Promise.resolve({data:{groups:{},counts:{},timezone:'America/Denver',manager_pulse_enabled:true}});
 
 test('a 401 after the pulse has loaded removes it with the other cards that read once; an answered read brings it back',async()=>{
   await show();
@@ -106,12 +107,89 @@ test("the pulse says when it read on the barn's clock, as the other cards do",as
   expect(screen.getByTestId('manager-pulse-source-missed_care')).toHaveTextContent(/As of [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2}\s?[AP]M MT/);
 });
 
-test('switched off, Today shows no trace of it',async()=>{
-  pulse=()=>Promise.reject({response:{status:404}});
+const off=()=>Promise.resolve({data:{groups:{},counts:{},timezone:'America/Denver',manager_pulse_enabled:false}});
+const never=()=>new Promise(()=>{});
+const noTrace=()=>{
+  expect(asked()).toBe(0);
+  expect(screen.queryByText('Manager pulse')).toBeNull();
+  expect(screen.queryByText('Checking…')).toBeNull();
+  expect(screen.queryByTestId('manager-pulse')).toBeNull();
+  expect(screen.queryByText("The manager pulse couldn't be loaded.")).toBeNull();
+};
+
+// Each way the pulse's own read could end, were it sent: a 404 (switched off), offline, the 15 s timeout, a 5xx, a 429.
+const ENDINGS=[
+  ['answered 404',()=>Promise.reject({response:{status:404}})],
+  ['failed offline',()=>Promise.reject(Object.assign(new Error('Network Error'),{code:'ERR_NETWORK'}))],
+  ['timed out',()=>Promise.reject(Object.assign(new Error('timeout of 15000ms exceeded'),{code:'ECONNABORTED'}))],
+  ['answered 503',()=>Promise.reject({response:{status:503}})],
+  ['answered 429',()=>Promise.reject({response:{status:429}})],
+  ['is still out',never],
+];
+
+test.each(ENDINGS)('switched off, Today shows no trace of it and never asks (a pulse read that %s)',async(_how,ending)=>{
+  withDay(off);pulse=ending;
+  await show();
+  await act(async()=>{await new Promise(r=>setTimeout(r,20));});
+  noTrace();
+});
+
+test("before Today's own read answers, nothing of the pulse is drawn and no pulse read leaves",async()=>{
+  withDay(never);
+  await show();
+  await act(async()=>{await new Promise(r=>setTimeout(r,20));});
+  noTrace();
+});
+
+test.each([
+  ['failed offline',()=>Promise.reject(Object.assign(new Error('Network Error'),{code:'ERR_NETWORK'}))],
+  ['answered 503',()=>Promise.reject({response:{status:503}})],
+  ['timed out',()=>Promise.reject(Object.assign(new Error('timeout of 15000ms exceeded'),{code:'ECONNABORTED'}))],
+])("a Today read that %s never mounts the pulse",async(_how,ending)=>{
+  const logged=jest.spyOn(console,'error').mockImplementation(()=>{});
+  withDay(ending);
+  await show();
+  await act(async()=>{await new Promise(r=>setTimeout(r,20));});
+  noTrace();
+  logged.mockRestore();
+});
+
+test("an answer from a server that doesn't say whether the pulse is on never mounts it",async()=>{
+  withDay(()=>Promise.resolve({data:{groups:{},counts:{},timezone:'America/Denver'}}));
+  await show();
+  noTrace();
+});
+
+test.each([['answered 503',{response:{status:503}}],['failed offline',Object.assign(new Error('Network Error'),{code:'ERR_NETWORK'})],
+  ['timed out',Object.assign(new Error('timeout of 15000ms exceeded'),{code:'ECONNABORTED'})],['answered 429',{response:{status:429}}]])(
+  'switched on, a first pulse read that %s says so, with Retry',async(_how,failure)=>{
+  pulse=()=>Promise.reject(failure);
+  await show();
+  const card=screen.getByTestId('manager-pulse');
+  expect(within(card).getByRole('alert')).toHaveTextContent("The manager pulse couldn't be loaded.");
+  pulse=()=>Promise.resolve({data:JSON.parse(JSON.stringify(served))});
+  await act(async()=>{fireEvent.click(within(card).getByRole('button',{name:'Retry'}));});
+  await waitFor(()=>expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care'));
+  expect(asked()).toBe(2);
+});
+
+test('switched on, the card draws nothing until its first answer',async()=>{
+  let answer;pulse=()=>new Promise(r=>{answer=r;});
   await show();
   expect(asked()).toBe(1);
-  expect(screen.queryByText('Manager pulse')).toBeNull();
   expect(screen.queryByTestId('manager-pulse')).toBeNull();
+  expect(screen.queryByText('Checking…')).toBeNull();
+  await act(async()=>{answer({data:JSON.parse(JSON.stringify(served))});});
+  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care');
+});
+
+test("switched off between Today's reads, the card goes and nothing more is asked",async()=>{
+  await show();
+  expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care');
+  withDay(off);
+  await refresh();
+  await waitFor(()=>expect(screen.queryByTestId('manager-pulse')).toBeNull());
+  expect(asked()).toBe(1);
 });
 
 test.each(['groom','trainer'])("a %s's Today never asks for it",async(role)=>{

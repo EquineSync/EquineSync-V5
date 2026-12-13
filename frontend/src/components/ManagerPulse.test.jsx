@@ -183,6 +183,30 @@ test("a miss whose task is gone says so", async () => {
   expect(await waitFor(() => row(missed))).toHaveTextContent("Its task no longer exists");
 });
 
+// The lead (#1701 comment 7667143793): nothing is drawn until there is an answer to show, as ScheduleConflictsCard does
+// while it loads. Today mounts the card only once its own read says the pulse is on.
+test("nothing is drawn before the first answer", async () => {
+  let answer;
+  api.get.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+  const { container } = show();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+  expect(container).toBeEmptyDOMElement();
+  await act(async () => { answer({ data: view }); });
+  expect(screen.getByTestId("manager-pulse")).toHaveTextContent("Missed care");
+});
+
+test("a Retry after a failed first read says it is checking, in the card that said it failed", async () => {
+  let answer;
+  api.get.mockImplementationOnce(() => Promise.reject({ response: { status: 503 } }))
+    .mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+  show();
+  expect(await screen.findByRole("alert")).toHaveTextContent("The manager pulse couldn't be loaded.");
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(within(screen.getByTestId("manager-pulse")).getByRole("status")).toHaveTextContent("Checking…");
+  await act(async () => { answer({ data: view }); });
+  expect(screen.getByTestId("manager-pulse")).toHaveTextContent("Missed care");
+});
+
 test.each([404, 403])("an answer of %i (switched off, or not for this reader) shows nothing", async (status) => {
   api.get.mockImplementation(() => Promise.reject({ response: { status } }));
   const { container } = show();
@@ -238,7 +262,7 @@ test("an answer that comes back after the role changed is never shown", async ()
   let answer;
   api.get.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
   const { rerender } = show();
-  await screen.findByText("Checking…");
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
   useAuth.mockReturnValue({ user: { id: "mgr", role: "barn_owner", barn_id: "barn_pulse" } });
   rerender(<MemoryRouter><ManagerPulse timezone="America/Denver" /></MemoryRouter>);
   // The answer lands, and React draws whatever it leads to, before anything is checked.
