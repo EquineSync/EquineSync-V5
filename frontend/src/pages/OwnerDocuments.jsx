@@ -37,29 +37,43 @@ export default function OwnerDocuments() {
   const [refreshFailed, setRefreshFailed] = useState(false);
 
   // A quiet reload (after an acknowledgement was answered, FF-30-R002 PR B) keeps the list on screen, so the card being
-  // answered stays where it is. Reads can overlap (two cards answered in turn): only the one started last may change
-  // the page, so an older read landing late never undoes a newer one.
-  const latestLoad = useRef(0);
+  // answered stays where it is. Reads can overlap (two cards answered in turn). A read is shown unless a newer one already
+  // has been, so an older read landing late never undoes a newer one; only the newest read's failure is said, and only
+  // it ends "Loading". A load that was overtaken resolves only once the newest has landed, so a card waiting on its
+  // reload sees the page as the newest read leaves it.
+  const started = useRef(0);
+  const shown = useRef(0);
+  const newest = useRef(null);
   const load = useCallback(async (options) => {
     const quiet = Boolean(options?.quiet);
-    const mine = ++latestLoad.current;
+    const mine = ++started.current;
     if (!quiet) setLoading(true);
     setError(null);
-    try {
-      const response = await api.get("/owner-portal/documents");
-      if (mine !== latestLoad.current) return;
-      setDocuments(response.data.documents || []);
-      setLiveSigningEnabled(Boolean(response.data.live_signing_enabled));
-      setBarns(response.data.contexts === true ? response.data.barns || [] : null);
-      setWithheld(response.data.contexts === true ? Number(response.data.withheld_barns) || 0 : 0);
-      setRefreshFailed(false);
-    } catch (err) {
-      if (mine !== latestLoad.current) return;
-      // A quiet reload that fails keeps the list as it was (the card just answered stays), and says it may be stale.
-      if (quiet) setRefreshFailed(true);
-      else setError(err?.response?.data?.detail || "Could not load documents.");
-    } finally {
-      if (mine === latestLoad.current) setLoading(false);
+    const read = (async () => {
+      try {
+        const response = await api.get("/owner-portal/documents");
+        if (mine < shown.current) return;
+        shown.current = mine;
+        setDocuments(response.data.documents || []);
+        setLiveSigningEnabled(Boolean(response.data.live_signing_enabled));
+        setBarns(response.data.contexts === true ? response.data.barns || [] : null);
+        setWithheld(response.data.contexts === true ? Number(response.data.withheld_barns) || 0 : 0);
+        setRefreshFailed(false);
+      } catch (err) {
+        if (mine !== started.current) return;
+        // A quiet reload that fails keeps the list as it was (the card just answered stays), and says it may be stale.
+        if (quiet) setRefreshFailed(true);
+        else setError(err?.response?.data?.detail || "Could not load documents.");
+      } finally {
+        if (mine === started.current) setLoading(false);
+      }
+    })();
+    newest.current = read;
+    let waiting = read;
+    await waiting;
+    while (newest.current !== waiting) {
+      waiting = newest.current;
+      await waiting;
     }
   }, []);
 

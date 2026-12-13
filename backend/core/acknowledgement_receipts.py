@@ -7,7 +7,9 @@ instrument, never claiming a legal signature".
 
 - Management offers an in-house acknowledgement request (core/document_workflows: arena or facility rules, community
   programme, onboarding policy) in the app. That pins the template's newest stored text version (core/agreement_texts)
-  to the request, marks it sent and tells the person it is about in the app.
+  to the request, marks it sent and tells the person it is about in the app. Offering issues the request, so with
+  COMMS_FEATURES=approved_template_issuance on a fresh offer waits on template approval as sending does
+  (core/template_approvals).
 - That person reads exactly the text offered, checked against its hash, and accepts or refuses it, naming the version
   and hash they read. One receipt is written per request, once; accepting completes the request and refusing declines
   it, so the paperwork review reads it as it reads any request.
@@ -78,8 +80,6 @@ async def _role_here(db, request: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-NOT_APPROVED = "This acknowledgement's template isn't approved for issuing yet, so it wasn't offered."
-
 GUARDIAN = ("guardian_acknowledgement_not_available",
             "A minor's acknowledgement is given by a guardian, which can't be offered in the app yet.")
 
@@ -122,7 +122,7 @@ async def offer(db, *, collection: str, request: Dict[str, Any], user: Dict[str,
     if (request.get(FIELD) or {}).get("offered"):
         await _already_offered(db, collection, request)
     from core import template_approvals
-    blocked = template_approvals.refusal(template, refused=NOT_APPROVED)
+    blocked = template_approvals.refusal(template, refused=template_approvals.OFFER)
     if blocked:
         raise Refused(409, blocked["code"], blocked["message"], dependency=blocked["dependency"])
     try:

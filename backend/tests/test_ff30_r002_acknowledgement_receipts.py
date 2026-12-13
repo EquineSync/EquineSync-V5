@@ -590,15 +590,16 @@ def test_with_approved_template_issuance_on_a_fresh_offer_is_refused_and_nothing
         monkeypatch.setenv("COMMS_FEATURES", ON + ",approved_template_issuance")
         r = await offer(api, rid)
         assert r.status_code == 409, r.text
-        detail = r.json()["detail"]
-        assert detail["code"] == "approval_profile_needed" and detail["dependency"] == "template_approval_policy"
+        from core import template_approvals
+        assert r.json()["detail"] == {"code": "approval_profile_needed", "dependency": "template_approval_policy",
+                                      "message": f"{template_approvals.OFFER} {template_approvals.WAITS}"}
         assert "acknowledgement" not in await db.document_requests.find_one({"id": rid}, {"_id": 0})
         assert (await db.document_requests.find_one({"id": rid}))["status"] == "draft"
         assert await db.notifications.count_documents({}) == 0
     run(scenario)
 
 
-def test_with_approved_template_issuance_on_an_offer_made_before_still_says_already_offered_and_tells_once(run, monkeypatch):
+def test_with_approved_template_issuance_on_an_offer_made_before_still_says_already_offered_and_sends_the_missed_notice(run, monkeypatch):
     """An offer made before the approval switch went on stands: a retry answers "already offered" (never the approval
     refusal), and sends the notice the first offer couldn't."""
     monkeypatch.setenv("COMMS_FEATURES", ON)
