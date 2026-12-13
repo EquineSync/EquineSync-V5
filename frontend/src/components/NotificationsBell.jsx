@@ -1,3 +1,4 @@
+import ArenaDecisionNotice from "../components/ArenaDecisionNotice";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import * as AlertDialog from "@radix-ui/react-alert-dialog";
 import { api, fmtTime, fmtDate, activeBarn } from "../lib/api";
@@ -156,7 +157,8 @@ function NotificationsWorkspace() {
     }
   }, [canDecide,capture,requestConfig,fetchView]);
 
-  const editor=useWorkspaceEditor({adapter:"service_decision_notice",enabled:canDecide,form:{target_id:declineFor||"",reason:declineReason},setForm:value=>{setDeclineFor(value.target_id||null);setDeclineReason(value.reason||"");},emptyForm:{target_id:"",reason:""},label:"Service request decision",onRestore:()=>setDeclineVisible(true),onSuccess:()=>refresh()});
+  const [arenaDecision, setArenaDecision] = useState(null);
+  const editor=useWorkspaceEditor({adapter:"service_decision_notice",enabled:canDecide,form:{target_id:declineFor||"",reason:declineReason},setForm:value=>{setDeclineFor(value.target_id||null);setDeclineReason(value.reason||"");},emptyForm:{target_id:"",reason:""},label:"Service request decision",onRestore:()=>setDeclineVisible(true),onSuccess:(result, action)=>{setArenaDecision(result?.notice_operation_id ? {result, action} : null);return refresh();}});
   const guardLeave=editor.guardLeave;
   useEffect(() => {
     refresh();
@@ -277,6 +279,7 @@ function NotificationsWorkspace() {
               <span className="sr-only" role="status" aria-live="polite" tabIndex={-1} ref={statusRef} data-testid="notifications-read-status">{readAnnouncement}</span>
             </div>
           </div>
+      {arenaDecision && <ArenaDecisionNotice key={arenaDecision.result.notice_operation_id + arenaDecision.action} adapter="service_decision_notice" {...arenaDecision} />}
           <div role="group" aria-label="Show notifications" className="flex gap-1 px-3 py-2 border-b border-equine-hairline">
             {VIEWS.map((v) => (
               <button key={v.id} type="button" aria-pressed={view === v.id} data-testid={`notifications-view-${v.id}`}

@@ -2,7 +2,7 @@
 from contextvars import ContextVar
 from fastapi import Depends,HTTPException,Response
 from pydantic import BaseModel,ConfigDict,Field
-from core.editor_commands import register_editor_command,version
+from core.editor_commands import register_editor_command,version,default_projection
 from core import recovery_notifications as recovery,barn_scope,service_request_fence
 from core.tenancy import barn_filter,resolve_barn_id
 from core.horse_scope import horse_read_filter
@@ -69,9 +69,82 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
         row=await db.service_requests.find_one(barn_filter(user,{'recovery_request_id':receipt['request_id'],'requested_by':user['id']}))
         return {'state':'completed','result':{'id':row['id'],'status':row['status']}} if row else None
     register_editor_command(router,db=db,get_current_user=get_current_user,adapter='service_request_editor',action='create',model=ServiceForm,authorize=recovery.authorize,preflight=create_preflight,execute=create,reconcile=reconcile_create)
+    async def decision_row(user, adapter, action, operation_id):
+        from core.permissions import require
+        require(user, "service_request:" + action)
+        decision = "approved" if action == "approve" else "declined"
+        return await db.service_requests.find_one(barn_filter(user, {
+            "status": decision, decision + "_by_user_id": user["id"],
+            "recovery_decision.request_id": operation_id, "recovery_decision.actor_id": user["id"],
+            "recovery_decision.adapter": adapter, "recovery_decision.action": action,
+            **await service_request_fence.decision_clause(db, user),
+        }))
+
+    async def scoped_notice(adapter, action, operation_id, user):
+        if adapter not in ("service_decision_notice", "service_decision_portal") or action not in ("approve", "decline"):
+            raise HTTPException(404, "Decision not found")
+        row = await decision_row(user, adapter, action, operation_id)
+        if not row or row.get("type") != "arena_use":
+            raise HTTPException(404, "Decision not found")
+        return row
+
+    notice_path = "/arena-decision-notices/{adapter}/{action}/{operation_id}"
+
+    @router.get(notice_path)
+    async def decision_notice(adapter: str, action: str, operation_id: str, response: Response,
+                              user=Depends(get_current_user)):
+        from core.arena_request_notices import observed_delivery
+        row = await scoped_notice(adapter, action, operation_id, user)
+        response.headers["Cache-Control"] = "no-store"
+        evidence = row.get("arena_notice_receipt") or {}
+        state = "unknown"
+        if (evidence.get("operation") == row["recovery_decision"] and
+                evidence.get("recipient") == row.get("requested_by")):
+            state = evidence.get("status", "unknown")
+        if state in ("unknown", "failed"):
+            observed = await observed_delivery(db, row, row["status"])
+            if observed == "delivered":
+                state = observed
+        return {"id": row["id"], "status": row["status"], "notice_status": state,
+                "retry_available": state == "failed" and evidence.get("retried") is False}
+
+    @router.post(notice_path + "/retry")
+    async def retry_notice(adapter: str, action: str, operation_id: str, user=Depends(get_current_user)):
+        from core import arena_request_notices as notices
+        row = await scoped_notice(adapter, action, operation_id, user)
+        if not notices.facility_features.enabled(notices.FEATURE) or not await notices.eligible_requester(db, row):
+            raise HTTPException(403, "Notice delivery is unavailable")
+        # Claim a single retry only for the recorded definitive failure. An
+        # interrupted claim remains unknown until positive delivery evidence exists.
+        from pymongo.errors import PyMongoError
+        try:
+            observed = await notices.observed_delivery(db, row, row["status"], require_read=True)
+        except PyMongoError as error:
+            raise HTTPException(503, "Notice delivery could not be checked") from error
+        if observed == "delivered":
+            raise HTTPException(409, "This notice was already delivered")
+        evidence = {"status": "failed", "recipient": row["requested_by"],
+                    "operation": row["recovery_decision"], "retried": False}
+        claim = await db.service_requests.update_one(barn_filter(user, {
+            "id": row["id"], "status": row["status"], "requested_by": row["requested_by"],
+            "recovery_decision": row["recovery_decision"], "arena_notice_receipt": evidence,
+            **await service_request_fence.decision_clause(db, user),
+        }), {"$set": {"arena_notice_receipt.status": "unknown", "arena_notice_receipt.retried": True}})
+        if not claim.matched_count:
+            raise HTTPException(409, "This operation has no eligible failed notice to retry")
+        result = await notices.finish_decision(db, row, row["status"], retried=True)
+        return {"id": row["id"], "status": row["status"], "notice_status": result["notice_status"]}
+
+    def decision_projection(row):
+        result = default_projection(row)
+        operation = row.get("recovery_decision") or {}
+        if row.get("type") == "arena_use" and operation.get("adapter"):
+            result["notice_operation_id"] = operation["request_id"]
+        return result
+
     for adapter in ('service_decision_notice','service_decision_portal'):
         for action in ('approve','decline'):
-            def handlers(action):
+            def handlers(adapter, action):
                 async def preflight(body,user,context,base):
                     await verify_source(db,user,base)
                     # FD-27 (lead, #1700, 29 Nov 01:38Z): a request on a fenced horse is answered as an id that does not exist.
@@ -80,24 +153,41 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
                     if action=='approve' and row.get('type')=='arena_use':await check_arena_availability(db,row['barn_id'],arena_reservation_data(row))
                 async def execute(body,request,user,context,base,request_id):
                     await preflight(body,user,context,base)
-                    token=active_command.set({'request_id':request_id,'actor_id':user['id']})
+                    token=active_command.set({'request_id':request_id,'actor_id':user['id'],'adapter':adapter,'action':action})
                     try:
                         if action=='approve':return await approve_callback(body.target_id,request,user)
                         return await decline_callback(body.target_id,request,decline_model(reason=body.reason or None),user)
                     finally:active_command.reset(token)
                 async def reconcile(user,context,receipt):
-                    row=await db.service_requests.find_one(barn_filter(user,{'recovery_decision.request_id':receipt['request_id'],'recovery_decision.actor_id':user['id']}))
+                    row = await decision_row(user, adapter, action, receipt["request_id"])
+                    if row:
+                        if action == "approve" and row.get("type") == "arena_use":
+                            block = (row.get("arena_projection") or {}).get("block") or {}
+                            if not block.get("id") or not await db.arena_schedule_blocks.find_one(barn_filter(user, {
+                                    "id": block["id"], "data.source_request_id": row["id"]}), {"_id": 1}):
+                                return None
+                        return {"state": "completed", "result": decision_projection(row)}
+                    # Legacy records lack adapter attribution. Preserve recovery only for
+                    # the original decision kind and actor; they carry no notice proof.
+                    legacy = {"recovery_decision.request_id": receipt["request_id"],
+                              "recovery_decision.actor_id": user["id"], "recovery_decision.adapter": {"$exists": False},
+                              ("approved_by_user_id" if action == "approve" else "declined_by_user_id"): user["id"],
+                              **await service_request_fence.decision_clause(db, user)}
+                    row = await db.service_requests.find_one(barn_filter(user, legacy))
                     if not row:return None
-                    if action=='approve' and row.get('type')=='arena_use':
-                        from core.permissions import require
-                        require(user,'service_request:approve')
-                        status=await repair_arena_projection(db,user,row)
-                        if status is None:return None
-                    else:status=row['status']
+                    status = row["status"]
+                    if action == "approve" and row.get("type") == "arena_use":
+                        if (row.get("arena_projection") or {}).get("state") == "review_required":
+                            status = "reservation_review_required"
+                        elif status != "approved" or not await db.arena_schedule_blocks.find_one(
+                                barn_filter(user, {"data.source_request_id": row["id"]}), {"_id": 1}):
+                            return None
+                    elif status != ("approved" if action == "approve" else "declined"):
+                        return None
                     return {'state':'completed','result':{'id':row['id'],'status':status}}
                 return preflight,execute,reconcile
-            preflight,execute,reconcile=handlers(action)
-            register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action=action,model=Decision,authorize=recovery.authorize,preflight=preflight,execute=execute,reconcile=reconcile)
+            preflight,execute,reconcile=handlers(adapter, action)
+            register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action=action,model=Decision,project_result=decision_projection,authorize=recovery.authorize,preflight=preflight,execute=execute,reconcile=reconcile)
 
 def register_owner(router,db,get_current_user,create_callback,receipt_callback):
     def data(body,request_id):
