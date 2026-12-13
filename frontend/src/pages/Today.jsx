@@ -116,9 +116,10 @@ export default function Today() {
   const [data, setData] = useState(null);
   // FF-29-R005 (the lead, #1701 comment 7667143793): whether the manager pulse is on, as this page's own read last
   // answered (manager_pulse_enabled), taken with the timezone from a read of both the day and the horses. A refused or
-  // failed refresh leaves it as it was, as it leaves the cards beside it: a card already up stays, reading nothing more.
-  // Until a read answers, it is off, so no pulse read is sent. An ended sign-in, and the page's seal (a change of
-  // account, barn or role without a reload, or a sign-in ended elsewhere), turn it off again until a read answers.
+  // failed refresh leaves it as it was: a card already up stays, reading nothing more. Until a read answers, it is off,
+  // so no pulse read is sent. An ended sign-in turns it off until a read answers. The page's seal (a change of account,
+  // barn or role without a reload, or a sign-in ended elsewhere) turns it off for good, since Today reads nothing more:
+  // no pulse, nor the boundary of one that failed to draw (whose Try again would read for the new account), stays up.
   const [pulseOn, setPulseOn] = useState(false);
   const [horses, setHorses] = useState({});
   // Restore last-used filter from sessionStorage so a phone-lock/reopen

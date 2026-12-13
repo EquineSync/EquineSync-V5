@@ -111,8 +111,8 @@ export default function ManagerPulse({ className = "", timezone }) {
   const latest = useRef(0);
   // A change of account, barn or role without a reload seals the card, as it seals Today: what was read is cleared, an
   // answer still out is dropped, and this card reads nothing more. (If a 401 had hidden Today's read-once cards, Today's
-  // own lock shows them again, but it also forgets whether the pulse is on, so no new pulse card mounts or reads for the
-  // new account; Today reads nothing more until the page is opened again.)
+  // own lock shows them again, but Today forgets whether the pulse is on, both when a sign-in ends and at its seal, so no
+  // new pulse card mounts or reads for the new account; Today reads nothing more until the page is opened again.)
   const { capture, locked, requestConfig } = useOperationalContext(() => setState({ phase: "hidden", view: null }));
   const load = useCallback(() => {
     const scoped = capture();

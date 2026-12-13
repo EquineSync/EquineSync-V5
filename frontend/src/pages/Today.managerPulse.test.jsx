@@ -223,6 +223,56 @@ test("after a 401, a refused read never brings the pulse back on the answer from
   expect(screen.queryByTestId('manager-pulse')).toBeNull();
 });
 
+// Review 3: a pulse whose boundary shows its failed line is outside the card's own seal, so Today's seal must take it
+// down, or its Try again would mount a pulse that reads for the new account.
+const undrawable=()=>Promise.resolve({data:{barn_id:'barn',sources:[{key:'care_alerts',label:'Care alerts',items:null}]}});
+test("a pulse that failed to draw is taken down at a change of account, and never read again for the new account",async()=>{
+  const logged=jest.spyOn(console,'error').mockImplementation(()=>{});
+  pulse=undrawable;
+  let view;
+  await act(async()=>{view=render(<MemoryRouter><Today/></MemoryRouter>);});
+  expect(screen.getByTestId('manager-pulse-boundary-read-failed')).toBeInTheDocument();
+  pulse=()=>Promise.resolve({data:JSON.parse(JSON.stringify(served))});
+  mockUser={id:'mgr2',role:'barn_manager',barn_id:'barn'};
+  await act(async()=>{view.rerender(<MemoryRouter><Today/></MemoryRouter>);});
+  await act(async()=>{await new Promise(r=>setTimeout(r,20));});
+  expect(screen.queryByTestId('manager-pulse-boundary-read-failed')).toBeNull();
+  expect(screen.queryByTestId('manager-pulse')).toBeNull();
+  expect(asked()).toBe(1);
+  logged.mockRestore();
+});
+
+test("a pulse that failed to draw is taken down when the sign-in ends elsewhere",async()=>{
+  const logged=jest.spyOn(console,'error').mockImplementation(()=>{});
+  const {sealRecovery}=require('../lib/recoveryLifecycle');
+  pulse=undrawable;
+  await show();
+  expect(screen.getByTestId('manager-pulse-boundary-read-failed')).toBeInTheDocument();
+  pulse=()=>Promise.resolve({data:JSON.parse(JSON.stringify(served))});
+  await act(async()=>{await sealRecovery();});
+  expect(screen.queryByTestId('manager-pulse-boundary-read-failed')).toBeNull();
+  expect(screen.queryByTestId('manager-pulse')).toBeNull();
+  expect(asked()).toBe(1);
+  logged.mockRestore();
+});
+
+test("after a 401, a read that lifts the sign-in line without answering never brings the pulse back",async()=>{
+  const logged=jest.spyOn(console,'error').mockImplementation(()=>{});
+  await show();
+  withDay(()=>Promise.reject({response:{status:401}}));
+  await refresh();
+  expect(await screen.findByTestId('today-tasks-read-signed-out')).toBeInTheDocument();
+  api.get.mockImplementation(path=>path==='/tasks/today'?Promise.reject({response:{status:404}})
+    :path==='/horses'?new Promise((_,fail)=>setTimeout(()=>fail({response:{status:403}}),5))
+    :path==='/manager-pulse'?pulse():Promise.reject({response:{status:404}}));
+  await refresh();
+  await act(async()=>{await new Promise(r=>setTimeout(r,30));});
+  expect(screen.queryByTestId('today-tasks-read-signed-out')).toBeNull();
+  expect(asked()).toBe(1);
+  expect(screen.queryByTestId('manager-pulse')).toBeNull();
+  logged.mockRestore();
+});
+
 test("switched off between Today's reads, the card goes and nothing more is asked",async()=>{
   await show();
   expect(screen.getByTestId('manager-pulse')).toHaveTextContent('Missed care');
