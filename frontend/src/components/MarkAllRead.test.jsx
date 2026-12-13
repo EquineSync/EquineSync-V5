@@ -136,3 +136,13 @@ test("the status line is on the page before anything is written into it, so it i
   expect(line).toBeEmptyDOMElement();
   expect(line.className).not.toContain("hidden");
 });
+
+// Review 2: once there is nothing to mark, a failure said earlier goes with the button.
+test("a failure said earlier goes once there is nothing to mark", async () => {
+  api.post.mockRejectedValue({ response: { status: 503 } });
+  const { rerender } = render(<Page />);
+  fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
+  await screen.findByRole("alert");
+  rerender(<Page show={false} />);
+  expect(screen.queryByRole("alert")).toBeNull();
+});

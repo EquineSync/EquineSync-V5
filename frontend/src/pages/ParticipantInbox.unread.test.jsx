@@ -217,3 +217,15 @@ test("Show more keeps the first page's read time for Mark all as read", async ()
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
   expect(api.post).toHaveBeenCalledWith("/messages/unread/mark-all-read", { as_of: "2026-12-13T15:00:00.000000+00:00" }, expect.anything());
 });
+
+test("a fresh read of the list replaces the time Mark all as read sends", async () => {
+  listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto()], next_cursor: null, unread_as_of: "2026-12-13T15:00:00.000000+00:00" };
+  mount("/messaging/unread", "unread");
+  await screen.findByText("Plan");
+  listResult = { ...listResult, unread_as_of: "2026-12-13T16:00:00.000000+00:00" };
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByText("Plan");
+  api.post.mockResolvedValue({ data: {} });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
+  expect(api.post).toHaveBeenCalledWith("/messages/unread/mark-all-read", { as_of: "2026-12-13T16:00:00.000000+00:00" }, expect.anything());
+});

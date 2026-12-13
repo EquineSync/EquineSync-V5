@@ -151,8 +151,12 @@ def test_mark_all_as_read_is_not_found_unless_both_switches_are_on(client, db, m
     monkeypatch.setenv("COMMS_FEATURES", switches)
     for actor in (OWNER, TRAINER):
         assert client.post(MARK, headers=headers(*actor), json={"as_of": NOW}).status_code == 404
-    # Off, nothing there answers but 404: not signed in, another method, or a facility that is unavailable (review 1).
+    # Off, nothing there answers but 404: not signed in, another method, or a facility that is unavailable (review 1),
+    # or a body that isn't JSON (review 2: the body is read after the switch).
     assert client.post(MARK, json={"as_of": NOW}).status_code == 404
+    for actor_headers in ({}, headers(*OWNER)):
+        bad = client.post(MARK, content=b"{", headers={**actor_headers, "Content-Type": "application/json"})
+        assert bad.status_code == 404, bad.text
     assert client.get(MARK, headers=headers(*OWNER)).status_code == 404
     db.barns.update_one({"id": BARN}, {"$set": {"status": "disabled"}})
     assert client.post(MARK, headers=headers(*OWNER), json={"as_of": NOW}).status_code == 404
@@ -261,6 +265,7 @@ def _drop_named_indexes(db, monkeypatch):
             db.messages.drop_index(name)
     monkeypatch.setattr(message_unread, "_indexed", set())
     monkeypatch.setattr(message_unread, "_building", {})
+    monkeypatch.setattr(message_unread, "_failed_at", {})
 
 
 @pytest.mark.parametrize("actor", [MANAGER, TRAINER])
@@ -409,3 +414,106 @@ def test_one_index_that_cant_be_built_never_stops_the_others(client, db, monkeyp
     staff(client, view="unread")
     built = wait_for_indexes(db, 2)
     assert {next(f for f, _ in info["key"] if f in NAMED_BY) for info in built} == {"participant_user_ids", "guardian_user_ids"}
+
+
+# --- review 2 ---------------------------------------------------------------------------------------------------------
+
+@pytest.fixture(autouse=True)
+def builds_end_with_their_test():
+    """A background index build started by a test never runs on into the next one."""
+    yield
+    import time
+    for task in list(message_unread._building.values()):
+        if not task.done():
+            task.get_loop().call_soon_threadsafe(task.cancel)
+    deadline = time.monotonic() + 10
+    while any(not t.done() for t in message_unread._building.values()) and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
+def test_with_the_switches_on_a_body_is_read_only_after_sign_in(client, db):
+    bad = client.post(MARK, content=b"{", headers={"Content-Type": "application/json"})
+    assert bad.status_code == 401, bad.text
+    refused = client.post(MARK, content=b"{", headers={**headers(*OWNER), "Content-Type": "application/json"})
+    assert refused.status_code == 422, refused.text
+    assert db.message_read_marks.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("as_of", ["9999-12-31T23:00:00-05:00", "0001-01-01T00:00:00+05:00"])
+def test_a_read_time_past_the_ends_of_the_calendar_is_refused_not_an_error(client, db, as_of):
+    response = client.post(MARK, headers=headers(*OWNER), json={"as_of": as_of})
+    assert response.status_code == 422, response.text
+
+
+def candidates(mongo_url, db, mark, user_id="owner"):
+    return run(mongo_url, db, lambda adb: message_unread.conversations_after(adb, BARN, user_id, datetime.fromisoformat(mark)))
+
+
+def test_after_a_mark_an_old_conversation_with_a_new_reply_is_a_candidate_by_its_root(db, mongo_url):
+    db.messages.insert_many([
+        row("old-root", "owner", created_at="2026-09-01T09:00:00+00:00"),
+        {"id": "reply-new", "barn_id": BARN, "participant_reply_v1": True, "inbox_root_id": "old-root",
+         "from_user_id": "trainer", "to_user_id": "owner", "created_at": "2026-12-13T12:00:01+00:00"},
+    ])
+    assert candidates(mongo_url, db, "2026-12-13T12:00:00+00:00") == ["old-root"]
+
+
+def test_after_a_mark_a_message_whose_time_isnt_a_string_is_a_candidate(db, mongo_url):
+    db.messages.insert_one({**row("dated", "owner"), "created_at": datetime(2026, 12, 14, tzinfo=timezone.utc)})
+    assert candidates(mongo_url, db, "2026-12-13T12:00:00+00:00") == ["dated"]
+
+
+def test_after_a_mark_a_message_stored_with_another_offset_is_still_unread(client, db):
+    keep_mark(db, "owner", "2026-12-13T02:00:00.000000+00:00")
+    db.messages.insert_one(row("west", "owner", created_at="2026-12-12T21:00:01-05:00"))   # 02:00:01 UTC
+    assert ids(inbox(client, view="unread")) == ["west"]
+
+
+def test_past_the_candidate_limit_the_inbox_pages_as_without_a_mark(client, db, monkeypatch):
+    monkeypatch.setattr(message_unread, "CANDIDATES_MAX", 2)
+    keep_mark(db, "owner", "2026-01-01T00:00:00.000000+00:00")
+    db.messages.insert_many([row(f"n{n}", "owner", created_at=f"2026-10-0{n + 1}T09:00:00+00:00") for n in range(3)])
+    assert sorted(ids(inbox(client, view="unread"))) == ["incoming-owner", "n0", "n1", "n2"]
+
+
+def test_a_build_already_running_is_never_started_again(client, db, monkeypatch):
+    _drop_named_indexes(db, monkeypatch)
+    calls = []
+
+    async def slow(collection, keys):
+        import asyncio
+        calls.append(keys[1][0])
+        await asyncio.sleep(1)
+    monkeypatch.setattr(message_unread, "_ensure_index_on_keys", slow)
+    staff(client, view="unread")
+    staff(client, view="unread")
+    import time
+    time.sleep(3.5)
+    assert calls == ["to_user_id", "participant_user_ids", "guardian_user_ids"]
+
+
+def test_a_build_that_fails_is_tried_again_only_after_a_while(client, db, monkeypatch):
+    _drop_named_indexes(db, monkeypatch)
+    calls = []
+
+    async def failing(collection, keys):
+        calls.append(keys[1][0])
+        raise PyMongoError("not allowed")
+    monkeypatch.setattr(message_unread, "_ensure_index_on_keys", failing)
+    import time
+    staff(client, view="unread")
+    time.sleep(0.3)
+    staff(client, view="unread")
+    time.sleep(0.3)
+    assert len(calls) == 3   # one attempt at each, not one per read
+    monkeypatch.setattr(message_unread, "RETRY_AFTER", 0)
+    staff(client, view="unread")
+    time.sleep(0.3)
+    assert len(calls) == 6
+
+
+def test_the_participant_inbox_builds_the_indexes_its_candidates_read_by(client, db, monkeypatch):
+    _drop_named_indexes(db, monkeypatch)
+    keep_mark(db, "owner", "2026-01-01T00:00:00.000000+00:00")
+    inbox(client, view="unread")
+    wait_until_built(db)

@@ -21,6 +21,10 @@ export default function MarkAllRead({ request, show, asOf, onMarked, focusAfter 
   useEffect(() => {
     if (!offered && focused.current) { focused.current = false; focusAfter?.current?.focus(); }
   }, [offered, focusAfter]);
+  // A failure said earlier goes with the button: with nothing to mark there is nothing to try again (review 2).
+  useEffect(() => {
+    if (!offered) setState(current => (["failed", "unavailable", "not_here"].includes(current) ? "idle" : current));
+  }, [offered]);
   const mark = async () => {
     if (busy.current) return;
     busy.current = true;

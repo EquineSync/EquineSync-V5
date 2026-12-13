@@ -22,9 +22,9 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, StrictStr
+from pydantic import BaseModel, StrictStr, ValidationError
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
@@ -112,7 +112,10 @@ def _instant(value: Any) -> Optional[datetime]:
             return None
     if not isinstance(value, datetime):
         return None
-    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    try:
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+    except OverflowError:   # past either end of the calendar once moved to UTC
+        return None
 
 
 def _wording_sent(row: Dict[str, Any]) -> Optional[datetime]:
@@ -193,6 +196,9 @@ LIMIT, SCAN = 500, 10000
 INDEXES = [[("barn_id", 1), (field, 1), ("created_at", -1)] for field in NAMED_BY]
 _indexed: set = set()
 _building: Dict[str, Any] = {}
+# A build that failed (a database user without the right, say) is tried again only after this long, not on every read.
+RETRY_AFTER = 600.0
+_failed_at: Dict[str, float] = {}
 
 
 async def _ensure_index_on_keys(collection, keys) -> None:
@@ -213,6 +219,9 @@ async def _build(db) -> None:
             logger.exception("Unread: the index on %s couldn't be built", keys[1][0])
     if built:
         _indexed.add(db.name)
+        _failed_at.pop(db.name, None)
+    else:
+        _failed_at[db.name] = asyncio.get_running_loop().time()
 
 
 def ensure_indexes(db) -> None:
@@ -222,7 +231,11 @@ def ensure_indexes(db) -> None:
     running = _building.get(db.name)
     if running is not None and not running.done():
         return
-    _building[db.name] = asyncio.get_running_loop().create_task(_build(db))
+    loop = asyncio.get_running_loop()
+    failed = _failed_at.get(db.name)
+    if failed is not None and loop.time() - failed < RETRY_AFTER:
+        return
+    _building[db.name] = loop.create_task(_build(db))
 
 
 async def staff_unread_rows(db, query: Dict[str, Any], barn_id: Any, user_id: str) -> List[Dict[str, Any]]:
@@ -288,16 +301,21 @@ async def conversations_after(db, barn_id: Any, user_id: str, mark: datetime) ->
     """After a mark, the conversations that may still be unread: those with a message naming the reader whose wording
     may have been sent after it (created or corrected from the day before the mark on: the bound only narrows, and the
     exact time is decided per row in unread_ids), or whose time isn't a string. The inbox reads only these, so a long
-    history all marked reads as nothing unread rather than page after page of none. None past CANDIDATES_MAX."""
+    history all marked reads as nothing unread rather than page after page of none. None past CANDIDATES_MAX.
+
+    It reads the reader's own named rows in the barn (each branch served by INDEXES on barn and the naming field, which
+    it starts building too), never the barn's; the time bound is checked on those rows, as no index orders
+    corrected_at."""
     from datetime import timedelta
     from core.participant_replies import MARKER   # call time: harnesses stub other core modules
     bound = (mark - timedelta(days=1)).date().isoformat()
     query = addressed({"$and": [{"barn_id": barn_id},
                                 {"$or": [{"created_at": {"$gte": bound}}, {"corrected_at": {"$gte": bound}},
                                          {"created_at": {"$not": {"$type": "string"}}}]}]}, user_id)
+    ensure_indexes(db)
     try:
         rows = await db.messages.find(query, {"_id": 0, "id": 1, "inbox_root_id": 1, MARKER: 1}) \
-            .to_list(CANDIDATES_MAX + 1)
+            .limit(CANDIDATES_MAX + 1).to_list(CANDIDATES_MAX + 1)
     except PyMongoError:
         raise HTTPException(503, UNCHECKED) from None
     if len(rows) > CANDIDATES_MAX:
@@ -309,10 +327,17 @@ class MarkIn(BaseModel):
     as_of: StrictStr
 
 
-def _as_of(value: str) -> datetime:
+async def _as_of(request: Request) -> datetime:
+    """The body is read here, after the switches, sign-in and the facility gate (as core/message_opens reads its own),
+    so while off nothing about it is answered but 404."""
+    refused = HTTPException(422, "Say when the Unread list was read (as_of, as the list gave it).", headers=PRIVATE)
+    try:
+        value = MarkIn.model_validate(json.loads(await request.body())).as_of
+    except (ValueError, ValidationError):
+        raise refused from None
     when = _instant(value) if len(value) <= AS_OF_MAX else None
     if when is None:
-        raise HTTPException(422, "Say when the Unread list was read (as_of, as the list gave it).", headers=PRIVATE)
+        raise refused
     return when
 
 
@@ -322,13 +347,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
     from core.contact_block_routes import _AnyMethod   # every method, so none is answered 405 naming POST
     router = APIRouter(tags=["messages"], dependencies=[Depends(switched_on)], include_in_schema=enabled())
 
-    @router.post("/messages/unread/mark-all-read")
-    async def mark_all_messages_read(body: MarkIn, user=Depends(get_current_user)):
+    # The body is read by hand (after the switches and sign-in), so OpenAPI is told what it takes.
+    @router.post("/messages/unread/mark-all-read", openapi_extra={"requestBody": {"required": True, "content": {
+        "application/json": {"schema": MarkIn.model_json_schema()}}}})
+    async def mark_all_messages_read(request: Request, user=Depends(get_current_user)):
         """For the reader's own Unread in the barn it is read in: the participant inbox's facility, or the staff list's
         barn. Same readers as GET /messages/views. ``as_of``: when the list they were looking at was read."""
         from core.participant_inbox import PARTICIPANT_ROLES, current_context   # call time, as the inbox is
         from core.tenancy import resolve_barn_id
-        as_of = _as_of(body.as_of)
+        as_of = await _as_of(request)
         role = barn_scope.role_of(user)
         if role in PARTICIPANT_ROLES:
             context = await current_context(db, user)
