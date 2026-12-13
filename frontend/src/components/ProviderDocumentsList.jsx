@@ -9,6 +9,7 @@ import { api, fmtDate, activeBarn } from "../lib/api";
 import {useAuth} from "../context/AuthContext";
 import {useOperationalContext} from "../hooks/useOperationalRecovery";
 import {openProtectedFile} from "../lib/openProtectedFile";
+import {readRefusal} from "../lib/refusalDetail";
 
 const KIND_LABEL = { vet_report: "Vet report", farrier_report: "Farrier report", lab_result: "Lab result",
   treatment_plan: "Treatment plan", invoice_attachment: "Invoice attachment", other: "Other" };
@@ -23,10 +24,13 @@ function ProviderDocumentsWorkspace({horseId,testid="provider-documents-list",ti
     api.get(`/horses/${horseId}/provider-documents`,requestConfig).then((r) => {if(current())setData(r.data);}).catch(() => {if(current())setData(null);});
   }, [horseId,capture,requestConfig]);
   useEffect(() => { load(); }, [load]);
+  // The file is asked for as a blob (lib/openProtectedFile), so the body of a refused Open arrives as one and is read
+  // (lib/refusalDetail) before anything is said: the server's sentence, or the message of a coded refusal. A body with
+  // neither, or no answer at all, gets this list's own sentence. The list can leave the page while the body is read.
   const open = async (doc) => {
     const current=capture();
     try { await openProtectedFile(`/horses/${horseId}/provider-documents/${doc.id}/download`,doc.filename,{requestConfig,current}); }
-    catch (err) { if(current())toast.error(err?.response?.data?.detail || "Could not open the report."); }
+    catch (err) { const said=await readRefusal(err); if(current())toast.error(said.sentence || said.message || "Could not open the report."); }
   };
   if (!data || (data.items || []).length === 0) return null;
   return (

@@ -4,6 +4,7 @@ import { api, activeBarn, fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { openProtectedFile } from "../lib/openProtectedFile";
+import { readRefusal } from "../lib/refusalDetail";
 
 // FF-26-R006, the recipient's side: documents a provider handed to this person, with what they are for
 // (GET /me/document-handoffs, core/provider_document_handoffs.py). Nothing shows until the server answers with a list:
@@ -32,18 +33,12 @@ const REFUSED = {
 const refusedWords = (err) => (!err?.response
   ? "No answer came back, so the document was not opened. Check your connection and try again."
   : REFUSED[err.response.status] || "This document could not be opened. Try again.");
-// A file is asked for as a blob (lib/openProtectedFile), so the body of a refused Open arrives as one. The stored
-// file's reader refuses with { detail: { code, message } } (core/input_recovery.fail); a route refuses with a sentence.
+// A file is asked for as a blob (lib/openProtectedFile), so the body of a refused Open arrives as one, and
+// lib/refusalDetail reads it. The stored file's reader refuses with { detail: { code, message } }
+// (core/input_recovery.fail); a route refuses with a sentence.
 // Only a 404 needs telling apart: the handoff's own 404 means it changed, the reader's means the stored file is gone
 // while the handoff still lists the document.
-const readerRefused = (err) => new Promise((resolve) => {
-  const body = err?.response?.data;
-  if (!(body instanceof Blob)) { resolve(Boolean(body?.detail?.code)); return; }
-  const file = new FileReader();
-  file.onload = () => { try { resolve(Boolean(JSON.parse(file.result)?.detail?.code)); } catch (unreadable) { resolve(false); } };
-  file.onerror = () => resolve(false);
-  file.readAsText(body);
-});
+const readerRefused = async (err) => Boolean((await readRefusal(err)).code);
 
 export default function DocumentHandoffsReceived(props) {
   const { user } = useAuth() || {};
