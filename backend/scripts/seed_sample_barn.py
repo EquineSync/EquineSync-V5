@@ -209,6 +209,7 @@ def main(argv=None) -> int:
         return REFUSED
     except NotRemoved as left:
         print(f"Stopped before building anything: {left}. {FILES_LEFT_HINT}")
+        print(f"The rest of the previous sample barn was removed first: {sum(left.removed.values())} rows.")
         for line in left_lines(left.left, "the previous sample barn"):
             print(line)
         return FAILED

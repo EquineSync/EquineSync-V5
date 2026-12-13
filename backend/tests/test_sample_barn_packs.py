@@ -174,7 +174,7 @@ def test_a_horse_with_a_feed_of_its_own_gets_templates_in_the_files_words(cast):
         plan = herd.own_feed_plan_text(horse.feed)
         for text in (horse.feed.hay, horse.feed.morning, horse.feed.evening, *horse.feed.supplements):
             assert text in plan
-        assert ".." not in plan
+        assert ". ." not in plan and not plan.endswith("..")
 
 
 def test_a_horse_without_a_feed_of_its_own_is_on_the_ration_its_place_in_the_file_lands_on(cast):
@@ -190,7 +190,9 @@ def test_a_horse_without_a_feed_of_its_own_is_on_the_ration_its_place_in_the_fil
         "the fixture has a horse on each of the barn's rations")
 
 
-@pytest.mark.parametrize("ending", [".", "?", "!", "..."])
+@pytest.mark.parametrize("ending", [".", "?", "!", "...", "\u2026", ".)", '."', "!\u201d"],
+                         ids=["a stop", "a question", "an exclamation", "three stops", "an ellipsis",
+                              "a stop in brackets", "a stop in quotes", "an exclamation in curly quotes"])
 def test_a_feed_text_that_ends_its_own_sentence_is_left_as_written(cast, ending):
     """The words are the file's. A full stop is added only where a text does not end a sentence itself."""
     import dataclasses
@@ -200,6 +202,8 @@ def test_a_feed_text_that_ends_its_own_sentence_is_left_as_written(cast, ending)
     plan = herd.own_feed_plan_text(feed)
     assert f"{feed.hay} Morning: {feed.morning} Evening: {horse.feed.evening}." in plan
     assert f"{ending}." not in plan
+    assert herd.own_feed_plan_text(dataclasses.replace(horse.feed, hay=f"{horse.feed.hay} (soaked)")).startswith(
+        f"{horse.feed.hay} (soaked). Morning:"), "a bracket that closes no sentence gets its full stop"
     plain = herd.own_feed_plan_text(horse.feed)
     assert plain.startswith(f"{horse.feed.hay}. Morning: {horse.feed.morning}. Evening: {horse.feed.evening}.")
 

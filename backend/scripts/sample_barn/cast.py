@@ -386,11 +386,12 @@ def _number(value: Any) -> Optional[float]:
 
 def _whole(value: Any, most: Optional[int] = None) -> Optional[int]:
     """A whole number that is not negative and not more than ``most``, or
-    None. True and False are not numbers here."""
+    None. True and False are not numbers here, and neither is a number
+    written with a point or an exponent: 7.0 is refused, as 7.5 is."""
     number = _number(value)
-    if number is None or number < 0 or (most is not None and number > most) or number != int(number):
+    if not isinstance(number, int) or number < 0 or (most is not None and number > most):
         return None
-    return int(number)
+    return number
 
 
 #: The oldest a horse may be said to be, in whole years. A bound, so that a
@@ -400,6 +401,38 @@ OLDEST = 99
 #: A height in hands as JSON writes it: whole hands (one or two digits, not
 #: starting with a nought), then at most a point and the inches over, 0 to 3.
 _HANDS = re.compile(r"[1-9][0-9]?(\.[0-3])?")
+#: The most digits a whole number of the file may have. A longer one is not a
+#: number the seed reads: it is refused where it is read, and ignored where
+#: it is not.
+LONGEST_WHOLE = 30
+
+
+class _Written(float):
+    """A number the file wrote with a point or an exponent: the number JSON
+    reads, and the text the file wrote (``text``), which JSON's reading has
+    already rounded away."""
+    text = ""
+
+
+class _TooLong:
+    """A whole number of the file with more than ``LONGEST_WHOLE`` digits.
+    Not a number, so every check refuses it; never printed."""
+
+
+def _read_fraction(text: str) -> float:
+    number = _Written(text)
+    number.text = text
+    return number
+
+
+def _read_whole(text: str) -> Any:
+    return int(text) if len(text.lstrip("-")) <= LONGEST_WHOLE else _TooLong()
+
+
+def _parse(text: str) -> Any:
+    """The file's JSON, with each number kept as the file wrote it (see
+    ``_Written`` and ``_TooLong``)."""
+    return json.loads(text, parse_float=_read_fraction, parse_int=_read_whole)
 
 
 def _hands(value: Any) -> Optional[float]:
@@ -408,7 +441,9 @@ def _hands(value: Any) -> Optional[float]:
     inches; there is no 15.4, and 15.25 is not a height). The number is read
     as it is written, with no rounding: 15.2000001 is not 15.2."""
     number = _number(value)
-    if number is None or not _HANDS.fullmatch(repr(number)):
+    if isinstance(number, int):
+        return float(number) if 1 <= number <= 99 else None
+    if number is None or not _HANDS.fullmatch(getattr(number, "text", "") or repr(number)):
         return None
     return float(number)
 
@@ -489,10 +524,7 @@ def _turnout_shape(where: str, value: Any, sheet: Mapping[str, Any], problems: L
     if value.get("when") not in TURNOUT_WHEN:
         problems.append(f"{where}.when is not {' or '.join(TURNOUT_WHEN)}")
     place = value.get("place")
-    if isinstance(place, str) and place in layout.PADDOCKS:
-        # The building has it, but it is one of the paddocks the seed deals horses into by itself.
-        problems.append(f"{where}.place names a turnout paddock, not an outdoor place of the building")
-    elif not isinstance(place, str) or layout.outdoor_kind(place) is None:
+    if not isinstance(place, str) or layout.outdoor_kind(place) is None:
         problems.append(_not_an_outdoor_place(f"{where}.place", place, _name_words(sheet)))
     # The list is part of the shape. A horse that goes out alone has an empty one: a key left out would also be
     # what a misspelt key looks like, and would quietly make a horse of a pair go out alone.
@@ -501,7 +533,7 @@ def _turnout_shape(where: str, value: Any, sheet: Mapping[str, Any], problems: L
     return len(problems) == before
 
 
-def _turnout_groups(horses: List[Mapping[str, Any]], shaped: Mapping[int, Mapping[str, Any]],
+def _turnout_groups(horses: List[Mapping[str, Any]], shaped: Mapping[int, Mapping[str, Any]], carrying: set,
                     names: Mapping[str, int], problems: List[str]) -> None:
     """A horse goes out with the horses its ``turnout.with`` names: each of
     them is a horse of the file with a turnout of its own, at the same place
@@ -528,6 +560,9 @@ def _turnout_groups(horses: List[Mapping[str, Any]], shaped: Mapping[int, Mappin
                 problems.append(f"{where} names the horse itself {place}")
             elif name in seen:
                 problems.append(f"{where} names a horse twice {place}")
+            elif other in carrying and other not in shaped:
+                # Its turnout is there and has its own problem, already named at its own place.
+                pass
             elif other not in shaped:
                 problems.append(f"{where} names a horse that has no turnout of its own {place}")
             elif (shaped[other].get("place"), shaped[other].get("when")) != (turnout.get("place"), turnout.get("when")):
@@ -539,9 +574,12 @@ def _turnout_groups(horses: List[Mapping[str, Any]], shaped: Mapping[int, Mappin
             seen.add(name)
 
 
-def _key(value: Any, keys: Mapping[str, int]) -> bool:
-    """``value`` is one of the people's keys. Anything that is not text is not."""
-    return isinstance(value, str) and value in keys
+def _key(value: Any, keys: Mapping[str, int]) -> Optional[str]:
+    """The person's key ``value`` names, read without the spaces around it
+    as the keys themselves are, or None. Anything that is not text names
+    nobody."""
+    key = value.strip() if isinstance(value, str) else None
+    return key if key in keys else None
 
 
 def _address_the_app_takes(value: Any) -> Optional[str]:
@@ -583,7 +621,11 @@ def _not_an_outdoor_place(where: str, place: Any, names: Any = ()) -> str:
     the file holds reads as one (a word or two ending in Pasture, Lot,
     Paddock or Field): like a stall, it is part of the building. Anything
     else is not quoted, and neither is a value that holds a word of one of
-    the file's own names (``names``): a person can be called Field."""
+    the file's own names (``names``): a person can be called Field.
+    One of the turnout paddocks is a place of the building, but not a pasture
+    or a dry lot: the seed deals the other horses into those."""
+    if isinstance(place, str) and place in layout.PADDOCKS:
+        return f"{where} names one of the turnout paddocks, which is not a pasture or a dry lot"
     if (isinstance(place, str) and _PLACE_NAME.fullmatch(place) and place.split()[-1] in _PLACE_WORDS
             and not set(place.lower().split()) & set(names)):
         return f"{where} names an outdoor place the building does not have: {place}"
@@ -693,7 +735,8 @@ def check(sheet: Any) -> List[str]:
         if guardian is None:
             continue
         where = f"people[{index}].guardian"
-        if not _key(guardian, keys):
+        guardian = _key(guardian, keys)
+        if not guardian:
             problems.append(f"{where} does not name a person")
         elif keys[guardian] == index:
             problems.append(f"{where} names the person themselves")
@@ -745,10 +788,11 @@ def check(sheet: Any) -> List[str]:
             problems.append(f"{where}.name repeats horses[{names[name]}].name")
         else:
             names[name] = index
-        if not _key(row.get("owner"), keys):
+        owner_key = _key(row.get("owner"), keys)
+        if not owner_key:
             problems.append(f"{where}.owner does not name a person")
         else:
-            owner = people[keys[row["owner"]]]
+            owner = people[keys[owner_key]]
             role = ROLES.get(owner.get("role") if isinstance(owner.get("role"), str) else None, Role(None, None))
             how = role.signs_in if owner.get("signs_in") is True else role.no_sign_in
             if how in (GUARDED_RIDER, CREATES_SECOND_BARN, None):
@@ -801,7 +845,8 @@ def check(sheet: Any) -> List[str]:
                 problems.append(f"{where}.turnout is given for a horse that does not live in a stall")
             elif _turnout_shape(f"{where}.turnout", row["turnout"], sheet, problems):
                 turnouts[index] = row["turnout"]
-    _turnout_groups(horse_rows, turnouts, names, problems)
+    carrying = {index for index, row in enumerate(horse_rows) if "turnout" in row}
+    _turnout_groups(horse_rows, turnouts, carrying, names, problems)
 
     # The file may list the outdoor places it means. The building is the authority: an entry must be one of
     # its places, of the building's kind.
@@ -838,7 +883,7 @@ def check(sheet: Any) -> List[str]:
             problems.append(f"{where}.horse is missing")
             continue
         for position, name in enumerate(horse.split(SKIT_HORSE_SEPARATOR)):
-            if name not in names:
+            if name.strip() not in names:
                 problems.append(f"{where}.horse names a horse that is not in horses (name {position + 1})")
             elif part is not None and name not in parts.get(part, ()):
                 # A moment that carries a part is about that part's horses and no others.
@@ -959,11 +1004,11 @@ def build(sheet: Any) -> Cast:
     people = tuple(
         Person(key=row["key"].strip(), display_name=row["display_name"].strip(), role=row["role"],
                signs_in=row["signs_in"], email=_address_the_app_takes(row.get("email")), phone=_text(row.get("phone")),
-               shift=_text(row.get("shift")), note=_text(row.get("note")), guardian=row.get("guardian"),
+               shift=_text(row.get("shift")), note=_text(row.get("note")), guardian=_text(row.get("guardian")),
                practice=_text(row.get("practice")), business=_text(row.get("business")))
         for row in sheet["people"])
     horses = tuple(
-        Horse(name=row["name"].strip(), owner=row["owner"], lives_in=row["lives_in"], stall=row.get("stall"),
+        Horse(name=row["name"].strip(), owner=row["owner"].strip(), lives_in=row["lives_in"], stall=row.get("stall"),
               place=row.get("place"),
               barn_name=_text(row.get("barn_name")), breed=_text(row.get("breed")), colour=_text(row.get("colour")),
               markings=_text(row.get("markings")), age=_whole(row.get("age")),
@@ -974,7 +1019,7 @@ def build(sheet: Any) -> Cast:
               hooves=_built_hooves(row.get("hooves")), care_quirk=_text(row.get("care_quirk")))
         for row in sheet["horses"])
     moments = tuple(
-        SkitMoment(skit=_text(row.get("skit")) or "", horses=tuple(row["horse"].split(SKIT_HORSE_SEPARATOR)),
+        SkitMoment(skit=_text(row.get("skit")) or "", horses=tuple(name.strip() for name in row["horse"].split(SKIT_HORSE_SEPARATOR)),
                    screen=_text(row.get("screen")), data=_text(row.get("data")),
                    exact_text=_text(row.get("exact_text")), text_kind=_text(row.get("text_kind")),
                    part=row.get("part"))
@@ -1003,7 +1048,7 @@ def load(path: Any) -> Cast:
     except UnicodeError:
         raise CastError(["the cast file is not UTF-8 text"]) from None
     try:
-        sheet = json.loads(text)
+        sheet = _parse(text)
     except ValueError:
         raise CastError(["the cast file is not valid JSON"]) from None
     return build(sheet)

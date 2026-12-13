@@ -217,6 +217,7 @@ def test_a_seed_that_stops_on_a_file_it_cannot_remove_prints_the_count_of_rows_a
     assert code == seed_sample_barn.FAILED
     assert ("Stopped before building anything: 1 files of the sample barn that was there could not be removed; "
             "their rows were kept.") in output
+    assert "The rest of the previous sample barn was removed first: 2 rows." in output
     assert ("Rows without the tag that name the previous sample barn or one of its accounts, stored by a running "
             "server and not removed: 3 in 2 collections.") in output
     assert "  tasks: 2" in output and "  user_sessions: 1" in output
@@ -229,6 +230,7 @@ def test_a_seed_that_stops_on_a_file_it_cannot_remove_prints_the_count_of_rows_a
 
     code, _, output = run_script(["seed", "--cast", str(FIXTURE)])
     assert code == seed_sample_barn.FAILED and "Stopped before building anything: 1 files" in output
+    assert "The rest of the previous sample barn was removed first: 0 rows." in output
     assert "without the tag" not in output, "the barn those rows named is gone: nothing is left to count them by"
 
 

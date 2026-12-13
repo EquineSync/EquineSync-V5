@@ -159,14 +159,15 @@ def test_a_run_that_stops_on_a_file_says_how_many_untagged_rows_named_the_barn_i
     with pytest.raises(running.NotRemoved) as stopped:
         running.seed(_Untouchable(), mongo_db, env, cast, clock.anchor_now())
     assert stopped.value.files == 1 and stopped.value.left == {"tasks": 2, "user_sessions": 1}
+    assert stopped.value.removed == {"barns": 1, "users": 1}, "the rest of that barn was removed first"
     assert "task-" not in str(stopped.value) and "barn-ours" not in str(stopped.value)
     assert mongo_db.barns.count_documents({"id": "barn-ours"}) == 0 and mongo_db.tasks.count_documents({}) == 3
 
     # The barn's own rows are gone: the next run still stops on the file, and has nothing left to count.
     with pytest.raises(running.NotRemoved) as again:
         running.seed(_Untouchable(), mongo_db, env, cast, clock.anchor_now())
-    assert again.value.files == 1 and again.value.left == {}
-    assert running.NotRemoved(2).left == {}
+    assert again.value.files == 1 and again.value.left == {} and again.value.removed == {}
+    assert running.NotRemoved(2).left == {} and running.NotRemoved(2).removed == {}
 
 
 def test_the_seed_removes_the_files_of_the_barn_it_replaces(mongo_url, mongo_db):
