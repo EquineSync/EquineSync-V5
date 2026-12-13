@@ -169,6 +169,21 @@ async def _held_state(collection, invoice_id: str, projection: Dict[str, int], s
             "status": "not_read", "command_state": "not_read"}
 
 
+async def _hold_now(collection, invoice_id: str, state, action_id: str, receipts=None,
+                    claim_id: Optional[str] = None) -> Dict[str, Any]:
+    """A checkout release refused because the invoice changed while Stripe was read: the invoice's hold as it is now,
+    with its claim's receipt (from `receipts`, by `claim_id`) where it has one, for its audit note (`state`), each field
+    `not_read` when either cannot be read. The refusal stands either way, and this call wrote nothing (CodeRabbit round 2
+    on #1928, and its review)."""
+    try:
+        invoice = await collection.find_one({"id": invoice_id}, {"_id": 0}) or {}
+        receipt = await receipts.find_one({"_id": claim_id}) if receipts is not None and claim_id else None
+        return state(invoice, receipt)
+    except Exception:
+        logger.exception("checkout release %s: the invoice could not be read for its refused outcome", action_id)
+        return dict.fromkeys(state({}, None), "not_read")
+
+
 def _require_comp_authority(user: Dict[str, Any]) -> None:
     """Comping a plan gives away a paid plan: a financial-policy change, super_admin
     only (APG-01 matrix, financial_policy), with a privileged session."""
@@ -2737,11 +2752,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         invoice: Dict[str, Any], hold: str, claim_key: str, claim_id: Optional[str],
                         session_id: Optional[str], listed: list, window: Optional[Dict[str, int]], reason: str,
                         user: Dict[str, Any], request: Request, write, before: Dict[str, Any],
-                        after: Dict[str, Any], extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                        after: Dict[str, Any], collection, hold_now, receipts=None,
+                        extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """The checkout release step's audited write and answer, once Stripe's negative answer is in (FF-33-R001 PR 5):
         a durable intent row before anything is written, the release and its row in one transaction (`write`), and an
         outcome row after ("uncertain" if the transaction cannot be confirmed; "refused" if the invoice moved while
-        Stripe was read, when nothing is written)."""
+        Stripe was read, when nothing is written, with the invoice's hold as it is now, read from `collection` and its
+        claim's receipt from `receipts` by `hold_now`, CodeRabbit round 2 on #1928)."""
         sessions_seen = [s["id"] for s in listed]
         refused_detail = None
         async with audit.required_action(
@@ -2761,7 +2778,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(500, release.unconfirmed(act.action_id))
             if entry is None:
                 act.outcome_override, act.status_override = "refused", 409
-                act.note(verdict=release.CHANGED_DURING_READ, billing_action_id=None, before=before, after=before)
+                act.note(verdict=release.CHANGED_DURING_READ, billing_action_id=None, before=before,
+                         after=await _hold_now(collection, invoice["id"], hold_now, act.action_id,
+                                               receipts=receipts, claim_id=claim_id))
                 refused_detail = release.held(release.CHANGED_DURING_READ, hold=hold, sessions=listed,
                                               text=release.CHANGED)
             else:
@@ -2845,7 +2864,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         common = dict(audit_action=release.BARN_AUDIT_ACTION, ledger_action=release.BARN_LEDGER_ACTION,
                       resource_type="invoice", invoice=invoice, claim_key="command_id",
                       claim_id=(command or {}).get("id"), reason=body.reason, user=user, request=request,
-                      extra={"barn_id": invoice.get("barn_id")})
+                      collection=db.invoices, hold_now=release.barn_hold,
+                      receipts=db[lookup.commands.COLLECTION], extra={"barn_id": invoice.get("barn_id")})
         if command and not command.get("session_id"):  # a lost reply's claim
             early = release.window_open(command["started_at"], release.now())
             if early:
@@ -2907,7 +2927,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         effect = invoice.get("financial_effect")
         common = dict(audit_action=release.PROVIDER_AUDIT_ACTION, ledger_action=release.PROVIDER_LEDGER_ACTION,
                       resource_type="provider_invoice", invoice=invoice, claim_key="effect_id",
-                      claim_id=(effect or {}).get("id"), reason=body.reason, user=user, request=request)
+                      claim_id=(effect or {}).get("id"), reason=body.reason, user=user, request=request,
+                      collection=db.provider_invoices, hold_now=release.provider_hold)
         if effect:  # a lost reply's pending claim
             if invoice.get("stripe_checkout_session_id"):
                 raise HTTPException(409, release.held(release.HALF_WRITTEN, hold=release.CLAIM, text=(

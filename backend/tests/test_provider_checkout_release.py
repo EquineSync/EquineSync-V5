@@ -516,18 +516,22 @@ def test_a_session_the_lookup_bound_is_released_once_stripe_expired_it(monkeypat
 # -------------------------------------------------------------------------------- what moves while Stripe is read
 
 
-@pytest.mark.parametrize("hold", ["claim", "session"])
+@pytest.mark.parametrize("hold", ["claim", "session", "session_expired"])
 def test_an_invoice_that_changes_while_stripe_is_read_is_not_released(monkeypatch, hold):
     """The release is conditioned on the invoice as read before Stripe was asked: a write that lands meanwhile makes it
-    refused, and nothing is released or recorded but the refused outcome."""
+    refused, and nothing is released or recorded but the refused outcome. `session_expired`: the session's expiry
+    delivery writes while Stripe is read. The refused outcome records the invoice's hold as it is now, not as it was
+    read (CodeRabbit round 2 on #1928)."""
     async def check(c, world):
         db, fake = world.db, world.fake
+        session = None
         if hold == "claim":
             row = await _issue(c, world)
             await _lose_reply(c, world, row)
             fake.sessions.clear()
         else:
-            row, session = await _opened(c, world)
+            # A bank transfer's session records `awaiting_authorization` until it is authorised.
+            row, session = await _opened(c, world, "bank_transfer" if hold == "session" else "card")
             _expire(session)
 
         def lands():
@@ -536,7 +540,13 @@ def test_an_invoice_that_changes_while_stripe_is_read_is_not_released(monkeypatc
             import pymongo
             client = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], directConnection=True)
             try:
-                client[db.name].provider_invoices.update_one({"id": row["id"]}, {"$set": {"status": "overdue"}})
+                if hold == "session_expired":  # what the webhook's expiry writes
+                    client[db.name].provider_invoices.update_one({"id": row["id"]}, {
+                        "$set": {"stripe_checkout_session_id": None, "settlement_status": None,
+                                 "payment_attempt_status": "expired", "last_expired_checkout_session_id": session["id"]},
+                        "$unset": {"checkout_payer": ""}})
+                else:
+                    client[db.name].provider_invoices.update_one({"id": row["id"]}, {"$set": {"status": "overdue"}})
             finally:
                 client.close()
         if hold == "claim":
@@ -548,13 +558,20 @@ def test_an_invoice_that_changes_while_stripe_is_read_is_not_released(monkeypatc
         r = await _release(db, row)
         assert r.status_code == 409 and r.json()["detail"]["reason"] == "changed_during_read", r.text
         stored = await _stored(db, row)
-        assert stored["status"] == "overdue"
+        assert stored["status"] == ("open" if hold == "session_expired" else "overdue")
         if hold == "claim":
             assert stored["financial_effect"]["state"] == "pending"
         else:
-            assert stored["stripe_checkout_session_id"] == session["id"]
+            assert stored["stripe_checkout_session_id"] == (None if hold == "session_expired" else session["id"])
         assert await _rows(db) == []
-        assert [(a["outcome"], a["metadata"]["verdict"]) for a in _outcomes(sink)] == [("refused", "changed_during_read")]
+        [outcome] = _outcomes(sink)
+        assert (outcome["outcome"], outcome["metadata"]["verdict"]) == ("refused", "changed_during_read")
+        assert outcome["metadata"]["before"]["session_id"] == (session or {}).get("id")
+        assert outcome["metadata"]["after"] == {
+            "status": "open" if hold == "session_expired" else "overdue",
+            "settlement_status": "awaiting_authorization" if hold == "session" else None,
+            "claim_state": "pending" if hold == "claim" else None,
+            "session_id": session["id"] if hold == "session" else None}, outcome["metadata"]
     run(check, monkeypatch)
 
 
@@ -644,7 +661,13 @@ def test_a_release_whose_write_cannot_be_confirmed_is_answered_uncertain(monkeyp
         assert f"release_id {outcome['metadata']['action_id']}" in detail and "Open the invoice" not in detail, detail
         # A commit whose reply was lost can still land after the answer, so a missing row does not say nothing was
         # written; the release is run again, and its conditioned write lands once (the review of CodeRabbit round 1).
-        assert "nothing was written" not in detail and "Run the release again" in detail, detail
+        assert "nothing was written" not in detail and "Once that row is there" not in detail, detail
+        # The row is looked for first; a release run again answers for whatever holds the invoice then, on Stripe's
+        # answer for it, and says which (CodeRabbit round 2 on #1928, and its review).
+        assert "If that row is there, this release was written and needs nothing more." in detail, detail
+        assert ("If it is not, run the release again: it releases whatever holds the invoice then, if Stripe's answer "
+                "for it is still negative, and only while that hold is still there") in detail, detail
+        assert detail.endswith("Its answer names the hold it released and, for a recorded session, that session."), detail
         monkeypatch.setattr("core.checkout_release._write", write)
         assert (await _release(db, row)).status_code == 200
         assert len(await _rows(db)) == 1

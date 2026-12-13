@@ -120,11 +120,34 @@ def unconfirmed(release_id: str) -> str:
     together or not at all, so that row, found by this release's id, says it was written; whatever holds the invoice now
     does not, as another hold may have come or gone since (CodeRabbit on #1928). A commit whose reply was lost can still
     land later, so a missing row does not say nothing was written; a release run again writes only while the hold it
-    releases is there, so it is written once (the review of CodeRabbit round 1)."""
+    releases is there, so it is written once (the review of CodeRabbit round 1). The row is looked for first: a release
+    run again answers for whatever holds the invoice then, which may be a later checkout, on Stripe's answer for it,
+    and its answer names it (CodeRabbit round 2 on #1928, and its review)."""
     return ("The release could not confirm whether it was written; it is written whole or not at all, with its "
-            f"billing-actions row, which has release_id {release_id}. Once that row is there, this release was written. "
-            "Run the release again: it writes only while the hold it releases is still there, so it is never written "
-            "twice.")
+            f"billing-actions row, which has release_id {release_id}. If that row is there, this release was written "
+            "and needs nothing more. If it is not, run the release again: it releases whatever holds the invoice then, "
+            "if Stripe's answer for it is still negative, and only while that hold is still there, so this release is "
+            "never written twice. Its answer names the hold it released and, for a recorded session, that session.")
+
+
+def barn_hold(invoice: Dict[str, Any], receipt: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """A barn invoice's hold as a refused release's audit note records it, read again once the release found the invoice
+    or its claim receipt changed (CodeRabbit round 2 on #1928, and its review): the invoice's status, its claim's state
+    and session, the session the invoice records, its settlement status, and the claim receipt's state and session
+    (`receipt`, the release's claim's receipt as it is now, or None)."""
+    command = invoice.get("financial_command") or {}
+    return {"status": invoice.get("status"), "command_state": command.get("state"),
+            "command_session_id": command.get("session_id"), "session_id": invoice.get("stripe_checkout_session_id"),
+            "settlement_status": invoice.get("settlement_status"), "receipt_state": (receipt or {}).get("state"),
+            "receipt_session_id": (receipt or {}).get("session_id")}
+
+
+def provider_hold(invoice: Dict[str, Any], receipt: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """A provider invoice's hold as a refused release's audit note records it, as `barn_hold`; its claim lives on the
+    invoice, so there is no receipt."""
+    return {"status": invoice.get("status"), "claim_state": (invoice.get("financial_effect") or {}).get("state"),
+            "session_id": invoice.get("stripe_checkout_session_id"),
+            "settlement_status": invoice.get("settlement_status")}
 
 
 # With the release's switch on, a barn checkout asks Stripe for its session only within this long of taking its claim

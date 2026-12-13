@@ -23,11 +23,13 @@ from audit_test_support import capture_audit
 from core.invoice_checkout_lookup import window as stripe_window
 from privileged_session_support import proven_verdict
 from test_designated_adult_payers import scenario
-from test_invoice_checkout_lookup import BILLING_ADMIN, _admin, _checkout, _event, _hooks, _lookup, _lose_reply, _setup
+from test_invoice_checkout_lookup import (BILLING_ADMIN, _admin, _checkout, _event, _hooks, _lookup, _lose_reply,
+                                         _paid_events, _setup)
 from test_invoice_checkout_settle import _Paid, _settle
 
 RELEASE = "/api/admin/billing/invoices/{}/checkout-release"
 WEBHOOK = "/api/webhook/stripe-barn-invoices"
+CHECKOUT_URL = "https://checkout.stripe.com/c/test"  # the URL the fake gives every session it makes
 AUDIT = "admin.billing.invoice.checkout_release"
 LEDGER = "invoice.checkout_release"
 REASON = {"reason": "Stripe holds no payment for this attempt; the payer needs to pay again"}
@@ -110,6 +112,8 @@ async def _payable_again(c, db, row, fake, rail):
     r = await _checkout(c, row, rail)
     assert r.status_code == 200, r.text
     fresh = fake.sessions[-1]
+    # The payer is offered the replacement session (CodeRabbit round 2 on #1928).
+    assert (r.json()["stripe_checkout_session_id"], r.json()["url"]) == (fresh["id"], CHECKOUT_URL), r.text
     stored = await _stored(db, row)
     assert (stored["stripe_checkout_session_id"], stored["payment_rail"]) == (fresh["id"], rail)
     assert (stored["financial_command"]["state"], stored["financial_command"]["session_id"]) == (
@@ -180,7 +184,18 @@ def test_a_lost_reply_stripe_has_no_session_for_is_released_and_paid_on_the_othe
         assert (entry["invoice_id"], entry["hold"], entry["command_id"], entry["session_id"], entry["sessions_seen"],
                 entry["reason"]) == (row["id"], "claim", command["id"], None, [], REASON["reason"])
         assert [(a["outcome"], a["metadata"]["verdict"]) for a in _outcomes(sink)] == [("success", "released")]
-        await _payable_again(c, db, row, fake, again)
+        fresh = await _payable_again(c, db, row, fake, again)
+        replacement = (await _stored(db, row))["financial_command"]["id"]
+        # The payer completes the replacement on the other rail: its own events settle the invoice and its new claim
+        # (CodeRabbit round 2 on #1928).
+        fresh.update(status="complete", payment_status="paid", payment_intent="pi_again")
+        async with _hooks(db) as hooks:
+            for event in _paid_events(fresh, row, again, intent="pi_again"):
+                assert (await hooks.post(WEBHOOK, json=event)).status_code == 200
+        paid = await _stored(db, row)
+        assert (paid["status"], paid["financial_command"]) == ("paid", None), paid
+        assert [(kept["_id"], kept["state"]) for kept in await _receipts(db, row)] == [
+            (command["id"], "released"), (replacement, "settled")]
     asyncio.run(scenario(check, monkeypatch))
 
 
@@ -538,19 +553,25 @@ def test_a_session_the_lookup_bound_is_released_once_stripe_expired_it(monkeypat
     asyncio.run(scenario(check, monkeypatch))
 
 
-@pytest.mark.parametrize("hold", ["claim", "claim_receipt", "session"])
+@pytest.mark.parametrize("hold", ["claim", "claim_receipt", "session", "session_expired"])
 def test_an_invoice_that_changes_while_stripe_is_read_is_not_released(monkeypatch, hold):
     """The release is conditioned on the invoice and its claim receipt as read before Stripe was asked. `claim_receipt`:
-    the checkout's late reply records its session on the receipt, which it writes first, while Stripe is listed."""
+    the checkout's late reply records its session on the receipt, which it writes first, while Stripe is listed.
+    `session_expired`: the session's expiry delivery makes its first write (the invoice's fields, before its claim is
+    released) while Stripe is read. The refused outcome records the invoice's hold and its claim receipt as they are
+    now, not as they were read (CodeRabbit round 2 on #1928, and its review)."""
     async def check(c, db, actors, actor):
-        fake = _Stripe(make_session=hold == "session", lose_reply=hold != "session")
+        recorded = hold.startswith("session")
+        fake = _Stripe(make_session=recorded, lose_reply=not recorded)
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
-        if hold != "session":
+        if not recorded:
             await _lose_reply(c, db, row)
         else:
-            assert (await _checkout(c, row)).status_code == 200
+            # A bank transfer's session records `awaiting_authorization` until it is authorised.
+            assert (await _checkout(c, row, "bank_transfer" if hold == "session" else "card")).status_code == 200
             _expire(fake.sessions[-1])
         command_id = (await _stored(db, row))["financial_command"]["id"]
+        session_id = fake.sessions[-1]["id"] if recorded else None
 
         def lands():
             import os
@@ -559,11 +580,16 @@ def test_an_invoice_that_changes_while_stripe_is_read_is_not_released(monkeypatc
                 if hold == "claim_receipt":
                     client[db.name].invoice_financial_commands.update_one(
                         {"_id": command_id}, {"$set": {"state": "provider_pending", "session_id": "cs_late"}})
+                elif hold == "session_expired":  # the webhook expiry's first write, before it releases the claim
+                    client[db.name].invoices.update_one({"id": row["id"]}, {"$set": {
+                        "stripe_checkout_session_id": None, "stripe_payment_intent_id": None,
+                        "settlement_status": None, "payment_attempt_status": "expired",
+                        "last_expired_checkout_session_id": session_id}})
                 else:
                     client[db.name].invoices.update_one({"id": row["id"]}, {"$inc": {"financial_revision": 1}})
             finally:
                 client.close()
-        if hold != "session":
+        if not recorded:
             fake.while_list = lands
         else:
             fake.while_read = lands
@@ -573,7 +599,63 @@ def test_an_invoice_that_changes_while_stripe_is_read_is_not_released(monkeypatc
         assert r.status_code == 409 and r.json()["detail"]["reason"] == "changed_during_read", r.text
         stored = await _stored(db, row)
         assert stored["financial_command"] is not None and await _rows(db) == []
-        assert [(a["outcome"], a["metadata"]["verdict"]) for a in _outcomes(sink)] == [("refused", "changed_during_read")]
+        [outcome] = _outcomes(sink)
+        assert (outcome["outcome"], outcome["metadata"]["verdict"]) == ("refused", "changed_during_read")
+        assert outcome["metadata"]["before"]["session_id"] == session_id
+        claim_state = "provider_pending" if recorded else "processing"
+        assert outcome["metadata"]["after"] == {
+            "status": "open", "command_state": claim_state, "command_session_id": session_id,
+            "session_id": None if hold == "session_expired" else session_id,
+            "settlement_status": "awaiting_authorization" if hold == "session" else None,
+            "receipt_state": "provider_pending" if hold == "claim_receipt" else claim_state,
+            "receipt_session_id": "cs_late" if hold == "claim_receipt" else session_id}, outcome["metadata"]
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_refused_release_whose_invoice_cannot_be_read_again_records_its_hold_not_read(monkeypatch):
+    """The refused outcome reads the invoice again for its hold; when it cannot, the hold is recorded `not_read`, and
+    the refusal and its words stand (CodeRabbit round 2 on #1928). The read itself fails here, once the release's
+    write has been refused (its review)."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe(make_session=False)
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row)
+
+        def lands():
+            import os
+            client = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], directConnection=True)
+            try:
+                client[db.name].invoices.update_one({"id": row["id"]}, {"$inc": {"financial_revision": 1}})
+            finally:
+                client.close()
+        fake.while_list = lands
+        from motor.motor_asyncio import AsyncIOMotorCollection
+
+        from core import checkout_release
+        write, refused = checkout_release._write, []
+
+        async def noting(db_, apply):
+            written = await write(db_, apply)
+            refused.append(written is None)
+            return written
+        monkeypatch.setattr(checkout_release, "_write", noting)
+        find_one = AsyncIOMotorCollection.find_one
+
+        def unreadable(self, *args, **kwargs):
+            if refused and self.name == "invoices":
+                raise pymongo.errors.AutoReconnect("the invoice could not be read")
+            return find_one(self, *args, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", unreadable)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        r = await _release(db, row)
+        assert refused == [True], refused
+        assert r.status_code == 409 and r.json()["detail"]["reason"] == "changed_during_read", r.text
+        assert r.json()["detail"]["next_step"] == checkout_release.CHANGED, r.text
+        [outcome] = _outcomes(sink)
+        assert outcome["outcome"] == "refused" and outcome["metadata"]["after"] == dict.fromkeys(
+            ("status", "command_state", "command_session_id", "session_id", "settlement_status", "receipt_state",
+             "receipt_session_id"), "not_read"), outcome
     asyncio.run(scenario(check, monkeypatch))
 
 
@@ -1046,7 +1128,13 @@ def test_a_release_whose_write_cannot_be_confirmed_is_answered_uncertain(monkeyp
         assert f"release_id {outcome['metadata']['action_id']}" in detail and "Open the invoice" not in detail, detail
         # A commit whose reply was lost can still land after the answer, so a missing row does not say nothing was
         # written; the release is run again, and its conditioned write lands once (the review of CodeRabbit round 1).
-        assert "nothing was written" not in detail and "Run the release again" in detail, detail
+        assert "nothing was written" not in detail and "Once that row is there" not in detail, detail
+        # The row is looked for first; a release run again answers for whatever holds the invoice then, on Stripe's
+        # answer for it, and says which (CodeRabbit round 2 on #1928, and its review).
+        assert "If that row is there, this release was written and needs nothing more." in detail, detail
+        assert ("If it is not, run the release again: it releases whatever holds the invoice then, if Stripe's answer "
+                "for it is still negative, and only while that hold is still there") in detail, detail
+        assert detail.endswith("Its answer names the hold it released and, for a recorded session, that session."), detail
         monkeypatch.setattr("core.checkout_release._write", write)
         assert (await _release(db, row)).status_code == 200
         assert len(await _rows(db)) == 1
