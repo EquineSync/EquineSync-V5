@@ -138,10 +138,15 @@ async def owner_barn_list(db, user: Dict[str, Any], roles: Iterable[str]) -> Tup
     return [{"barn_id": active, "name": active_name, "active": True}, *out], withheld
 
 
-async def read_barn(db, user: Dict[str, Any], requested: Optional[str], roles: Iterable[str]) -> Optional[str]:
+async def read_barn(db, user: Dict[str, Any], requested: Optional[str], roles: Iterable[str],
+                    write: Optional[Any] = None) -> Optional[str]:
     """The barn a single-document read is scoped to: the active barn when none (or it) is named; another barn only
     with contexts on, only where the person holds one of ``roles`` and only where the facility gate would let them
-    in; else None (the caller answers not found)."""
+    in; else None (the caller answers not found).
+
+    ``write``: the request of a write made in that barn. The facility gate has judged the write only in the active
+    barn, so another barn is put to it once more with the write's own request, as the same write made inside that barn
+    would be (its read-only rule), and its refusal is raised as the gate says it."""
     from core.tenancy import resolve_barn_id
     active = resolve_barn_id(user)
     requested = str(requested or "").strip()
@@ -155,6 +160,10 @@ async def read_barn(db, user: Dict[str, Any], requested: Optional[str], roles: I
             return None
     except Exception:
         return None  # a membership or barn check that cannot be read refuses
+    if write is not None:
+        from core.tenancy import make_require_active_facility
+        await make_require_active_facility(db, lambda: None)(user=_as_switched_to(user, requested, entry.get("role")),
+                                                             request=write)
     return requested
 
 

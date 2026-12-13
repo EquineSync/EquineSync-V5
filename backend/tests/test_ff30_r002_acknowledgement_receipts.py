@@ -624,3 +624,63 @@ def test_with_approved_template_issuance_on_an_offer_made_before_still_says_alre
         assert again.status_code == 409 and again.json()["detail"]["code"] == "acknowledgement_already_offered", again.text
         assert await db.notifications.count_documents({"user_id": "owner"}) == 1
     run(scenario)
+
+
+# --- a decision on another barn's request (owner_document_contexts on; CodeRabbit on #1950) ----------------------------
+
+async def rider_from_elsewhere(db, monkeypatch, role_here="rider"):
+    """Bob works from his home barn, where he owns a horse, and holds `role_here` in this barn, whose request he answers
+    from My Documents with this barn named (owner_document_contexts)."""
+    await member_elsewhere(db, "bob", home_role="horse_owner", home_barn="home-barn", role_here=role_here)
+    monkeypatch.setitem(PEOPLE, "bob", {"id": "bob", "role": "horse_owner", "barn_id": "home-barn", "full_name": "Bob",
+                                        "email": "bob@example.test", "minor_status": "adult", "birthdate": "1980-01-01"})
+
+
+def here(path):
+    return f"{path}?barn_id={BARN}"
+
+
+def test_a_decision_on_another_barns_request_is_filed_in_that_barns_audit(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", f"{ON},owner_document_contexts")
+
+    async def scenario(db, api):
+        await rider_from_elsewhere(db, monkeypatch)
+        rid = await new_request(api, subject="bob")
+        assert (await offer(api, rid)).status_code == 200
+        version = await stored(db)
+        r = await api.post(here(f"/api/owner-portal/documents/{rid}/acknowledgement"), headers=as_("bob"),
+                           json={"decision": "accept", "version_id": version["id"], "sha256": version["sha256"]})
+        assert r.status_code == 200, r.text
+        logged = await db.audit_log.find_one({"action": "document_request.acknowledgement_decided"}, {"_id": 0})
+        assert logged["barn_id"] == BARN and logged["resource_id"] == rid
+    run(scenario)
+
+
+@pytest.mark.parametrize("role_here, refused", [("rider", True), ("horse_owner", False)])
+def test_a_read_only_issuing_barn_refuses_the_decision_but_still_shows_the_text(run, monkeypatch, role_here, refused):
+    # Read-only (FF-35-R006) stops new records for everyone but a horse owner (the founder's carve-out), judged in the
+    # barn the request belongs to, not only the one being worked in.
+    monkeypatch.setenv("COMMS_FEATURES", f"{ON},owner_document_contexts")
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+
+    async def scenario(db, api):
+        await rider_from_elsewhere(db, monkeypatch, role_here=role_here)
+        rid = await new_request(api, subject="bob")
+        assert (await offer(api, rid)).status_code == 200
+        await db.barns.insert_many([{"id": BARN, "name": "Home", "status": "active", "dunning_read_only": True},
+                                    {"id": "home-barn", "name": "Bob's", "status": "active"}])
+        version = await stored(db)
+        shown = await api.get(here(f"/api/owner-portal/documents/{rid}/acknowledgement"), headers=as_("bob"))
+        assert shown.status_code == 200, shown.text
+        r = await api.post(here(f"/api/owner-portal/documents/{rid}/acknowledgement"), headers=as_("bob"),
+                           json={"decision": "accept", "version_id": version["id"], "sha256": version["sha256"]})
+        row = await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        if refused:
+            assert r.status_code == 403, r.text
+            assert r.json()["detail"].startswith("This barn is read-only")
+            assert "receipt" not in row["acknowledgement"] and row.get("local_status") != "completed"
+            assert await db.audit_log.count_documents({"action": "document_request.acknowledgement_decided"}) == 0
+        else:
+            assert r.status_code == 200, r.text
+            assert row["acknowledgement"]["receipt"]["decision"] == "accept"
+    run(scenario)

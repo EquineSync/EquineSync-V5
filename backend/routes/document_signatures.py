@@ -555,8 +555,11 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             "provider_live_activation": "disabled",
         }
 
-    async def _offered_to(request_id: str, barn_id: Optional[str], user: Dict[str, Any]) -> Dict[str, Any]:
-        """FF-30-R002 PR B: a request My Documents shows this person (owner, parent or rider), scoped as sent-text is."""
+    async def _offered_to(request_id: str, barn_id: Optional[str], user: Dict[str, Any],
+                          write: Optional[Request] = None) -> Dict[str, Any]:
+        """FF-30-R002 PR B: a request My Documents shows this person (owner, parent or rider), scoped as sent-text is.
+        ``write``: a decision's own request, so a barn other than the active one is judged by the facility gate as
+        that write made inside it (read-only stops it there too)."""
         from core import acknowledgement_receipts
         if not acknowledgement_receipts.enabled():
             raise HTTPException(status_code=404, detail="Not found")
@@ -564,7 +567,7 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             raise HTTPException(status_code=403, detail="Permission denied")
         clauses = _owner_document_access_clauses(user)
         from core import owner_document_contexts
-        scope = await owner_document_contexts.read_barn(database, user, barn_id, OWNER_DOCUMENT_ROLES)
+        scope = await owner_document_contexts.read_barn(database, user, barn_id, OWNER_DOCUMENT_ROLES, write=write)
         doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
             {"id": request_id, "guardian_envelope_of": {"$exists": False}, "$or": clauses, "barn_id": scope},
             {"_id": 0},
@@ -591,15 +594,16 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         """FF-30-R002 PR B (404 while off): accept or refuse an acknowledgement offered to this person, naming the text
         version and hash they read. One receipt per request, written once; never a legal signature."""
         from core import acknowledgement_receipts
-        doc = await _offered_to(request_id, barn_id, user)
+        doc = await _offered_to(request_id, barn_id, user, write=request)
         try:
             answer = await acknowledgement_receipts.decide(
                 database, collection=DOCUMENT_REQUESTS_COLLECTION, request=doc, user=user, decision=body.decision,
                 version_id=body.version_id, sha256=body.sha256, reason=body.reason)
         except acknowledgement_receipts.Refused as refused:
             raise HTTPException(status_code=refused.status, detail=refused.detail())
+        # Filed in the request's own barn, which may not be the one being worked in (owner_document_contexts).
         await audit.record(action="document_request.acknowledgement_decided", user=user, request=request,
-                           resource_type="document_request", resource_id=doc["id"],
+                           barn_id=doc["barn_id"], resource_type="document_request", resource_id=doc["id"],
                            metadata={**audit_safe_document_metadata({**doc, "status": answer["status"],
                                                                         "local_status": answer["status"]}),
                                      "decision": body.decision, "version": answer["receipt"]["version"]}, _db=database)
