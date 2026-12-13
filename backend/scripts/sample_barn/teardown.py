@@ -194,15 +194,28 @@ def count_left(database, ids: Optional[Mapping[str, List[str]]] = None, *, barns
     return counts
 
 
-def plans_left(database, ids: Optional[Mapping[str, List[str]]] = None) -> Dict[str, int]:
-    """Untagged rows of a plan or a comp (``PLAN_NAMED_BY``) that name a sample barn or account, by collection. No
-    removal takes them. ``ids`` as for ``count_left``."""
+def _owned_workspace_ids(database, account_ids: List[str]) -> List[str]:
+    from core.billing_workspace import is_personal_row
+
+    projection = {"_id": 0, "id": 1, "billing_scope": 1, "account_type": 1}
+    rows = database.barns.find({"owner_user_id": {"$in": account_ids}}, projection)
+    return [row["id"] for row in rows if isinstance(row.get("id"), str) and row["id"] and is_personal_row(row)]
+
+
+def plans_left(database, ids: Optional[Mapping[str, List[str]]] = None, *,
+               include_workspace_mirrors: bool = False) -> Dict[str, int]:
+    """Count untagged plans and comps that name sample barns or accounts, including surviving personal workspace
+    mirrors during full teardown. These selectors count rows and are separate from deletion."""
     ids = sample_ids(database) if ids is None else ids
     values = {"barn": list(ids.get("barn_id") or []), "account": list(ids.get("user_id") or [])}
+    workspaces = (_owned_workspace_ids(database, values["account"])
+                  if include_workspace_mirrors and values["account"] else [])
     counts: Dict[str, int] = {}
     for name, fields in sorted(PLAN_NAMED_BY.items()):
         naming = [{field: {"$in": values[kind]}} for kind, named in sorted(fields.items()) if values[kind]
                   for field in named]
+        if workspaces and name in kept.PLAN_ROWS:
+            naming.append({kept.PLAN_ROWS[name]: {"$in": workspaces}})
         if not naming:
             continue
         found = database[name].count_documents({TAG_FIELD: {"$ne": True}, "$or": naming})
@@ -278,7 +291,7 @@ def teardown(database, *, delete_file: Optional[Callable[[str], Any]] = None,
     barns = list(ids["barn_id"])
     accounts = [account for account in ids["user_id"] if account not in set(kept_accounts)]
     left = count_left(database, ids, barns=barns, keep=keep, accounts=accounts)
-    plans = plans_left(database, ids)
+    plans = plans_left(database, ids, include_workspace_mirrors=everything)
     staying = count_kept(database, keep) if keep else {}
     keys = stored_file_keys(database, keep)
     kept_keys: List[str] = []
