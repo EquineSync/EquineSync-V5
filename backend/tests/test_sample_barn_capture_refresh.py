@@ -18,7 +18,14 @@ def test_capture_then_refresh_preserves_other_barns_progress(
     from core.db import db as bound_db
 
     assert app_database.name == bound_db.name
-    assert app_database.name == "equinesync_test" or app_database.name.startswith("equinesync_test_")
+    local_test_database = app_database.name == "equinesync_test" or app_database.name.startswith("equinesync_test_")
+    # The ordinary backend shard starts its own replica on this loopback endpoint.
+    github_actions_database = (
+        app_database.name == "equinesync_ci"
+        and os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("MONGO_URL") == "mongodb://localhost:27017"
+    )
+    assert local_test_database or github_actions_database
     monkeypatch.setenv(locks.SECOND_SETTING, app_database.name)
     run.require_locks(os.environ, app_database)
     db = request.getfixturevalue("isolated_app_database")
