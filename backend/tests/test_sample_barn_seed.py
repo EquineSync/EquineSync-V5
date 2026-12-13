@@ -6,6 +6,9 @@ One fixture runs the seed twice and leaves the second run's barn in place for th
    where the horses that live outdoors are placed) is read before the second run replaces it;
 2. anchored at a clock-change day, from a cast with extra unknown keys, with the facility map's switch off.
 
+Between the two, a capture: each sample person signs in again, outside the seed's tagging, and opens the screens on
+the list. The second run's refresh must take what that leaves in the barns it keeps before it fills them.
+
 The training switches the lesson, group lesson and show packs name are on in both runs.
 
 Then each test looks at one thing: every row is tagged, no row the seed did not make was written to, nothing was
@@ -55,6 +58,10 @@ HOLD_POLICY = "minor_sender_policy"           # COMMS_FEATURES: invitations are 
 
 SERVER_ROWS = "rows_a_server_stored_by_itself"   # a collection of this test's own (see the fixture)
 SERVER_TASK = "a-task-a-server-stored-by-itself"
+
+#: What the barn dashboard asks for as it opens (``frontend/src/pages/Dashboard.jsx``), besides the reads the check
+#: makes: its summary, its setup card's progress and steps, the plan it shows, and its task list.
+DASHBOARD_PAGE = ("/dashboard/summary", "/onboarding/progress", "/onboarding/steps", "/subscriptions/me", "/tasks")
 
 MONTH_END = dt.date(2027, 1, 31)
 CLOCK_CHANGE_DAY = dt.date(2027, 3, 14)      # clocks go forward at the barn
@@ -150,6 +157,27 @@ def seeded(app_client, mongo_client):
         after_first.untagged = _untagged(database)
         after_first.rows = teardown.count_tagged(database)
         after_first.barns = sorted(row["id"] for row in database.barns.find(tags.TAG_FILTER, {"id": 1}))
+        after_first.makers = sorted(kept.kept_accounts(database))
+
+        # A capture, as the screenshots are taken: each sample person signs in again, outside the seed's tagging,
+        # and opens the screens on the list (the reads the check makes for each supplied row and each home) and the
+        # barn dashboard, with what that page asks for besides. Nothing it stores carries the tag.
+        capture = Driver(app_client, first_cast.private_words())
+        with sends.nothing_leaves():
+            after_first.capture_problems = screens.problems(
+                capture, first_cast, lambda key: PASSWORD,
+                screens.home_reads(first_cast) + screens.row_reads(screens.supplied_rows()), env, today=False)
+            after_first.dashboard = {}
+            for person in first_cast.sign_ins():
+                session = (capture.as_(person.key) if capture.signed_in(person.key)
+                           else capture.sign_in(person.key, person.email, PASSWORD))
+                after_first.dashboard[person.key] = [session.request("GET", path, expect=()).status_code
+                                                     for path in DASHBOARD_PAGE]
+        after_first.captured = {name: [row for row in rows if row not in after_first.untagged.get(name, [])]
+                                for name, rows in _untagged(database).items()}
+        after_first.captured = {name: rows for name, rows in after_first.captured.items() if rows}
+        after_first.progress = [(row["user_id"], tags.is_tagged(row))
+                                for row in database.onboarding_progress.find({"barn_id": {"$in": after_first.barns}})]
 
         # A server that ran against the first barn would have stored rows of its own for it. Three rows stand in
         # for them, with no tag. A task in the first barn, which a refresh keeps: the sweep takes it, and the
@@ -166,10 +194,34 @@ def seeded(app_client, mongo_client):
         # after the route has answered, and the seed must still find the link in it.
         patch.setenv("COMMS_FEATURES", HOLD_POLICY)
         cast = casting.build(second_sheet)
+        # What the run's check before the fill (``run.require_kept_empty``) finds in each kept barn.
+        held, checked = teardown.holds, []
+
+        def holds(database_, barn_id):
+            found = held(database_, barn_id)
+            checked.append((barn_id, found))
+            return found
+        patch.setattr(teardown, "holds", holds)
         second = running.seed(app_client, database, env_off, cast, clock.Anchor(CLOCK_CHANGE_DAY))
+        patch.setattr(teardown, "holds", held)
+        after_first.checked = checked
         assert database[SERVER_ROWS].count_documents({}) == 2, "the seed removed none of them"
         assert database.tasks.count_documents({"id": SERVER_TASK}) == 0, "the sweep took the server's task"
         database[SERVER_ROWS].drop()
+        # What the capture stored and the refresh did not take: no refresh takes the audit trail, and a kept barn
+        # maker's session is left to expire. Counted as the run counts what it leaves, then taken away like the
+        # server's rows, so that every collection can be compared below.
+        sample = {"barn_id": set(after_first.barns), "user_id": after_first.user_ids}
+        after_first.capture_left = {name: [row for row in rows if database[name].count_documents({"_id": row["_id"]})]
+                                    for name, rows in after_first.captured.items()}
+        after_first.capture_left = {name: rows for name, rows in after_first.capture_left.items() if rows}
+        after_first.capture_counted = {
+            name: count for name, count in (
+                (name, sum(1 for row in rows if any(isinstance(row.get(field), str) and row[field] in ids
+                                                    for field, ids in sample.items())))
+                for name, rows in after_first.capture_left.items()) if count}
+        for name, rows in after_first.capture_left.items():
+            database[name].delete_many({"_id": {"$in": [row["_id"] for row in rows]}})
 
         state = SimpleNamespace(database=database, before=before, first=first, after_first=after_first,
                                 second=second, cast=cast, env=env_off, client=app_client, removed=None)
@@ -705,15 +757,56 @@ def test_a_second_run_sweeps_the_servers_task_from_the_kept_barn_and_counts_the_
     """Rows a running server stored for the first barn carry no tag. The refresh the second run starts with sweeps
     the server's task from the barn it keeps, and the run then finds that barn holding nothing of its own and fills
     it. Of the rest, it counts those that name a sample barn or account, by collection, and says nothing else of
-    them; the row that names another barn is not counted."""
+    them; the row that names another barn is not counted. (The capture's rows are swept and counted with them; see
+    the next test.)"""
     assert seeded.first.left_first == {} and seeded.first.swept_first == {}
-    assert seeded.second.swept_first == {"tasks": 1}
-    assert seeded.second.left_first == {SERVER_ROWS: 1}
+    swept, left = dict(seeded.second.swept_first), dict(seeded.second.left_first)
+    assert swept.pop("tasks") == 1
+    assert left.pop(SERVER_ROWS) == 1
+    capture = seeded.after_first.capture_counted
+    assert left == capture, "nothing else is counted: not the row that names another barn"
     lines = seeded.second.lines()
     said = [line for line in lines if "the previous sample barn or one of its accounts" in line]
     assert len(said) == 2
-    assert said[0].endswith("removed with it: 1 in 1 collections.") and "  tasks: 1" in lines
-    assert said[1].endswith("not removed: 1 in 1 collections.") and f"  {SERVER_ROWS}: 1" in lines
+    total = seeded.second.swept_first
+    assert said[0].endswith(f"removed with it: {sum(total.values())} in {len(total)} collections.")
+    assert "  tasks: 1" in lines
+    total = seeded.second.left_first
+    assert said[1].endswith(f"not removed: {sum(total.values())} in {len(total)} collections.")
+    assert f"  {SERVER_ROWS}: 1" in lines
+
+
+def test_a_captures_own_reads_leave_the_kept_barns_rows_the_refresh_sweeps_and_the_fill_finds_them_empty(seeded):
+    """A capture signs in as each sample person outside the seed's tagging and opens the screens on the list: the
+    reads the check makes for each supplied row and each home, and the barn dashboard with what that page asks for
+    besides. The rows it stores that name a kept barn are each barn maker's setup progress for their barn. A maker
+    made the barn and joined it by no invitation, so their first read of ``GET /onboarding/progress`` stores one,
+    without the tag. Every other sample person joined by an invitation, whose acceptance stored their progress for
+    the barn through the app's route, with the tag; their reads store none. The refresh the second run starts with
+    sweeps the makers' rows, and the check before the fill finds each kept barn holding nothing."""
+    first = seeded.after_first
+    assert first.capture_problems == [], "the capture made every read the check makes, and each answered"
+    # Those whose home is the dashboard opened it, and the app answered its summary and its setup progress.
+    homes = {role for role, reads in screens.HOMES.items() if any(read.path == DASHBOARD_PAGE[0] for read in reads)}
+    opened = [codes[:2] for person in seeded.cast.sign_ins() if person.role in homes
+              for codes in [first.dashboard[person.key]]]
+    assert opened and all(codes == [200, 200] for codes in opened)
+    makers = first.makers
+    assert len(makers) == len(people.MAKERS)
+    barns = set(first.barns)
+    held = {name: sum(1 for row in rows if row.get("barn_id") in barns or row.get("account_id") in barns)
+            for name, rows in first.captured.items() if name not in teardown.NOT_HELD}
+    assert {name: count for name, count in held.items() if count} == {"onboarding_progress": len(makers)}
+    assert sorted(user for user, tagged in first.progress if not tagged) == makers
+    assert any(user not in makers for user, tagged in first.progress), "the invited people's progress is there"
+    assert all(tagged for user, tagged in first.progress if user not in makers)
+    # Swept by the refresh, with the sessions of the accounts it removed; the check before the fill found nothing.
+    assert seeded.second.swept_first.get("onboarding_progress") == len(makers)
+    assert sorted(barn for barn, found in first.checked) == first.barns
+    assert all(found == {} for barn, found in first.checked)
+    # What no refresh takes: the capture's audit rows and the makers' own sessions, counted with the rows left.
+    assert set(first.capture_left) <= {teardown.AUDIT, teardown.SESSIONS}
+    assert sorted(row["user_id"] for row in first.capture_left.get(teardown.SESSIONS, [])) == makers
 
 
 def test_the_run_says_which_of_a_horses_details_it_did_not_record(seeded):

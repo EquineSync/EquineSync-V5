@@ -70,11 +70,14 @@ AUDIT = kept.AUDIT
 #: They are what the seed builds and a capture or the server's own jobs add to: the barn's horses, its places and
 #: stall board, its invitations and their claims, the memberships of accounts that joined it, its tasks (the server
 #: makes them from the seed's schedules) and their events, completions and missed-care records, its messages and
-#: their outcomes, and the notices that name it. Never a barn, a plan or a comp, an account or an audit row. The
-#: store of staff notes is not among them: only the app's own two routes for it touch it.
+#: their outcomes, the notices that name it, and the setup progress a read stores for it. A barn maker joined their
+#: barn by no invitation, so their first read of ``GET /onboarding/progress`` (the dashboard makes it) stores one
+#: without the tag; it is the one row of a kept barn that a capture's reads store (measured on every read route the
+#: app has, as each sample person). Never a barn, a plan or a comp, an account or an audit row. The store of staff
+#: notes is not among them: only the app's own two routes for it touch it.
 SWEPT = ("account_memberships", "care_misses", "facility_locations", "horses", "invitation_destination_claims",
-         "invites", "locations", "message_recipient_outcomes", "messages", "notifications", "stall_assignments",
-         "task_completions", "task_events", "tasks")
+         "invites", "locations", "message_recipient_outcomes", "messages", "notifications", "onboarding_progress",
+         "stall_assignments", "task_completions", "task_events", "tasks")
 
 #: Where the app keeps an account's membership of a barn. A barn maker's own membership of a kept barn is in the keep
 #: set, and never swept, with the tag or without; another account's membership of it is swept.

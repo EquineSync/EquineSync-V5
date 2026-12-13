@@ -683,23 +683,46 @@ def test_a_refresh_keeps_the_keep_set_and_every_untagged_plan_row_and_removes_th
     assert again["rows"] == {} and again["kept"] == removed["kept"]
 
 
-def test_everything_removes_the_kept_rows_too_and_never_an_untagged_row(mongo_db):
+#: Untagged rows that name the kept barn or its maker in each kind of collection the sweep never takes from: a plan's
+#: and a comp's, the audit trail, and one outside the sweep.
+NEVER_TAKEN = (*teardown.PLAN_COLLECTIONS, teardown.AUDIT, "pasture_notes")
+
+
+def test_everything_removes_every_tagged_row_and_of_the_untagged_only_what_the_sweep_takes(mongo_db):
+    """``everything`` removes every tagged row, the kept ones too. Of the rows without the tag it takes only what
+    the sweep takes: the rows of the sweep's collections that name a sample barn, and the sessions of the accounts
+    it removed. Never a row of a plan or a comp, of billing or of the audit trail, and none of a collection outside
+    the sweep, whatever it names."""
     from scripts.sample_barn import run as running
 
     _made_barn(mongo_db)
     _comp(mongo_db)
     _the_rest(mongo_db)
+    mongo_db.tasks.insert_one({"id": "task_of_a_server", "barn_id": BARN})
+    mongo_db[teardown.SESSIONS].insert_one({"id": "session_of_a_capture", "user_id": MAKER})
+    for name in NEVER_TAKEN:
+        mongo_db[name].insert_one({"id": f"untagged_{name}", "barn_id": BARN, "account_id": BARN, "user_id": MAKER,
+                                   "owner_user_id": MAKER})
     untagged = _untagged(mongo_db)
     removed = teardown.teardown(mongo_db, delete_file=lambda key: None, everything=True)
     assert teardown.count_tagged(mongo_db) == {} and removed["kept"] == {}
     assert removed["rows"][kept.COLLECTION] == 1 and removed["rows"]["users"] == 2
-    assert _untagged(mongo_db) == untagged
-    # The comp's rows stay, pointing at a barn and an account that are gone: the report lists them by collection.
-    assert removed["plans"] == {"barns": 1, "billing_actions": 1, "subscriptions": 1}
+    assert removed["swept"] == {"tasks": 1, teardown.SESSIONS: 1}
+    taken = {"task_of_a_server", "session_of_a_capture"}
+    assert _untagged(mongo_db) == {name: [row for row in rows if row["id"] not in taken]
+                                   for name, rows in untagged.items()
+                                   if any(row["id"] not in taken for row in rows)}
+    for name in NEVER_TAKEN:
+        assert mongo_db[name].count_documents({"id": f"untagged_{name}"}) == 1, name
+    # The comp's rows and the plan rows stay, pointing at a barn and an account that are gone: the report lists them
+    # by collection.
+    assert removed["plans"] == {"account_subscriptions": 1, "account_usage_limits": 1, "barns": 1,
+                                "billing_actions": 2, "subscriptions": 2}
     lines = running.plans_lines(removed["plans"], everything=True)
     assert lines[0].endswith("needs a new plan before its barn can be made where payment comes before access.")
-    assert "3 in 3 collections" in lines[0]
-    assert lines[1:] == ["  barns: 1", "  billing_actions: 1", "  subscriptions: 1"]
+    assert "7 in 5 collections" in lines[0]
+    assert lines[1:] == ["  account_subscriptions: 1", "  account_usage_limits: 1", "  barns: 1",
+                         "  billing_actions: 2", "  subscriptions: 2"]
     assert not any(value in "\n".join(lines) for value in (MAKER, BARN, WORKSPACE))
 
 
@@ -713,6 +736,22 @@ def test_each_collection_of_the_sweep_loses_the_rows_that_name_a_kept_barn_too(m
     assert removed["swept"].get(name) == 1
     assert [row["id"] for row in mongo_db[name].find({"id": {"$in": ["row_in_the_barn", "row_elsewhere"]}})] == [
         "row_elsewhere"]
+
+
+def test_the_setup_progress_a_barn_makers_read_stores_in_the_kept_barn_is_swept_and_elsewhere_is_left(mongo_db):
+    """A barn maker made the barn and joined it by no invitation, so the app holds no setup progress of theirs for it
+    until they open the dashboard: a capture's first read stores one there, without the tag
+    (``GET /onboarding/progress``). The barn holds it, a refresh sweeps it with the barn's other rows and keeps the
+    maker, and the barn then holds nothing. The maker's progress for another barn stays."""
+    _made_barn(mongo_db)
+    mongo_db.onboarding_progress.insert_many([{"user_id": MAKER, "barn_id": BARN, "completed": False},
+                                              {"user_id": MAKER, "barn_id": WORKSPACE, "completed": False}])
+    assert teardown.holds(mongo_db, BARN) == {"onboarding_progress": 1}
+    removed = teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert removed["swept"] == {"onboarding_progress": 1}
+    assert teardown.holds(mongo_db, BARN) == {}
+    assert [row["barn_id"] for row in mongo_db.onboarding_progress.find({"user_id": MAKER})] == [WORKSPACE]
+    assert mongo_db.users.count_documents({"id": MAKER}) == 1
 
 
 def test_a_refresh_sweeps_an_outside_accounts_membership_and_keeps_its_account_and_the_makers_sessions(mongo_db):

@@ -353,7 +353,8 @@ def gated(app_client, mongo_client):
             logging.getLogger().addHandler(log)
             try:
                 makers = [(slot, cast.arriving(arrives)[0]) for slot, arrives in people.MAKERS]
-                runs = seen.runs = SimpleNamespace(makers=makers, comps={})
+                runs = seen.runs = SimpleNamespace(makers=makers, comps={}, workspaces={}, mirrors_comped={},
+                                                   mirrors_made={})
 
                 def give_a_plan(slot):
                     """The test's administrator gives the ``slot`` barn's maker a plan: the person's own plan, which
@@ -361,17 +362,28 @@ def gated(app_client, mongo_client):
                     row = database.users.find_one({"id": kept.makers(database)[slot].user_id})
                     runs.comps[slot] = (comp(plan_tier_code=paywall_gate.DEFAULT_OWNER_PLAN, user_id=row["id"]),
                                         comp(plan_tier_code=barn_plan, barn_id=row["barn_id"]))
+                    runs.workspaces[slot] = row["barn_id"]
+                    runs.mirrors_comped[slot] = workspace_mirrors(slot)
+
+                def workspace_mirrors(*slots):
+                    """The plan mirror rows keyed by the own workspaces of the ``slots`` barns' makers (all of them
+                    where none is named), by collection."""
+                    ids = [runs.workspaces[slot] for slot in slots or runs.workspaces]
+                    return {name: database[name].count_documents({"account_id": {"$in": ids}})
+                            for name in kept.PLAN_ROWS}
 
                 runs.waits = _run(app_client, database, env, cast)
                 runs.waits_again = _run(app_client, database, env, cast)
                 untagged = _untagged(database)
                 give_a_plan("first")
                 runs.waits_for_second = _run(app_client, database, env, cast)
+                runs.mirrors_made["first"] = workspace_mirrors("first")
                 runs.tagged_after_one = sorted(runs.waits_for_second.tagged)
                 give_a_plan("second")
                 runs.untagged_since_comps = {name: [row for row in rows if row not in untagged.get(name, [])]
                                              for name, rows in _untagged(database).items()}
                 runs.resumed = _run(app_client, database, env, cast)
+                runs.mirrors_made["second"] = workspace_mirrors("second")
                 # Seeded for the pinned day, not the day this runs: the reads that follow the app's clock are not
                 # made.
                 runs.resumed_problems = running.check(app_client, database, env, cast, today=False)
@@ -393,6 +405,7 @@ def gated(app_client, mongo_client):
                 runs.untagged_before_all = _untagged(database)
                 runs.everything = running.remove(database, env, everything=True)
                 runs.untagged_after_all = _untagged(database)
+                runs.mirrors_after_all = workspace_mirrors()
                 runs.tagged_after_all = teardown.count_tagged(database)
             finally:
                 logging.getLogger().removeHandler(log)
@@ -654,6 +667,19 @@ def test_teardown_all_removes_the_kept_rows_and_leaves_every_plan_comp_and_audit
     assert everything["plans"] == {"barns": 2, "billing_actions": 4, "subscriptions": 2}
     lines = running.plans_lines(everything["plans"], everything=True)
     assert "point at a barn or an account just removed" in lines[0] and "needs a new plan" in lines[0]
+
+
+def test_the_plan_mirrors_a_comp_writes_for_a_makers_own_workspace_go_when_the_barn_is_made(gated):
+    """A barn plan comped on a barn maker's own workspace writes that workspace's plan mirrors, keyed by its id. The
+    barn's creation moves the plan onto the barn, and the app derives the workspace's mirrors again from the plan
+    the workspace still holds: it holds none, so they go (``core/barn_plan._refresh_mirrors``). None is left for the
+    plans report of ``teardown --all`` to count, by the sample barns' ids or by the workspaces'."""
+    runs = gated.runs
+    one, none = dict.fromkeys(kept.PLAN_ROWS, 1), dict.fromkeys(kept.PLAN_ROWS, 0)
+    assert runs.mirrors_comped == {"first": one, "second": one}
+    assert runs.mirrors_made == {"first": none, "second": none}
+    assert runs.mirrors_after_all == none
+    assert not set(kept.PLAN_ROWS) & set(runs.everything["plans"])
 
 
 def test_no_credential_appears_in_a_report_or_in_the_log(gated):

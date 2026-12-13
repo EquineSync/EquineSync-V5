@@ -309,10 +309,19 @@ class KeptNotEmpty(RuntimeError):
         out = [f"Stopped before building anything: {self}.",
                "The removal sweeps only the collections it names; these rows are not among them, and a barn is never "
                "filled on top of rows that are not the sample's."]
+        for slot, counts in sorted(self.held.items()):
+            out.append(f"What the {slot} barn holds: {sum(counts.values())} rows in {len(counts)} collections.")
+            out.extend(f"  {name}: {count}" for name, count in sorted(counts.items()))
         if any(ACCOUNTS in counts for counts in self.held.values()):
             out.append(f"Under {ACCOUNTS}: an account from outside the sample whose own barn is still a kept barn. "
                        "No removal takes an account: give it another barn of its own, or run teardown --all to start "
                        "again from new barn makers.")
+        others = sorted({name for counts in self.held.values() for name in counts if name != ACCOUNTS})
+        if others:
+            out.append(f"Under {', '.join(others)}: rows that name a kept barn, in a collection the removal does not "
+                       "sweep. A collection joins the sweep only with a test of the seed's own. Until then, run "
+                       "teardown --all to start again from new barn makers; those rows stay, naming a barn that is "
+                       "gone.")
         out.append(f"The rest of the previous sample barn was removed first: {sum(self.removed.values())} rows.")
         whose = "the previous sample barn"
         return (out + swept_lines(self.swept, whose) + kept_lines(self.kept) + left_lines(self.left, whose)
