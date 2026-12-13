@@ -54,15 +54,28 @@ describe("a refused Open says the server's sentence", () => {
   });
 });
 
-describe("a refused Open that carries a code and a message says the message", () => {
+// The stored file's reader speaks of drafts, retained bytes, checksums and unsaved input (core/recovery_attachments.py,
+// core/input_recovery.py): words for the person who uploaded a file from an editor, not for someone opening a
+// report. So a coded refusal is told apart by its code and said in this list's own words, never the reader's.
+const STORED = "This report's stored file could not be read, so it was not opened. Ask the provider who filed it for the file.";
+const LATER = "This report cannot be opened right now. Try again later.";
+describe("a refused Open that carries a code is said in the list's own words, and none of the reader's", () => {
   test.each([
-    ["the stored file is no longer there (404)", 404, "file_unavailable", "File unavailable."],
-    ["some of the stored bytes are missing (409)", 409, "attachment_incomplete", "Some retained bytes are unavailable."],
-    ["the stored file's checksum does not match (409)", 409, "attachment_hash_mismatch", "Retained file checksum did not match."],
-    ["the stored file could not be verified (422)", 422, "attachment_invalid", "The private attachment could not be verified."],
-  ])("%s", async (_, status, code, message) => {
+    ["the stored file is no longer there (404)", 404, "file_unavailable", "File unavailable.", STORED],
+    ["some of the stored bytes are missing (409)", 409, "attachment_incomplete", "Some retained bytes are unavailable.", STORED],
+    ["the stored file's checksum does not match (409)", 409, "attachment_hash_mismatch", "Retained file checksum did not match.", STORED],
+    ["the stored file could not be verified (422)", 422, "attachment_invalid", "The private attachment could not be verified.", STORED],
+    ["the stored file's encryption data is invalid (422)", 422, "recovery_invalid", "Recovery encryption data is invalid.", STORED],
+    ["the stored file waits on a policy change (409)", 409, "recovery_policy_changed",
+      "This private draft needs a reviewed policy migration before recovery. Its encrypted copy is retained.", STORED],
+    ["the stored file's key is unavailable (503)", 503, "recovery_key_unavailable", "This protected draft's encryption key is unavailable.", LATER],
+    ["the stored file cannot be unlocked now (503)", 503, "recovery_key_unavailable", "This protected draft cannot currently be unlocked.", LATER],
+    ["protected storage is not configured (503)", 503, "recovery_unavailable",
+      "Protected recovery is not configured. Keep this screen open to retain unsaved input.", LATER],
+  ])("%s", async (_, status, code, message, words) => {
     await pressOpen(refusedOpen(status, reader(code, message)));
-    await said(message);
+    await said(words);
+    expect(toast.error).not.toHaveBeenCalledWith(message);
   });
 });
 
