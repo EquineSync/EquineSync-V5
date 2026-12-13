@@ -19,7 +19,8 @@ This reads who holds the relation, not what a fresh compose would offer: nothing
 guardian. The minor rules and the block check run where they always have, in the send itself. A read that fails is
 never taken for "no tie": whatever it raises (bar a 4xx refusal, which none of these reads gives), it answers as the
 route's own "couldn't be stored just now" (503, ``MESSAGE_NOT_SENT``), as compose_message does before its commit, and
-the send command is declined as not stored, so the draft can be sent again. The failure is logged by class and code.
+the send command is declined as not stored, so the draft can be sent again. The failure is logged as compose_message
+logs one: a database error by class, code and labels, a fault as an error with where it was raised, never its text.
 
 Nothing here says why someone isn't tied. The route answers the same refusal it gives for anyone else no one may write to.
 """
@@ -45,14 +46,27 @@ async def untied(db, sender: Dict[str, Any], others: Iterable[Optional[str]], ba
         return await _untied(db, sender, others, barn_id)
     except HTTPException as error:
         if error.status_code < 500:
-            raise
+            raise                             # a refusal stays one (none of these reads gives one today)
         failure = error                       # a read that couldn't be made (provider access's own 503)
     except Exception as error:                # noqa: BLE001 - as compose_message before its commit: nothing stored
         failure = error
-    # Class and code only: a database error's text can carry key values and host names.
-    logger.warning("reply tie read for sender %s not stored: %s code=%s", sender.get("id"), type(failure).__name__,
-                   getattr(failure, "code", getattr(failure, "status_code", None)))
+    _log_not_stored(sender, failure)
     raise HTTPException(503, dict(MESSAGE_NOT_SENT)) from None
+
+
+def _log_not_stored(sender: Dict[str, Any], failure: BaseException) -> None:
+    """As compose_message logs a failure before its commit, never its text (a database error's can carry key values and
+    host names): a database error by class, code and labels as a warning; anything else, a fault, as an error with
+    where it was raised, so it doesn't pass for the database's."""
+    from pymongo.errors import PyMongoError
+    from core.provider_messaging import _LOGGED_LABELS, _raised_at
+    if isinstance(failure, PyMongoError):
+        labels = [label for label in _LOGGED_LABELS if getattr(failure, "has_error_label", lambda _l: False)(label)]
+        logger.warning("reply tie read for sender %s not stored: %s code=%s labels=%s", sender.get("id"),
+                       type(failure).__name__, getattr(failure, "code", None), labels)
+    else:
+        logger.error("reply tie read for sender %s not stored: %s raised at %s", sender.get("id"),
+                     type(failure).__name__, _raised_at(failure))
 
 
 async def _untied(db, sender: Dict[str, Any], others: Iterable[Optional[str]], barn_id: Optional[str]) -> Set[str]:
@@ -69,10 +83,11 @@ async def _untied(db, sender: Dict[str, Any], others: Iterable[Optional[str]], b
     left -= _guardian_links(me, minors)
     if left:
         left -= await _on_a_shared_horse(db, sender, left, barn_id)
-    # A tied minor's guardian comes along with them. Only a tied one: odd guardian data (a minor recorded as their own
-    # guardian, or as another named minor's) must never tie a minor who has no tie of their own.
+    # A tied minor's guardian comes along with them: only a tied minor brings anyone, and never another minor. Odd
+    # guardian data (a minor recorded as their own guardian, or as another named minor's) never ties a minor who has
+    # no tie of their own.
     left -= {guardian for uid, row in minors.items() if uid != me and uid not in left
-             for guardian in row.get("guardian_user_ids") or []}
+             for guardian in row.get("guardian_user_ids") or [] if guardian not in minors}
     return left
 
 

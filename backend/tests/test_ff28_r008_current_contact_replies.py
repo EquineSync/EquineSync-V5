@@ -451,6 +451,7 @@ def test_provider_access_unavailable_during_a_tie_read_stores_nothing_and_says_s
         response = await send(as_("owner-1"), "vet-1", request_id="send-000010")
         assert response.status_code == 503 and response.json()["detail"]["code"] == "message_not_sent", response.text
         assert calls == ["provider_grants"]
+        assert await mine(db, "owner-1") == 0
         command = await db.message_send_commands.find_one({}, {"_id": 0})
         assert command["state"] == "rejected" and command.get("reason") == "not_stored", command
     on_mongo(scenario)
@@ -466,6 +467,7 @@ def test_any_other_failure_of_a_tie_read_stores_nothing_and_says_so(on_mongo, sw
         response = await send(as_("owner-1"), "owner-2", request_id="send-000011")
         assert response.status_code == 503 and response.json()["detail"]["code"] == "message_not_sent", response.text
         assert calls == ["own_horses"]
+        assert await mine(db, "owner-1") == 0
         command = await db.message_send_commands.find_one({}, {"_id": 0})
         assert command["state"] == "rejected" and command.get("reason") == "not_stored", command
     on_mongo(scenario)
@@ -502,4 +504,57 @@ def test_a_minor_with_no_tie_is_never_tied_by_being_named_as_a_guardian(on_mongo
         owner = next(u for u in seed["users"] if u["id"] == "owner-1")
         named = {"teen-1"} if guardians == ["teen-1"] else {"teen-1", "kid-1"}
         assert await untied(db, owner, named, BARN) == named
+    on_mongo(scenario)
+
+
+# --- review 3 -------------------------------------------------------------------------------------------------------
+
+def test_a_tied_minor_never_brings_along_another_minor_recorded_as_their_guardian(on_mongo, switched):  # noqa: F811
+    switched("message_corrections,current_contact_replies")
+
+    async def scenario(db, as_, seed, audits):
+        await co_own(db, "h-1", "kid-1")                 # kid-1 is tied to owner-1 by the horse
+        await db.guardian_links.insert_one({"id": "gl-odd-teen", "barn_id": BARN, "student_profile_id": "sp-kid",
+                                            "guardian_user_id": "teen-1", "status": "active",
+                                            "authority_scopes": ["COMMUNICATION"], "version": 1})
+        from core.current_contact_replies import untied
+        owner = next(u for u in seed["users"] if u["id"] == "owner-1")
+        assert await untied(db, owner, {"teen-1", "kid-1"}, BARN) == {"teen-1"}
+        assert await untied(db, owner, {"kid-1", "mom-1"}, BARN) == set()     # kid-1's real guardian still comes along
+    on_mongo(scenario)
+
+
+def test_a_refusal_raised_inside_a_tie_read_stays_a_refusal(on_mongo, switched, monkeypatch):  # noqa: F811
+    from fastapi import HTTPException
+    switched(ON)
+
+    async def scenario(db, as_, seed, audits):
+        await written(db, "owner-2", "owner-1")
+        tie_reads(monkeypatch, "core.owner_conversations.own_horses", HTTPException(403, "Not yours"))
+        response = await send(as_("owner-1"), "owner-2", request_id="send-000012")
+        assert response.status_code == 403, response.text
+        assert await mine(db, "owner-1") == 0
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("failure,level,said", [
+    ("database", "WARNING", "AutoReconnect code=None labels=[]"),
+    ("fault", "ERROR", "TypeError raised at "),
+])
+def test_a_failed_tie_read_is_logged_by_class_never_by_its_text(on_mongo, switched, monkeypatch, caplog, failure, level, said):  # noqa: F811
+    import logging
+    from pymongo.errors import AutoReconnect
+    switched(ON)
+    raised = {"database": AutoReconnect("db-7.internal:27017 holds owner-2's key"),
+              "fault": TypeError("owner-2's horse ids won't sort")}[failure]
+
+    async def scenario(db, as_, seed, audits):
+        await written(db, "owner-2", "owner-1")
+        tie_reads(monkeypatch, "core.owner_conversations.own_horses", raised)
+        with caplog.at_level(logging.WARNING, logger="core.current_contact_replies"):
+            response = await send(as_("owner-1"), "owner-2", request_id="send-000013")
+        assert response.status_code == 503
+        [record] = [r for r in caplog.records if r.name == "core.current_contact_replies"]
+        assert record.levelname == level and said in record.getMessage(), record.getMessage()
+        assert "db-7.internal" not in record.getMessage() and "won't sort" not in record.getMessage()
     on_mongo(scenario)
