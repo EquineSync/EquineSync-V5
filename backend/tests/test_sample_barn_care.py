@@ -167,6 +167,9 @@ def seeded(app_client, mongo_client):
                 feeds={}, owns={}, held=None, untagged=teardown.snapshot(database, where={tags.TAG_FIELD: {"$ne": True}}))
             for person in cast.sign_ins():
                 if person.role == "horse_owner":
+                    if not hands.signed_in(person.key):      # an owner with no horse has no read in these rows
+                        with tags.tagging(database.name):
+                            hands.sign_in(person.key, person.email, PASSWORD)
                     seen.feeds[person.key] = hands.as_(person.key).get("/owner-updates")
                     seen.owns[person.key] = bool(cast.horses_of(person.key))
             manager = next(person for person in cast.sign_ins() if person.role == "barn_manager")

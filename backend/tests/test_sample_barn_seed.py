@@ -302,7 +302,9 @@ def test_a_person_who_does_not_sign_in_has_no_account(seeded, hands):
             assert answer.status_code in (400, 401)
 
 
-def test_a_child_rider_is_a_profile_under_the_guardians_account(seeded):
+def test_a_child_rider_is_a_profile_under_the_guardians_account_and_a_rider_record_tied_to_it(seeded):
+    """The profile carries no date of birth. Where the child rides, the lessons pack ties a rider record to it,
+    with the file's age and no date of birth either."""
     children = seeded.cast.arriving(casting.GUARDED_RIDER)
     assert children
     for child in children:
@@ -311,7 +313,13 @@ def test_a_child_rider_is_a_profile_under_the_guardians_account(seeded):
         guardian = seeded.database.users.find_one({"email": seeded.cast.person(child.guardian).email.lower()})
         link = seeded.database.guardian_links.find_one({"student_profile_id": profile["id"]})
         assert link["guardian_user_id"] == guardian["id"] and link["status"] == "active"
-        assert seeded.database.riders.count_documents({"full_name": child.display_name}) == 0
+        riders = list(seeded.database.riders.find({**tags.TAG_FILTER, "full_name": child.display_name}))
+        if child.rides:
+            assert [(row["student_profile_id"], row["age"], row.get("birthdate")) for row in riders] == [
+                (profile["id"], child.age, None)]
+        else:
+            assert riders == []
+    assert any(child.rides for child in children), "the fixture has a child who rides"
 
 
 def test_the_two_barns_exist_and_the_second_has_no_horses(seeded, hands):

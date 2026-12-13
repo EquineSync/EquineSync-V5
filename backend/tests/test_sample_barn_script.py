@@ -514,15 +514,15 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     code, _, seeded = run_script(["seed", "--cast", str(FIXTURE)], **switches)
     assert code == 0, seeded[-2000:]
     if switch:
-        assert ("Packs built: people, grounds, places, herd, outdoors, quirks, history, today, updates, sale, "
-                "lessons, group, show." in seeded)
+        assert ("Packs built: people, grounds, places, herd, outdoors, quirks, history, today, updates, lessons, "
+                "group, show, sale." in seeded)
         assert "Pack not built" not in seeded and "left as gaps by a switch" not in seeded
         assert mongo_db.facility_placements.count_documents({"sample_barn": True}) == len(outdoors)
         assert "Care quirks not recorded" not in seeded
         assert sorted(row["text"] for row in mongo_db[STAFF_NOTES].find({"sample_barn": True})) == sorted(
             row["care_quirk"] for row in quirky)
     else:
-        assert "Packs built: people, grounds, herd, history, today, updates, sale, lessons." in seeded
+        assert "Packs built: people, grounds, herd, history, today, updates, lessons, sale." in seeded
         for pack in ("places", "outdoors"):
             assert f"Pack not built (gap): {pack}: off or missing in this environment: {SWITCH}={LOCATIONS}" in seeded
         assert TRAINING_PACKS == ["group", "show"]

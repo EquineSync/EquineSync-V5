@@ -20,7 +20,7 @@ from scripts.sample_barn.packs import group, lessons
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
 MARKER = "DO-NOT-ECHO-THIS-VALUE"
-AGE_WORDS = f"is not a whole number of years from 0 to {cast.OLDEST_RIDER}"
+AGE_WORDS = f"age is not a whole number of years from 0 to {cast.OLDEST_RIDER}"
 
 
 @pytest.fixture

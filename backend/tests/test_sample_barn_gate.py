@@ -264,7 +264,7 @@ def gated(app_client, mongo_client):
                     seen.barn_exists[person.key] = SimpleNamespace(
                         role=person.role, app_role=me.get("role"), asked_to_pay=me.get("payment_required"),
                         reads=[_ask(session, "GET", _asked(session, cast, read, database)) for _, read in reads
-                               if read.role == person.role and not screens.reads_off([("", read)], env)])
+                               if person in screens.readers(cast, read) and not screens.reads_off([("", read)], env)])
                 # People with no account (an owner on record, a child rider's profile) are made in the manager's
                 # session: what that session is answered when it tries.
                 keeper = next(person for person in cast.sign_ins() if person.role == "barn_manager")

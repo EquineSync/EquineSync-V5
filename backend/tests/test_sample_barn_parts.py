@@ -54,9 +54,23 @@ def test_every_part_has_a_kind_a_pack_that_names_it_and_a_line_on_what_it_is():
     assert [name for name, *_ in cast.parts_table()] == list(cast.PARTS)
 
 
-def test_a_pack_needs_only_parts_of_the_table_and_no_part_is_needed_twice():
-    needed = [part for pack in all_packs() for part in pack.PARTS]
-    assert sorted(needed) == sorted(cast.PARTS), "every part is needed by exactly one pack"
+def test_every_part_is_needed_first_by_its_own_pack_and_any_later_pack_needing_it_needs_that_pack():
+    """A part may be read by more than one pack (the lesson trainer teaches the lessons, the group lesson and the
+    show). The first pack in build order to read it is the one the table names, and each later one is not built
+    without it, so the report names the part once and never for a pack that could be built alone."""
+    packs = {pack.NAME: pack for pack in all_packs()}
+
+    def needs(name, other):
+        within = getattr(packs[name], "NEEDS", ())
+        return other in within or any(needs(inner, other) for inner in within)
+
+    first = {}
+    for pack in all_packs():
+        assert len(set(pack.PARTS)) == len(pack.PARTS), pack.NAME
+        for part in pack.PARTS:
+            first.setdefault(part, pack.NAME)
+            assert needs(pack.NAME, first[part]) or pack.NAME == first[part], (pack.NAME, part)
+    assert first == {part: entry.pack for part, entry in cast.PARTS.items()}
 
 
 def test_the_fixture_gives_every_part_a_value_of_its_kind(sheet):
@@ -143,8 +157,11 @@ def test_a_part_given_null_is_left_out_on_purpose_and_the_report_says_so(sheet, 
     loaded = cast.build(sheet)
     running.require_parts(loaded, EVERY_SWITCH_ON)                  # present, so nothing is missing
     assert loaded.has_part(part) and loaded.left_out(part)
-    assert loaded.part_horses(part) == ()
     entry = cast.PARTS[part]
+    if entry.kind == cast.ONE_PERSON:
+        assert loaded.part_person(part) is None
+    else:
+        assert loaded.part_horses(part) == ()
     assert running.left_out(loaded, [pack.NAME for pack in all_packs()]) == [
         f"parts.{part} (the {entry.pack} pack): {entry.what}"]
     assert running.left_out(loaded, []) == [], "a pack that was not built leaves nothing out"
@@ -166,7 +183,8 @@ def test_a_read_whose_part_is_left_out_is_not_made_and_is_listed(sheet):
 def test_a_read_that_follows_the_apps_clock_is_made_only_on_the_seeded_day(sheet):
     loaded = cast.build(sheet)
     clocked = [(label, read) for label, read in screens.row_reads(screens.supplied_rows()) if read.at_today]
-    assert clocked and {label for label, _ in clocked} == {"row 3"}
+    # Row 3's board, and row 5's group date, which is the app's next date by its own clock.
+    assert clocked and {label for label, _ in clocked} == {"row 3", "row 5"}
     assert screens.problems(_Untouchable(), loaded, lambda key: "unused", clocked, today=False) == []
     assert len(screens.reads_another_day(clocked)) == len(clocked)
 

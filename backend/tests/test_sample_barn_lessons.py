@@ -145,6 +145,7 @@ def _first_run(app_client, database, env, cast, sent):
     teacher = cast.part_person(casting.LESSON_TRAINER)
     seen = SimpleNamespace(report=report, cast=cast, joining=joining, waiting=waiting, sent=list(sent),
                            users=_users(database), riders=_tagged(database, "riders"),
+                           horses={row["name"]: row["id"] for row in _tagged(database, "horses")},
                            lessons=_tagged(database, "lessons"),
                            consents=_tagged(database, "guardian_workflow_consents"),
                            openings=_tagged(database, "lesson_openings"),
@@ -321,7 +322,7 @@ def test_each_rider_has_a_lesson_a_week_with_the_trainer_done_before_the_anchor_
 
 def test_a_rider_rides_the_first_of_their_own_horses_and_one_with_none_rides_no_named_horse(seeded):
     cast = seeded.first.cast
-    horses = {row["name"]: row["id"] for row in seeded.database.horses.find(tags.TAG_FILTER)}
+    horses = seeded.first.horses
     without = [person for person in cast.riders() if not cast.horses_of(person.key)]
     assert without, "the fixture has a rider who owns no horse"
     for index, person in enumerate(cast.riders()):
@@ -400,7 +401,7 @@ def test_the_shows_division_is_full_and_its_last_entry_waits(seeded):
     states = [entry["state"] for entry in event["entries"]]
     assert states.count(show.ENTERED) == len(pairs) - 1 and len(states) == len(pairs)
     waiting = [entry for entry in event["entries"] if entry["state"] != show.ENTERED]
-    horses = {row["name"]: row["id"] for row in seeded.database.horses.find(tags.TAG_FILTER)}
+    horses = seeded.first.horses
     last_rider, last_horse = pairs[-1]
     assert [(entry["rider_id"], entry["horse_id"]) for entry in waiting] == [
         (_rider_id(seeded.first, last_rider), horses[last_horse.name])]
@@ -490,7 +491,8 @@ def screen_five():
 
 def test_with_the_events_switch_off_the_show_is_not_built_and_is_a_gap(seeded):
     second = seeded.second
-    assert second.report.off == {show.NAME: [str(switch) for switch in show.SWITCHES]}
+    assert second.report.off[show.NAME] == [str(switch) for switch in show.SWITCHES]
+    assert not {lessons.NAME, group.NAME} & set(second.report.off)
     assert show.NAME not in second.report.built and second.events == []
     off = screens.reads_off(screens.row_reads([5]), seeded.env_off)
     assert len(off) == len([read for read in screen_five() if screens.EVENTS_SWITCH in read.needs])
