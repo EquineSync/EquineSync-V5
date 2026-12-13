@@ -27,16 +27,20 @@ export function focusDropped() {
 const MODIFIERS = new Set(["Alt", "AltGraph", "CapsLock", "Control", "Fn", "FnLock", "Hyper", "Meta", "NumLock", "OS",
   "ScrollLock", "Shift", "Super", "Symbol", "SymbolLock"]);
 
-// While an answer is out (`busy`), whether the person's last move was outside `container`: pointing, clicking (any
-// activation, by mouse, key or assistive technology, dispatches one, so the card activated last keeps them), the wheel,
-// a touch that moves (where the finger first landed), a key (where focus was when it was pressed), or focus itself
+// While an answer is out (`busy`), whether the last move was outside `container`: pointing, clicking (any activation,
+// by mouse, key or assistive technology, dispatches one, so the card activated last keeps the person), the wheel, a
+// touch that moves (where the finger first landed), a key (where focus was when it was pressed), or focus itself
 // arriving somewhere. While the answer is out its button is disabled, and Chromium then gives focus to the page itself
 // (with no focus event), so a key pressed while focus rests there lands outside the card: Tab or Page Down goes on
 // elsewhere. A lone modifier moves nowhere: pressed outside it changes nothing, and pressed inside it says the person
 // is here. Focus arriving in the card (Shift+Tab back into it, whose keydown landed on the page) says so too, and focus
 // arriving elsewhere (Shift+Tab from this card into another) says they have gone on. Once they have, the answer landing
-// never pulls focus back. Only the person's own input counts: the window's scroll event doesn't, since the browser
-// scrolls by itself when the page changes height (an alert added or removed while the answer is out).
+// doesn't pull focus back. Focus that code moves elsewhere counts the same way: another card focuses its own status
+// line only when the person was last with it, and focus arriving there counts as leaving this card; and focus that code
+// moves to anything but a card's status line stays where the answer doesn't take it, as long as it stays there (if it
+// is then dropped, the answer takes it only if the person's last move was back in this card). The window's scroll event
+// doesn't count, since the browser scrolls by itself when the page changes height (an alert added or removed while the
+// answer is out).
 export function useMovedAway(busy, container) {
   const movedAway = useRef(false);
   useEffect(() => {
