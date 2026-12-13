@@ -35,6 +35,9 @@ def headers(uid, role):
 
 
 VET_H = lambda: headers(VET, "veterinarian")  # noqa: E731
+LIST = "/api/service-provider/document-handoffs"
+# One refusal covers a minor and a student whose age is not recorded, so its words are true of both.
+NOT_HANDED = "Documents are not handed to a minor or to a student whose age is not recorded."
 
 
 def doc(did, **over):
@@ -242,7 +245,18 @@ def test_a_minor_is_never_a_recipient(client, isolated_app_database, enabled):
     r = handoff(client)
     # The refusal says only what is so. It does not tell the provider to name a guardian: a guardian is not among
     # the people a hand-off can be read by (the owner, the trainer, the barn's admin and managers).
-    assert r.status_code == 422 and r.json()["detail"] == "Documents are not handed to a minor.", r.text
+    assert r.status_code == 422 and r.json()["detail"] == NOT_HANDED, r.text
+    assert db.provider_document_handoffs.count_documents({}) == 0
+
+
+def test_a_student_whose_age_is_not_recorded_is_never_a_recipient(client, isolated_app_database, enabled):
+    """A rider account with no age recorded anywhere (an invited rider records none) is unknown age, and is refused
+    as a minor is (FF-04-R008, minor_communication._student_for_user). Nothing says this person is a minor, so the
+    refusal must not say so either."""
+    db = seed(isolated_app_database)
+    db.users.update_one({"id": OWNER}, {"$set": {"role": "rider"}})
+    r = handoff(client)
+    assert r.status_code == 422 and r.json()["detail"] == NOT_HANDED, r.text
     assert db.provider_document_handoffs.count_documents({}) == 0
 
 
@@ -275,6 +289,15 @@ def test_an_uploaded_document_with_no_stored_file_is_not_handed_off(client, isol
     r = handoff(client, document_ids=["d-nowhere"])
     assert r.status_code == 409 and r.json()["detail"] == "This document has no stored file to hand off.", r.text
     assert db.provider_document_handoffs.count_documents({}) == 0
+    # The same row inside a hand-off: nothing writes one today (create refuses it above), so the hand-off's stored
+    # list is given the id by hand. The recipient's list leaves the document out and its download answers 404.
+    hid = handoff(client).json()["id"]
+    db.provider_document_handoffs.update_one({"id": hid}, {"$push": {"document_ids": "d-nowhere"}})
+    items = received(client, OWNER, "horse_owner")
+    assert sorted(d["id"] for d in items[0]["documents"]) == ["d-lab", "d-report"]
+    gone = client.get(f"/api/me/document-handoffs/{hid}/documents/d-nowhere/download",
+                      headers=headers(OWNER, "horse_owner"))
+    assert gone.status_code == 404 and gone.json()["detail"] == "Document not found", gone.text
 
 
 def test_every_handoff_route_is_404_while_off_even_with_a_malformed_body(client, isolated_app_database, monkeypatch):
@@ -316,3 +339,46 @@ def test_a_co_owner_receives_a_handoff_like_any_owner(client, isolated_app_datab
     assert [x["id"] for x in received(client, OUTSIDER, "horse_owner")] == [hid]
     assert client.get(f"/api/me/document-handoffs/{hid}/documents/d-report/download",
                       headers=headers(OUTSIDER, "horse_owner")).status_code == 200
+
+
+def test_a_provider_whose_plan_no_longer_grants_document_uploads_still_lists_and_withdraws(
+        client, isolated_app_database, enabled):
+    """Recipients keep reading a hand-off after the provider's plan stops granting document uploads, so the provider
+    still sees it and can take it back. Making a new one still needs the capability."""
+    db = seed(isolated_app_database)
+    hid = handoff(client).json()["id"]
+    db.subscriptions.update_one({"id": "pdh-sub"}, {"$set": {"plan_tier_code": "service_provider_free"}})
+    again = handoff(client)
+    assert again.status_code == 403 and again.json()["detail"]["code"] == "premium_required", again.text
+    listed = client.get(LIST, headers=VET_H())
+    assert listed.status_code == 200, listed.text
+    assert [i["id"] for i in listed.json()["items"]] == [hid]
+    assert [i["id"] for i in received(client, OWNER, "horse_owner")] == [hid]     # still read until withdrawn
+    r = client.post(f"{LIST}/{hid}/withdraw", headers=VET_H())
+    assert r.status_code == 200 and r.json()["status"] == "withdrawn", r.text
+    assert received(client, OWNER, "horse_owner") == []
+    # The list is still a provider's own: anyone else is refused, as before.
+    assert client.get(LIST, headers=headers(MANAGER, "barn_manager")).status_code == 403
+    assert db.provider_document_handoffs.count_documents({}) == 1
+
+
+def test_the_providers_row_says_how_many_of_its_documents_can_still_be_opened(client, isolated_app_database, enabled):
+    """Archiving a document ends its recipients' reading of it while the hand-off stays active. The provider's row
+    carries how many of its documents a recipient is still sent, beside the ids handed off; a withdrawn row carries
+    none, since nothing is opened through it."""
+    seed(isolated_app_database)
+    made = handoff(client).json()
+    hid = made["id"]
+    assert made["openable_documents"] == 2
+
+    def row():
+        return client.get(LIST, headers=VET_H()).json()["items"][0]
+
+    assert (row()["id"], row()["openable_documents"]) == (hid, 2)
+    archived = client.delete("/api/service-provider/documents/d-lab", headers=VET_H())
+    assert archived.status_code == 200, archived.text
+    assert (len(row()["document_ids"]), row()["openable_documents"]) == (2, 1)
+    assert [d["id"] for d in received(client, OWNER, "horse_owner")[0]["documents"]] == ["d-report"]
+    r = client.post(f"{LIST}/{hid}/withdraw", headers=VET_H())
+    assert r.status_code == 200 and r.json()["openable_documents"] is None, r.text
+    assert row()["status"] == "withdrawn" and row()["openable_documents"] is None
