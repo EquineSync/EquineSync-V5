@@ -22,14 +22,17 @@ export function focusDropped() {
 }
 
 // A key that only modifies others is no move: a screen reader's Ctrl to stop speech, or Shift held for the next key.
-const MODIFIERS = new Set(["Shift", "Control", "Alt", "Meta", "AltGraph", "CapsLock", "Fn", "OS"]);
+// The modifier keys of the UI Events key values, as browsers name them.
+const MODIFIERS = new Set(["Alt", "AltGraph", "CapsLock", "Control", "Fn", "FnLock", "Hyper", "Meta", "NumLock", "OS",
+  "ScrollLock", "Shift", "Super", "Symbol", "SymbolLock"]);
 
 // While an answer is out (`busy`), whether the person's last move was outside `container`: pointing, clicking (any
 // activation, by mouse, key or assistive technology, dispatches one, so the card activated last keeps them), the
-// wheel, a touch that moves, or any key but a lone modifier. While the answer is out its button is disabled, and a
-// browser then gives focus to the page itself, so a key pressed then lands outside the card: Tab or Page Down goes on
-// elsewhere. A touch counts where the finger first landed. Then they have gone on, and the answer landing never pulls
-// focus back. Only the person's own input counts: the window's scroll event doesn't, since the browser scrolls by
+// wheel, a touch that moves (where the finger first landed), or a key (where focus was when it was pressed). While the
+// answer is out its button is disabled, and Chromium then gives focus to the page itself, so a key pressed then lands
+// outside the card: Tab or Page Down goes on elsewhere. A lone modifier moves nowhere, so pressed outside it changes
+// nothing, and pressed inside it still says the person is here. Then they have gone on, and the answer landing never
+// pulls focus back. Only the person's own input counts: the window's scroll event doesn't, since the browser scrolls by
 // itself when the page changes height (an alert added or removed while the answer is out).
 export function useMovedAway(busy, container) {
   const movedAway = useRef(false);
@@ -37,8 +40,9 @@ export function useMovedAway(busy, container) {
     if (!busy) return undefined;
     movedAway.current = false;
     const moved = event => {
-      if (event.type === "keydown" && MODIFIERS.has(event.key)) return;
-      movedAway.current = !container.current?.contains(event.target);
+      const inside = Boolean(container.current?.contains(event.target));
+      if (event.type === "keydown" && MODIFIERS.has(event.key) && !inside) return;
+      movedAway.current = !inside;
     };
     const events = ["pointerdown", "click", "wheel", "keydown", "touchmove"];
     events.forEach(name => document.addEventListener(name, moved, { capture: true, passive: true }));

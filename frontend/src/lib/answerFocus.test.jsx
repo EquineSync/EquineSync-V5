@@ -14,3 +14,12 @@ test("a placed focus reads as the card's until it leaves; then the same element 
   line.focus();                       // the person, e.g. a screen reader's cursor, comes back to the line
   expect(focusDropped()).toBe(false);
 });
+
+test("placing focus never scrolls: the line is in the card the person just acted on", () => {
+  render(<p tabIndex={-1}>Line</p>);
+  const line = screen.getByText("Line");
+  const focus = jest.spyOn(line, "focus");
+  placeFocus(line);
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+  focus.mockRestore();
+});

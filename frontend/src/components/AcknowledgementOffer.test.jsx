@@ -102,7 +102,7 @@ test("a lone modifier key pressed while offering never counts as leaving", async
   expect(screen.getByText(LINE)).toHaveFocus();
 });
 
-test("any other key pressed outside while offering counts as leaving", async () => {
+test("Tab pressed outside while offering counts as leaving", async () => {
   let reload;
   api.post.mockResolvedValue({ data: {} });
   const { update, setOnOffered } = mount();
