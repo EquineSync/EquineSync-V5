@@ -95,10 +95,16 @@ def measures(horse) -> Dict[str, Any]:
     return {"age": horse.age, "height_hands": horse.height_hh}
 
 
+#: What may close a sentence after its stop: a bracket or a quotation mark.
+_CLOSERS = ")]\"'\u2019\u201d"
+
+
 def _sentence(text: str) -> str:
     """``text`` as one sentence of a line. The words are the file's and are not changed: a full stop is added
-    only where the text does not already end one."""
-    return text if text[-1] in ".!?" else text + "."
+    only where the text does not already end one (with a stop, a question or exclamation mark, or an ellipsis,
+    before any closing bracket or quotation mark)."""
+    ended = text.rstrip(_CLOSERS)
+    return text if ended and ended[-1] in ".!?\u2026" else text + "."
 
 
 def own_feed_plan_text(feed) -> str:

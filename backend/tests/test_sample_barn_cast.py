@@ -661,15 +661,68 @@ def test_any_other_height_stops_the_run(sheet, height):
         cast.build(sheet)
 
 
+def _written(sheet, tmp_path, field, text):
+    """The fixture as a file whose first horse's ``field`` is written as ``text``."""
+    marker = 987654321
+    sheet["horses"][0][field] = marker
+    path = tmp_path / "cast.json"
+    path.write_text(json.dumps(sheet).replace(str(marker), text, 1), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("text", ["15.2", "15", "15.0", "10.3", "9.1", "17"])
+def test_a_height_written_in_hands_is_read_as_written(sheet, tmp_path, text):
+    assert cast.load(_written(sheet, tmp_path, "height_hh", text)).horses[0].height_hh == float(text)
+
+
+@pytest.mark.parametrize("text", ["15.2000000000000001", "15.29999999999999999", "15.20", "1.52e1", "152e-1", "1e1",
+                                  "15.2E0", "-15.2", "0.3", "152", "1" + "0" * 400],
+                         ids=["a hair over two inches", "a hair under three inches", "two digits after the point",
+                              "an exponent", "a negative exponent", "a power of ten", "a capital exponent",
+                              "below nought", "no whole hands", "the point left out", "a number too long to hold"])
+def test_a_height_is_judged_as_the_file_writes_it_not_as_json_rounds_it(sheet, tmp_path, text):
+    """JSON reads 15.2000000000000001 as 15.2. The check sees what the file wrote, so it is refused, as is any
+    height not written as whole hands, then at most a point and the inches."""
+    with pytest.raises(cast.CastError) as stopped:
+        cast.load(_written(sheet, tmp_path, "height_hh", text))
+    assert stopped.value.problems == [f"horses[0].height_hh {HEIGHT_PROBLEM}"]
+
+
+@pytest.mark.parametrize("text", ["7.0", "7.0000000000000001", "9.9e1", "7e0", "1" + "0" * 400],
+                         ids=["a point and a nought", "a hair over seven", "an exponent", "an exponent of nought",
+                              "a number too long to hold"])
+def test_an_age_is_judged_as_the_file_writes_it(sheet, tmp_path, text):
+    """A whole number of years is written without a point or an exponent. A number too long to hold is a
+    problem at its place, not a file that is said not to be JSON."""
+    with pytest.raises(cast.CastError) as stopped:
+        cast.load(_written(sheet, tmp_path, "age", text))
+    assert stopped.value.problems == [f"horses[0].age {AGE_PROBLEM}"]
+
+
+def test_a_number_too_long_to_print_is_refused_by_the_check_not_by_an_error(sheet):
+    sheet["horses"][0]["height_hh"] = 10 ** 5000
+    sheet["horses"][0]["age"] = 10 ** 5000
+    assert cast.check(sheet) == [f"horses[0].age {AGE_PROBLEM}", f"horses[0].height_hh {HEIGHT_PROBLEM}"]
+
+
+def test_a_number_too_long_to_hold_is_ignored_where_the_seed_does_not_read_it(sheet, tmp_path):
+    path = tmp_path / "cast.json"
+    sheet["a_key_the_seed_does_not_know"] = 987654321
+    path.write_text(json.dumps(sheet).replace("987654321", "1" + "0" * 400), encoding="utf-8")
+    assert cast.load(path) == cast.build(json.loads(FIXTURE.read_text(encoding="utf-8")))
+
+
 @pytest.mark.parametrize("age", [0, 1, cast.OLDEST], ids=["a foal", "a yearling", "the oldest"])
 def test_an_age_is_a_whole_number_of_years_up_to_the_oldest(sheet, age):
     sheet["horses"][0]["age"] = age
     assert cast.check(sheet) == [] and cast.build(sheet).horses[0].age == age
 
 
-@pytest.mark.parametrize("age", [None, 7.5, -1, "7", True, float("inf"), float("nan"), cast.OLDEST + 1, 1e308, VAST],
-                         ids=["null", "a half year", "below nought", "text", "true", "not finite", "not a number",
-                              "a year past the oldest", "too large for a horse", "a number too long to hold"])
+@pytest.mark.parametrize("age", [None, 7.5, 7.0, -1, "7", True, float("inf"), float("nan"), cast.OLDEST + 1, 1e308,
+                                 VAST],
+                         ids=["null", "a half year", "a point and a nought", "below nought", "text", "true",
+                              "not finite", "not a number", "a year past the oldest", "too large for a horse",
+                              "a number too long to hold"])
 def test_an_age_that_is_not_a_whole_number_of_years_stops_the_run(sheet, age):
     sheet["horses"][0]["age"] = age
     assert f"horses[0].age {AGE_PROBLEM}" in cast.check(sheet)
@@ -791,7 +844,10 @@ def _details_wrong(sheet, case):
         return f"horses[{solo}].turnout.place is not an outdoor place of the building"
     if case == "turnout in a turnout paddock":
         horses[solo]["turnout"]["place"] = layout.PADDOCKS[0]
-        return f"horses[{solo}].turnout.place names a turnout paddock, not an outdoor place of the building"
+        return f"horses[{solo}].turnout.place names one of the turnout paddocks, which is not a pasture or a dry lot"
+    if case == "a pair's turnout in a turnout paddock":
+        horses[pair]["turnout"]["place"] = layout.PADDOCKS[0]
+        return f"horses[{pair}].turnout.place names one of the turnout paddocks, which is not a pasture or a dry lot"
     if case == "turnout without its companions":
         del horses[solo]["turnout"]["with"]
         return f"horses[{solo}].turnout.with is not a list of horses' names"
@@ -842,7 +898,7 @@ DETAILS_WRONG = (
     "farrier weeks that are not whole", "no farrier weeks at all", "a hoof note that is blank",
     "turnout on a horse that lives outdoors", "turnout that is not an object", "turnout at dusk",
     "turnout at a place that is not an outdoor place", "turnout in a turnout paddock",
-    "turnout without its companions", "companions under a misspelt key",
+    "turnout without its companions", "companions under a misspelt key", "a pair's turnout in a turnout paddock",
     "companions that are not a list", "a companion that is not a horse", "a horse that goes out with itself",
     "a companion named twice", "a companion with no turnout of its own",
     "a companion that goes out at another time of day", "a companion that goes out at another place",
@@ -852,9 +908,15 @@ DETAILS_WRONG = (
 
 @pytest.mark.parametrize("case", DETAILS_WRONG)
 def test_a_detail_of_the_wrong_shape_stops_the_run_and_names_the_place(sheet, case):
+    """The problem is named once, at its own place: a horse that names a horse whose turnout is wrong is not
+    told something untrue about it."""
     expected = _details_wrong(sheet, case)
     problems = cast.check(sheet)
-    assert expected in problems
+    if case == "a companion whose group is other horses":
+        # Three horses that disagree about who goes out together: each horse's own account of it is wrong.
+        assert expected in problems and all(".turnout.with names a horse" in problem for problem in problems)
+    else:
+        assert problems == [expected]
     with pytest.raises(cast.CastError) as stopped:
         cast.build(sheet)
     assert MARKER not in str(stopped.value), "a problem names the place, never the value found there"
@@ -887,15 +949,48 @@ def test_a_name_with_a_space_at_either_end_is_the_same_name(sheet, padded):
     pair = _turned_out(sheet, "day", False)
     partner = _companion(sheet, pair)
     name = horses[pair]["name"]
+    members = sorted(index for index, row in enumerate(horses)
+                     if row["name"] in {name, *horses[pair]["turnout"]["with"]})
     if padded == "the horse's own name":
         horses[pair]["name"] = f"  {name} "
     else:
-        horses[partner]["turnout"]["with"] = [f" {name}  "]
+        horses[partner]["turnout"]["with"] = [f" {entry}  " if entry == name else entry
+                                              for entry in horses[partner]["turnout"]["with"]]
     assert cast.check(sheet) == []
     built = cast.build(sheet)
-    assert built.horses[pair].name == name and built.horses[partner].turnout.companions == (name,)
+    assert built.horses[pair].name == name and name in built.horses[partner].turnout.companions
     groups = [group for group in herd.own_groups(built.horses) if name in group.names]
-    assert [group.names for group in groups] == [tuple(horses[index]["name"].strip() for index in sorted((pair, partner)))]
+    assert [group.names for group in groups] == [tuple(horses[index]["name"].strip() for index in members)]
+
+
+@pytest.mark.parametrize("where", ["a horse's owner", "a rider's guardian", "a skit moment's horse"])
+def test_a_reference_with_a_space_at_either_end_names_the_same_person_or_horse(sheet, where):
+    """A key or a name is read without the spaces around it wherever it is given, and wherever it is named."""
+    plain = cast.build(copy.deepcopy(sheet))
+    if where == "a horse's owner":
+        sheet["horses"][0]["owner"] = f" {sheet['horses'][0]['owner']}  "
+    elif where == "a rider's guardian":
+        guarded = _index(sheet["people"], role="minor_rider")
+        sheet["people"][guarded]["guardian"] = f"  {sheet['people'][guarded]['guardian']} "
+    else:
+        moment = next(row for row in sheet["skit_moments"] if cast.SKIT_HORSE_SEPARATOR in row["horse"])
+        moment["horse"] = cast.SKIT_HORSE_SEPARATOR.join(f" {name} " for name in moment["horse"].split(
+            cast.SKIT_HORSE_SEPARATOR))
+    assert cast.check(sheet) == [] and cast.build(sheet) == plain
+
+
+@pytest.mark.parametrize("where", ["a horse's own place", "an outdoor place of the file"])
+def test_a_turnout_paddock_is_named_for_what_it_is(sheet, where):
+    """The building has six turnout paddocks. Named where a pasture or a dry lot belongs, the problem says it is
+    one of them, not that the building lacks it."""
+    paddock = layout.PADDOCKS[0]
+    if where == "a horse's own place":
+        at = f"horses[{_living(sheet, layout.PASTURE)}].place"
+        sheet["horses"][_living(sheet, layout.PASTURE)]["place"] = paddock
+    else:
+        at = "outdoor_places[0].name"
+        sheet["outdoor_places"][0]["name"] = paddock
+    assert cast.check(sheet) == [f"{at} names one of the turnout paddocks, which is not a pasture or a dry lot"]
 
 
 def test_a_place_that_holds_a_nickname_is_not_quoted(sheet):
