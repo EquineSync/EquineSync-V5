@@ -149,7 +149,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     refusal = await ended(db, collection=collection, parent=parent)
     if refusal:
         raise refusal
-    rows, sent, new, raced, refused, errors, missing = [], [], [], [], {}, {}, []
+    rows, sent, new, raced, refused, errors, missing, went_ended = [], [], [], [], {}, {}, [], []
     for gid in guardians:
         # A guardian whose copy already went counts as sent, however their account has changed since: their copy
         # is never sent again, so checking them again could only miscount it as not sent.
@@ -158,6 +158,10 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         if (earlier or {}).get("provider_envelope_id"):
             if new_envelope_refused is None or earlier.get("local_status") not in TERMINAL:
                 sent.append(gid)
+            else:
+                # It went, but has ended: nothing to catch up from, though once the request is written it is recorded
+                # (and counted) as having gone, never as not sent.
+                went_ended.append(gid)
         else:
             missing.append(gid)
     if new_envelope_refused is not None:
@@ -235,7 +239,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                       f"{FANOUT_FIELD}.mode": mode, f"{FANOUT_FIELD}.updated_at": now, "updated_at": now,
                       **extra_update},
              # Added to, never replaced: a concurrent send that saw a copy still being sent must not undo it.
-             "$addToSet": {f"{FANOUT_FIELD}.sent_user_ids": {"$each": sent}}})
+             "$addToSet": {f"{FANOUT_FIELD}.sent_user_ids": {"$each": sent + went_ended}}})
         # Sent, unless a guardian signed meanwhile: with signed copies on, a request reads completed before its
         # consent counts, and a send still going out must not set it back (CodeRabbit on #1690). Off, a request is
         # completed only with its consent, which the filter above already excludes.
@@ -253,6 +257,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         if (current or {}).get(CONSENT_FIELD):
             any_copy = await db[collection].find_one({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"]}, {"_id": 0})
             await settle(db, collection=collection, child=any_copy, env=env)
+        sent = sent + went_ended
     return {"sent": sent, "new": new, "raced": raced, "sent_nothing_new": sent_nothing_new, "mode": mode,
             "refused": refused, "errors": errors}
 
