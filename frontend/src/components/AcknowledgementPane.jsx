@@ -15,6 +15,19 @@ const WORDS = {
   checking: () => "Checking where this acknowledgement stands…",
 };
 
+// Focus a pane moves itself, as its answer lands or while it checks: another pane's listeners never count that as the
+// person going elsewhere (focusin is dispatched synchronously, inside focus()).
+let focusing = 0;
+function focusQuietly(element) {
+  if (!element) return;
+  focusing += 1;
+  try {
+    element.focus();
+  } finally {
+    focusing -= 1;
+  }
+}
+
 function refusalText(err) {
   const detail = err?.response?.data?.detail;
   if (detail && typeof detail.message === "string") return detail.message;
@@ -37,8 +50,8 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   const pane = useRef(null);
   // Focus moves once, when this person's own answer lands, never again when a later reload changes the card.
   const focusOnAnswer = useRef(false);
-  // Whether, while an answer was out, the person pointed at or focused something outside this card: then they have
-  // gone on, and the answer landing never pulls focus back to it.
+  // Whether, while an answer was out, the person's last move (pointing, focusing or scrolling) was outside this card:
+  // then they have gone on, and the answer landing never pulls focus back to it. Coming back into the card undoes it.
   const movedAway = useRef(false);
   const reasonBox = useRef(null);
   const refuseButton = useRef(null);
@@ -129,22 +142,23 @@ export default function AcknowledgementPane({ doc, onDecided }) {
   useEffect(() => {
     if (answered && state !== "offered" && focusOnAnswer.current) {
       focusOnAnswer.current = false;
-      if (!movedAway.current) statusLine.current?.focus();
+      if (!movedAway.current) focusQuietly(statusLine.current);
     }
   }, [answered, state]);
-  // While an answer is out, anything pointed at or focused outside this card counts as going on elsewhere.
+  // While it checks, its buttons are gone, so focus waits on the line saying it is checking rather than on the page.
+  useEffect(() => {
+    if (checking && !movedAway.current) focusQuietly(statusLine.current);
+  }, [checking]);
+  // While an answer is out, the person's last move (pointing, focusing or scrolling) decides whether they are still here.
   useEffect(() => {
     if (!busy) return undefined;
     movedAway.current = false;
-    const away = event => {
-      if (!pane.current?.contains(event.target)) movedAway.current = true;
+    const moved = event => {
+      if (!focusing) movedAway.current = !pane.current?.contains(event.target);
     };
-    document.addEventListener("pointerdown", away, true);
-    document.addEventListener("focusin", away, true);
-    return () => {
-      document.removeEventListener("pointerdown", away, true);
-      document.removeEventListener("focusin", away, true);
-    };
+    const events = ["pointerdown", "focusin", "wheel"];
+    events.forEach(name => document.addEventListener(name, moved, { capture: true, passive: true }));
+    return () => events.forEach(name => document.removeEventListener(name, moved, { capture: true }));
   }, [busy]);
   // Refuse opens the reason, and Cancel goes back: focus follows, so it isn't left on a button that went.
   useEffect(() => {

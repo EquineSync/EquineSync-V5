@@ -256,8 +256,8 @@ test("a card answered earlier never takes focus back when another card's answer 
   expect(within(secondCard).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
 });
 
-// Review 6: when its own record says how it was answered, that is said, and focus lands, at once; a list reload still
-// out never moves focus later, so someone who has gone on to another card stays there.
+// Review 6: when its own record says how it was answered, that is said, and focus lands, at once, before the list has
+// reloaded.
 test("answered elsewhere and its own record read again: it says so, and focus lands, before the list has reloaded", async () => {
   const second = { ...doc("offered"), id: "r2", display_name: "Barn rules" };
   listed = [doc("offered"), second];
@@ -326,9 +326,93 @@ test("while it checks, someone who moves focus to another card keeps it there wh
 });
 
 test("while it checks, someone who only points at another card is never pulled back when the answer lands", async () => {
-  const { elsewhere, answer } = await checkingWithASecondCard();
-  fireEvent.pointerDown(elsewhere);
+  const { answer } = await checkingWithASecondCard();
+  // The other card's title takes no focus, so pointing at it leaves the page with focus, as a browser does.
+  fireEvent.pointerDown(within(screen.getByTestId("owner-document-card-r2")).getByText("Barn rules"));
+  document.activeElement.blur();
   await answer();
   expect(within(screen.getByTestId("owner-document-card-r1")).getByText("You accepted version 1 in the app. This isn't a legal signature.")).not.toHaveFocus();
   expect(document.body).toHaveFocus();
+});
+
+// Review 8.
+test("while it checks, focus waits on the line saying it is checking, not on the page", async () => {
+  wire("offered");
+  await show();
+  await openText();
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "acknowledgement_already_decided",
+    message: "You've already responded to this acknowledgement." } } } });
+  let answerList;
+  api.get.mockImplementation(url => url === "/owner-portal/documents"
+    ? new Promise(resolve => { answerList = resolve; }) : Promise.reject(new Error("Network Error")));
+  const accept = screen.getByRole("button", { name: "I accept this acknowledgement" });
+  accept.focus();
+  await act(async () => { fireEvent.click(accept); });
+  expect(within(card()).getByText("Checking where this acknowledgement stands…")).toHaveFocus();
+  await act(async () => { answerList({ data: { documents: [doc("accepted")], live_signing_enabled: false } }); });
+  expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
+});
+
+test("while it checks, someone who scrolls away is never pulled back when the answer lands", async () => {
+  const { answer } = await checkingWithASecondCard();
+  document.activeElement.blur();
+  fireEvent.wheel(within(screen.getByTestId("owner-document-card-r2")).getByText("Barn rules"));
+  await answer();
+  expect(document.body).toHaveFocus();
+});
+
+test("while it checks, someone who goes elsewhere and comes back to this card still gets the answer focused", async () => {
+  const { answer } = await checkingWithASecondCard();
+  fireEvent.pointerDown(within(screen.getByTestId("owner-document-card-r2")).getByText("Barn rules"));
+  fireEvent.pointerDown(within(screen.getByTestId("owner-document-card-r1")).getByRole("heading", { name: "Version 1" }));
+  document.activeElement.blur();
+  await answer();
+  expect(within(screen.getByTestId("owner-document-card-r1")).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
+});
+
+test("one card moving focus to its own answer never counts as the person leaving another card", async () => {
+  const second = { ...doc("offered"), id: "r2", display_name: "Barn rules" };
+  listed = [doc("offered"), second];
+  api.get.mockImplementation(url => url === "/owner-portal/documents"
+    ? Promise.resolve({ data: { documents: listed, live_signing_enabled: false } }) : Promise.resolve({ data: offered(null) }));
+  await show();
+  const [firstRead, secondRead] = screen.getAllByRole("button", { name: "Read the acknowledgement" });
+  await act(async () => { fireEvent.click(firstRead); });
+  await act(async () => { fireEvent.click(secondRead); });
+  // Card 1: answered elsewhere, its own record unreadable, so it checks while the list is read again.
+  let answerList;
+  api.get.mockImplementation(url => url === "/owner-portal/documents"
+    ? new Promise(resolve => { answerList = resolve; }) : Promise.reject(new Error("Network Error")));
+  api.post.mockImplementationOnce(() => Promise.reject({ response: { status: 409, data: { detail: {
+    code: "acknowledgement_already_decided", message: "You've already responded to this acknowledgement." } } } }));
+  const [firstAccept, secondAccept] = screen.getAllByRole("button", { name: "I accept this acknowledgement" });
+  await act(async () => { fireEvent.click(firstAccept); });
+  // Card 2: the person answers it with an activation that moves no focus; its answer is still out.
+  let answerSecond;
+  api.post.mockImplementationOnce(() => new Promise(resolve => { answerSecond = resolve; }));
+  await act(async () => { fireEvent.click(secondAccept); });
+  // Card 1's answer lands first, and its line takes focus; then card 2's lands, and focus follows the person there.
+  await act(async () => { answerList({ data: { documents: [doc("accepted"), second], live_signing_enabled: false } }); });
+  await act(async () => { answerSecond({ data: { request_id: "r2", receipt: { decision: "accept", version: 1 } } }); });
+  expect(within(screen.getByTestId("owner-document-card-r2")).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
+});
+
+test("an answer that failed while the person was elsewhere still focuses when they answer again", async () => {
+  const second = { ...doc("offered"), id: "r2", display_name: "Barn rules" };
+  listed = [doc("offered"), second];
+  api.get.mockImplementation(url => url === "/owner-portal/documents"
+    ? Promise.resolve({ data: { documents: listed, live_signing_enabled: false } }) : Promise.resolve({ data: offered(null) }));
+  await show();
+  await act(async () => { fireEvent.click(screen.getAllByRole("button", { name: "Read the acknowledgement" })[0]); });
+  let fail;
+  api.post.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  fireEvent.pointerDown(within(screen.getByTestId("owner-document-card-r2")).getByText("Barn rules"));
+  await act(async () => { fail({ response: { status: 500 } }); });
+  expect(screen.getByText("That didn't go through. Try again.")).toBeInTheDocument();
+  api.post.mockResolvedValueOnce({ data: { request_id: "r1", receipt: { decision: "accept", version: 1 } } });
+  listed = [doc("accepted"), second];
+  document.activeElement.blur();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "I accept this acknowledgement" })); });
+  expect(within(screen.getByTestId("owner-document-card-r1")).getByText("You accepted version 1 in the app. This isn't a legal signature.")).toHaveFocus();
 });
