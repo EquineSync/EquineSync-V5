@@ -114,13 +114,15 @@ SERVED_ASSIST = ("admin.assist.read.account", "success")
 
 
 def _older_rows(actor, monkeypatch) -> set:
-    """Beside the ticket the administrator opened (the fixture), four more rows by them that
-    are not served reads, all older than any read the test then makes. Three are made by the
-    application: the portal refusing them (`permission.denied`), Assist looking up an account
+    """Beside the ticket the administrator opened (the fixture), more rows by them that are
+    not served reads, all older than any read the test then makes. The application makes
+    three kinds: the portal refusing them (`permission.denied`), Assist looking up an account
     that does not exist (outcome `not_found`) and Assist refusing a facility read for want of
-    an emergency-access grant (outcome `denied`). The fourth has an action that only starts
-    with the letters of `admin.portal.me`; no route writes one today, so it is put in as a row.
-    Returns the five as (action, outcome)."""
+    an emergency-access grant (outcome `denied`). That last refusal also leaves a second
+    `permission.denied` row, written by the route class, so there are six rows of five kinds.
+    The fifth kind has an action that only starts with the letters of `admin.portal.me`; no
+    route writes one today, so it is put in as a row. Returns the five kinds as
+    (action, outcome)."""
     actor.db.users.update_one({"id": actor.uid}, {"$unset": {"platform_role": ""}})
     try:
         refused = actor.client.get("/api/admin/portal/me", headers=actor.headers)
@@ -185,10 +187,10 @@ def test_rr0_one_place_says_what_a_read_row_is():
 
 
 def test_rr1_the_user_pages_recent_list_shows_what_was_done_and_no_read(actor, monkeypatch):
-    """An administrator's own account. Five rows that are not served reads (two of them Assist
-    reads that were refused or found nothing), then ten loads of the portal, five views of the
-    user and one served Assist read, all newer. The list of the newest ten shows the five and
-    no served read."""
+    """An administrator's own account. Six rows of five kinds that are not served reads (two
+    of them Assist reads that were refused or found nothing), then ten loads of the portal,
+    five views of the user and one served Assist read, all newer. The list of the newest ten
+    shows all five kinds and no served read."""
     kept = _older_rows(actor, monkeypatch)
     _load_portal(actor, 10)
     _view(actor)
@@ -207,9 +209,9 @@ def test_rr1_the_user_pages_recent_list_shows_what_was_done_and_no_read(actor, m
 
 def test_rr2_assists_account_view_keeps_its_own_read_rows_and_leaves_out_the_portals(actor, monkeypatch):
     """The same account through Assist, whose list is the newest fifty. Fifty loads of the
-    portal and a view of the user (52 served reads, all newer than the five). The view shows
-    the five and its own served read, and no served portal read: the five are there only if
-    the portal's rows are left out before the fifty are counted."""
+    portal and a view of the user (52 served reads, all newer than the older rows). The view
+    shows the five kinds and its own served read, and no served portal read: the older rows
+    are there only if the portal's rows are left out before the fifty are counted."""
     kept = _older_rows(actor, monkeypatch)
     _load_portal(actor, 50)
     _view(actor, 1)
@@ -290,10 +292,11 @@ def test_rr5_the_subscriptions_recent_list_shows_what_was_done_and_no_read(actor
 
 
 def test_rr6_the_facilitys_recent_list_shows_what_was_done_and_no_read(actor, monkeypatch):
-    """The list is the newest ten rows filed under the barn, whoever made them. The five older
-    rows first (the ticket, the portal's refusal, Assist's refused and missing-id reads, the
-    longer action), then ten loads of the portal, five views and one served Assist read by an
-    administrator of that barn, all filed under it. The five are listed and no served read is.
+    """The list is the newest ten rows filed under the barn, whoever made them. The older rows
+    first (the ticket, the portal's refusals, Assist's refused and missing-id reads, the
+    longer action: six rows of five kinds), then ten loads of the portal, five views and one
+    served Assist read by an administrator of that barn, all filed under it. All five kinds
+    are listed and no served read is.
     A safeguarding case row filed under the barn stays out for an administrator who is a party
     to the case, and is listed for one who is not: the new clause and the case clause both
     apply."""
