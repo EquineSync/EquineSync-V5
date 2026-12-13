@@ -541,20 +541,23 @@ def test_a_refusal_raised_inside_a_tie_read_stays_a_refusal(on_mongo, switched, 
     ("database", "WARNING", r"AutoReconnect code=None labels=\[\]$"),
     ("labelled", "WARNING", r"OperationFailure code=91 labels=\['RetryableWriteError'\]$"),
     ("provider_access", "WARNING", r"HTTPException code=503 labels=\[\]$"),
+    ("bson", "WARNING", r"InvalidDocument raised at \S+\.py:\d+"),
     ("fault", "ERROR", r"TypeError raised at \S+\.py:\d+"),
-])
+], ids=["database", "labelled", "provider_access", "bson", "fault"])
 def test_a_failed_tie_read_is_logged_by_class_never_by_its_text(on_mongo, switched, monkeypatch, caplog, failure, level, said):  # noqa: F811
     """A database-side failure (the database, or provider access's own 503 on a failed read) is a warning with its
     class, code and labels; anything else is a fault, an error with where it was raised. Never the text, nor a trace."""
     import logging
     import re
     from fastapi import HTTPException
+    from bson.errors import InvalidDocument
     from pymongo.errors import AutoReconnect, OperationFailure
     switched(ON)
     raised = {"database": AutoReconnect("db-7.internal:27017 holds owner-2's key"),
               "labelled": OperationFailure("db-7.internal:27017 holds owner-2's key", code=91,
                                            details={"errorLabels": ["RetryableWriteError"]}),
               "provider_access": HTTPException(503, "db-7.internal:27017 holds owner-2's key"),
+              "bson": InvalidDocument("db-7.internal:27017 holds owner-2's key"),
               "fault": TypeError("owner-2's horse ids won't sort")}[failure]
 
     async def scenario(db, as_, seed, audits):
@@ -584,4 +587,45 @@ def test_a_guardian_of_unknown_age_still_comes_along_with_the_tied_minor(on_mong
         from core.current_contact_replies import untied
         owner = next(u for u in seed["users"] if u["id"] == "owner-1")
         assert await untied(db, owner, {"kid-1", "mom-1"}, BARN) == set()
+    on_mongo(scenario)
+
+
+
+# --- review 5 -------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("fold", ["account_unknown", "unreadable_birthdate"])
+def test_a_guardian_recorded_as_a_minor_never_comes_along_even_when_the_rules_read_them_as_unknown(on_mongo, switched, fold):  # noqa: F811
+    """The minor rules fold some recorded minors into "unknown age" (an account that says unknown beside a 13-17 profile,
+    or a 13-17 profile whose birthdate can't be read). Each record is read on its own (leasee_grants._known_minor), so
+    a recorded minor is still no guardian who comes along."""
+    switched("message_corrections,current_contact_replies")
+
+    async def scenario(db, as_, seed, audits):
+        await co_own(db, "h-1", "kid-1")
+        await db.guardian_links.insert_one({"id": "gl-odd-teen", "barn_id": BARN, "student_profile_id": "sp-kid",
+                                            "guardian_user_id": "teen-1", "status": "active",
+                                            "authority_scopes": ["COMMUNICATION"], "version": 1})
+        if fold == "account_unknown":
+            await db.users.update_one({"id": "teen-1"}, {"$set": {"minor_status": "unknown"}})
+            await db.student_profiles.update_one({"id": "sp-teen"}, {"$unset": {"birthdate": ""}})
+        else:
+            await db.student_profiles.update_one({"id": "sp-teen"}, {"$set": {"birthdate": "not a date"}})
+        from core import minor_communication
+        [teen] = await minor_communication.resolve_minor_recipients(db, barn_id=BARN, user_ids=["teen-1"])
+        assert teen["minor_status"] == "unknown"          # the fold this test is about
+        from core.current_contact_replies import untied
+        owner = next(u for u in seed["users"] if u["id"] == "owner-1")
+        assert await untied(db, owner, {"teen-1", "kid-1"}, BARN) == {"teen-1"}
+    on_mongo(scenario)
+
+
+
+def test_untied_names_exactly_who_has_no_tie(on_mongo, switched):  # noqa: F811
+    """An untied minor brings nobody along: both they and their guardian are named as untied."""
+    switched("message_corrections,current_contact_replies")
+
+    async def scenario(db, as_, seed, audits):
+        from core.current_contact_replies import untied
+        owner = next(u for u in seed["users"] if u["id"] == "owner-1")
+        assert await untied(db, owner, {"teen-1", "aunt-1"}, BARN) == {"teen-1", "aunt-1"}
     on_mongo(scenario)

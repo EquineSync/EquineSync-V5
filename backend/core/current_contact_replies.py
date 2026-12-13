@@ -32,7 +32,6 @@ from typing import Any, Dict, Iterable, List, Optional, Set
 from core import comms_features
 
 logger = logging.getLogger(__name__)
-KNOWN_MINOR = frozenset({"under_13", "minor_13_to_17"})   # core.minor_safety's two minor statuses
 
 
 def enabled() -> bool:
@@ -57,14 +56,17 @@ async def untied(db, sender: Dict[str, Any], others: Iterable[Optional[str]], ba
 
 def _log_not_stored(sender: Dict[str, Any], failure: BaseException) -> None:
     """As compose_message logs a failure before its commit, never its text (a database error's can carry key values and
-    host names): a database-side failure (the database's own error, bson's, or provider access's 503 when its read
-    failed) by class, code and labels as a warning; anything else, a fault, as an error with where it was raised, so it
-    doesn't pass for the database's."""
+    host names): the database's own error, or provider access's 503 when its read failed, by class, code and labels as
+    a warning; bson refusing a value as a warning with where it was raised; anything else, a fault, as an error with
+    where it was raised, so it doesn't pass for the database's."""
     from bson.errors import BSONError
     from fastapi import HTTPException
     from pymongo.errors import PyMongoError
     from core.provider_messaging import _LOGGED_LABELS, _raised_at
-    if isinstance(failure, (PyMongoError, BSONError, HTTPException)):
+    if isinstance(failure, BSONError):   # bson refusing a value, as compose_message logs it: a warning, with where
+        logger.warning("reply tie read for sender %s not stored: %s raised at %s", sender.get("id"),
+                       type(failure).__name__, _raised_at(failure))
+    elif isinstance(failure, (PyMongoError, HTTPException)):
         labels = [label for label in _LOGGED_LABELS if getattr(failure, "has_error_label", lambda _l: False)(label)]
         code = failure.status_code if isinstance(failure, HTTPException) else getattr(failure, "code", None)
         logger.warning("reply tie read for sender %s not stored: %s code=%s labels=%s", sender.get("id"),
@@ -91,10 +93,24 @@ async def _untied(db, sender: Dict[str, Any], others: Iterable[Optional[str]], b
     # A tied minor's guardian, as the minor rules add them, comes along with them. Only a tied minor brings anyone, and
     # never someone recorded as a known minor (odd guardian data: a minor as their own guardian, or another named
     # minor's); a guardian whose own age isn't on file is still one the rules add, and counts.
-    known_minors = {uid for uid, row in minors.items() if row.get("minor_status") in KNOWN_MINOR}
-    left -= {guardian for uid, row in minors.items() if uid != me and uid not in left
-             for guardian in row.get("guardian_user_ids") or [] if guardian not in known_minors}
+    brought = {guardian for uid, row in minors.items() if uid != me and uid not in left
+               for guardian in row.get("guardian_user_ids") or []}
+    left -= {guardian for guardian in brought if not await _a_known_minor(db, guardian, minors, barn_id)}
     return left
+
+
+async def _a_known_minor(db, uid: str, minors: Dict[str, Dict[str, Any]], barn_id: str) -> bool:
+    """Whether this person is recorded as a minor. The minor rules fold some recorded minors into "unknown" (an account
+    saying unknown beside a 13-17 profile, a birthdate that can't be read), so for those each record is read on its own,
+    as core.leasee_grants does for "a known minor is no guardian". One the rules read as an adult isn't listed at all."""
+    from core import leasee_grants
+    from core.minor_safety import MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNDER_13
+    row = minors.get(uid)
+    if row is None:
+        return False
+    if row.get("minor_status") in (MINOR_STATUS_UNDER_13, MINOR_STATUS_MINOR_13_TO_17):
+        return True
+    return await leasee_grants._known_minor(db, uid, barn_id)
 
 
 async def _staff_here(db, people: Set[str], barn_id: str) -> Set[str]:
