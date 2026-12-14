@@ -20,13 +20,16 @@ agreed version 1, and each proposal is a later version, so the founder's QR-103 
 * Nothing here is read by billing, invoices or finance (pinned by tests): only signed requests are ever in force.
 
 PR A covers an adult's agreement. A minor's is refused: making its new request passes the guardian checks of the
-request create route, which this module does not repeat. The routes answer 404 unless both this switch and signature
+request create route, which this module does not repeat. A fixed-term boarding or lease agreement is refused too (its
+draft would not carry the term), and so is a proposal by the agreement's own signer: another manager proposes. The routes answer 404 unless both this switch and signature
 sending are on (routes/agreement_amendments.py), since an amendment takes effect only through a signed request; then
 nothing is sent or written.
 """
 from __future__ import annotations
 
+import asyncio
 import difflib
+import os
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -50,6 +53,7 @@ CHANGED_LINES_MAX = 400
 # with no changed lines, so a long repetitive text can't hold the request.
 DIFF_CELLS_MAX = 1_000_000
 SIGNED = "completed"
+ATTENTION = "provider_attention"   # DocuSign reported a status this app doesn't know; the envelope exists
 LAPSED = frozenset({"voided", "declined", "expired"})   # an approved amendment whose draft ends unsigned lapses
 LAPSED_VERSION = "lapsed"
 # Copied from the signed request to the new draft: what it is and who signs it. Lease and boarding-term links are not
@@ -119,6 +123,8 @@ def _utc_day(value: Any) -> Optional[str]:
 
 
 MINOR_REFUSED = "A minor's agreement can't be amended here yet. Send a new agreement instead."
+TERM_REFUSED = ("This agreement carries a fixed boarding term or a lease, which an amendment can't carry yet. "
+                "Send a new agreement instead.")
 
 
 def _require_amendable(request: Dict[str, Any]) -> Dict[str, Any]:
@@ -130,6 +136,9 @@ def _require_amendable(request: Dict[str, Any]) -> Dict[str, Any]:
     if requires_guardian(request.get("minor_status")) or "guardian" in (request.get("signer_roles") or []) \
             or not request.get("subject_user_id"):
         raise HTTPException(422, MINOR_REFUSED)
+    # Its draft would not carry the term (CARRIED), so it would never start the lease or answer the boarding review.
+    if request.get("boarding_term") is not None or request.get("leasee_grant_id"):
+        raise HTTPException(422, TERM_REFUSED)
     signed = signed_text(request)
     if not signed:
         raise HTTPException(409, "This agreement has no record of the text it was signed with, so it can't be amended.")
@@ -222,7 +231,9 @@ async def _settle(db, request: Dict[str, Any], record: Dict[str, Any]):
             changes[version["number"]] = {"status": LAPSED_VERSION, "lapsed_because": status, "lapsed_at": _now()}
         elif status == SIGNED:
             if not version.get("effective_from_actual"):
-                signed_at = draft.get("provider_status_changed_at") or draft.get("provider_event_at")
+                # The completion's own time first: a completion with no status time leaves the earlier view's time
+                # in provider_status_changed_at (as guardian_envelopes._completion_key reads them).
+                signed_at = draft.get("provider_event_at") or draft.get("provider_status_changed_at")
                 day = _utc_day(signed_at) if signed_at else None
                 if not day:
                     signed_at, day = _now(), _now()[:10]
@@ -249,28 +260,71 @@ async def void_draft(db, *, request: Dict[str, Any], user: Dict[str, Any], numbe
     if not version or number <= 1 or version.get("status") != al.ACCEPTED or not version.get("new_request_id"):
         raise HTTPException(409, "Only an approved amendment's draft can be voided.")
     await ensure_drafts(db, request, record)
+    draft_id = version["new_request_id"]
+    draft = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+        {"id": draft_id, "barn_id": request["barn_id"], "amends_request_id": request["id"]},
+        {"_id": 0, "local_status": 1, "provider_envelope_id": 1}) or {}
     now = _now()
+    voiding = {"$set": {"status": "voided", "local_status": "voided", "voided_at": now, "updated_at": now,
+                        "voided_by_user_id": user.get("id"), "voided_reason": "amendment_draft_voided"}}
+    if draft.get("local_status") == ATTENTION and draft.get("provider_envelope_id"):
+        # Its envelope exists and DocuSign may still report on it, so it is voided there first; voided only here, the
+        # approval could lapse while the envelope is signed.
+        await _void_at_docusign(draft["provider_envelope_id"])
+        voided = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
+            {"id": draft_id, "barn_id": request["barn_id"], "amends_request_id": request["id"],
+             "local_status": ATTENTION, "provider_envelope_id": draft["provider_envelope_id"]}, voiding)
+        if voided.matched_count != 1:
+            raise HTTPException(409, "This draft's status changed while it was being voided. Reload it.")
+        return await _settle_after_void(db, request)
     # Not while a send of it may have reached DocuSign: a send that may post records its attempt as uncertain in the
     # same write that claims the draft (core/docusign_envelopes.send), and that claim refuses a voided draft, so
     # whichever comes first, the other is refused.
     voided = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
-        {"id": version["new_request_id"], "barn_id": request["barn_id"], "amends_request_id": request["id"],
+        {"id": draft_id, "barn_id": request["barn_id"], "amends_request_id": request["id"],
          "local_status": "draft", "provider_envelope_id": None, "docusign_send.uncertain.0": {"$exists": False}},
-        {"$set": {"status": "voided", "local_status": "voided", "voided_at": now, "voided_by_user_id": user.get("id"),
-                  "voided_reason": "amendment_draft_voided", "updated_at": now}})
+        voiding)
     if voided.matched_count != 1:
         raise HTTPException(409, "This amendment's draft has been sent for signature, or a send of it may have "
                                  "reached DocuSign, so it isn't voided here. It ends through its envelope.")
-    record, _ = await _settle(db, request, record)
-    return record
+    return await _settle_after_void(db, request)
+
+
+async def _void_at_docusign(envelope_id: str) -> None:
+    from core import docusign_envelopes as envelopes
+    try:
+        outcome = await asyncio.to_thread(envelopes.void_envelope, os.environ, envelope_id,
+                                          reason="The barn withdrew this amendment before it was signed.")
+    except RuntimeError:
+        raise HTTPException(502, "DocuSign couldn't be reached, so this draft wasn't voided. Try again.")
+    if outcome != "voided":
+        raise HTTPException(409, "DocuSign says this envelope can no longer be voided: it may already be signed, "
+                                 "declined or voided there. Its status will arrive from DocuSign.")
+
+
+async def _settle_after_void(db, request: Dict[str, Any]) -> Dict[str, Any]:
+    """The void is committed, so it is answered as done (and audited) whatever the settle meets: a settle that loses a
+    revision race, or a database error, tries once more on a fresh read, then leaves the lapse to the next read."""
+    for _ in range(2):
+        try:
+            record, _ = await _settle(db, request, await record_for(db, request))
+            return record
+        except HTTPException as error:
+            if error.status_code != 409:
+                raise
+        except PyMongoError:
+            logger.warning("agreement amendment of %s: settle after a void failed; the next read settles it",
+                           request["id"])
+    return await record_for(db, request)
 
 
 async def propose(db, *, request: Dict[str, Any], user: Dict[str, Any], text_version_id: str, text_sha256: str,
                   effective_from: Any, effects: Any, today: Optional[str] = None) -> Dict[str, Any]:
     signed = _require_amendable(request)
+    if user.get("id") == request.get("subject_user_id"):
+        raise HTTPException(409, "You signed this agreement, so another manager proposes its changes.")
     if await _needs_guardian_today(db, request):
         raise HTTPException(422, MINOR_REFUSED)
-    await _require_newest(db, request, "proposal")
     row = await _text(db, request["barn_id"], str(text_version_id or ""))
     if not row or row.get("template_id") != request.get("template_id"):
         raise HTTPException(404, "That stored text of this agreement was not found.")
@@ -292,6 +346,8 @@ async def propose(db, *, request: Dict[str, Any], user: Dict[str, Any], text_ver
     if record:
         await ensure_drafts(db, request, record)
         record = await _settle_approvals(db, request, record)
+    # Checked once the record is settled: an amendment of this request signed meanwhile makes the proposal stale.
+    await _require_newest(db, request, "proposal")
     before = record or _baseline(request, signed)
     terms = {"before_text_version_id": signed["version_id"], "before_text_sha256": signed["sha256"],
              "text_version_id": row["id"], "text_version": row["version"], "text_sha256": row["sha256"],

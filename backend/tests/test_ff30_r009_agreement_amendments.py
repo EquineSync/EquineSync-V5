@@ -717,3 +717,173 @@ def test_a_send_and_a_void_of_the_same_draft_never_both_succeed(amend, ds):  # n
             assert draft["local_status"] == "voided" and draft["provider_envelope_id"] is None and len(ds.created) == 1
             assert rows[1]["status"] == "lapsed"
     amend(scenario)
+
+
+# --- A2: the lead's pre-switch-on list (#1998 comment 7714441179) ---------------------------------------------------
+
+def test_an_untimed_signature_after_a_timed_view_is_never_back_dated(amend):
+    # The completion webhook carried no status time: provider_status_changed_at keeps the view's time and only
+    # provider_event_at holds the signature's. Effective day 6, viewed day 8, signed day 22: it takes effect on day 22.
+    async def scenario(db, as_):
+        day = lambda n: (date.today() + timedelta(days=n)).isoformat()  # noqa: E731
+        assert (await propose(as_, db, effective_from=day(6))).status_code == 200
+        new_id = await approve(as_)
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {
+            "status": "completed", "local_status": "completed", "provider_envelope_id": "env-x",
+            "provider_status_changed_at": day(8) + "T10:00:00+00:00", "provider_status_changed_basis": "status_changed_at",
+            "provider_event_at": day(22) + "T15:00:00+00:00"}})
+        rows = (await (await as_("mgr")).get("/api/document-signatures/requests/req-1/amendments")).json()["versions"]
+        assert (rows[1]["effective_from"], rows[1]["effective_from_actual"]) == (day(6), day(22))
+    amend(scenario)
+
+
+def test_a_proposal_racing_the_amendments_signature_is_refused_as_stale(amend, monkeypatch):
+    # The approved amendment's draft is signed while a new proposal on the agreement it amends is being made: the
+    # proposal is refused once the record is settled, not saved on an agreement that is no longer the newest signed.
+    from core import agreement_amendments as amendments
+
+    async def scenario(db, as_):
+        # Taking effect today, so a later proposal may follow it once it is signed (the library refuses to replace an
+        # agreed change that hasn't taken effect yet).
+        assert (await propose(as_, db, effective_from=date.today().isoformat())).status_code == 200
+        second = await approve(as_)
+        real = amendments._settle
+
+        async def signed_meanwhile(db_, request_, record_):
+            if request_["id"] == "req-1":
+                await db_[REQUESTS].update_one({"id": second}, {"$set": {"status": "completed",
+                                                                         "local_status": "completed"}})
+            return await real(db_, request_, record_)
+        monkeypatch.setattr(amendments, "_settle", signed_meanwhile)
+        r = await propose(as_, db)
+        assert r.status_code == 409 and "stale" in r.text, r.text
+        record = await db["agreement_amendments"].find_one({"subject_id": "req-1"}, {"_id": 0})
+        assert [v["status"] for v in record["versions"]] == ["accepted", "accepted"]
+        assert (await (await as_("owner")).get(SIGNER)).status_code == 404
+    amend(scenario)
+
+
+@pytest.mark.parametrize("outcome", ["voided", "not_voidable", "unreachable"])
+def test_a_draft_in_provider_attention_is_voided_at_docusign_first(amend, monkeypatch, outcome):
+    # Its envelope exists and DocuSign may still report on it, so it is voided there before it is voided here.
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {
+            "status": "provider_attention", "local_status": "provider_attention", "provider_attention": True,
+            "provider_envelope_id": "env-x"}})
+        asked = []
+
+        def void(env, envelope_id, *, reason, timeout=15):
+            asked.append(envelope_id)
+            if outcome == "unreachable":
+                raise RuntimeError("docusign_void_failed")
+            return outcome
+        monkeypatch.setattr(envelopes, "void_envelope", void)
+        r = await (await as_("mgr")).post("/api/document-signatures/requests/req-1/amendments/2/void-draft")
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert asked == ["env-x"]
+        if outcome == "voided":
+            assert r.status_code == 200, r.text
+            assert draft["local_status"] == "voided" and [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"]
+            assert (await propose(as_, db)).status_code == 200   # the chain is open again
+        else:
+            assert r.status_code == (409 if outcome == "not_voidable" else 502), r.text
+            assert draft["local_status"] == "provider_attention"
+    amend(scenario)
+
+
+@pytest.mark.parametrize("failures, shown", [
+    (["conflict"], "lapsed"), (["database"], "lapsed"),
+    (["conflict", "conflict"], "accepted"),   # lapsed by the next read
+], ids=["lost-race", "database-error", "lost-twice"])
+def test_a_committed_void_is_answered_and_audited_even_if_its_settle_fails(amend, monkeypatch, failures, shown):
+    from fastapi import HTTPException
+    from pymongo.errors import PyMongoError
+    from core import agreement_lifecycle as al
+
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        real, left = al.save, list(failures)
+
+        async def fails_first(*args, **kwargs):
+            if left:
+                kind = left.pop(0)
+                if kind == "conflict":
+                    raise HTTPException(409, "This agreement changed. Reload it and try again.")
+                raise PyMongoError("write lost")
+            return await real(*args, **kwargs)
+        monkeypatch.setattr(al, "save", fails_first)
+        r = await (await as_("mgr")).post("/api/document-signatures/requests/req-1/amendments/2/void-draft")
+        assert r.status_code == 200, r.text
+        assert not left and [v["status"] for v in r.json()["versions"]] == ["accepted", shown]
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
+        assert await db.audit_log.count_documents({"action": "agreement_amendment.draft_voided"}) == 1
+        rows = (await (await as_("mgr")).get("/api/document-signatures/requests/req-1/amendments")).json()["versions"]
+        assert [v["status"] for v in rows] == ["accepted", "lapsed"]
+    amend(scenario)
+
+
+@pytest.mark.parametrize("carries", [{"boarding_term": {"start_date": "2027-01-01", "end_date": "2027-12-31"}},
+                                     {"leasee_grant_id": "lease-1"}], ids=["boarding-term", "lease"])
+def test_a_fixed_term_boarding_or_lease_agreement_is_not_amended_here(amend, carries):
+    async def scenario(db, as_):
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": carries})
+        r = await propose(as_, db)
+        assert r.status_code == 422, r.text
+        assert await db["agreement_amendments"].count_documents({}) == 0
+    amend(scenario)
+
+
+def test_the_sandbox_route_never_sends_an_amendments_draft(amend, monkeypatch):
+    # It sends the provider template, never the stored text approved, and skips the send route's checks.
+    import routes.document_signatures as documents
+    created = []
+    monkeypatch.setattr(documents, "create_docusign_sandbox_envelope",
+                        lambda **kw: created.append(kw) or {"provider_envelope_id": "env-sb", "provider_status": "created"})
+
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        await db.document_templates.update_one({"id": "tpl-1"}, {"$set": {"provider_template_id": "ptpl-1"}})
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/sandbox-envelope")
+        assert r.status_code == 422 and "amendment" in r.text, r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert not created and draft["local_status"] == "draft" and draft["provider_envelope_id"] is None
+    amend(scenario)
+
+
+def test_a_manager_who_signed_the_agreement_does_not_propose_its_amendment(amend):
+    async def scenario(db, as_):
+        await db.users.update_one({"id": "owner"}, {"$set": {"role": "barn_manager"}})
+        r = await propose(as_, db, who="owner")
+        assert r.status_code == 409 and "another manager" in r.text, r.text
+        assert await db["agreement_amendments"].count_documents({}) == 0
+        assert (await propose(as_, db)).status_code == 200   # another manager does
+    amend(scenario)
+
+
+def test_another_barns_manager_or_signer_reaches_nothing_here(amend):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        await db.users.insert_one(user("mgr-b", role="barn_manager", barn_id="barn-b"))
+        before = await db["agreement_amendments"].find_one({}, {"_id": 0})
+        other = await as_("mgr-b")
+        staff = "/api/document-signatures/requests/req-1/amendments"
+        assert (await other.get(staff)).status_code == 404
+        assert (await propose(as_, db, who="mgr-b")).status_code == 404
+        assert (await other.post(f"{staff}/2/withdraw")).status_code == 404
+        assert (await other.post(f"{staff}/2/void-draft")).status_code == 404
+        # The signer, now in another barn, reaches nothing of barn A's here either.
+        shown = (await (await as_("owner")).get(SIGNER)).json()
+        await db.users.update_one({"id": "owner"}, {"$set": {"barn_id": "barn-b"}})
+        moved = await as_("owner")
+        assert (await moved.get(SIGNER)).status_code == 404
+        decide = {"accept": True, "terms_hash": shown["terms_hash"]}
+        assert (await moved.post(f"{SIGNER}/2/decision", json=decide)).status_code == 404
+        assert await db["agreement_amendments"].find_one({}, {"_id": 0}) == before
+        assert await db[REQUESTS].count_documents({}) == 1
+    amend(scenario)

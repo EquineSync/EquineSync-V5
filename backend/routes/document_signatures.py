@@ -988,6 +988,9 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             raise HTTPException(status_code=409, detail="Document request already has a provider envelope")
         if doc.get("boarding_term") is not None:
             raise HTTPException(status_code=422, detail="Use Send for signature to include the offered boarding dates.")
+        if doc.get("amends_request_id"):   # FF-30-R009: this route sends the provider template, never the approved text
+            raise HTTPException(status_code=422, detail="Use Send for signature for an amendment's draft: it is sent "
+                                                        "only on the text its signer approved.")
         if doc.get("workflow_kind") != WORKFLOW_PROVIDER_SIGNATURE or doc.get("provider") != PROVIDER_DOCUSIGN:
             raise HTTPException(status_code=422, detail="Document request is not a DocuSign provider-signature workflow")
 
