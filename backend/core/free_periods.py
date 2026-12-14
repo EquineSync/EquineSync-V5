@@ -28,8 +28,10 @@ from typing import Any, Mapping, Optional
 logger = logging.getLogger(__name__)
 
 FIELD = "free_period_ends_at"
-# When an open-ended comp was first given on this record. An ended open-ended comp counts as money once collected
-# (R6); a free period later written over the same record keeps that, so giving one never takes it away.
+# An open-ended comp once given on this record: {"account_id": the account it was given on, "comped_at": when}. An
+# ended open-ended comp counts as money once collected (R6); a free period later written over the same record keeps
+# that, so giving one never takes it away. It counts only for that account (``open_ended_comp_counts``): a record that
+# moves to another account (core/barn_plan.py) takes the field along, never what it counted for.
 OPEN_ENDED_COMP = "open_ended_comp_given_at"
 NEVER_PAID = "never_paid"
 BARN_PLANS = frozenset({"starter_barn", "advanced_barn", "elite_barn"})
@@ -96,6 +98,17 @@ def in_force(row: Optional[Mapping[str, Any]], at: datetime) -> bool:
 def state(row: Mapping[str, Any], at: datetime) -> str:
     """``in_force`` while the row is active and its end is ahead; ``ended`` once either is no longer so."""
     return IN_FORCE if row.get("status") == "active" and in_force(row, at) else ENDED
+
+
+def open_ended_comp(account_id: str, comped_at: str) -> dict:
+    """What a free period given over an ended open-ended comp keeps of it (``OPEN_ENDED_COMP``)."""
+    return {"account_id": account_id, "comped_at": comped_at}
+
+
+def open_ended_comp_counts(row: Mapping[str, Any]) -> bool:
+    """Whether the row keeps an open-ended comp given on the account it is on now."""
+    kept = row.get(OPEN_ENDED_COMP)
+    return isinstance(kept, Mapping) and bool(kept.get("account_id")) and kept.get("account_id") == row.get("barn_id")
 
 
 def after_end(row: Mapping[str, Any]) -> str:

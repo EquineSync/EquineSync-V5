@@ -17,7 +17,9 @@ What each path is, and where it asks:
 routes/billing_responsibilities.py and routes/service_provider_payments.py ask ``payment_required`` itself, which the
 first three paths answer.
 
-Each test imports core.free_periods itself, so a missing module fails it by name rather than stopping collection.
+The clock is pinned in each test's body (``_pin``), not by a fixture, so a pinning that fails fails the test rather
+than erroring its set-up. The module itself imports core.paywall_gate, which imports core.free_periods: without it,
+collection stops.
 """
 from __future__ import annotations
 
@@ -198,6 +200,12 @@ def test_a_barn_owner_creates_their_barn_during_a_free_period_and_it_keeps_its_e
     # Its history follows it under the new id.
     status, read = _office(client, "GET", f"/api/admin/billing/free-periods/{moved['id']}")
     assert status == 200 and [h["action"] for h in read["history"]] == ["free_period.grant"], read
+    # What is recorded under the old id after the move belongs to whatever has that id now, not to this one.
+    db.billing_actions.insert_one({"id": "billing_action_after_the_move", "action": "free_period.grant",
+                                   "tier": "platform", "subscription_id": given["id"],
+                                   "created_at": datetime.now(timezone.utc).isoformat()})
+    status, read = _office(client, "GET", f"/api/admin/billing/free-periods/{moved['id']}")
+    assert status == 200 and [h["action"] for h in read["history"]] == ["free_period.grant"], read
     manager = _joins(db, barn_id, "barn_manager")
     clock.at = END - SECOND
     assert _let_in(client, headers) and _let_in(client, manager)
@@ -207,6 +215,33 @@ def test_a_barn_owner_creates_their_barn_during_a_free_period_and_it_keeps_its_e
     assert _refused(client, headers) and _refused(client, manager)
     # Staff and members are not read by the barn rule, before or after.
     assert _let_in(client, _joins(db, barn_id, "groom"))
+
+
+def test_an_earlier_comp_on_their_own_account_does_not_follow_the_free_period_to_their_barn(
+        client, isolated_app_database, monkeypatch):
+    """An open-ended comp on the barn owner's own account, ended, counts there as money once collected. The free
+    period given on that record afterwards keeps that for their account only: when it moves to the barn they create,
+    the barn has never paid once the free period's end has passed."""
+    clock = _pin(monkeypatch)
+    db = isolated_app_database
+    _switch(monkeypatch)
+    user, headers = _signup(client, role="barn_owner", tier="starter_barn")
+    workspace = personal_workspace_id(user)
+    db.subscriptions.insert_one({"id": f"comp_{workspace}", "barn_id": workspace, "owner_user_id": user["id"],
+                                 "plan_tier_code": "advanced_barn", "status": "canceled", "billing_provider": "comped",
+                                 "amount_cents": 0, "comped_at": "2026-11-01T00:00:00+00:00",
+                                 "canceled_at": "2026-11-20T00:00:00+00:00"})
+    given = _give(client, plan_tier_code="advanced_barn", user_id=user["id"])
+    assert given["id"] == f"comp_{workspace}"
+    clock.at = END - timedelta(days=1)
+    made = client.post("/api/barn-access/create", json=BARN, headers=headers)
+    assert made.status_code == 201, made.text
+    barn_id = made.json()["barn"]["id"]
+    assert db.subscriptions.find_one({"barn_id": barn_id})["moved_from_row_id"] == given["id"]
+    clock.at = END - SECOND
+    assert _let_in(client, headers)
+    clock.at = END + SECOND
+    assert _refused(client, headers)
 
 
 # --- a barn made by sign-up, the free period given to the barn ------------------------------------------------------

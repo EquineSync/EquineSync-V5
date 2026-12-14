@@ -3243,11 +3243,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if current and current.get("status") == "active" and free_periods.is_free_period(current):
             # A free period not ended is the workspace's plan until its end: a comp written over it would drop the end
             # and make it open-ended (core/free_periods.py). End it first; one that has ended may be comped over.
+            # Switched off, the free-period routes answer 404, and this comp route's /end ends any comp row.
+            ends_by = ("free-periods" if finance_features.enabled(finance_features.FREE_PERIOD) else "comps")
             raise HTTPException(409, {
                 "code": "comp_would_replace_free_period",
                 "message": f"This workspace has a free period ({current.get('plan_tier_code')}, ending "
                            f"{current.get(free_periods.FIELD)}). End it first, with "
-                           f"POST /api/admin/billing/free-periods/{current['id']}/end, then comp the plan.",
+                           f"POST /api/admin/billing/{ends_by}/{current['id']}/end, then comp the plan.",
             })
         if (current and current.get("status") == "active" and current.get("plan_tier_code") == tier
                 and (target["barn"] or {}).get("subscription_id") == current["id"]):
@@ -3357,6 +3359,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         they create."""
         if tier not in free_periods.BARN_PLANS or not user_id:
             target = await comped_plans.workspace_for(db, tier=tier, user_id=user_id, barn_id=barn_id)
+            from core.billing_workspace import is_personal_row
+            if tier in free_periods.BARN_PLANS and is_personal_row({"id": target["barn_id"], **(target["barn"] or {})}):
+                # A person's own account takes a barn plan only by user_id, under the rules below.
+                _refuse(422, "free_period_target",
+                        "barn_id names a person's own account, not a barn. A barn plan goes to a person only by "
+                        "user_id, while they are a barn owner with no barn yet.")
             from core.paywall_gate import checkout_refuses_tier
             if target.get("person") and checkout_refuses_tier(target["person"], tier):
                 # As Checkout refuses it: an account the paywall gate covers is sold only its own family's plans, and
@@ -3450,8 +3458,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row.update({free_periods.FIELD: ends_at, "current_period_end": ends_at})
         if current and not free_periods.is_free_period(current):
             # An open-ended comp on this record, ended: it counts as money once collected (R6), and this free period
-            # keeps that (core/free_periods.OPEN_ENDED_COMP). A later free period keeps it too: nothing unsets it.
-            row[free_periods.OPEN_ENDED_COMP] = current.get("comped_at") or current.get("created_at") or now
+            # keeps that for this account (core/free_periods.OPEN_ENDED_COMP). A later free period keeps it too:
+            # nothing unsets it.
+            row[free_periods.OPEN_ENDED_COMP] = free_periods.open_ended_comp(
+                target["barn_id"], current.get("comped_at") or current.get("created_at") or now)
         async with audit.required_action(
             action="admin.billing.free_period.grant", user=user, request=request, resource_type="subscription",
             resource_id=row["id"],
@@ -3553,7 +3563,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "ends_at": row.get(free_periods.FIELD), "reason": body.reason},
         ) as act:
             act.effect_started()
-            ended = await comped_plans.apply_end(db, row=row, admin=user, reason=body.reason, now=now)
+            ended = await comped_plans.apply_end(db, row=row, admin=user, reason=body.reason, now=now,
+                                                 only_if_active=True)
+            if ended is None:
+                # Ended, or moved to its holder's new barn under a new id, between the read and the write.
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(reason_code="free_period_changed")
+                return JSONResponse(status_code=409, content={"detail": {
+                    "code": "free_period_changed",
+                    "message": "This free period changed while it was being ended; read it again and retry."}})
             entry = _ledger("free_period.end", row, previous=row.get(free_periods.FIELD),
                             ends_at=row.get(free_periods.FIELD), reason=body.reason, act=act, user=user, now=now)
             await db.billing_actions.insert_one(dict(entry))

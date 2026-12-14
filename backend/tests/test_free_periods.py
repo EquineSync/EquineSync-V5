@@ -166,6 +166,21 @@ def test_an_end_that_cannot_be_read_is_read_as_over():
     assert fp().in_force({"free_period_ends_at": 20270301}, NOW) is False
 
 
+@pytest.mark.parametrize("row,counts", [
+    ({"barn_id": "a", "open_ended_comp_given_at": {"account_id": "a", "comped_at": "2026-11-01"}}, True),
+    ({"barn_id": "b", "open_ended_comp_given_at": {"account_id": "a", "comped_at": "2026-11-01"}}, False),
+    ({"open_ended_comp_given_at": {"comped_at": "2026-11-01"}}, False),
+    ({"barn_id": None, "open_ended_comp_given_at": {"account_id": None}}, False),
+    ({"barn_id": "", "open_ended_comp_given_at": {"account_id": ""}}, False),
+    ({"barn_id": "a", "open_ended_comp_given_at": "2026-11-01"}, False),
+    ({"barn_id": "a"}, False),
+], ids=["its_own_account", "another_account", "no_account_on_a_row_without_one", "none_and_none", "empty_and_empty",
+        "a_bare_date", "nothing_kept"])
+def test_an_open_ended_comp_counts_only_on_the_account_it_names(row, counts):
+    assert fp().open_ended_comp_counts(row) is counts
+    assert fp().open_ended_comp("a", "2026-11-01") == {"account_id": "a", "comped_at": "2026-11-01"}
+
+
 def test_after_the_end_the_account_is_read_as_one_that_never_paid():
     assert fp().after_end({"free_period_ends_at": stored(END)}) == fp().NEVER_PAID == "never_paid"
 
@@ -287,6 +302,26 @@ def test_a_barn_plan_goes_to_a_person_only_while_they_are_a_barn_owner_with_no_b
         r = await grant(api, plan_tier_code="starter_barn", user_id=who["id"])
         assert r.status_code == 422 and code(r) == "free_period_target", r.text
         assert await db.subscriptions.count_documents({}) == 0
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("row", [
+    {"id": personal_workspace_id(BARN_OWNER), "owner_user_id": BARN_OWNER["id"]},
+    {"id": personal_workspace_id(BARN_OWNER_IN_A_BARN), "owner_user_id": BARN_OWNER_IN_A_BARN["id"]},
+    {"id": personal_workspace_id(TRAINER), "owner_user_id": TRAINER["id"]},
+    {"id": "solo-1", "billing_scope": "standalone_individual_owner", "owner_user_id": OWNER["id"]},
+    {"id": "solo-2", "account_type": "individual_owner", "owner_user_id": OWNER["id"]},
+], ids=["a_barn_owner_with_no_barn_yet", "a_barn_owner_in_a_barn", "a_trainer", "by_its_billing_scope",
+        "by_its_account_type"])
+def test_a_barn_plan_by_barn_id_goes_only_to_a_barn_not_to_a_persons_own_account(on_mongo, row):
+    """A person's own account (billing_workspace.is_personal_row) takes a barn plan only by user_id, under the rules
+    above; named by barn_id it is refused, so those rules are not stepped around."""
+    async def scenario(db, api):
+        await db.barns.insert_one(dict(row))
+        r = await grant(api, plan_tier_code="starter_barn", barn_id=row["id"])
+        assert r.status_code == 422 and code(r) == "free_period_target", r.text
+        assert "user_id" in r.json()["detail"]["message"]
+        assert await db.subscriptions.count_documents({}) == 0 and await db.billing_actions.count_documents({}) == 0
     on_mongo(scenario)
 
 
@@ -670,6 +705,33 @@ def test_ending_a_free_period_cancels_it_and_releases_the_barn(on_mongo):
     on_mongo(scenario)
 
 
+@pytest.mark.parametrize("meanwhile", ["moved", "ended"])
+def test_an_end_that_finds_its_free_period_moved_or_ended_meanwhile_is_refused(on_mongo, monkeypatch, meanwhile):
+    """The end writes only over the row it read, still active under its id: one that moved to its holder's new barn
+    (core/barn_plan.py: a new id) or was ended between the read and the write is not answered as ended here. 409
+    free_period_changed, recorded refused, and no end in its history."""
+    async def scenario(db, api):
+        from core import comped_plans
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        real = comped_plans.apply_end
+
+        async def a_write_lands_meanwhile(db_, **kwargs):
+            change = ({"id": "comp_new-barn", "barn_id": "new-barn", "moved_from_row_id": "comp_facility"}
+                      if meanwhile == "moved" else {"status": "canceled"})
+            await db.subscriptions.update_one({"id": "comp_facility"}, {"$set": change})
+            return await real(db_, **kwargs)
+        monkeypatch.setattr(comped_plans, "apply_end", a_write_lands_meanwhile)
+        r = await end(api, "comp_facility")
+        assert r.status_code == 409 and code(r) == "free_period_changed", r.text
+        if meanwhile == "moved":
+            moved = await db.subscriptions.find_one({"id": "comp_new-barn"})
+            assert (moved["status"], moved.get("canceled_at")) == ("active", None)
+        assert await db.billing_actions.count_documents({"action": "free_period.end"}) == 0
+        outcome = await db.audit_log.find_one({"action": "admin.billing.free_period.end", "metadata.phase": "outcome"})
+        assert outcome["outcome"] == "refused" and outcome["metadata"]["reason_code"] == "free_period_changed"
+    on_mongo(scenario)
+
+
 # --- reads: one free period and its history, and the list --------------------------------------------------------
 
 def test_a_free_period_is_read_with_its_history_oldest_first(on_mongo):
@@ -808,9 +870,11 @@ def test_a_cursor_names_its_end_as_an_instant_however_it_is_written(on_mongo, wr
 
 
 @pytest.mark.parametrize("params", [{"state": "active"}, {"cursor": "nonsense"}, {"cursor": "2027-03-01|"},
+                                    {"cursor": "nonsense|comp_b-a"}, {"cursor": "2027-03-01|comp_b-a"},
                                     {"cursor": END_TEXT}, {"cursor": END_TEXT + "|"}, {"limit": 0}, {"limit": 201}],
-                         ids=["state", "cursor_nonsense", "cursor_with_a_date", "cursor_without_an_id",
-                              "cursor_with_an_empty_id", "limit_0", "limit_201"])
+                         ids=["state", "cursor_nonsense", "cursor_with_a_date", "cursor_nonsense_with_an_id",
+                              "cursor_with_a_date_and_an_id", "cursor_without_an_id", "cursor_with_an_empty_id",
+                              "limit_0", "limit_201"])
 def test_a_list_asked_for_what_it_does_not_have_is_refused(on_mongo, params):
     async def scenario(db, api):
         r = await api.get(GRANT, params=params)
@@ -913,8 +977,47 @@ def test_a_free_period_keeps_what_an_earlier_open_ended_comp_counted_for(on_mong
         assert (await end(api, "comp_facility")).status_code == 200
         r = await grant(api, plan_tier_code="elite_barn", barn_id="facility", ends_at="2027-09-01T00:00:00Z")
         assert r.status_code == 200, r.text
-        assert (await db.subscriptions.find_one({"id": "comp_facility"}))[fp().OPEN_ENDED_COMP] == comped_at
+        assert (await db.subscriptions.find_one({"id": "comp_facility"}))[fp().OPEN_ENDED_COMP] == {
+            "account_id": "facility", "comped_at": comped_at}
         api.clock.at = datetime(2027, 9, 1, tzinfo=timezone.utc)
+        assert await paywall_gate._ever_paid(db, "facility") is True
+    on_mongo(scenario)
+
+
+def test_what_an_earlier_open_ended_comp_counted_for_stays_with_the_account_it_was_given_on(on_mongo):
+    """The record names the account the open-ended comp was given on. A free period on that record that moves to
+    another account (core/barn_plan.py's move: a new id and barn_id, every other field kept) does not take it along:
+    the account it moves to has never paid, once the free period's end has passed."""
+    async def scenario(db, api):
+        from core import paywall_gate
+        assert (await give_comp(api)).status_code == 200
+        assert (await api.post("/api/admin/billing/comps/comp_facility/end",
+                               json={"reason": "Pilot finished, back to free"})).status_code == 200
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        await db.subscriptions.update_one({"id": "comp_facility"}, {"$set": {
+            "barn_id": "elsewhere", "id": "comp_elsewhere", "moved_from_row_id": "comp_facility"}})
+        await db.barns.insert_one({"id": "elsewhere", "name": "Elsewhere", "subscription_id": "comp_elsewhere"})
+        api.clock.at = END - SECOND
+        assert await paywall_gate.workspace_has_paid(db, "elsewhere") is True
+        api.clock.at = END + SECOND
+        assert await paywall_gate._ever_paid(db, "elsewhere") is False
+        assert await paywall_gate.workspace_has_paid(db, "elsewhere") is False
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("evidence", [
+    "2026-11-01T00:00:00+00:00", {"comped_at": "2026-11-01T00:00:00+00:00"},
+    {"account_id": "", "comped_at": "2026-11-01T00:00:00+00:00"}, {"account_id": "elsewhere"}],
+    ids=["a_bare_date", "no_account", "an_empty_account", "another_account"])
+def test_an_open_ended_comps_count_is_kept_only_where_it_names_the_rows_own_account(on_mongo, evidence):
+    async def scenario(db, api):
+        from core import paywall_gate
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        await db.subscriptions.update_one({"id": "comp_facility"}, {"$set": {fp().OPEN_ENDED_COMP: evidence}})
+        api.clock.at = END + SECOND
+        assert await paywall_gate._ever_paid(db, "facility") is False
+        await db.subscriptions.update_one({"id": "comp_facility"}, {"$set": {
+            fp().OPEN_ENDED_COMP: {"account_id": "facility", "comped_at": "2026-11-01T00:00:00+00:00"}}})
         assert await paywall_gate._ever_paid(db, "facility") is True
     on_mongo(scenario)
 
@@ -945,6 +1048,22 @@ def test_a_comp_is_refused_over_a_free_period_that_has_not_been_ended(on_mongo):
             assert r.status_code == 409 and code(r) == "comp_would_replace_free_period", r.text
             assert "/api/admin/billing/free-periods/comp_facility/end" in r.json()["detail"]["message"]
         assert await db.subscriptions.find_one({"id": "comp_facility"}, {"_id": 0}) == before
+    on_mongo(scenario)
+
+
+def test_with_the_switch_off_a_comp_refused_over_a_free_period_names_the_route_that_still_ends_it(
+        on_mongo, monkeypatch):
+    """Switched off, the free-period routes answer 404, so the refusal names the comp route, which ends any comp row."""
+    async def scenario(db, api):
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+        r = await give_comp(api, "starter_barn")
+        assert r.status_code == 409 and code(r) == "comp_would_replace_free_period", r.text
+        message = r.json()["detail"]["message"]
+        assert "POST /api/admin/billing/comps/comp_facility/end" in message and "free-periods" not in message
+        assert (await api.post("/api/admin/billing/comps/comp_facility/end",
+                               json={"reason": "Ended through the comp route"})).status_code == 200
+        assert (await give_comp(api, "starter_barn")).status_code == 200
     on_mongo(scenario)
 
 

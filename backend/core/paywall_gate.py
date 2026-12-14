@@ -350,11 +350,12 @@ async def _ever_paid(db, workspace_id: str) -> bool:
     # A comp counts, in force or ended, as it always has. A free period (a comp with an end) counts only if what an
     # account is after one says so (core/free_periods.after_end: "never paid", so it does not): money is never
     # collected for one, and in force it is read above, from the pointer. A free period given on the record of an
-    # open-ended comp that had ended keeps what that comp counted for (free_periods.OPEN_ENDED_COMP).
+    # open-ended comp that had ended keeps what that comp counted for, on the account it was given on only
+    # (free_periods.open_ended_comp_counts).
     comps = await db.subscriptions.find(
         {"barn_id": workspace_id, "billing_provider": COMP_PROVIDER, "plan_tier_code": {"$nin": sorted(FREE_PLANS)}},
-        {"_id": 0, free_periods.FIELD: 1, free_periods.OPEN_ENDED_COMP: 1}).to_list(length=_SCAN)
-    return any(not free_periods.is_free_period(row) or bool(row.get(free_periods.OPEN_ENDED_COMP))
+        {"_id": 0, "barn_id": 1, free_periods.FIELD: 1, free_periods.OPEN_ENDED_COMP: 1}).to_list(length=_SCAN)
+    return any(not free_periods.is_free_period(row) or free_periods.open_ended_comp_counts(row)
                or free_periods.after_end(row) != free_periods.NEVER_PAID for row in comps)
 
 
