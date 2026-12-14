@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -7,8 +8,9 @@ from pymongo.errors import AutoReconnect
 from core import acknowledgement_receipts as ack
 
 
-@pytest.mark.asyncio
-async def test_retell_reports_when_notice_succeeded_but_marker_write_failed(monkeypatch):
+# The repo runs no async test plugin (backend/requirements-dev.txt pins pytest alone), so the scenario runs with
+# asyncio.run, as the repo's other tests do; its assertions are as written.
+def test_retell_reports_when_notice_succeeded_but_marker_write_failed(monkeypatch):
     request = {
         "id": "synthetic-offer",
         "barn_id": "synthetic-barn",
@@ -23,13 +25,16 @@ async def test_retell_reports_when_notice_succeeded_but_marker_write_failed(monk
     monkeypatch.setattr(ack, "_cannot_answer", AsyncMock(return_value=None))
     monkeypatch.setattr(ack, "_tell", deliver_notice)
 
-    with pytest.raises(ack.Refused) as refusal:
+    async def scenario():
         await ack.retell(
             {"document_requests": requests},
             collection="document_requests",
             request=request,
             reader_roles=("horse_owner",),
         )
+
+    with pytest.raises(ack.Refused) as refusal:
+        asyncio.run(scenario())
 
     assert refusal.value.status == 503
     assert refusal.value.code == "acknowledgement_told_not_recorded"
