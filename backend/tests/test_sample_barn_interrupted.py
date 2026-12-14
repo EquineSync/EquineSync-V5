@@ -14,6 +14,7 @@ test database:
 5. The record is put back as it was after step 3, and a second tagged barn naming the same maker as its creator is
    added: the rows no longer say which barn the maker made. A run, and a refresh on its own, each stop before
    anything is removed or written.
+6. ``teardown --all`` then removes every tagged row.
 
 The seed never changes a setting, writes a plan or a comp, or signs in as a platform administrator; every comp is
 the test's. Expectations about people are read from the cast fixture. No person, horse or barn is named in a test
@@ -135,6 +136,10 @@ def interrupted(app_client, mongo_client):
                 except Exception as other:          # any other end is a failure of the test below
                     seen.ambiguous[what] = other
                 seen.ambiguous[f"{what} left"] = teardown.snapshot(database)
+
+            # 6. Everything the seed tagged is removed.
+            running.remove(database, env, everything=True)
+            seen.left_tagged = teardown.count_tagged(database)
             seen.env = env
             yield seen
         finally:
@@ -175,16 +180,23 @@ def test_the_barn_its_membership_and_its_plan_are_kept_as_the_app_wrote_them(int
 
 
 def _naming(rows, values):
-    return [row for row in rows if any(row.get(field) in values for field in ("barn_id", "account_id", "user_id"))]
+    return [row for row in rows
+            if any(row.get(field) in values for field in ("barn_id", "account_id", "user_id", "owner_user_id"))]
 
 
 def test_no_untagged_row_of_the_first_barns_plan_or_comp_was_touched(interrupted):
-    """The refresh that recorded the first barn changed none of its plan's or comp's untagged rows. (The next run
-    then made the second barn the ordinary way, and the app moved that maker's plan onto it, as at any creation.)"""
+    """The refresh that recorded the first barn changed none of the untagged rows of its plan or of its maker's
+    comp: those naming the barn, and those naming the maker (by ``owner_user_id`` too, on the maker's own
+    workspace). (The next run then made the second barn the ordinary way, and the app moved that maker's plan onto
+    it, as at any creation, so the second maker's rows are not compared.)"""
     first = {interrupted.lost.barn_id, interrupted.lost.maker.user_id}
     before, after = interrupted.lost.untagged, interrupted.after.untagged
+    compared = ("subscriptions", "account_subscriptions", "account_usage_limits", "billing_actions")
     assert _naming(before.get("subscriptions", []), first), "the first barn's comp is there to compare"
-    for name in ("subscriptions", "account_subscriptions", "account_usage_limits", "billing_actions"):
+    assert [name for name in compared for row in before.get(name, [])
+            if row.get("owner_user_id") == interrupted.lost.maker.user_id
+            and row.get("barn_id") != interrupted.lost.barn_id], "and the maker's own comp rows"
+    for name in compared:
         assert _naming(after.get(name, []), first) == _naming(before.get(name, []), first), name
 
 
@@ -205,3 +217,7 @@ def test_what_the_stop_says_names_the_slot_and_what_to_do_and_no_value(interrupt
               *(person.email for person in interrupted.cast.sign_ins())}
     assert not [value for value in values if value and value in said]
     assert database.name not in said
+
+
+def test_teardown_all_then_removes_every_tagged_row(interrupted):
+    assert interrupted.left_tagged == {}

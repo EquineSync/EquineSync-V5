@@ -51,6 +51,13 @@ having written nothing else: it names, by slot and role, the barn makers who wai
 for a plan, and exits with status 3. Once a platform administrator has given
 each a plan, the same command signs them in and carries on.
 
+A run can stop after the app made a barn and before the seed recorded it.
+``seed`` and ``teardown`` then record that barn and keep it, where the barn
+maker's account and one tagged barn agree on it; ``teardown --dry-run`` and
+``status`` only count it as kept. Where they do not agree, each of the four
+stops before removing or writing anything, names the slot and how many barns
+name the account as their creator, and exits with status 1.
+
 Run it with the same feature switches the target service runs with: a pack
 whose switch is off here is not built, and is reported as a gap.
 """

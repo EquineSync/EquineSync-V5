@@ -9,8 +9,10 @@ barn, and the barn's row carries its tier and entitlements. So a refresh (the re
 the maker in and carries on in that barn; it neither signs the maker up again nor creates the barn again.
 
 The seed records each barn maker it signs up in a row of its own (``COLLECTION``, one a slot, tagged): the account's
-id, and the barn's once it is made. That record says what is kept, and nothing else does. ``keep_set`` is the whole
-of the exception: the tagged rows a refresh leaves. ``teardown --all`` removes them too; the untagged rows a comp
+id, and the barn's once it is made. That record says what is kept. A barn the app made and the seed did not record
+(the run stopped between the two) is found from the app's own rows and recorded before anything is removed
+(``recover``); a dry run or ``status`` only finds it, and keeps what it found. ``keep_set`` is the whole of the
+exception: the tagged rows a refresh leaves. ``teardown --all`` removes them too; the untagged rows a comp
 wrote are never removed (``teardown.PLAN_COLLECTIONS``).
 
 Plain (blocking) database calls on the seed's own collection; nothing here imports from the app.
@@ -72,8 +74,9 @@ class Unverified(RuntimeError):
                 "that barn and keeps it, but only where the maker's account and one tagged barn agree on it. Here "
                 "they do not, so nothing was removed or written.",
                 "Look at that account and at the barns that name it as their creator. To start again from new barn "
-                "makers, run teardown --all: it removes every tagged row, those barns among them, and where payment "
-                "comes before access each barn maker then needs a new plan."]
+                "makers, run teardown --all: it removes every tagged row, and where payment comes before access each "
+                "barn maker then needs a new plan. A barn without the tag is not the seed's, and no teardown removes "
+                "it."]
 
 
 def makers(database) -> Dict[str, Maker]:
@@ -102,19 +105,21 @@ def recover(database, *, write: bool = True) -> Dict[str, Maker]:
     found (without it, as a dry run reads).
 
     A run can stop after the app made a barn and before the seed recorded it: the reply to the creation was lost,
-    or the record's write was. The app made the barn in one transaction (``core/barn_joining.create_own_barn``),
-    which moved the account into it and named the account as the barn's creator, and the barn's plan and the
-    maker's membership came with it. Removing that barn would leave the account in a barn that is gone, and the
-    next run could not create one again (the app answers that the account already belongs to a barn).
+    or the record's write was. The app commits the barn in one transaction (``core/barn_joining.create_own_barn``):
+    the account's move into it, the barn's row naming the account as its creator, and the move of a plan the
+    account held onto it. The maker's membership, the barn's plan rows (``PLAN_ROWS``) and the audit of the plan's
+    move are written just after that commit. Whatever of these the app wrote is kept with the barn. Removing that
+    barn would leave the account in a barn that is gone, and the next run could not create one again (the app
+    answers that the account already belongs to a barn).
 
     So for each barn maker recorded without a barn, the barn is found from the app's own rows, and only where they
     agree: the account is in a barn (``IN_A_BARN``), exactly one barn names it as its creator (``CREATED_BY``, with
-    the tag or without), that barn is the one the account names, it carries the tag, and the other barn maker's
-    record does not name it. A maker whose account is in its own workspace with no barn naming it (a creation the
-    app refused until there is a plan, or never tried) is left as it is. Where the rows disagree, ``Unverified`` is
+    the tag or without), that barn is the one the account names, it carries the tag, and no other slot keeps it. A
+    maker whose account is not in a barn with no barn naming it (a creation the app refused until there is a plan,
+    or never tried) is left as it is. Where the rows disagree, ``Unverified`` is
     raised before anything is written, and the caller removes nothing."""
     found = makers(database)
-    taken = {maker.barn_id for maker in found.values() if maker.barn_id}
+    taken = {maker.barn_id: maker.slot for maker in found.values() if maker.barn_id}
     recovered: List[str] = []
     for slot in sorted(found):
         maker = found[slot]
@@ -126,8 +131,8 @@ def recover(database, *, write: bool = True) -> Dict[str, Maker]:
         if not in_a_barn and not naming:
             continue
         if not in_a_barn:
-            raise Unverified(slot, "the account is in its own workspace while a barn names it as its creator",
-                             len(naming))
+            raise Unverified(slot, "the account's row does not show it in a barn while a barn names it as its "
+                                   "creator", len(naming))
         if not naming:
             raise Unverified(slot, "the account is in a barn while no barn names it as its creator", 0)
         if len(naming) > 1:
@@ -138,9 +143,10 @@ def recover(database, *, write: bool = True) -> Dict[str, Maker]:
         if not database.barns.count_documents({**TAG_FILTER, "id": barn_id}):
             raise Unverified(slot, "the barn naming the account as its creator does not carry the tag", 1)
         if barn_id in taken:
-            raise Unverified(slot, "the barn naming the account as its creator is the other barn maker's", 1)
+            raise Unverified(slot, f"the barn naming the account as its creator is already kept as the "
+                                   f"{taken[barn_id]} barn", 1)
         found[slot] = Maker(slot, maker.user_id, barn_id)
-        taken.add(barn_id)
+        taken[barn_id] = slot
         recovered.append(slot)
     if write:   # only once every maker agrees: a stop above has written nothing
         for slot in recovered:

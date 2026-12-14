@@ -930,6 +930,17 @@ def _barn_recorded_for_the_other_slot(database):
     kept.record_barn(database, "second", BARN)
 
 
+def _account_gone(database):
+    database.users.delete_one({"id": MAKER})
+
+
+def _account_without_a_workspace(database):
+    database.users.update_one({"id": MAKER}, {"$unset": {"workspace": ""}})
+
+
+#: What the stop says where the account's row does not show it in a barn: it is in its own workspace, it has no
+#: row, or its row names no workspace.
+NOT_IN_A_BARN = "the account's row does not show it in a barn while a barn names it as its creator"
 #: Each way the rows can disagree, with what the stop says disagrees and how many barns name the maker as creator.
 AMBIGUOUS = {
     "a second tagged barn names the maker as its creator": (
@@ -939,15 +950,17 @@ AMBIGUOUS = {
     "the barn the account names was created by another account": (
         _barn_names_another_creator, "the account is in a barn while no barn names it as its creator", 0),
     "the account is in its own workspace and a tagged barn names it as creator": (
-        _account_in_its_own_workspace, "the account is in its own workspace while a barn names it as its creator",
-        1),
+        _account_in_its_own_workspace, NOT_IN_A_BARN, 1),
+    "the account has no row and a tagged barn names it as creator": (_account_gone, NOT_IN_A_BARN, 1),
+    "the account's row names no workspace and a tagged barn names it as creator": (
+        _account_without_a_workspace, NOT_IN_A_BARN, 1),
     "the barn naming the maker as creator is not tagged": (
         _barn_without_the_tag, "the barn naming the account as its creator does not carry the tag", 1),
     "the account names a barn that has no row": (
         _barn_gone, "the account is in a barn while no barn names it as its creator", 0),
     "the barn is the other slot's recorded barn": (
-        _barn_recorded_for_the_other_slot, "the barn naming the account as its creator is the other barn maker's",
-        1),
+        _barn_recorded_for_the_other_slot,
+        "the barn naming the account as its creator is already kept as the second barn", 1),
 }
 
 
@@ -992,3 +1005,29 @@ def test_a_refresh_records_no_barn_until_every_barn_maker_agrees(mongo_db):
         assert teardown.snapshot(mongo_db) == before, "nothing is removed or written"
     assert kept.makers(mongo_db) == {"first": kept.Maker("first", MAKER, None),
                                      "second": kept.Maker("second", "user_second", None)}
+
+
+def test_a_refresh_records_both_barns_where_both_barn_makers_agree(mongo_db):
+    """Both barn makers' barns were made and neither recorded: the refresh records each against its own slot and
+    keeps both."""
+    _made_not_recorded(mongo_db)
+    _made_not_recorded(mongo_db, "second", "user_second", "barn_second")
+    removed = teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert kept.makers(mongo_db) == {"first": kept.Maker("first", MAKER, BARN),
+                                     "second": kept.Maker("second", "user_second", "barn_second")}
+    assert removed["rows"] == {} and removed["kept"]["barns"] == 2
+    assert sorted(row["id"] for row in mongo_db.barns.find(tags.TAG_FILTER)) == sorted([BARN, "barn_second"])
+
+
+def test_where_both_slots_record_one_account_a_refresh_stops_on_the_second_and_changes_nothing(mongo_db):
+    """Both slots name the same account, and one barn names it as its creator: the first slot takes that barn, and
+    the second stops on it, saying which slot keeps it."""
+    _made_not_recorded(mongo_db)
+    kept.record_account(mongo_db, "second", MAKER)
+    before = teardown.snapshot(mongo_db)
+    for dry_run in (True, False):
+        with pytest.raises(kept.Unverified) as stopped:
+            teardown.teardown(mongo_db, delete_file=lambda key: None, dry_run=dry_run)
+        assert (stopped.value.slot, stopped.value.what, stopped.value.count) == (
+            "second", "the barn naming the account as its creator is already kept as the first barn", 1)
+        assert teardown.snapshot(mongo_db) == before, "nothing is removed or written"

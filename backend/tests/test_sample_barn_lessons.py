@@ -552,8 +552,9 @@ def test_no_lesson_and_no_group_lesson_falls_on_a_day_of_the_show(seeded):
     assert weekly and grouped, "weekly lessons and a group date"
     assert not days & (weekly | grouped), "neither a weekly lesson nor the group date is on a day of the show"
     assert seeded.first.group_weekday not in {day.weekday() for day in days}
-    # Only the weekly sequence ends before the show. The group date is booked from the day the run is made
-    # (``_days_on_from_today``), not from the anchor, so it can come after the show.
+    # Only the weekly sequence ends before the show. The group date is the app's next date for the opening's
+    # weekday, by the app's own clock (``group._next_date``), not a day counted from the anchor, so it can come
+    # after the show.
     assert max(weekly) < start, "the show comes after the last weekly lesson"
 
 

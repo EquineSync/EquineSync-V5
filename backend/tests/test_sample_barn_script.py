@@ -605,8 +605,8 @@ def test_the_scripts_teardown_records_and_keeps_a_barn_made_and_not_recorded_and
 
 def test_where_the_rows_do_not_agree_which_barn_a_maker_made_status_and_teardown_stop_and_change_nothing(
         run_script, mongo_db):
-    """Two tagged barns name the maker as their creator: status, the teardown and its dry run stop, say which slot
-    and what to do, print no value and change nothing. ``teardown --all`` removes as always."""
+    """Two tagged barns name the maker as their creator: the seed, status, the teardown and its dry run stop, say
+    which slot and what to do, print no value and change nothing. ``teardown --all`` removes as always."""
     from scripts import seed_sample_barn
     from scripts.sample_barn import kept
 
@@ -615,8 +615,8 @@ def test_where_the_rows_do_not_agree_which_barn_a_maker_made_status_and_teardown
     before = teardown.snapshot(mongo_db)
     said = ("the first barn's maker was recorded without a barn, and more than one barn names the account as its "
             "creator; barns that name the account as their creator: 2.")
-    for command, stop in ((["status"], "A refresh would stop"), (["teardown", "--dry-run"], "Stopped"),
-                          (["teardown"], "Stopped")):
+    for command, stop in ((["seed", "--cast", str(FIXTURE)], "Stopped"), (["status"], "A refresh would stop"),
+                          (["teardown", "--dry-run"], "Stopped"), (["teardown"], "Stopped")):
         code, _, output = run_script(command)
         assert code == seed_sample_barn.FAILED, command
         assert f"{stop} before removing anything: {said}" in output and "teardown --all" in output, command

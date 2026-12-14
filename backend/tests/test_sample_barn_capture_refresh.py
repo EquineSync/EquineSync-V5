@@ -13,8 +13,8 @@ from scripts.sample_barn.packs import people
 
 from . import test_sample_barn_gate as gate
 
-#: The suite's own test database, and the prefix of one a local runner dedicates to a single run (a disposable
-#: ``codex_test_…`` database, ``docs/AGENT_WORKING_RULES.md``).
+#: The suite's own test database, and the prefix of a disposable database a local runner dedicates to a single
+#: run (``codex_test_…``).
 SUITE_DATABASE = "equinesync_test"
 DEDICATED_PREFIX = "codex_test_"
 #: CI's one binding: the ordinary backend shard starts its own replica on this loopback endpoint.
