@@ -751,7 +751,9 @@ def test_a_cursor_names_its_end_as_an_instant_however_it_is_written(on_mongo, wr
 
 
 @pytest.mark.parametrize("params", [{"state": "active"}, {"cursor": "nonsense"}, {"cursor": "2027-03-01|"},
-                                    {"limit": 0}, {"limit": 201}])
+                                    {"cursor": END_TEXT}, {"cursor": END_TEXT + "|"}, {"limit": 0}, {"limit": 201}],
+                         ids=["state", "cursor_nonsense", "cursor_with_a_date", "cursor_without_an_id",
+                              "cursor_with_an_empty_id", "limit_0", "limit_201"])
 def test_a_list_asked_for_what_it_does_not_have_is_refused(on_mongo, params):
     async def scenario(db, api):
         r = await api.get(GRANT, params=params)
