@@ -295,3 +295,116 @@ test("no text uses the colours that fail contrast", async () => {
   await screen.findByText("Missed care");
   expect(container.innerHTML).not.toMatch(/equine-platinum|inkSoft/);
 });
+
+// --- read again (the lead, #1701 comment 7667143793): a loaded pulse was never read again until the page was reloaded
+
+const focus = () => act(async () => { window.dispatchEvent(new Event("focus")); });
+const visibility = (state) => act(async () => {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  document.dispatchEvent(new Event("visibilitychange"));
+});
+afterEach(() => { delete document.visibilityState; });
+
+test("it reads again when the window regains focus, and shows what it reads", async () => {
+  show();
+  const missed = byStatus(view, "missed_care", "missed");
+  await waitFor(() => row(missed));
+  const after = clone(served);
+  source(after, "missed_care").items = source(after, "missed_care").items.filter((i) => i.id !== missed.id);
+  api.get.mockImplementation(() => Promise.resolve({ data: after }));
+  await focus();
+  await waitFor(() => expect(screen.queryByTestId(`manager-pulse-item-${missed.id}`)).toBeNull());
+  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(api.get).toHaveBeenLastCalledWith("/manager-pulse",
+    expect.objectContaining({ timeout: 15000, _expectedUser: "mgr", _expectedBarn: "barn_pulse" }));
+});
+
+test("it reads again when the page is shown again, never while it is hidden", async () => {
+  show();
+  await screen.findByText("Manager pulse");
+  await visibility("hidden");
+  expect(api.get).toHaveBeenCalledTimes(1);
+  await visibility("visible");
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+});
+
+test("a focus while a read is out sends nothing more", async () => {
+  show();
+  await screen.findByText("Manager pulse");
+  let finish;
+  api.get.mockImplementation(() => new Promise((resolve) => { finish = () => resolve({ data: view }); }));
+  await focus();
+  await focus();
+  await visibility("visible");
+  expect(api.get).toHaveBeenCalledTimes(2);
+  await act(async () => { finish(); });
+  await focus();
+  expect(api.get).toHaveBeenCalledTimes(3);
+});
+
+test("it reads again when the care list changes, even with a read still out", async () => {
+  const at = (careVersion) => <MemoryRouter><ManagerPulse timezone="America/Denver" careVersion={careVersion} /></MemoryRouter>;
+  const { rerender } = render(at(0));
+  await screen.findByText("Manager pulse");
+  expect(api.get).toHaveBeenCalledTimes(1);
+  // A read sent before a miss was acknowledged may not see it: the change asks again, and only the later answer counts.
+  let finishEarlier;
+  api.get.mockImplementationOnce(() => new Promise((resolve) => { finishEarlier = () => resolve({ data: view }); }));
+  await focus();
+  const missed = byStatus(view, "missed_care", "missed");
+  const after = clone(served);
+  source(after, "missed_care").items = source(after, "missed_care").items.filter((i) => i.id !== missed.id);
+  api.get.mockImplementation(() => Promise.resolve({ data: after }));
+  rerender(at(1));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+  await waitFor(() => expect(screen.queryByTestId(`manager-pulse-item-${missed.id}`)).toBeNull());
+  await act(async () => { finishEarlier(); });
+  expect(screen.queryByTestId(`manager-pulse-item-${missed.id}`)).toBeNull();
+});
+
+test("a read again that fails keeps what was shown and says so, with Retry", async () => {
+  show();
+  const missed = byStatus(view, "missed_care", "missed");
+  await waitFor(() => row(missed));
+  api.get.mockImplementation(() => Promise.reject({ response: { status: 500 } }));
+  await focus();
+  expect(await screen.findByRole("alert")).toHaveTextContent("The manager pulse couldn't be loaded.");
+  expect(row(missed)).toBeInTheDocument();
+});
+
+test.each([404, 403])("a read again answered %i hides the card", async (status) => {
+  const { container } = show();
+  await screen.findByText("Manager pulse");
+  api.get.mockImplementation(() => Promise.reject({ response: { status } }));
+  await focus();
+  await waitFor(() => expect(container).toBeEmptyDOMElement());
+});
+
+test("once hidden, a focus reads nothing more", async () => {
+  api.get.mockImplementation(() => Promise.reject({ response: { status: 404 } }));
+  show();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+  await focus();
+  await visibility("visible");
+  expect(api.get).toHaveBeenCalledTimes(1);
+});
+
+// --- a horse no longer in this barn: its alerts and requests can't be opened here, so they are left out and counted
+
+test("care alerts and owner requests say how many were left out for horses no longer in this barn, and why", async () => {
+  source(view, "care_alerts").not_in_barn = 1;
+  source(view, "owner_requests").not_in_barn = 3;
+  show();
+  const alerts = await screen.findByTestId("manager-pulse-source-care_alerts");
+  expect(alerts).toHaveTextContent(
+    "1 for a horse no longer in this barn isn't shown here: it can't be opened from this barn.");
+  expect(screen.getByTestId("manager-pulse-source-owner_requests")).toHaveTextContent(
+    "3 for horses no longer in this barn aren't shown here: they can't be opened from this barn.");
+});
+
+test("with none left out, nothing is said of horses no longer in this barn", async () => {
+  show();
+  await screen.findByText("Manager pulse");
+  expect(source(view, "care_alerts").not_in_barn).toBe(0);
+  expect(screen.queryByText(/no longer in this barn/)).toBeNull();
+});

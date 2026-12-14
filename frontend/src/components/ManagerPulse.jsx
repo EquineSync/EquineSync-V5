@@ -6,6 +6,10 @@
 // #1701 comment 7667143793), so once that read says off nothing is read or drawn. Until the first answer the card draws
 // nothing, as ScheduleConflictsCard does while it loads; a 404 (switched off since) or a 403 (not for this reader)
 // hides it. A first read that fails says so, with Retry.
+// Read again (the lead, #1701 comment 7667143793): when the window regains focus or the page is shown again, unless a
+// read is still out, and whenever Care's list changes (careVersion, from Today), even with one out, as that read may
+// predate the change; only the latest answer counts. What is shown stays until the answer comes. Once hidden or signed
+// out, nothing more is read. Alerts and requests left out because their horse is no longer in this barn are counted.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
@@ -30,6 +34,15 @@ const NOTICE = {
 };
 const SEVERITY = { urgent: "Urgent", attention: "Attention", info: "Info" };
 const RESPONDED = { in_progress: "in progress", note: "staff note added" };
+// What a source left out because its horse is no longer in this barn (moved, or its row gone), where nothing in this
+// barn can open it (the lead, #1701 comment 7692089324). Said only when there is some.
+const notInBarn = (source) => {
+  const count = source.not_in_barn;
+  if (!Number.isInteger(count) || count < 1) return null;
+  return count === 1
+    ? "1 for a horse no longer in this barn isn't shown here: it can't be opened from this barn."
+    : `${count} for horses no longer in this barn aren't shown here: they can't be opened from this barn.`;
+};
 // Every time in the card, on the barn's clock like Today's other cards' notes (WidgetReadNote), with its date: a card
 // left open overnight never passes a day-old read off as minutes old. Without the barn's zone yet, the viewer's, named.
 const WHEN = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
@@ -99,16 +112,19 @@ function Source({ source, timezone }) {
       {/* Said plainly: Today's missed-care list holds unacknowledged misses only, and alerts and requests have no one
           page, so nowhere shows every item past the first 200. */}
       {source.more && <p className="text-[12px] text-equine-inkMuted">More than are shown here.</p>}
+      {notInBarn(source) && <p className="text-[12px] text-equine-inkMuted">{notInBarn(source)}</p>}
     </section>
   );
 }
 
-export default function ManagerPulse({ className = "", timezone }) {
+export default function ManagerPulse({ className = "", timezone, careVersion = 0 }) {
   const { user } = useAuth();
   const allowed = MANAGEMENT.includes(user?.role);
   // "first": the first read is out, and nothing is drawn. "loading": a Retry is out, in the card that said it failed.
   const [state, setState] = useState({ phase: "first", view: null });
   const latest = useRef(0);
+  const out = useRef(false);     // a read is out, and no later one has answered
+  const ended = useRef(false);   // hidden or signed out: nothing more is read
   // A change of account, barn or role without a reload seals the card, as it seals Today: what was read is cleared, an
   // answer still out is dropped, and this card reads nothing more. (If a 401 had hidden Today's read-once cards, Today's
   // own lock shows them again, but Today forgets whether the pulse is on, both when a sign-in ends and at its seal, so no
@@ -118,22 +134,43 @@ export default function ManagerPulse({ className = "", timezone }) {
     const scoped = capture();
     if (!allowed || !scoped()) return;
     const seq = ++latest.current;
+    out.current = true;
     setState((s) => ({ ...s, phase: s.view ? "refreshing" : s.phase === "first" ? "first" : "loading" }));
     api.get("/manager-pulse", { ...requestConfig, timeout: 15000 })
       .then((r) => {
         if (seq !== latest.current || !scoped()) return;
+        out.current = false;
         if (!Array.isArray(r.data?.sources)) throw new Error("/manager-pulse did not answer with its sources");
         setState({ phase: "loaded", view: r.data });
       })
       .catch((err) => {
         if (seq !== latest.current || !scoped()) return;
+        out.current = false;
         const status = err?.response?.status;
         // A 401 means the sign-in has ended: what was read is cleared, and it says so, as Today's other cards do.
-        if (status === 401) setState({ phase: "signedOut", view: null });
-        else setState((s) => ({ phase: status === 404 || status === 403 ? "hidden" : "failed", view: s.view }));
+        if (status === 401) { ended.current = true; setState({ phase: "signedOut", view: null }); }
+        else if (status === 404 || status === 403) { ended.current = true; setState({ phase: "hidden", view: null }); }
+        else setState((s) => ({ phase: "failed", view: s.view }));
       });
   }, [allowed, capture, requestConfig]);
   useEffect(() => { load(); return () => { latest.current += 1; }; }, [load]);
+  // Read again when the window regains focus or the page is shown again, unless a read is still out.
+  useEffect(() => {
+    const again = () => {
+      if (ended.current || out.current || document.visibilityState === "hidden") return;
+      load();
+    };
+    window.addEventListener("focus", again);
+    document.addEventListener("visibilitychange", again);
+    return () => { window.removeEventListener("focus", again); document.removeEventListener("visibilitychange", again); };
+  }, [load]);
+  // Read again when Care's list changes, even with a read out: that read may have left before the change.
+  const seen = useRef(careVersion);
+  useEffect(() => {
+    if (seen.current === careVersion) return;
+    seen.current = careVersion;
+    if (!ended.current) load();
+  }, [careVersion, load]);
 
   if (!allowed || locked || state.phase === "hidden" || state.phase === "first") return null;
   return (
