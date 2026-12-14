@@ -672,3 +672,53 @@ def test_a_miss_acknowledged_between_the_two_reads_keeps_its_acknowledgment(clie
     monkeypatch.setattr(care_lifecycle, "list_misses", before_it_was_acknowledged)
     shown = item(pulse(client), "missed_care", miss["id"])
     assert shown["status"] == "acknowledged" and shown["acknowledged"]["action_taken"] == "Fed"
+
+
+# --- one rule for a miss's horses and title (the lead, #1996 comment 7706543935) -----------------------------------
+
+def missed_list(client, **params):
+    r = client.get("/api/care/missed", headers=h("mgr"), params=params)
+    assert r.status_code == 200, r.text
+    return r
+
+
+def test_the_pulse_and_todays_missed_care_name_and_title_a_miss_alike(client, db):
+    # Today's CareWatch shows a miss's task_title and horse_names (GET /care/missed); the pulse shows its own item. A
+    # feed task's title names its horse (core/feed_schedule.task_template_doc), so a moved horse's name must appear in
+    # neither, and both screens must read the same.
+    from core.feed_schedule import task_template_doc
+    db.horses.insert_one({"id": "h_fed", "barn_id": BARN, "name": "Willow", "owner_id": "own1"})
+    title = task_template_doc(horse={"id": "h_fed", "name": "Willow"}, feed_template={"id": "ft_evening", "meal": "evening"},
+                              barn_id=BARN, actor_id="mgr", dtstart=OLD)["title"]
+    task(db, "t_fed", "h_fed", title)
+    db.tasks.insert_one({"id": "t_mixed", "tenant_id": "default", "barn_id": BARN, "title": title, "category": "feed",
+                         "status": "scheduled", "scheduled_at": OLD, "window_start": OLD, "window_end": OLD,
+                         "missed_at": None, "linked_horse_ids": ["h_open", "h_fed"]})
+    task(db, "t_here", "h_open", "Evening feed · Juniper")
+    sweep(client)
+    move_away(db, "h_fed")
+    view, listed = pulse(client), missed_list(client)
+    assert "Willow" not in json.dumps(view) and "Willow" not in listed.text
+    today = {m["task_id"]: m for m in listed.json()["misses"]}
+    for tid, (horses, shown) in {"t_fed": ([NOT_HERE], "Feed task"), "t_mixed": (["Juniper", NOT_HERE], "Feed task"),
+                                 "t_here": (["Juniper"], "Evening feed · Juniper")}.items():
+        entry = item(view, "missed_care", miss_of(db, tid)["id"])
+        assert (entry["title"], entry["horses"]) == (shown, horses), tid
+        assert (today[tid]["task_title"], today[tid]["horse_names"]) == (shown, horses), tid
+    # Read only: the stored miss keeps the title it was given.
+    assert miss_of(db, "t_fed")["task_title"] == title
+
+
+def test_horses_here_named_like_the_placeholder_are_each_named(client, db):
+    # The once-per-miss collapse is for horses no longer here, not for a name that reads the same (CodeRabbit on #1996).
+    db.horses.insert_many([{"id": "h_x", "barn_id": BARN, "name": NOT_HERE}, {"id": "h_y", "barn_id": BARN, "name": NOT_HERE},
+                           {"id": "h_z", "barn_id": BARN, "name": "Zinnia"}])
+    db.tasks.insert_one({"id": "t_same", "tenant_id": "default", "barn_id": BARN, "title": "Same hay", "category": "feed",
+                         "status": "scheduled", "scheduled_at": OLD, "window_start": OLD, "window_end": OLD,
+                         "missed_at": None, "linked_horse_ids": ["h_x", "h_y", "h_z"]})
+    sweep(client)
+    move_away(db, "h_z")
+    entry = item(pulse(client), "missed_care", miss_of(db, "t_same")["id"])
+    listed = {m["task_id"]: m for m in missed_list(client).json()["misses"]}["t_same"]
+    assert entry["horses"] == listed["horse_names"] == [NOT_HERE, NOT_HERE, NOT_HERE]
+    assert entry["title"] == listed["task_title"] == "Feed task"
