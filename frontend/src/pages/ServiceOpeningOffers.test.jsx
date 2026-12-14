@@ -287,3 +287,119 @@ describe("recording the contact's answer", () => {
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("withdrawing a live offer", () => {
+  const withdraw = "Withdraw offer for Synthetic Zoe";
+  const confirm = "Confirm withdrawal";
+  const deadline = "2090-01-16T18:30:00Z";
+
+  function fixture({ opening = board, state = "offered", lost = false, persisted = true, crossBarn = false } = {}) {
+    const path = list + "/" + opening.id;
+    const route = path + "/interests/" + first.id + "/withdraw-offer";
+    const waiting = { ...first, opening_id: opening.id, offer: null };
+    const other = { ...later, opening_id: opening.id };
+    let row = { ...waiting, state, offer: { deadline } };
+    api.get.mockImplementation(async url => {
+      if (url === list) return { data: { items: [opening] } };
+      if (url !== path) throw new Error("Unexpected detail read");
+      if (crossBarn) throw Object.assign(new Error("Opening unavailable"), { response: { status: 404 } });
+      const held = row.state === "offered" ? 1 : 0;
+      return { data: { ...opening, places_held: held, places_free: 1 - held,
+        queue: row.state === "waiting" ? [other, row] : [other], others: row.state === "waiting" ? [] : [row],
+      } };
+    });
+    api.post.mockImplementation(async url => {
+      if (url !== route) throw new Error("Unexpected withdrawal");
+      if (persisted) row = waiting;
+      if (lost) throw new Error("Lost acknowledgement");
+      return { data: row };
+    });
+    render(<MemoryRouter><ServiceOpenings /></MemoryRouter>);
+    return { opening, path, route };
+  }
+
+  async function openPanel({ opening }) {
+    fireEvent.click(await screen.findByRole("button", { name: "View offers for " + opening.label }));
+    return within(screen.getByRole("region", { name: "Offers for " + opening.label }));
+  }
+
+  async function start(panel) {
+    fireEvent.click(await panel.findByRole("button", { name: withdraw }));
+    expect(api.post).not.toHaveBeenCalled();
+    return panel.getByRole("button", { name: confirm });
+  }
+
+  async function readAgain(panel, path) {
+    const before = api.get.mock.calls.length;
+    fireEvent.click(panel.getByRole("button", { name: "Refresh offers" }));
+    await waitFor(() => expect(api.get.mock.calls.length).toBe(before + 1));
+    expect(api.get).toHaveBeenLastCalledWith(path, scope);
+  }
+
+  test.each([["barn_manager", board], ["trainer", training]])("%s withdraws once and sees the contact waiting and capacity released", async (role, opening) => {
+    mockUser.role = role;
+    const selected = fixture({ opening });
+    const panel = await openPanel(selected);
+    fireEvent.click(await start(panel));
+    expect(await panel.findByText("Offer withdrawn.")).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledWith(selected.route, {}, scope);
+    await readAgain(panel, selected.path);
+    expect(await panel.findByText("Synthetic Zoe · Waiting")).toBeInTheDocument();
+    expect(panel.getByText("Places held: 0")).toBeInTheDocument();
+    expect(panel.getByText("Places free: 1")).toBeInTheDocument();
+    expect(panel.getByRole("button", { name: "Offer place to Synthetic Ari" })).toBeEnabled();
+    expect(panel.queryByRole("button", { name: withdraw })).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("expired detail remains visible with no withdrawal", async () => {
+    const panel = await openPanel(fixture({ state: "expired" }));
+    expect(await panel.findByText("Synthetic Zoe · Expired")).toBeInTheDocument();
+    expect(panel.queryByRole("button", { name: withdraw })).toBeNull();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test("an offer that lapses during confirmation sends no withdrawal", async () => {
+    const panel = await openPanel(fixture());
+    const button = await start(panel);
+    const now = jest.spyOn(Date, "now").mockReturnValue(Date.parse(deadline));
+    try { fireEvent.click(button); } finally { now.mockRestore(); }
+    expect(panel.getByRole("alert")).toHaveTextContent(/refresh/i);
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test("a trainer sees no Board withdrawal entry and reads no Board detail", async () => {
+    mockUser.role = "trainer";
+    fixture();
+    expect(await screen.findByText("Board opening")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "View offers for Board opening" })).toBeNull();
+    expect(screen.queryByRole("button", { name: withdraw })).toBeNull();
+    expect(api.get.mock.calls.map(([url]) => url)).toEqual([list]);
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test("a cross-barn detail refusal offers no withdrawal", async () => {
+    const panel = await openPanel(fixture({ crossBarn: true }));
+    expect(await panel.findByRole("alert")).toHaveTextContent("This opening is unavailable.");
+    expect(panel.queryByRole("button", { name: withdraw })).toBeNull();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test.each([true, false])("lost withdrawal acknowledgement requires readback, persisted = %s", async persisted => {
+    const selected = fixture({ lost: true, persisted });
+    const panel = await openPanel(selected);
+    fireEvent.click(await start(panel));
+    expect(await panel.findByRole("alert")).toHaveTextContent(/could not confirm.*withdrawal/i);
+    expect(panel.queryByRole("button", { name: withdraw })).toBeNull();
+    expect(api.get.mock.calls.map(([url]) => url)).toEqual([list, selected.path]);
+    await readAgain(panel, selected.path);
+    if (persisted) {
+      expect(await panel.findByText("Synthetic Zoe · Waiting")).toBeInTheDocument();
+      expect(panel.queryByRole("button", { name: withdraw })).toBeNull();
+    } else {
+      expect(await panel.findByRole("button", { name: withdraw })).toBeEnabled();
+    }
+    expect(api.post).toHaveBeenCalledWith(selected.route, {}, scope);
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});
