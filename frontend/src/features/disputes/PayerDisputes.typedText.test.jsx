@@ -188,13 +188,16 @@ describe("Read the case again, after a lost answer whose re-read failed too", ()
 
   test("at the same version: Send comes back on with what was typed, and nothing is sent by itself", async () => {
     await lostAndNotRead();
+    const caseReads = () => api.get.mock.calls.filter(([url]) => url === "/disputes/dsp-1").length;
+    const before = caseReads();
     caseAnswer = () => Promise.resolve({ data: ASKED });
     fireEvent.click(readAgain());
     await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${READ_CHECK}`));
     expect(answerBox()).toHaveValue("On the 3rd");
     expect(sendButton()).toBeEnabled();
     expect(screen.queryByTestId("dispute-reread-dsp-1")).toBeNull();
-    expect(api.get).toHaveBeenCalledWith("/disputes/dsp-1", mockConfig);
+    expect(caseReads()).toBe(before + 1);   // the button's own read of the case
+    expect(api.get).toHaveBeenLastCalledWith("/disputes/dsp-1", mockConfig);
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
@@ -335,9 +338,9 @@ describe("every payer step is held after its own lost answer, with the case not 
     treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [] } });
   const CORRECTING = caseRow({ status: "under_review", version: 6, outcome: { state: "accepted" }, treatment: { state: "awaiting_correction", kind: "credit" } });
   const DRAFT = caseRow({ status: "draft", version: 1 });
-  const typed = (name) => () => {
+  const typed = (name, field = "text") => () => {
     fireEvent.click(screen.getByTestId(`dispute-${name}-open-dsp-1`));
-    fireEvent.change(screen.getByTestId(`dispute-${name}-dsp-1-text`), { target: { value: "Typed words" } });
+    fireEvent.change(screen.getByTestId(`dispute-${name}-dsp-1-${field}`), { target: { value: "Typed words" } });
     fireEvent.click(screen.getByTestId(`dispute-${name}-dsp-1-send`));
   };
   const confirmed = (name) => () => {
@@ -349,6 +352,7 @@ describe("every payer step is held after its own lost answer, with the case not 
     ["an appeal", PROPOSED, typed("appeal"), "dispute-appeal-dsp-1-send"],
     ["saying a correction was not done", CONFIRMING, typed("reject"), "dispute-reject-dsp-1-send"],
     ["reopening an accepted outcome", CORRECTING, typed("reopen"), "dispute-reopen-dsp-1-send"],
+    ["adding evidence", RECEIVED, typed("evidence", "note"), "dispute-evidence-dsp-1-send"],
     ["sending a draft", DRAFT, () => fireEvent.click(screen.getByTestId("dispute-submit-dsp-1")), "dispute-submit-dsp-1"],
     ["accepting an outcome", PROPOSED, confirmed("accept"), "dispute-accept-dsp-1"],
     ["confirming a correction", CONFIRMING, confirmed("confirm"), "dispute-confirm-dsp-1"],
@@ -391,6 +395,10 @@ describe("a step the server answers 404", () => {
     expect(answerBox()).toHaveValue("On the 3rd");   // as before this change: a 404 never emptied the form
     expect(sendButton()).toBeDisabled();   // the notice says to read the case first, and Send goes by the same fact
     expect(readAgain()).toBeEnabled();
+    expect(cancel("dispute-information-dsp-1")).toBeEnabled();
+    fireEvent.click(sendButton());
+    fireEvent.submit(screen.getByTestId("dispute-information-dsp-1"));
+    expect(api.post).toHaveBeenCalledTimes(1);
   });
 
   test("when the case's own read answers it at the same version, it stays listed under the server's sentence and the read, with what was typed", async () => {
