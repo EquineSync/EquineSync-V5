@@ -69,6 +69,7 @@ _SAFE_METADATA_KEYS = {
 
 _MESSAGE_RESPONSE_PRIVATE_FIELDS = {
     "send_command_key",
+    "visible_at",   # FF-28-R001 Unread: when a message was visible, for marks only (core/message_unread)
     "student_profile_id",
     "student_profile_ids",
     "participant_user_ids",
