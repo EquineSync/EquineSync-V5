@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 
 // FF-28-R001 PR 1 (COMMS_FEATURES=messages_navigation): which Messages views the server offers this reader ("all",
-// "drafts"). Asked once per account and barn per page load. The server's 404 (the switch off) or 403 is remembered as
-// none. Any other failure is not remembered: the next ask tries again, and an answer it gets reaches every screen that
-// is showing that account's views (the menu stays mounted across pages, so it hears the Drafts page's Retry).
+// "drafts"). Asked once per account and barn per page load. The server's 404 (the switch off), 403, or 402 (the paywall
+// gate, which doesn't go away by itself; the lead, #1701 comment 7667143793) is remembered as none. Any other failure is
+// not remembered: the next ask tries again, and an answer it gets reaches every screen that is showing that account's
+// views (the menu stays mounted across pages, so it hears the Drafts page's Retry).
 const asked = new Map();
 const listeners = new Set();
 
@@ -18,7 +19,7 @@ export function messageViews(key) {
       .then((response) => (Array.isArray(response?.data?.views) ? response.data.views : []))
       .catch((error) => {
         const status = error?.response?.status;
-        if (status === 404 || status === 403) return [];
+        if (status === 404 || status === 403 || status === 402) return [];
         asked.delete(key);
         return null;
       })
