@@ -8,7 +8,10 @@ where the opened record is kept (COMMS_FEATURES=opened_state); see core/message_
 A horse owner, parent or rider is offered views only if the participant inbox each view opens serves them: this route
 asks the inbox's own question (participant_inbox.current_context; the lead, #1701 comments 7667143793 and 7694283878), so
 a reader it refuses (a minor, a membership that has ended, a status that isn't active, a closed facility) gets this
-route's 403, and a later change to the inbox's refusals reaches the menu with no second edit. Staff Messaging serves a
+route's 403, and a later change to the inbox's refusals reaches the menu with no second edit. A reader with no barn and
+no active membership is answered before any of those checks (current_context gives None, as the inbox's
+context_required does), so they are offered views, as the inbox serves them its choose-a-facility answer (the lead,
+#1990 comment 7695930712). Staff Messaging serves a
 minor reader (only what names them), so staff keep their views.
 """
 from fastapi import APIRouter, Depends, HTTPException

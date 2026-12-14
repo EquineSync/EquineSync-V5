@@ -2,12 +2,16 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 
 // FF-28-R001 PR 1 (COMMS_FEATURES=messages_navigation): which Messages views the server offers this reader ("all",
-// "drafts"). Asked once per account and barn per page load. The server's 404 (the switch off), 403, or 402 (the paywall
-// gate, which doesn't go away by itself; the lead, #1701 comment 7667143793) is remembered as none. Any other failure is
-// not remembered: the next ask tries again, and an answer it gets reaches every screen that is showing that account's
-// views (the menu stays mounted across pages, so it hears the Drafts page's Retry).
+// "drafts"). Asked once per account and barn per page load. The server's 404 (the switch off), 403 or 402 (the paywall
+// gate) is remembered as none until the account is read again: AuthContext.refreshMe clears what was remembered whenever
+// it replaces the signed-in account, and every mounted screen asks again, so a payment made in this page load
+// (useRefreshWhenPaid) or an adult date of birth entered (RiderBirthdatePrompt) reaches the menu without a reload (the
+// lead, #1990 comment 7695930712). Any other failure is not remembered: the next ask tries again, and an answer it gets
+// reaches every screen that is showing that account's views (the menu stays mounted across pages, so it hears the Drafts
+// page's Retry).
 const asked = new Map();
 const listeners = new Set();
+const resets = new Set();   // each mounted useMessageViews, asked again when what was remembered is cleared
 
 export const messageViewsKey = (user, barn) => JSON.stringify([user.id, barn || null, user.role || null]);
 
@@ -33,6 +37,7 @@ export function messageViews(key) {
 
 export function resetMessageViews() {
   asked.clear();
+  resets.forEach((again) => again());
 }
 
 // The views offered to `user` in `barn`: { phase: "asking" | "known" | "failed", views, retry }. `views` is a list,
@@ -56,6 +61,11 @@ export function useMessageViews(user, barn, enabled = true) {
     return () => { listeners.delete(heard); };
   }, [key]);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  // Cleared (the account read again), ask again, even after a remembered none.
+  useEffect(() => {
+    resets.add(retry);
+    return () => { resets.delete(retry); };
+  }, [retry]);
   // After a failure, coming back to the window asks again (the menu stays mounted, and hides the Drafts page's Retry).
   const failed = Boolean(key) && answer.key === key && answer.attempt === attempt && answer.views === null;
   useEffect(() => {

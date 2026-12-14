@@ -137,6 +137,24 @@ test("a 402 is remembered as no views: the menu keeps Messages, and neither a fo
   expect(asked()).toBe(1);
 });
 
+// What was remembered is cleared when the account is read again (AuthContext.refreshMe calls resetMessageViews; the
+// lead, #1990 comment 7695930712), and a mounted menu asks again: a payment in this page load opens the paywall's 402,
+// and an adult date of birth entered (RiderBirthdatePrompt) ends the inbox's 403 for a rider of unknown age.
+test.each([[402, "paid in this page load"], [403, "an adult date of birth entered"]])(
+  "a remembered %i is asked again once the account is read again (%s)", async (status) => {
+    mockActor = { id: "synthetic-rider", role: "rider", barn_id: "barn" };
+    serve(() => Promise.reject({ response: { status } }));
+    draw();
+    openMenu();
+    await waitFor(() => expect(asked()).toBe(1));
+    await settle();
+    expect(screen.queryByRole("link", { name: "Message drafts" })).not.toBeInTheDocument();
+    serve(ON);
+    await act(async () => { resetMessageViews(); });
+    expect(await screen.findByRole("link", { name: "Message drafts" })).toBeInTheDocument();
+    expect(asked()).toBe(2);
+  });
+
 test("another account in the same page load is asked for afresh", async () => {
   mockActor = { id: "synthetic-mgr", role: "barn_manager", barn_id: "barn" };
   serve(OFF);
