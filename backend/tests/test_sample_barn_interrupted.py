@@ -192,14 +192,14 @@ def test_no_untagged_row_of_the_first_barns_plan_or_comp_was_touched(interrupted
 def test_where_the_rows_do_not_agree_which_barn_was_made_nothing_is_removed_or_written(interrupted, what):
     stopped = interrupted.ambiguous[what]
     assert isinstance(stopped, kept.Unverified), f"ended with {type(stopped).__name__}: {stopped}"
-    assert stopped.slot == "first"
+    assert (stopped.slot, stopped.count) == ("first", 2)
     assert interrupted.ambiguous[f"{what} left"] == interrupted.ambiguous_before
 
 
 def test_what_the_stop_says_names_the_slot_and_what_to_do_and_no_value(interrupted):
     stopped = interrupted.ambiguous["seed"]
     said = "\n".join(stopped.lines())
-    assert "first" in said and "teardown --all" in said
+    assert "first" in said and "teardown --all" in said and "barns that name the account as their creator: 2" in said
     database = interrupted.database
     values = {interrupted.lost.barn_id, interrupted.lost.maker.user_id, "barn_also_named",
               *(person.email for person in interrupted.cast.sign_ins())}

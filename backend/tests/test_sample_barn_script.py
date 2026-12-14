@@ -613,7 +613,8 @@ def test_where_the_rows_do_not_agree_which_barn_a_maker_made_status_and_teardown
     _made_not_recorded(mongo_db)
     mongo_db.barns.insert_one({"id": "barn-twice", kept.CREATED_BY: "user-maker", "sample_barn": True})
     before = teardown.snapshot(mongo_db)
-    said = "the first barn's maker was recorded without a barn, and 2 barns name the account as their creator."
+    said = ("the first barn's maker was recorded without a barn, and more than one barn names the account as its "
+            "creator; barns that name the account as their creator: 2.")
     for command, stop in ((["status"], "A refresh would stop"), (["teardown", "--dry-run"], "Stopped"),
                           (["teardown"], "Stopped")):
         code, _, output = run_script(command)

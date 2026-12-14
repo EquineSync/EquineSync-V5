@@ -930,21 +930,31 @@ def _barn_recorded_for_the_other_slot(database):
     kept.record_barn(database, "second", BARN)
 
 
+#: Each way the rows can disagree, with what the stop says disagrees and how many barns name the maker as creator.
 AMBIGUOUS = {
-    "a second tagged barn names the maker as its creator": _another_barn_named_creator,
-    "the account names another barn than the one naming it as creator": _account_names_another_barn,
-    "the barn the account names was created by another account": _barn_names_another_creator,
-    "the account is in its own workspace and a tagged barn names it as creator": _account_in_its_own_workspace,
-    "the barn naming the maker as creator is not tagged": _barn_without_the_tag,
-    "the account names a barn that has no row": _barn_gone,
-    "the barn is the other slot's recorded barn": _barn_recorded_for_the_other_slot,
+    "a second tagged barn names the maker as its creator": (
+        _another_barn_named_creator, "more than one barn names the account as its creator", 2),
+    "the account names another barn than the one naming it as creator": (
+        _account_names_another_barn, "the account names another barn than the one naming it as its creator", 1),
+    "the barn the account names was created by another account": (
+        _barn_names_another_creator, "the account is in a barn while no barn names it as its creator", 0),
+    "the account is in its own workspace and a tagged barn names it as creator": (
+        _account_in_its_own_workspace, "the account is in its own workspace while a barn names it as its creator",
+        1),
+    "the barn naming the maker as creator is not tagged": (
+        _barn_without_the_tag, "the barn naming the account as its creator does not carry the tag", 1),
+    "the account names a barn that has no row": (
+        _barn_gone, "the account is in a barn while no barn names it as its creator", 0),
+    "the barn is the other slot's recorded barn": (
+        _barn_recorded_for_the_other_slot, "the barn naming the account as its creator is the other barn maker's",
+        1),
 }
 
 
 @pytest.mark.parametrize("everything", [False, True], ids=["refresh", "everything"])
-@pytest.mark.parametrize("change", list(AMBIGUOUS.values()), ids=list(AMBIGUOUS))
+@pytest.mark.parametrize("change, what, count", list(AMBIGUOUS.values()), ids=list(AMBIGUOUS))
 def test_where_the_rows_do_not_agree_which_barn_the_maker_made_a_refresh_stops_and_changes_nothing(
-        mongo_db, change, everything):
+        mongo_db, change, what, count, everything):
     """Ambiguous evidence: a refresh (and its dry run) stops before anything is removed or written, and says which
     barn maker and what disagrees, never a value. ``everything`` asks for no barn to be kept, so it removes as
     always."""
@@ -961,8 +971,24 @@ def test_where_the_rows_do_not_agree_which_barn_the_maker_made_a_refresh_stops_a
         with pytest.raises(kept.Unverified) as stopped:
             teardown.teardown(mongo_db, delete_file=lambda key: None, dry_run=dry_run)
         assert teardown.snapshot(mongo_db) == before, "nothing is removed or written"
-        assert stopped.value.slot == "first"
+        assert (stopped.value.slot, stopped.value.what, stopped.value.count) == ("first", what, count)
         said = "\n".join(stopped.value.lines())
         assert "first" in said and "teardown --all" in said
         assert not any(value in said for value in (MAKER, BARN, "barn_also", "barn_elsewhere", "user_else",
                                                    "user_second", "acct_owner_maker"))
+
+
+def test_a_refresh_records_no_barn_until_every_barn_maker_agrees(mongo_db):
+    """The first barn maker's rows agree on the barn the app made and the second's do not: the refresh stops on the
+    second, and the first's barn is not recorded either. Nothing is written part way."""
+    _made_not_recorded(mongo_db)
+    _made_not_recorded(mongo_db, "second", "user_second", "barn_second")
+    mongo_db.barns.insert_one({"id": "barn_second_also", kept.CREATED_BY: "user_second", **TAG})
+    before = teardown.snapshot(mongo_db)
+    for dry_run in (True, False):
+        with pytest.raises(kept.Unverified) as stopped:
+            teardown.teardown(mongo_db, delete_file=lambda key: None, dry_run=dry_run)
+        assert (stopped.value.slot, stopped.value.count) == ("second", 2)
+        assert teardown.snapshot(mongo_db) == before, "nothing is removed or written"
+    assert kept.makers(mongo_db) == {"first": kept.Maker("first", MAKER, None),
+                                     "second": kept.Maker("second", "user_second", None)}

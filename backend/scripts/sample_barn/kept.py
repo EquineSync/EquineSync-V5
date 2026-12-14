@@ -54,12 +54,15 @@ class Maker:
 
 class Unverified(RuntimeError):
     """A barn maker the seed recorded without a barn, where the app's rows do not agree which barn, if any, the
-    account made (``recover``). Says which slot and what disagrees, never a value. Nothing was removed or written."""
+    account made (``recover``). Says which slot, what disagrees and how many barns name the account as their
+    creator, never a value. Nothing was removed or written."""
 
-    def __init__(self, slot: str, what: str) -> None:
+    def __init__(self, slot: str, what: str, count: int) -> None:
         self.slot = slot
         self.what = what
-        super().__init__(f"the {slot} barn's maker was recorded without a barn, and {what}")
+        self.count = count
+        super().__init__(f"the {slot} barn's maker was recorded without a barn, and {what}; barns that name the "
+                         f"account as their creator: {count}")
 
     def lines(self, *, would: bool = False) -> List[str]:
         """What the script says when a refresh stops here (``would``: where a refresh would stop, as ``status``
@@ -123,18 +126,19 @@ def recover(database, *, write: bool = True) -> Dict[str, Maker]:
         if not in_a_barn and not naming:
             continue
         if not in_a_barn:
-            raise Unverified(slot, "the account is in its own workspace while a barn names it as its creator")
+            raise Unverified(slot, "the account is in its own workspace while a barn names it as its creator",
+                             len(naming))
         if not naming:
-            raise Unverified(slot, "the account is in a barn while no barn names it as its creator")
+            raise Unverified(slot, "the account is in a barn while no barn names it as its creator", 0)
         if len(naming) > 1:
-            raise Unverified(slot, f"{len(naming)} barns name the account as their creator")
+            raise Unverified(slot, "more than one barn names the account as its creator", len(naming))
         barn_id = naming[0]
         if not isinstance(barn_id, str) or not barn_id or barn_id != account.get("barn_id"):
-            raise Unverified(slot, "the account names another barn than the one naming it as its creator")
+            raise Unverified(slot, "the account names another barn than the one naming it as its creator", 1)
         if not database.barns.count_documents({**TAG_FILTER, "id": barn_id}):
-            raise Unverified(slot, "the barn naming the account as its creator does not carry the tag")
+            raise Unverified(slot, "the barn naming the account as its creator does not carry the tag", 1)
         if barn_id in taken:
-            raise Unverified(slot, "the barn naming the account as its creator is the other barn maker's")
+            raise Unverified(slot, "the barn naming the account as its creator is the other barn maker's", 1)
         found[slot] = Maker(slot, maker.user_id, barn_id)
         taken.add(barn_id)
         recovered.append(slot)
