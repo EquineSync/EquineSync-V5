@@ -79,7 +79,7 @@ _D08A_FAIL_CLOSED_READS = frozenset({
     # G1c: the billing and retention reads. Each returns a customer's or a provider's money,
     # payout, KYC or retention record. Their rows are labelled by core/audit_route's tables: a
     # path id by _RESOURCE_TYPES, the KYC account by _KIND_RESOURCES, the revenue report's
-    # barn by _QUERY_RESOURCES; the four lists name no record.
+    # barn by _QUERY_RESOURCES; the five lists name no record.
     ("GET", "/api/admin/billing/barn-platform-fee/revenue"),
     ("GET", "/api/admin/billing/barns/{barn_id}/platform-fee"),
     ("GET", "/api/admin/billing/kyc/accounts"),

@@ -421,8 +421,9 @@ def test_g1b_editor_source_requires_acknowledged_access(
 
 
 def test_ae3b_a_read_that_is_not_fail_closed_still_answers_when_the_store_is_down(actor, monkeypatch):
-    """The route class refuses only the routes in GENERIC_ACCESS_ROWS: a routine read on the
-    same router answers, writes no access row, and its lost row is counted."""
+    """The route class refuses only the routes in GENERIC_ACCESS_ROWS: a P01-E routine read on the
+    same router (not one of the three D-08a routine reads, AE-4e) answers, writes no access row,
+    and its own lost row is counted."""
     store = _Refusing()
     monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
     audit.reset_health_for_tests()
@@ -720,6 +721,19 @@ def test_g1c_revenue_is_withheld_on_audit_outage_and_its_row_names_the_barn_alon
     assert actor.barn not in withheld.text
 
 
+def test_g1c_list_filters_keep_their_keys_and_not_their_values(actor):
+    """A list filtered to one provider's or one practice's rows is still a list: its row keeps the
+    filter keys, names no record, and holds none of the filter values (QUERY_KEYS_ONLY)."""
+    path = "/api/admin/billing/provider-invoices"
+    params = {"practice_id": "PRACTICE-CANARY", "provider_user_id": "PROVIDER-CANARY"}
+    r = actor.client.get(path, headers=actor.headers, params=params)
+    assert r.status_code == 200, r.text[:160]
+    [row] = _access_rows(actor.db, path)
+    assert (row.get("resource_type"), row.get("resource_id")) == (None, None)
+    assert row["metadata"]["query_keys"] == ["practice_id", "provider_user_id"] and row["metadata"]["params"] == {}
+    assert "CANARY" not in str(row)
+
+
 def test_g1c_kyc_rows_name_the_record_the_fee_tier_rows_name_and_a_refused_kind_leaves_none(actor, monkeypatch):
     """A KYC account read and the fee-tier read of the same provider, or of the same practice, leave
     rows that name the same record by the same type, so one question finds both. A kind the route
@@ -800,15 +814,18 @@ def test_ae5b_every_record_id_query_value_of_a_route_that_can_write_an_access_ro
     """A route that can write an access row (served by the audited route class, or named by either
     access-row set) and takes a query value named like a record id either names its row's record by
     it (_QUERY_RESOURCES) or is in QUERY_KEYS_ONLY with its reason. A later route with such a value
-    fails here until one of the two is stated. Routes not served by the audited route class (the
-    customer-tier editor sources among them) write no access row."""
+    fails here until one of the two is stated. Values are found by the name the URL carries (a
+    parameter's alias), including those a sub-dependency declares; a handler that reads
+    `request.query_params` itself declares nothing and is not seen. Routes not served by the
+    audited route class (the customer-tier editor sources among them) write no access row."""
+    from fastapi.dependencies.utils import get_flat_dependant
     from core.audit_route import AuditedRoute, _QUERY_RESOURCES
     seen, others = set(), 0
     for route in client.app.routes:
         dependant = getattr(route, "dependant", None)
         if dependant is None:
             continue
-        names = {p.name for p in dependant.query_params} & RECORD_ID_QUERY_NAMES
+        names = {p.alias for p in get_flat_dependant(dependant).query_params} & RECORD_ID_QUERY_NAMES
         if not names:
             continue
         for method in (route.methods or set()) - {"HEAD", "OPTIONS"}:

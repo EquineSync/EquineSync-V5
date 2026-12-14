@@ -24,10 +24,10 @@ Founder-classified fail-closed reads in ``audit_policy.GENERIC_ACCESS_ROWS``
 get their **acknowledged access row**.
 Once the handler has produced a success response and before anything is sent,
 ``admin.read.access`` (the route template, the path ids, the query keys and
-how many there were; no query values, no record content; filed with the
-platform, not in the acting administrator's barn; its resource named by
-``_RESOURCE_TYPES``, for the KYC account by ``_KIND_RESOURCES``, or by one query value
-``_QUERY_RESOURCES`` names)
+how many there were; no record content; filed with the platform, not in the
+acting administrator's barn; its resource named by ``_RESOURCE_TYPES``, for the
+KYC account by ``_KIND_RESOURCES``, or by the one query value ``_QUERY_RESOURCES``
+names for a few routes, kept only as the resource id: no other query value is kept)
 is written with ``audit.record_required``; a store
 that does not acknowledge raises ``AuditUnavailable`` (503) and the response
 is discarded, so nothing is disclosed without its row. A D-08a routine read
