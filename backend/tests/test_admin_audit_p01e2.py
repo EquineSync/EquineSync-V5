@@ -309,6 +309,71 @@ def test_g1b_editor_source_requires_acknowledged_access(
     assert expected not in str(row)
 
 
+class TestG1cBarnFeeAudit:
+    @pytest.fixture
+    def outage_store(self):
+        audit.reset_health_for_tests()
+        yield _Refusing()
+        audit.reset_health_for_tests()
+
+    @staticmethod
+    def assert_access_row(rows, actor, path, query_keys, required):
+        assert len(rows) == 1
+        row = rows[0]
+        assert row["actor_user_id"] == actor.uid and row["barn_id"] == audit.PLATFORM_AUDIT_BARN_ID
+        assert row["outcome"] == "success"
+        assert (row.get("resource_type"), row.get("resource_id")) == (None, None)
+        assert row["metadata"] == {
+            "route": f"GET {path}", "params": {}, "query_keys": query_keys,
+            "query_keys_total": len(query_keys), "required": required,
+        }
+        assert actor.barn not in str(row)
+
+    def test_defaults_remain_available_and_report_audit_outage(self, actor, monkeypatch, outage_store):
+        path = "/api/admin/billing/barn-platform-fee"
+        healthy = actor.client.get(path, headers=actor.headers)
+        assert healthy.status_code == 200
+        policy = healthy.json()
+        assert policy["default"]["source"] == "platform_default"
+        assert policy["default"]["mode"] == "default"
+        assert policy["preview"]
+        rows = _access_rows(actor.db, path)
+
+        monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=outage_store))
+        degraded = actor.client.get(path, headers=actor.headers)
+        assert degraded.status_code == 200
+        assert degraded.json() == policy
+        assert outage_store.actions == [ACCESS_ACTION]
+        health = audit.health()
+        assert health["degraded"] and health["failures_in_window"] == 1
+
+        self.assert_access_row(rows, actor, path, [], required=False)
+
+    def test_revenue_is_withheld_on_audit_outage(self, actor, monkeypatch, outage_store):
+        path = "/api/admin/billing/barn-platform-fee/revenue"
+        for barn, live, cents in [(actor.barn, True, 125), (actor.barn, False, 75), (uuid.uuid4().hex, True, 450)]:
+            actor.db.invoices.insert_one({
+                "id": uuid.uuid4().hex, "barn_id": barn, "platform_fee_status": "collected",
+                "platform_fee_is_live": live, "platform_fee_collected_cents": cents,
+            })
+        params = {"barn_id": actor.barn}
+        healthy = actor.client.get(path, headers=actor.headers, params=params)
+        assert healthy.status_code == 200
+        report = healthy.json()
+        assert report["barn_id"] == actor.barn
+        assert report["revenue_cents"] == report["live"]["net_cents"] == 125
+        assert report["excluded_test_mode_cents"] == report["test_mode"]["net_cents"] == 75
+        rows = _access_rows(actor.db, path)
+
+        monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=outage_store))
+        withheld = actor.client.get(path, headers=actor.headers, params=params)
+        assert withheld.status_code == 503
+        assert withheld.json() == {"detail": audit.AuditUnavailable(ACCESS_ACTION).detail}
+        assert outage_store.actions == [ACCESS_ACTION]
+
+        self.assert_access_row(rows, actor, path, ["barn_id"], required=True)
+
+
 def test_ae3b_a_read_that_is_not_fail_closed_still_answers_when_the_store_is_down(actor, monkeypatch):
     """The route class refuses only the routes in GENERIC_ACCESS_ROWS: a routine read on the
     same router answers, writes no access row, and its lost row is counted."""
