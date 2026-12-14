@@ -321,6 +321,7 @@ def test_nothing_is_built_until_an_unread_read_and_an_index_already_on_those_key
     staff(client)
     inbox(client, view="unread")
     assert unread_indexes(db) == set()
+    assert message_unread._building == {}   # no build started either, finished or not (CodeRabbit on #1978)
     db.messages.create_index([("barn_id", 1), ("to_user_id", 1), ("created_at", -1)], name="made_by_hand")
     staff(client, view="unread")
     wait_until_built(db)
