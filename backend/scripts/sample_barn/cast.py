@@ -36,7 +36,7 @@ import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from scripts.sample_barn import clock, layout, settings
 
@@ -892,6 +892,24 @@ def address_problems(addresses: Tuple[Tuple[str, str, bool], ...], env: Mapping[
                     for place, domain, own in addresses if domain not in allowed])
 
 
+def _placeholder(part: Part) -> Any:
+    """What the example in ``no_parts_problem`` gives a part of ``part``'s kind: words in angle brackets, never a name
+    from a file."""
+    if part.kind == SEVERAL_HORSES:
+        return ["<a horse's name>", "<another horse's name>"]
+    if part.kind == ONE_PERSON:
+        return f"<a {(part.role or 'person').replace('_', ' ')}'s key>"
+    return "<a horse's name>"
+
+
+def no_parts_problem(needed: Iterable[str]) -> str:
+    """The one line that says a cast file has no ``parts`` (or an empty one), and gives a one-line example holding
+    each part in ``needed``, in that order."""
+    example = json.dumps({"parts": {part: _placeholder(PARTS[part]) for part in needed}})[1:-1]
+    return ('The cast file has no "parts" (or an empty one): the top-level key that says which horse or person plays '
+            f"each part of the story. For example: {example}")
+
+
 def check(sheet: Any, env: Optional[Mapping[str, str]] = None) -> List[str]:
     """Every problem with a cast, each named by its place in the file. An
     empty list means the seed can be built from it.
@@ -1109,6 +1127,8 @@ def check(sheet: Any, env: Optional[Mapping[str, str]] = None) -> List[str]:
                             f"holds every lesson of at most {MOST_RIDERS_IN_LESSONS}")
 
     carried: Dict[str, int] = {}
+    given = sheet.get("parts")
+    unplayed: List[str] = []         # the known parts a moment names, where the file has no parts at all
     for index, row in enumerate(_rows(sheet, "skit_moments", problems)):
         where = f"skit_moments[{index}]"
         part = row.get("part") if "part" in row else None
@@ -1120,10 +1140,11 @@ def check(sheet: Any, env: Optional[Mapping[str, str]] = None) -> List[str]:
                 problems.append(f"{where}.part repeats skit_moments[{carried[part]}].part")
             else:
                 carried[part] = index
-                given = sheet.get("parts")
                 if not isinstance(given, Mapping) or given.get(part) is None:
                     # A moment cannot be about a piece the file leaves out, or does not have.
                     problems.append(f"{where}.part is a part the file's parts leaves out")
+                    if not isinstance(given, Mapping) or not given:
+                        unplayed.append(part)
                     part = None
         horse = row.get("horse")
         if not isinstance(horse, str) or not horse.strip():
@@ -1135,6 +1156,9 @@ def check(sheet: Any, env: Optional[Mapping[str, str]] = None) -> List[str]:
             elif part is not None and name.strip() not in parts.get(part, ()):
                 # A moment that carries a part is about that part's horses and no others.
                 problems.append(f"{where}.horse names a horse that parts.{part} does not (name {position + 1})")
+    if unplayed:
+        # Said once, after the moments' problems: the key, and an example with the parts the moments name.
+        problems.append(no_parts_problem(unplayed))
     return problems
 
 
