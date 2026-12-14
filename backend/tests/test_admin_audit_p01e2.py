@@ -196,9 +196,14 @@ def test_ae1e_the_admin_receipts_are_labelled_by_their_template_and_no_other_rou
     for params in ({"request_id": ""}, {}, {"id": "r-1"}):
         assert ar._template_resource("GET", one, params) == (None, None), params
     assert ar._template_resource("POST", one, {"request_id": "r-1"}) == (None, None)
-    for other in ("/api/editor-commands/admin_user_action_editor/suspend", "/api/ai/care-checklists/create-receipts/{request_id}",
-                  "/api/editor-commands/care_task_editor/create/{request_id}"):
-        assert ar._template_resource("GET", other, {"request_id": "r-1"}) == (None, None), other
+    assert ar._template_resource("GET", "/api/editor-commands/admin_user_action_editor/suspend", {"request_id": "r-1"}) == (None, None)
+    # Every route the application mounts with a request_id path value (other editors' receipts, AI and
+    # billing create-receipts, checklist reviews): only the eleven admin receipts take the label.
+    from server import app
+    real = {(m, r.path) for r in app.routes for m in (getattr(r, "methods", None) or ()) if "{request_id}" in r.path}
+    labelled = {k for k in real if ar._template_resource(k[0], k[1], {"request_id": "r-1"}) != (None, None)}
+    assert labelled == receipts, sorted(labelled ^ receipts)
+    assert len(real - receipts) > 100, len(real - receipts)
 
 
 # ---------------------------------------------------------------------------
@@ -842,10 +847,8 @@ def test_g1c_kyc_rows_name_the_record_the_fee_tier_rows_name_and_a_refused_kind_
 
 
 # ---------------------------------------------------------------------------
-# AE-5 (G1b): the four admin editor sources name their record by a query value. The row keeps
-# that one value, by a closed table keyed by method and route template, and nothing else.
+# G1d: an admin editor-command receipt, end to end through a real command.
 
-# The query parameters named like a record id that ae5b holds to a label or a stated reason.
 def test_g1d_a_completed_receipt_is_withheld_on_audit_outage_and_its_row_names_the_request_alone(actor, monkeypatch):
     """G1d through a real command: a support note is added through the admin support editor, and its
     receipt, completed, is read. With a working store the receipt answers and its row names the
@@ -890,6 +893,11 @@ def test_g1d_a_completed_receipt_is_withheld_on_audit_outage_and_its_row_names_t
     assert actor.db[COLLECTION].find_one({"request_id": request_id, "action": "notes"}) == stored
 
 
+# ---------------------------------------------------------------------------
+# AE-5 (G1b): the four admin editor sources name their record by a query value. The row keeps
+# that one value, by a closed table keyed by method and route template, and nothing else.
+
+# The query parameters named like a record id that ae5b holds to a label or a stated reason.
 RECORD_ID_QUERY_NAMES = frozenset({"barn_id", "user_id", "practice_id", "provider_user_id", "subject_id"})
 
 # Such query parameters, on routes that can write an access row, kept as their key alone on purpose.

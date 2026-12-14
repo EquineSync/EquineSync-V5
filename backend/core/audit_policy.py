@@ -5,9 +5,11 @@ behaviours and requires every classification to be explicit:
 
 * **FAIL_CLOSED_READS** — Assist customer-data reads: the audit row must be
   acknowledged before anything is disclosed (``audit.record_required``).
-  D-08a (Founder, 18 Oct 2026) adds the portal reads that return per-customer
-  rows or the audit trail: ``core/audit_route.AuditedRoute`` writes their
-  acknowledged access row (``GENERIC_ACCESS_ROWS`` below).
+  D-08a (Founder, 18 Oct 2026) adds the reads its table classes
+  FAIL_CLOSED_READ: the portal reads that return per-customer rows or the
+  audit trail, the admin editor sources, billing and retention reads, and the
+  admin editor-command receipts. ``core/audit_route.AuditedRoute`` writes
+  their acknowledged access row (``GENERIC_ACCESS_ROWS`` below).
 * **FAIL_CLOSED_ACTIONS** — explicitly identified money, messaging and
   critical actions: an intent row must be acknowledged before the action
   starts; an outcome row is linked by ``action_id`` (``audit.required_action``).
