@@ -367,9 +367,10 @@ describe("a read that closes a form with typed text in it says so", () => {
   });
 });
 
-// A form is closed by its own step only when that step answers; it then says only what its answer was. Any other
-// step's answer that moves the case (a step with no form), and a read that lands while a step on the case is out,
-// close it through its version: the case says so after that step's answer, once the answer is known.
+// A form's own step closes it itself when it answers, or when its re-read after a lost or refused answer shows the
+// case moved; nothing more is then said than that step's notice. Any other step's answer that moves the case (a step
+// with no form), and a read that lands while a step on the case is out, close it through its version: the case says
+// so after that step's answer, once the answer is known, unless the form's own step has closed it by then.
 describe("a form closed while a step is out, or by a step that is not its own", () => {
   const refused = (status, detail) => ({ response: { status, data: { detail } } });
   const UNDER_REVIEW = caseRow({ status: "under_review", version: 4 });
@@ -421,6 +422,38 @@ describe("a form closed while a step is out, or by a step that is not its own", 
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
+  test("a list read closes a typed response while its send is out, and the send's answer is lost with the case read again at a higher version: only the lost answer's notice is said", async () => {
+    caseAnswer = () => Promise.resolve({ data: RESPONDED });
+    const answer = await sendWhileTheListMoves();
+    await act(async () => { answer.reject(new Error("Network Error")); });
+    await waitFor(() => expect(notice().textContent).toBe(`${UNKNOWN} ${READ_CHECK}`));
+    await tick();
+    expect(notice().textContent).toBe(`${UNKNOWN} ${READ_CHECK}`);
+    expect(screen.queryByTestId("dispute-response-dsp-1-text")).toBeNull();
+  });
+
+  test("a list read lands while Start the review is out and closes a typed response: nothing is said until the review answers, then the words follow its notice", async () => {
+    await typeAResponse();
+    const answer = deferred();
+    api.post.mockReturnValueOnce(answer.promise);
+    fireEvent.click(screen.getByTestId("dispute-review-dsp-1"));
+    readList(RESPONDED);
+    await waitFor(() => expect(screen.queryByTestId("dispute-response-dsp-1-text")).toBeNull());
+    await tick();
+    expect(notice()).toBeNull();
+    await act(async () => { answer.resolve({ data: { ...UNDER_REVIEW, version: 5 } }); });
+    await waitFor(() => expect(notice().textContent).toBe(`Review started. ${CLOSED("response")}`));
+  });
+
+  test("a typed response, then Start the review whose answer is lost, read again at a higher version: the lost answer's notice, and the case says the response was closed", async () => {
+    caseAnswer = () => Promise.resolve({ data: UNDER_REVIEW });
+    await typeAResponse();
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    fireEvent.click(screen.getByTestId("dispute-review-dsp-1"));
+    await waitFor(() => expect(notice().textContent).toBe(`${UNKNOWN} ${READ_CHECK} ${CLOSED("response")}`));
+    expect(screen.queryByTestId("dispute-response-dsp-1-text")).toBeNull();
+  });
+
   test("the words go as soon as the next step on the case is sent", async () => {
     await typeAResponse();
     readList(RESPONDED);
@@ -465,5 +498,10 @@ describe("a form closed while a step is out, or by a step that is not its own", 
     expect(responseBox()).toHaveValue("The vaccine is in the visit log.");
     expect(responseSend()).toBeDisabled();
     expect(api.post).toHaveBeenCalledTimes(1);
+    caseAnswer = () => Promise.resolve({ data: UNDER_REVIEW });
+    fireEvent.click(screen.getByTestId("dispute-reread-dsp-1"));
+    await waitFor(() => expect(notice().textContent)
+      .toBe(`The case has moved on. The case was read again; this is where it stands now. ${CLOSED("response")}`));
+    expect(screen.queryByTestId("dispute-response-dsp-1-text")).toBeNull();
   });
 });

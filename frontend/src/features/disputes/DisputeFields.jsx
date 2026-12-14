@@ -60,9 +60,9 @@ export function TextStep({ label, hint, maxLength, button, busy, held = false, o
 }
 
 // A step that closes or commits the case asks once more before it is sent. held: as for TextStep.
-// version: the case's version as shown. A step left asking once more goes back to its button once a read brings the
-// case at a higher version, as an open form closes (DisputeCaseView), so it is asked again about the case as it now
-// stands. A case on screen never goes back to a lower version (useDisputes.newerThan).
+// version: the case's version as shown. A step left asking once more goes back to its button once the case shown is
+// at a higher version (a read, or another step's answer), as an open form closes (DisputeCaseView), so it is asked
+// again about the case as it now stands. A case on screen never goes back to a lower version (useDisputes.newerThan).
 export function ConfirmStep({ label, question, confirm, busy, held = false, onConfirm, testid, primary = false, version }) {
   const [askedAt, setAskedAt] = useState(null);
   const asking = askedAt !== null && askedAt >= version;

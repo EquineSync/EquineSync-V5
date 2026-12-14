@@ -137,8 +137,9 @@ export default function useDisputes() {
     inflight.current.delete(id);
     setSteps((before) => ({ ...before, [id]: { busy: false, notice } }));
   }, []);
-  // A form a read closed with typed text in it: the case view's words for it, shown with the case's notice until the
-  // next step on the case (claim and settle put that step's own state in place).
+  // A form closed with typed text in it by the case moving (a read, or a step that is not the form's own): the case
+  // view's words for it, shown with the case's notice until the next step on the case (claim and settle put that
+  // step's own state in place).
   const formClosed = useCallback((id, words) => {
     setSteps((before) => ({ ...before, [id]: { busy: false, notice: null, ...before[id], formClosed: words } }));
   }, []);

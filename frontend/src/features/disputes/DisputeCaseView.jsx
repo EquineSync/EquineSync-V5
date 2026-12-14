@@ -417,7 +417,8 @@ const DONE = {
   correction: (row) => (row.closed_at ? "Correction recorded and checked. The case is closed." : "Correction recorded. The payer confirms it next."),
 };
 
-// What each step form is called when a read closes it with typed text in it.
+// What each step form is called when the case moving (a read, or a step that is not the form's own) closes it with
+// typed text in it.
 const FORM_NAME = {
   information: "answer", appeal: "appeal", reject: "note on what was not done", reopen: "reason for reopening",
   evidence: "evidence", response: "response", request: "request for information", outcome: "proposed outcome",
