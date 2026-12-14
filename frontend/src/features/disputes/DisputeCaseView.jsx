@@ -542,9 +542,11 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
         const fresh = await disputes.refresh(row.id);
         if (current() && fresh !== GONE) {
           // What was typed stays in its form unless a read shows the case moved: a higher version, since every write
-          // raises it. A refused answer (409, 404) records nothing: the server refuses before any write, for a version
-          // conflict, a rule of its own such as a cap, disputes switched off, or a case it does not find for this
-          // reader. So it is left to the version rule: at a higher version the form closes through its version and
+          // raises it. A refused answer (409, 404) records nothing itself: the server refuses before any write, for a
+          // version conflict, a rule of its own such as a cap, disputes switched off, or a case it does not find for
+          // this reader. (A send repeated after a lost answer by someone who is no longer a party is refused before the
+          // server looks for the repeat, core _act, so its first send may still have been recorded.) So it is left to
+          // the version rule: at a higher version the form closes through its version and
           // the case says what was typed was not recorded (above), or that it may have been if an earlier send from it
           // went unanswered; at the same version it stays open, the server's words in the notice; with no read, it is
           // held until one.

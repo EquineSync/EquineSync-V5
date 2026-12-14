@@ -562,6 +562,27 @@ test("a lost answer whose list could not be read again says so, and claims no re
   expect(id("send")).not.toBeDisabled();
 });
 
+// core _replay_if_party: a resend after a lost answer, from someone who stopped being a party to the case the first
+// send made (a payer designation that ended meanwhile), is answered 404 "Invoice not found", the answer a fresh create
+// gives them, so it never shows them the case as it stands now. The form shows those words alone: it does not say the
+// case could not be saved, nor that nothing was sent, since the first send may have made a case they can no longer see.
+test("a resend after a lost answer, refused 404 because the sender no longer pays the invoice: the server's words alone", async () => {
+  api.post.mockRejectedValueOnce(new Error("Network Error")).mockRejectedValueOnce(refused(404, "Invoice not found"));
+  await openIntake();
+  fireEvent.click(id("kind-service_complaint"));
+  summary("The farrier left early");
+  fireEvent.click(id("send"));
+  expect(await screen.findByTestId("dispute-intake-notice-pinv-1")).toHaveTextContent("Your disputes were read again");
+  const reads = api.get.mock.calls.filter(([url]) => url === "/disputes").length;
+  fireEvent.click(id("send"));
+  await waitFor(() => expect(id("notice").textContent).toBe("Invoice not found"));
+  const [first, second] = api.post.mock.calls.map((call) => call[1]);
+  expect(second.operation_id).toBe(first.operation_id);
+  expect(api.get.mock.calls.filter(([url]) => url === "/disputes")).toHaveLength(reads);
+  expect(id("summary")).toHaveValue("The farrier left early");
+  expect(id("send")).toBeEnabled();
+});
+
 test("an invoice case whose invoice is not on the reader's card is read only, even for its opener", async () => {
   const view = await openCase(caseRow({ invoice_id: "pinv-elsewhere" }));
   expect(screen.getByTestId("dispute-reader-dsp-1")).toBeInTheDocument();

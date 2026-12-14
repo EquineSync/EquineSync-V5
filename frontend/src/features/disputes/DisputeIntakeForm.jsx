@@ -5,9 +5,15 @@ import { LINE_KINDS, OPENABLE_KINDS, ROUTE, dollars, errorInPlaceOfAnswer, newOp
 
 // FF-27-R008: the payer raises a dispute about one invoice (POST /disputes), or
 // saves it as a draft. The operation_id is the attempt's idempotency key: a retry
-// of the same form sends the same key, whether it is sent or saved as a draft (the
-// server answers with the case that key already made, as it was made: core open_case,
-// _replay), and any change to the form makes a new attempt with a new key.
+// of the same form sends the same key, whether it is sent or saved as a draft, and
+// any change to the form makes a new attempt with a new key. To someone still a
+// party to the case that key already made, the server answers with that case, as
+// it was made (core open_case, _replay). To someone who no longer is (for example,
+// a payer designation that ended after the first try), it answers 404 "Invoice not
+// found", the answer a fresh create gives them, so a replay never shows them the
+// case as it stands now (core _replay_if_party). So that 404 does not mean nothing
+// was saved: the first try may have made a case this person can no longer see. It
+// is shown in the server's words, as every refusal with a sentence is.
 const AMOUNT = /^\d+(?:\.\d{1,2})?$/;
 // The server's own words for a bad line amount (core/dispute_cases.py _lines).
 const AMOUNT_WORDS = "A disputed amount is a number above zero and at most the line's amount.";
