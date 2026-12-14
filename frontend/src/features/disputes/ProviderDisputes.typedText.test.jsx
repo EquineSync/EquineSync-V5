@@ -367,10 +367,11 @@ describe("a read that closes a form with typed text in it says so", () => {
   });
 });
 
-// A form's own step closes it itself when it answers, or when its re-read after a lost or refused answer shows the
-// case moved; nothing more is then said than that step's notice. Any other step's answer that moves the case (a step
-// with no form), and a read that lands while a step on the case is out, close it through its version: the case says
-// so after that step's answer, once the answer is known, unless the form's own step has closed it by then.
+// A form's own step closes it itself when it answers, or when its lost or errored answer is read again at a higher
+// version; nothing more is then said than that step's notice. Its refused answer (409, 404) records nothing and is
+// left to the version rule. Any other step's answer that moves the case (a step with no form), and a read that lands
+// while a step on the case is out, close it through its version: the case says so after that step's answer, once the
+// answer is known, unless the form's own step has closed it by then.
 describe("a form closed while a step is out, or by a step that is not its own", () => {
   const refused = (status, detail) => ({ response: { status, data: { detail } } });
   const UNDER_REVIEW = caseRow({ status: "under_review", version: 4 });

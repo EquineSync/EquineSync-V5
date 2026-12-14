@@ -451,9 +451,9 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
   const notice = step.notice || null;
   // When the open form (above) is closed by a higher version with typed text in it, the case says so, once, naming the
   // form, after its notice: what was typed went with it (useDisputes.formClosed). Only the form's own step closes the
-  // form itself (run's setForm: its answer, or its lost answer or 404 read again at a higher version), and then
-  // nothing more is said than its answer. Any other step's answer, the form's own 409 read again at a higher version,
-  // and any read close it through the version. Nothing is said while a step on this case is out (busy):
+  // form itself (run's setForm: its answer, or its lost or errored answer read again at a higher version), and then
+  // nothing more is said than its answer. Any other step's answer, the form's own refusal (409, 404) read again at a
+  // higher version, and any read close it through the version. Nothing is said while a step on this case is out (busy):
   // settle puts that step's notice in place when it answers, and the words follow it, saying what was sent from the
   // form may have been recorded if run marked its send unanswered.
   const { formClosed } = disputes;
@@ -519,17 +519,20 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
         const fresh = await disputes.refresh(row.id);
         if (current() && fresh !== GONE) {
           // What was typed stays in its form unless a read shows the case moved: a higher version, since every write
-          // raises it (the step's own, when its answer was lost, or someone else's). The same version means this step
-          // had not been recorded when the case was read; a write still under way could be recorded after that, so the
-          // notice says to check the case first. A 409 records nothing (the server refuses before any write, for a
-          // version conflict or a rule of its own, such as a cap), so its re-read alone decides: at a higher version
-          // the form closes through its version and the case says what was typed was not recorded (above); at the
-          // same version it stays open, the server's words in the notice; with no read, it is held until one.
-          if (fromForm) {
-            if (status !== 409 && fresh && fresh.version > row.version) setForm(null);
-            // Its answer did not say whether it was recorded: the form is marked, still open or already closed by a
-            // read that landed while the send was out, so the words that follow (above) say it may have been.
-            else if (!refusedHere) setOpened((was) => was && { ...was, unanswered: true });
+          // raises it. A refused answer (409, 404) records nothing: the server refuses before any write, for a version
+          // conflict, a rule of its own such as a cap, or a case it does not find for this reader. So it is left to the
+          // version rule: at a higher version the form closes through its version and the case says what was typed was
+          // not recorded (above), or that it may have been if an earlier send from it went unanswered; at the same
+          // version it stays open, the server's words in the notice; with no read, it is held until one.
+          if (fromForm && !refusedHere) {
+            // A lost or errored answer does not say whether the step was recorded. At a higher version the step's own
+            // write may be what moved the case, so the form closes here and the notice says to check the case. At the
+            // same version this step had not been recorded when the case was read; a write still under way could be
+            // recorded after that, so the notice says to check the case first, and the form, still open or already
+            // closed by a read that landed while the send was out, is marked so that the words that follow (above)
+            // say what was sent may have been recorded.
+            if (fresh && fresh.version > row.version) setForm(null);
+            else setOpened((was) => was && { ...was, unanswered: true });
           }
           const first = status === 409 ? refusal(error, "The case changed.")
             : status === 404 ? sentence(refusal(error, "The case was not found."))
