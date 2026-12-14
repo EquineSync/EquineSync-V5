@@ -80,10 +80,27 @@ async def _horses_here(db, barn_id: str) -> Dict[str, Any]:
 
 
 def _named(here: Dict[str, Any], horse_id: Any, fallback: Any) -> Any:
-    """A horse's name within this barn; NOT_HERE for one that isn't in it now."""
+    """A horse's name within this barn; NOT_HERE for one that isn't in it now. A row naming no horse keeps
+    ``fallback``: it isn't a horse no longer here (the lead, #1985 comment 7694478560)."""
+    if not horse_id:
+        return fallback
     if horse_id not in here:
         return NOT_HERE
     return here[horse_id] or fallback
+
+
+def _miss_names(here: Dict[str, Any], horse_ids: List[Any]) -> List[Any]:
+    """A miss's horses by name within this barn, saying NOT_HERE once however many aren't here now."""
+    names: List[Any] = []
+    for h in horse_ids:
+        name = _named(here, h, h)
+        if name != NOT_HERE or NOT_HERE not in names:
+            names.append(name)
+    return names
+
+
+def _horse_link(horse_id: Any) -> Any:
+    return f"/horses/{horse_id}?tab=care" if horse_id else None
 
 
 async def _leave_out_not_here(db, collection: str, query: Dict[str, Any], here: Dict[str, Any],
@@ -130,7 +147,7 @@ async def _missed_care(db, user: Dict[str, Any], barn_id: str, fenced: List[str]
     keep = keep[:LIMIT]
     # Named here, within this barn (care_lifecycle.list_misses names a horse wherever it is now).
     for r in keep:
-        r["horse_names"] = [_named(here, h, h) for h in (r.get("horse_ids") or [])]
+        r["horse_names"] = _miss_names(here, r.get("horse_ids") or [])
     notices = await db.notifications.find(
         {"user_id": user.get("id"), "event_type": "care.missed",
          "$or": [{"event_id": {"$in": [r["id"] for r in keep]}},
@@ -153,8 +170,12 @@ async def _missed_care(db, user: Dict[str, Any], barn_id: str, fenced: List[str]
             acknowledged_by = {"at": r["acknowledged_at"], "by": r.get("acknowledged_by_name") or "Someone",
                                "action_taken": r.get("action_taken"), "reason": r.get("reason")}
         notice = by_id.get(r["id"]) or covering(r)
-        items.append({"id": r["id"], "kind": "missed_care",
-                      "title": r.get("task_title") or _words(r.get("category"), {}, "Care task"),
+        # A task's title may name its horse (a feed task's always does, core/feed_schedule.task_template_doc): a miss
+        # naming a horse no longer here is titled by its category alone (the lead, #1985 comment 7694478560).
+        gone = any(h and h not in here for h in (r.get("horse_ids") or []))
+        title = (f"{_words(r.get('category'), {}, 'Care')} task" if gone
+                 else r.get("task_title") or _words(r.get("category"), {}, "Care task"))
+        items.append({"id": r["id"], "kind": "missed_care", "title": title,
                       "horses": list(r.get("horse_names") or []), "since": r.get("missed_at"),
                       # Today's missed-care list holds unacknowledged misses only: nothing to open for one acknowledged.
                       "link": None if acknowledged_by else f"/today?missId={r['id']}",
@@ -181,7 +202,7 @@ async def _care_alerts(db, barn_id: str, fenced: List[str], here: Dict[str, Any]
                             "by": people.get(r.get("acknowledged_by_user_id")) or "Someone"}
         items.append({"id": r["id"], "kind": "care_alert", "title": f"{_words(r.get('alert_type'), ALERT_TYPES, 'Care')} alert",
                       "severity": r.get("severity"), "horses": [_named(here, r.get("horse_id"), "A horse")],
-                      "since": r.get("first_seen_at"), "link": f"/horses/{r.get('horse_id')}?tab=care",
+                      "since": r.get("first_seen_at"), "link": _horse_link(r.get("horse_id")),
                       "status": r.get("status"), "notice": "not_sent", "acknowledged": acknowledged, "responded": None,
                       "work": "open"})
     return {**_source("care_alerts", "Care alerts", None, items, more), "not_in_barn": not_here}
@@ -206,7 +227,7 @@ async def _owner_requests(db, barn_id: str, fenced: List[str], here: Dict[str, A
         items.append({"id": r["id"], "kind": "owner_request",
                       "title": _words(r.get("request_type"), REQUEST_TYPES, "Request"),
                       "horses": [_named(here, r.get("horse_id"), "A horse")], "since": r.get("created_at"),
-                      "link": f"/horses/{r.get('horse_id')}?tab=care", "status": r.get("status"),
+                      "link": _horse_link(r.get("horse_id")), "status": r.get("status"),
                       "notice": "not_sent", "acknowledged": None, "responded": responded, "work": "open"})
     return {**_source("owner_requests", "Owner requests", None, items, more), "not_in_barn": not_here}
 

@@ -298,12 +298,16 @@ test("no text uses the colours that fail contrast", async () => {
 
 // --- read again (the lead, #1701 comment 7667143793): a loaded pulse was never read again until the page was reloaded
 
-const focus = () => act(async () => { window.dispatchEvent(new Event("focus")); });
-const visibility = (state) => act(async () => {
+// The card's clock: each focus comes `after` ms later (past the 30 s between reads on focus, unless a test says less).
+let clock = 1700000000000;
+beforeEach(() => { jest.spyOn(Date, "now").mockImplementation(() => clock); });
+const focus = ({ after = 31000 } = {}) => act(async () => { clock += after; window.dispatchEvent(new Event("focus")); });
+const visibility = (state, { after = 31000 } = {}) => act(async () => {
+  clock += after;
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
   document.dispatchEvent(new Event("visibilitychange"));
 });
-afterEach(() => { delete document.visibilityState; });
+afterEach(() => { delete document.visibilityState; jest.restoreAllMocks(); });
 
 test("it reads again when the window regains focus, and shows what it reads", async () => {
   show();
@@ -407,4 +411,39 @@ test("with none left out, nothing is said of horses no longer in this barn", asy
   await screen.findByText("Manager pulse");
   expect(source(view, "care_alerts").not_in_barn).toBe(0);
   expect(screen.queryByText(/no longer in this barn/)).toBeNull();
+});
+
+
+// --- the follow-up (the lead, #1985 comment 7694478560) --------------------------------------------------------------
+
+test("a focus within 30 seconds of the last read reads nothing; one after it reads again", async () => {
+  show();
+  await screen.findByText("Manager pulse");
+  await focus({ after: 29000 });
+  await visibility("visible", { after: 500 });
+  expect(api.get).toHaveBeenCalledTimes(1);
+  await focus({ after: 1000 });   // 30.5 s after the first read
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await focus({ after: 1000 });   // 1 s after that one
+  expect(api.get).toHaveBeenCalledTimes(2);
+});
+
+test("a change in Care's list reads at once, however soon after the last read", async () => {
+  const at = (careVersion) => <MemoryRouter><ManagerPulse timezone="America/Denver" careVersion={careVersion} /></MemoryRouter>;
+  const { rerender } = render(at(0));
+  await screen.findByText("Manager pulse");
+  rerender(at(1));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+});
+
+test("with nothing listed but some left out, the source says only what was left out", async () => {
+  source(view, "care_alerts").items = [];
+  source(view, "care_alerts").not_in_barn = 2;
+  source(view, "owner_requests").items = [];
+  show();
+  const alerts = await screen.findByTestId("manager-pulse-source-care_alerts");
+  expect(alerts).not.toHaveTextContent("Nothing open.");
+  expect(alerts).toHaveTextContent("2 for horses no longer in this barn aren't shown here: they can't be opened from this barn.");
+  // Nothing listed and nothing left out still says so.
+  expect(screen.getByTestId("manager-pulse-source-owner_requests")).toHaveTextContent("Nothing open.");
 });
