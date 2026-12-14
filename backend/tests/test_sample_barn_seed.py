@@ -136,6 +136,8 @@ def seeded(app_client, mongo_client):
         # The vet's order's routes are off too, whatever the shell says (the intake's are off by the setting above).
         for switch in orders.SWITCHES:
             patch.delenv(switch.setting, raising=False)
+        # The broadcast page too, whatever the shell says.
+        patch.delenv(screens.BROADCASTS_SWITCH.setting, raising=False)
         _emptied(database)                               # rows earlier tests left, a barn of an interrupted run
         for name, rows in LOOK_ALIKES.items():
             database[name].insert_many([dict(row) for row in rows])

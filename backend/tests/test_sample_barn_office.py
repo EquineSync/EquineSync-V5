@@ -119,13 +119,51 @@ def _sends_by_pack(seen):
         yield
 
 
+#: What a read stamps with the time it was made (the passport's ``generated_at``): left out where two reads are
+#: compared.
+READ_AT = ("generated_at",)
+
+
+def _sale_reads(session, sale_id):
+    """The first barn's reads of the horse being sold, as its manager makes them (row 4's): its ledger, its
+    passport, its row on the horse list and its moves. Each as the app answers: the status, and what it held, but
+    the time the read was made (``READ_AT``)."""
+    def answer(path):
+        got = session.request("GET", path, expect=())
+        held = got.json() if got.status_code == 200 else None
+        if isinstance(held, dict):
+            held = {key: value for key, value in held.items() if key not in READ_AT}
+        return got.status_code, held
+    listed, moves = answer("/horses"), answer("/horse-moves")
+    return {"ledger": answer(f"/horse-ledger/{sale_id}"), "passport": answer(f"/horses/{sale_id}/passport"),
+            "listed": [row for row in listed[1] or [] if row.get("id") == sale_id],
+            "moves": [row for row in moves[1] or [] if row.get("horse_id") == sale_id]}
+
+
+@contextlib.contextmanager
+def _sale_read_before_the_transfer(seen):
+    """The sale horse's reads at the first barn, made just before the transfer pack builds."""
+    build = transfer.build
+
+    def read_then_build(run):
+        keeper = run.driver.as_(run.made["keeper"])
+        sold = run.cast.part_horse(screens.SALE_HORSE)
+        sale_id = next(row["id"] for row in keeper.get("/horses") if row["name"] == sold.name)
+        seen["sale"] = _sale_reads(keeper, sale_id)
+        return build(run)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(transfer, "build", read_then_build)
+        yield
+
+
 def _by_role(cast, role):
     return next(person for person in cast.sign_ins() if person.role == role)
 
 
 def _first_run(app_client, database, env, cast):
-    sent = {}
-    with _sends_by_pack(sent):
+    sent, before_transfer = {}, {}
+    with _sale_read_before_the_transfer(before_transfer), _sends_by_pack(sent):
         report = running.seed(app_client, database, env, cast, clock.anchor_at(FIRST_RUN_AT))
     hands = Driver(app_client, cast.private_words())
     manager, receiving = _by_role(cast, "barn_manager"), _by_role(cast, transfer.RECEIVING_ROLE)
@@ -152,6 +190,7 @@ def _first_run(app_client, database, env, cast):
         seen.second_history = {name: other.get(f"/{name.replace('_', '-')}?horse_id={horses[moved.name]}")
                                for name in HISTORY}
         seen.sold_ledger = keeper.get(f"/horse-ledger/{horses[sold.name]}")
+        seen.sale_before, seen.sale_after = before_transfer["sale"], _sale_reads(keeper, horses[sold.name])
         seen.first_moves = keeper.get("/horse-moves")
         seen.second_moves = other.get("/horse-moves")
         seen.threads = {person.key: hands.as_(person.key).get("/messages")
@@ -162,8 +201,9 @@ def _first_run(app_client, database, env, cast):
                                                                             "broadcast_audiences")}
         vet = orders.vet(cast)
         seen.vet_list = hands.as_(vet.key).get("/service-provider/recommendations")["items"]
-        seen.problems = screens.problems(hands, cast, lambda key: PASSWORD, screens.row_reads([4, 13, 15, 19, 20]),
-                                         env, today=False)
+        seen.problems = screens.problems(hands, cast, lambda key: PASSWORD,
+                                         screens.row_reads([2, 4, 13, 15, 19, 20]), env, today=False)
+        seen.outdoors = screens.outdoor_problems(hands, cast, lambda key: PASSWORD, env)
     return seen
 
 
@@ -233,7 +273,10 @@ def test_the_office_packs_mail_nobody_and_try_no_other_way_out(seeded):
 
 
 def test_each_read_behind_the_office_screens_and_the_sale_answers_as_its_screen_needs(seeded):
+    """With the move accepted: the office's rows, the sale's, and each owner's feed at the first barn (row 2), which
+    the moved horse's updates left with it; and the first barn's outdoor horses shown where the cast puts them."""
     assert seeded.first.problems == []
+    assert seeded.first.outdoors == []
 
 
 # ---- row 13: the vet's order ------------------------------------------------------------------------------
@@ -273,8 +316,9 @@ def test_each_owner_who_signs_in_and_each_groom_has_one_thread_with_the_manager(
     expected.update({person.key: len(messages.STAFF_THREAD) for person in messages.staff(cast)})
     assert expected, "the fixture has an owner who signs in, or a groom"
     assert first.report and len(first.messages) == sum(expected.values())
+    index = {person.key: place for place, person in enumerate(cast.people)}
     for key, count in expected.items():
-        assert len(first.threads[key]) == count, key
+        assert len(first.threads[key]) == count, f"people[{index[key]}]"
     assert len(first.manager_messages) == sum(expected.values())
 
 
@@ -300,6 +344,12 @@ def test_the_broadcast_review_lists_who_would_receive_it_and_writes_nothing(seed
 
 
 # ---- row 19: the horse that has just arrived ---------------------------------------------------------------
+
+def test_row_19s_read_of_the_medications_looks_for_each_course_the_import_brings_in():
+    assert tuple(name for name, *_ in intake.IMPORTED) == screens.IMPORTED_COURSES
+    read = next(read for _, read in screens.row_reads([19]) if read.path.startswith("/medications"))
+    assert {fields for _, fields, _ in read.matching} == {(("name", name),) for name in screens.IMPORTED_COURSES}
+
 
 def test_the_arriving_horses_arrival_is_recorded_two_days_ago_where_it_lives(seeded):
     first = seeded.first
@@ -381,6 +431,8 @@ def test_the_second_barn_holds_a_copy_of_each_history_record_and_the_first_barn_
 
 def test_the_horse_being_sold_is_still_listed_for_sale_at_the_first_barn(seeded):
     first = seeded.first
+    assert first.sale_before["ledger"][0] == 200 and first.sale_before["listed"] and first.sale_before["moves"]
+    assert first.sale_after == first.sale_before, "the transfer changed none of the sale horse's reads"
     assert first.sold_ledger["listing"] == sale.LISTING
     sold_moves = [row for row in first.first_moves if row.get("horse_id") == first.horses[first.sold.name]]
     assert [row["status"] for row in sold_moves] == [sale.AWAITING_DESTINATION]

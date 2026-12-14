@@ -25,12 +25,16 @@ from __future__ import annotations
 import uuid
 from typing import Dict, List, Tuple
 
+from scripts.sample_barn import cast as casting
 from scripts.sample_barn import screens
 from scripts.sample_barn.driver import refused_with
 from scripts.sample_barn.packs import updates
 
 NAME = "messages"
 ROWS = (15,)
+# Reads ``screens.TRANSFER_HORSE`` without asking for it, only to leave the horse the second barn takes out of its
+# owner's thread: the transfer pack asks for that part, and has no switch and needs only what this pack needs, so
+# it is built wherever this one is (``test_sample_barn_parts``).
 PARTS = ()
 PRODUCTION_BRANCHES = ()
 SWITCHES = ()
@@ -65,6 +69,14 @@ def visits(run, horses) -> str:
 def owners(cast) -> List:
     """Owners who sign in and have a horse: each has a thread."""
     return [person for person in cast.sign_ins() if person.role == "horse_owner" and cast.horses_of(person.key)]
+
+
+def held_back(cast) -> List:
+    """The owners whose conversation the app's minor-safety gate stops (``BLOCKED``): a guardian of a child who
+    rides and whom the app bands under 13 (``casting.YOUNGEST_IN_LESSONS``)."""
+    young = {entry.guardian for entry in cast.riders()
+             if entry.guardian and entry.age is not None and entry.age < casting.YOUNGEST_IN_LESSONS}
+    return [person for person in owners(cast) if person.key in young]
 
 
 def staff(cast) -> List:

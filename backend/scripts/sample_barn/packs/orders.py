@@ -10,8 +10,8 @@ such an assignment or a grant. The vet then writes the recommendation as themsel
 needs both sides' word: the horse's owner accepts it as themselves where they sign in, and the manager for the barn
 (``POST /provider-recommendations/{id}/decide``); the manager then puts it on the horse's medication list (``POST
 /provider-recommendations/{id}/order``), which keeps the vet's words as the order's notes and the route as the vet
-gave it. An owner who does not sign
-in cannot answer in the app: the recommendation then waits for them, with the vet's words on it, and the run says so.
+gave it. An owner who does not sign in cannot answer in the app: the recommendation then waits for them, with the
+vet's words on it, and the run says so.
 
 The course starts tomorrow, so it puts no dose on today's lists, and its dates hang off the anchor. The app's own
 visit list, where the vet prepares a visit and records its results, needs the vet's paid plan (a gap).

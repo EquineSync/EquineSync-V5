@@ -671,6 +671,7 @@ def test_a_horse_in_no_other_part_whose_owner_does_not_ride_is_taken_for_the_tra
     people = _people(sheet)
     accepted = _accepted(sheet)
     expected = [row["name"] for row in _in_no_part(sheet) if not people[row["owner"]].get("rides")
+                and cast.LESSONS_WORD not in (row.get("discipline") or "").lower()
                 and not (people[row["owner"]]["role"] == "horse_owner" and people[row["owner"]].get("signs_in")
                          and sum(horse["owner"] == row["owner"] for horse in sheet["horses"]) == 1)]
     assert accepted and accepted == expected
@@ -678,6 +679,68 @@ def test_a_horse_in_no_other_part_whose_owner_does_not_ride_is_taken_for_the_tra
         trial = copy.deepcopy(sheet)
         trial["parts"][TRANSFER] = name
         assert cast.build(trial).part_horse(TRANSFER).name == name
+
+
+def test_the_transfer_horse_may_not_be_a_horse_the_file_calls_a_lesson_horse(sheet):
+    """The barn's lesson programme uses a horse the file calls a lesson horse (its discipline names lessons),
+    whichever horses the seed's own lessons take: the fixture's own, and an accepted horse made one."""
+    line = (f"parts.{TRANSFER} names a horse the file calls a lesson horse: the lesson programme at the first barn "
+            f"uses it")
+    own = [row for row in _in_no_part(sheet) if cast.LESSONS_WORD in (row.get("discipline") or "").lower()]
+    assert own, "the fixture calls a horse in no part a lesson horse"
+    for row in own:
+        trial = copy.deepcopy(sheet)
+        trial["parts"][TRANSFER] = row["name"]
+        assert line in cast.check(trial)
+    name = _accepted(sheet)[0]
+    next(row for row in sheet["horses"] if row["name"] == name)["discipline"] = "Lesson horse, a schoolmaster"
+    sheet["parts"][TRANSFER] = name
+    with pytest.raises(cast.CastError) as stopped:
+        cast.build(sheet)
+    assert stopped.value.problems == [line]
+
+
+def test_every_owner_who_signs_in_keeps_a_full_feed_at_the_first_barn_whichever_horse_moves(sheet):
+    """Row 2: an owner's feed counts the updates of their horses at the first barn. The horse that moves leaves its
+    updates behind it, so the owner's other horses carry the minimum (``updates.how_many``)."""
+    for index, row in enumerate(sheet["horses"]):
+        if row["name"] not in _accepted(sheet):
+            continue
+        trial = copy.deepcopy(sheet)
+        trial["parts"][TRANSFER] = row["name"]
+        loaded = cast.build(trial)
+        lead = loaded.arriving(cast.CREATES_FIRST_BARN)[0].key
+        moved = loaded.part_horse(TRANSFER)
+        for person in loaded.sign_ins():
+            staying = [horse for horse in loaded.horses_of(person.key) if horse != moved]
+            if person.role == "horse_owner" and staying:
+                assert sum(updates.how_many(loaded, horse, lead) for horse in staying) >= screens.FEED_MINIMUM, (
+                    f"horses[{index}] moves")
+
+
+def test_the_packs_that_leave_the_transfer_horse_out_are_never_built_without_the_transfer():
+    """``updates`` and ``messages`` read the transfer part without asking for it, only to leave out the horse the
+    second barn takes. That is right only where the transfer pack is built whenever they are: it has no switch, and
+    needs nothing they do not."""
+    from scripts.sample_barn.packs import messages, transfer
+
+    assert transfer.SWITCHES == ()
+    for pack in (updates, messages):
+        assert set(transfer.NEEDS) <= set(pack.NEEDS), pack.NAME
+        assert screens.TRANSFER_HORSE not in pack.PARTS, pack.NAME
+
+
+def test_the_first_barns_outdoor_horses_are_looked_for_but_the_transferred_one(sheet):
+    """Once its move is accepted, a horse that lives outdoors is the second barn's: the first barn's check of where
+    its outdoor horses are shown (``screens.outdoor_problems``) does not look for it."""
+    every = screens.outdoor_horses(cast.build(sheet))
+    outdoor = [name for name in _accepted(sheet)
+               if next(row for row in sheet["horses"] if row["name"] == name).get("lives_in", layout.STALL)
+               != layout.STALL]
+    assert every and outdoor, "the fixture has outdoor horses, one of which the transfer can take"
+    sheet["parts"][TRANSFER] = outdoor[0]
+    staying = screens.outdoor_horses(cast.build(sheet))
+    assert [index for index, _ in staying] == [index for index, horse in every if horse.name != outdoor[0]]
 
 
 class _Listing:

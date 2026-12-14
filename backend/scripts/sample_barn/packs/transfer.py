@@ -1,9 +1,10 @@
 """The horse that has moved to the second barn: its move accepted there, and its history carried over.
 
 Which horse it is comes from the cast (``parts.transfer_horse``). Where the cast leaves that part out, nothing here
-is built and the run's report says so. The cast's own check takes no horse another part uses, none whose owner
-rides (the lessons and the show at the first barn use those), and not the only horse of an owner who signs in: the
-app moves such an owner's account with the horse, and their own screens would then be the second barn's.
+is built and the run's report says so. The cast's own check takes no horse another part uses, none the file calls
+a lesson horse, none whose owner rides (the lessons and the show at the first barn use those), and not the only
+horse of an owner who signs in: the app moves such an owner's account with the horse, and their own screens would
+then be the second barn's.
 
 The first barn's manager starts the horse's move to the second barn (``POST /horse-moves/facility``). The app asks
 the horse's owner to agree first when the owner has an account; where the owner signs in, they agree here as

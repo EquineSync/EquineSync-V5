@@ -648,3 +648,8 @@ def test_a_guardian_whose_child_the_app_bands_under_13_has_no_conversation_and_t
     assert stopped == [f"1 of {total} conversations stopped at the app's minor-safety gate (403 "
                        f"COMMUNICATION_BLOCKED): a guardian's account whose child the app bands under 13."]
     assert not [note for note in seeded.first.report.notes if "COMMUNICATION_BLOCKED" in note]
+    # Row 15's read of an owner's conversation is made as the owners whose conversation the app allows: the gap list
+    # names the guardian's, and the check does not count it as a problem.
+    assert messages.held_back(second.cast) == [guardian] and messages.held_back(seeded.first.cast) == []
+    read = next(read for _, read in screens.row_reads([15]) if read.role == "horse_owner")
+    assert screens.readers(second.cast, read) == others

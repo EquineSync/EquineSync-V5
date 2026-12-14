@@ -172,14 +172,17 @@ PARTS: Dict[str, Part] = {
     "vet_order_horse": Part(ONE_HORSE, "orders", "the horse the vet writes a medication order for, in their own "
                                                  "words; where its owner signs in, they accept it"),
     "transfer_horse": Part(ONE_HORSE, "transfer", "the horse whose move to the second barn the seed completes, so "
-                                                  "the second barn holds its history: a horse no other part uses, "
-                                                  "whose owner does not ride"),
+                                                  "the second barn holds its history: a horse no other part uses "
+                                                  "and the file does not call a lesson horse, whose owner does not "
+                                                  "ride, and not the only horse of an owner who signs in"),
 }
 
 #: The part whose horses are kept apart at turnout (``herd``).
 KEPT_APART = "kept_apart"
 #: The part whose horse leaves the first barn for the second (``transfer``).
 TRANSFER_HORSE = "transfer_horse"
+#: The word of a horse's ``discipline`` that makes it a lesson horse, which the transfer may not take.
+LESSONS_WORD = "lesson"
 
 #: A skit moment's text is promised word for word only where a person types it.
 TYPED = "typed"
@@ -1299,10 +1302,11 @@ def _check_parts(sheet: Mapping[str, Any], names: Mapping[str, int], keys: Mappi
 def _check_transfer(good: Mapping[str, Tuple[str, ...]], horses: List[Mapping[str, Any]],
                     people: List[Mapping[str, Any]], keys: Mapping[str, int], problems: List[str]) -> None:
     """The horse that leaves the first barn (``TRANSFER_HORSE``) is one nothing else at the first barn needs: no
-    other part uses it, its owner does not ride (a rider rides their first horse in the lessons, and an adult
-    rider's horses are the show's entries), and it is not the only horse of an owner who signs in. The app moves
-    such an owner's account with their last horse (``core/horse_moves._settle_owner``), and their own screens would
-    then be the second barn's."""
+    other part uses it, the file does not call it a lesson horse (its discipline names lessons: the barn's lesson
+    programme uses it, whatever horses the seed's own lessons take), its owner does not ride (a rider rides their
+    first horse in the lessons, and an adult rider's horses are the show's entries), and it is not the only horse
+    of an owner who signs in. The app moves such an owner's account with their last horse
+    (``core/horse_moves._settle_owner``), and their own screens would then be the second barn's."""
     moved = good.get(TRANSFER_HORSE)
     if not moved:
         return
@@ -1312,8 +1316,11 @@ def _check_transfer(good: Mapping[str, Tuple[str, ...]], horses: List[Mapping[st
         problems.append(f"{where} names a horse another part uses: parts.{other}")
     if others:
         return
-    owner = next((_key(row.get("owner"), keys) for row in horses
-                  if isinstance(row.get("name"), str) and row["name"].strip() == name), None)
+    row = next((row for row in horses if isinstance(row.get("name"), str) and row["name"].strip() == name), {})
+    if LESSONS_WORD in str(row.get("discipline") or "").lower():
+        problems.append(f"{where} names a horse the file calls a lesson horse: the lesson programme at the first "
+                        f"barn uses it")
+    owner = _key(row.get("owner"), keys)
     person = people[keys[owner]] if owner and keys[owner] < len(people) else {}
     if person.get("rides") is True:
         problems.append(f"{where} names a horse whose owner rides: the lessons and the show at the first barn use it")
