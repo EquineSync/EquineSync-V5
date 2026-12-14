@@ -2,8 +2,10 @@
 
 One fixture runs the seed twice and leaves the second run's barn in place for the tests to read:
 
-1. anchored at a month end, every switch the packs name on. What only this run can show (the facility map, and
-   where the horses that live outdoors are placed) is read before the second run replaces it;
+1. anchored at a month end, every switch the packs name on but the office's: the vet's recommendations, the
+   arrival checklist and the broadcast page, which ``test_sample_barn_office.py`` turns on. What only this run can
+   show (the facility map, and where the horses that live outdoors are placed) is read before the second run
+   replaces it;
 2. anchored at a clock-change day, from a cast with extra unknown keys, with the facility map's switch off.
 
 The training switches the lesson, group lesson and show packs name are on in both runs.
@@ -33,7 +35,7 @@ from scripts.sample_barn import cast as casting
 from scripts.sample_barn import clock, gaps, kept, layout, locks, screens, sends, settings, tags, teardown
 from scripts.sample_barn import run as running
 from scripts.sample_barn.driver import Driver
-from scripts.sample_barn.packs import all_packs, grounds, herd, outdoors, people, places, quirks
+from scripts.sample_barn.packs import all_packs, grounds, herd, intake, orders, outdoors, people, places, quirks
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
 
@@ -55,6 +57,17 @@ HOLD_POLICY = "minor_sender_policy"           # COMMS_FEATURES: invitations are 
 
 SERVER_ROWS = "rows_a_server_stored_by_itself"   # a collection of this test's own (see the fixture)
 SERVER_TASK = "a-task-a-server-stored-by-itself"
+
+#: The office's packs whose switches this module leaves off, and the switches of the office's reads: the vet's
+#: recommendations, the arrival checklist and the broadcast page (``test_sample_barn_office.py`` turns them on).
+OFFICE_OFF = (orders, intake)
+OFFICE_SWITCHES = (screens.RECOMMENDATIONS_SWITCH, screens.ARRIVALS_SWITCH, screens.BROADCASTS_SWITCH)
+
+
+def _office_off():
+    """What a run's report says of the office packs this module leaves off: each with its switches."""
+    return {pack.NAME: [str(switch) for switch in pack.SWITCHES] for pack in OFFICE_OFF}
+
 
 MONTH_END = dt.date(2027, 1, 31)
 CLOCK_CHANGE_DAY = dt.date(2027, 3, 14)      # clocks go forward at the barn
@@ -120,6 +133,11 @@ def seeded(app_client, mongo_client):
         patch.setenv(TRAINING_SETTING, TRAINING_ON)
         # The app's staff-notes routes are off in both runs, whatever the shell says: care quirks are not recorded.
         patch.delenv(quirks.SETTING, raising=False)
+        # The vet's order's routes are off too, whatever the shell says (the intake's are off by the setting above).
+        for switch in orders.SWITCHES:
+            patch.delenv(switch.setting, raising=False)
+        # The broadcast page too, whatever the shell says.
+        patch.delenv(screens.BROADCASTS_SWITCH.setting, raising=False)
         _emptied(database)                               # rows earlier tests left, a barn of an interrupted run
         for name, rows in LOOK_ALIKES.items():
             database[name].insert_many([dict(row) for row in rows])
@@ -203,9 +221,11 @@ def _as(hands, seeded, role):
 # ---- the tag ---------------------------------------------------------------------------------------------
 
 def test_every_pack_was_built_by_the_first_run(seeded):
-    """Every pack but the one behind the app's staff-notes routes, which are off in this module."""
-    assert seeded.first.built == [pack.NAME for pack in all_packs() if pack is not quirks]
-    assert seeded.first.off == {quirks.NAME: [quirks.SETTING]} and seeded.first.rows_off == []
+    """Every pack but the one behind the app's staff-notes routes, which are off in this module, and the office's
+    two whose switches this module leaves off."""
+    assert seeded.first.built == [pack.NAME for pack in all_packs() if pack not in (quirks, *OFFICE_OFF)]
+    assert seeded.first.off == {quirks.NAME: [quirks.SETTING], **_office_off()}
+    assert seeded.first.rows_off == sorted({row for pack in OFFICE_OFF for row in pack.ROWS})
 
 
 def test_every_row_the_seed_stored_carries_the_tag(seeded):
@@ -377,15 +397,23 @@ def test_the_reads_behind_each_supplied_screen_hold_what_it_shows(seeded, hands)
     and holds what it shows. With the facility map's switch off (the second run) its reads are listed as not made, and the rest still
     hold. The app's staff-notes routes are off in both runs, so the one read of a horse's staff notes is listed as
     not made in both."""
-    assert screens.supplied_rows() == [1, 2, 3, 4, 5, 12]
+    assert screens.supplied_rows() == [1, 2, 3, 4, 5, 12, 13, 15, 19, 20]
     notes_off = [f"row 4: barn_manager GET /horses/{{horse}}/staff-notes: off or missing in this environment: "
                  f"{quirks.SETTING}"]
-    assert seeded.after_first.problems == [] and seeded.after_first.reads_off == notes_off
+    office_off = [f"{label}: {read.role} GET {read.path}: off or missing in this environment: "
+                  f"{', '.join(str(switch) for switch in read.needs)}"
+                  for label, read in screens.row_reads([13, 15, 19]) if set(read.needs) & set(OFFICE_SWITCHES)]
+    assert office_off, "the office's rows have reads behind its switches"
+    # The run's report lists such reads only for rows a built pack supplies: rows 13 and 19 are gaps whole.
+    built_off = [line for line in office_off if int(line.split(":")[0].split()[1]) not in seeded.first.rows_off]
+    assert built_off and len(built_off) < len(office_off)
+    assert seeded.after_first.problems == [] and seeded.after_first.reads_off == notes_off + built_off
     reads = screens.row_reads(screens.supplied_rows())
     with tags.tagging(seeded.database.name):
         found = screens.problems(hands, seeded.cast, lambda key: PASSWORD, reads, seeded.env, today=False)
     assert found == []
-    assert len(screens.reads_off(reads, seeded.env)) == len(screens.screen(12).reads) + len(notes_off)
+    assert len(screens.reads_off(reads, seeded.env)) == (len(screens.screen(12).reads) + len(notes_off)
+                                                         + len(office_off))
 
 
 def test_each_sign_in_holds_the_app_role_its_cast_role_means(seeded, hands):
@@ -776,8 +804,8 @@ def test_a_pack_whose_switch_is_off_is_not_built_and_its_rows_are_gaps(seeded):
     assert seeded.first.rows.get("facility_locations", 0) > 0
     switch = [str(switch) for switch in places.SWITCHES]
     assert seeded.second.off == {places.NAME: switch, outdoors.NAME: switch + [f"pack {places.NAME}"],
-                                 quirks.NAME: [quirks.SETTING]}
-    assert seeded.second.rows_off == list(places.ROWS)
+                                 quirks.NAME: [quirks.SETTING], **_office_off()}
+    assert seeded.second.rows_off == sorted({*places.ROWS, *(row for pack in OFFICE_OFF for row in pack.ROWS)})
     assert places.NAME not in seeded.second.built and outdoors.NAME not in seeded.second.built
     assert seeded.database.facility_locations.count_documents(tags.TAG_FILTER) == 0
     for name in (places.NAME, outdoors.NAME):
@@ -788,7 +816,7 @@ def test_a_cast_with_keys_the_seed_does_not_know_still_seeds(seeded):
     """The second run's cast carried an unknown top-level key, an unknown field on a person and on a horse, and
     one beside a horse's hooves and inside its feed and turnout."""
     assert seeded.second.built == [pack.NAME for pack in all_packs()
-                                   if pack.NAME not in (places.NAME, outdoors.NAME, quirks.NAME)]
+                                   if pack not in (places, outdoors, quirks, *OFFICE_OFF)]
 
 
 def test_the_seed_gets_through_the_invitations_with_the_apps_hold_policy_on(seeded):

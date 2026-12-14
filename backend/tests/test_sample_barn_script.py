@@ -20,7 +20,7 @@ import pytest
 
 from scripts.sample_barn import clock, locks, screens, settings, tags, teardown
 from scripts.sample_barn import run as running
-from scripts.sample_barn.packs import all_packs
+from scripts.sample_barn.packs import all_packs, intake, orders
 
 BACKEND = Path(__file__).resolve().parents[1]
 FIXTURE = BACKEND / "tests" / "fixtures" / "sample_barn_cast.json"
@@ -635,6 +635,11 @@ TRAINING_ON = ",".join(sorted({switch.feature for pack in all_packs() for switch
                                if switch.setting == TRAINING_SETTING}))
 TRAINING_PACKS = [pack.NAME for pack in all_packs()
                   if any(switch.setting == TRAINING_SETTING for switch in pack.SWITCHES)]
+#: The office's switches: the vet's order's and the intake's packs, and the read of the people a broadcast would
+#: reach. On in the run with the switch on, off in the other.
+OFFICE = (orders, intake)
+OFFICE_ON = {switch.setting: switch.feature
+             for switch in (*orders.SWITCHES, *intake.SWITCHES, screens.BROADCASTS_SWITCH)}
 STAFF_NOTES_SETTING = "CARE_STAFF_NOTES_ENABLED"   # the app mounts its staff-notes routes where this is on
 STAFF_NOTES = "horse_staff_notes"                  # where the app keeps them (core/care_staff_notes)
 
@@ -660,7 +665,10 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     by ``server.py`` itself as the script's process starts the app: each care quirk is one staff note; and the
     training packs' switches on: the lessons, the group lesson and the show are built. The other run has the
     staff notes off (the quirks are counted, not written, and the run goes on) and the training switches off (the
-    lessons are built; the group lesson and the show are not, and their reads are named as gaps).
+    lessons are built; the group lesson and the show are not, and their reads are named as gaps). The office's
+    switches follow the facility map's: with them on the vet's order and the intake are built and every read of
+    rows 13, 15 and 19 is made; with them off neither pack is built and those reads are named as gaps. The
+    fixture leaves the transfer's horse out (null), so row 20's reads are named, not made, in both runs.
 
     Nothing else writes to this database (no test's app is connected to it and the script starts none of the
     app's background jobs), so the comparison of every collection is exact."""
@@ -679,26 +687,31 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     quirky = [row for row in sheet["horses"] if row.get("care_quirk")]
     assert quirky, "the fixture has horses with a care quirk"
     switches = {SWITCH: switch, STAFF_NOTES_SETTING: "true" if switch else "",
-                TRAINING_SETTING: TRAINING_ON if switch else ""}
+                TRAINING_SETTING: TRAINING_ON if switch else "",
+                **{setting: feature if switch else "" for setting, feature in OFFICE_ON.items()}}
 
     code, _, seeded = run_script(["seed", "--cast", str(FIXTURE)], **switches)
     assert code == 0, seeded[-2000:]
     if switch:
         assert ("Packs built: people, grounds, places, herd, outdoors, quirks, history, today, updates, lessons, "
-                "group, show, sale." in seeded)
+                "group, show, messages, orders, intake, sale, transfer." in seeded)
         assert "Pack not built" not in seeded and "left as gaps by a switch" not in seeded
         assert mongo_db.facility_placements.count_documents({"sample_barn": True}) == len(outdoors)
         assert "Care quirks not recorded" not in seeded
         assert sorted(row["text"] for row in mongo_db[STAFF_NOTES].find({"sample_barn": True})) == sorted(
             row["care_quirk"] for row in quirky)
     else:
-        assert "Packs built: people, grounds, herd, history, today, updates, lessons, sale." in seeded
+        assert ("Packs built: people, grounds, herd, history, today, updates, lessons, messages, sale, transfer."
+                in seeded)
         for pack in ("places", "outdoors"):
             assert f"Pack not built (gap): {pack}: off or missing in this environment: {SWITCH}={LOCATIONS}" in seeded
         assert TRAINING_PACKS == ["group", "show"]
         for pack in TRAINING_PACKS:
             assert f"Pack not built (gap): {pack}: off or missing in this environment: {TRAINING_SETTING}=" in seeded
-        assert "Screen rows left as gaps by a switch: 12." in seeded
+        for pack in OFFICE:
+            assert (f"Pack not built (gap): {pack.NAME}: off or missing in this environment: {pack.SWITCHES[0]}."
+                    in seeded)
+        assert "Screen rows left as gaps by a switch: 12, 13, 19." in seeded
         assert "facility_placements" not in mongo_db.list_collection_names()
         assert f"Pack not built (gap): quirks: off or missing in this environment: {STAFF_NOTES_SETTING}." in seeded
         assert (f"Care quirks not recorded: staff notes are off on this target ({STAFF_NOTES_SETTING}): "
@@ -745,7 +758,12 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     starts = {f"row {row}: " for row in clocked_rows}
     assert all(line[len("  Read for today: "):][:7] in starts and "seed again" in line for line in for_today)
     assert all(line[len("  Not read: "):][:7] in starts and "seed again" in line for line in another_day)
-    shown = [row for row in (1, 2, 3, 4, 5, 12) if (row != 3 or for_today) and (row != 12 or switch)]
+    # Row 20 is not among them: every one of its reads is of the transfer's horse, which the fixture leaves out.
+    shown = [row for row in (1, 2, 3, 4, 5, 12, 13, 15, 19)
+             if (row != 3 or for_today) and (row not in (12, 13, 19) or switch)]
+    transfer_reads = [line for line in checked.splitlines() if line.startswith("  Not read: row 20: ")
+                      and "left out by the cast: parts.transfer_horse" in line]
+    assert len(transfer_reads) == len(screens.row_reads([20]))
     assert f"behind rows {', '.join(str(row) for row in shown)} and the homes of" in checked
     # With the training switches off, the reads of the group date and of the show are named as gaps.
     gap_reads = [line for line in checked.splitlines() if line.startswith("  Not read (gap): row 5: ")]
@@ -753,6 +771,10 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     not_read = [line for line in checked.splitlines() if "Not read (gap): row 12: barn_manager GET " in line]
     assert len(not_read) == (0 if switch else 2)
     assert all(f"{SWITCH}={LOCATIONS}" in line for line in not_read)
+    office_gaps = [line for line in checked.splitlines()
+                   if line.startswith(("  Not read (gap): row 13: ", "  Not read (gap): row 15: ",
+                                       "  Not read (gap): row 19: "))]
+    assert len(office_gaps) == (0 if switch else len(screens.reads_off(screens.row_reads([13, 15, 19]), switches)))
 
     # The same check on the day after the barn was seeded for, at any hour: the reads that follow the app's clock
     # are named and neither made nor counted, row 3 is not among the rows checked, and every other read holds.
