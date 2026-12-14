@@ -17,7 +17,7 @@ What is pinned here:
   subjects, slot and record type; links last 15 minutes and are reused only while ten or more remain;
 - retention: the never-confirmed sweep removes a week-old pending row's object, then the row; the 30-day purge removes
   an archived row's object first; a hold on the uploader keeps the rows; a row another service holds is never handed
-  to the object store;
+  to the object store; the purge adds the store filter with ``$and`` and every other collection keeps its query;
 - a spec for many photos, or for a kind other than an image, is refused until that slice exists.
 """
 from __future__ import annotations
@@ -851,6 +851,30 @@ def test_a_row_another_service_holds_is_never_handed_to_the_object_store(world, 
         ])
         await retention.run_retention_job(db, apply=True)
         assert store.deleted == [] and len(await _rows(db)) == 2
+    world(scenario)
+
+
+def test_the_purge_joins_the_store_filter_with_and_and_every_other_collection_keeps_its_query(world, sweeping,
+                                                                                             monkeypatch):
+    """The photo rows' filter is added the way the clinical condition is, with ``$and``, so neither can overwrite the
+    other; a collection without a filter gets exactly the query it had before this change."""
+    seen = {}
+    purge = retention._purge_collection
+
+    async def recording(db, name, query, **kwargs):
+        if kwargs.get("phase") == "soft_delete_recovery_expired":
+            seen[name] = query
+        return await purge(db, name, query, **kwargs)
+    monkeypatch.setattr(retention, "_purge_collection", recording)
+
+    async def scenario(db, store):
+        run = await retention.run_retention_job(db, apply=False)
+        expired = {"archived_at": {"$lte": run["phases"]["soft_delete_recovery_expired"]["cutoff"]}}
+        assert seen[ma.COLLECTION] == {"$and": [expired, {"provider": "object_store"}]}
+        assert set(seen) == set(retention.SOFT_DELETE_COLLECTIONS)
+        for name in set(retention.SOFT_DELETE_COLLECTIONS) - {ma.COLLECTION}:
+            clinical = retention.CLINICAL_RECORD_COLLECTIONS.get(name)
+            assert seen[name] == ({"$and": [expired, {"$nor": [clinical[1]]}]} if clinical else expired), name
     world(scenario)
 
 
