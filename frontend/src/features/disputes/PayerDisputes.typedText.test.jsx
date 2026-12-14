@@ -75,6 +75,10 @@ const LOST = [
 ];
 const READ_CHECK = "The case was read again; check it before trying again.";
 const NOT_READ = "The case could not be read again, so what is shown may be out of date. Reload the page before trying again.";
+// What the case says when a read that is not a step's own answer closes a form with typed text in it: what was typed
+// was not recorded (never sent, or sent and refused); or a send from the form got no answer, so it may have been.
+const CLOSED = (what) => `This case changed while your ${what} was open, so it was closed and what was typed in it was not recorded. Check the case before writing it again.`;
+const CLOSED_AFTER_SEND = (what) => `This case changed while your ${what} was open, so it was closed. What you sent from it may have been recorded: check the case before writing it again.`;
 
 let caseAnswer;
 let listAnswer;
@@ -201,11 +205,11 @@ describe("Read the case again, after a lost answer whose re-read failed too", ()
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
-  test("at a higher version: the form closes and the notice says the case was read again", async () => {
+  test("at a higher version: the form closes, and the notice says the case was read again and what was sent may have been recorded", async () => {
     await lostAndNotRead();
     caseAnswer = () => Promise.resolve({ data: ANSWERED });   // the answer had been recorded
     fireEvent.click(readAgain());
-    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${READ_CHECK}`));
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${READ_CHECK} ${CLOSED_AFTER_SEND("answer")}`));
     expect(screen.queryByTestId("dispute-information-dsp-1-text")).toBeNull();
     expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(nextWords(ANSWERED, "payer"));
     expect(api.post).toHaveBeenCalledTimes(1);
@@ -365,6 +369,99 @@ describe("every payer step is held after its own lost answer, with the case not 
     expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
     expect(screen.getByTestId(control)).toBeDisabled();
     expect(readAgain()).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A read that is not a step's own answer (on the payer card, "Read the case again") and brings the case at a higher
+// version closes the open form, and what was typed goes with it: the case says so, naming the form. A form with
+// nothing typed in it closes without words. A step's own answer that closes its form says only what the step's
+// answer was (the tests above).
+describe("a read that closes a form with typed text in it says so", () => {
+  const PROPOSED = caseRow({ status: "under_review", version: 5,
+    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine" } });
+  const CONFIRMING = caseRow({ status: "under_review", version: 7, outcome: { state: "accepted" },
+    treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [] } });
+  const CORRECTING = caseRow({ status: "under_review", version: 6, outcome: { state: "accepted" }, treatment: { state: "awaiting_correction", kind: "credit" } });
+  const higher = (row) => ({ ...row, version: row.version + 1 });
+  const notice = () => screen.getByTestId("dispute-notice-dsp-1").textContent;
+  const evidenceNote = () => screen.getByTestId("dispute-evidence-dsp-1-note");
+  // Held by a Withdraw whose answer was lost and whose re-read failed; then the evidence form is opened.
+  async function heldByWithdraw() {
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await openCase(RECEIVED);
+    fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-1"));
+    fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-1-confirm"));
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+    fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-1"));
+  }
+
+  test("evidence typed and never sent, closed by a read at a higher version: the case says it was not recorded", async () => {
+    await heldByWithdraw();
+    fireEvent.change(evidenceNote(), { target: { value: "The visit log shows no vaccine" } });
+    caseAnswer = () => Promise.resolve({ data: WITH_EVIDENCE });   // evidence added from another tab
+    fireEvent.click(readAgain());
+    await waitFor(() => expect(notice()).toBe(`${UNKNOWN} ${READ_CHECK} ${CLOSED("evidence")}`));
+    expect(screen.queryByTestId("dispute-evidence-dsp-1-note")).toBeNull();
+    expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveClass("text-equine-clay");
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("a form typed in and then cleared, closed by the same read: nothing more is said", async () => {
+    await heldByWithdraw();
+    fireEvent.change(evidenceNote(), { target: { value: "Draft" } });
+    fireEvent.change(evidenceNote(), { target: { value: "  " } });
+    caseAnswer = () => Promise.resolve({ data: WITH_EVIDENCE });
+    fireEvent.click(readAgain());
+    await waitFor(() => expect(notice()).toBe(`${UNKNOWN} ${READ_CHECK}`));
+    expect(screen.queryByTestId("dispute-evidence-dsp-1-note")).toBeNull();
+    await flush();
+    expect(notice()).toBe(`${UNKNOWN} ${READ_CHECK}`);
+  });
+
+  test.each(LOST)("an answer sent with %s, whose re-read failed, closed by a read at a higher version: what was sent may have been recorded", async (_, error, first) => {
+    api.post.mockRejectedValueOnce(error());
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await typeAnAnswer();
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${first} ${NOT_READ}`);
+    caseAnswer = () => Promise.resolve({ data: ANSWERED });
+    fireEvent.click(readAgain());
+    await waitFor(() => expect(notice()).toBe(`${first} ${READ_CHECK} ${CLOSED_AFTER_SEND("answer")}`));
+    expect(screen.queryByTestId("dispute-information-dsp-1-text")).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("an answer refused 404, whose re-read failed, closed by a read at a higher version: what was typed was not recorded", async () => {
+    api.post.mockRejectedValueOnce(refused(404, "Case not found"));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await typeAnAnswer();
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`Case not found. ${NOT_READ}`);
+    caseAnswer = () => Promise.resolve({ data: ANSWERED });
+    fireEvent.click(readAgain());
+    await waitFor(() => expect(notice()).toBe(`Case not found. The case was read again; this is where it stands now. ${CLOSED("answer")}`));
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  // Each payer form is named in the words; its send's answer was lost, so what was sent may have been recorded.
+  test.each([
+    ["appeal", PROPOSED, "appeal"],
+    ["note on what was not done", CONFIRMING, "reject"],
+    ["reason for reopening", CORRECTING, "reopen"],
+    ["evidence", RECEIVED, "evidence"],
+  ])("your %s", async (what, row, name) => {
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await openCase(row);
+    const field = name === "evidence" ? "note" : "text";
+    fireEvent.click(screen.getByTestId(`dispute-${name}-open-dsp-1`));
+    fireEvent.change(screen.getByTestId(`dispute-${name}-dsp-1-${field}`), { target: { value: "Typed words" } });
+    fireEvent.click(screen.getByTestId(`dispute-${name}-dsp-1-send`));
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+    caseAnswer = () => Promise.resolve({ data: higher(row) });
+    fireEvent.click(readAgain());
+    await waitFor(() => expect(notice()).toBe(`${UNKNOWN} ${READ_CHECK} ${CLOSED_AFTER_SEND(what)}`));
+    expect(screen.queryByTestId(`dispute-${name}-dsp-1-${field}`)).toBeNull();
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 });

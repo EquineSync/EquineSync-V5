@@ -70,6 +70,10 @@ const ANSWERED = caseRow({ ...ASKED, status: "under_review", version: 5,
 const UNKNOWN = "The answer did not arrive, so it is not known whether this step was recorded.";
 const READ_CHECK = "The case was read again; check it before trying again.";
 const NOT_READ = "The case could not be read again, so what is shown may be out of date. Reload the page before trying again.";
+// What the case says when a read that is not a step's own answer closes a form with typed text in it: what was typed
+// was not recorded (never sent, or sent and refused); or a send from the form got no answer, so it may have been.
+const CLOSED = (what) => `This case changed while your ${what} was open, so it was closed and what was typed in it was not recorded. Check the case before writing it again.`;
+const CLOSED_AFTER_SEND = (what) => `This case changed while your ${what} was open, so it was closed. What you sent from it may have been recorded: check the case before writing it again.`;
 const responseSend = () => screen.getByTestId("dispute-response-dsp-1-send");
 const responseBox = () => screen.getByTestId("dispute-response-dsp-1-text");
 async function typeAResponse() {
@@ -264,6 +268,77 @@ describe("every provider step is held after its own lost answer, with the case n
     expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
     expect(screen.getByTestId(control)).toBeDisabled();
     expect(screen.getByTestId("dispute-reread-dsp-1")).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});
+
+// A read that is not a step's own answer (here "Read the list again") and brings the case at a higher version closes
+// the open form, and what was typed goes with it: the case says so, naming the form. Nothing is said for a form with
+// nothing typed in it, or for a read at the same version, which keeps the form.
+describe("a read that closes a form with typed text in it says so", () => {
+  const RESPONDED_UNDER_REVIEW = caseRow({ status: "under_review", version: 5,
+    responses: [{ by: "prov-1", text: "The vaccine is in the visit log.", at: "2026-12-04T09:00:00Z" }] });
+  const CORRECTING = caseRow({ ...RESPONDED_UNDER_REVIEW, version: 7, outcome: { state: "accepted" }, treatment: { state: "awaiting_correction", kind: "credit" } });
+  const BLOCKED = caseRow({ ...RESPONDED_UNDER_REVIEW, version: 7, outcome: { state: "accepted" }, treatment: { state: "awaiting_correction", kind: "refund" } });
+  const higher = (row) => ({ ...row, version: row.version + 1 });
+  const notice = () => screen.getByTestId("dispute-notice-dsp-1");
+  const fill = (testid, value) => fireEvent.change(screen.getByTestId(testid), { target: { value } });
+  const open = (name) => fireEvent.click(screen.getByTestId(`dispute-${name}-open-dsp-1`));
+  const link = (name) => { fireEvent.click(screen.getByTestId(`dispute-${name}-dsp-1-links-add`)); fill(`dispute-${name}-dsp-1-links-id-0`, "visit-7"); };
+  const readList = (row) => {
+    listAnswer = () => Promise.resolve({ data: { items: [row], kinds: KINDS } });
+    fireEvent.click(screen.getByTestId("provider-disputes-reload"));
+  };
+  const listReads = () => api.get.mock.calls.filter(([url]) => url === "/disputes").length;
+  const tick = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+  test.each([
+    ["a response", "response", RECEIVED, () => { open("response"); fill("dispute-response-dsp-1-text", "Typed words"); }],
+    ["a request for information", "request for information", RECEIVED, () => { open("request"); fill("dispute-request-dsp-1-text", "Typed words"); }],
+    ["an outcome's amount alone", "proposed outcome", RESPONDED_UNDER_REVIEW, () => { open("outcome"); fill("dispute-outcome-dsp-1-amount", "15"); }],
+    ["an outcome's explanation alone", "proposed outcome", RESPONDED_UNDER_REVIEW, () => { open("outcome"); fill("dispute-outcome-dsp-1-summary", "Typed words"); }],
+    ["a correction's note alone", "correction", CORRECTING, () => { open("correction"); fill("dispute-correction-dsp-1-note", "Typed words"); }],
+    ["a correction's link alone", "correction", CORRECTING, () => { open("correction"); link("correction"); }],
+    ["a reason for reopening", "reason for reopening", BLOCKED, () => { open("reopen"); fill("dispute-reopen-dsp-1-text", "Typed words"); }],
+    ["evidence, a link alone", "evidence", RECEIVED, () => { open("evidence"); link("evidence"); }],
+  ])("%s typed and never sent, closed by a list read at a higher version: the case says it was not recorded", async (_, what, row, type) => {
+    listAnswer = () => Promise.resolve({ data: { items: [row], kinds: KINDS } });
+    await openCase();
+    type();
+    readList(higher(row));
+    await waitFor(() => expect(notice().textContent).toBe(CLOSED(what)));
+    expect(notice()).toHaveClass("text-equine-clay");
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test("a form typed in and then cleared, closed by a list read at a higher version: nothing is said", async () => {
+    await typeAResponse();
+    fireEvent.change(responseBox(), { target: { value: "" } });
+    readList(RESPONDED);
+    await waitFor(() => expect(screen.queryByTestId("dispute-response-dsp-1-text")).toBeNull());
+    await tick();
+    expect(screen.queryByTestId("dispute-notice-dsp-1")).toBeNull();
+  });
+
+  test("a list read at the same version keeps the form and what was typed, and says nothing", async () => {
+    await typeAResponse();
+    const before = listReads();
+    readList(RECEIVED);
+    await waitFor(() => expect(listReads()).toBe(before + 1));
+    await tick();
+    expect(responseBox()).toHaveValue("The vaccine is in the visit log.");
+    expect(screen.queryByTestId("dispute-notice-dsp-1")).toBeNull();
+  });
+
+  test("a response whose own send got no answer, closed later by a list read at a higher version: what was sent may have been recorded", async () => {
+    caseAnswer = () => Promise.resolve({ data: RECEIVED });   // read again at the same version: the form stays open
+    await typeAResponse();
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    fireEvent.click(responseSend());
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${READ_CHECK}`);
+    readList(RESPONDED);
+    await waitFor(() => expect(notice().textContent).toBe(`${UNKNOWN} ${READ_CHECK} ${CLOSED_AFTER_SEND("response")}`));
+    expect(screen.queryByTestId("dispute-response-dsp-1-text")).toBeNull();
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 });
