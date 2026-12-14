@@ -4,8 +4,9 @@
     POST   /horses/{horse_id}/photo/{media_id}/confirm   checks what was uploaded and makes it the horse's photo
     DELETE /horses/{horse_id}/photo                      removes the photo (and a typed address)
 
-With the switch off every route answers 404 before a session or what the body holds is looked at; only a body that
-is not JSON at all gets FastAPI's 422 before that. With it on: a session, the facility gate (as PATCH /horses/{id}:
+With the switch off every route answers 404 before a session or what the body holds is looked at; only an
+upload-intent body sent as JSON that does not parse is answered before that (FastAPI's 422, or 400 if it cannot be
+decoded). With it on: a session, the facility gate (as PATCH /horses/{id}:
 these are writes, refused while the barn is read-only), then the profile's own rule in core/media_attachments.py,
 through ``horse_profile_writes.editable_horse``. As on PATCH, a JSON object is read only after the rule
 (``media_attachments._declared``), so someone the rule refuses gets the rule's answer whatever the object holds; JSON

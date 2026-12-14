@@ -577,10 +577,10 @@ DELETES_ONLY_OTHER_COLLECTIONS = {
 }
 
 
-def _calls_purge_subject(text):
+def _calls_purge_subject(text, where):
     """Whether the module's code (not a comment, a docstring or the definition) calls purge_subject."""
     return any(isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", None)) == "purge_subject"
-               for node in ast.walk(ast.parse(text)))
+               for node in ast.walk(ast.parse(text, filename=where)))
 
 
 def test_no_code_deletes_a_horse_without_archiving_its_photo_first():
@@ -599,9 +599,9 @@ def test_no_code_deletes_a_horse_without_archiving_its_photo_first():
     flagged = set()
     for path in _backend_sources():
         text = path.read_text(encoding="utf-8", errors="ignore")
-        if _calls_purge_subject(text):
-            continue
         where = path.relative_to(ROOT).as_posix()
+        if _calls_purge_subject(text, where):
+            continue
         assert not direct.search(text), f"{where} deletes horses without media_attachments.purge_subject"
         if named.search(text) and by_handle.search(text):
             flagged.add(where)
