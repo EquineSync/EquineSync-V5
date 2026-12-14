@@ -63,6 +63,8 @@ test("Add photo opens the file picker; the drawn copy is shown with the statemen
   expect(prepare).toHaveBeenCalledTimes(1);
   expect(URL.createObjectURL).toHaveBeenCalledWith(DISPLAY.blob);
   expect(screen.getByRole("img", { name: "New photo of Bella, not saved yet" })).toHaveAttribute("src", "blob:preview");
+  expect(screen.getByTestId("horse-photo-control")).toContainElement(screen.getByTestId("horse-photo-preview"));
+  expect(screen.getByRole("img", { name: "No photo of Bella" })).toBeInTheDocument();
   expect(screen.getByText(STATEMENT.text)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Save photo" })).toBeDisabled();
   fireEvent.click(screen.getByRole("checkbox", { name: STATEMENT.text }));
@@ -96,16 +98,36 @@ test("saving asks for links with both copies and the statement, sends each copy,
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
-test("an upload that fails is never confirmed, says so, and keeps the drawn copy to try again", async () => {
+test("the thumbnail is sent only once the display copy has been", async () => {
+  let sent;
+  api.post.mockImplementation(async (url) => (url.endsWith("/upload-intent") ? { data: INTENT } : { data: { photo: {} } }));
+  putToIntent.mockImplementationOnce(() => new Promise((resolve) => { sent = resolve; })).mockResolvedValueOnce(undefined);
+  const { onChanged } = mount({ ...HORSE, photo_url: null, photo: block() });
+  await chosen();
+  fireEvent.click(screen.getByRole("checkbox", { name: STATEMENT.text }));
+  fireEvent.click(screen.getByRole("button", { name: "Save photo" }));
+  await waitFor(() => expect(putToIntent).toHaveBeenCalledTimes(1));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(putToIntent).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  sent();
+  await waitFor(() => expect(onChanged).toHaveBeenCalledWith("h-1"));
+  expect(putToIntent).toHaveBeenCalledTimes(2);
+});
+
+test("an upload that fails is never confirmed, says so, keeps the earlier photo showing and the drawn copy to try again", async () => {
   api.post.mockResolvedValue({ data: INTENT });
   putToIntent.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error("Network Error"));
   const { onChanged } = mount({ ...HORSE, photo_url: "https://store/old", photo: block({ source: "uploaded", kind: "image" }) });
   await chosen();
+  expect(screen.getByRole("img", { name: "Bella" })).toHaveAttribute("src", "https://store/old");
   fireEvent.click(screen.getByRole("checkbox", { name: STATEMENT.text }));
   fireEvent.click(screen.getByRole("button", { name: "Save photo" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("The photo could not be saved. Try again.");
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(onChanged).not.toHaveBeenCalled();
+  expect(screen.getByRole("img", { name: "Bella" })).toHaveAttribute("src", "https://store/old");
+  expect(screen.getByRole("img", { name: "New photo of Bella, not saved yet" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Save photo" })).toBeEnabled();
 });
 
@@ -117,12 +139,13 @@ test.each([
   ["no answer", new Error("Network Error"), "The photo could not be saved. Try again."],
 ])("a confirm refusal with %s shows those words and reads nothing again", async (_, err, words) => {
   api.post.mockImplementation(async (url) => { if (url.endsWith("/upload-intent")) return { data: INTENT }; throw err; });
-  const { onChanged } = mount({ ...HORSE, photo_url: null, photo: block() });
+  const { onChanged } = mount({ ...HORSE, photo_url: "https://store/old", photo: block({ source: "uploaded", kind: "image" }) });
   await chosen();
   fireEvent.click(screen.getByRole("checkbox", { name: STATEMENT.text }));
   fireEvent.click(screen.getByRole("button", { name: "Save photo" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(words);
   expect(onChanged).not.toHaveBeenCalled();
+  expect(screen.getByRole("img", { name: "Bella" })).toHaveAttribute("src", "https://store/old");
 });
 
 test("a picture that cannot be prepared says why, shows no copy and sends nothing", async () => {
@@ -165,4 +188,17 @@ test("a failed remove says so and keeps the photo", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("The photo could not be removed. Try again.");
   expect(screen.getByTestId("horse-photo")).toHaveAttribute("src", "https://store/display");
   expect(onChanged).not.toHaveBeenCalled();
+});
+
+test("every button of the control is at least 44 px high, and the control uses no colour the rule for new UI excludes", async () => {
+  const sized = () => screen.getAllByRole("button").forEach((button) => expect(button.className).toMatch(/(^|\s)min-h-\[44px\](\s|$)/));
+  const { container } = render(<HorsePhotoControl horse={{ ...HORSE, photo_url: "https://store/display", photo: block({ source: "uploaded", kind: "image" }) }}
+    onChanged={jest.fn()} prepare={jest.fn(async () => COPIES)} />);
+  sized();
+  fireEvent.click(screen.getByRole("button", { name: "Remove photo" }));
+  sized();
+  fireEvent.click(screen.getByRole("button", { name: "Keep the photo" }));
+  await chosen();
+  sized();
+  expect(container.innerHTML).not.toMatch(/text-equine-(platinum|inkSoft|amber|lavenderDeep|ivory)|equine-cloud/);
 });

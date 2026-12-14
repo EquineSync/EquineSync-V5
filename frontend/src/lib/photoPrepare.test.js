@@ -1,4 +1,4 @@
-import { fitWithin, preparePhoto, stripMetadata, PHOTO_UNREADABLE } from "./photoPrepare";
+import { fitWithin, preparePhoto, stripMetadata, PHOTO_NOT_DRAWN, PHOTO_UNREADABLE } from "./photoPrepare";
 import { PHOTO_LIMITS, PHOTO_TOO_LARGE } from "./photoLimits";
 
 // FU-HLC-01: the two copies are drawn on the device; nothing the camera wrote travels with them.
@@ -21,6 +21,19 @@ test("fitWithin keeps the shape, fits the long edge and never enlarges", () => {
 test("stripMetadata drops the EXIF, XMP and IPTC blocks and keeps everything else in order", () => {
   const bytes = Uint8Array.from([...SOI, ...APP0, ...EXIF, ...ICC, ...IPTC, ...QUANT, ...SCAN]);
   expect(Array.from(stripMetadata(bytes))).toEqual([...SOI, ...APP0, ...ICC, ...QUANT, ...SCAN]);
+});
+
+test("stripMetadata stops at the start of scan: the coded picture is kept byte for byte, even bytes that look like a block", () => {
+  // Coded data after the scan header: a stuffed 0xFF 0x00, a restart marker, and bytes that read as an APP1 header.
+  const coded = [0xff, 0xda, 0x00, 0x04, 0x01, 0x02, 0xff, 0x00, 0x11, 0xff, 0xd0, 0x22, 0xff, 0xe1, 0x00, 0x04, 0x33, 0x44, 0xff, 0xd9];
+  const bytes = Uint8Array.from([...SOI, ...APP0, ...EXIF, ...coded]);
+  expect(Array.from(stripMetadata(bytes))).toEqual([...SOI, ...APP0, ...coded]);
+});
+
+test("stripMetadata walks fill bytes and markers without a length as the server does", () => {
+  // Fill bytes (0xFF) may come before any marker; RSTn and TEM carry no length.
+  const bytes = Uint8Array.from([...SOI, 0xff, ...EXIF, 0xff, 0xff, ...APP0, 0xff, 0xd0, 0xff, 0x01, ...QUANT, 0xff, ...IPTC, ...SCAN]);
+  expect(Array.from(stripMetadata(bytes))).toEqual([...SOI, ...APP0, 0xff, 0xd0, 0xff, 0x01, ...QUANT, ...SCAN]);
 });
 
 test("stripMetadata leaves bytes it cannot walk as they are, for the server to refuse", () => {
@@ -72,4 +85,36 @@ test("a picture this browser cannot open says so", async () => {
     .rejects.toMatchObject({ photoProblem: PHOTO_UNREADABLE });
   await expect(preparePhoto({}, { decode: async () => ({ width: 0, height: 0 }), encode: async () => blobOf(10) }))
     .rejects.toMatchObject({ photoProblem: PHOTO_UNREADABLE });
+});
+
+test("preparePhoto never enlarges a small picture", async () => {
+  const drawnFor = async (width, height) => {
+    const drawn = [];
+    const encode = async (source, w, h) => { drawn.push([w, h]); return blobOf(100); };
+    await preparePhoto({}, { decode: async () => ({ width, height }), encode });
+    return drawn;
+  };
+  expect(await drawnFor(800, 600)).toEqual([[800, 600], [640, 480]]);
+  expect(await drawnFor(500, 375)).toEqual([[500, 375], [500, 375]]);
+});
+
+test("a copy this browser cannot encode says so, not that the file is too large", async () => {
+  await expect(preparePhoto({}, { decode: async () => ({ width: 2000, height: 1500 }), encode: async () => null }))
+    .rejects.toMatchObject({ photoProblem: PHOTO_NOT_DRAWN });
+});
+
+test("D5: the picture is opened the way the camera held it, so a phone photo is drawn upright", async () => {
+  const close = jest.fn();
+  const had = global.createImageBitmap;
+  global.createImageBitmap = jest.fn(async () => ({ width: 3024, height: 4032, close }));
+  try {
+    const drawn = [];
+    const file = new File(["x"], "phone.jpg", { type: "image/jpeg" });
+    await preparePhoto(file, { encode: async (source, w, h) => { drawn.push([w, h]); return blobOf(100); } });
+    expect(global.createImageBitmap).toHaveBeenCalledWith(file, { imageOrientation: "from-image" });
+    expect(drawn).toEqual([[1200, 1600], [480, 640]]);
+    expect(close).toHaveBeenCalled();
+  } finally {
+    global.createImageBitmap = had;
+  }
 });
