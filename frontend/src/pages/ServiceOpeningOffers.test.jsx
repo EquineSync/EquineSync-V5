@@ -101,3 +101,80 @@ test.each([true, false])("a lost offer response requires readback before another
   else expect(await panel.findByRole("button", { name: "Offer place to Synthetic Zoe" })).toBeEnabled();
   expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+describe("offer deadlines", () => {
+  const localDeadline = "2090-01-16T12:30";
+  const instant = new Date(localDeadline).toISOString();
+
+  async function openDeadlineForm() {
+    const server = { now: Date.parse(instant) - 60000, offer: null };
+    api.post.mockImplementation(async (url, body) => {
+      if (url !== offerPath) throw new Error("Unexpected offer target");
+      server.offer = { deadline: body.deadline || null };
+      return { data: { ...offered, offer: server.offer } };
+    });
+    api.get.mockImplementation(async url => {
+      if (url === list) return { data: { items: [board] } };
+      if (url !== detailPath) throw new Error("Unexpected detail read");
+      const expired = server.offer?.deadline && server.now >= Date.parse(server.offer.deadline);
+      const held = server.offer && !expired ? 1 : 0;
+      return { data: {
+        ...board, places_held: held, places_free: 1 - held,
+        queue: server.offer ? [later] : [first, later],
+        others: server.offer ? [{ ...offered, offer: server.offer, state: expired ? "expired" : "offered" }] : [],
+      } };
+    });
+    render(<MemoryRouter><ServiceOpenings /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: "View offers for Board opening" }));
+    const panel = within(screen.getByRole("region", { name: "Offers for Board opening" }));
+    const input = await panel.findByLabelText(/offer deadline/i);
+    const submit = () => fireEvent.click(panel.getByRole("button", { name: "Offer place to Synthetic Zoe" }));
+    return { panel, input, submit, server };
+  }
+
+  test("sends a future local deadline with its offset and reads back expiry and the released place without another offer", async () => {
+    const { panel, input, submit, server } = await openDeadlineForm();
+    fireEvent.change(input, { target: { value: localDeadline } });
+    submit();
+    expect(await panel.findByText("Offer recorded.")).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledWith(offerPath, { deadline: instant }, scope);
+    await refresh(panel);
+    await expectHeld(panel);
+    const date = panel.getByText("Synthetic Zoe · Offered").closest("li").querySelector("time");
+    expect(date).toHaveAttribute("datetime", instant);
+    expect(date).toHaveTextContent(/\d/);
+
+    server.now = Date.parse(instant);
+    await refresh(panel);
+    const expired = await panel.findByText("Synthetic Zoe · Expired");
+    expect(expired.closest("li").querySelector("time")).toHaveAttribute("datetime", instant);
+    expect(panel.getByText("Places held: 0")).toBeInTheDocument();
+    expect(panel.getByText("Places free: 1")).toBeInTheDocument();
+    expect(panel.getByRole("button", { name: "Offer place to Synthetic Ari" })).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("a blank deadline stays open-ended on readback", async () => {
+    const { panel, input, submit, server } = await openDeadlineForm();
+    expect(input.value).toBe("");
+    submit();
+    expect(await panel.findByText("Offer recorded.")).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledWith(offerPath, {}, scope);
+    server.now = Date.parse(instant) + 86400000;
+    await refresh(panel);
+    await expectHeld(panel);
+    expect(within(panel.getByText("Synthetic Zoe · Offered").closest("li")).getByText("No deadline")).toBeInTheDocument();
+  });
+
+  test("a past deadline keeps the offer unsent and lets the operator correct it", async () => {
+    const { panel, input, submit } = await openDeadlineForm();
+    fireEvent.change(input, { target: { value: "2001-01-15T12:30" } });
+    submit();
+    expect(await panel.findByRole("alert")).toHaveTextContent(/future/i);
+    expect(api.post).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: localDeadline } });
+    submit();
+    expect(await panel.findByText("Offer recorded.")).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});
