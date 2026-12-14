@@ -117,6 +117,11 @@ async def _ensure_indexes(db) -> None:
         return
     await db[COLLECTION].create_index([("barn_id", 1), ("subject_id", 1)], unique=True,
                                       name="agreement_amendments_one_per_request")
+    # A draft made by an amendment is written once, even by reads that reconcile it at the same moment: only drafts
+    # carrying amends_request_id are covered, so no other request is touched.
+    await db[DOCUMENT_REQUESTS_COLLECTION].create_index(
+        [("barn_id", 1), ("id", 1)], unique=True, name="agreement_amendment_drafts_once",
+        partialFilterExpression={"amends_request_id": {"$exists": True}})
     _indexed.add(db.name)
 
 
@@ -272,7 +277,10 @@ def _draft(request: Dict[str, Any], record: Dict[str, Any], version: Dict[str, A
 
 
 async def _put_draft(db, draft: Dict[str, Any]) -> None:
-    """Write the draft once: written again (a retry, a read that reconciles), it is left as it is."""
+    """Write the draft once: written again (a retry, a read that reconciles), it is left as it is. Two writes racing
+    both upsert; the unique index lets only one insert, and MongoDB (4.2 and later) retries the other's upsert as an
+    update itself, since its filter is the index's keys, so it finds the draft and changes nothing."""
+    await _ensure_indexes(db)
     await db[DOCUMENT_REQUESTS_COLLECTION].update_one({"id": draft["id"], "barn_id": draft["barn_id"]},
                                                       {"$setOnInsert": draft}, upsert=True)
 

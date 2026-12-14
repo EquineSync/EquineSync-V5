@@ -383,3 +383,23 @@ def test_switched_off_the_routes_answer_404_before_the_facility_gate():
     source = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
     assert ("build_agreement_amendments_router(db=db, get_current_user=get_current_user),\n"
             "    dependencies=[_Depends(amendments_on), *PRODUCT_FACILITY_DEPS],") in source
+
+
+def test_a_draft_is_written_once_even_by_reads_that_race(amend):
+    # Two reads reconciling a missing draft at once both find it missing; only one draft may come of it. A unique index
+    # on amendment drafts (barn, id) makes the second write a duplicate, which is taken as done.
+    from pymongo.errors import DuplicateKeyError
+    from core import agreement_amendments as amendments
+
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        with pytest.raises(DuplicateKeyError):
+            await db[REQUESTS].insert_one(dict(draft))
+        await db[REQUESTS].delete_one({"id": new_id})
+        signed = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        record = await amendments.record_for(db, signed)
+        await asyncio.gather(*(amendments.ensure_drafts(db, signed, record) for _ in range(5)))
+        assert await db[REQUESTS].count_documents({"id": new_id}) == 1
+    amend(scenario)
