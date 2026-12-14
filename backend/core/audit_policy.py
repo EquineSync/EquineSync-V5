@@ -6,8 +6,9 @@ behaviours and requires every classification to be explicit:
 * **FAIL_CLOSED_READS** — Assist customer-data reads: the audit row must be
   acknowledged before anything is disclosed (``audit.record_required``).
   D-08a (Founder, 18 Oct 2026) adds the portal reads that return per-customer
-  rows or the audit trail: ``core/audit_route.AuditedRoute`` writes their
-  acknowledged access row (``GENERIC_ACCESS_ROWS`` below).
+  rows or the audit trail and the four admin editor-source reads.
+  ``core/audit_route.AuditedRoute`` writes their acknowledged access row
+  (``GENERIC_ACCESS_ROWS`` below).
 * **FAIL_CLOSED_ACTIONS** — explicitly identified money, messaging and
   critical actions: an intent row must be acknowledged before the action
   starts; an outcome row is linked by ``action_id`` (``audit.required_action``).
@@ -41,14 +42,14 @@ _ASSIST_READS = frozenset({
     ("GET", "/api/admin/portal/assist/facilities/{barn_id}"),
 })
 
-# D-08a fail-closed reads implemented so far (19 of the table's 45: the portal
-# reads). A sanitised access row is acknowledged before any customer, financial,
-# support or security data leaves the server. core/audit_route.AuditedRoute
+# D-08a covers 45 fail-closed reads. The 19 portal reads and four editor sources
+# below require a sanitised access row before disclosing customer, financial,
+# support or security data. core/audit_route.AuditedRoute
 # writes that row (``admin.read.access``) for every route in GENERIC_ACCESS_ROWS
 # once the handler has produced its response and before it is sent; a store that
 # does not acknowledge turns the read into a 503 with nothing disclosed. The
-# aggregate CSV export is included under the stricter export rule. Each handler
-# keeps its own fail-open row; the access row is a second row, not a replacement.
+# aggregate CSV export is included under the stricter export rule. The 19 portal
+# handlers also keep their own fail-open rows.
 _D08A_FAIL_CLOSED_READS = frozenset({
     ("GET", "/api/admin/portal/activity"),
     ("GET", "/api/admin/portal/alerts"),                  # R-420-05: names customers (admin_ref), facilities, actor emails
@@ -69,6 +70,11 @@ _D08A_FAIL_CLOSED_READS = frozenset({
     ("GET", "/api/admin/portal/support/{ticket_ref}"),
     ("GET", "/api/admin/portal/users"),
     ("GET", "/api/admin/portal/users/{user_id}"),
+    # G1b: both version and review reads use these literal routes. The subject is a query value.
+    ("GET", "/api/editor-sources/admin_facility_editor"),
+    ("GET", "/api/editor-sources/admin_facility_status_editor"),
+    ("GET", "/api/editor-sources/admin_support_editor"),
+    ("GET", "/api/editor-sources/admin_user_action_editor"),
 })
 GENERIC_ACCESS_ROWS = _D08A_FAIL_CLOSED_READS
 
@@ -197,15 +203,8 @@ UNRESOLVED = frozenset({
     ("POST", "/api/seed"),
     # the money-operation receipt (ids and provider references, no customer fields)
     ("GET", "/api/admin/billing/operations/{operation_id}"),
-    # #406 editor-command adapters on the portal router (R-420-04). The four source
-    # reads return the current record for review (customer email, support text,
-    # internal notes) and write no audit row; the receipts return stored
-    # acknowledgements; the command aliases below call the same portal handlers,
-    # which are themselves unresolved (not money, messaging or critical).
-    ("GET", "/api/editor-sources/admin_facility_editor"),
-    ("GET", "/api/editor-sources/admin_facility_status_editor"),
-    ("GET", "/api/editor-sources/admin_support_editor"),
-    ("GET", "/api/editor-sources/admin_user_action_editor"),
+    # #406 editor receipts return stored acknowledgements. The command aliases
+    # listed here call portal handlers that are themselves unresolved.
     ("POST", "/api/editor-commands/admin_facility_editor/edit"),
     ("GET", "/api/editor-commands/admin_facility_editor/edit/{request_id}"),
     ("GET", "/api/editor-commands/admin_facility_status_editor/disable/{request_id}"),

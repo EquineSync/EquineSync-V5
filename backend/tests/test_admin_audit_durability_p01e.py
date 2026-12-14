@@ -526,17 +526,20 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
     assert len(editor) == 26 and editor <= policy.ALL_CLASSIFIED  # an editor URL does not evade the inventory
     assert policy.classify("POST", "/api/editor-commands/admin_user_action_editor/suspend") == "fail_closed_action:critical"
     assert policy.classify("POST", "/api/editor-commands/admin_facility_status_editor/disable") == "fail_closed_action:critical"
-    assert policy.classify("GET", "/api/editor-sources/admin_user_action_editor") == "unresolved"
+    sources = {k for k in editor if k[0] == "GET" and k[1].startswith("/api/editor-sources/")}
+    receipts = {k for k in editor if k[0] == "GET" and k[1].startswith("/api/editor-commands/")}
+    assert len(sources) == 4 and sources <= policy.GENERIC_ACCESS_ROWS
+    assert len(receipts) == 11 and receipts <= policy.UNRESOLVED
     assert policy.classify("GET", "/api/admin/portal/assist/accounts/{user_id}") == "fail_closed_read"
     assert policy.classify("POST", "/api/admin/billing/dunning/tick") == "fail_closed_action:money"
     assert policy.classify("POST", "/api/admin/billing/operations/{operation_id}/reconcile") == "fail_closed_action:critical"
     # D-08a (Founder, 18 Oct 2026): the portal reads that return per-customer rows or the audit
-    # trail are fail-closed reads. The editor source above is one too in the Founder's table, and
-    # stays "unresolved" (P01-E's behaviour) until the change that implements it.
+    # trail are fail-closed reads, as are the four editor sources.
     assert policy.classify("GET", "/api/admin/portal/users") == "fail_closed_read"
     assert policy.classify("GET", "/api/admin/portal/alerts") == "fail_closed_read"  # R-420-05, then D-08a
-    assert len(policy.GENERIC_ACCESS_ROWS) == 19 and policy.GENERIC_ACCESS_ROWS < policy.FAIL_CLOSED_READS
-    assert all(path.startswith("/api/admin/portal/") for _, path in policy.GENERIC_ACCESS_ROWS)
+    portal_reads = policy.GENERIC_ACCESS_ROWS - sources
+    assert len(portal_reads) == 19 and all(path.startswith("/api/admin/portal/") for _, path in portal_reads)
+    assert policy.GENERIC_ACCESS_ROWS < policy.FAIL_CLOSED_READS
     assert not (policy.GENERIC_ACCESS_ROWS & policy.UNRESOLVED) and policy._D08A_ROUTINE_READS == frozenset()
 
 
