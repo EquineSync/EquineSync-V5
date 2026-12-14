@@ -191,6 +191,11 @@ def test_the_text_signed_cannot_be_proposed_as_its_own_change(amend):
         v1 = await db[texts.COLLECTION].find_one({"template_id": "tpl-1", "version": 1}, {"_id": 0})
         r = await propose(as_, db, text_version_id=v1["id"], text_sha256=v1["sha256"])
         assert r.status_code == 409, r.text
+        # Still refused when the text signed is also the newest stored (no newer text yet).
+        await db[texts.COLLECTION].delete_one({"template_id": "tpl-1", "version": 2})
+        r = await (await as_("mgr")).post("/api/document-signatures/requests/req-1/amendments", json={
+            "text_version_id": v1["id"], "text_sha256": v1["sha256"], "effective_from": LATER, "effects": EFFECTS})
+        assert r.status_code == 409 and "signed on version 1" in r.text, r.text
     amend(scenario)
 
 
@@ -402,4 +407,54 @@ def test_a_draft_is_written_once_even_by_reads_that_race(amend):
         record = await amendments.record_for(db, signed)
         await asyncio.gather(*(amendments.ensure_drafts(db, signed, record) for _ in range(5)))
         assert await db[REQUESTS].count_documents({"id": new_id}) == 1
+    amend(scenario)
+
+
+def test_staff_void_an_unsent_approved_draft_and_the_agreement_is_open_again(amend, ds):  # noqa: F811
+    # An approved amendment's draft that can't be sent (its template's text moved on) would hold the agreement for
+    # good: staff void it while it is unsent, the approval lapses, and the signed agreement stands, open to another.
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER + "3. Farrier every six weeks.\n", created_by="mgr",
+                                expected_latest_version=2)
+        mgr = await as_("mgr")
+        assert (await mgr.post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})).status_code == 409
+        assert (await (await as_("owner")).post("/api/document-signatures/requests/req-1/amendments/2/void-draft")).status_code == 403
+        r = await mgr.post("/api/document-signatures/requests/req-1/amendments/2/void-draft")
+        assert r.status_code == 200, r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["status"] == draft["local_status"] == "voided" and draft["voided_by_user_id"] == "mgr"
+        assert [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"]
+        assert (await propose(as_, db)).status_code == 409   # v2 isn't the newest text any more
+        v3 = await db[texts.COLLECTION].find_one({"template_id": "tpl-1", "version": 3}, {"_id": 0})
+        assert (await propose(as_, db, text_version_id=v3["id"], text_sha256=v3["sha256"])).status_code == 200
+        # Only an unsent draft is voided here; nothing was sent for it.
+        assert len(ds.created) == 1
+        again = await mgr.post("/api/document-signatures/requests/req-1/amendments/2/void-draft")
+        assert again.status_code == 409
+    amend(scenario)
+
+
+def test_a_sent_draft_is_not_voided_here(amend):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "sent", "local_status": "sent",
+                                                                "provider_envelope_id": "env-x"}})
+        r = await (await as_("mgr")).post("/api/document-signatures/requests/req-1/amendments/2/void-draft")
+        assert r.status_code == 409 and "sent" in r.text
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "sent"
+    amend(scenario)
+
+
+def test_a_proposal_names_the_newest_stored_text_which_is_what_send_takes(amend):
+    async def scenario(db, as_):
+        template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER + "3. Farrier every six weeks.\n", created_by="mgr",
+                                expected_latest_version=2)
+        r = await propose(as_, db)   # version 2: newer than the text signed, but not the newest
+        assert r.status_code == 409 and "version 3" in r.text
+        assert await db["agreement_amendments"].count_documents({}) == 0
     amend(scenario)

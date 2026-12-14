@@ -148,10 +148,22 @@ async def _text(db, barn_id: str, version_id: str) -> Optional[Dict[str, Any]]:
 
 
 async def _settle_approvals(db, request: Dict[str, Any], record: Dict[str, Any]) -> Dict[str, Any]:
+    """Any approval still standing is in the way of a new proposal: while its draft waits to be signed, and for good
+    once it is signed, when the agreement is amended through it (see _lapse_ended for one that ended unsigned)."""
+    record, waiting, signed = await _lapse_ended(db, request, record)
+    if signed:
+        raise HTTPException(409, "This agreement was amended, and the amendment is signed. Amend the newest signed "
+                                 "agreement instead.")
+    if waiting:
+        raise HTTPException(409, "An approved amendment of this agreement is waiting to be signed. Propose again "
+                                 "once it is signed, or after it lapses unsigned.")
+    return record
+
+
+async def _lapse_ended(db, request: Dict[str, Any], record: Dict[str, Any]):
     """An approved amendment whose draft ended unsigned (voided, declined, expired) lapses: its version is marked
     LAPSED, so it never governs, never stands in a later comparison and never needs superseding; the signed agreement
-    stands. Any other approval stands in the way of a new proposal: while its draft waits to be signed, and for good
-    once it is signed, when the agreement is amended through it."""
+    stands. Returns the record, and whether any approval still waits to be signed or is signed."""
     lapsed, waiting, signed = [], False, False
     for version in record.get("versions") or []:
         if version.get("status") != al.ACCEPTED or version.get("number", 1) <= 1:
@@ -171,12 +183,31 @@ async def _settle_approvals(db, request: Dict[str, Any], record: Dict[str, Any])
                                           "lapsed_at": _now()} if v.get("number") in marks else v
                                          for v in record["versions"]]}
         record = await al.save(db, COLLECTION, record, after)
-    if signed:
-        raise HTTPException(409, "This agreement was amended, and the amendment is signed. Amend the newest signed "
-                                 "agreement instead.")
-    if waiting:
-        raise HTTPException(409, "An approved amendment of this agreement is waiting to be signed. Propose again "
-                                 "once it is signed, or after it lapses unsigned.")
+    return record, waiting, signed
+
+
+async def void_draft(db, *, request: Dict[str, Any], user: Dict[str, Any], number: int) -> Dict[str, Any]:
+    """Barn management voids an approved amendment's draft while it is unsent, so a draft that can't be sent (its
+    template's text moved on) never holds the agreement for good: the approval lapses and the signed agreement stands,
+    open to another proposal. A draft already sent ends through its envelope (voided, declined or expired there), and
+    lapses then."""
+    record = await record_for(db, request)
+    if not record:
+        raise HTTPException(404, "No amendment of this agreement was found.")
+    version = next((v for v in record.get("versions") or [] if v.get("number") == number), None)
+    if not version or number <= 1 or version.get("status") != al.ACCEPTED or not version.get("new_request_id"):
+        raise HTTPException(409, "Only an approved amendment's draft can be voided.")
+    await ensure_drafts(db, request, record)
+    now = _now()
+    voided = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
+        {"id": version["new_request_id"], "barn_id": request["barn_id"], "amends_request_id": request["id"],
+         "local_status": "draft", "provider_envelope_id": None},
+        {"$set": {"status": "voided", "local_status": "voided", "voided_at": now, "voided_by_user_id": user.get("id"),
+                  "voided_reason": "amendment_draft_voided", "updated_at": now}})
+    if voided.matched_count != 1:
+        raise HTTPException(409, "This amendment's draft has been sent for signature, so it isn't voided here. It "
+                                 "ends through its envelope.")
+    record, _, _ = await _lapse_ended(db, request, record)
     return record
 
 
@@ -190,6 +221,15 @@ async def propose(db, *, request: Dict[str, Any], user: Dict[str, Any], text_ver
         raise HTTPException(409, "That is not the text you reviewed. Reload it and propose again.")
     if row["version"] <= signed["version"]:
         raise HTTPException(409, f"This agreement was signed on version {signed['version']}. Propose a newer text.")
+    # Send takes only the newest stored text (routes/docusign_sending.py), so a proposal names it: an older one's draft
+    # could never be sent.
+    try:
+        newest = await texts.latest(db, barn_id=request["barn_id"], template_id=request["template_id"])
+    except texts.AgreementTextError as error:
+        raise HTTPException(409, error.message)
+    if not newest or newest["id"] != row["id"]:
+        raise HTTPException(409, f"The newest stored text of this agreement is version "
+                                 f"{(newest or {}).get('version')}. Propose that one.")
     await _ensure_indexes(db)
     record = await record_for(db, request)
     if record:

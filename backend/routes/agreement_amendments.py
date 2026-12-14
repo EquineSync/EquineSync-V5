@@ -87,6 +87,14 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
         await note("agreement_amendment.withdrawn", user, request, doc, agreement_id=record["id"], number=number)
         return {"request_id": doc["id"], **amendments.view(record)}
 
+    @router.post("/document-signatures/requests/{request_id}/amendments/{number}/void-draft")
+    async def void_draft(request_id: str, number: int, request: Request, user=Depends(get_current_user)):
+        switched_on()
+        doc = await staff_request(user, request_id)
+        record = await amendments.void_draft(database, request=doc, user=user, number=number)
+        await note("agreement_amendment.draft_voided", user, request, doc, agreement_id=record["id"], number=number)
+        return {"request_id": doc["id"], **amendments.view(record)}
+
     @router.get("/owner-portal/documents/{request_id}/amendment")
     async def waiting(request_id: str, user=Depends(get_current_user)):
         switched_on()
