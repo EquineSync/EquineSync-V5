@@ -276,6 +276,21 @@ describe("Read the case again, after a lost answer whose re-read failed too", ()
     fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-1-confirm"));
     expect(api.post).toHaveBeenCalledTimes(1);
   });
+
+  // A 409 says the case moved, so the form closes even when the case cannot be read to show where it went.
+  test("a step refused 409 whose re-read fails: its form closes, and nothing is sent until the case is read", async () => {
+    api.post.mockRejectedValueOnce(refused(409, "The case changed. Reload it and try again."));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await openCase(ASKED);
+    fireEvent.click(screen.getByTestId("dispute-information-open-dsp-1"));
+    fireEvent.change(answerBox(), { target: { value: "On the 3rd" } });
+    fireEvent.click(sendButton());
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`The case changed. Reload it and try again. ${NOT_READ}`);
+    expect(screen.queryByTestId("dispute-information-dsp-1-text")).toBeNull();
+    expect(screen.getByTestId("dispute-withdraw-dsp-1")).toBeDisabled();
+    expect(readAgain()).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
 });
 
 // Every payer step is held the same way, whichever one's answer was lost. Each row: the case as the server has it
