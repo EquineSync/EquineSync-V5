@@ -291,6 +291,39 @@ describe("Read the case again, after a lost answer whose re-read failed too", ()
     expect(readAgain()).toBeEnabled();
     expect(api.post).toHaveBeenCalledTimes(1);
   });
+
+  // Only a read sent after a notice's stamp has read the case after the refusal that notice is about. A case read still
+  // out from an earlier hold (the view was closed and opened again, so its button could be pressed once more) cannot
+  // say whether a later step was recorded, so it does not lift that step's hold when it lands.
+  test("a case read sent before a later lost answer does not lift the hold that answer put on the case", async () => {
+    const sendEvidence = () => {
+      fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-1"));
+      fireEvent.change(screen.getByTestId("dispute-evidence-dsp-1-note"), { target: { value: "The visit log shows no vaccine" } });
+      fireEvent.click(screen.getByTestId("dispute-evidence-dsp-1-send"));
+    };
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await openCase(RECEIVED);
+    sendEvidence();
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+    let answerEarly;
+    caseAnswer = () => new Promise((resolve) => { answerEarly = resolve; });
+    fireEvent.click(readAgain());   // still out
+    fireEvent.click(screen.getByTestId("payer-dispute-toggle-dsp-1"));   // the case closed and opened again
+    fireEvent.click(screen.getByTestId("payer-dispute-toggle-dsp-1"));
+    caseAnswer = () => Promise.resolve({ data: RECEIVED });
+    fireEvent.click(readAgain());
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${READ_CHECK}`));
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    sendEvidence();   // lost too, and the case not read again: held again
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${NOT_READ}`));
+    await act(async () => { answerEarly({ data: RECEIVED }); });
+    await flush();
+    expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+    expect(screen.getByTestId("dispute-evidence-dsp-1-send")).toBeDisabled();
+    expect(api.post).toHaveBeenCalledTimes(2);
+  });
 });
 
 // Every payer step is held the same way, whichever one's answer was lost. Each row: the case as the server has it

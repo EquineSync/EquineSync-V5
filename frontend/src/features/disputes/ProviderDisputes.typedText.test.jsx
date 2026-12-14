@@ -10,7 +10,7 @@
 //    ("Read the list again") counts, as the notice's own words do.
 // On the real page (ProviderInvoices) with the real context hook, set up as ProviderDisputes.reread.test.jsx is.
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { api } from "../../lib/api";
 import ProviderInvoices from "../../pages/ProviderInvoices";
@@ -140,6 +140,32 @@ test("a response whose answer did not arrive, on a case that cannot be read agai
   expect(responseSend()).toBeEnabled();
   expect(screen.queryByTestId("dispute-reread-dsp-1")).toBeNull();
   expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+// Only a read sent after a notice's stamp has read the case after the refusal that notice is about. "Read the case
+// again" still out when a later list read has lifted the hold cannot say whether a step sent after that was recorded,
+// so it does not lift that step's hold when it lands.
+test("a case read sent before a later lost answer does not lift the hold that answer put on the case", async () => {
+  caseAnswer = () => Promise.reject(new Error("Network Error"));
+  await typeAResponse();
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(responseSend());
+  expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+  let answerEarly;
+  caseAnswer = () => new Promise((resolve) => { answerEarly = resolve; });
+  fireEvent.click(screen.getByTestId("dispute-reread-dsp-1"));   // still out
+  fireEvent.click(screen.getByTestId("provider-disputes-reload"));   // the list read lands first and lifts the hold
+  await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${READ_CHECK}`));
+  expect(responseSend()).toBeEnabled();
+  caseAnswer = () => Promise.reject(new Error("Network Error"));
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(responseSend());   // lost again, and the case not read again: held again
+  await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${NOT_READ}`));
+  await act(async () => { answerEarly({ data: RECEIVED }); await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+  expect(responseSend()).toBeDisabled();
+  expect(responseBox()).toHaveValue("The vaccine is in the visit log.");
+  expect(api.post).toHaveBeenCalledTimes(2);
 });
 
 // Every provider step is held the same way, whichever one's answer was lost. Each row: the case as the server has it
