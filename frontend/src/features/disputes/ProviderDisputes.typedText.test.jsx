@@ -141,3 +141,41 @@ test("a response whose answer did not arrive, on a case that cannot be read agai
   expect(screen.queryByTestId("dispute-reread-dsp-1")).toBeNull();
   expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+// Every provider step is held the same way, whichever one's answer was lost. Each row: the case as the server has it
+// when that step is offered, how the step is sent, and the control that must then be off.
+describe("every provider step is held after its own lost answer, with the case not readable again", () => {
+  const RESPONDED_UNDER_REVIEW = caseRow({ status: "under_review", version: 5,
+    responses: [{ by: "prov-1", text: "The vaccine is in the visit log.", at: "2026-12-04T09:00:00Z" }] });
+  const CORRECTING = caseRow({ ...RESPONDED_UNDER_REVIEW, version: 7, outcome: { state: "accepted" }, treatment: { state: "awaiting_correction", kind: "credit" } });
+  // A refund on an invoice that is not paid (INV is open) cannot be carried out (disputeWords.treatmentBlocked): it can be reopened.
+  const BLOCKED = caseRow({ ...RESPONDED_UNDER_REVIEW, version: 7, outcome: { state: "accepted" }, treatment: { state: "awaiting_correction", kind: "refund" } });
+  const fill = (testid, value) => fireEvent.change(screen.getByTestId(testid), { target: { value } });
+  const typed = (name, field = "text") => () => {
+    fireEvent.click(screen.getByTestId(`dispute-${name}-open-dsp-1`));
+    if (name === "outcome") fill("dispute-outcome-dsp-1-amount", "15");
+    fill(`dispute-${name}-dsp-1-${field}`, "Typed words");
+    fireEvent.click(screen.getByTestId(`dispute-${name}-dsp-1-send`));
+  };
+  const pressed = (testid) => () => fireEvent.click(screen.getByTestId(testid));
+  test.each([
+    ["acknowledging", caseRow(), pressed("dispute-acknowledge-dsp-1"), "dispute-acknowledge-dsp-1"],
+    ["starting the review", RECEIVED, pressed("dispute-review-dsp-1"), "dispute-review-dsp-1"],
+    ["a response", RECEIVED, typed("response"), "dispute-response-dsp-1-send"],
+    ["asking for information", RECEIVED, typed("request"), "dispute-request-dsp-1-send"],
+    ["adding evidence", RECEIVED, typed("evidence", "note"), "dispute-evidence-dsp-1-send"],
+    ["proposing an outcome", RESPONDED_UNDER_REVIEW, typed("outcome", "summary"), "dispute-outcome-dsp-1-send"],
+    ["recording the correction", CORRECTING, typed("correction", "note"), "dispute-correction-dsp-1-send"],
+    ["reopening an accepted outcome", BLOCKED, typed("reopen"), "dispute-reopen-dsp-1-send"],
+  ])("%s", async (_, row, send, control) => {
+    listAnswer = () => Promise.resolve({ data: { items: [row], kinds: KINDS } });
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await openCase();
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    send();
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+    expect(screen.getByTestId(control)).toBeDisabled();
+    expect(screen.getByTestId("dispute-reread-dsp-1")).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});

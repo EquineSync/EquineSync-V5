@@ -259,6 +259,45 @@ describe("Read the case again, after a lost answer whose re-read failed too", ()
   });
 });
 
+// Every payer step is held the same way, whichever one's answer was lost. Each row: the case as the server has it
+// when that step is offered, how the step is sent, and the control that must then be off.
+describe("every payer step is held after its own lost answer, with the case not readable again", () => {
+  const PROPOSED = caseRow({ status: "under_review", version: 5,
+    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine" } });
+  const CONFIRMING = caseRow({ status: "under_review", version: 7, outcome: { state: "accepted" },
+    treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [] } });
+  const CORRECTING = caseRow({ status: "under_review", version: 6, outcome: { state: "accepted" }, treatment: { state: "awaiting_correction", kind: "credit" } });
+  const DRAFT = caseRow({ status: "draft", version: 1 });
+  const typed = (name) => () => {
+    fireEvent.click(screen.getByTestId(`dispute-${name}-open-dsp-1`));
+    fireEvent.change(screen.getByTestId(`dispute-${name}-dsp-1-text`), { target: { value: "Typed words" } });
+    fireEvent.click(screen.getByTestId(`dispute-${name}-dsp-1-send`));
+  };
+  const confirmed = (name) => () => {
+    fireEvent.click(screen.getByTestId(`dispute-${name}-dsp-1`));
+    fireEvent.click(screen.getByTestId(`dispute-${name}-dsp-1-confirm`));
+  };
+  test.each([
+    ["the answer to a question", ASKED, typed("information"), "dispute-information-dsp-1-send"],
+    ["an appeal", PROPOSED, typed("appeal"), "dispute-appeal-dsp-1-send"],
+    ["saying a correction was not done", CONFIRMING, typed("reject"), "dispute-reject-dsp-1-send"],
+    ["reopening an accepted outcome", CORRECTING, typed("reopen"), "dispute-reopen-dsp-1-send"],
+    ["sending a draft", DRAFT, () => fireEvent.click(screen.getByTestId("dispute-submit-dsp-1")), "dispute-submit-dsp-1"],
+    ["accepting an outcome", PROPOSED, confirmed("accept"), "dispute-accept-dsp-1"],
+    ["confirming a correction", CONFIRMING, confirmed("confirm"), "dispute-confirm-dsp-1"],
+    ["withdrawing", RECEIVED, confirmed("withdraw"), "dispute-withdraw-dsp-1"],
+  ])("%s", async (_, row, send, control) => {
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await openCase(row);
+    send();
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+    expect(screen.getByTestId(control)).toBeDisabled();
+    expect(readAgain()).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a step the server answers 404", () => {
   // core/dispute_cases.get answers 404 "Case not found" to anyone who is not a party to the case now.
   test("when the case's own read is answered 404 too, the reader is no longer a party: the case leaves the list and nothing is said", async () => {
