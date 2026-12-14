@@ -37,6 +37,11 @@ MEMBERSHIPS = "account_memberships"
 #: so they carry the tag; a refresh keeps them with the barn, and the plan's own rows never say it again.
 AUDIT = "audit_log"
 MADE_AUDIT = ("barn.created_by_signup", "billing.barn_plan_moved")
+#: How the app's own rows show a barn's creation committed (``core/barn_joining.create_own_barn``, one transaction):
+#: the creator's account moved into the barn (``users.workspace`` is ``IN_A_BARN``, ``users.barn_id`` names it), and
+#: the barn's row names its creator (``barns.CREATED_BY``).
+IN_A_BARN = "barn"
+CREATED_BY = "created_by"
 
 
 @dataclass(frozen=True)
@@ -45,6 +50,26 @@ class Maker:
     slot: str
     user_id: str
     barn_id: Optional[str] = None
+
+
+class Unverified(RuntimeError):
+    """A barn maker the seed recorded without a barn, where the app's rows do not agree which barn, if any, the
+    account made (``recover``). Says which slot and what disagrees, never a value. Nothing was removed or written."""
+
+    def __init__(self, slot: str, what: str) -> None:
+        self.slot = slot
+        self.what = what
+        super().__init__(f"the {slot} barn's maker was recorded without a barn, and {what}")
+
+    def lines(self) -> List[str]:
+        """What the script says when a refresh stops here: the stop, why, and what to do."""
+        return [f"Stopped before removing anything: {self}.",
+                "A run can stop after the app made a barn and before the seed recorded it. A refresh then records "
+                "that barn and keeps it, but only where the maker's account and one tagged barn agree on it. Here "
+                "they do not, so nothing was removed or written.",
+                "Look at that account and at the barns that name it as their creator. To start again from new barn "
+                "makers, run teardown --all: it removes every tagged row, those barns among them, and where payment "
+                "comes before access each barn maker then needs a new plan."]
 
 
 def makers(database) -> Dict[str, Maker]:
