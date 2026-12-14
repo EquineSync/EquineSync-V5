@@ -44,7 +44,7 @@ from scripts.sample_barn import cast as casting
 from scripts.sample_barn import clock, gaps, kept, locks, screens, sends, settings, tags, teardown
 from scripts.sample_barn import run as running
 from scripts.sample_barn.driver import Driver, StepFailed
-from scripts.sample_barn.packs import all_packs, people, quirks
+from scripts.sample_barn.packs import all_packs, intake, orders, people, quirks
 
 BACKEND = Path(__file__).resolve().parents[1]
 FIXTURE = BACKEND / "tests" / "fixtures" / "sample_barn_cast.json"
@@ -60,6 +60,10 @@ ANCHOR = dt.date(2027, 1, 31)
 TRAINING_SETTING = screens.LESSONS_SWITCH.setting
 TRAINING_ON = ",".join(sorted({switch.feature for pack in all_packs() for switch in pack.SWITCHES
                                if switch.setting == TRAINING_SETTING}))
+
+#: The packs whose switches this module leaves off: the staff notes, and the office's two (the vet's order and the
+#: intake), which ``test_sample_barn_office.py`` turns on.
+LEFT_OFF = (quirks, orders, intake)
 
 GATE_SETTING = "PAYWALL_GATE_ROLES"
 GATED_ROLES = ("barn_owner", "horse_owner", "trainer")
@@ -261,6 +265,8 @@ def gated(app_client, mongo_client):
         patch.setenv("FACILITY_FEATURES", "locations")   # the packs' family switch, on
         patch.setenv(TRAINING_SETTING, TRAINING_ON)       # and the training packs' (lessons, group lesson, show)
         patch.delenv(quirks.SETTING, raising=False)       # the app's staff-notes routes are off in this module
+        for switch in (*orders.SWITCHES, *intake.SWITCHES):  # and the office's two packs' routes, whatever the shell says
+            patch.delenv(switch.setting, raising=False)
         seen.covers = paywall_gate.snapshot()
         env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD,
                settings.ADDRESS_DOMAINS_SETTING: FIXTURE_DOMAINS}
@@ -531,7 +537,7 @@ def test_what_the_test_comped_was_removed_with_everything_else(gated):
 
 def test_when_the_gate_goes_on_the_barns_management_is_refused_and_the_people_it_invited_are_not(gated):
     cast = gated.cast
-    assert gated.ungated.built == [pack.NAME for pack in all_packs() if pack is not quirks]
+    assert gated.ungated.built == [pack.NAME for pack in all_packs() if pack not in LEFT_OFF]
     refused, let_in = set(), set()
     for person in cast.sign_ins():
         seen = gated.barn_exists[person.key]
@@ -618,13 +624,13 @@ def test_with_one_maker_given_a_plan_the_run_makes_that_barn_only_and_waits_for_
 
 def test_once_every_maker_has_a_plan_the_run_carries_on_from_the_same_inputs_and_builds_everything(gated):
     """The same cast and settings as the first run, and the one function of the seed that hands the packs a barn
-    and its owner's session: every pack built and every check passed, the gate on throughout."""
+    and its owner's session: every pack whose switch is on built and every check passed, the gate on throughout."""
     runs = gated.runs
     assert runs.comps["second"] == ((200, ""), (200, ""))
     resumed = runs.resumed
     assert resumed.report.waiting == []
     assert _sign_ups(resumed) == [] and _creations(resumed) == [(201, "")], "the first barn is not made again"
-    assert resumed.report.built == [pack.NAME for pack in all_packs() if pack is not quirks]
+    assert resumed.report.built == [pack.NAME for pack in all_packs() if pack not in LEFT_OFF]
     assert resumed.makers["first"] == runs.waits_for_second.makers["first"]
     assert resumed.accounts and set(runs.waits.accounts) <= set(resumed.accounts)
     assert {maker.barn_id for maker in resumed.makers.values()} == set(runs.barns[slot]["id"] for slot in runs.barns)

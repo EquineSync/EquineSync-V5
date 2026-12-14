@@ -826,3 +826,208 @@ def test_an_outside_account_whose_own_barn_is_a_kept_barn_is_held_after_a_refres
     assert teardown.holds(mongo_db, BARN) == {"users": 1}
     mongo_db.users.update_one({"id": "user_outside"}, {"$set": {"barn_id": "barn_of_its_own"}})
     assert teardown.holds(mongo_db, BARN) == {}
+
+
+# ---- a barn made and not recorded -----------------------------------------------------------------------------
+#
+# A run can stop after the app made a barn and before the seed recorded it: the creation's reply is lost, or the
+# run is interrupted between the two. The app's own rows then say what happened (``core/barn_joining``): the
+# maker's account moved into the barn (``users.workspace`` is ``barn`` and ``users.barn_id`` names it), and the
+# barn's row names its creator (``barns.created_by``). Both are written in one transaction.
+
+def _made_not_recorded(database, slot="first", maker=MAKER, barn=BARN):
+    """A barn the app made for ``slot``'s maker, every row of it written, and the seed's record still without it."""
+    kept.record_account(database, slot, maker)
+    database.users.insert_one({"id": maker, "barn_id": barn, "workspace": kept.IN_A_BARN, **TAG})
+    database.barns.insert_one({"id": barn, kept.CREATED_BY: maker, "subscription_tier_code": "a tier", **TAG})
+    database[teardown.MEMBERSHIPS].insert_one({"id": f"member_{maker}", "barn_id": barn, "account_id": barn,
+                                               "user_id": maker, **TAG})
+    for name in kept.PLAN_ROWS:
+        database[name].insert_one({"id": f"{name}_{barn}", "account_id": barn, **TAG})
+    for action in kept.MADE_AUDIT:
+        database[teardown.AUDIT].insert_one({"id": f"audit_{action}_{barn}", "action": action, "barn_id": barn, **TAG})
+
+
+def test_the_rows_read_for_a_barn_made_and_not_recorded_are_the_apps_own_fields():
+    from core import barn_joining
+
+    assert kept.IN_A_BARN == barn_joining.WORKSPACE_BARN
+    assert kept.IN_A_BARN != barn_joining.WORKSPACE_PRIVATE
+
+
+def test_a_refresh_records_a_barn_made_and_not_recorded_and_keeps_it_with_its_membership_and_plan(mongo_db):
+    _made_not_recorded(mongo_db)
+    _comp(mongo_db)
+    _the_rest(mongo_db)
+    recorded = {"barns": [BARN], teardown.MEMBERSHIPS: [f"member_{MAKER}"],
+                "account_subscriptions": [f"account_subscriptions_{BARN}"],
+                "account_usage_limits": [f"account_usage_limits_{BARN}"],
+                teardown.AUDIT: sorted(f"audit_{action}_{BARN}" for action in kept.MADE_AUDIT)}
+    before = {name: [_clean(row) for row in mongo_db[name].find({**tags.TAG_FILTER, "id": {"$in": ids}}).sort("id")]
+              for name, ids in recorded.items()}
+    untagged = _untagged(mongo_db)
+    removed = teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert kept.makers(mongo_db) == {"first": kept.Maker("first", MAKER, BARN)}
+    after = {name: [_clean(row) for row in mongo_db[name].find(tags.TAG_FILTER).sort("id")] for name in recorded}
+    assert after == before, "the barn, the maker's membership, the plan's rows and how it was made, unchanged"
+    assert {name: sorted(row["id"] for row in rows) for name, rows in after.items()} == recorded
+    assert removed["rows"] == {"horses": 1, teardown.SESSIONS: 1, "notification_preferences": 1, "users": 1,
+                               teardown.MEMBERSHIPS: 1, teardown.AUDIT: 2}
+    assert _untagged(mongo_db) == untagged, "no untagged row is touched"
+    # The record now names the barn: the next refresh keeps the same, as for any barn the seed recorded.
+    again = teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert again["rows"] == {} and again["kept"] == removed["kept"]
+
+
+def test_a_dry_run_counts_a_barn_made_and_not_recorded_as_kept_and_records_nothing(mongo_db):
+    _made_not_recorded(mongo_db)
+    _the_rest(mongo_db)
+    before = teardown.snapshot(mongo_db)
+    would = teardown.teardown(mongo_db, dry_run=True)
+    assert teardown.snapshot(mongo_db) == before
+    assert kept.makers(mongo_db) == {"first": kept.Maker("first", MAKER, None)}
+    assert would["kept"]["barns"] == 1 and "barns" not in would["rows"]
+
+
+def test_an_account_still_in_its_own_workspace_with_no_barn_is_kept_as_it_is(mongo_db):
+    """A barn maker whose creation was refused (where payment comes before access) or never tried: nothing to
+    record, and the refresh keeps the record and the account as before."""
+    kept.record_account(mongo_db, "second", "user_waiting")
+    mongo_db.users.insert_one({"id": "user_waiting", "barn_id": "acct_owner_waiting", "workspace": "private", **TAG})
+    mongo_db.barns.insert_one({"id": "barn_of_someone_else", kept.CREATED_BY: "user_else", **TAG})
+    removed = teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert kept.makers(mongo_db) == {"second": kept.Maker("second", "user_waiting", None)}
+    assert mongo_db.users.count_documents({"id": "user_waiting"}) == 1
+    assert removed["rows"] == {"barns": 1}
+
+
+def _another_barn_named_creator(database):
+    database.barns.insert_one({"id": "barn_also", kept.CREATED_BY: MAKER, **TAG})
+
+
+def _account_names_another_barn(database):
+    database.users.update_one({"id": MAKER}, {"$set": {"barn_id": "barn_elsewhere"}})
+
+
+def _barn_names_another_creator(database):
+    database.barns.update_one({"id": BARN}, {"$set": {kept.CREATED_BY: "user_else"}})
+
+
+def _account_in_its_own_workspace(database):
+    database.users.update_one({"id": MAKER}, {"$set": {"workspace": "private", "barn_id": "acct_owner_maker"}})
+
+
+def _barn_without_the_tag(database):
+    database.barns.update_one({"id": BARN}, {"$unset": {field: "" for field in TAG}})
+
+
+def _barn_gone(database):
+    database.barns.delete_one({"id": BARN})
+
+
+def _barn_recorded_for_the_other_slot(database):
+    kept.record_account(database, "second", "user_second")
+    kept.record_barn(database, "second", BARN)
+
+
+def _account_gone(database):
+    database.users.delete_one({"id": MAKER})
+
+
+def _account_without_a_workspace(database):
+    database.users.update_one({"id": MAKER}, {"$unset": {"workspace": ""}})
+
+
+#: What the stop says where the account's row does not show it in a barn: it is in its own workspace, it has no
+#: row, or its row names no workspace.
+NOT_IN_A_BARN = "the account's row does not show it in a barn while a barn names it as its creator"
+#: Each way the rows can disagree, with what the stop says disagrees and how many barns name the maker as creator.
+AMBIGUOUS = {
+    "a second tagged barn names the maker as its creator": (
+        _another_barn_named_creator, "more than one barn names the account as its creator", 2),
+    "the account names another barn than the one naming it as creator": (
+        _account_names_another_barn, "the account names another barn than the one naming it as its creator", 1),
+    "the barn the account names was created by another account": (
+        _barn_names_another_creator, "the account is in a barn while no barn names it as its creator", 0),
+    "the account is in its own workspace and a tagged barn names it as creator": (
+        _account_in_its_own_workspace, NOT_IN_A_BARN, 1),
+    "the account has no row and a tagged barn names it as creator": (_account_gone, NOT_IN_A_BARN, 1),
+    "the account's row names no workspace and a tagged barn names it as creator": (
+        _account_without_a_workspace, NOT_IN_A_BARN, 1),
+    "the barn naming the maker as creator is not tagged": (
+        _barn_without_the_tag, "the barn naming the account as its creator does not carry the tag", 1),
+    "the account names a barn that has no row": (
+        _barn_gone, "the account is in a barn while no barn names it as its creator", 0),
+    "the barn is the other slot's recorded barn": (
+        _barn_recorded_for_the_other_slot,
+        "the barn naming the account as its creator is already kept as the second barn", 1),
+}
+
+
+@pytest.mark.parametrize("everything", [False, True], ids=["refresh", "everything"])
+@pytest.mark.parametrize("change, what, count", list(AMBIGUOUS.values()), ids=list(AMBIGUOUS))
+def test_where_the_rows_do_not_agree_which_barn_the_maker_made_a_refresh_stops_and_changes_nothing(
+        mongo_db, change, what, count, everything):
+    """Ambiguous evidence: a refresh (and its dry run) stops before anything is removed or written, and says which
+    barn maker and what disagrees, never a value. ``everything`` asks for no barn to be kept, so it removes as
+    always."""
+    _made_not_recorded(mongo_db)
+    _comp(mongo_db)
+    _the_rest(mongo_db)
+    change(mongo_db)
+    before = teardown.snapshot(mongo_db)
+    if everything:
+        teardown.teardown(mongo_db, delete_file=lambda key: None, everything=True)
+        assert teardown.count_tagged(mongo_db) == {}
+        return
+    for dry_run in (True, False):
+        with pytest.raises(kept.Unverified) as stopped:
+            teardown.teardown(mongo_db, delete_file=lambda key: None, dry_run=dry_run)
+        assert teardown.snapshot(mongo_db) == before, "nothing is removed or written"
+        assert (stopped.value.slot, stopped.value.what, stopped.value.count) == ("first", what, count)
+        said = "\n".join(stopped.value.lines())
+        assert "first" in said and "teardown --all" in said
+        assert not any(value in said for value in (MAKER, BARN, "barn_also", "barn_elsewhere", "user_else",
+                                                   "user_second", "acct_owner_maker"))
+
+
+def test_a_refresh_records_no_barn_until_every_barn_maker_agrees(mongo_db):
+    """The first barn maker's rows agree on the barn the app made and the second's do not: the refresh stops on the
+    second, and the first's barn is not recorded either. Nothing is written part way."""
+    _made_not_recorded(mongo_db)
+    _made_not_recorded(mongo_db, "second", "user_second", "barn_second")
+    mongo_db.barns.insert_one({"id": "barn_second_also", kept.CREATED_BY: "user_second", **TAG})
+    before = teardown.snapshot(mongo_db)
+    for dry_run in (True, False):
+        with pytest.raises(kept.Unverified) as stopped:
+            teardown.teardown(mongo_db, delete_file=lambda key: None, dry_run=dry_run)
+        assert (stopped.value.slot, stopped.value.count) == ("second", 2)
+        assert teardown.snapshot(mongo_db) == before, "nothing is removed or written"
+    assert kept.makers(mongo_db) == {"first": kept.Maker("first", MAKER, None),
+                                     "second": kept.Maker("second", "user_second", None)}
+
+
+def test_a_refresh_records_both_barns_where_both_barn_makers_agree(mongo_db):
+    """Both barn makers' barns were made and neither recorded: the refresh records each against its own slot and
+    keeps both."""
+    _made_not_recorded(mongo_db)
+    _made_not_recorded(mongo_db, "second", "user_second", "barn_second")
+    removed = teardown.teardown(mongo_db, delete_file=lambda key: None)
+    assert kept.makers(mongo_db) == {"first": kept.Maker("first", MAKER, BARN),
+                                     "second": kept.Maker("second", "user_second", "barn_second")}
+    assert removed["rows"] == {} and removed["kept"]["barns"] == 2
+    assert sorted(row["id"] for row in mongo_db.barns.find(tags.TAG_FILTER)) == sorted([BARN, "barn_second"])
+
+
+def test_where_both_slots_record_one_account_a_refresh_stops_on_the_second_and_changes_nothing(mongo_db):
+    """Both slots name the same account, and one barn names it as its creator: the first slot takes that barn, and
+    the second stops on it, saying which slot keeps it."""
+    _made_not_recorded(mongo_db)
+    kept.record_account(mongo_db, "second", MAKER)
+    before = teardown.snapshot(mongo_db)
+    for dry_run in (True, False):
+        with pytest.raises(kept.Unverified) as stopped:
+            teardown.teardown(mongo_db, delete_file=lambda key: None, dry_run=dry_run)
+        assert (stopped.value.slot, stopped.value.what, stopped.value.count) == (
+            "second", "the barn naming the account as its creator is already kept as the first barn", 1)
+        assert teardown.snapshot(mongo_db) == before, "nothing is removed or written"

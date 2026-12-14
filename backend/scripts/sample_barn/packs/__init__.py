@@ -74,8 +74,10 @@ def to_build(env: Mapping[str, str]) -> Tuple:
 
 
 def all_packs() -> Tuple:
-    """Every pack, in build order. The sale is last: its move is the last write about the horse being sold."""
-    from scripts.sample_barn.packs import (grounds, group, herd, history, lessons, outdoors, people, places, quirks,
-                                           sale, show, today, updates)
+    """Every pack, in build order. The sale and the transfer come last: each move is the last write about its
+    horse, and the transfer takes its horse from the first barn once every other pack has written about it."""
+    from scripts.sample_barn.packs import (grounds, group, herd, history, intake, lessons, messages, orders, outdoors,
+                                           people, places, quirks, sale, show, today, transfer, updates)
 
-    return (people, grounds, places, herd, outdoors, quirks, history, today, updates, lessons, group, show, sale)
+    return (people, grounds, places, herd, outdoors, quirks, history, today, updates, lessons, group, show, messages,
+            orders, intake, sale, transfer)

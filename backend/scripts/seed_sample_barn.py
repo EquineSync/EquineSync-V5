@@ -51,6 +51,13 @@ having written nothing else: it names, by slot and role, the barn makers who wai
 for a plan, and exits with status 3. Once a platform administrator has given
 each a plan, the same command signs them in and carries on.
 
+A run can stop after the app made a barn and before the seed recorded it.
+``seed`` and ``teardown`` then record that barn and keep it, where the barn
+maker's account and one tagged barn agree on it; ``teardown --dry-run`` and
+``status`` only count it as kept. Where they do not agree, each of the four
+stops before removing or writing anything, names the slot and how many barns
+name the account as their creator, and exits with status 1.
+
 Run it with the same feature switches the target service runs with: a pack
 whose switch is off here is not built, and is reported as a gap.
 """
@@ -68,6 +75,7 @@ if str(BACKEND) not in sys.path:
 
 from scripts.sample_barn import cast as cast_file     # noqa: E402  (none of these imports the app)
 from scripts.sample_barn.driver import StepFailed     # noqa: E402
+from scripts.sample_barn.kept import Unverified       # noqa: E402
 from scripts.sample_barn.run import (FILES_LEFT_HINT, KeptNotEmpty, NotRemoved, foreign_lines,  # noqa: E402
                                      left_lines, swept_lines)
 from scripts.sample_barn import clock, gaps, locks, sends, settings   # noqa: E402
@@ -223,14 +231,19 @@ def _teardown(env, dry_run: bool, everything: bool = False) -> int:
 
 
 def _status(env) -> int:
-    from scripts.sample_barn import run, teardown
+    from scripts.sample_barn import kept, run, teardown
     database = _database(env)
     counts = teardown.count_tagged(database)
     print(f"Tagged rows: {sum(counts.values())} in {len(counts)} collections.")
     for name, count in sorted(counts.items()):
         print(f"  {name}: {count}")
     # What a refresh would sweep and what it would leave, counted as a dry run counts them: nothing is removed.
-    would = teardown.teardown(database, dry_run=True)
+    try:
+        would = teardown.teardown(database, dry_run=True)
+    except kept.Unverified as unverified:
+        for line in unverified.lines(would=True):
+            print(line)
+        return FAILED
     for line in (run.kept_lines(would["kept"], would=True) + run.swept_lines(would["swept"], would=True)
                  + run.left_lines(would["left"])):
         print(line)
@@ -272,6 +285,10 @@ def main(argv=None) -> int:
         return FAILED
     except KeptNotEmpty as held:
         for line in held.lines():
+            print(line)
+        return FAILED
+    except Unverified as unverified:
+        for line in unverified.lines():
             print(line)
         return FAILED
     except NotRemoved as left:

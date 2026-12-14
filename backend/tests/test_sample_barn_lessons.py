@@ -35,7 +35,7 @@ from scripts.sample_barn import cast as casting
 from scripts.sample_barn import clock, locks, screens, settings, tags, teardown
 from scripts.sample_barn import run as running
 from scripts.sample_barn.driver import Driver
-from scripts.sample_barn.packs import all_packs, group, lessons, show
+from scripts.sample_barn.packs import all_packs, group, lessons, messages, show
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
 #: The domains of the fixture's own addresses, as the run's setting names them.
@@ -249,7 +249,8 @@ def _second_run(app_client, database, env, cast, child):
     person = next(entry for entry in cast.people if entry.key == child)
     riders = _tagged(database, "riders")
     return SimpleNamespace(
-        report=report, cast=cast, child=person, problems=problems, riders=riders,
+        report=report, cast=cast, child=person, problems=problems, riders=riders, users=_users(database),
+        messages=_tagged(database, "messages"),
         lessons=_tagged(database, "lessons"), consents=_tagged(database, "guardian_workflow_consents"),
         openings=_tagged(database, "lesson_openings"), waitlist=_tagged(database, "lesson_group_waitlist"),
         joins=_tagged(database, "lesson_group_join_receipts"), events=_tagged(database, "training_events"))
@@ -539,14 +540,23 @@ def test_every_entered_ride_has_the_time_the_seeds_list_gave_it_by_import(seeded
     assert others == [], "a ride time is written only by the import"
 
 
+def _taught_on(row):
+    """The day at the barn a lesson row is taught."""
+    return dt.datetime.fromisoformat(str(row["start_time"]).replace("Z", "+00:00")).astimezone(clock.BARN_ZONE).date()
+
+
 def test_no_lesson_and_no_group_lesson_falls_on_a_day_of_the_show(seeded):
     start = seeded.first.show_start
     days = {start + dt.timedelta(days=offset) for offset in range(show.SHOW_DAYS)}
-    taught = {dt.datetime.fromisoformat(str(row["start_time"]).replace("Z", "+00:00")).astimezone(
-        clock.BARN_ZONE).date() for row in seeded.first.lessons}
-    assert taught and not days & taught
+    weekly = {_taught_on(row) for row in seeded.first.lessons if not row.get("group_opening_id")}
+    grouped = {_taught_on(row) for row in seeded.first.lessons if row.get("group_opening_id")}
+    assert weekly and grouped, "weekly lessons and a group date"
+    assert not days & (weekly | grouped), "neither a weekly lesson nor the group date is on a day of the show"
     assert seeded.first.group_weekday not in {day.weekday() for day in days}
-    assert max(taught) < start, "the show comes after the last weekly lesson"
+    # Only the weekly sequence ends before the show. The group date is the app's next date for the opening's
+    # weekday, by the app's own clock (``group._next_date``), not a day counted from the anchor, so it can come
+    # after the show.
+    assert max(weekly) < start, "the show comes after the last weekly lesson"
 
 
 def test_one_trailer_trip_each_way_carries_the_entered_horses(seeded):
@@ -626,3 +636,29 @@ def test_the_reports_name_no_person_horse_or_barn(seeded):
     names |= {person.display_name for person in cast.people}
     assert not [name for name in names if name.lower() in words]
     assert PASSWORD.lower() not in words
+
+
+# ---- conversations with a guardian (row 15) ----------------------------------------------------------------
+
+def test_a_guardian_whose_child_the_app_bands_under_13_has_no_conversation_and_the_report_counts_it(seeded):
+    """The app's minor-safety gate for messages refuses one that reaches the guardian's account once the child it
+    holds a profile for is banded under 13. That conversation stops at the refusal, every other one is written, and
+    the report counts the one that stopped. With the child 13 or older (the first run) none stops."""
+    second = seeded.second
+    guardian = next(person for person in second.cast.people if person.key == second.child.guardian)
+    assert guardian in messages.owners(second.cast), "the child's guardian is an owner who signs in"
+    guardian_id = second.users[guardian.email.lower()]
+    assert not [row for row in second.messages if guardian_id in json.dumps(row)]
+    others = [person for person in messages.owners(second.cast) if person is not guardian]
+    assert len(second.messages) == (len(others) * len(messages.OWNER_THREAD)
+                                    + len(messages.staff(second.cast)) * len(messages.STAFF_THREAD))
+    stopped = [note for note in second.report.notes if "COMMUNICATION_BLOCKED" in note]
+    total = len(messages.owners(second.cast)) + len(messages.staff(second.cast))
+    assert stopped == [f"1 of {total} conversations stopped at the app's minor-safety gate (403 "
+                       f"COMMUNICATION_BLOCKED): a guardian's account whose child the app bands under 13."]
+    assert not [note for note in seeded.first.report.notes if "COMMUNICATION_BLOCKED" in note]
+    # Row 15's read of an owner's conversation is made as the owners whose conversation the app allows: the gap list
+    # names the guardian's, and the check does not count it as a problem.
+    assert messages.held_back(second.cast) == [guardian] and messages.held_back(seeded.first.cast) == []
+    read = next(read for _, read in screens.row_reads([15]) if read.role == "horse_owner")
+    assert screens.readers(second.cast, read) == others

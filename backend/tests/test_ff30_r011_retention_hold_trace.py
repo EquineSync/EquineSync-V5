@@ -23,6 +23,14 @@ from test_community_help import _capture_audit  # noqa: F401
 from test_retention_job import (  # noqa: F401 -- the storage fixture and the shared world
     NOW, PLATFORM, SUPER, _ago, _client, _pending, _run, _seeded, storage,
 )
+from audit_test_support import fake_audit_store
+
+
+@pytest.fixture(autouse=True)
+def _acknowledging_audit_store(monkeypatch):
+    """D-08a (G1c): the retention runs and legal-holds lists are fail-closed reads; their access row must be acknowledged before the answer leaves, so the fake
+    app gets an in-memory acknowledging audit store. The read is refused with 503 otherwise."""
+    return fake_audit_store(monkeypatch)
 
 SWITCH = "retention_hold_trace"
 UNTRACED = {"rider_health_consent_events"}   # rider health read by a traced pass

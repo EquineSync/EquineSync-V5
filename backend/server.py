@@ -875,6 +875,11 @@ api_router.include_router(build_contact_block_router(db=db, get_current_user=get
 from core.message_opens import build_router as build_message_opens_router, switched_on as message_opens_on
 api_router.include_router(build_message_opens_router(db=db, get_current_user=get_current_user),
                           dependencies=[_Depends(message_opens_on), *PRODUCT_FACILITY_DEPS])
+# FF-28-R001 Unread, section 2: Mark all as read (core/message_unread.py), dormant behind COMMS_FEATURES=messages_navigation
+# with opened_state. Its switches are read ahead of the facility gate too.
+from core.message_unread import build_router as build_mark_all_read_router, switched_on as unread_on
+api_router.include_router(build_mark_all_read_router(db=db, get_current_user=get_current_user),
+                          dependencies=[_Depends(unread_on), *PRODUCT_FACILITY_DEPS])
 
 # FF-41-R005 specialist incident reports (routes/specialist_incidents.py):
 # biosecurity, fire, weather and evacuation facts on an ordinary incident.
@@ -1568,7 +1573,8 @@ app.add_middleware(
     # P01-D (R-465-06): the admin shell on its own origin reads the refusal
     # code off this response header; a browser hides non-safelisted response
     # headers unless they are exposed. Origin and credential rules unchanged.
-    expose_headers=["X-Privileged-Session", "X-Request-ID", "Content-Disposition", "Retry-After"],   # FF-03-R007: the wait a 429 names
+    # FF-03-R007: the wait a 429 names. FF-28-R001 Unread: when a list read as Unread was read (Mark all as read).
+    expose_headers=["X-Privileged-Session", "X-Request-ID", "Content-Disposition", "Retry-After", "X-Unread-As-Of"],
 )
 app.add_middleware(SecurityHeadersMiddleware)
 # Siri voice actions: refused unless VOICE_FEATURES names siri (core/voice_features.py).

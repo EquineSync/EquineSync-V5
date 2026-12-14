@@ -32,8 +32,11 @@ function signingSentence(own, agreement) {
 
 function versionNotice(copy, status) {
   if (copy.newer_version_since_sent === true) {
-    const signing = signingSentence(copy.copy_status || status, status);
-    return `This agreement's text has changed since your copy was sent. Your copy is version ${copy.version}; the current version is ${copy.current_version}. `
+    // Only their own copy says whether they signed it: with its status not given, the agreement's is never borrowed.
+    const signing = signingSentence(copy.copy_status, status);
+    // The lead (#1701 comment 7667143793): said also to a signer whose agreement is completed, whose agreement did not
+    // change, so it names a newer version issued, not a change to their agreement.
+    return `A newer version of this agreement has been issued since your copy was sent. Your copy is version ${copy.version}; the current version is ${copy.current_version}. `
       + `${signing}Ask the sender if you need the current one.`;
   }
   if (copy.newer_version_since_sent === false) return "This is the current version.";
@@ -146,7 +149,7 @@ export default function SentAgreementText({ doc }) {
             <h3 ref={heading} tabIndex={-1} className="font-medium text-equine-ink text-[14px] focus:outline-none">
               Version {copy.version}, as sent to you{copy.sent_at ? ` on ${fmtDate(copy.sent_at)}` : ""}
             </h3>
-            {/* FF-30-R013 PR A (signer_copy_version_notice): in words, whether the agreement changed since this copy. */}
+            {/* FF-30-R013 PR A (signer_copy_version_notice): in words, whether a newer version has been issued since this copy. */}
             {"newer_version_since_sent" in copy && (
               <p role="status" className="text-[12.5px] text-equine-ink">
                 {rechecking ? "Checking whether this is the current version…" : versionNotice(copy, doc.status)}

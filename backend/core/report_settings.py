@@ -199,7 +199,7 @@ def date_basis(collection: str, period: Period) -> Dict[str, Any]:
 
 def permitted_columns(collection: str, preferred: Sequence[str]) -> Tuple[str, ...]:
     """The columns a person may choose or group by for one source: what it may release."""
-    allowed = rx.ALLOWED_FIELDS.get(collection) or PROJECTED_COLUMNS.get(collection)
+    allowed = rx.allowed_now(collection) or PROJECTED_COLUMNS.get(collection)
     return tuple(allowed) if allowed is not None else tuple(preferred)
 
 

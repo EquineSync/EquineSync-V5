@@ -167,3 +167,133 @@ test("Unread no longer offered (404) says so, and seals nothing", async () => {
   expect(screen.queryByRole("button", { name: "Retry Messages" })).toBeNull();
   expect(sealRecovery).not.toHaveBeenCalled();
 });
+
+// Section 2 of #1701 comment 7667143793: Mark all as read.
+const MARKED = "Everything sent to you so far is marked as read.";
+
+test("Unread offers Mark all as read: once kept, Unread is read again, and with nothing left focus moves to the list heading", async () => {
+  listResult = { ...listResult, unread_as_of: "2026-12-13T15:00:00.000000+00:00" };
+  mount("/messaging/unread", "unread");
+  const button = await screen.findByRole("button", { name: "Mark all as read" });
+  button.focus();
+  api.post.mockResolvedValue({ data: { marked_through: "2026-12-13T15:00:00.000000+00:00" } });
+  listResult = { scope: "ordinary_addressed", state: "empty", items: [], next_cursor: null, unread_as_of: "2026-12-13T16:00:00.000000+00:00" };
+  const before = listParams().length;
+  fireEvent.click(button);
+  expect(await screen.findByText("No unread conversations.")).toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledWith("/messages/unread/mark-all-read", { as_of: "2026-12-13T15:00:00.000000+00:00" },
+    { _expectedUser: "owner", _expectedBarn: "barn" });
+  expect(listParams()).toHaveLength(before + 1);
+  expect(listParams()[before]).toEqual({ limit: 25, view: "unread" });
+  expect(screen.getByText(MARKED)).toHaveAttribute("role", "status");
+  expect(screen.queryByRole("button", { name: "Mark all as read" })).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Conversations" })));
+});
+
+test("a page with none unread shown yet, but older conversations to check, still offers Mark all as read", async () => {
+  listResult = { scope: "ordinary_addressed", state: "partial_page", items: [], next_cursor: "older", unread_as_of: "2026-12-13T15:00:00.000000+00:00" };
+  mount("/messaging/unread", "unread");
+  expect(await screen.findByRole("button", { name: "Mark all as read" })).toBeInTheDocument();
+});
+
+test("All, and Unread with nothing unread, offer no Mark all as read", async () => {
+  const { unmount } = mount("/messaging", undefined);
+  await screen.findByText("Plan");
+  expect(screen.queryByRole("button", { name: "Mark all as read" })).toBeNull();
+  unmount();
+  listResult = { scope: "ordinary_addressed", state: "empty", items: [], next_cursor: null };
+  mount("/messaging/unread", "unread");
+  await screen.findByText("No unread conversations.");
+  expect(screen.queryByRole("button", { name: "Mark all as read" })).toBeNull();
+});
+
+test("Show more keeps the first page's read time for Mark all as read", async () => {
+  listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto()], next_cursor: "older", unread_as_of: "2026-12-13T15:00:00.000000+00:00" };
+  mount("/messaging/unread", "unread");
+  await screen.findByText("Plan");
+  listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto("root-2")], next_cursor: null, unread_as_of: "2026-12-13T15:30:00.000000+00:00" };
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Show more conversations" })); });
+  api.post.mockResolvedValue({ data: {} });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
+  expect(api.post).toHaveBeenCalledWith("/messages/unread/mark-all-read", { as_of: "2026-12-13T15:00:00.000000+00:00" }, expect.anything());
+});
+
+test("a fresh read of the list replaces the time Mark all as read sends", async () => {
+  listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto()], next_cursor: null, unread_as_of: "2026-12-13T15:00:00.000000+00:00" };
+  mount("/messaging/unread", "unread");
+  await screen.findByText("Plan");
+  listResult = { ...listResult, unread_as_of: "2026-12-13T16:00:00.000000+00:00" };
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByText("Plan");
+  api.post.mockResolvedValue({ data: {} });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
+  expect(api.post).toHaveBeenCalledWith("/messages/unread/mark-all-read", { as_of: "2026-12-13T16:00:00.000000+00:00" }, expect.anything());
+});
+
+// Review 3: a reload that briefly empties the list never takes away a failure that still stands.
+test("a mark that failed is still said after the list is read again", async () => {
+  listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto()], next_cursor: null, unread_as_of: "2026-12-13T15:00:00.000000+00:00" };
+  mount("/messaging/unread", "unread");
+  await screen.findByText("Plan");
+  api.post.mockRejectedValue({ response: { status: 503 } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
+  expect(screen.getByRole("alert")).toHaveTextContent("Messages couldn't be marked as read. Try again.");
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByRole("button", { name: "Mark all as read" });
+  expect(screen.getByRole("alert")).toHaveTextContent("Messages couldn't be marked as read. Try again.");
+});
+
+test("a failure goes once a finished read leaves nothing to mark", async () => {
+  listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto()], next_cursor: null, unread_as_of: "2026-12-13T15:00:00.000000+00:00" };
+  mount("/messaging/unread", "unread");
+  await screen.findByText("Plan");
+  api.post.mockRejectedValue({ response: { status: 503 } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
+  await screen.findByRole("alert");
+  listResult = { scope: "ordinary_addressed", state: "empty", items: [], next_cursor: null, unread_as_of: "2026-12-13T16:00:00.000000+00:00" };
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByText("No unread conversations.");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+// Review 5: a failure that lands after a read that failed is still said: that read showed nothing either way.
+test("a mark that fails after the list itself failed to read is said", async () => {
+  listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto()], next_cursor: null, unread_as_of: "2026-12-13T15:00:00.000000+00:00" };
+  mount("/messaging/unread", "unread");
+  await screen.findByText("Plan");
+  let fail;
+  api.post.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
+  api.get.mockImplementation(url => (url === "/messages/inbox" ? Promise.reject({ response: { status: 503 } }) : Promise.resolve({ data: {} })));
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByRole("button", { name: "Retry Messages" });
+  await act(async () => { fail({ response: { status: 503 } }); });
+  expect(screen.getByText("Messages couldn't be marked as read. Try again.")).toBeInTheDocument();
+});
+
+test("a mark that fails after a finished read left nothing to mark says nothing", async () => {
+  listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto()], next_cursor: null, unread_as_of: "2026-12-13T15:00:00.000000+00:00" };
+  mount("/messaging/unread", "unread");
+  await screen.findByText("Plan");
+  let fail;
+  api.post.mockImplementation(() => new Promise((_resolve, reject) => { fail = reject; }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
+  listResult = { scope: "ordinary_addressed", state: "empty", items: [], next_cursor: null, unread_as_of: "2026-12-13T16:00:00.000000+00:00" };
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByText("No unread conversations.");
+  await act(async () => { fail({ response: { status: 503 } }); });
+  expect(screen.queryByText("Messages couldn't be marked as read. Try again.")).toBeNull();
+});
+
+test("a failure already said stays through a list read that fails", async () => {
+  listResult = { scope: "ordinary_addressed", state: "loaded", items: [dto()], next_cursor: null, unread_as_of: "2026-12-13T15:00:00.000000+00:00" };
+  mount("/messaging/unread", "unread");
+  await screen.findByText("Plan");
+  api.post.mockRejectedValue({ response: { status: 503 } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
+  await screen.findByText("Messages couldn't be marked as read. Try again.");
+  api.get.mockImplementation(url => (url === "/messages/inbox" ? Promise.reject({ response: { status: 503 } }) : Promise.resolve({ data: {} })));
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await screen.findByRole("button", { name: "Retry Messages" });
+  expect(screen.getByText("Messages couldn't be marked as read. Try again.")).toBeInTheDocument();
+});

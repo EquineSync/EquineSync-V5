@@ -1,7 +1,9 @@
 // FF-26-R006: the provider reaches "Hand documents to someone" on the dashboard, only where the plan grants document
-// uploads, the capability its routes require, and only where the server has the feature switched on.
+// uploads, the capability making a handoff requires, and only where the server has the feature switched on. A provider
+// who made handoffs and no longer has the capability still reaches them there, to withdraw them: their recipients keep
+// reading them until then.
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import ServiceProviderDashboard from "./ServiceProviderDashboard";
 import routes from "../../pages/__fixtures__/provider_visit_routes.json";
@@ -58,12 +60,33 @@ const centerShown = () => screen.findByTestId("provider-stat-horses", {}, { time
 
 beforeEach(() => { jest.clearAllMocks(); });
 
-test("without the plan (every capability locked) the card does not show and its route is not asked", async () => {
+const MADE_EARLIER = { id: "pdh1", horse_id: "h1", horse_name: "Juniper", barn_id: "b1", purpose: "visit_results", purpose_note: null,
+  document_ids: ["d1"], recipient_user_ids: ["o1"], status: "active", created_at: "2026-12-08T10:00:00+00:00", withdrawn_at: null,
+  openable_documents: 1 };
+const handoffRoutes = () => [...api.get.mock.calls, ...api.post.mock.calls].map(([url]) => String(url))
+  .filter((url) => url.startsWith(HANDOFFS) || url === "/service-provider/messages/recipients");
+
+test("without the plan (every capability locked) the provider's handoffs are read once and, with none, the card does not show", async () => {
   serve(WITHOUT_PLAN);
   show();
   await centerShown();
-  expect(reads(HANDOFFS)).toEqual([]);
+  await waitFor(() => expect(reads(HANDOFFS)).toHaveLength(1));
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });   // the empty list is taken in
   expect(screen.queryByTestId("provider-document-handoffs")).toBeNull();
+  // The one read of the list and nothing else: no people read, and nothing written.
+  expect(handoffRoutes()).toEqual([HANDOFFS]);
+});
+
+test("without the plan, a provider who handed documents off earlier still sees them with Withdraw, and no form", async () => {
+  serve(WITHOUT_PLAN, () => Promise.resolve({ data: { items: [MADE_EARLIER], purposes: PURPOSES } }));
+  show();
+  await centerShown();
+  const card = await screen.findByTestId("provider-document-handoffs");
+  expect(card).toHaveTextContent("You can't hand off more documents on this account right now. You can still withdraw the active ones below.");
+  expect(within(card).getByTestId("provider-document-handoff-withdraw-pdh1")).toBeInTheDocument();
+  expect(screen.queryByTestId("provider-document-handoff-form")).toBeNull();
+  expect(card).not.toHaveTextContent("Hand documents to someone");
+  expect(handoffRoutes()).toEqual([HANDOFFS]);
 });
 
 test("with the plan's capabilities the card shows on the dashboard, offering the provider's shared horses", async () => {
@@ -91,13 +114,16 @@ test("with the plan, where the server has handoffs switched off (the route answe
 // No plan sends the answers in the next three tests today. The server states each capability on its own and the
 // dashboard reads each on its own, so these say what a plan that separated them would show. They pin the card to its
 // own capabilities; they are not evidence of a state a provider can reach.
-test("not a plan today: without document uploads the card does not show and its route is not asked", async () => {
-  serve({ ...WITH_PLAN, document_uploads: "locked" });
-  show();
-  await centerShown();
-  expect(reads(HANDOFFS)).toEqual([]);
-  expect(screen.queryByTestId("provider-document-handoffs")).toBeNull();
-});
+test.each(["locked", "disabled_pending_verification"])(
+  "not a plan today: with document uploads %s the form is not offered, and earlier handoffs still show with Withdraw", async (state) => {
+    serve({ ...WITH_PLAN, document_uploads: state }, () => Promise.resolve({ data: { items: [MADE_EARLIER], purposes: PURPOSES } }));
+    show();
+    await centerShown();
+    const card = await screen.findByTestId("provider-document-handoffs");
+    expect(within(card).getByTestId("provider-document-handoff-withdraw-pdh1")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-document-handoff-form")).toBeNull();
+    expect(handoffRoutes()).toEqual([HANDOFFS]);
+  });
 
 test("not a plan today: without client notes the card still shows", async () => {
   serve({ ...WITH_PLAN, client_notes: "locked" });
