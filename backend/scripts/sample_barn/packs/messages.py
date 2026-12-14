@@ -9,6 +9,10 @@ A groom's thread is about the day's work.
 The app tells each recipient through its notice dispatcher, by the recipient's own preferences; the people pack
 turned mail and push off for everyone, so each notice stays in the app.
 
+The app's minor-safety gate refuses a message that reaches a guardian's account where the child the account holds a
+profile for is banded under 13 (``403 COMMUNICATION_BLOCKED``, ``core/provider_messaging``). That thread stops at the
+refusal, the run says how many threads it stopped, and the rest are written. Any other refusal fails the step.
+
 No broadcast is sent. The screen is a broadcast's review, which lists who would receive it before it goes
 (``POST /broadcasts/audience-review``, which writes nothing): opening it is a capture step. Sending one would put it
 in every client's inbox, and is not done here.
@@ -22,6 +26,7 @@ import uuid
 from typing import Dict, List, Tuple
 
 from scripts.sample_barn import screens
+from scripts.sample_barn.driver import refused_with
 from scripts.sample_barn.packs import updates
 
 NAME = "messages"
@@ -67,11 +72,22 @@ def staff(cast) -> List:
     return [person for person in cast.sign_ins() if person.role == "barn_staff"]
 
 
-def _thread(keeper, other, thread, words) -> int:
-    for who, subject, body in thread:
+#: The app's refusal of a message its minor-safety gate stops.
+BLOCKED = (403, "COMMUNICATION_BLOCKED")
+
+
+def _thread(driver, keeper, other, thread, words) -> int:
+    """Write ``thread`` between the manager and ``other``; the number of messages written. It stops at the gate's
+    refusal."""
+    for written, (who, subject, body) in enumerate(thread):
         sender, recipient = (keeper, other) if who == BARN else (other, keeper)
-        sender.post("/messages", {"subject": subject, "body": body.format(**words), "to_user_id": recipient.user_id,
-                                  "request_id": f"sample_barn_{uuid.uuid4().hex}"})
+        response = sender.request("POST", "/messages", expect=(), json={
+            "subject": subject, "body": body.format(**words), "to_user_id": recipient.user_id,
+            "request_id": f"sample_barn_{uuid.uuid4().hex}"})
+        if refused_with(response, *BLOCKED):
+            return written
+        if response.status_code not in (200, 201):
+            raise driver.refusal("POST", "/messages", response)
     return len(thread)
 
 
@@ -81,9 +97,14 @@ def build(run) -> None:
     written: Dict[str, int] = {}
     moved = cast.part_horse(screens.TRANSFER_HORSE)       # the second barn's by the end of the run
     for person in owners(cast):
-        written[person.key] = _thread(keeper, run.driver.as_(person.key), OWNER_THREAD,
+        written[person.key] = _thread(run.driver, keeper, run.driver.as_(person.key), OWNER_THREAD,
                                       {"visits": visits(run, [horse for horse in cast.horses_of(person.key)
                                                               if horse != moved])})
     for person in staff(cast):
-        written[person.key] = _thread(keeper, run.driver.as_(person.key), STAFF_THREAD, {})
+        written[person.key] = _thread(run.driver, keeper, run.driver.as_(person.key), STAFF_THREAD, {})
+    stopped = sum(written[person.key] < len(OWNER_THREAD) for person in owners(cast)) + sum(
+        written[person.key] < len(STAFF_THREAD) for person in staff(cast))
+    if stopped:
+        run.note(f"{stopped} of {len(written)} conversations stopped at the app's minor-safety gate (403 "
+                 f"COMMUNICATION_BLOCKED): a guardian's account whose child the app bands under 13.")
     run.made["messages"] = {"threads": written}
