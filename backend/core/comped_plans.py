@@ -166,11 +166,17 @@ async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any]) -> boo
     barn = target["barn"]
     created_at = row["comped_at"]
     prior = await db.subscriptions.find_one({"id": row["id"]})
+    # A comp written over a free period that ended is open-ended, and a free period has its own end: the field goes
+    # unless the row being written carries it (core/free_periods.py).
+    from core.free_periods import FIELD as FREE_PERIOD_END
+    cleared = {"canceled_at": "", "comp_ended_by": "", "comp_end_reason": ""}
+    if FREE_PERIOD_END not in row:
+        cleared[FREE_PERIOD_END] = ""
     written = await db.subscriptions.update_one(
         {"id": row["id"]},
         {"$set": {k: v for k, v in row.items() if k != "id"},
          "$setOnInsert": {"created_at": created_at},
-         "$unset": {"canceled_at": "", "comp_ended_by": "", "comp_end_reason": ""}},
+         "$unset": cleared},
         upsert=True,
     )
     pointed = await db.barns.update_one(

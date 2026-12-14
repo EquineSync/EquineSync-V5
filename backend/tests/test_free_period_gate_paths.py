@@ -1,0 +1,294 @@
+"""A free period on every path the paywall gate answers, through the real app (core/free_periods.py; the design's R9).
+
+The gate asks one of four things (core/paywall_gate.py): ``payment_required``, ``has_paid``, ``workspace_has_paid``
+and ``barn_payment_required``. Each path below is checked one second before a free period's end, at it, and one
+second after: in force before, over at the instant itself. The free period is given through the admin route, over
+the app's own database, with the clock pinned (``core.free_periods.now``).
+
+What each path is, and where it asks:
+- a product router behind the facility gate and a read without it (core/tenancy.py), and a write (POST /api/horses);
+- what ``/auth/me`` tells the app (routes/auth.py: ``payment_required`` and ``barn_plan_required``);
+- creating a barn, by its route (routes/barn_joining.py) and by the editor command
+  (core/transition_editor_commands.py);
+- the barn rule for a barn made by sign-up, its creator and a second manager, and Checkout's refusal of a plan that
+  is not a barn's while the rule refuses (``barn_checkout_refuses_tier``, routes/subscriptions.py);
+- a limited trial's conversion (core/limited_trial.py ``converted_for``) and the outbound-invite limit for a workspace
+  that never paid (core/outbound_invites.py ``_caps``).
+routes/billing_responsibilities.py and routes/service_provider_payments.py ask ``payment_required`` itself, which the
+first three paths answer.
+
+Each test imports core.free_periods itself, so a missing module fails it by name rather than stopping collection.
+"""
+from __future__ import annotations
+
+import importlib
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from core import paywall_gate as gate
+from core.billing_workspace import personal_workspace_id
+from test_paywall_gate import PRODUCT, _signup
+from test_paywall_gate_roles import (READ_WITHOUT_THE_FACILITY_GATE, _joins, _let_in, _me, _refused, _switch)
+
+NOW = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+END = datetime(2027, 3, 1, 17, 0, tzinfo=timezone.utc)
+SECOND = timedelta(seconds=1)
+WHY = "Pilot facility, free through the spring"
+WHEN = [(-SECOND, True), (timedelta(0), False), (SECOND, False)]
+WHEN_IDS = ["a_second_before", "at_the_end", "a_second_after"]
+BARN = {"name": "Oak Hill", "facility_type": "boarding"}
+
+
+def fp():
+    return importlib.import_module("core.free_periods")
+
+
+def stored(instant: datetime) -> str:
+    return instant.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
+class Clock:
+    def __init__(self, at: datetime):
+        self.at = at
+
+    def __call__(self) -> datetime:
+        return self.at
+
+
+def _pin(monkeypatch):
+    """The free-period routes are switched on and the clock is pinned; the paywall gate reads the same clock. Called
+    in the test's body, not as a fixture, so a missing module fails the test rather than erroring its set-up."""
+    monkeypatch.setenv("FINANCE_FEATURES", "free_period")
+    pinned = Clock(NOW)
+    monkeypatch.setattr(fp(), "now", pinned)
+    return pinned
+
+
+def _office(client, method, path, body=None):
+    """The test's platform administrator, on the app's own admin billing router over the app's own database."""
+    import httpx
+    from fastapi import FastAPI
+    from core.db import db as app_db
+    from privileged_session_support import proven_verdict
+    from routes.admin_billing_actions import build_router
+
+    admin = {"id": "free-period-test-administrator", "role": "admin", "barn_id": "hq",
+             "platform_role": "super_admin", "_privileged_session": proven_verdict()}
+
+    async def current():
+        return dict(admin)
+
+    async def call():
+        office = FastAPI()
+        office.include_router(build_router(db=app_db, get_current_user=current), prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=office), base_url="http://office") as api:
+            answer = await api.request(method, path, json=body)
+            return answer.status_code, answer.json()
+
+    return client.portal.call(call)
+
+
+def _give(client, **body):
+    status, answer = _office(client, "POST", "/api/admin/billing/free-periods",
+                             {"reason": WHY, "ends_at": stored(END), **body})
+    assert status == 200, answer
+    return answer["free_period"]
+
+
+def _horse(client, headers):
+    return client.post("/api/horses", json={"name": "Hay"}, headers=headers).status_code
+
+
+def _let_in_on_their_own_account(client, headers):
+    """In their own workspace the barn rule does not read them: ``barn_plan_required`` is always False there."""
+    return (client.get(PRODUCT, headers=headers).status_code != 402
+            and client.get(READ_WITHOUT_THE_FACILITY_GATE, headers=headers).status_code != 402
+            and _horse(client, headers) != 402 and _me(client, headers) == (False, False))
+
+
+def _refused_on_their_own_account(client, headers):
+    behind = client.get(PRODUCT, headers=headers)
+    return (behind.status_code == 402 and behind.json()["detail"] == gate.DETAIL
+            and client.get(READ_WITHOUT_THE_FACILITY_GATE, headers=headers).status_code == 402
+            and _horse(client, headers) == 402 and _me(client, headers) == (True, False))
+
+
+def _by_editor(client, headers, user, request_id):
+    source = client.get("/api/editor-sources/care_editor_barn_create", params={"subject_id": user["id"]},
+                        headers=headers)
+    assert source.status_code == 200, source.text
+    body = {"request_id": request_id, "context": {"subject_id": user["id"], "record_id": None,
+                                                  "source_version": "everyday-editor:v1"},
+            "base_version": source.json()["source_version"], "data": BARN}
+    return client.post("/api/editor-commands/care_editor_barn_create/create", json=body, headers=headers)
+
+
+# --- a trainer on their own account ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("tier", ["trainer_no_lesson", "trainer_lesson_15", "trainer_lesson_50"])
+@pytest.mark.parametrize("offset,in_force", WHEN, ids=WHEN_IDS)
+def test_a_trainer_with_a_free_period_is_let_in_until_its_end(client, isolated_app_database, monkeypatch,
+                                                               tier, offset, in_force):
+    clock = _pin(monkeypatch)
+    _switch(monkeypatch)
+    user, headers = _signup(client, role="trainer", tier=tier)
+    assert _refused_on_their_own_account(client, headers)
+    given = _give(client, plan_tier_code=tier, user_id=user["id"])
+    assert given["barn_id"] == personal_workspace_id(user)
+    clock.at = END + offset
+    if in_force:
+        assert _let_in_on_their_own_account(client, headers)
+    else:
+        assert _refused_on_their_own_account(client, headers)
+    # What they need to pay, and to leave, stays open either way.
+    for path in ("/api/billing/plans", "/api/subscriptions/me", "/api/account/export"):
+        assert client.get(path, headers=headers).status_code != 402, path
+
+
+# --- a barn owner with no barn yet, on their own account -----------------------------------------------------------
+
+@pytest.mark.parametrize("offset,in_force", WHEN, ids=WHEN_IDS)
+def test_a_barn_owner_with_a_free_period_and_no_barn_yet_is_let_in_until_its_end(
+        client, isolated_app_database, monkeypatch, offset, in_force):
+    clock = _pin(monkeypatch)
+    db = isolated_app_database
+    _switch(monkeypatch)
+    user, headers = _signup(client, role="barn_owner", tier="starter_barn")
+    _give(client, plan_tier_code="advanced_barn", user_id=user["id"])
+    clock.at = END + offset
+    if in_force:
+        assert _let_in_on_their_own_account(client, headers)
+        return
+    assert _refused_on_their_own_account(client, headers)
+    # Creating a barn is refused at the end as it is to anyone who has not paid: by the route and by the command.
+    made = client.post("/api/barn-access/create", json=BARN, headers=headers)
+    assert made.status_code == 402 and made.json()["detail"]["code"] == "payment_required", made.text
+    command = _by_editor(client, headers, user, "create-after-the-end")
+    assert command.status_code == 402, command.text
+    assert db.barns.count_documents({"created_by": user["id"]}) == 0
+    assert db.users.find_one({"id": user["id"]})["barn_id"] == personal_workspace_id(user)
+
+
+@pytest.mark.parametrize("by", ["route", "editor"])
+def test_a_barn_owner_creates_their_barn_during_a_free_period_and_it_keeps_its_end(
+        client, isolated_app_database, monkeypatch, by):
+    """The barn plan moves to the barn they create (core/barn_plan.py), with its end; the barn rule then reads it
+    there, for the creator and for a second manager."""
+    clock = _pin(monkeypatch)
+    db = isolated_app_database
+    _switch(monkeypatch)
+    user, headers = _signup(client, role="barn_owner", tier="starter_barn")
+    given = _give(client, plan_tier_code="advanced_barn", user_id=user["id"])
+    clock.at = END - timedelta(days=1)
+    if by == "route":
+        made = client.post("/api/barn-access/create", json=BARN, headers=headers)
+        assert made.status_code == 201, made.text
+        barn_id = made.json()["barn"]["id"]
+    else:
+        made = _by_editor(client, headers, user, "create-during-the-free-period")
+        assert made.status_code in (200, 201), made.text
+        barn_id = db.users.find_one({"id": user["id"]})["barn_id"]
+        assert barn_id != personal_workspace_id(user)
+    moved = db.subscriptions.find_one({"barn_id": barn_id}, {"_id": 0})
+    assert (moved["id"], moved["moved_from_row_id"], moved["plan_tier_code"]) == (
+        f"comp_{barn_id}", given["id"], "advanced_barn")
+    assert moved["free_period_ends_at"] == stored(END)
+    assert db.barns.find_one({"id": barn_id})["subscription_id"] == moved["id"]
+    # Its history follows it under the new id.
+    status, read = _office(client, "GET", f"/api/admin/billing/free-periods/{moved['id']}")
+    assert status == 200 and [h["action"] for h in read["history"]] == ["free_period.grant"], read
+    manager = _joins(db, barn_id, "barn_manager")
+    clock.at = END - SECOND
+    assert _let_in(client, headers) and _let_in(client, manager)
+    clock.at = END
+    assert _refused(client, headers) and _refused(client, manager)
+    clock.at = END + SECOND
+    assert _refused(client, headers) and _refused(client, manager)
+    # Staff and members are not read by the barn rule, before or after.
+    assert _let_in(client, _joins(db, barn_id, "groom"))
+
+
+# --- a barn made by sign-up, the free period given to the barn ------------------------------------------------------
+
+def _barn_that_never_paid(client, db, monkeypatch):
+    """A barn owner who paid, made their barn, and whose plan then ended unpaid, through the real routes: the barn
+    rule refuses its management. (test_paywall_gate_roles._created_barn and _plan_ends_unpaid, in one.)"""
+    from test_paywall_gate_roles import _created_barn, _plan_ends_unpaid
+    user, headers, barn_id = _created_barn(client, db, monkeypatch)
+    _plan_ends_unpaid(db, barn_id)
+    assert _refused(client, headers)
+    return user, headers, barn_id
+
+
+@pytest.mark.parametrize("offset,in_force", WHEN, ids=WHEN_IDS)
+def test_a_barn_given_a_free_period_lets_its_management_in_until_its_end(
+        client, isolated_app_database, monkeypatch, offset, in_force):
+    clock = _pin(monkeypatch)
+    db = isolated_app_database
+    user, headers, barn_id = _barn_that_never_paid(client, db, monkeypatch)
+    manager = _joins(db, barn_id, "barn_manager")
+    given = _give(client, plan_tier_code="starter_barn", barn_id=barn_id)
+    assert given["barn_id"] == barn_id
+    clock.at = END + offset
+    checkout = client.post("/api/subscriptions/checkout", headers=headers, json={
+        "billing_cycle": "monthly", "origin_url": "http://localhost:3000", "plan_tier_code": "individual_owner"})
+    if in_force:
+        assert _let_in(client, headers) and _let_in(client, manager)
+        assert checkout.json().get("detail") != gate.BARN_CHECKOUT_DETAIL, checkout.text
+    else:
+        assert _refused(client, headers) and _refused(client, manager)
+        assert checkout.status_code == 422 and checkout.json()["detail"] == gate.BARN_CHECKOUT_DETAIL, checkout.text
+    # Paying for the barn's own plan is never refused by the gate.
+    barn_plan = client.post("/api/subscriptions/checkout", headers=headers, json={
+        "billing_cycle": "monthly", "origin_url": "http://localhost:3000", "plan_tier_code": "advanced_barn"})
+    assert barn_plan.status_code != 402 and barn_plan.json().get("detail") != gate.BARN_CHECKOUT_DETAIL, barn_plan.text
+
+
+def test_a_free_period_ended_early_refuses_the_barn_at_once(client, isolated_app_database, monkeypatch):
+    _pin(monkeypatch)
+    db = isolated_app_database
+    _, headers, barn_id = _barn_that_never_paid(client, db, monkeypatch)
+    given = _give(client, plan_tier_code="starter_barn", barn_id=barn_id)
+    assert _let_in(client, headers)
+    status, answer = _office(client, "POST", f"/api/admin/billing/free-periods/{given['id']}/end",
+                             {"reason": "The pilot finished early, back to free"})
+    assert status == 200, answer
+    assert _refused(client, headers)
+
+
+def test_a_free_period_extended_after_its_end_lets_them_in_again(client, isolated_app_database, monkeypatch):
+    clock = _pin(monkeypatch)
+    db = isolated_app_database
+    _, headers, barn_id = _barn_that_never_paid(client, db, monkeypatch)
+    given = _give(client, plan_tier_code="starter_barn", barn_id=barn_id)
+    clock.at = END + timedelta(days=3)
+    assert _refused(client, headers)
+    status, answer = _office(client, "POST", f"/api/admin/billing/free-periods/{given['id']}/end-date",
+                             {"ends_at": "2027-06-01T00:00:00Z", "reason": "Reopened for the pilot's second phase"})
+    assert status == 200 and answer["change"] == "reopen", answer
+    assert _let_in(client, headers)
+
+
+# --- what reads the gate's answer elsewhere --------------------------------------------------------------------------
+
+@pytest.mark.parametrize("offset,in_force", WHEN, ids=WHEN_IDS)
+def test_a_limited_trials_conversion_and_the_never_paid_invite_limit_read_the_end(
+        client, isolated_app_database, monkeypatch, offset, in_force):
+    clock = _pin(monkeypatch)
+    from core import limited_trial, outbound_invites
+    from core.db import db as app_db
+    _switch(monkeypatch)
+    monkeypatch.setenv("OUTBOUND_INVITE_NEVER_PAID_CAP", "5")
+    user, _ = _signup(client, role="trainer", tier="trainer_no_lesson")
+    _give(client, plan_tier_code="trainer_no_lesson", user_id=user["id"])
+    clock.at = END + offset
+    workspace = personal_workspace_id(user)
+
+    async def read():
+        actor = {"id": user["id"], "role": "trainer", "barn_id": workspace}
+        return await limited_trial.converted_for(app_db, user), await outbound_invites._caps(app_db, actor, workspace)
+
+    converted, caps = client.portal.call(read)
+    assert converted is in_force
+    assert (caps["person"], caps["barn"]) == ((50, 100) if in_force else (5, 5))

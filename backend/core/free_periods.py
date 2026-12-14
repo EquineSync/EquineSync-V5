@@ -1,0 +1,105 @@
+"""A platform administrator's free period: a comped plan with an end.
+
+A free period is a comp row (core/comped_plans.py) that carries ``free_period_ends_at``, a UTC instant. Everything a
+comp is, it is: ``status`` active, ``billing_provider`` comped, the workspace's pointer naming it, the account
+projection synced. The end is the only difference, and it is read here.
+
+The lead's answer on the design (slice 1):
+- In force means ``now < free_period_ends_at``. At the instant itself it is over.
+- The switch ``FINANCE_FEATURES=free_period`` decides only whether the admin routes exist. A row that carries an end
+  is read with it whatever the switch says, so switching off never turns a dated free period into an open-ended one.
+- A barn plan or one of the three trainer plans: the paywall gate's own families (``paywall_gate.ROLE_PLANS``; a test
+  holds them equal). "Barn plan" is that family, so an enterprise or community plan is not one.
+- An end may be at most 36 months after the request that sets it (a mistyped year, not a policy).
+- After the end, what the account is, is answered by ``after_end``, and only there: ``never_paid`` for now. Nothing
+  else may assume that answer.
+
+A row without the field is today's open-ended comp and reads exactly as before, at any instant.
+
+A leaf: imports nothing of the gate's or the comps', so either may import it.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+from typing import Any, Mapping, Optional
+
+logger = logging.getLogger(__name__)
+
+FIELD = "free_period_ends_at"
+NEVER_PAID = "never_paid"
+BARN_PLANS = frozenset({"starter_barn", "advanced_barn", "elite_barn"})
+TRAINER_PLANS = frozenset({"trainer_no_lesson", "trainer_lesson_15", "trainer_lesson_50"})
+PLANS = BARN_PLANS | TRAINER_PLANS
+LONGEST_YEARS = 3          # 36 months from the request that sets the end
+IN_FORCE, ENDED = "in_force", "ended"
+
+
+def now() -> datetime:
+    """The instant every free-period read and write compares with. One function, so a test pins one clock."""
+    return datetime.now(timezone.utc)
+
+
+def stored(instant: datetime) -> str:
+    """How an end is stored: UTC, to the microsecond, always the same length, so stored ends compare and sort as text
+    in time order (the list's filter and cursor rely on it)."""
+    return instant.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
+def parse_end(text: Any) -> Optional[datetime]:
+    """An end as the routes take it: a date, a time and a zone (``Z`` or an offset). None for anything else, a date
+    alone or a time without a zone included: an end is an instant, never a day read in some unnamed zone."""
+    if not isinstance(text, str):
+        return None
+    value = text.strip()
+    if len(value) < 16 or value[10:11] not in ("T", "t", " "):
+        return None
+    if value[-1:] in ("Z", "z"):
+        value = value[:-1] + "+00:00"
+    try:
+        instant = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if instant.tzinfo is None or instant.utcoffset() is None:
+        return None
+    return instant.astimezone(timezone.utc)
+
+
+def is_free_period(row: Optional[Mapping[str, Any]]) -> bool:
+    """A comp row that carries an end (whatever the end says, and in force or not)."""
+    return bool(row) and row.get(FIELD) is not None
+
+
+def in_force(row: Optional[Mapping[str, Any]], at: datetime) -> bool:
+    """Whether the row's end, if it has one, is still ahead of ``at``. A row without an end is in force at any instant
+    (today's comps, and every other subscription row). An end that cannot be read is read as passed, and logged: only
+    the routes write it, as ``stored`` writes it, so an unreadable one is damage, and damage never reads as a plan
+    without an end."""
+    raw = (row or {}).get(FIELD)
+    if raw is None:
+        return True
+    end = parse_end(raw)
+    if end is None:
+        logger.error("free_periods: the end on %s cannot be read (%r); read as passed", (row or {}).get("id"), raw)
+        return False
+    return at < end
+
+
+def state(row: Mapping[str, Any], at: datetime) -> str:
+    """``in_force`` while the row is active and its end is ahead; ``ended`` once either is no longer so."""
+    return IN_FORCE if row.get("status") == "active" and in_force(row, at) else ENDED
+
+
+def after_end(row: Mapping[str, Any]) -> str:
+    """What an account is once its free period is over: ``never_paid`` (the lead's answer). The one place this is
+    decided; the gate asks it, and nothing else may assume the answer."""
+    return NEVER_PAID
+
+
+def latest_end(at: datetime) -> datetime:
+    """The latest end a request made at ``at`` may set: 36 months on, the same wall time (29 February goes to the
+    28th)."""
+    try:
+        return at.replace(year=at.year + LONGEST_YEARS)
+    except ValueError:
+        return at.replace(year=at.year + LONGEST_YEARS, day=28)

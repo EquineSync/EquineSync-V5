@@ -112,6 +112,10 @@ _CRITICAL = {
     # a comped plan gives a workspace a paid plan free of charge, or takes it away (core/comped_plans.py)
     ("POST", "/api/admin/billing/comps"),
     ("POST", "/api/admin/billing/comps/{subscription_id}/end"),
+    # a free period is a comp with an end (core/free_periods.py): giving one, moving its end, ending it
+    ("POST", "/api/admin/billing/free-periods"),
+    ("POST", "/api/admin/billing/free-periods/{subscription_id}/end-date"),
+    ("POST", "/api/admin/billing/free-periods/{subscription_id}/end"),
 }
 FAIL_CLOSED_ACTIONS = frozenset(_MONEY | _MESSAGING | _CRITICAL)
 ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in _MESSAGING},
@@ -185,6 +189,10 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05, FINANCE_FEATURES=barn_credit
     ("GET", "/api/admin/billing/barn-platform-fee"),
     ("GET", "/api/admin/billing/barn-platform-fee/revenue"),
+    # A free period's two reads, recorded as the admin billing reads beside them are: not at all today. The lead rules
+    # on that before FINANCE_FEATURES=free_period goes on (the lead's answer on the design, change 5).
+    ("GET", "/api/admin/billing/free-periods"),
+    ("GET", "/api/admin/billing/free-periods/{subscription_id}"),
     ("GET", "/api/admin/billing/barns/{barn_id}/platform-fee"),
     ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"),            # configuration (barn fee override / waiver)
     ("GET", "/api/admin/retention/policy"),

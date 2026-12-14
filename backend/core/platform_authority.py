@@ -195,6 +195,13 @@ AUTHORITY: Mapping[str, Authority] = MappingProxyType({
     "PUT /api/admin/billing/barns/{barn_id}/platform-fee": _a("SA"),
     "POST /api/admin/billing/comps": _a("SA"),
     "POST /api/admin/billing/comps/{subscription_id}/end": _a("SA"),
+    # A free period (core/free_periods.py, FINANCE_FEATURES=free_period): a comp with an end, the comps' authority; its
+    # two reads are the billing section's, as the reads beside them.
+    "POST /api/admin/billing/free-periods": _a("SA"),
+    "POST /api/admin/billing/free-periods/{subscription_id}/end-date": _a("SA"),
+    "POST /api/admin/billing/free-periods/{subscription_id}/end": _a("SA"),
+    "GET /api/admin/billing/free-periods": _a("SA PA BA AUD", section="billing"),
+    "GET /api/admin/billing/free-periods/{subscription_id}": _a("SA PA BA AUD", section="billing"),
     "POST /api/admin/care-reminders/run": _a("SA PA"),
     "POST /api/admin/provider-invoices/run": _a("SA"),
     "POST /api/admin/billing/trainer-package-purchases/{purchase_id}/resync": _a("SA"),
@@ -246,6 +253,7 @@ H1 = frozenset({
     "GET /api/admin/billing/kyc/accounts", "GET /api/admin/billing/kyc/accounts/{kind}/{account_id}",
     "GET /api/admin/billing/barn-platform-fee", "GET /api/admin/billing/barn-platform-fee/revenue",
     "GET /api/admin/billing/barns/{barn_id}/platform-fee", "GET /api/admin/billing/operations/{operation_id}",
+    "GET /api/admin/billing/free-periods", "GET /api/admin/billing/free-periods/{subscription_id}",  # born enforced
     # The barn-role double gate (rule 2)
     "GET /api/admin/billing/overview", "GET /api/admin/billing/subscriptions",
     "GET /api/admin/billing/subscriptions/{subscription_id}", "GET /api/admin/billing/stuck-events",
