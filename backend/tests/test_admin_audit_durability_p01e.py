@@ -542,9 +542,15 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
     assert policy.classify("GET", "/api/admin/retention/recovery/inventory") == "fail_closed_read"
     assert policy.classify("GET", "/api/admin/billing/fee-tiers") == "routine_read"
     assert policy.classify("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee") == "unresolved"
-    assert len(policy.GENERIC_ACCESS_ROWS) == 34 and policy.GENERIC_ACCESS_ROWS < policy.FAIL_CLOSED_READS
+    # G1d: the 11 admin editor-command receipts are fail-closed reads; their commands keep their class.
+    assert policy.classify("GET", "/api/editor-commands/admin_user_action_editor/suspend/{request_id}") == "fail_closed_read"
+    assert policy.classify("GET", "/api/editor-commands/admin_support_editor/notes/{request_id}") == "fail_closed_read"
+    assert policy.classify("POST", "/api/editor-commands/admin_support_editor/notes") == "unresolved"
+    assert len(policy.GENERIC_ACCESS_ROWS) == 45 and policy.GENERIC_ACCESS_ROWS < policy.FAIL_CLOSED_READS
     assert all(path.startswith(("/api/admin/portal/", "/api/editor-sources/admin_", "/api/admin/billing/",
-                                "/api/admin/retention/")) for _, path in policy.GENERIC_ACCESS_ROWS)
+                                "/api/admin/retention/", "/api/editor-commands/admin_"))
+               for _, path in policy.GENERIC_ACCESS_ROWS)
+    assert all(method == "GET" for method, _ in policy.GENERIC_ACCESS_ROWS)
     assert not (policy.GENERIC_ACCESS_ROWS & policy.UNRESOLVED)
     assert policy._D08A_ROUTINE_READS == {("GET", "/api/admin/billing/barn-platform-fee"),
                                           ("GET", "/api/admin/billing/fee-tiers"), ("GET", "/api/admin/retention/policy")}

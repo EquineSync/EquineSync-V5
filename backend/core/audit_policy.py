@@ -41,8 +41,9 @@ _ASSIST_READS = frozenset({
     ("GET", "/api/admin/portal/assist/facilities/{barn_id}"),
 })
 
-# D-08a fail-closed reads implemented so far (34 of the table's 45: the 19 portal
-# reads, the four admin editor sources, and the 11 billing and retention reads). A sanitised access row is acknowledged before any customer, financial,
+# D-08a fail-closed reads: all 45 of the table's FAIL_CLOSED_READ routes (the 19 portal
+# reads, the four admin editor sources, the 11 billing and retention reads, and the 11
+# admin editor-command receipts). A sanitised access row is acknowledged before any customer, financial,
 # support or security data leaves the server. core/audit_route.AuditedRoute
 # writes that row (``admin.read.access``) for every route in GENERIC_ACCESS_ROWS
 # once the handler has produced its response and before it is sent; a store that
@@ -91,6 +92,21 @@ _D08A_FAIL_CLOSED_READS = frozenset({
     ("GET", "/api/admin/retention/legal-holds"),
     ("GET", "/api/admin/retention/recovery/inventory"),
     ("GET", "/api/admin/retention/runs"),
+    # G1d: the admin editor-command receipts return the stored acknowledgement of an
+    # approval, suspension, support change or facility change. Their row names the
+    # request by its `request_id` path value, labelled by core/audit_route._TEMPLATE_RESOURCES
+    # for these 11 templates only.
+    ("GET", "/api/editor-commands/admin_facility_editor/edit/{request_id}"),
+    ("GET", "/api/editor-commands/admin_facility_status_editor/disable/{request_id}"),
+    ("GET", "/api/editor-commands/admin_facility_status_editor/reenable/{request_id}"),
+    ("GET", "/api/editor-commands/admin_support_editor/assign/{request_id}"),
+    ("GET", "/api/editor-commands/admin_support_editor/notes/{request_id}"),
+    ("GET", "/api/editor-commands/admin_support_editor/status/{request_id}"),
+    ("GET", "/api/editor-commands/admin_user_action_editor/approve/{request_id}"),
+    ("GET", "/api/editor-commands/admin_user_action_editor/reactivate/{request_id}"),
+    ("GET", "/api/editor-commands/admin_user_action_editor/reject/{request_id}"),
+    ("GET", "/api/editor-commands/admin_user_action_editor/request-info/{request_id}"),
+    ("GET", "/api/editor-commands/admin_user_action_editor/suspend/{request_id}"),
 })
 GENERIC_ACCESS_ROWS = _D08A_FAIL_CLOSED_READS
 
@@ -209,29 +225,18 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/retention/recovery/rewrap"),
     ("POST", "/api/seed"),
     # #406 editor-command adapters on the portal router (R-420-04). The four source
-    # reads are fail-closed reads now (G1b, above); the receipts return stored
-    # acknowledgements; the command aliases below call the same portal handlers,
-    # which are themselves unresolved (not money, messaging or critical).
+    # reads (G1b) and the 11 receipts (G1d) are fail-closed reads now, above; the
+    # command aliases below call the same portal handlers, which are themselves
+    # unresolved (not money, messaging or critical).
     ("POST", "/api/editor-commands/admin_facility_editor/edit"),
-    ("GET", "/api/editor-commands/admin_facility_editor/edit/{request_id}"),
-    ("GET", "/api/editor-commands/admin_facility_status_editor/disable/{request_id}"),
     ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"),
-    ("GET", "/api/editor-commands/admin_facility_status_editor/reenable/{request_id}"),
     ("POST", "/api/editor-commands/admin_support_editor/status"),
-    ("GET", "/api/editor-commands/admin_support_editor/status/{request_id}"),
     ("POST", "/api/editor-commands/admin_support_editor/assign"),
-    ("GET", "/api/editor-commands/admin_support_editor/assign/{request_id}"),
     ("POST", "/api/editor-commands/admin_support_editor/notes"),
-    ("GET", "/api/editor-commands/admin_support_editor/notes/{request_id}"),
     ("POST", "/api/editor-commands/admin_user_action_editor/approve"),
-    ("GET", "/api/editor-commands/admin_user_action_editor/approve/{request_id}"),
     ("POST", "/api/editor-commands/admin_user_action_editor/reject"),
-    ("GET", "/api/editor-commands/admin_user_action_editor/reject/{request_id}"),
     ("POST", "/api/editor-commands/admin_user_action_editor/request-info"),
-    ("GET", "/api/editor-commands/admin_user_action_editor/request-info/{request_id}"),
-    ("GET", "/api/editor-commands/admin_user_action_editor/suspend/{request_id}"),
     ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"),
-    ("GET", "/api/editor-commands/admin_user_action_editor/reactivate/{request_id}"),
 })
 
 # Privileged routes on routers P01-E does not touch (their routers are not

@@ -26,7 +26,8 @@ Once the handler has produced a success response and before anything is sent,
 ``admin.read.access`` (the route template, the path ids, the query keys and
 how many there were; no record content; filed with the platform, not in the
 acting administrator's barn; its resource named by ``_RESOURCE_TYPES``, for the
-KYC account by ``_KIND_RESOURCES``, or by the one query value ``_QUERY_RESOURCES``
+admin editor-command receipts by ``_TEMPLATE_RESOURCES``, for the KYC account by
+``_KIND_RESOURCES``, or by the one query value ``_QUERY_RESOURCES``
 names for a few routes, kept only as the resource id: no other query value is kept)
 is written with ``audit.record_required``; a store
 that does not acknowledge raises ``AuditUnavailable`` (503) and the response
@@ -68,6 +69,26 @@ _RESOURCE_TYPES = {
 }
 
 
+# G1d: the admin editor-command receipts name the request they acknowledge by their `request_id`
+# path value. Other routes use a parameter of that name for other things (AI drafts, care
+# checklists), so it is not in the path table. This table is closed and keyed by method and exact
+# route template; it names the parameter whose value is the id, cut to 64 characters as every path
+# id is, and its type.
+_TEMPLATE_RESOURCES = {
+    ("GET", "/api/editor-commands/admin_facility_editor/edit/{request_id}"): ("request_id", "editor_command_request"),
+    ("GET", "/api/editor-commands/admin_facility_status_editor/disable/{request_id}"): ("request_id", "editor_command_request"),
+    ("GET", "/api/editor-commands/admin_facility_status_editor/reenable/{request_id}"): ("request_id", "editor_command_request"),
+    ("GET", "/api/editor-commands/admin_support_editor/assign/{request_id}"): ("request_id", "editor_command_request"),
+    ("GET", "/api/editor-commands/admin_support_editor/notes/{request_id}"): ("request_id", "editor_command_request"),
+    ("GET", "/api/editor-commands/admin_support_editor/status/{request_id}"): ("request_id", "editor_command_request"),
+    ("GET", "/api/editor-commands/admin_user_action_editor/approve/{request_id}"): ("request_id", "editor_command_request"),
+    ("GET", "/api/editor-commands/admin_user_action_editor/reactivate/{request_id}"): ("request_id", "editor_command_request"),
+    ("GET", "/api/editor-commands/admin_user_action_editor/reject/{request_id}"): ("request_id", "editor_command_request"),
+    ("GET", "/api/editor-commands/admin_user_action_editor/request-info/{request_id}"): ("request_id", "editor_command_request"),
+    ("GET", "/api/editor-commands/admin_user_action_editor/suspend/{request_id}"): ("request_id", "editor_command_request"),
+}
+
+
 # G1c: the KYC account read names its record by two path parameters: `kind` says which collection
 # `account_id` is an id in. The row takes the type the path table gives that collection's own id
 # (a provider's users.id is a user, a provider_practices.id is a practice), so it joins with the rows
@@ -106,6 +127,18 @@ def _resource(params: dict) -> tuple:
     return None, None
 
 
+def _template_resource(method: str, template: str, params: dict) -> tuple:
+    """(resource_type, resource_id) for a route ``_TEMPLATE_RESOURCES`` names; (None, None) for any
+    other route, or when the named id is absent or empty. ``params`` are the row's own path params,
+    already cut to 64 characters."""
+    named = _TEMPLATE_RESOURCES.get((method.upper(), template))
+    if not named:
+        return None, None
+    key, kind = named
+    value = params.get(key) or ""
+    return (kind, value) if value else (None, None)
+
+
 def _kind_resource(method: str, template: str, params: dict) -> tuple:
     """(resource_type, resource_id) for a route ``_KIND_RESOURCES`` names, by its ``kind`` path value;
     (None, None) for any other route or kind, or when the named id is absent or empty. ``params`` are
@@ -133,6 +166,8 @@ async def _access_row(request: Request, template: str, *, required: bool) -> Non
     user = getattr(request.state, "user", None)
     params = {k: str(v)[:_ID_MAX] for k, v in (request.path_params or {}).items()}
     resource_type, resource_id = _resource(params)
+    if resource_type is None:
+        resource_type, resource_id = _template_resource(request.method, template, params)
     if resource_type is None:
         resource_type, resource_id = _kind_resource(request.method, template, params)
     if resource_type is None:
