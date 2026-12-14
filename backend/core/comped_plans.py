@@ -166,11 +166,17 @@ async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any]) -> boo
     barn = target["barn"]
     created_at = row["comped_at"]
     prior = await db.subscriptions.find_one({"id": row["id"]})
+    # A comp written over a free period that ended is open-ended, and a free period has its own end: the field goes
+    # unless the row being written carries it (core/free_periods.py).
+    from core.free_periods import FIELD as FREE_PERIOD_END
+    cleared = {"canceled_at": "", "comp_ended_by": "", "comp_end_reason": ""}
+    if FREE_PERIOD_END not in row:
+        cleared[FREE_PERIOD_END] = ""
     written = await db.subscriptions.update_one(
         {"id": row["id"]},
         {"$set": {k: v for k, v in row.items() if k != "id"},
          "$setOnInsert": {"created_at": created_at},
-         "$unset": {"canceled_at": "", "comp_ended_by": "", "comp_end_reason": ""}},
+         "$unset": cleared},
         upsert=True,
     )
     pointed = await db.barns.update_one(
@@ -189,16 +195,26 @@ async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any]) -> boo
     return True
 
 
-async def apply_end(db, *, row: Dict[str, Any], admin: Dict[str, Any], reason: str, now: str) -> Dict[str, Any]:
-    """Cancel the comp, release the barn's pointer if it still holds it, and sync."""
+async def apply_end(db, *, row: Dict[str, Any], admin: Dict[str, Any], reason: str, now: str,
+                    only_if_unchanged: bool = False) -> Optional[Dict[str, Any]]:
+    """Cancel the comp, release the barn's pointer if it still holds it, and sync. With ``only_if_unchanged`` the
+    cancel is written only over the plan that was read, still active under its id (the same grant, ``comped_at``, and
+    the same end, or none), and None is answered, with nothing else done, when it is not: ended, moved to a new id by
+    core/barn_plan.py, or ended and followed by another plan on the same record (its id is the workspace's)."""
     from core.subscription_records import sync_account_subscription_records
     from routes.subscriptions_webhook_handlers import _mirror_inactive_subscription_to_barn
     ended = {"status": "canceled", "canceled_at": now, "comp_ended_by": admin.get("id"),
              "comp_end_reason": reason, "updated_at": now, "last_event_at": now}
     # An ended comp is no longer one a barn-plan move left behind.
     from core.barn_plan import LEFT_FIELD
-    await db.subscriptions.update_one({"id": row["id"], "billing_provider": PROVIDER},
-                                      {"$set": ended, "$unset": {LEFT_FIELD: ""}})
+    which = {"id": row["id"], "billing_provider": PROVIDER}
+    if only_if_unchanged:
+        from core.free_periods import FIELD as FREE_PERIOD_END
+        which.update({"status": "active", "comped_at": row.get("comped_at"),
+                      FREE_PERIOD_END: row.get(FREE_PERIOD_END)})
+    written = await db.subscriptions.update_one(which, {"$set": ended, "$unset": {LEFT_FIELD: ""}})
+    if only_if_unchanged and written.matched_count != 1:
+        return None
     barn = await db.barns.find_one({"id": row.get("barn_id")}, {"_id": 0, "subscription_id": 1})
     if (barn or {}).get("subscription_id") == row["id"]:
         # Only a comp that still holds the barn releases it (never another plan's

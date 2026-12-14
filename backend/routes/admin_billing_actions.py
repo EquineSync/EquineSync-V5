@@ -66,7 +66,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Sequence
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 import logging
 
@@ -82,6 +82,7 @@ from core import operations as ops
 from core.audit_route import AuditedRoute, remember_user
 from core import barn_platform_fee as barn_fee
 from core import comped_plans
+from core import free_periods
 from core import provider_kyc as kyc
 from core import provider_payouts as payouts
 
@@ -327,6 +328,22 @@ class CompGrantBody(BaseModel):
 
 
 class CompEndBody(BaseModel):
+    reason: str = Field(..., min_length=10, max_length=500)
+
+
+class FreePeriodGrantBody(BaseModel):
+    """A barn plan or a trainer plan given free of charge until ``ends_at`` (core/free_periods.py). A barn plan names
+    ``barn_id``, or ``user_id`` for a barn owner with no barn yet; a trainer plan names ``user_id``. ``ends_at`` is a
+    UTC instant: a date, a time and a zone."""
+    plan_tier_code: str = Field(..., min_length=1, max_length=40)
+    user_id: Optional[str] = Field(None, min_length=1, max_length=120)
+    barn_id: Optional[str] = Field(None, min_length=1, max_length=120)
+    ends_at: str = Field(..., min_length=1, max_length=64)
+    reason: str = Field(..., min_length=10, max_length=500)
+
+
+class FreePeriodEndDateBody(BaseModel):
+    ends_at: str = Field(..., min_length=1, max_length=64)
     reason: str = Field(..., min_length=10, max_length=500)
 
 
@@ -3223,6 +3240,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            "The record has to be repaired before a comp can be granted here: report this to "
                            "engineering with the workspace's id.",
             })
+        if current and current.get("status") == "active" and free_periods.is_free_period(current):
+            # A free period not ended is the workspace's plan until its end: a comp written over it would drop the end
+            # and make it open-ended (core/free_periods.py). End it first; one that has ended may be comped over.
+            # Switched off, the free-period routes answer 404, and this comp route's /end ends any comp row.
+            ends_by = ("free-periods" if finance_features.enabled(finance_features.FREE_PERIOD) else "comps")
+            raise HTTPException(409, {
+                "code": "comp_would_replace_free_period",
+                "message": f"This workspace has a free period ({current.get('plan_tier_code')}, ending "
+                           f"{current.get(free_periods.FIELD)}). End it first, with "
+                           f"POST /api/admin/billing/{ends_by}/{current['id']}/end, then comp the plan.",
+            })
         if (current and current.get("status") == "active" and current.get("plan_tier_code") == tier
                 and (target["barn"] or {}).get("subscription_id") == current["id"]):
             return {"ok": True, "noop": True, "comp": _comp_view(current)}
@@ -3284,5 +3312,325 @@ def build_router(*, db, get_current_user) -> APIRouter:
             }
             await db.billing_actions.insert_one(dict(entry))
         return {"ok": True, "comp": _comp_view(ended), "action": entry, **act.summary()}
+
+    # ---- a free period: a comp with an end (core/free_periods.py), behind FINANCE_FEATURES=free_period -------------
+    # Each route checks its authority, then (a write) the step-up, then the switch, as the other switched routes do.
+    # The switch decides only whether the routes exist; the gate reads a row's end whatever it says.
+
+    _FREE_PERIOD_ACTIONS = ("free_period.grant", "free_period.extend", "free_period.shorten", "free_period.reopen",
+                            "free_period.end")
+    # POST /comps/{id}/end ends any comp row, a free period's included, and records comp.end: its history shows it.
+    _FREE_PERIOD_HISTORY = _FREE_PERIOD_ACTIONS + ("comp.end",)
+
+    def _free_period_switch() -> None:
+        if not finance_features.enabled(finance_features.FREE_PERIOD):
+            raise HTTPException(404, "Not found")
+
+    def _refuse(status: int, code: str, message: str) -> None:
+        raise HTTPException(status, {"code": code, "message": message})
+
+    def _free_period_view(row: Dict[str, Any], at: datetime) -> Dict[str, Any]:
+        view = {k: row.get(k) for k in ("id", "barn_id", "owner_user_id", "plan_tier_code", "status")}
+        view.update({"ends_at": row.get(free_periods.FIELD), "state": free_periods.state(row, at)})
+        view.update({k: row.get(k) for k in ("comped_by", "comped_at", "comp_reason", "canceled_at", "comp_ended_by",
+                                             "comp_end_reason")})
+        return view
+
+    def _checked_end(text: str, at: datetime) -> datetime:
+        """The end a request asks for: an instant after ``at``, and at most 36 months after it."""
+        end = free_periods.parse_end(text)
+        if end is None:
+            _refuse(422, "free_period_ends_at",
+                    "The end is an instant: a date, a time and a zone, such as 2027-03-01T17:00:00Z.")
+        if end <= at:
+            _refuse(422, "free_period_end_not_future", "The end must be after now.")
+        latest = free_periods.latest_end(at)
+        if end > latest:
+            _refuse(422, "free_period_end_too_far",
+                    f"The end can be at most 36 months from now: {free_periods.stored(latest)} at the latest. "
+                    "Check the year.")
+        return end
+
+    async def _free_period_target(tier: str, user_id: Optional[str], barn_id: Optional[str]) -> Dict[str, Any]:
+        """Where the plan goes, read only (as comped_plans.workspace_for answers it). A trainer plan goes on the
+        trainer's own workspace; a barn plan on the named barn, or, given ``user_id``, on the workspace of a barn owner
+        with no barn yet, where their own checkout would bill it and from where core/barn_plan.py moves it to the barn
+        they create."""
+        if tier not in free_periods.BARN_PLANS or not user_id:
+            target = await comped_plans.workspace_for(db, tier=tier, user_id=user_id, barn_id=barn_id)
+            from core.billing_workspace import is_personal_row
+            if tier in free_periods.BARN_PLANS and is_personal_row({"id": target["barn_id"], **(target["barn"] or {})}):
+                # A person's own account takes a barn plan only by user_id, under the rules below.
+                _refuse(422, "free_period_target",
+                        "barn_id names a person's own account, not a barn. A barn plan goes to a person only by "
+                        "user_id, while they are a barn owner with no barn yet.")
+            from core.paywall_gate import checkout_refuses_tier
+            if target.get("person") and checkout_refuses_tier(target["person"], tier):
+                # As Checkout refuses it: an account the paywall gate covers is sold only its own family's plans, and
+                # any paid plan in force counts as paid there.
+                _refuse(422, "free_period_target",
+                        "A trainer plan goes to an account whose own Checkout would sell it. The paywall gate covers "
+                        "this account on its own family's plans, so a trainer plan would count as paid for it.")
+            return target
+        from core.billing_access import is_minor_account
+        from core.billing_workspace import personal_workspace_id
+        if barn_id:
+            _refuse(422, "comp_target", "A barn plan names barn_id, or user_id for a barn owner with no barn yet; "
+                                        "not both.")
+        person = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
+        if not person:
+            _refuse(404, "comp_target_missing", "User not found.")
+        if is_minor_account(person):
+            _refuse(422, "comp_target_minor", "A plan is never comped to a minor's account.")
+        workspace = personal_workspace_id(person)
+        if ((person.get("role") or "").strip().lower() != "barn_owner" or person.get("workspace") != "private"
+                or person.get("barn_id") != workspace):
+            _refuse(422, "free_period_target",
+                    "A barn plan goes to a person only while they are a barn owner with no barn yet, in their own "
+                    "workspace. For a barn, give its barn_id.")
+        barn = await db.barns.find_one({"id": workspace}, {"_id": 0})
+        return {"barn_id": workspace, "barn": barn, "person": person, "owner_user_id": person["id"]}
+
+    async def _free_period_row(subscription_id: str) -> Dict[str, Any]:
+        row = await db.subscriptions.find_one(
+            {"id": subscription_id, "billing_provider": comped_plans.PROVIDER, free_periods.FIELD: {"$ne": None}},
+            {"_id": 0})
+        if not row:
+            _refuse(404, "free_period_not_found", "Free period not found.")
+        return row
+
+    def _paid_refusal(paid: Dict[str, Any]) -> None:
+        _refuse(409, "comp_would_replace_paid_plan",
+                f"This workspace pays for {paid.get('plan_tier_code')} through {manage_through_for(paid)} "
+                f"(status {paid.get('status')}); a free period never replaces a plan someone pays for.")
+
+    def _ledger(action: str, row: Dict[str, Any], *, previous: Optional[str], ends_at: Optional[str], reason: str,
+                act, user: Dict[str, Any], now: str) -> Dict[str, Any]:
+        return {
+            "id": f"billing_action_{uuid.uuid4().hex[:12]}", "action": action, "tier": "platform",
+            "subscription_id": row["id"], "barn_id": row.get("barn_id"), "owner_user_id": row.get("owner_user_id"),
+            "plan_tier_code": row.get("plan_tier_code"), "previous_ends_at": previous, "ends_at": ends_at,
+            "reason": reason, "audit_action_id": act.action_id,
+            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"), "created_at": now,
+        }
+
+    @router.post("/admin/billing/free-periods")
+    async def grant_free_period(body: FreePeriodGrantBody, request: Request, user=Depends(get_current_user)):
+        """Give a workspace a barn plan or a trainer plan free of charge until an instant (core/free_periods.py).
+        Never over a plan someone pays for, an open-ended comp, or a free period not ended. Behind
+        FINANCE_FEATURES=free_period."""
+        _require_comp_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+        _free_period_switch()
+        at = free_periods.now()
+        tier = body.plan_tier_code.strip().lower()
+        if tier not in free_periods.PLANS:
+            _refuse(422, "free_period_plan",
+                    "A free period is a barn plan (" + ", ".join(sorted(free_periods.BARN_PLANS)) + ") or a trainer "
+                    "plan (" + ", ".join(sorted(free_periods.TRAINER_PLANS)) + ").")
+        end = _checked_end(body.ends_at, at)
+        target = await _free_period_target(tier, body.user_id, body.barn_id)
+        paid = await comped_plans.current_paid_source(db, target["barn_id"], target["barn"], tier=tier)
+        if paid:
+            _paid_refusal(paid)
+        current = await db.subscriptions.find_one({"id": comped_plans.comp_id(target["barn_id"])}, {"_id": 0})
+        if current and current.get("barn_id") != target["barn_id"]:
+            # As grant_comp: a row under this account's id filed on another account is never written back here.
+            _refuse(409, "comp_record_on_another_account",
+                    "The comp record under this workspace's id is filed on another account, so a free period cannot "
+                    "be given here without taking that account's plan. Nothing was changed. Report this to "
+                    "engineering with the workspace's id.")
+        if current and current.get("status") == "active":
+            if free_periods.is_free_period(current):
+                _refuse(409, "free_period_exists",
+                        f"This workspace already has a free period, ending {current.get(free_periods.FIELD)}. Move "
+                        f"its end with POST /api/admin/billing/free-periods/{current['id']}/end-date, or end it with "
+                        f"POST /api/admin/billing/free-periods/{current['id']}/end and give a new one.")
+            _refuse(409, "free_period_would_replace_comp",
+                    f"This workspace has an open-ended comp ({current.get('plan_tier_code')}). End the comp first, "
+                    f"with POST /api/admin/billing/comps/{current['id']}/end, then give the free period.")
+        now = _now_iso()
+        ends_at = free_periods.stored(end)
+        row = comped_plans.comp_row(barn_id=target["barn_id"], owner_user_id=target["owner_user_id"], tier=tier,
+                                    snapshot=await comped_plans._plan_snapshot(db, tier), admin=user,
+                                    reason=body.reason, now=now)
+        row.update({free_periods.FIELD: ends_at, "current_period_end": ends_at})
+        if current and not free_periods.is_free_period(current):
+            # An open-ended comp on this record, ended: it counts as money once collected (R6), and this free period
+            # keeps that for this account (core/free_periods.OPEN_ENDED_COMP). A later free period keeps it too:
+            # nothing unsets it.
+            row[free_periods.OPEN_ENDED_COMP] = free_periods.open_ended_comp(
+                target["barn_id"], current.get("comped_at") or current.get("created_at") or now)
+        async with audit.required_action(
+            action="admin.billing.free_period.grant", user=user, request=request, resource_type="subscription",
+            resource_id=row["id"],
+            metadata={"plan_tier_code": tier, "barn_id": target["barn_id"], "owner_user_id": target["owner_user_id"],
+                      "ends_at": ends_at, "reason": body.reason},
+        ) as act:
+            act.effect_started()  # R-420-02: the writes below are the effect
+            if not await comped_plans.apply_grant(db, target=target, row=row):
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(reason_code="comp_pointer_moved")
+                return JSONResponse(status_code=409, content={"detail": {
+                    "code": "comp_pointer_moved",
+                    "message": "This workspace's plan changed while the free period was being given; check it and "
+                               "try again."}})
+            entry = _ledger("free_period.grant", row, previous=None, ends_at=ends_at, reason=body.reason, act=act,
+                            user=user, now=now)
+            await db.billing_actions.insert_one(dict(entry))
+            act.note(plan_tier_code=tier, barn_id=target["barn_id"], ends_at=ends_at)
+        return {"ok": True, "free_period": _free_period_view(row, at), "action": entry, **act.summary()}
+
+    @router.post("/admin/billing/free-periods/{subscription_id}/end-date")
+    async def move_free_period_end(subscription_id: str, body: FreePeriodEndDateBody, request: Request,
+                                   user=Depends(get_current_user)):
+        """Move a free period's end: later (extend), sooner (shorten), or, once its end has passed, to a new end
+        (reopen). One ended with /end is not reopened. Behind FINANCE_FEATURES=free_period."""
+        _require_comp_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+        _free_period_switch()
+        at = free_periods.now()
+        row = await _free_period_row(subscription_id)
+        if row.get("status") != "active":
+            _refuse(409, "free_period_ended",
+                    f"This free period was ended ({row.get('canceled_at')}) and is not reopened. Give a new one with "
+                    "POST /api/admin/billing/free-periods.")
+        end = _checked_end(body.ends_at, at)
+        previous, ends_at = row[free_periods.FIELD], free_periods.stored(end)
+        if ends_at == previous:
+            return {"ok": True, "noop": True, "free_period": _free_period_view(row, at)}
+        old_end = free_periods.parse_end(previous)
+        change = "reopen" if old_end is None or old_end <= at else "extend" if end > old_end else "shorten"
+        if change != "shorten":
+            barn = await db.barns.find_one({"id": row.get("barn_id")}, {"_id": 0})
+            paid = await comped_plans.current_paid_source(db, row.get("barn_id"), barn,
+                                                          tier=row.get("plan_tier_code"))
+            if paid:
+                _paid_refusal(paid)
+            if (barn or {}).get("subscription_id") != row["id"]:
+                _refuse(409, "free_period_not_the_workspaces_plan",
+                        "This workspace's plan is no longer this free period, so its end is not moved. End it with "
+                        f"POST /api/admin/billing/free-periods/{row['id']}/end and give a new one.")
+        now = _now_iso()
+        async with audit.required_action(
+            action=f"admin.billing.free_period.{change}", user=user, request=request, resource_type="subscription",
+            resource_id=subscription_id,
+            metadata={"plan_tier_code": row.get("plan_tier_code"), "barn_id": row.get("barn_id"),
+                      "previous_ends_at": previous, "ends_at": ends_at, "reason": body.reason},
+        ) as act:
+            act.effect_started()
+            moved = await db.subscriptions.update_one(
+                {"id": row["id"], "billing_provider": comped_plans.PROVIDER, "status": "active",
+                 "comped_at": row.get("comped_at"), free_periods.FIELD: previous},
+                {"$set": {free_periods.FIELD: ends_at, "current_period_end": ends_at, "updated_at": now,
+                          "last_event_at": now}})
+            if not moved.matched_count:
+                # Ended, its end moved, or ended and followed by another free period on the same record, between
+                # the read and the write: nothing was written.
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(reason_code="free_period_changed")
+                return JSONResponse(status_code=409, content={"detail": {
+                    "code": "free_period_changed",
+                    "message": "This free period changed while its end was being moved; read it again and retry."}})
+            updated = {**row, free_periods.FIELD: ends_at, "current_period_end": ends_at, "updated_at": now,
+                       "last_event_at": now}
+            from core.subscription_records import sync_account_subscription_records
+            await sync_account_subscription_records(db, updated)
+            entry = _ledger(f"free_period.{change}", row, previous=previous, ends_at=ends_at, reason=body.reason,
+                            act=act, user=user, now=now)
+            await db.billing_actions.insert_one(dict(entry))
+            act.note(change=change, ends_at=ends_at)
+        return {"ok": True, "change": change, "free_period": _free_period_view(updated, at), "action": entry,
+                **act.summary()}
+
+    @router.post("/admin/billing/free-periods/{subscription_id}/end")
+    async def end_free_period(subscription_id: str, body: CompEndBody, request: Request,
+                              user=Depends(get_current_user)):
+        """End a free period now, as a comp is ended: the row is cancelled and the workspace drops to free if it still
+        points at it. Behind FINANCE_FEATURES=free_period."""
+        _require_comp_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+        _free_period_switch()
+        at = free_periods.now()
+        row = await _free_period_row(subscription_id)
+        if row.get("status") != "active":
+            return {"ok": True, "noop": True, "free_period": _free_period_view(row, at)}
+        now = _now_iso()
+        async with audit.required_action(
+            action="admin.billing.free_period.end", user=user, request=request, resource_type="subscription",
+            resource_id=subscription_id,
+            metadata={"plan_tier_code": row.get("plan_tier_code"), "barn_id": row.get("barn_id"),
+                      "ends_at": row.get(free_periods.FIELD), "reason": body.reason},
+        ) as act:
+            act.effect_started()
+            ended = await comped_plans.apply_end(db, row=row, admin=user, reason=body.reason, now=now,
+                                                 only_if_unchanged=True)
+            if ended is None:
+                # Ended, moved to its holder's new barn under a new id, or ended and followed by another plan on
+                # the same record, between the read and the write.
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(reason_code="free_period_changed")
+                return JSONResponse(status_code=409, content={"detail": {
+                    "code": "free_period_changed",
+                    "message": "This free period changed while it was being ended; read it again and retry."}})
+            entry = _ledger("free_period.end", row, previous=row.get(free_periods.FIELD),
+                            ends_at=row.get(free_periods.FIELD), reason=body.reason, act=act, user=user, now=now)
+            await db.billing_actions.insert_one(dict(entry))
+        return {"ok": True, "free_period": _free_period_view(ended, at), "action": entry, **act.summary()}
+
+    @router.get("/admin/billing/free-periods/{subscription_id}")
+    async def read_free_period(subscription_id: str, user=Depends(get_current_user)):
+        """One free period and its history, oldest first: what was given, each move of its end, and its end. A free
+        period that moved to the barn its holder created keeps the history it had under its old id. The history starts
+        at its own grant: an earlier comp's or free period's on the same record is not in it."""
+        _require_billing_read(user, "GET /api/admin/billing/free-periods/{subscription_id}")  # FF-42-R001 H1
+        _free_period_switch()
+        at = free_periods.now()
+        row = await _free_period_row(subscription_id)
+        mine = [{"subscription_id": row["id"]}]
+        if row.get("moved_from_row_id") and row.get("moved_at"):
+            # Its old id may be given to another comp on that account after the move: only what came before it.
+            mine.append({"subscription_id": row["moved_from_row_id"], "created_at": {"$lte": row["moved_at"]}})
+        query: Dict[str, Any] = {"action": {"$in": list(_FREE_PERIOD_HISTORY)}, "$or": mine}
+        if row.get("comped_at"):
+            query["created_at"] = {"$gte": row["comped_at"]}   # its grant's own row is written at comped_at
+        history = await db.billing_actions.find(query, {"_id": 0}).sort(
+            [("created_at", 1), ("_id", 1)]).to_list(500)
+        return {"free_period": _free_period_view(row, at), "history": history}
+
+    @router.get("/admin/billing/free-periods")
+    async def list_free_periods(state: Optional[str] = None, cursor: Optional[str] = None,
+                                limit: int = Query(50, ge=1, le=200), user=Depends(get_current_user)):
+        """Free periods, newest end first, ``limit`` at a time; ``next_cursor`` names where the next page starts (an
+        end and an id). ``state`` keeps those in force (active, end still ahead) or those ended (ended with /end, or
+        the end reached)."""
+        _require_billing_read(user, "GET /api/admin/billing/free-periods")  # FF-42-R001 H1
+        _free_period_switch()
+        if state not in (None, free_periods.IN_FORCE, free_periods.ENDED):
+            _refuse(422, "free_period_state", "state is in_force or ended.")
+        instant = free_periods.now()
+        at = free_periods.stored(instant)
+        clauses: list = [{"billing_provider": comped_plans.PROVIDER, free_periods.FIELD: {"$type": "string"}}]
+        if state == free_periods.IN_FORCE:
+            clauses.append({"status": "active", free_periods.FIELD: {"$gt": at}})
+        elif state == free_periods.ENDED:
+            clauses.append({"$or": [{"status": {"$ne": "active"}}, {free_periods.FIELD: {"$lte": at}}]})
+        if cursor is not None:
+            cursor_end, _, after_id = cursor.partition("|")
+            after = free_periods.parse_end(cursor_end)
+            if not after_id or after is None:
+                _refuse(422, "free_period_cursor", "cursor is the next_cursor of the page before.")
+            after_end = free_periods.stored(after)   # compared as stored ends compare: as text, in time order
+            clauses.append({"$or": [{free_periods.FIELD: {"$lt": after_end}},
+                                    {free_periods.FIELD: after_end, "id": {"$lt": after_id}}]})
+        rows = await db.subscriptions.find({"$and": clauses}, {"_id": 0}).sort(
+            [(free_periods.FIELD, -1), ("id", -1)]).limit(limit + 1).to_list(limit + 1)
+        page = rows[:limit]
+        more = len(rows) > limit
+        # The end in the cursor is written with Z, not +00:00: a "+" in a query string not encoded reads as a space.
+        last = page[-1][free_periods.FIELD] if more else ""
+        last = last[:-len("+00:00")] + "Z" if last.endswith("+00:00") else last
+        return {"items": [_free_period_view(r, instant) for r in page],
+                "next_cursor": f"{last}|{page[-1]['id']}" if more else None}
 
     return router
