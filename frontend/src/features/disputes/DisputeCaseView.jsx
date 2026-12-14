@@ -291,7 +291,7 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed }) {
             Accepting takes the proposed outcome as it stands when you confirm. A no-change outcome closes the case; any other outcome waits for the provider&apos;s correction, and any hold stays on until then. An appeal sends it back to the same provider; EquineSync does not decide it.
           </p>
           <div className="flex flex-wrap gap-2">
-            <ConfirmStep label="Accept" question="Accept this outcome as it stands now?" confirm="Yes, accept it" busy={busy} held={held} primary
+            <ConfirmStep label="Accept" question="Accept this outcome as it stands now?" confirm="Yes, accept it" busy={busy} held={held} primary version={row.version}
               onConfirm={() => run("outcome/accept", undefined)} testid={t("accept")} />
             {form !== "appeal" && <Opener label="Appeal" busy={busy} onClick={() => setForm("appeal")} testid={t("appeal-open")} />}
           </div>
@@ -303,7 +303,7 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed }) {
         <div className="grid gap-2" data-testid={t("confirmation")}>
           <p className="text-[12.5px] text-equine-inkMuted">The provider recorded the correction. Confirm it only if it was done; that closes the case. If it was not done, it goes back to the provider.</p>
           <div className="flex flex-wrap gap-2">
-            <ConfirmStep label="Confirm it was done" question="Confirm the correction was done? This closes the case." confirm="Yes, confirm" busy={busy} held={held} primary
+            <ConfirmStep label="Confirm it was done" question="Confirm the correction was done? This closes the case." confirm="Yes, confirm" busy={busy} held={held} primary version={row.version}
               onConfirm={() => run("correction/confirm", undefined)} testid={t("confirm")} />
             {form !== "reject" && <Opener label="It was not done" busy={busy} onClick={() => setForm("reject")} testid={t("reject-open")} />}
           </div>
@@ -326,7 +326,7 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed }) {
       {(status === "draft" || open) && (
         <div>
           <ConfirmStep label="Withdraw" question={row.invoice_id ? WITHDRAW_INVOICE : WITHDRAW} confirm="Yes, withdraw"
-            busy={busy} held={held} onConfirm={() => run("withdraw", undefined)} testid={t("withdraw")} />
+            busy={busy} held={held} version={row.version} onConfirm={() => run("withdraw", undefined)} testid={t("withdraw")} />
         </div>
       )}
     </div>

@@ -60,22 +60,26 @@ export function TextStep({ label, hint, maxLength, button, busy, held = false, o
 }
 
 // A step that closes or commits the case asks once more before it is sent. held: as for TextStep.
-export function ConfirmStep({ label, question, confirm, busy, held = false, onConfirm, testid, primary = false }) {
-  const [asking, setAsking] = useState(false);
+// version: the case's version as shown. A step left asking once more goes back to its button once a read brings the
+// case at a higher version, as an open form closes (DisputeCaseView), so it is asked again about the case as it now
+// stands. A case on screen never goes back to a lower version (useDisputes.newerThan).
+export function ConfirmStep({ label, question, confirm, busy, held = false, onConfirm, testid, primary = false, version }) {
+  const [askedAt, setAskedAt] = useState(null);
+  const asking = askedAt !== null && askedAt >= version;
   if (!asking) {
     return (
       <button type="button" className={primary ? "btn-primary text-[12px]" : "btn-secondary text-[12px]"} disabled={busy || held}
-        onClick={() => setAsking(true)} data-testid={testid}>{label}</button>
+        onClick={() => setAskedAt(version)} data-testid={testid}>{label}</button>
     );
   }
   return (
     <span className="inline-flex flex-wrap items-center gap-2" data-testid={`${testid}-ask`}>
       <span className="text-[12.5px] text-equine-ink">{question}</span>
       <button type="button" className="btn-primary text-[12px]" disabled={busy || held}
-        onClick={async () => { await onConfirm(); setAsking(false); }} data-testid={`${testid}-confirm`}>
+        onClick={async () => { await onConfirm(); setAskedAt(null); }} data-testid={`${testid}-confirm`}>
         {busy ? "Sending..." : confirm}
       </button>
-      <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={() => setAsking(false)}>Not now</button>
+      <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={() => setAskedAt(null)}>Not now</button>
     </span>
   );
 }
