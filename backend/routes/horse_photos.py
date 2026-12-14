@@ -6,9 +6,9 @@
 
 With the switch off every route answers 404 before anything else is read, a session included. With it on: a
 session, the facility gate (as PATCH /horses/{id}: these are writes, refused while the barn is read-only), then the
-profile's own rule in core/media_attachments.py, through ``horse_profile_writes.editable_horse``. As PATCH, the
-body is a plain object: what it says is read only after the rule (``media_attachments._declared``), so someone the
-rule refuses gets the rule's answer whatever the body says.
+profile's own rule in core/media_attachments.py, through ``horse_profile_writes.editable_horse``. As on PATCH, a
+JSON object is read only after the rule (``media_attachments._declared``), so someone the rule refuses gets the rule's
+answer whatever the object holds; a body that is not a JSON object gets FastAPI's 422 first.
 """
 from __future__ import annotations
 
