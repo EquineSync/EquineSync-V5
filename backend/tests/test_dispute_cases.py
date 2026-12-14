@@ -1077,3 +1077,112 @@ def test_a_step_answers_the_case_as_its_reader_may_see_it(client, isolated_app_d
     assert r.json().get("read_as") == "respondent"       # the answer came through for_reader
     assert ("received", "respondent", VET) in asked      # and it was the case after the write that was shown
     assert r.json()["status"] == "received"
+
+
+# Server fences (B28d's known limits, 14 Dec 2026): Accept and Confirm name what they confirm, and evidence and
+# responses carry a request id, so a request that arrives after the case moved on cannot act on something else, or
+# add the same thing twice.
+
+def test_an_accept_names_the_proposal_it_read_and_a_newer_one_is_not_accepted_for_it(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    to_review(client, cid)
+    read = step(client, VET, cid, "outcome", PARTIAL).json()["outcome"]["at"]
+    step(client, OWNER, cid, "outcome/appeal", {"text": "The whole line should be refunded"})
+    newer = step(client, VET, cid, "outcome", dict(PARTIAL, amount=30, summary="Refund the vaccine line")).json()
+    refused = step(client, OWNER, cid, "outcome/accept", {"proposal_at": read})
+    assert refused.status_code == 409 and refused.json()["detail"] == \
+        "A newer proposal replaced the one you read. Read the case again."
+    held = db.dispute_cases.find_one({"id": cid})
+    assert held["version"] == newer["version"] and held["outcome"]["state"] == "proposed"
+    assert db.audit_log.count_documents({"action": "dispute_case.outcome_accepted"}) == 0
+    accepted = step(client, OWNER, cid, "outcome/accept", {"proposal_at": newer["outcome"]["at"]})
+    assert accepted.status_code == 200 and accepted.json()["outcome"]["state"] == "accepted"
+    assert accepted.json()["outcome"]["amount"] == 30
+
+
+def test_a_confirm_names_the_correction_it_read_and_a_newer_one_is_not_confirmed_for_it(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    to_review(client, cid)
+    step(client, VET, cid, "outcome", dict(PARTIAL, obligation_treatment="credit"))
+    step(client, OWNER, cid, "outcome/accept")
+    read = step(client, VET, cid, "correction", {"note": "Credit on the next invoice"}).json()["treatment"]
+    assert step(client, OWNER, cid, "correction/reject", {"text": "No credit shows"}).status_code == 200
+    newer = step(client, VET, cid, "correction", {"note": "Credit of $15 applied today"}).json()
+    refused = step(client, OWNER, cid, "correction/confirm", {"correction_at": read["recorded_at"]})
+    assert refused.status_code == 409 and refused.json()["detail"] == \
+        "A newer correction replaced the one you read. Read the case again."
+    held = db.dispute_cases.find_one({"id": cid})
+    assert held["version"] == newer["version"] and held["treatment"]["state"] == "awaiting_confirmation"
+    closed = step(client, OWNER, cid, "correction/confirm", {"correction_at": newer["treatment"]["recorded_at"]})
+    assert closed.status_code == 200 and closed.json()["treatment"]["state"] == "confirmed"
+
+
+def test_a_repeated_evidence_request_adds_one_item_and_one_audit_row(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    first = step(client, OWNER, cid, "evidence", {"note": "Photo of the vial", "request_id": "ev-1"})
+    again = step(client, OWNER, cid, "evidence", {"note": "Photo of the vial", "request_id": "ev-1"})
+    assert first.status_code == again.status_code == 200
+    assert again.json()["version"] == first.json()["version"] and len(again.json()["evidence"]) == 1
+    assert db.audit_log.count_documents({"action": "dispute_case.evidence"}) == 1
+    other = step(client, OWNER, cid, "evidence", {"note": "Photo of the vial", "request_id": "ev-2"})
+    assert len(other.json()["evidence"]) == 2                 # another request id is another piece of evidence
+    plain = step(client, OWNER, cid, "evidence", {"note": "No id"})
+    assert len(plain.json()["evidence"]) == 3                 # without an id, as before: every send adds one
+
+
+def test_a_repeated_response_adds_one_response(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    to_review(client, cid)
+    first = step(client, VET, cid, "response", {"text": "One dose only", "request_id": "rs-1"})
+    again = step(client, VET, cid, "response", {"text": "One dose only", "request_id": "rs-1"})
+    assert first.status_code == again.status_code == 200
+    assert [r["text"] for r in again.json()["responses"]] == ["The vaccine was given on the day", "One dose only"]
+    assert db.audit_log.count_documents({"action": "dispute_case.response"}) == 2   # to_review's and this one
+
+
+def test_a_request_id_repeats_only_its_own_senders_request(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    step(client, OWNER, cid, "evidence", {"note": "The payer's", "request_id": "same"})
+    theirs = step(client, VET, cid, "evidence", {"note": "The provider's", "request_id": "same"})
+    assert [e["note"] for e in theirs.json()["evidence"]] == ["The payer's", "The provider's"]
+    assert step(client, OTHER_VET, cid, "evidence", {"note": "x", "request_id": "same"}).status_code in (403, 404)
+
+
+def test_a_repeat_after_the_case_moved_on_answers_the_case_and_writes_nothing(client, isolated_app_database,
+                                                                              enabled):
+    db = seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    step(client, OWNER, cid, "evidence", {"note": "Photo of the vial", "request_id": "ev-1"})
+    closed = step(client, OWNER, cid, "withdraw").json()
+    again = step(client, OWNER, cid, "evidence", {"note": "Photo of the vial", "request_id": "ev-1"})
+    assert again.status_code == 200 and again.json()["status"] == "withdrawn"
+    assert db.dispute_cases.find_one({"id": cid})["version"] == closed["version"]
+    assert step(client, OWNER, cid, "evidence", {"note": "New", "request_id": "ev-2"}).status_code == 409
+
+
+def test_a_repeat_that_loses_the_race_to_its_own_first_copy_answers_the_case(client, isolated_app_database, enabled,
+                                                                             monkeypatch):
+    from core import dispute_cases as dc
+    db = seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    real_get = dc.get
+
+    async def first_copy_lands(dbx, user, case_id):
+        row = await real_get(dbx, user, case_id)
+        db.dispute_cases.update_one({"id": case_id}, {     # the first copy is written between this read and its write
+            "$push": {"evidence": {"by": OWNER, "party": "opener", "note": "Photo", "links": [], "at": "x",
+                                   "request_id": "ev-1"}},
+            "$inc": {"version": 1}})
+        return row
+    monkeypatch.setattr(dc, "get", first_copy_lands)
+    r = step(client, OWNER, cid, "evidence", {"note": "Photo", "request_id": "ev-1"})
+    assert r.status_code == 200, r.text
+    assert len(db.dispute_cases.find_one({"id": cid})["evidence"]) == 1
+    assert db.audit_log.count_documents({"action": "dispute_case.evidence"}) == 0
