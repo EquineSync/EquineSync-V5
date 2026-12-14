@@ -351,6 +351,15 @@ def test_row_19s_read_of_the_medications_looks_for_each_course_the_import_brings
     assert {fields for _, fields, _ in read.matching} == {(("name", name),) for name in screens.IMPORTED_COURSES}
 
 
+def test_row_20s_read_of_the_moves_looks_for_the_completed_move_and_not_the_sales_waiting_one(seeded):
+    """The second barn's list of moves holds the sale's move, still waiting for it, as well as the transfer's: row
+    20's read asks for a completed one, so the waiting move alone would not pass it."""
+    read = next(read for _, read in screens.row_reads([20]) if read.path == "/horse-moves")
+    assert read.matching == (("", (("status", transfer.COMPLETED),), 1),)
+    statuses = [row["status"] for row in seeded.first.second_moves]
+    assert transfer.COMPLETED in statuses and sale.AWAITING_DESTINATION in statuses
+
+
 def test_the_arriving_horses_arrival_is_recorded_two_days_ago_where_it_lives(seeded):
     first = seeded.first
     horse = first.cast.part_horse(screens.INTAKE_HORSE)
