@@ -59,6 +59,31 @@ def _jpeg(width=1600, height=1200, *, exif=None, color=(120, 80, 40)):
     return out.getvalue()
 
 
+def _jpeg_as(mode, *, width=1600, height=1200, progressive=False):
+    """A JPEG in another colour mode, or progressive: the shapes a browser or a camera may write."""
+    from PIL import Image
+    colour = {"RGB": (120, 80, 40), "L": 90, "CMYK": (10, 60, 90, 20)}[mode]
+    image = Image.new(mode, (width, height), colour)
+    for x in range(0, width, 37):
+        for y in range(0, height, 41):
+            image.putpixel((x, y), {"RGB": (30, 200, (x * y) % 255), "L": (x * y) % 255,
+                                    "CMYK": (200, 10, (x * y) % 255, 0)}[mode])
+    out = io.BytesIO()
+    image.save(out, "JPEG", quality=85, progressive=progressive)
+    return out.getvalue()
+
+
+def _noise_jpeg(width, height):
+    """A JPEG of noise at full quality: large for its size."""
+    import random
+    from PIL import Image
+    rng = random.Random(7)
+    out = io.BytesIO()
+    Image.frombytes("RGB", (width, height), bytes(rng.getrandbits(8) for _ in range(width * height * 3))).save(
+        out, "JPEG", quality=100)
+    return out.getvalue()
+
+
 def _with_segment(data: bytes, marker: int, payload: bytes) -> bytes:
     """``data`` with an application segment inserted right after the start-of-image marker."""
     return data[:2] + bytes([0xFF, marker]) + struct.pack(">H", len(payload) + 2) + payload + data[2:]
@@ -456,6 +481,7 @@ REFUSALS = {
                       _display_as(_with_segment(DISPLAY, 0xED, b"Photoshop 3.0\x008BIM\x04\x04\x00\x00\x00\x00\x00\x00")),
                       409, NOT_A_PHOTO),
     "another width than declared": (_jpeg(1599, 1200), _display_as(_jpeg(1599, 1200)), 409, NOT_A_PHOTO),
+    "a cmyk jpeg": (_jpeg_as("CMYK"), _display_as(_jpeg_as("CMYK")), 409, NOT_A_PHOTO),
 }
 
 
@@ -484,6 +510,35 @@ def test_confirm_refuses_a_copy_over_its_long_edge_even_when_its_row_says_that_s
         await db[ma.COLLECTION].update_one({"media_id": intent["media_id"], "rendition": rendition},
                                            {"$set": {"width": width, "height": height, "byte_size": len(big)}})
         assert await _refused(ma.confirm(db, ANN, SPEC, "w-1", intent["media_id"]), 409) == NOT_A_PHOTO
+        assert await _rows(db, status=ma.STATUS_CURRENT) == []
+    world(scenario)
+
+
+@pytest.mark.parametrize("mode, progressive", [("RGB", True), ("L", False), ("L", True)],
+                         ids=["progressive colour", "grey", "progressive grey"])
+def test_a_grey_or_progressive_jpeg_is_a_photo(world, mode, progressive):
+    async def scenario(db, store):
+        shown = _jpeg_as(mode, progressive=progressive)
+        intent = await _intent(db, files=_files(display=shown))
+        store.put(intent, "display", shown)
+        store.put(intent, "thumb", THUMB)
+        await ma.confirm(db, ANN, SPEC, "w-1", intent["media_id"])
+        assert {r["status"] for r in await _rows(db)} == {ma.STATUS_CURRENT}
+    world(scenario)
+
+
+def test_confirm_refuses_a_copy_over_its_bytes_even_when_its_row_says_that_size(world):
+    """The intent refuses the size first; confirm checks what the store holds, so a row that names it does not let it
+    in."""
+    async def scenario(db, store):
+        big = _noise_jpeg(640, 480)
+        assert len(big) > SPEC.renditions[-1].max_bytes
+        intent = await _intent(db)
+        store.put(intent, "display", DISPLAY)
+        store.put(intent, "thumb", big)
+        await db[ma.COLLECTION].update_one({"media_id": intent["media_id"], "rendition": "thumb"},
+                                           {"$set": {"byte_size": len(big)}})
+        assert await _refused(ma.confirm(db, ANN, SPEC, "w-1", intent["media_id"]), 409) == MISMATCH
         assert await _rows(db, status=ma.STATUS_CURRENT) == []
     world(scenario)
 
@@ -604,9 +659,16 @@ def test_links_for_gives_only_current_rows_of_the_named_subjects_slot_and_record
             {"id": "video-row", "media_id": "med_video", "subject_type": "widget", "subject_id": "w-3",
              "slot": "cover", "rendition": "display", "status": ma.STATUS_CURRENT, "single": True, "kind": "video",
              "provider": "video_service"},
+            # Each with a key, so only its kind, or only its store, keeps it out.
+            {"id": "kind-row", "media_id": "med_kind", "subject_type": "widget", "subject_id": "w-4",
+             "slot": "cover", "rendition": "display", "status": ma.STATUS_CURRENT, "single": True, "kind": "video",
+             "provider": "object_store", "storage_key": "k/kind.mp4", "width": 10, "height": 10},
+            {"id": "store-row", "media_id": "med_store", "subject_type": "widget", "subject_id": "w-5",
+             "slot": "cover", "rendition": "display", "status": ma.STATUS_CURRENT, "single": True, "kind": "image",
+             "provider": "video_service", "storage_key": "k/store.jpg", "width": 10, "height": 10},
         ])
         ma.reset_link_cache()
-        links = await ma.links_for(db, SPEC, ["w-1", "w-3", "w-9"], "display")
+        links = await ma.links_for(db, SPEC, ["w-1", "w-3", "w-4", "w-5", "w-9"], "display")
         assert set(links) == {"w-1"} and links["w-1"]["media_id"] == mine["media_id"]
         assert set(links["w-1"]) == {"media_id", "kind", "url", "width", "height", "uploaded_at"}
         thumbs = await ma.links_for(db, SPEC, ["w-1"], "thumb")

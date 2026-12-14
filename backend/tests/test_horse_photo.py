@@ -127,7 +127,9 @@ def test_confirm_and_remove_refuse_the_same_people_with_the_same_words(client, i
     media_id = _save(client, store, "er_manager", horse)
     edited = _edit(client, uid, horse)
     assert edited.status_code == status
-    for answer in (_confirm(client, uid, horse, media_id), _remove(client, uid, horse)):
+    # The rule comes before the upload is looked up: an unknown upload gets the same answer as a real one.
+    for answer in (_confirm(client, uid, horse, media_id), _confirm(client, uid, horse, "med_unknown"),
+                   _remove(client, uid, horse)):
         assert _answer(answer) == _answer(edited), answer.text
     if detail:
         assert edited.json()["detail"] == detail
@@ -141,7 +143,10 @@ def test_someone_who_may_edit_the_profile_saves_replaces_and_removes_its_photo(c
                                                                                 uid, horse):
     db = isolated_app_database
     _seed(db, client)
+    version = db.horses.find_one({"id": horse}).get(horse_profile_writes.VERSION_FIELD, 0)
     first = _save(client, store, uid, horse)
+    # A confirmed photo moves the profile's version on, with no typed address to clear too.
+    assert db.horses.find_one({"id": horse})[horse_profile_writes.VERSION_FIELD] == version + 1
     second = _save(client, store, uid, horse)
     assert {r["media_id"] for r in _media(db, subject_id=horse, status=ma.STATUS_CURRENT)} == {second}
     assert {r["status"] for r in _media(db, media_id=first)} == {ma.STATUS_REPLACED}
@@ -212,6 +217,29 @@ def test_a_merge_between_the_upload_and_its_confirmation_leaves_no_photo(client,
     store.put(intent, "thumb", THUMB)
     _merge(client, db)
     assert _answer(_confirm(client, "er_manager", "er_h_gone", intent["media_id"])) == (409, MERGED)
+    assert {r["status"] for r in _media(db, subject_id="er_h_gone")} == {ma.STATUS_PENDING}
+    assert db.horses.find_one({"id": "er_h_gone"})["photo_url"] == TYPED
+
+
+def test_a_merge_after_the_rule_and_before_the_transaction_is_refused_inside_it(client, isolated_app_database, store,
+                                                                                 monkeypatch):
+    """The rule passes, then the merge lands while the stored copies are checked: the transaction refuses it."""
+    db = isolated_app_database
+    _seed(db, client)
+    db.horses.update_one({"id": "er_h_gone"}, {"$set": {"photo_url": TYPED}})
+    intent = _intent(client, "er_manager", "er_h_gone").json()
+    store.put(intent, "display", DISPLAY)
+    store.put(intent, "thumb", THUMB)
+    checked, merged = ma._check_stored, []
+
+    async def check_then_merge(provider, row, rendition):
+        if not merged:
+            merged.append(True)
+            await asyncio.to_thread(_merge, client, db)       # off the app's loop, which serves the merge meanwhile
+        return await checked(provider, row, rendition)
+    monkeypatch.setattr(ma, "_check_stored", check_then_merge)
+    assert _answer(_confirm(client, "er_manager", "er_h_gone", intent["media_id"])) == (409, MERGED)
+    assert merged == [True]
     assert {r["status"] for r in _media(db, subject_id="er_h_gone")} == {ma.STATUS_PENDING}
     assert db.horses.find_one({"id": "er_h_gone"})["photo_url"] == TYPED
 
@@ -506,7 +534,8 @@ def test_no_seed_names_the_photo_collection_or_its_modules():
 
 
 def test_no_code_deletes_a_horse_without_archiving_its_photo_first():
-    deletes = re.compile(r"""(?:\bdb\.horses|\bdb\[\s*["']horses["']\s*\])\s*\.\s*(?:delete_one|delete_many|find_one_and_delete)""")
+    # Whatever the database handle is called.
+    deletes = re.compile(r"""(?:\.horses|\[\s*["']horses["']\s*\])\s*\.\s*(?:delete_one|delete_many|find_one_and_delete)""")
     for path in _backend_sources():
         text = path.read_text(encoding="utf-8", errors="ignore")
         if deletes.search(text):
