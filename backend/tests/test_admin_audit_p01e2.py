@@ -934,6 +934,19 @@ def test_g1d_a_completed_receipt_is_withheld_on_audit_outage_and_its_row_names_t
 # ---------------------------------------------------------------------------
 # G1e: the admin billing reads main added after the 18 Oct table.
 
+def test_g1e_the_permission_matrix_records_each_billing_read_by_the_class_the_policy_gives_it():
+    """The matrix's audit class for each of the seven is the one classify() returns, and none of
+    them is still recorded as waiting or as outside the audit wiring."""
+    matrix = ROOT / "docs" / "admin_portal" / "APG-01_PERMISSION_MATRIX_D02_D05.csv"
+    with matrix.open(encoding="utf-8-sig", newline="") as fh:
+        cells = {(r["method"], r["path"]): r["d08_audit_class"] for r in csv.DictReader(fh)}
+    word = {"fail_closed_read": "FAIL_CLOSED_READ", "routine_read": "ROUTINE_READ"}
+    for key in sorted(G1E_READS | G1E_ROUTINE):
+        cell = cells[key]
+        assert cell.startswith(word[ap.classify(*key)] + " (G1e"), (key, cell)
+        assert "UNRESOLVED" not in cell and "F-PM-4" not in cell, (key, cell)
+
+
 def test_g1e_the_billing_reads_withhold_what_they_return_on_audit_outage_and_the_overview_still_answers(actor, monkeypatch):
     """A failed billing event and a failed email (its recipient) are listed, a subscription list is
     searched by an owner's email, and a free period is read. On a working store each answers, and its
