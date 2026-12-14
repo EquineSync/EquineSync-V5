@@ -695,7 +695,10 @@
       "Juniper Moon"
     ],
     "special_feed_horse": "Cinder",
-    "lesson_trainer": "diego"
+    "lesson_trainer": "diego",
+    "intake_horse": "Pepper",
+    "vet_order_horse": "Vesper",
+    "transfer_horse": null
   },
   "outdoor_places": [
     {
