@@ -85,7 +85,7 @@ describe("a decision refused with 409", () => {
     expect(queueReads()).toBe(2);
     expect(screen.getByTestId("admin-directory-failed")).toHaveTextContent("The queue could not be loaded. Try again");
     expect(screen.getByTestId("admin-directory-row-plv_3")).toBeInTheDocument();   // the old queue stays listed
-    expect(screen.getByLabelText("Reason (the provider sees this)")).toHaveValue("");   // what was typed answered the old version
+    expect(screen.getByLabelText("Reason (the provider sees this)")).toHaveValue("Fine.");   // the version is still listed, so its form keeps what was typed
   });
 
   test("when the re-read brings the queue, the notice says it was read again", async () => {

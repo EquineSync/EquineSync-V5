@@ -27,6 +27,10 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
   const [summary, setSummary] = useState("");
   const [links, setLinks] = useState([]);
   const [busy, setBusy] = useState(false);
+  // Words, or for an answer that did not arrive { first, since, checking }: which first sentence, the count of reads
+  // (of the list or of one case) sent when it failed to arrive (disputes.stamp), and whether the form's own read is
+  // still out. Its words are made as the form draws, from whether a list read sent since then is in place: so a
+  // notice that said the disputes could not be read again says they were once a later Try again has read them.
   const [notice, setNotice] = useState(null);
   const gate = useRef(false);
   const attempt = useRef({ key: null, id: null });
@@ -36,6 +40,8 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
   const picked = lineKind ? Object.keys(chosen).map(Number).sort((a, b) => a - b) : [];
   const ready = summary.trim().length > 0 && (kind !== "invoice_dispute" || picked.length > 0) && !busy;
   const t = (name) => `dispute-intake-${name}-${invoice.id}`;
+  const noticeWords = !notice || typeof notice === "string" ? notice
+    : notice.checking ? checking(notice.first) : notKnown(notice.first, disputes.listRead > notice.since);
 
   const toggle = (index) => setChosen((before) => {
     const next = { ...before };
@@ -73,9 +79,10 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
       if (!error?.response || errorInPlaceOfAnswer(error)) {
         // The case may have been saved: read the list again before another send is offered, and say so.
         const first = error?.response ? ERROR_BACK : NO_ANSWER;
-        setNotice(checking(first));
-        const read = await disputes.load();
-        if (current()) setNotice(notKnown(first, read));
+        const since = disputes.stamp();
+        setNotice({ first, since, checking: true });
+        await disputes.load();
+        if (current()) setNotice({ first, since });
         return;
       }
       setNotice(refusal(error, "The case could not be saved. Nothing was sent."));
@@ -129,7 +136,7 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
         <LinksEditor value={links} onChange={setLinks} disabled={busy} testid={t("links")} />
         <p className="text-[12px] text-equine-inkMuted mt-1">The invoice is linked for you. Records you link stay marked as not verified.</p>
       </div>
-      {notice && <p role="alert" className="text-[12.5px] text-equine-clay" data-testid={t("notice")}>{notice}</p>}
+      {noticeWords && <p role="alert" className="text-[12.5px] text-equine-clay" data-testid={t("notice")}>{noticeWords}</p>}
       <div className="flex flex-wrap gap-3 items-center">
         <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={t("send")}>{busy ? "Sending..." : "Send to the provider"}</button>
         <button type="button" className="btn-secondary text-[12px]" disabled={!ready} onClick={() => send(true)} data-testid={t("draft")}>Save as draft</button>

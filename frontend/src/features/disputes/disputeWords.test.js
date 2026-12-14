@@ -1,7 +1,7 @@
 // FF-27-R008: the words each dispute status and step shows, checked against the
 // steps backend/core/dispute_cases.py allows at each status.
 import {
-  isServed, nextStep, nextWords, payerActs, refusal, stageOf, statusOf, treatmentBlocked,
+  isServed, nextStep, nextWords, payerActs, refusal, sentence, stageOf, statusOf, treatmentBlocked,
 } from "./disputeWords";
 
 const row = (over = {}) => ({ id: "dsp_1", kind: "invoice_dispute", source: "provider_invoice", status: "submitted",
@@ -112,3 +112,20 @@ test("a visit complaint names the horse's owner, not a payer", () => {
   expect(nextWords(visit, "provider")).toBe("Next: the horse's owner, to answer the provider's question.");
   expect(nextWords(visit, "payer")).toBe("Next: you, to answer the provider's question.");
 });
+
+// sentence(): the server's 404 sentences ("Case not found") carry no full stop, and the screen joins a second sentence
+// after them (DisputeCaseView.run).
+test.each([
+  ["Case not found", "Case not found."],
+  ["The case changed.", "The case changed."],
+  ["Is it still open?", "Is it still open?"],
+  ["Stop!", "Stop!"],
+  ["  Case not found  ", "Case not found."],
+])("sentence(%j) is %j", (words, expected) => {
+  expect(sentence(words)).toBe(expected);
+});
+
+test.each([[undefined], [null], [""], ["   "], [404], [{ message: "Case not found" }]])(
+  "sentence(%j) is empty: there are no words to end, and nothing is thrown", (words) => {
+    expect(sentence(words)).toBe("");
+  });

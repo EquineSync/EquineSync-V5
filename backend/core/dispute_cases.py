@@ -611,7 +611,10 @@ async def _act(db, user, case_id: str, *, who: str, statuses: tuple, change) -> 
          "$push": {"events": {"$each": events}}})
     if result.matched_count != 1:
         raise HTTPException(409, "The case changed. Reload it and try again.")
-    return await db[COLLECTION].find_one({"id": case_id}, {"_id": 0})
+    # Answered as the reads answer (get, mine): the case as this reader may see it. Only the payer or the invoice's
+    # provider gets this far and each reads the whole case, so the answer is the stored row today; a rule added to
+    # for_reader then covers what a step returns as well.
+    return for_reader(await db[COLLECTION].find_one({"id": case_id}, {"_id": 0}), who, user.get("id"))
 
 
 def _cap(items: List[Any], limit: int, what: str) -> None:
