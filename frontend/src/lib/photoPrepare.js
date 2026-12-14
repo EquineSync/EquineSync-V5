@@ -5,6 +5,7 @@
 import { PHOTO_LIMITS, PHOTO_TOO_LARGE } from "./photoLimits";
 
 export const PHOTO_UNREADABLE = "This picture could not be opened here. Choose a JPEG or PNG photo.";
+export const PHOTO_NOT_DRAWN = "This photo could not be prepared on this device. Choose another photo.";
 const QUALITIES = [0.85, 0.75, 0.65, 0.55, 0.45];
 // APP1 (EXIF, XMP) and APP13 (IPTC): the blocks that describe the picture.
 const DROPPED = new Set([0xe1, 0xed]);
@@ -17,19 +18,29 @@ export function fitWithin(width, height, edge) {
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
 }
 
-/** A JPEG's bytes without its APP1 and APP13 segments. Bytes that are not a JPEG this can walk come back as given:
+/** A JPEG's bytes without its APP1 and APP13 segments, walked as the server walks them: fill bytes (0xFF) may come
+ *  before a marker, and RSTn and TEM carry no length. Bytes that are not a JPEG this can walk come back as given:
  *  the server refuses those. */
 export function stripMetadata(bytes) {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return bytes;
   const kept = [bytes.subarray(0, 2)];
   let i = 2;
-  while (i + 4 <= bytes.length && bytes[i] === 0xff) {
-    const marker = bytes[i + 1];
-    if (marker === 0xda) break;                       // start of scan: the rest is the picture
-    const length = (bytes[i + 2] << 8) | bytes[i + 3];
-    if (length < 2 || i + 2 + length > bytes.length) return bytes;
-    if (!DROPPED.has(marker)) kept.push(bytes.subarray(i, i + 2 + length));
-    i += 2 + length;
+  while (i < bytes.length && bytes[i] === 0xff) {
+    let at = i + 1;
+    while (at < bytes.length && bytes[at] === 0xff) at += 1;   // fill bytes are dropped with the marker they precede
+    if (at >= bytes.length) return bytes;
+    const marker = bytes[at];
+    if (marker === 0xda || marker === 0xd9) break;     // start of scan (the rest is the picture), or end of image
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      kept.push(bytes.subarray(at - 1, at + 1));
+      i = at + 1;
+      continue;
+    }
+    if (at + 3 > bytes.length) return bytes;
+    const length = (bytes[at + 1] << 8) | bytes[at + 2];
+    if (length < 2 || at + 1 + length > bytes.length) return bytes;
+    if (!DROPPED.has(marker)) kept.push(bytes.subarray(at - 1, at + 1 + length));
+    i = at + 1 + length;
   }
   kept.push(bytes.subarray(i));
   const out = new Uint8Array(kept.reduce((n, part) => n + part.length, 0));
@@ -76,7 +87,7 @@ function drawJpeg(source, width, height, quality) {
 async function copyOf(source, size, maxBytes, encode) {
   for (const quality of QUALITIES) {
     const encoded = await encode(source, size.width, size.height, quality);
-    if (!encoded) break;
+    if (!encoded) throw problem(PHOTO_NOT_DRAWN);     // the browser could not encode the drawing at all
     const blob = new Blob([stripMetadata(await bytesOf(encoded))], { type: "image/jpeg" });
     if (blob.size > 0 && blob.size <= maxBytes) return { blob, width: size.width, height: size.height };
   }

@@ -44,9 +44,10 @@ async def _photo_changed(db, subject: ma.Subject, *, session, media_changed: boo
     """In the transaction that changes the photo: a profile merged meanwhile is refused, a typed address is cleared,
     and the profile's version moves on. Returns whether a typed address was cleared."""
     from core.horse_scope import HORSE_NOT_FOUND, NOT_MERGED
-    horse = await db.horses.find_one({"id": subject.subject_id}, {"_id": 0, "photo_url": 1, "lifecycle_state": 1},
-                                     session=session)
-    if not horse:
+    # ``id`` is projected so that a horse with neither optional field still reads as a row, not as {}.
+    horse = await db.horses.find_one({"id": subject.subject_id},
+                                     {"_id": 0, "id": 1, "photo_url": 1, "lifecycle_state": 1}, session=session)
+    if horse is None:
         raise HTTPException(404, HORSE_NOT_FOUND)
     horse_profile_writes.refuse_merged_profile(horse)
     typed = bool(horse.get("photo_url"))

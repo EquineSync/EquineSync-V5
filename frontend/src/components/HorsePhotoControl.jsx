@@ -1,7 +1,8 @@
 // FU-HLC-01 slice 1: the horse profile card's photo, and for someone who may edit the profile, its control.
 // The server's ``photo`` block says where the photo comes from and whether this person may change it; this shows
 // that and nothing more. Choosing a picture draws it afresh on this device as two JPEG copies and shows the display
-// copy with the block's statement; "Save photo" asks for the store's links, sends both copies, then confirms.
+// copy with the block's statement; "Save photo" asks for the store's links, sends both copies, then confirms. The card
+// keeps showing the saved photo until a new one is saved, so a failure leaves the earlier photo where it was.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { preparePhoto } from "../lib/photoPrepare";
@@ -14,6 +15,9 @@ const messageOf = (err, fallback) => {
   if (detail && typeof detail.message === "string") return detail.message;
   return fallback;
 };
+
+// 44 px targets whatever the text size; a disabled secondary button looks disabled too.
+const BUTTON = "min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed";
 
 const fileOf = (copy) => ({ mime_type: "image/jpeg", byte_size: copy.blob.size, width: copy.width, height: copy.height });
 
@@ -98,10 +102,7 @@ export default function HorsePhotoControl({ horse, onChanged, prepare = prepareP
   return (
     <div data-testid="horse-photo-card">
       <div className="aspect-[4/3] bg-equine-soft">
-        {preview ? (
-          <img src={preview} alt={`New photo of ${horse.name}, not saved yet`} className="w-full h-full object-cover"
-            data-testid="horse-photo-preview" />
-        ) : horse.photo_url ? (
+        {horse.photo_url ? (
           <img src={horse.photo_url} alt={horse.name} className="w-full h-full object-cover" data-testid="horse-photo" />
         ) : (
           <div className="w-full h-full flex items-center justify-center font-display text-6xl text-equine-inkMuted"
@@ -116,12 +117,12 @@ export default function HorsePhotoControl({ horse, onChanged, prepare = prepareP
             onChange={choose} data-testid="horse-photo-file" />
           {idle && (
             <div className="flex flex-wrap gap-2">
-              <button type="button" className="btn-secondary" disabled={Boolean(busy)}
+              <button type="button" className={`btn-secondary ${BUTTON}`} disabled={Boolean(busy)}
                 onClick={() => { setError(""); fileInput.current?.click(); }} data-testid="horse-photo-add">
                 {hasPhoto ? "Replace photo" : "Add photo"}
               </button>
               {hasPhoto && (
-                <button type="button" className="btn-secondary" disabled={Boolean(busy)}
+                <button type="button" className={`btn-secondary ${BUTTON}`} disabled={Boolean(busy)}
                   onClick={() => { setError(""); setRemoving(true); }} data-testid="horse-photo-remove">
                   Remove photo
                 </button>
@@ -130,7 +131,9 @@ export default function HorsePhotoControl({ horse, onChanged, prepare = prepareP
           )}
           {copies && (
             <div className="space-y-3">
-              <label className="flex items-start gap-3 min-h-[44px] text-equine-ivory">
+              <img src={preview} alt={`New photo of ${horse.name}, not saved yet`}
+                className="w-full aspect-[4/3] object-cover rounded-lg" data-testid="horse-photo-preview" />
+              <label className="flex items-start gap-3 min-h-[44px] text-equine-ink">
                 <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={agreed} disabled={Boolean(busy)}
                   onChange={(e) => setAgreed(e.target.checked)} data-testid="horse-photo-statement" />
                 <span>{photo.statement?.text}</span>
@@ -140,11 +143,11 @@ export default function HorsePhotoControl({ horse, onChanged, prepare = prepareP
                 taken, are not sent.
               </p>
               <div className="flex flex-wrap gap-2">
-                <button type="button" className="btn-primary" disabled={!agreed || Boolean(busy)} onClick={save}
+                <button type="button" className={`btn-primary ${BUTTON}`} disabled={!agreed || Boolean(busy)} onClick={save}
                   data-testid="horse-photo-save">
                   Save photo
                 </button>
-                <button type="button" className="btn-secondary" disabled={Boolean(busy)} onClick={reset}
+                <button type="button" className={`btn-secondary ${BUTTON}`} disabled={Boolean(busy)} onClick={reset}
                   data-testid="horse-photo-cancel">
                   Cancel
                 </button>
@@ -153,13 +156,13 @@ export default function HorsePhotoControl({ horse, onChanged, prepare = prepareP
           )}
           {removing && (
             <div className="space-y-3">
-              <p className="text-equine-ivory">Remove this photo from {horse.name}&apos;s profile?</p>
+              <p className="text-equine-ink">Remove this photo from {horse.name}&apos;s profile?</p>
               <div className="flex flex-wrap gap-2">
-                <button type="button" className="btn-primary" disabled={Boolean(busy)} onClick={remove}
+                <button type="button" className={`btn-primary ${BUTTON}`} disabled={Boolean(busy)} onClick={remove}
                   data-testid="horse-photo-remove-confirm">
                   Remove photo
                 </button>
-                <button type="button" className="btn-secondary" disabled={Boolean(busy)} onClick={reset}
+                <button type="button" className={`btn-secondary ${BUTTON}`} disabled={Boolean(busy)} onClick={reset}
                   data-testid="horse-photo-remove-cancel">
                   Keep the photo
                 </button>
