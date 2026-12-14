@@ -36,7 +36,7 @@ const ROLE_CARDS = [
   {
     id: "barn_owner",
     label: "Barn Owner / Manager",
-    blurb: "Run a facility workspace for horses, stalls, staff tasks, owner updates, billing, and records.",
+    blurb: "Run your barn in one place: horses, stalls, staff tasks, owner updates, billing and records.",
     image: barnJpg,
     imageWebp: barnWebp,
   },
@@ -50,7 +50,7 @@ const ROLE_CARDS = [
   {
     id: "trainer",
     label: "Trainer",
-    blurb: "Start with trainer intake, assigned-horse visibility, training notes, plans, and lesson workflows.",
+    blurb: "See the horses you train, keep training notes and plans, and run your lessons.",
     image: trainerJpg,
     imageWebp: trainerWebp,
   },
@@ -130,7 +130,7 @@ const LANDING_BULLETS_BY_TIER = {
   community_program: [
     "Nonprofit, education and rescue programs",
     "30-50% discount or custom quote",
-    "Polished Community Program support",
+    "Onboarding support for community programs",
   ],
 };
 const LANDING_POPULAR_BY_TIER = { advanced_barn: true };
@@ -163,7 +163,9 @@ const buildLandingLimitBullet = (plan) => {
       ? `${priced.map((c) => `${formatCents(priceCentsForCycle(plan, c))} ${CYCLE_SUFFIX[c]}`).join(" or ")} (USD)`
       : null;
   }
-  if (limits.horses != null) {
+  // A plan that adds no horses of its own (the invited owner portal
+  // carries a limit of 0) says nothing here rather than "Up to 0 horses".
+  if (limits.horses > 0) {
     parts.push(`Up to ${limits.horses} horse${limits.horses === 1 ? "" : "s"}`);
   }
   if (plan.tier_code === "free") {
@@ -302,39 +304,39 @@ export default function Landing() {
             <Logo onNavy size={36} withText={false} />
           </span>
         </div>
-        {/* Primary Logo (brand guide, Logo Usage System): horse mark, wordmark
-            beneath it, tagline beneath that. Sizes sit in the guide's spacious
-            band - wordmark 48-64px desktop, tagline 18-20px. The former
-            taglineSize={9.5} is dropped: the guide forbids restoring the
-            8.5-9.5px tagline, and the component clamped it to 14px anyway. */}
-        <div className="hidden md:block">
-          <Logo onNavy variant="stacked" size={192} wordmarkSize={48} taglineSize={18} />
+        {/* Horizontal lockup (website review, 14 Dec 2026): the stacked
+            logo at 192px took about 270 by 290 pixels and dwarfed the menu
+            beside it. The horse, wordmark and tagline stay, side by side, at
+            a size the navigation can sit next to. The stacked lockup belongs
+            where it has room, not in a header bar. */}
+        <div className="hidden md:block [&_.es-tagline]:whitespace-nowrap">
+          <Logo onNavy size={60} wordmarkSize={30} taglineSize={15} />
         </div>
         <nav className="flex items-center gap-3.5 md:gap-6 shrink-0 pl-3 md:pl-0">
           <a
             href="#see-it-work"
-            className="hidden lg:inline text-[13px] tracking-wide text-white/70 hover:text-white transition-colors"
+            className="hidden lg:inline text-base text-white/85 hover:text-white transition-colors"
             data-testid="nav-how-it-works"
           >
             How it works
           </a>
           <a
             href="#pricing"
-            className="hidden sm:inline text-[13px] tracking-wide text-white/70 hover:text-white transition-colors"
+            className="hidden sm:inline text-base text-white/85 hover:text-white transition-colors"
             data-testid="nav-pricing"
           >
             Pricing
           </a>
           <Link
             to="/login"
-            className="text-[12.5px] md:text-[13px] tracking-wide text-white/70 hover:text-white transition-colors whitespace-nowrap"
+            className="text-[13px] md:text-base text-white/85 hover:text-white transition-colors whitespace-nowrap"
             data-testid="nav-signin"
           >
             Sign in
           </Link>
           <button
             onClick={() => goToEnrollment()}
-            className="bg-equine-lavenderSoft text-equine-navyDeep hover:bg-white transition-colors px-3.5 md:px-5 py-1.5 md:py-2 text-[12.5px] md:text-[13px] tracking-wide font-medium rounded-full whitespace-nowrap"
+            className="bg-equine-lavenderSoft text-equine-navyDeep hover:bg-white transition-colors px-3.5 md:px-5 py-1.5 md:py-2.5 text-[13px] md:text-[15px] font-semibold rounded-full whitespace-nowrap"
             data-testid="nav-join-cta"
           >
             Join EquineSync
@@ -351,7 +353,7 @@ export default function Landing() {
         <div className="relative max-w-7xl mx-auto px-6 md:px-12 pt-12 pb-16 md:pt-16 md:pb-24">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-10 items-center">
             <div className="lg:col-span-7">
-              <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-6">
+              <div className="text-sm tracking-[0.04em] text-equine-lavenderSoft font-medium mb-6">
                 For owners, barns, trainers, vets and farriers
               </div>
               <h1 className="es-hero text-5xl md:text-6xl xl:text-7xl leading-[1.04] text-white">
@@ -397,21 +399,21 @@ export default function Landing() {
                 eager
                 alt="The EquineSync owner portal on a phone, scrolling to today's updates from the barn about two horses, Juniper and Atlas."
               />
-              <figcaption className="mt-4 text-center text-[12.5px] tracking-wide text-white/65">
+              <figcaption className="mt-4 text-center text-sm text-white/75">
                 An owner's view of the day. Sample barn.
               </figcaption>
             </figure>
           </div>
 
           <div className="mt-14 md:mt-16 border-t border-white/10 pt-8" data-testid="landing-hero-features">
-            <div className="text-[11px] tracking-[0.28em] uppercase text-white/65 font-medium mb-4">
-              What is inside
+            <div className="text-sm tracking-[0.04em] text-white/65 font-medium mb-4">
+              What's inside
             </div>
             <ul className="flex flex-wrap gap-2.5">
               {HERO_FEATURES.map((feature) => (
                 <li
                   key={feature}
-                  className="rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-1.5 text-[13px] tracking-wide text-white/85"
+                  className="rounded-full border border-white/15 bg-white/[0.06] px-3.5 py-1.5 text-sm text-white/85"
                 >
                   {feature}
                 </li>
@@ -431,7 +433,7 @@ export default function Landing() {
       <section className="border-b border-white/10 bg-equine-navyDeep text-white">
         <div className="max-w-7xl mx-auto px-6 md:px-12 py-20">
           <div className="max-w-3xl mb-10">
-            <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4">
+            <div className="text-sm tracking-[0.04em] text-equine-lavenderSoft font-medium mb-4">
               Getting started
             </div>
             <h2 className="es-hero text-4xl md:text-5xl text-white">
@@ -447,11 +449,11 @@ export default function Landing() {
               <div key={name} className="grid grid-cols-1 md:grid-cols-12 gap-3 border-b border-white/10 last:border-b-0 p-5">
                 <div className="md:col-span-3 font-display text-xl text-white">{name}</div>
                 <div className="md:col-span-2">
-                  <span className="inline-flex rounded-full border border-equine-lavenderSoft/30 bg-equine-lavenderSoft/10 px-3 py-1 text-[11px] uppercase tracking-[0.18em] text-equine-lavenderSoft">
+                  <span className="inline-flex rounded-full border border-equine-lavenderSoft/30 bg-equine-lavenderSoft/10 px-3 py-1 text-[13px] font-semibold text-equine-lavenderSoft">
                     {status}
                   </span>
                 </div>
-                <div className="md:col-span-7 text-[13.5px] leading-relaxed text-white/65">{note}</div>
+                <div className="md:col-span-7 text-base leading-relaxed text-white/75">{note}</div>
               </div>
             ))}
           </div>
@@ -461,7 +463,7 @@ export default function Landing() {
       {/* Role bento grid */}
       <section className="max-w-7xl mx-auto px-6 md:px-12 py-24">
         <div className="mb-14 max-w-2xl">
-          <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4">
+          <div className="text-sm tracking-[0.04em] text-equine-lavenderSoft font-medium mb-4">
             Join as
           </div>
           <h2 className="es-hero text-4xl md:text-5xl text-white">
@@ -509,7 +511,7 @@ export default function Landing() {
                   {card.label}
                 </div>
                 <div className="mt-3 text-[14px] text-white/65 leading-relaxed max-w-md xl:max-w-lg">{card.blurb}</div>
-                <div className="mt-5 inline-flex items-center gap-1.5 text-[12px] tracking-wide text-white/80 group-hover:text-equine-lavenderSoft transition-colors">
+                <div className="mt-5 inline-flex items-center gap-1.5 text-sm font-medium text-white/85 group-hover:text-equine-lavenderSoft transition-colors">
                   Join as {card.label} <ArrowRight className="w-3.5 h-3.5" />
                 </div>
               </div>
@@ -523,7 +525,7 @@ export default function Landing() {
         <div className="max-w-7xl mx-auto px-6 md:px-12 py-24">
           <div className="mb-10 flex flex-wrap items-end justify-between gap-6">
             <div className="max-w-2xl">
-              <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4">
+              <div className="text-sm tracking-[0.04em] text-equine-lavenderSoft font-medium mb-4">
                 Membership
               </div>
               <h2 className="es-hero text-4xl md:text-5xl text-white">
@@ -549,7 +551,7 @@ export default function Landing() {
                   type="button"
                   onClick={() => setBillingCycle(c)}
                   data-testid={`landing-cycle-${c}`}
-                  className={`px-4 py-2 text-[12px] tracking-wide uppercase rounded-full transition-colors ${
+                  className={`px-4 py-2 text-sm font-medium rounded-full transition-colors ${
                     billingCycle === c
                       ? "bg-equine-lavenderSoft text-equine-navyDeep"
                       : "text-white/65 hover:text-white"
@@ -579,7 +581,7 @@ export default function Landing() {
               className="bg-equine-navy/40 border border-equine-lavenderSoft/30 rounded-2xl p-10 text-center"
               data-testid="pricing-unavailable"
             >
-              <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft/80 font-medium mb-3">
+              <div className="text-sm tracking-[0.04em] text-equine-lavenderSoft/80 font-medium mb-3">
                 Membership
               </div>
               <h3 className="font-display text-3xl text-white font-medium">
@@ -591,7 +593,7 @@ export default function Landing() {
               </p>
               <a
                 href={CONTACT_SALES_MAILTO}
-                className="mt-6 inline-flex items-center gap-2 bg-equine-lavenderSoft text-equine-navyDeep hover:bg-white transition-colors px-6 py-3 text-[13px] tracking-wide font-medium rounded-full"
+                className="mt-6 inline-flex items-center gap-2 bg-equine-lavenderSoft text-equine-navyDeep hover:bg-white transition-colors px-6 py-3 text-[15px] font-medium rounded-full"
                 data-testid="pricing-contact-sales-cta"
               >
                 Contact sales <ArrowRight className="w-3.5 h-3.5" />
@@ -620,11 +622,11 @@ export default function Landing() {
                   data-testid={`pricing-card-${tier.tier_code}`}
                 >
                   {popular && (
-                    <span className="absolute top-5 right-5 text-[10px] tracking-[0.2em] uppercase text-equine-lavenderSoft bg-equine-lavenderSoft/10 border border-equine-lavenderSoft/30 px-2.5 py-1 rounded-full">
+                    <span className="absolute top-5 right-5 text-[13px] font-semibold text-equine-lavenderSoft bg-equine-lavenderSoft/10 border border-equine-lavenderSoft/30 px-2.5 py-1 rounded-full">
                       Most popular
                     </span>
                   )}
-                  <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft/80 font-medium mb-3">
+                  <div className="text-sm tracking-[0.04em] text-equine-lavenderSoft/80 font-medium mb-3">
                     {tier.name}
                   </div>
 
@@ -641,16 +643,16 @@ export default function Landing() {
 
                   {cardCycle !== "monthly" && savings != null && (
                     <div
-                      className="mt-2 text-[11px] tracking-[0.2em] uppercase text-equine-lavenderSoft"
+                      className="mt-2 text-[13px] font-semibold text-equine-lavenderSoft"
                       data-testid={`pricing-savings-${tier.tier_code}`}
                     >
                       Save {savings}% vs. monthly
                     </div>
                   )}
 
-                  <p className="mt-4 text-[13.5px] text-white/65 leading-relaxed">{tier.description}</p>
+                  <p className="mt-4 text-base text-white/75 leading-relaxed">{tier.description}</p>
 
-                  <ul className="mt-6 space-y-2.5 text-[13px] text-white/70 flex-1">
+                  <ul className="mt-6 space-y-2.5 text-[15px] text-white/80 flex-1">
                     {(tier.bullets || []).map((b) => (
                       <li key={b} className="flex items-start gap-2">
                         <Check className="w-3.5 h-3.5 mt-0.5 text-equine-lavenderSoft flex-shrink-0" />
@@ -662,7 +664,7 @@ export default function Landing() {
                   {contactSales ? (
                     <a
                       href={CONTACT_SALES_MAILTO}
-                      className="mt-8 w-full text-center bg-white/5 text-white hover:bg-white/10 border border-white/10 transition-colors py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center justify-center gap-1.5"
+                      className="mt-8 w-full text-center bg-white/5 text-white hover:bg-white/10 border border-white/10 transition-colors py-3 text-[15px] font-medium rounded-full inline-flex items-center justify-center gap-1.5"
                       data-testid={`pricing-cta-${tier.tier_code}`}
                     >
                       Contact sales <ArrowRight className="w-3.5 h-3.5" />
@@ -674,7 +676,7 @@ export default function Landing() {
                         popular
                           ? "bg-equine-lavenderSoft text-equine-navyDeep hover:bg-white"
                           : "bg-white/5 text-white hover:bg-white/10 border border-white/10"
-                      } transition-colors py-3 text-[13px] tracking-wide font-medium rounded-full`}
+                      } transition-colors py-3 text-[15px] font-medium rounded-full`}
                       data-testid={`pricing-cta-${tier.tier_code}`}
                     >
                       {tier.tier_code === "service_provider_free"
@@ -699,7 +701,7 @@ export default function Landing() {
         <div className="max-w-7xl mx-auto mb-8 flex justify-center">
           <Logo onNavy variant="stacked" align="center" size={120} wordmarkSize={30} taglineSize={15} linkTo={null} />
         </div>
-        <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4 text-[12px] tracking-wide text-white/65">
+        <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4 text-sm text-white/75">
           <div>© EquineSync · Built by horse owners and equestrians for the people and facilities who care for horses</div>
           <div className="flex gap-6">
             <Link to="/login" className="hover:text-white transition-colors" data-testid="footer-signin">Sign in</Link>

@@ -119,7 +119,7 @@ export const FEATURE_GROUPS = [
     title: "Day-to-day care",
     points: [
       "Feeding, turnout and care plans staff acknowledge",
-      "Medications given by qualified people, each dose recorded once",
+      "Medications given only by the people your barn authorises, each dose recorded once",
       "Owner requests, wellness notes and incident reports",
     ],
   },

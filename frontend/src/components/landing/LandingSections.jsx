@@ -23,8 +23,8 @@ import ownerBroadcastStillWebp from "../../assets/landing/product/owner-broadcas
 
 const PRINCIPLE_ICONS = { horse_first: HeartHandshake, same_record: Eye, story_intact: BookOpen, barn_life: WifiOff };
 
-const EYEBROW_DARK = "text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4";
-const EYEBROW_LIGHT = "text-[11px] tracking-[0.28em] uppercase text-equine-navy font-semibold mb-4";
+const EYEBROW_DARK = "text-sm tracking-[0.04em] text-equine-lavenderSoft font-medium mb-4";
+const EYEBROW_LIGHT = "text-sm tracking-[0.04em] text-equine-navy font-semibold mb-4";
 
 export function LandingPrinciples() {
   return (
@@ -60,7 +60,7 @@ export function LandingPrinciples() {
               >
                 <div className="flex items-center gap-3 mb-4">
                   <Icon className="w-5 h-5 text-equine-navy" strokeWidth={1.6} aria-hidden="true" />
-                  <span className="text-[12px] tracking-[0.2em] text-equine-inkMuted font-medium">0{index + 1}</span>
+                  <span className="text-sm text-equine-inkMuted font-semibold">0{index + 1}</span>
                 </div>
                 <h3 className="font-display text-2xl md:text-[1.7rem] leading-snug text-equine-ink">{principle.title}</h3>
                 <p className="mt-3 text-[15px] leading-relaxed text-equine-inkMuted">{principle.body}</p>
@@ -81,7 +81,7 @@ function ShowcaseRow({ eyebrow, title, body, points, children }) {
     <div>
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-12 items-end mb-10">
         <div className="lg:col-span-7">
-          <div className="text-[12px] tracking-[0.2em] uppercase text-equine-lavenderSoft font-medium mb-3">{eyebrow}</div>
+          <div className="text-sm tracking-[0.04em] text-equine-lavenderSoft font-medium mb-3">{eyebrow}</div>
           <h3 className="font-display text-3xl md:text-4xl leading-tight text-white">{title}</h3>
           <p className="mt-4 text-[15px] md:text-base leading-relaxed text-white/70">{body}</p>
         </div>
@@ -100,7 +100,7 @@ function ShowcaseRow({ eyebrow, title, body, points, children }) {
 }
 
 const Caption = ({ children }) => (
-  <figcaption className="mt-3 text-center text-[12.5px] tracking-wide text-white/65">{children}</figcaption>
+  <figcaption className="mt-3 text-center text-sm text-white/75">{children}</figcaption>
 );
 
 export function LandingShowcase() {
@@ -183,7 +183,7 @@ export function LandingFeatures() {
           {FEATURE_GROUPS.map((group) => (
             <div key={group.id} className="rounded-2xl border border-equine-hairline bg-white p-6" data-testid={`landing-feature-${group.id}`}>
               <h3 className="font-display text-xl leading-snug text-equine-ink">{group.title}</h3>
-              <ul className="mt-4 space-y-2.5 text-[13.5px] leading-relaxed text-equine-inkMuted">
+              <ul className="mt-4 space-y-2.5 text-[15px] leading-relaxed text-equine-inkMuted">
                 {group.points.map((point) => (
                   <li key={point} className="flex items-start gap-2">
                     <Check className="w-3.5 h-3.5 mt-1 text-equine-navy flex-shrink-0" aria-hidden="true" />
@@ -204,13 +204,13 @@ export function LandingDifferences() {
     <section className="border-b border-white/10 bg-equine-navyDeep text-white" data-testid="landing-differences">
       <div className="max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-24">
         <div className="max-w-3xl mb-12">
-          <div className={EYEBROW_DARK}>How it is different</div>
+          <div className={EYEBROW_DARK}>How it's different</div>
           <h2 className="es-hero text-4xl md:text-5xl text-white">
             Built for how barns <em className="es-hero-accent">really run</em>.
           </h2>
         </div>
         <div className="overflow-hidden rounded-2xl border border-white/10 bg-white/[0.04]">
-          <div className="hidden md:grid grid-cols-2 border-b border-white/10 text-[11px] tracking-[0.2em] uppercase text-white/65">
+          <div className="hidden md:grid grid-cols-2 border-b border-white/10 text-sm tracking-[0.04em] text-white/75">
             <div className="p-5">What usually happens</div>
             <div className="p-5 border-l border-white/10 text-equine-lavenderSoft">With <span className="normal-case">EquineSync</span></div>
           </div>

@@ -35,7 +35,7 @@ export function RoleCapture({ captureKey, frame, caption, eager = false }) {
     <figure className="m-0">
       <Frame {...capture} eager={eager} />
       {caption && (
-        <figcaption className="mt-3 text-center text-[12.5px] tracking-wide text-white/65">{caption}</figcaption>
+        <figcaption className="mt-3 text-center text-sm text-white/75">{caption}</figcaption>
       )}
     </figure>
   );
@@ -80,7 +80,7 @@ export function RoleSwitcher() {
     >
       <div className="max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-24">
         <div className="max-w-3xl mb-10">
-          <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4">See it for your role</div>
+          <div className="text-sm tracking-[0.04em] text-equine-lavenderSoft font-medium mb-4">See it for your role</div>
           <h2 className="es-hero text-4xl md:text-5xl text-white">
             Whatever your part in a horse's care, <em className="es-hero-accent">see it working</em>.
           </h2>
@@ -110,7 +110,7 @@ export function RoleSwitcher() {
                 data-role={id}
                 onClick={() => setActive(id)}
                 onKeyDown={onKeyDown}
-                className={`tap-44 rounded-full px-5 text-[13.5px] tracking-wide font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-lavenderSoft ${
+                className={`tap-44 rounded-full px-5 text-[15px] font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-lavenderSoft ${
                   selected
                     ? "bg-equine-lavenderSoft text-equine-navyDeep"
                     : "border border-white/20 text-white/80 hover:text-white hover:border-equine-lavenderSoft/60"
@@ -147,7 +147,7 @@ function RolePanel({ role, hidden }) {
     >
       <div className={`grid grid-cols-1 gap-10 items-center ${capture ? "lg:grid-cols-12" : ""}`}>
         <div className={capture ? "lg:col-span-5" : "max-w-3xl"}>
-          <div className="text-[12px] tracking-[0.2em] uppercase text-equine-lavenderSoft font-medium mb-3">For {role.who.toLowerCase()}</div>
+          <div className="text-sm tracking-[0.04em] text-equine-lavenderSoft font-medium mb-3">For {role.who.toLowerCase()}</div>
           <h3 className="font-display text-3xl md:text-4xl leading-tight text-white">{switcher.title}</h3>
           <ul className="mt-6 space-y-3 text-[15px] text-white/80">
             {switcher.points.map((point) => (
@@ -161,7 +161,7 @@ function RolePanel({ role, hidden }) {
             {role.page && (
               <Link
                 to={role.path}
-                className="group inline-flex items-center gap-2 rounded-full bg-white px-6 py-3 text-[13.5px] font-medium tracking-wide text-equine-navyDeep hover:bg-equine-lavenderSoft transition-colors"
+                className="group inline-flex items-center gap-2 rounded-full bg-white px-6 py-3 text-[15px] font-medium text-equine-navyDeep hover:bg-equine-lavenderSoft transition-colors"
                 data-testid={`role-page-link-${role.id}`}
               >
                 See everything for {role.tab.toLowerCase()}
@@ -170,7 +170,7 @@ function RolePanel({ role, hidden }) {
             )}
             <Link
               to={role.signup}
-              className="rounded-full border border-white/25 px-6 py-3 text-[13.5px] tracking-wide text-white hover:border-equine-lavenderSoft/60 hover:text-equine-lavenderSoft transition-colors"
+              className="rounded-full border border-white/25 px-6 py-3 text-[15px] text-white hover:border-equine-lavenderSoft/60 hover:text-equine-lavenderSoft transition-colors"
               data-testid={`role-join-${role.id}`}
             >
               {role.join}
@@ -207,7 +207,7 @@ export function RoleRow({ row }) {
     <div data-testid={`role-row-${row.id}`}>
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-12 items-end mb-10">
         <div className="lg:col-span-7">
-          <div className="text-[12px] tracking-[0.2em] uppercase text-equine-lavenderSoft font-medium mb-3">{row.eyebrow}</div>
+          <div className="text-sm tracking-[0.04em] text-equine-lavenderSoft font-medium mb-3">{row.eyebrow}</div>
           {/* A section of the role page, so a level-2 heading under the page's h1. */}
           <h2 className="font-display text-3xl md:text-4xl leading-tight text-white">{row.title}</h2>
           <p className="mt-4 text-[15px] md:text-base leading-relaxed text-white/70">{row.body}</p>
