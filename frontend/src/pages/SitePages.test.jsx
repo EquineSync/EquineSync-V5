@@ -4,11 +4,10 @@ import { MemoryRouter } from "react-router-dom";
 import OurStory from "./OurStory";
 import { HowItWorksPage, JoinPage, PricingPage } from "./SitePages";
 import { FOUNDER_STORY } from "../lib/landingContent";
+import { api } from "../lib/api";
 
 jest.mock("../components/Logo", () => ({ Logo: () => <span>EquineSync</span> }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
-// eslint-disable-next-line import/first
-import { api } from "../lib/api";
 
 const page = (node, at = "/") => render(<MemoryRouter initialEntries={[at]}>{node}</MemoryRouter>);
 
