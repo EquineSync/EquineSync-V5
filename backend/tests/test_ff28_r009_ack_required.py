@@ -582,6 +582,10 @@ def test_the_author_is_never_asked_to_acknowledge_their_own_message(on):
         assert sent.status_code == 200, sent.text
         mid = sent.json()["id"]
         await as_participant(db, seed, "trainer-1")
+        # Even with a record saying the author was asked (none is ever written for the sender: record_send skips them).
+        from core.message_outcomes import COLLECTION, outcome_key
+        await db[COLLECTION].insert_one({"_id": outcome_key(mid, "trainer-1"), "message_id": mid, "barn_id": "barn-1",
+                                         "recipient_user_id": "trainer-1", "acknowledge_offered": True})
         own = await conversation(as_("trainer-1"), mid)
         assert own["capabilities"]["acknowledge"] is False
         assert "acknowledgment" not in own["messages"][0]
