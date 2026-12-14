@@ -1,0 +1,263 @@
+"""FF-30-R009 PR A (COMMS_FEATURES=agreement_amendments): a signed agreement is changed only through an amendment.
+
+Barn management proposes a newer stored text of the same agreement, with the date it would take effect and a plain
+statement of what changes. The signer approves or declines it against the exact terms they were shown (QR-103,
+core/agreement_lifecycle.py): a pending or declined proposal never touches the signed agreement. An approval makes a
+new draft request for signature, linked to the one it amends; nothing is sent until staff send it. Billing never reads
+an amendment.
+
+Real Mongo; DocuSign HTTP is faked (see test_docusign_sending.py)."""
+import asyncio
+import uuid
+from datetime import date, timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from core import agreement_texts as texts
+from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION as REQUESTS
+from core.mongo import mongo_client_kwargs
+from test_docusign_sending import AGREEMENT, BARN, MANAGER, ds, request_row, user  # noqa: F401
+
+ON = "docusign_send,agreement_amendments"
+NEWER = "Boarding agreement\n1. Board is due on the 5th.\n2. Turnout as posted.\n"
+EFFECTS = "Board moves from the 1st to the 5th of each month. Nothing else changes."
+LATER = (date.today() + timedelta(days=10)).isoformat()
+
+
+@pytest.fixture
+def amend(mongo_url, _require_mongo, ds, monkeypatch):  # noqa: F811
+    """Runs ``scenario(db, as_)`` with req-1 sent to the adult "owner" and signed, and version 2 of its text stored.
+    ``as_(uid)`` is an HTTP client acting as that person, over the sending, documents and amendment routes."""
+    from motor.motor_asyncio import AsyncIOMotorClient
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    def run(scenario, *, signed=True):
+        async def go():
+            client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000, **mongo_client_kwargs(mongo_url))
+            db = client["es_amendments_test_" + uuid.uuid4().hex]
+            texts._indexed.discard(db.name)
+            clients = []
+
+            async def as_(uid):
+                from routes.agreement_amendments import build_router as amendments
+                from routes.document_signatures import build_router as documents
+                from routes.docusign_sending import build_router as sending
+                person = await db.users.find_one({"id": uid}, {"_id": 0})
+                app = FastAPI()
+                for build in (sending, amendments):
+                    app.include_router(build(db=db, get_current_user=lambda: person), prefix="/api")
+                app.include_router(documents(get_current_user=lambda: person, db=db, include_webhook=False), prefix="/api")
+                api = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
+                clients.append(api)
+                return api
+            try:
+                await texts.ensure_indexes(db)
+                await db.users.insert_many([dict(MANAGER, account_status="active"), user("owner"), user("other"),
+                                            user("groom", role="groom")])
+                await db.document_templates.insert_one({"id": "tpl-1", "barn_id": BARN, "version": 1, "status": "active",
+                                                        "document_type": "boarding_facility_services_agreement",
+                                                        "display_name": "Boarding agreement", "provider_template_id": None})
+                template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+                await texts.add_version(db, template=template, text=AGREEMENT, created_by="mgr", expected_latest_version=0)
+                await db[REQUESTS].insert_one(request_row())
+                sent = await (await as_("mgr")).post("/api/document-signatures/requests/req-1/docusign-send", json={})
+                assert sent.status_code == 200, sent.text
+                if signed:
+                    await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"status": "completed", "local_status": "completed"}})
+                await texts.add_version(db, template=template, text=NEWER, created_by="mgr", expected_latest_version=1)
+                await scenario(db, as_)
+            finally:
+                for api in clients:
+                    await api.aclose()
+                await client.drop_database(db.name)
+                client.close()
+        asyncio.run(go())
+    return run
+
+
+async def newer(db):
+    return await db[texts.COLLECTION].find_one({"template_id": "tpl-1", "version": 2}, {"_id": 0})
+
+
+async def propose(as_, db, who="mgr", **over):
+    v2 = await newer(db)
+    body = {"text_version_id": v2["id"], "text_sha256": v2["sha256"], "effective_from": LATER, "effects": EFFECTS, **over}
+    return await (await as_(who)).post("/api/document-signatures/requests/req-1/amendments", json=body)
+
+
+SIGNER = "/api/owner-portal/documents/req-1/amendment"
+
+
+def test_a_proposal_shows_the_signer_both_texts_and_never_touches_the_signed_agreement(amend):
+    async def scenario(db, as_):
+        signed = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        r = await propose(as_, db)
+        assert r.status_code == 200, r.text
+        assert r.json()["pending"]["number"] == 2 and r.json()["pending"]["effective_from"] == LATER
+        shown = await (await as_("owner")).get(SIGNER)
+        assert shown.status_code == 200, shown.text
+        body = shown.json()
+        assert body["before"]["text"] == AGREEMENT and body["before"]["version"] == 1
+        assert body["after"]["text"] == NEWER and body["after"]["version"] == 2
+        assert body["effects"] == EFFECTS and body["effective_from"] == LATER and body["terms_hash"]
+        assert {"removed": "1. Board is due on the 1st.", "added": "1. Board is due on the 5th."} in body["changed_lines"]
+        # A pending proposal never overwrites the signed agreement (QR-103).
+        assert await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0}) == signed
+        assert await db[REQUESTS].count_documents({}) == 1
+    amend(scenario)
+
+
+def test_approval_makes_a_new_draft_for_signature_linked_to_the_agreement_it_amends(amend, ds):  # noqa: F811
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        owner = await as_("owner")
+        shown = (await owner.get(SIGNER)).json()
+        r = await owner.post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": shown["terms_hash"]})
+        assert r.status_code == 200, r.text
+        new = await db[REQUESTS].find_one({"amends_request_id": "req-1"}, {"_id": 0})
+        assert new and new["id"] == r.json()["new_request_id"]
+        assert new["status"] == new["local_status"] == "draft" and new["provider_envelope_id"] is None
+        assert (new["template_id"], new["subject_user_id"], new["barn_id"]) == ("tpl-1", "owner", BARN)
+        assert new["amendment"] == {"agreement_id": r.json()["agreement_id"], "number": 2,
+                                    "text_version_id": (await newer(db))["id"], "effective_from": LATER}
+        signed = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert signed["local_status"] == "completed" and "amends_request_id" not in signed
+        # Nothing was sent: staff send the new request as any other.
+        assert len(ds.created) == 1 and new.get("docusign_send") is None
+        # Decided once.
+        again = await owner.post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": shown["terms_hash"]})
+        assert again.status_code == 409 and await db[REQUESTS].count_documents({"amends_request_id": "req-1"}) == 1
+    amend(scenario)
+
+
+def test_a_decline_or_a_withdrawal_leaves_the_signed_agreement_as_it_stands(amend):
+    async def scenario(db, as_):
+        owner = await as_("owner")
+        assert (await propose(as_, db)).status_code == 200
+        shown = (await owner.get(SIGNER)).json()
+        assert (await owner.post(f"{SIGNER}/2/decision", json={"accept": False, "terms_hash": shown["terms_hash"]})).status_code == 200
+        assert (await owner.get(SIGNER)).status_code == 404   # nothing waits for them now
+        assert (await propose(as_, db)).status_code == 200    # a declined proposal doesn't block another
+        withdrawn = await (await as_("mgr")).post("/api/document-signatures/requests/req-1/amendments/3/withdraw")
+        assert withdrawn.status_code == 200, withdrawn.text
+        assert await db[REQUESTS].count_documents({}) == 1
+        record = (await (await as_("mgr")).get("/api/document-signatures/requests/req-1/amendments")).json()
+        assert [v["status"] for v in record["versions"]] == ["accepted", "declined", "withdrawn"]
+    amend(scenario)
+
+
+def test_the_signer_decides_against_the_exact_terms_they_were_shown(amend):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        r = await (await as_("owner")).post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": "0" * 64})
+        assert r.status_code == 409 and await db[REQUESTS].count_documents({}) == 1
+    amend(scenario)
+
+
+def test_only_barn_management_proposes_and_only_the_signer_decides(amend):
+    async def scenario(db, as_):
+        assert (await propose(as_, db, who="groom")).status_code == 403
+        assert (await propose(as_, db, who="owner")).status_code == 403
+        assert (await propose(as_, db)).status_code == 200
+        shown = (await (await as_("owner")).get(SIGNER)).json()
+        assert (await (await as_("other")).get(SIGNER)).status_code == 404
+        decide = {"accept": True, "terms_hash": shown["terms_hash"]}
+        assert (await (await as_("other")).post(f"{SIGNER}/2/decision", json=decide)).status_code == 404
+        assert (await (await as_("mgr")).post(f"{SIGNER}/2/decision", json=decide)).status_code in (403, 404)
+        assert await db[REQUESTS].count_documents({}) == 1
+    amend(scenario)
+
+
+@pytest.mark.parametrize("change, why", [
+    ({"effects": "  "}, 422),                 # what changes must be said
+    ({"effects": "x" * 2001}, 422),
+    ({"effective_from": (date.today() - timedelta(days=1)).isoformat()}, 422),
+    ({"text_sha256": "0" * 64}, 409),         # not the text reviewed
+    ({"text_version_id": "nope"}, 404),
+])
+def test_a_proposal_names_a_stored_newer_text_a_date_to_come_and_what_changes(amend, change, why):
+    async def scenario(db, as_):
+        r = await propose(as_, db, **change)
+        assert r.status_code == why, r.text
+        assert await db["agreement_amendments"].count_documents({"versions.1": {"$exists": True}}) == 0
+    amend(scenario)
+
+
+def test_the_text_signed_cannot_be_proposed_as_its_own_change(amend):
+    async def scenario(db, as_):
+        v1 = await db[texts.COLLECTION].find_one({"template_id": "tpl-1", "version": 1}, {"_id": 0})
+        r = await propose(as_, db, text_version_id=v1["id"], text_sha256=v1["sha256"])
+        assert r.status_code == 409, r.text
+    amend(scenario)
+
+
+def test_one_proposal_waits_at_a_time_and_an_amended_agreement_is_amended_through_its_newest(amend):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        assert (await propose(as_, db)).status_code == 409
+        owner = await as_("owner")
+        shown = (await owner.get(SIGNER)).json()
+        assert (await owner.post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": shown["terms_hash"]})).status_code == 200
+        again = await propose(as_, db)
+        assert again.status_code == 409 and "newest" in again.text
+    amend(scenario)
+
+
+def test_only_a_signed_agreement_can_be_amended(amend):
+    async def scenario(db, as_):
+        r = await propose(as_, db)
+        assert r.status_code == 409 and "signed" in r.text
+    amend(scenario, signed=False)
+
+
+def test_switched_off_every_amendment_route_answers_404(amend, monkeypatch):
+    async def scenario(db, as_):
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
+        mgr, owner = await as_("mgr"), await as_("owner")
+        assert (await propose(as_, db)).status_code == 404
+        assert (await mgr.get("/api/document-signatures/requests/req-1/amendments")).status_code == 404
+        assert (await mgr.post("/api/document-signatures/requests/req-1/amendments/2/withdraw")).status_code == 404
+        assert (await owner.get(SIGNER)).status_code == 404
+        assert (await owner.post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": "x"})).status_code == 404
+        assert await db["agreement_amendments"].count_documents({}) == 0
+    amend(scenario)
+
+
+def test_no_billing_invoice_or_finance_code_reads_an_amendment():
+    """Only the governing, signed agreement may ever reach billing (QR-103): no billing, invoice, payment or finance
+    module names the amendments collection or module."""
+    root = Path(__file__).resolve().parents[1]
+    words = ("billing", "invoice", "payment", "payout", "finance", "financial", "charge", "dunning", "subscription")
+    readers = [p for d in ("core", "routes") for p in (root / d).rglob("*.py")
+               if any(w in p.name.lower() for w in words)]
+    assert len(readers) > 10   # the scan reaches the billing code at all
+    for path in readers:
+        source = path.read_text(encoding="utf-8")
+        assert "agreement_amendments" not in source, path
+
+
+def test_staff_send_the_approved_draft_as_any_other_and_it_carries_the_text_approved(amend, ds):  # noqa: F811
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        owner = await as_("owner")
+        shown = (await owner.get(SIGNER)).json()
+        new_id = (await owner.post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": shown["terms_hash"]})).json()["new_request_id"]
+        v2 = await newer(db)
+        sent = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                             json={"agreement_text_version_id": v2["id"], "agreement_text_sha256": v2["sha256"]})
+        assert sent.status_code == 200, sent.text
+        assert len(ds.created) == 2
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["docusign_send"]["sent"]["text"]["version"] == 2
+    amend(scenario)
+
+
+def test_a_minors_agreement_is_not_amended_here(amend):
+    async def scenario(db, as_):
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"minor_status": "minor"}})
+        r = await propose(as_, db)
+        assert r.status_code == 422 and "minor" in r.text
+        assert await db["agreement_amendments"].count_documents({}) == 0
+    amend(scenario)
