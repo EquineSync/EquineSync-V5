@@ -914,7 +914,9 @@ async def run_retention_job(
 
     soft: Dict[str, Any] = {"cutoff": soft_cutoff, "collections": {}}
     for name in SOFT_DELETE_COLLECTIONS:
-        query: Dict[str, Any] = {"archived_at": {"$lte": soft_cutoff}, **SOFT_DELETE_FILTERS.get(name, {})}
+        query: Dict[str, Any] = {"archived_at": {"$lte": soft_cutoff}}
+        if name in SOFT_DELETE_FILTERS:
+            query = {"$and": [query, SOFT_DELETE_FILTERS[name]]}
         if name in CLINICAL_RECORD_COLLECTIONS:
             # Clinical rows wait for their own seven-year window below.
             query = {"$and": [query, {"$nor": [CLINICAL_RECORD_COLLECTIONS[name][1]]}]}
