@@ -432,8 +432,8 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
   // lost may still have been recorded: the read says so by the case's version. Typed text, Cancel and the buttons
   // that open a form stay available.
   const held = Boolean(notice?.onceRead);
-  // "Read the case again" is busy only for the hold it was pressed for, named by that notice's stamp (null: no read
-  // out). A later hold has a later stamp, which a read still out from before cannot lift, so the later hold offers its
+  // "Read the case again" is busy only for the hold it was pressed for, named by that notice's stamp (null: the
+  // button is not busy). A later hold has a later stamp, which a read still out from before cannot lift, so the later hold offers its
   // own read; and the earlier read, landing, leaves the later one's busy state alone.
   const reading = useRef(null);
   const [readingFor, setReadingFor] = useState(null);
@@ -472,8 +472,8 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
         // The case moved, the server no longer finds it for this reader (404), the answer was lost, or an error came
         // back in its place: the server's own read is what is true now, and that read's answer decides the words. A
         // case that left the list (GONE: the read was answered 404, so this reader is no party to it) has no row to
-        // say anything under. The stamp is taken now, before the read: a list read sent from here on reads the case
-        // as it stands after this answer.
+        // say anything under. The stamp is taken now, before the read: a read sent from here on, of the list or of
+        // this case, reads the case as it stands after this answer.
         const since = disputes.stamp();
         const fresh = await disputes.refresh(row.id);
         if (current() && fresh !== GONE) {

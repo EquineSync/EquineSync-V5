@@ -1,6 +1,7 @@
 // FF-27-R008, provider side: after a 409 the case is read again, and that read's own answer decides what is said
 // (DisputeCaseView.run, useDisputes.refresh). The provider's section always offers "Read the list again", so a list
-// read can be out while a step is refused: only a list read sent after the notice was set speaks for its case.
+// read can be out while a step is refused: only a read sent after the notice's stamp, of the list or of the case,
+// speaks for its case.
 // On the real page (ProviderInvoices) with the real context hook. The refusal is core/dispute_cases._act's status
 // check, in its own words: the step no longer applies to the case as the server has it.
 import React from "react";
