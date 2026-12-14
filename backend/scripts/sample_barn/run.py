@@ -318,10 +318,9 @@ class KeptNotEmpty(RuntimeError):
                        "again from new barn makers.")
         others = sorted({name for counts in self.held.values() for name in counts if name != ACCOUNTS})
         if others:
-            out.append(f"Under {', '.join(others)}: rows that name a kept barn, in a collection the removal does not "
-                       "sweep. A collection joins the sweep only with a test of the seed's own. Until then, run "
-                       "teardown --all to start again from new barn makers; those rows stay, naming a barn that is "
-                       "gone.")
+            out.append(f"Under {', '.join(others)}: rows that name a kept barn and that the removal does not take. A "
+                       "collection joins the sweep only with a test of the seed's own. Until then, run teardown --all "
+                       "to start again from new barn makers; those rows stay, naming a barn that is gone.")
         out.append(f"The rest of the previous sample barn was removed first: {sum(self.removed.values())} rows.")
         whose = "the previous sample barn"
         return (out + swept_lines(self.swept, whose) + kept_lines(self.kept) + left_lines(self.left, whose)

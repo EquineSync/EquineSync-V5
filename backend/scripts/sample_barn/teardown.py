@@ -72,9 +72,10 @@ AUDIT = kept.AUDIT
 #: makes them from the seed's schedules) and their events, completions and missed-care records, its messages and
 #: their outcomes, the notices that name it, and the setup progress a read stores for it. A barn maker joined their
 #: barn by no invitation, so their first read of ``GET /onboarding/progress`` (the dashboard makes it) stores one
-#: without the tag; it is the one row of a kept barn that a capture's reads store (measured on every read route the
-#: app has, as each sample person). Never a barn, a plan or a comp, an account or an audit row. The store of staff
-#: notes is not among them: only the app's own two routes for it touch it.
+#: without the tag. Every read route the app has, made once as each sample person outside the tagging, stored no
+#: other row that ``holds`` counts (their audit rows name the barn too, and ``holds`` leaves the audit trail out);
+#: the seed test's capture makes the reads behind the screens. Never a barn, a plan or a comp, an account or an
+#: audit row. The store of staff notes is not among them: only the app's own two routes for it touch it.
 SWEPT = ("account_memberships", "care_misses", "facility_locations", "horses", "invitation_destination_claims",
          "invites", "locations", "message_recipient_outcomes", "messages", "notifications", "onboarding_progress",
          "stall_assignments", "task_completions", "task_events", "tasks")

@@ -672,14 +672,14 @@ def test_teardown_all_removes_the_kept_rows_and_leaves_every_plan_comp_and_audit
 def test_the_plan_mirrors_a_comp_writes_for_a_makers_own_workspace_go_when_the_barn_is_made(gated):
     """A barn plan comped on a barn maker's own workspace writes that workspace's plan mirrors, keyed by its id. The
     barn's creation moves the plan onto the barn, and the app derives the workspace's mirrors again from the plan
-    the workspace still holds: it holds none, so they go (``core/barn_plan._refresh_mirrors``). None is left for the
-    plans report of ``teardown --all`` to count, by the sample barns' ids or by the workspaces'."""
+    the workspace still holds: it holds none, so they go (``core/barn_plan._refresh_mirrors``). None is left after
+    ``teardown --all`` either. The plans report counts these two collections by the sample barns' ids only, so a
+    workspace's mirror would not be counted there; none survives to be missed."""
     runs = gated.runs
     one, none = dict.fromkeys(kept.PLAN_ROWS, 1), dict.fromkeys(kept.PLAN_ROWS, 0)
     assert runs.mirrors_comped == {"first": one, "second": one}
     assert runs.mirrors_made == {"first": none, "second": none}
     assert runs.mirrors_after_all == none
-    assert not set(kept.PLAN_ROWS) & set(runs.everything["plans"])
 
 
 def test_no_credential_appears_in_a_report_or_in_the_log(gated):

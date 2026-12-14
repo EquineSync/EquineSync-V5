@@ -760,19 +760,23 @@ def test_a_second_run_sweeps_the_servers_task_from_the_kept_barn_and_counts_the_
     them; the row that names another barn is not counted. (The capture's rows are swept and counted with them; see
     the next test.)"""
     assert seeded.first.left_first == {} and seeded.first.swept_first == {}
-    swept, left = dict(seeded.second.swept_first), dict(seeded.second.left_first)
-    assert swept.pop("tasks") == 1
+    # Swept: the server's task; the makers' setup progress the capture stored; and the capture's sessions of every
+    # account the refresh removed, one each: everyone who signs in but the two makers.
+    makers = len(seeded.after_first.makers)
+    others = len(seeded.cast.sign_ins()) - makers
+    sessions = [row for row in seeded.after_first.captured[teardown.SESSIONS]
+                if row["user_id"] not in seeded.after_first.makers]
+    assert len(sessions) == others
+    assert seeded.second.swept_first == {"tasks": 1, "onboarding_progress": makers, teardown.SESSIONS: others}
+    left = dict(seeded.second.left_first)
     assert left.pop(SERVER_ROWS) == 1
-    capture = seeded.after_first.capture_counted
-    assert left == capture, "nothing else is counted: not the row that names another barn"
+    assert left == seeded.after_first.capture_counted, "nothing else is counted: not the row that names another barn"
     lines = seeded.second.lines()
     said = [line for line in lines if "the previous sample barn or one of its accounts" in line]
     assert len(said) == 2
-    total = seeded.second.swept_first
-    assert said[0].endswith(f"removed with it: {sum(total.values())} in {len(total)} collections.")
-    assert "  tasks: 1" in lines
-    total = seeded.second.left_first
-    assert said[1].endswith(f"not removed: {sum(total.values())} in {len(total)} collections.")
+    assert said[0].endswith(f"removed with it: {1 + makers + others} in 3 collections.")
+    assert "  tasks: 1" in lines and f"  onboarding_progress: {makers}" in lines
+    assert said[1].endswith(f"not removed: {1 + sum(left.values())} in {1 + len(left)} collections.")
     assert f"  {SERVER_ROWS}: 1" in lines
 
 
@@ -786,11 +790,10 @@ def test_a_captures_own_reads_leave_the_kept_barns_rows_the_refresh_sweeps_and_t
     sweeps the makers' rows, and the check before the fill finds each kept barn holding nothing."""
     first = seeded.after_first
     assert first.capture_problems == [], "the capture made every read the check makes, and each answered"
-    # Those whose home is the dashboard opened it, and the app answered its summary and its setup progress.
+    # Those whose home is the dashboard opened it, and the app answered every read the page makes.
     homes = {role for role, reads in screens.HOMES.items() if any(read.path == DASHBOARD_PAGE[0] for read in reads)}
-    opened = [codes[:2] for person in seeded.cast.sign_ins() if person.role in homes
-              for codes in [first.dashboard[person.key]]]
-    assert opened and all(codes == [200, 200] for codes in opened)
+    opened = [first.dashboard[person.key] for person in seeded.cast.sign_ins() if person.role in homes]
+    assert opened and all(codes == [200] * len(DASHBOARD_PAGE) for codes in opened), opened
     makers = first.makers
     assert len(makers) == len(people.MAKERS)
     barns = set(first.barns)
