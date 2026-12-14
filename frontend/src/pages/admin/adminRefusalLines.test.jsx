@@ -238,3 +238,21 @@ describe("Billing admin, the reads behind the overview", () => {
     expect(drawn()).not.toMatch(/\[object Object\]|value_error/);
   });
 });
+
+// The dashboard's activity feed is one of the reads refused when its access row cannot be saved. The page
+// around it answers, so the feed's own line is the one drawn: the read's words, the fallback, or the string.
+test.each([
+  [AUDIT_REFUSAL, 503, READ_NOT_SHOWN],
+  [VALIDATION_LIST, 422, "Could not load activity feed."],
+  ["Platform admin role required.", 403, "Platform admin role required."],
+])("Dashboard, the activity feed: a refusal is drawn in the feed as a line (%#)", async (detail, status, line) => {
+  serve({
+    "/admin/portal/me": { platform_role: "platform_admin", sections: [] },
+    "/admin/portal/kpis": {},
+    "/admin/portal/subscription-health": {},
+  }, detail, status);
+  show(<AdminDashboard />);
+  expect(await screen.findByTestId("admin-activity-error")).toHaveTextContent(line);
+  expect(screen.queryByTestId("admin-dashboard-error")).toBeNull();
+  expect(drawn()).not.toMatch(/\[object Object\]|not performed|value_error/);
+});

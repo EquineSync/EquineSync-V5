@@ -95,6 +95,14 @@ class DocumentTemplateCreate(BaseModel):
     status: str = "draft"
 
 
+class AcknowledgementDecision(BaseModel):
+    """FF-30-R002 PR B: accept or refuse, naming the text version and hash read."""
+    decision: str
+    version_id: str
+    sha256: str
+    reason: Optional[str] = None
+
+
 class DocumentRequestCreate(BaseModel):
     template_id: str
     boarding_term: Optional[Dict[str, Any]] = None
@@ -143,7 +151,13 @@ def _manager_request_row(doc: Dict[str, Any]) -> Dict[str, Any]:
     """Barn management's list row. FF-30-R006 (behind COMMS_FEATURES=docusign_send): a request sent to each
     guardian also says how many copies went and how many did not (counts, never who), so the rest can be sent."""
     from core import docusign_envelopes, guardian_envelopes  # call time: harnesses stub core modules
+    from core import acknowledgement_receipts
     projected = _projection(doc)
+    if acknowledgement_receipts.enabled():
+        # FF-30-R002 PR B: an in-house acknowledgement offered in the app says where it stands, and its version.
+        acknowledged = acknowledgement_receipts.summary(doc)
+        if acknowledged:
+            projected["acknowledgement"] = acknowledged
     if doc.get("provider") == PROVIDER_DOCUSIGN and doc.get("provider_envelope_id"):
         projected["docusign_envelope_attached"] = True
     summary = guardian_envelopes.copy_summary(doc) if docusign_envelopes.enabled() else None
@@ -503,6 +517,14 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                                                                names=names) for row in barn_requests]
                 documents += [owner_document_contexts.annotate(_owner_form_projection(row), barn=barn)
                               for row in barn_forms]
+        from core import acknowledgement_receipts  # call time: harnesses stub core modules
+        if acknowledgement_receipts.enabled():
+            # FF-30-R002 PR B: an acknowledgement offered to this person in the app, and where it stands.
+            mine = {row["id"]: acknowledgement_receipts.summary(row) for row in request_rows
+                    if str(row.get("subject_user_id") or "") == str(user.get("id") or "")}
+            for doc in documents:
+                if doc["kind"] == "document_request" and mine.get(doc["id"]):
+                    doc["acknowledgement"] = mine[doc["id"]]
         from core import signer_copies  # call time: harnesses stub core modules
         if signer_copies.enabled():
             # FF-30-R013: which requests have a copy this person was sent whose exact text can be read back.
@@ -532,6 +554,56 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             "live_signing_enabled": False,
             "provider_live_activation": "disabled",
         }
+
+    async def _offered_to(request_id: str, barn_id: Optional[str], user: Dict[str, Any]) -> Dict[str, Any]:
+        """FF-30-R002 PR B: a request My Documents shows this person (owner, parent or rider), scoped as sent-text is."""
+        from core import acknowledgement_receipts
+        if not acknowledgement_receipts.enabled():
+            raise HTTPException(status_code=404, detail="Not found")
+        if (user or {}).get("role") not in OWNER_DOCUMENT_ROLES:
+            raise HTTPException(status_code=403, detail="Permission denied")
+        clauses = _owner_document_access_clauses(user)
+        from core import owner_document_contexts
+        scope = await owner_document_contexts.read_barn(database, user, barn_id, OWNER_DOCUMENT_ROLES)
+        doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
+            {"id": request_id, "guardian_envelope_of": {"$exists": False}, "$or": clauses, "barn_id": scope},
+            {"_id": 0},
+        ) if clauses and scope else None
+        if not doc:
+            raise HTTPException(status_code=404, detail="Not found")
+        return doc
+
+    @router.get("/owner-portal/documents/{request_id}/acknowledgement")
+    async def owner_portal_acknowledgement(request_id: str, barn_id: Optional[str] = None,
+                                           user=Depends(get_current_user)):
+        """FF-30-R002 PR B (COMMS_FEATURES=acknowledgement_receipts; 404 while off): the exact text of an
+        acknowledgement offered to this person in the app, hash-checked, and their receipt once they have responded."""
+        from core import acknowledgement_receipts
+        doc = await _offered_to(request_id, barn_id, user)
+        try:
+            return await acknowledgement_receipts.read(database, request=doc, user_id=str(user.get("id") or ""))
+        except acknowledgement_receipts.Refused as refused:
+            raise HTTPException(status_code=refused.status, detail=refused.detail())
+
+    @router.post("/owner-portal/documents/{request_id}/acknowledgement")
+    async def owner_portal_acknowledge(request_id: str, body: AcknowledgementDecision, request: Request,
+                                       barn_id: Optional[str] = None, user=Depends(get_current_user)):
+        """FF-30-R002 PR B (404 while off): accept or refuse an acknowledgement offered to this person, naming the text
+        version and hash they read. One receipt per request, written once; never a legal signature."""
+        from core import acknowledgement_receipts
+        doc = await _offered_to(request_id, barn_id, user)
+        try:
+            answer = await acknowledgement_receipts.decide(
+                database, collection=DOCUMENT_REQUESTS_COLLECTION, request=doc, user=user, decision=body.decision,
+                version_id=body.version_id, sha256=body.sha256, reason=body.reason)
+        except acknowledgement_receipts.Refused as refused:
+            raise HTTPException(status_code=refused.status, detail=refused.detail())
+        await audit.record(action="document_request.acknowledgement_decided", user=user, request=request,
+                           resource_type="document_request", resource_id=doc["id"],
+                           metadata={**audit_safe_document_metadata({**doc, "status": answer["status"],
+                                                                        "local_status": answer["status"]}),
+                                     "decision": body.decision, "version": answer["receipt"]["version"]}, _db=database)
+        return answer
 
     @router.get("/owner-portal/documents/{request_id}/sent-text")
     async def owner_portal_sent_text(request_id: str, barn_id: Optional[str] = None, user=Depends(get_current_user)):
@@ -689,7 +761,9 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             # FF-30-R006 F1c: where each signed copy stands; management may open a kept one.
             from core import signed_copy_readers
             await signed_copy_readers.annotate_staff_rows(database, rows=listed, requests=rows)
+        from core import acknowledgement_receipts
         return {"requests": listed,
+                "acknowledgement_receipts_enabled": acknowledgement_receipts.enabled(),
                 "boarding_agreement_terms_enabled": boarding_agreement_terms.enabled(),
                 "owner_contexts_enabled": owner_document_contexts.enabled()}
 
@@ -835,6 +909,34 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         if (doc.get("status") or "") not in LOCAL_DOCUMENT_REQUEST_STATUSES:
             doc["local_status"] = "provider_attention"
         return _projection(doc)
+
+    @router.post("/document-signatures/requests/{request_id}/acknowledgement-offer")
+    async def offer_acknowledgement(request_id: str, request: Request, user=Depends(get_current_user)):
+        """FF-30-R002 PR B (COMMS_FEATURES=acknowledgement_receipts; 404 while off): barn management offers an in-house
+        acknowledgement in the app, pinned to its template's newest stored text version, and its adult is told."""
+        from core import acknowledgement_receipts
+        if not acknowledgement_receipts.enabled():
+            raise HTTPException(status_code=404, detail="Not found")
+        _require_document_manager(user)
+        doc = await _load_request_or_404(database, user, request_id)
+        # Its template, for the approval gate on a fresh offer: read only while that gate is on, and none found (or none
+        # named) reads as not approved.
+        from core import template_approvals
+        template = None
+        if template_approvals.enabled() and doc.get("template_id"):
+            template = await database[DOCUMENT_TEMPLATES_COLLECTION].find_one(
+                barn_filter(user, {"id": doc["template_id"]}), {"_id": 0})
+        try:
+            offered = await acknowledgement_receipts.offer(database, collection=DOCUMENT_REQUESTS_COLLECTION,
+                                                           request=doc, user=user, reader_roles=OWNER_DOCUMENT_ROLES,
+                                                           template=template)
+        except acknowledgement_receipts.Refused as refused:
+            raise HTTPException(status_code=refused.status, detail=refused.detail())
+        await audit.record(action="document_request.acknowledgement_offered", user=user, request=request,
+                           resource_type="document_request", resource_id=doc["id"],
+                           metadata={**audit_safe_document_metadata({**doc, "status": "sent", "local_status": "sent"}),
+                                     "version": offered["version"]}, _db=database)
+        return {"request_id": doc["id"], "acknowledgement": {"state": "offered", "version": offered["version"]}}
 
     @router.post("/document-signatures/requests/{request_id}/sandbox-envelope")
     async def create_request_sandbox_envelope(

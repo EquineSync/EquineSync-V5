@@ -139,7 +139,6 @@ class HorseTransferIn(BaseModel):
     transfer_status: Optional[str] = "pending"
 
 
-_HORSE_MANAGER_ROLES = frozenset({"admin", "barn_owner", "barn_manager"})
 TURNOUT_SCHEDULES = ("day", "night")
 _HORSE_EDIT_FIELDS = frozenset({
     "name", "barn_name", "breed", "age", "color", "height_hands", "discipline", "stall", "photo_url",
@@ -236,9 +235,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
 
     def _refuse_merged(horse: Dict[str, Any]) -> None:
         """FF-06-R005: a profile merged into another keeps its record as it was; nothing edits it afterwards."""
-        if horse.get("lifecycle_state") == "merged":
-            raise HTTPException(409, {"code": "horse_merged",
-                                      "message": "This profile was merged into another horse. Edit that horse instead."})
+        from core import horse_profile_writes   # the same refusal require_profile_edit gives, kept in one place
+        horse_profile_writes.refuse_merged_profile(horse)
 
     async def _refuse_unwritten(scope: Dict[str, Any], session=None) -> None:
         """A write that matched no horse: the real reason, read again (lead, 3 Nov, from #1034)."""
@@ -464,14 +462,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # themselves a horse's owner. Now: the barn's managers, a trainer, or the
         # horse's own owner; a named set of descriptive fields; assignments for
         # managers only; ownership only through the transfer flow.
-        role = user.get("role")
-        is_manager = role in _HORSE_MANAGER_ROLES
-        if not (is_manager or role == "trainer"):   # a co-owner stands as an owner (founder C91); a minor's guardian for them (C104)
-            await require_owner_write(db, user, existing, "Only barn management, a trainer or the horse's owner can edit this horse")
-        _refuse_merged(existing)
-        allowed = _HORSE_EDIT_FIELDS | (_HORSE_MANAGER_FIELDS if is_manager else frozenset())
-        # FF-06-R010: request_id and base travel with the edit; they are not fields of the horse.
+        # Who may edit, and never a merged profile: one function, so another write to the profile can ask it (FU-HLC-01).
         from core import horse_profile_writes
+        await horse_profile_writes.require_profile_edit(db, user, existing)
+        allowed = _HORSE_EDIT_FIELDS | (_HORSE_MANAGER_FIELDS if horse_profile_writes.edits_as_manager(user) else frozenset())
+        # FF-06-R010: request_id and base travel with the edit; they are not fields of the horse.
         fields, request_id, base = horse_profile_writes.split_body(body)
         # Phase 4B-1 behaviour kept: barn_id and id are dropped silently, never written.
         updates = {k: v for k, v in fields.items() if k not in ("barn_id", "id")}

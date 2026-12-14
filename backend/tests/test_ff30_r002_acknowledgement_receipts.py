@@ -1,0 +1,626 @@
+"""FF-30-R002 PR B (COMMS_FEATURES=acknowledgement_receipts; #1701 item 18): an in-house acknowledgement (facility
+rules, community programme, onboarding policy) can be accepted or refused in the app, bound to the exact stored text
+version and its hash, with one receipt per request, never claimed as a legal signature.
+
+Management offers the request in the app, which pins the template's newest stored text version to it. The adult it is
+about reads that exact text and accepts or refuses it, echoing the version and hash. A minor's acknowledgement is a
+guardian's (FD-2026-09-09-19) and is not offered here.
+
+Real Mongo through the real routes.
+"""
+import asyncio
+import uuid
+
+import httpx
+import pytest
+from fastapi import FastAPI, Request
+
+from core import agreement_texts as texts
+from core.document_workflows import build_template_contract
+from core.mongo import mongo_client_kwargs
+
+BARN = "barn"
+ON = "acknowledgement_receipts"
+RULES = "Arena rules\n1. Helmets on in the arena.\n2. Close the gate behind you.\n"
+NEWER = RULES + "3. No lunging during lessons.\n"
+PEOPLE = {
+    "mgr": {"id": "mgr", "role": "barn_manager", "barn_id": BARN, "full_name": "Mia Manager", "email": "mia@example.test"},
+    "owner": {"id": "owner", "role": "horse_owner", "barn_id": BARN, "full_name": "Olive Owner", "email": "o@example.test",
+              "minor_status": "adult", "birthdate": "1985-01-01"},
+    "other": {"id": "other", "role": "horse_owner", "barn_id": BARN, "full_name": "Otto Other", "email": "x@example.test",
+              "minor_status": "adult", "birthdate": "1980-01-01"},
+    "coach": {"id": "coach", "role": "trainer", "barn_id": BARN, "full_name": "Cleo Coach", "email": "c@example.test",
+              "minor_status": "adult", "birthdate": "1979-01-01"},
+}
+
+
+@pytest.fixture
+def run(mongo_url, _require_mongo, monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorClient
+    monkeypatch.setenv("AI_FEATURES", "agreement_explanation")
+
+    def go(scenario):
+        async def main():
+            client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000, **mongo_client_kwargs(mongo_url))
+            db = client["es_ff30_r002_test_" + uuid.uuid4().hex]
+            texts._indexed.discard(db.name)
+            try:
+                await texts.ensure_indexes(db)
+                await db.users.insert_many([{**p, "account_status": "active"} for p in PEOPLE.values()])
+                await db.account_memberships.insert_one({"user_id": "owner", "barn_id": BARN, "role": "horse_owner",
+                                                         "membership_status": "active"})
+                await db.document_templates.insert_one({
+                    **build_template_contract("arena_facility_rules_acknowledgement", template_id="tpl-ack",
+                                              barn_id=BARN, status="active"),
+                    "display_name": "Arena rules", "created_at": "2026-12-01T00:00:00Z"})
+                await texts.add_version(db, template=await db.document_templates.find_one({"id": "tpl-ack"}, {"_id": 0}),
+                                        text=RULES, created_by="mgr", expected_latest_version=0)
+
+                async def current(request: Request):
+                    return dict(PEOPLE[request.headers.get("X-As", "mgr")])
+                from routes.document_signatures import build_router
+                app = FastAPI()
+                app.state.quick_add_db = db
+                app.include_router(build_router(get_current_user=current, db=db, include_webhook=False), prefix="/api")
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
+                    await scenario(db, api)
+            finally:
+                await client.drop_database(db.name)
+                client.close()
+        asyncio.run(main())
+    return go
+
+
+def as_(uid):
+    return {"X-As": uid}
+
+
+async def new_request(api, subject="owner"):
+    made = await api.post("/api/document-signatures/requests", headers=as_("mgr"),
+                          json={"template_id": "tpl-ack", "subject_user_id": subject})
+    assert made.status_code == 200, made.text
+    return made.json()["id"]
+
+
+def offer(api, rid, who="mgr"):
+    return api.post(f"/api/document-signatures/requests/{rid}/acknowledgement-offer", headers=as_(who))
+
+
+def read(api, rid, who="owner"):
+    return api.get(f"/api/owner-portal/documents/{rid}/acknowledgement", headers=as_(who))
+
+
+def decide(api, rid, decision, version, who="owner", **extra):
+    return api.post(f"/api/owner-portal/documents/{rid}/acknowledgement", headers=as_(who),
+                    json={"decision": decision, "version_id": version["id"], "sha256": version["sha256"], **extra})
+
+
+async def stored(db):
+    return await texts.latest(db, barn_id=BARN, template_id="tpl-ack")
+
+
+def test_an_offer_pins_the_newest_stored_text_and_tells_the_signer_in_the_app(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        template = await db.document_templates.find_one({"id": "tpl-ack"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER, created_by="mgr", expected_latest_version=1)
+        r = await offer(api, rid)
+        assert r.status_code == 200, r.text
+        version = await stored(db)
+        row = await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        offered = row["acknowledgement"]["offered"]
+        assert (offered["version_id"], offered["version"], offered["sha256"]) == (version["id"], 2, version["sha256"])
+        assert offered["by"] == "mgr" and row["local_status"] == "sent" and row["status"] == "sent"
+        told = await db.notifications.find({"user_id": "owner"}, {"_id": 0}).to_list(None)
+        assert len(told) == 1 and told[0]["event_type"] == "document_request.acknowledgement_offered"
+        # It opens My Documents, in the request's own barn.
+        assert told[0]["link"] == "/owner-documents" and told[0]["barn_id"] == BARN
+        listed = (await api.get("/api/owner-portal/documents", headers=as_("owner"))).json()["documents"]
+        [mine] = [d for d in listed if d["id"] == rid]
+        assert mine["acknowledgement"] == {"state": "offered", "version": 2}
+        logged = await db.audit_log.find_one({"action": "document_request.acknowledgement_offered"}, {"_id": 0})
+        assert logged["metadata"]["status"] == "sent" and logged["metadata"]["version"] == 2
+    run(scenario)
+
+
+def test_the_signer_reads_the_exact_text_offered_even_after_a_newer_version(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await offer(api, rid)
+        offered = await stored(db)
+        template = await db.document_templates.find_one({"id": "tpl-ack"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER, created_by="mgr", expected_latest_version=1)
+        r = await read(api, rid)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert body["text"] == RULES and body["version"] == 1 and body["sha256"] == offered["sha256"]
+        assert body["version_id"] == offered["id"] and body["receipt"] is None
+    run(scenario)
+
+
+def test_accepting_writes_one_receipt_bound_to_the_version_and_never_a_legal_signature(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await offer(api, rid)
+        version = await stored(db)
+        r = await decide(api, rid, "accept", version)
+        assert r.status_code == 200, r.text
+        row = await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        receipt = row["acknowledgement"]["receipt"]
+        assert receipt["decision"] == "accept" and receipt["by"] == "owner"
+        assert (receipt["version_id"], receipt["version"], receipt["sha256"]) == (version["id"], 1, version["sha256"])
+        assert receipt["signature_scope"] == "local_acknowledgement_only"
+        assert receipt["legal_signature_status"] == "not_legal_signature"
+        assert row["local_status"] == "completed" and "signed" not in str(row.get("status"))
+        assert r.json()["receipt"]["decision"] == "accept"
+        # One receipt per instrument: a second decision is refused and the first stands.
+        again = await decide(api, rid, "refuse", version)
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "acknowledgement_already_decided"
+        assert (await db.document_requests.find_one({"id": rid}, {"_id": 0}))["acknowledgement"]["receipt"] == receipt
+        listed = (await api.get("/api/owner-portal/documents", headers=as_("owner"))).json()["documents"]
+        [mine] = [d for d in listed if d["id"] == rid]
+        assert mine["acknowledgement"] == {"state": "accepted", "version": 1}
+        logged = await db.audit_log.find_one({"action": "document_request.acknowledgement_decided"}, {"_id": 0})
+        assert logged["metadata"]["status"] == "completed" and logged["metadata"]["decision"] == "accept"
+    run(scenario)
+
+
+def test_refusing_is_recorded_with_its_reason_and_ends_the_request(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await offer(api, rid)
+        r = await decide(api, rid, "refuse", await stored(db), reason="  I disagree with rule 2.  ")
+        assert r.status_code == 200, r.text
+        row = await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        assert row["acknowledgement"]["receipt"]["decision"] == "refuse"
+        assert row["acknowledgement"]["receipt"]["reason"] == "I disagree with rule 2."
+        assert row["local_status"] == "declined"
+    run(scenario)
+
+
+@pytest.mark.parametrize("change", ["sha256", "version_id"])
+def test_a_decision_on_text_other_than_the_one_offered_is_refused(run, monkeypatch, change):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await offer(api, rid)
+        version = dict(await stored(db))
+        version[{"sha256": "sha256", "version_id": "id"}[change]] = "0" * 64
+        r = await decide(api, rid, "accept", version)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "acknowledgement_text_changed", r.text
+        assert "receipt" not in (await db.document_requests.find_one({"id": rid}, {"_id": 0}))["acknowledgement"]
+    run(scenario)
+
+
+def test_only_the_person_it_was_offered_to_reads_or_decides(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await offer(api, rid)
+        version = await stored(db)
+        # Even someone the request lists as a signer: only the person it is about responds.
+        await db.document_requests.update_one({"id": rid}, {"$set": {"required_signer_user_ids": ["owner", "other"],
+                                                                     "guardian_user_ids": ["other"]}})
+        assert (await read(api, rid, who="other")).status_code == 404
+        assert (await decide(api, rid, "accept", version, who="other")).status_code == 404
+        assert (await decide(api, rid, "accept", version, who="mgr")).status_code == 403
+        assert "receipt" not in (await db.document_requests.find_one({"id": rid}, {"_id": 0}))["acknowledgement"]
+    run(scenario)
+
+
+def test_a_request_not_offered_has_nothing_to_read_or_decide(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        assert (await read(api, rid)).status_code == 404
+        assert (await decide(api, rid, "accept", await stored(db))).status_code == 404
+    run(scenario)
+
+
+def test_an_offer_is_refused_without_stored_text_for_a_minor_for_a_docusign_agreement_or_twice(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        assert (await offer(api, rid)).status_code == 200
+        again = await offer(api, rid)
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "acknowledgement_already_offered"
+
+        await db.document_requests.insert_one({**(await db.document_requests.find_one({"id": rid}, {"_id": 0, "acknowledgement": 0})),
+                                               "id": "minor-1", "minor_status": "minor_13_to_17", "status": "draft",
+                                               "local_status": "draft"})
+        minor = await offer(api, "minor-1")
+        assert minor.status_code == 422 and minor.json()["detail"]["code"] == "guardian_acknowledgement_not_available"
+
+        await db.document_requests.insert_one({**(await db.document_requests.find_one({"id": "minor-1"}, {"_id": 0})),
+                                               "id": "ds-1", "minor_status": "adult", "workflow_kind": "provider_signature"})
+        ds = await offer(api, "ds-1")
+        assert ds.status_code == 422 and ds.json()["detail"]["code"] == "not_an_acknowledgement"
+
+        await db[texts.COLLECTION].delete_many({})
+        await db.document_requests.insert_one({**(await db.document_requests.find_one({"id": "minor-1"}, {"_id": 0})),
+                                               "id": "no-text", "minor_status": "adult"})
+        none = await offer(api, "no-text")
+        assert none.status_code == 422 and none.json()["detail"]["code"] == "acknowledgement_text_required"
+        for refused in ("minor-1", "ds-1", "no-text"):
+            row = await db.document_requests.find_one({"id": refused}, {"_id": 0})
+            assert "acknowledgement" not in row and row["local_status"] == "draft"
+        assert await db.notifications.count_documents({}) == 1
+    run(scenario)
+
+
+def test_only_barn_management_offers(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        assert (await offer(api, rid, who="owner")).status_code == 403
+    run(scenario)
+
+
+def test_the_paperwork_review_reads_an_accepted_acknowledgement_as_done_and_a_refused_one_as_not(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        from core import paperwork_review
+        rid = await new_request(api)
+        await offer(api, rid)
+        await decide(api, rid, "accept", await stored(db))
+        review = await paperwork_review.review(db, barn_id=BARN, subject_user_id="owner")
+        [item] = [i for i in review["items"] if i["document_type"] == "arena_facility_rules_acknowledgement"]
+        assert item["finding"] == "match", item
+
+        rid2 = await new_request(api)
+        await db.document_requests.delete_one({"id": rid})
+        await offer(api, rid2)
+        await decide(api, rid2, "refuse", await stored(db))
+        review = await paperwork_review.review(db, barn_id=BARN, subject_user_id="owner")
+        [item] = [i for i in review["items"] if i["document_type"] == "arena_facility_rules_acknowledgement"]
+        assert item["finding"] == "gap" and item["reason"] == "request_not_completed", item
+    run(scenario)
+
+
+def test_switched_off_the_routes_are_absent_and_the_list_is_as_before(run, monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        assert (await offer(api, rid)).status_code == 404
+        assert (await read(api, rid)).status_code == 404
+        assert (await decide(api, rid, "accept", await stored(db))).status_code == 404
+        listed = (await api.get("/api/owner-portal/documents", headers=as_("owner"))).json()["documents"]
+        assert all("acknowledgement" not in d for d in listed)
+        managed = (await api.get("/api/document-signatures/requests", headers=as_("mgr"))).json()
+        assert "acknowledgement_receipts_enabled" not in managed or managed["acknowledgement_receipts_enabled"] is False
+        assert all("acknowledgement" not in r for r in managed["requests"])
+    run(scenario)
+
+
+def test_an_offer_needs_someone_who_can_open_my_documents(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api, subject="coach")
+        r = await offer(api, rid)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "acknowledgement_reader_not_available", r.text
+        row = await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        assert "acknowledgement" not in row and row["local_status"] == "draft"
+        assert await db.notifications.count_documents({}) == 0
+    run(scenario)
+
+
+def test_an_adult_without_an_account_is_told_so_not_that_a_guardian_answers(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await db.document_requests.update_one({"id": rid}, {"$set": {"subject_user_id": None}})
+        r = await offer(api, rid)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "acknowledgement_account_required", r.text
+    run(scenario)
+
+
+def test_the_age_is_read_again_so_someone_who_now_reads_as_a_minor_is_never_offered_or_answers(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)                                             # made while they read as an adult
+        version = await stored(db)
+        await db.users.update_one({"id": "owner"}, {"$set": {"minor_status": "minor_13_to_17", "birthdate": "2011-05-01"}})
+        r = await offer(api, rid)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "guardian_acknowledgement_not_available", r.text
+        # Offered while an adult, then reading as a minor: no answer is taken.
+        await db.users.update_one({"id": "owner"}, {"$set": {"minor_status": "adult", "birthdate": "1985-01-01"}})
+        assert (await offer(api, rid)).status_code == 200
+        await db.users.update_one({"id": "owner"}, {"$set": {"minor_status": "minor_13_to_17", "birthdate": "2011-05-01"}})
+        r = await decide(api, rid, "accept", version)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "guardian_acknowledgement_not_available", r.text
+        assert "receipt" not in (await db.document_requests.find_one({"id": rid}, {"_id": 0}))["acknowledgement"]
+    run(scenario)
+
+
+def test_the_single_request_read_never_shows_the_receipt_or_who_answered(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await offer(api, rid)
+        await decide(api, rid, "refuse", await stored(db), reason="Private reason")
+        one = (await api.get(f"/api/document-signatures/requests/{rid}", headers=as_("mgr"))).json()
+        assert "acknowledgement" not in one and "Private reason" not in str(one)
+        listed = (await api.get("/api/document-signatures/requests", headers=as_("mgr"))).json()["requests"]
+        [row] = [r for r in listed if r["id"] == rid]
+        assert row["acknowledgement"] == {"state": "refused", "version": 1} and "Private reason" not in str(row)
+    run(scenario)
+
+
+def test_with_stored_agreement_text_switched_off_it_reads_as_off(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        monkeypatch.delenv("AI_FEATURES", raising=False)                        # text can't be stored or offered
+        assert (await offer(api, rid)).status_code == 404
+        managed = (await api.get("/api/document-signatures/requests", headers=as_("mgr"))).json()
+        assert managed["acknowledgement_receipts_enabled"] is False
+    run(scenario)
+
+
+async def member_elsewhere(db, uid, *, home_role, home_barn, role_here=None):
+    """Someone whose home barn is another one, with (or without) a facility membership in this barn."""
+    await db.users.insert_one({"id": uid, "role": home_role, "barn_id": home_barn, "full_name": uid.title(),
+                               "email": f"{uid}@example.test", "minor_status": "adult", "birthdate": "1980-01-01",
+                               "account_status": "active"})
+    if role_here:
+        await db.account_memberships.insert_one({"user_id": uid, "barn_id": BARN, "role": role_here,
+                                                 "membership_status": "active", "account_type": "facility"})
+
+
+@pytest.mark.parametrize("uid, home_role, role_here, offered", [
+    ("alice", "horse_owner", "trainer", False),     # an owner at home, but a trainer here: can't open My Documents here
+    ("bob", "trainer", "rider", True),              # a trainer at home, but a rider here: answers it here
+    ("zed", "horse_owner", None, False),            # not a member of this barn at all
+])
+def test_an_offer_goes_by_the_persons_role_in_the_requests_own_barn(run, monkeypatch, uid, home_role, role_here, offered):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        await member_elsewhere(db, uid, home_role=home_role, home_barn="home-barn", role_here=role_here)
+        rid = await new_request(api, subject=uid)
+        r = await offer(api, rid)
+        if offered:
+            assert r.status_code == 200, r.text
+        else:
+            assert r.status_code == 422 and r.json()["detail"]["code"] == "acknowledgement_reader_not_available", r.text
+            assert "acknowledgement" not in await db.document_requests.find_one({"id": rid}, {"_id": 0})
+            assert await db.notifications.count_documents({}) == 0
+    run(scenario)
+
+
+@pytest.mark.parametrize("profile, offered", [
+    ({"id": "sp-adult", "birthdate": "1985-01-01", "minor_status": "adult", "user_id": "owner"}, True),
+    # A minor's profile the account's own records don't reach (not linked to the account): the stricter reading counts.
+    ({"id": "sp-teen", "birthdate": "2011-05-01", "minor_status": "minor_13_to_17", "user_id": None}, False),
+    (None, False),                                                                # named but missing: never adult
+])
+def test_a_named_student_profile_is_read_too_and_the_stricter_age_counts(run, monkeypatch, profile, offered):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        if profile:
+            await db.student_profiles.insert_one({**profile, "barn_id": BARN, "status": "lesson_ready"})
+        await db.document_requests.update_one({"id": rid}, {"$set": {"subject_student_profile_id": (profile or {}).get("id", "sp-gone")}})
+        r = await offer(api, rid)
+        if offered:
+            assert r.status_code == 200, r.text
+        else:
+            assert r.status_code == 422 and r.json()["detail"]["code"] == "guardian_acknowledgement_not_available", r.text
+    run(scenario)
+
+
+def test_an_account_that_cant_sign_in_is_never_offered_one(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        await db.users.update_one({"id": "owner"}, {"$set": {"account_status": "suspended"}})
+        r = await offer(api, rid)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "acknowledgement_reader_not_available", r.text
+        assert "acknowledgement" not in await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        assert await db.notifications.count_documents({}) == 0
+    run(scenario)
+
+
+@pytest.mark.parametrize("stored", [{}, {"barn_id": ""}, {"barn_id": None}])
+def test_a_legacy_account_with_no_barn_stored_is_read_in_the_primary_barn(run, stored):
+    """A users row with no barn stored signs in to the primary barn (core/tenancy.resolve_barn_id, as get_current_user
+    reads it), so that is where it can open My Documents and answer: its home role counts there, as it would anywhere."""
+    from core import acknowledgement_receipts as receipts
+    from core.tenancy import PRIMARY_BARN_ID
+
+    async def scenario(db, api):
+        await db.users.insert_one({"id": "legacy", "role": "horse_owner", "full_name": "Lee Legacy", "email": "l@example.test",
+                                   "account_status": "active", "minor_status": "adult", **stored})
+        assert await receipts._role_here(db, {"subject_user_id": "legacy", "barn_id": PRIMARY_BARN_ID}) == "horse_owner"
+        assert await receipts._role_here(db, {"subject_user_id": "legacy", "barn_id": BARN}) is None
+    run(scenario)
+
+
+def test_a_legacy_account_is_read_with_the_role_it_signs_in_with_not_a_membership_row_in_its_own_barn(run):
+    """Review 5: with no barn stored, a primary-barn membership row is a row in its own home barn, which signing in passes
+    over for the home role (core/active_barn). So a barn manager there is read as a barn manager, who can't open My
+    Documents, never as the horse owner a stray row says."""
+    from core import acknowledgement_receipts as receipts
+    from core.tenancy import PRIMARY_BARN_ID
+
+    async def scenario(db, api):
+        await db.users.insert_one({"id": "legacy-mgr", "role": "barn_manager", "full_name": "Lee Manager",
+                                   "email": "lm@example.test", "account_status": "active", "minor_status": "adult"})
+        await db.account_memberships.insert_one({"user_id": "legacy-mgr", "barn_id": PRIMARY_BARN_ID, "account_id": PRIMARY_BARN_ID,
+                                                 "role": "horse_owner", "membership_status": "active",
+                                                 "account_type": "facility", "role_status": "active"})
+        assert await receipts._role_here(db, {"subject_user_id": "legacy-mgr", "barn_id": PRIMARY_BARN_ID}) == "barn_manager"
+    run(scenario)
+
+
+def test_an_offer_whose_notice_fails_still_stands_and_a_retry_sends_the_notice(run, monkeypatch):
+    """Review 11: the offer is written before its notice. A notice that fails never turns a written offer into "it
+    couldn't be offered"; a retry (refused as already offered) sends the notice an earlier offer couldn't, once."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core import in_app_notices
+    real = in_app_notices.update_one
+    failures = []
+
+    async def flaky(*args, **kwargs):
+        if not failures:
+            failures.append(1)
+            raise RuntimeError("the notice couldn't be written")
+        return await real(*args, **kwargs)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        monkeypatch.setattr(in_app_notices, "update_one", flaky)
+        first = await offer(api, rid)
+        assert first.status_code == 200, first.text
+        assert (await db.document_requests.find_one({"id": rid}, {"_id": 0}))["acknowledgement"]["offered"]
+        assert await db.notifications.count_documents({}) == 0
+        again = await offer(api, rid)
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "acknowledgement_already_offered", again.text
+        assert await db.notifications.count_documents({"user_id": "owner"}) == 1
+        assert (await offer(api, rid)).status_code == 409
+        assert await db.notifications.count_documents({"user_id": "owner"}) == 1
+    run(scenario)
+
+
+def test_a_retry_after_an_answer_never_sends_a_late_read_and_respond_notice(run, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        assert (await offer(api, rid)).status_code == 200
+        assert (await decide(api, rid, "accept", await stored(db))).status_code == 200
+        await db.notifications.delete_many({})
+        assert (await offer(api, rid)).status_code == 409
+        assert await db.notifications.count_documents({}) == 0
+    run(scenario)
+
+
+def test_a_racing_second_offer_reads_the_offer_as_it_is_now_before_telling(run, monkeypatch):
+    """Review 12: two offers racing. The loser's snapshot has no offer, but the row does: it is told from the row as it
+    is now (unanswered here), dated now, and refused as already offered."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core import acknowledgement_receipts as receipts
+    from core import in_app_notices
+    real, calls = in_app_notices.update_one, []
+
+    async def first_fails(*args, **kwargs):
+        calls.append(args[2]["$setOnInsert"]["created_at"])
+        if len(calls) == 1:
+            raise RuntimeError("the notice couldn't be written")
+        return await real(*args, **kwargs)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        stale = await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        monkeypatch.setattr(in_app_notices, "update_one", first_fails)
+        assert (await offer(api, rid)).status_code == 200
+        with pytest.raises(receipts.Refused) as refused:
+            await receipts.offer(db, collection="document_requests", request=stale, user=dict(PEOPLE["mgr"]), reader_roles={"horse_owner"})
+        assert refused.value.detail()["code"] == "acknowledgement_already_offered"
+        [notice] = await db.notifications.find({"user_id": "owner"}, {"_id": 0}).to_list(None)
+        offered_at = (await db.document_requests.find_one({"id": rid}))["acknowledgement"]["offered"]["at"]
+        assert notice["created_at"] > offered_at
+    run(scenario)
+
+
+def test_an_answer_written_after_the_routes_read_stops_a_late_notice(run, monkeypatch):
+    """Review 12: the early "already offered" path reads the row as it is now, not the route's snapshot: an answer
+    written meanwhile means no "read and respond" notice."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core import acknowledgement_receipts as receipts
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        assert (await offer(api, rid)).status_code == 200
+        snapshot = await db.document_requests.find_one({"id": rid}, {"_id": 0})     # offered, unanswered
+        assert (await decide(api, rid, "accept", await stored(db))).status_code == 200
+        await db.notifications.delete_many({})
+        with pytest.raises(receipts.Refused):
+            await receipts.offer(db, collection="document_requests", request=snapshot, user=dict(PEOPLE["mgr"]), reader_roles={"horse_owner"})
+        assert await db.notifications.count_documents({}) == 0
+    run(scenario)
+
+
+def test_an_offer_already_made_is_said_so_even_when_its_templates_text_now_fails_its_check(run, monkeypatch):
+    """Review 13: "already offered" is read before the template's text, so a second offer answers that (and the offer
+    card reloads on it), never the text check's refusal, which is about offering afresh."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        assert (await offer(api, rid)).status_code == 200
+        await db[texts.COLLECTION].update_many({"template_id": "tpl-ack"}, {"$set": {"text": "Changed after it was stored"}})
+        with pytest.raises(texts.AgreementTextError):
+            await stored(db)                   # the template's text now fails its check
+        again = await offer(api, rid)
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "acknowledgement_already_offered", again.text
+    run(scenario)
+
+
+def test_with_approved_template_issuance_on_a_fresh_offer_is_refused_and_nothing_is_written(run, monkeypatch):
+    """CodeRabbit on #1950: offering issues the request (it is marked sent and the person told), so with
+    approved_template_issuance on it waits on template approval as sending does (#1944). A request made before that
+    switch went on is refused at offer, with the gate's own answer, and nothing is written or told."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+
+    async def scenario(db, api):
+        rid = await new_request(api)                     # made while the approval switch was off
+        monkeypatch.setenv("COMMS_FEATURES", ON + ",approved_template_issuance")
+        r = await offer(api, rid)
+        assert r.status_code == 409, r.text
+        from core import template_approvals
+        assert r.json()["detail"] == {
+            "code": "approval_profile_needed", "dependency": "template_approval_policy",
+            "message": "This acknowledgement's template isn't approved for issuing yet, so it wasn't offered. "
+                       + template_approvals.WAITS}
+        assert "acknowledgement" not in await db.document_requests.find_one({"id": rid}, {"_id": 0})
+        assert (await db.document_requests.find_one({"id": rid}))["status"] == "draft"
+        assert await db.notifications.count_documents({}) == 0
+    run(scenario)
+
+
+def test_with_approved_template_issuance_on_an_offer_made_before_still_says_already_offered_and_sends_the_missed_notice(run, monkeypatch):
+    """An offer made before the approval switch went on stands: a retry answers "already offered" (never the approval
+    refusal), and sends the notice the first offer couldn't."""
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    from core import in_app_notices
+    real, failed = in_app_notices.update_one, []
+
+    async def fails_first(*args, **kwargs):
+        if not failed:
+            failed.append(1)
+            raise RuntimeError("the notice couldn't be written")
+        return await real(*args, **kwargs)
+
+    async def scenario(db, api):
+        rid = await new_request(api)
+        monkeypatch.setattr(in_app_notices, "update_one", fails_first)
+        assert (await offer(api, rid)).status_code == 200
+        assert await db.notifications.count_documents({}) == 0
+        monkeypatch.setenv("COMMS_FEATURES", ON + ",approved_template_issuance")
+        again = await offer(api, rid)
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "acknowledgement_already_offered", again.text
+        assert await db.notifications.count_documents({"user_id": "owner"}) == 1
+    run(scenario)

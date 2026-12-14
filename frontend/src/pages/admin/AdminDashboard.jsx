@@ -20,6 +20,9 @@ import ContextualAssistantAvailability from "../../components/ContextualAssistan
  * Stripe-customer link and other safe affordances land in Admin-5 (and
  * only after a separate gated plan).
  */
+// The feed is a read that is refused when its access row cannot be saved; the refusal is drawn as text.
+const ACTIVITY_FALLBACK = "Could not load activity feed.";
+
 export default function AdminDashboard() {
   const { user } = useAuth();
   const [me, setMe] = useState(null);
@@ -52,7 +55,7 @@ export default function AdminDashboard() {
       .finally(() => { if (!cancelled) setSubLoading(false); });
     api.get("/admin/portal/activity?limit=25")
       .then((r) => { if (!cancelled) setActivity(r.data); })
-      .catch(() => { if (!cancelled) setActErr(true); })
+      .catch((e) => { if (!cancelled) setActErr(adminReadError(e, ACTIVITY_FALLBACK)); })
       .finally(() => { if (!cancelled) setActLoading(false); });
     return () => { cancelled = true; };
   }, []);

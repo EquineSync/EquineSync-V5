@@ -130,7 +130,14 @@ async def may_write_back(db, user: Dict[str, Any], to_user_id: Optional[str], na
         {"_id": 0, "from_user_id": 1, "to_user_id": 1, "participant_user_ids": 1, "guardian_user_ids": 1}).to_list(200)
     allowed = {str(uid) for row in rows
                for uid in [row.get("from_user_id"), row.get("to_user_id"), *(row.get("participant_user_ids") or []), *(row.get("guardian_user_ids") or [])]}
-    return bool(rows) and set(named) <= allowed
+    if not (bool(rows) and set(named) <= allowed):
+        return False
+    # FF-28-R008 PR 3 (COMMS_FEATURES=current_contact_replies; lead, #1701 comment 7666995650): and everyone on it still
+    # has a current tie to the sender. Off, nothing more is read.
+    from core import current_contact_replies
+    if not current_contact_replies.enabled():
+        return True
+    return not await current_contact_replies.untied(db, user, {to_user_id, *named}, barn_id)
 
 
 async def manages_barn(db, user: Dict[str, Any], barn_id: Optional[str]) -> bool:

@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, FileText, RefreshCw, ShieldCheck } from "lucide-react";
 import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import SentAgreementText from "../components/SentAgreementText";
+import AcknowledgementPane from "../components/AcknowledgementPane";
 import SignedCopyStatus from "../components/SignedCopyStatus";
 
 const STATUS_TONE = {
@@ -33,20 +34,48 @@ export default function OwnerDocuments() {
   const [withheld, setWithheld] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [refreshFailed, setRefreshFailed] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  // A quiet reload (after an acknowledgement was answered, FF-30-R002 PR B) keeps the list on screen, so the card being
+  // answered stays where it is. Reads can overlap (two cards answered in turn). A read is shown unless a newer one already
+  // has been, or a newer one's failure already said so, so an older read landing late never undoes a newer outcome; only
+  // the newest read's failure is said, and only it ends "Loading". A load that was overtaken resolves only once the
+  // newest has landed, so a card waiting on its reload sees the page as the newest read leaves it.
+  const started = useRef(0);
+  const shown = useRef(0);
+  const newest = useRef(null);
+  const load = useCallback(async (options) => {
+    const quiet = Boolean(options?.quiet);
+    const mine = ++started.current;
+    if (!quiet) setLoading(true);
     setError(null);
-    try {
-      const response = await api.get("/owner-portal/documents");
-      setDocuments(response.data.documents || []);
-      setLiveSigningEnabled(Boolean(response.data.live_signing_enabled));
-      setBarns(response.data.contexts === true ? response.data.barns || [] : null);
-      setWithheld(response.data.contexts === true ? Number(response.data.withheld_barns) || 0 : 0);
-    } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load documents.");
-    } finally {
-      setLoading(false);
+    const read = (async () => {
+      try {
+        const response = await api.get("/owner-portal/documents");
+        if (mine < shown.current) return;
+        shown.current = mine;
+        setDocuments(response.data.documents || []);
+        setLiveSigningEnabled(Boolean(response.data.live_signing_enabled));
+        setBarns(response.data.contexts === true ? response.data.barns || [] : null);
+        setWithheld(response.data.contexts === true ? Number(response.data.withheld_barns) || 0 : 0);
+        setRefreshFailed(false);
+      } catch (err) {
+        if (mine !== started.current) return;
+        // The newest read's failure is what the page now says: an older read landing later changes nothing.
+        shown.current = mine;
+        // A quiet reload that fails keeps the list as it was (the card just answered stays), and says it may be stale.
+        if (quiet) setRefreshFailed(true);
+        else setError(err?.response?.data?.detail || "Could not load documents.");
+      } finally {
+        if (mine === started.current) setLoading(false);
+      }
+    })();
+    newest.current = read;
+    let waiting = read;
+    await waiting;
+    while (newest.current !== waiting) {
+      waiting = newest.current;
+      await waiting;
     }
   }, []);
 
@@ -108,6 +137,9 @@ export default function OwnerDocuments() {
             : `${withheld} of your barns aren't available to you right now, so their documents aren't shown.`}
         </p>
       )}
+      {refreshFailed && !loading && !error && (
+        <p role="alert" className="mb-4 text-[13px] text-equine-ink">Your documents couldn't be refreshed, so they may be out of date.</p>
+      )}
       {loading ? (
         <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading documents...</div></Card>
       ) : error ? (
@@ -136,7 +168,7 @@ export default function OwnerDocuments() {
               </div>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 {docs.map((doc) => (
-                  <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts />
+                  <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts onChanged={() => load({ quiet: true })} />
                 ))}
               </div>
             </section>
@@ -145,7 +177,7 @@ export default function OwnerDocuments() {
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5" data-testid="owner-documents-list">
           {documents.map((doc) => (
-            <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts={false} />
+            <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts={false} onChanged={() => load({ quiet: true })} />
           ))}
         </div>
       )}
@@ -155,7 +187,7 @@ export default function OwnerDocuments() {
 
 // One document's card. With contexts on it also says why the barn asked, who asked, when it's due (not the expiry)
 // and when it was requested.
-function DocumentCard({ doc, liveSigningEnabled, contexts }) {
+function DocumentCard({ doc, liveSigningEnabled, contexts, onChanged }) {
   return (
     <Card hover={false} data-testid={`owner-document-card-${doc.id}`}>
       <div className="flex items-start justify-between gap-3 mb-4">
@@ -187,6 +219,8 @@ function DocumentCard({ doc, liveSigningEnabled, contexts }) {
         )}
       </div>
       {doc.sent_text_available && <SentAgreementText doc={doc} />}
+      {/* FF-30-R002 PR B (acknowledgement_receipts): an acknowledgement offered to this person in the app. */}
+      {doc.acknowledgement && <AcknowledgementPane doc={doc} onDecided={onChanged} />}
       <SignedCopyStatus doc={doc} />
     </Card>
   );
