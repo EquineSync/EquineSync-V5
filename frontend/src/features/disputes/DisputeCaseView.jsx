@@ -425,10 +425,10 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
   const step = disputes.steps?.[row.id] || {};
   const busy = Boolean(step.busy);
   const notice = step.notice || null;
-  // A notice that waits for a read (onceRead: an answer that was lost or refused 404, and a re-read that failed too)
+  // A notice that waits for a read (onceRead: an answer that was lost or refused 404 or 409, and a re-read that failed too)
   // holds every step on this case: nothing can be sent until the case has been read again, by "Read the case again"
-  // (useDisputes.refresh) or a later list read (useDisputes.load). Either puts the notice's onceRead words in place,
-  // so the notice and what can be sent go by one fact. A step whose answer was lost may still have been recorded:
+  // (useDisputes.refresh) or a later list read (useDisputes.load), sent after the notice's stamp. Either puts the
+  // notice's onceRead words in place, so the notice and what can be sent go by one fact. A step whose answer was lost may still have been recorded:
   // the read says so by the case's version. Typed text, Cancel and the buttons that open a form stay available.
   const held = Boolean(notice?.onceRead);
   const reading = useRef(false);

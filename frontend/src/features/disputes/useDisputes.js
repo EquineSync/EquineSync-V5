@@ -22,14 +22,15 @@ export default function useDisputes() {
   // view: a view closed and reopened mid-step sees it is still out and cannot send it again.
   const inflight = useRef(new Set());
   const [steps, setSteps] = useState({});
-  // List reads, counted as they are sent. A notice that waits for a fresh list (onceRead) carries the count from when
-  // its step's refusal arrived (since, taken by the case view), so only a list read sent after that speaks for its case.
+  // Reads, of the list and of one case alike, counted as they are sent. A notice that waits for a read (onceRead)
+  // carries the count from when its step's refusal arrived (since, taken by the case view), so only a read sent after
+  // that speaks for its case: one sent before it may have read the case before the step it is about.
   const reads = useRef(0);
   // Reads can answer out of order (a list read sent before a step and answered after it). So: a list is put in place
   // only if no list read sent after it already has been (applied); a case keeps its newer version (newerThan); a case
   // a step's, an intake's or a re-read's answer put in place is not removed by a list read that was already out then (placed); and
   // a case the server said this reader is no party to is not put back by one (left). Each stamp is the number of
-  // list reads sent at that moment, so "sent after" is a larger number.
+  // reads sent at that moment, so "sent after" is a larger number.
   const applied = useRef(0);
   const placed = useRef({});
   const left = useRef({});
@@ -105,13 +106,17 @@ export default function useDisputes() {
   // back without this case.
   const refresh = useCallback(async (id) => {
     const current = capture();
+    reads.current += 1;
+    const sent = reads.current;
     try {
       const { data } = await api.get(`${ROUTE}/${id}`, requestConfig);
       if (!current() || !isServed(data)) return null;
       replace(data);
-      // The case has been read again: a notice that waited for that says so now (as a list read does in load), which
-      // also lifts the case view's hold. A step's own re-read finds no such notice: claim() cleared it.
-      setSteps((before) => (before[id]?.notice?.onceRead
+      // The case has been read again: a notice that waited for a read sent after its stamp says so now (as a list read
+      // does in load), which also lifts the case view's hold. A read sent before that stamp changes nothing: it may
+      // have read the case before the step the notice is about. A step's own re-read finds no such notice: claim()
+      // cleared it.
+      setSteps((before) => (before[id]?.notice?.onceRead && before[id].notice.since < sent
         ? { ...before, [id]: { ...before[id], notice: { ok: before[id].notice.ok, text: before[id].notice.onceRead } } }
         : before));
       return data;
@@ -132,8 +137,8 @@ export default function useDisputes() {
     inflight.current.delete(id);
     setSteps((before) => ({ ...before, [id]: { busy: false, notice } }));
   }, []);
-  // For a notice that waits for a fresh list: the stamp to take when the refusal arrives, and whether a list read
-  // sent after that stamp is already in place.
+  // For a notice that waits for a read: the stamp to take when the refusal arrives, and whether a list read sent after
+  // that stamp is already in place.
   const stamp = useCallback(() => reads.current, []);
   const readSince = useCallback((since) => applied.current > since, []);
 
