@@ -154,9 +154,11 @@ describe("a step answered by a server error", () => {
   test("when the server says the reader is no longer a party (404), the case leaves the list and nothing is said", async () => {
     api.post.mockRejectedValueOnce(ERRORS[0][1]());
     await openCase(caseRow());
+    listAnswer = () => Promise.resolve({ data: { items: [], kinds: KINDS } });   // nor does the list hold it now: it is read again after the 404 (useDisputes.refresh)
     send();
     await waitFor(() => expect(screen.queryByTestId("payer-dispute-dsp-1")).toBeNull());
     await flush();
+    expect(screen.queryByTestId("payer-dispute-dsp-1")).toBeNull();
     expect(screen.queryByTestId("dispute-notice-dsp-1")).toBeNull();
   });
 

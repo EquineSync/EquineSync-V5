@@ -80,14 +80,18 @@ test("a re-read that fails says the case could not be read again, until Read the
 
 // A respondent stays a party to a case that is past draft, so the only 404 this re-read can meet is the routes' own:
 // disputes switched off between the refused step and the re-read (routes/dispute_cases.py, "Not found").
-test("a re-read answered 404, disputes having been switched off meanwhile, takes the case off the provider's list", async () => {
+// The list is read again after that 404 (useDisputes.refresh), and while the switch is off it is answered 404 as well:
+// the section goes, as it does when the page first loads with the switch off. Before, it stayed and said there were no
+// disputes, which was not known.
+test("a re-read answered 404, disputes having been switched off meanwhile, takes disputes off the provider's page", async () => {
   caseAnswer = () => Promise.reject(refused(404, "Not found"));
   await openCase();
+  listAnswer = () => Promise.reject(refused(404, "Not found"));
   acknowledgeRefused();
-  await waitFor(() => expect(screen.queryByTestId("provider-dispute-dsp-1")).toBeNull());
+  await waitFor(() => expect(screen.queryByTestId("provider-disputes")).toBeNull());
   await flush();
-  expect(screen.queryByTestId("dispute-notice-dsp-1")).toBeNull();
-  expect(screen.getByTestId("provider-disputes-empty")).toBeInTheDocument();
+  expect(screen.queryByTestId("provider-dispute-dsp-1")).toBeNull();
+  expect(screen.queryByTestId("provider-disputes-empty")).toBeNull();
   expect(document.body).not.toHaveTextContent("read again");
 });
 

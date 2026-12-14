@@ -142,8 +142,13 @@ export function refusal(error, fallback) {
 }
 
 // Words that end as a sentence, for joining to a second one: the server's 404 sentences ("Case not found") carry no
-// full stop.
-export const sentence = (words) => (/[.!?]$/.test(words.trim()) ? words.trim() : `${words.trim()}.`);
+// full stop. Anything that is not words (refusal() always gives a string, but this is not its only possible caller) is
+// nothing to end: "".
+export const sentence = (words) => {
+  const said = typeof words === "string" ? words.trim() : "";
+  if (!said) return "";
+  return /[.!?]$/.test(said) ? said : `${said}.`;
+};
 
 // An error in place of an answer: the app server's own failure (500, plain text) or a gateway's page (502, 504). It
 // does not say whether a write was recorded. A 5xx that carries the server's own sentence is not this: it is shown in

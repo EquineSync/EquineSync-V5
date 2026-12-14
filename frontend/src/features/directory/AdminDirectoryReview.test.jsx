@@ -140,13 +140,14 @@ test("a step-up refusal keeps the decision and reason and says what to do", asyn
   expect(queueReads()).toBe(1);
 });
 
+// core/provider_directory.decide: these two refusals leave the version submitted (the first is raised inside the
+// publish transaction, which then writes nothing; the second before any write), so the queue read again still lists
+// it. "Only a submitted version is decided." and "Version not found." mean it has left the queue: see the test of a
+// queue read again that no longer holds the version, below.
 test.each([
-  [409, "Only a submitted version is decided."],
   [409, "The listing is restricted, withdrawn, or changed meanwhile; reload it."],
   [409, "The provider's account is not a current provider account."],
-  [404, "Version not found."],
-  [404, "Listing not found."],
-])("a decision refused because things changed (%i %s) reads the queue again, and keeps the answer while the version is still listed", async (status, detail) => {
+])("a decision refused while its version stays submitted (%i %s) reads the queue again, and keeps the answer while the version is still listed", async (status, detail) => {
   api.post.mockRejectedValueOnce({ response: { status, data: { detail } } });
   show();
   await openRow();
@@ -216,6 +217,19 @@ test.each([[409, "Only a submitted version is decided."], [404, "Version not fou
     expect(screen.queryByTestId("admin-directory-row-plv_3")).toBeNull();
     expect(screen.getByTestId("admin-directory-decision-notice")).toHaveTextContent(`${detail} The queue was read again.`);
   });
+
+// Nothing in the application removes a listing row (core/provider_directory), so decide()'s "Listing not found." is
+// not reached in use. Only its words are checked here: whether the version would still be listed is not asserted.
+test("a decision refused 404 \"Listing not found.\" shows the server's sentence and reads the queue again", async () => {
+  api.post.mockRejectedValueOnce({ response: { status: 404, data: { detail: "Listing not found." } } });
+  show();
+  await openRow();
+  fireEvent.click(screen.getByTestId("admin-directory-choose-publish"));
+  fill("Reason (the provider sees this)", "Fine.");
+  fireEvent.click(screen.getByTestId("admin-directory-decision-save"));
+  expect(await screen.findByTestId("admin-directory-decision-notice")).toHaveTextContent("Listing not found. The queue was read again.");
+  await waitFor(() => expect(queueReads()).toBe(2));
+});
 
 test("a reviewer's own listing offers no decision", async () => {
   answers[QUEUE] = { data: { items: [version({ provider_user_id: "admin-1" })] } };

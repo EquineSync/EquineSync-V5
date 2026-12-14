@@ -411,7 +411,14 @@ const DONE = {
 };
 
 export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatus }) {
-  const [form, setForm] = useState(null);
+  // The step form that is open, with the case's version when it was opened. Every write raises the version
+  // (core/dispute_cases._act), so once a read brings the case at a higher version it has moved since the form was
+  // opened: the form is closed, and what was typed into it with it. Versions shown never go down (useDisputes keeps
+  // the newer of two reads), so a form closed this way does not come back by itself when the case returns to a status
+  // that offers it.
+  const [opened, setOpened] = useState(null);
+  const form = opened && opened.version >= row.version ? opened.name : null;
+  const setForm = (name) => setOpened(name ? { name, version: row.version } : null);
   // One step at a time per case. The step in flight and its answer are kept in useDisputes, not
   // here, so closing and reopening this view while a step is out neither forgets nor repeats it.
   const step = disputes.steps?.[row.id] || {};
@@ -444,7 +451,8 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
         if (current() && fresh !== GONE) {
           // What was typed stays in its open form unless the case is known to have moved: a 409 says so, and so does
           // a read that brings a higher version, since every write raises it (the step's own, when its answer was
-          // lost, or someone else's). The same version means this step was not recorded.
+          // lost, or someone else's). The same version means this step had not been recorded when the case was read;
+          // a write still under way could be recorded after that, so the notice says to check the case first.
           if (status === 409 || (fresh && fresh.version > row.version)) setForm(null);
           const first = status === 409 ? refusal(error, "The case changed.")
             : status === 404 ? sentence(refusal(error, "The case was not found."))

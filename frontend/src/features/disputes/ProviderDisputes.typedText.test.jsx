@@ -1,0 +1,119 @@
+// FF-27-R008, provider side: what the provider typed into a step's form.
+//  - An answer that did not arrive does not say whether the step was recorded. The case is read again. Every write
+//    raises the case's version (core/dispute_cases._act), so the same version means the step had not been recorded
+//    when the case was read: the form stays open with what was typed. A higher version means the case moved (this
+//    step, or someone else's): the form closes.
+//  - A form left open does not come back by itself. Once a read brings the case at a higher version than the one the
+//    form was opened on, the form is closed, so a later read that returns the case to the same status shows the
+//    step's button again, not an empty form for a case that has moved on.
+// On the real page (ProviderInvoices) with the real context hook, set up as ProviderDisputes.reread.test.jsx is.
+import React from "react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { api } from "../../lib/api";
+import ProviderInvoices from "../../pages/ProviderInvoices";
+import { nextWords } from "./disputeWords";
+
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
+jest.mock("../../lib/api", () => {
+  const actual = jest.requireActual("../../lib/api");
+  return { ...actual, api: { get: jest.fn(), post: jest.fn(), delete: jest.fn() } };
+});
+jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "prov-1", barn_id: "barn", role: "trainer" } }) }));
+jest.mock("../../hooks/useProtectedDraft", () => ({ __esModule: true, default: () => ({ ready: true, status: "ready", preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true), guardLeave: (action) => action() }) }));
+jest.mock("../../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => ({ files: [], ready: true, busy: false, clearDisplay: jest.fn() }) }));
+
+const INV = { id: "pinv-1", horse_id: "h1", horse_name: "Bella", total: 300, status: "open", created_at: "2026-11-20T10:00:00Z",
+  items: [{ description: "Vaccine", amount: 30 }, { description: "Farm call", amount: 270 }] };
+const caseRow = (over = {}) => ({
+  id: "dsp-1", kind: "invoice_dispute", source: "provider_invoice", status: "submitted", version: 2, invoice_id: "pinv-1",
+  opened_by: "owner-1", respondent_user_id: "prov-1", respondent_name: "Dr. Vet", summary: "The vaccine was not given",
+  lines: [{ index: 0, description: "Vaccine", line_amount: 30, disputed_amount: 30 }], disputed_amount: 30, protective_hold: true,
+  links: [{ type: "invoice", id: "pinv-1", verified: true }], evidence: [], responses: [], information_requests: [],
+  outcome: null, outcome_history: [], treatment: null, events: [], created_at: "2026-12-01T10:00:00Z", closed_at: null, ...over,
+});
+const KINDS = ["invoice_dispute", "payment_dispute", "unauthorized_payment_report", "chargeback", "service_complaint", "contractual_dispute"];   // core KINDS
+
+let listAnswer;
+let caseAnswer;
+beforeEach(() => {
+  jest.clearAllMocks();
+  api.post.mockReset();
+  listAnswer = () => Promise.resolve({ data: { items: [RECEIVED], kinds: KINDS } });
+  api.get.mockImplementation((url) => {
+    if (url.startsWith("/editor-sources/")) return Promise.resolve({ data: { source_version: "source-v1" } });
+    if (url === "/service-provider/operating-center") return Promise.resolve({ data: { shared_horses: [{ id: "h1", name: "Bella" }], grants: [], entitlements: { capabilities: { recurring_invoices: "locked" } } } });
+    if (url === "/service-provider/invoices") return Promise.resolve({ data: [INV] });
+    if (url === "/service-provider/payee-options") return Promise.resolve({ data: { default: { kind: "individual" }, individual: { name: "Dr. Vet", status: "eligible" } } });
+    if (url === "/disputes") return listAnswer();
+    if (url.startsWith("/disputes/")) return caseAnswer(url);
+    return Promise.resolve({ data: [] });
+  });
+});
+
+async function openCase() {
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  fireEvent.click(await screen.findByTestId("provider-dispute-toggle-dsp-1"));
+}
+
+// Acknowledged by the provider (version 3), so it can respond or ask for information.
+const RECEIVED = caseRow({ status: "received", version: 3 });
+const RESPONDED = caseRow({ status: "received", version: 4,
+  responses: [{ by: "prov-1", text: "The vaccine is in the visit log.", at: "2026-12-04T09:00:00Z" }] });
+// The provider asked a question from another tab (version 4); the payer answered it (version 5): back under review.
+const ASKED = caseRow({ status: "awaiting_information", version: 4,
+  information_requests: [{ question: "Which day was the visit?", asked_by: "prov-1", asked_at: "2026-12-04T09:00:00Z", answer: null }] });
+const ANSWERED = caseRow({ ...ASKED, status: "under_review", version: 5,
+  information_requests: [{ ...ASKED.information_requests[0], answer: "On the 3rd", answered_at: "2026-12-05T09:00:00Z" }] });
+const UNKNOWN = "The answer did not arrive, so it is not known whether this step was recorded.";
+const READ_CHECK = "The case was read again; check it before trying again.";
+const responseBox = () => screen.getByTestId("dispute-response-dsp-1-text");
+async function typeAResponse() {
+  await openCase();
+  fireEvent.click(screen.getByTestId("dispute-response-open-dsp-1"));
+  fireEvent.change(responseBox(), { target: { value: "The vaccine is in the visit log." } });
+}
+
+test("a response whose answer did not arrive, on a case that had not moved: the form stays open with what was typed", async () => {
+  caseAnswer = () => Promise.resolve({ data: RECEIVED });
+  await typeAResponse();
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(screen.getByTestId("dispute-response-dsp-1-send"));
+  const notice = await screen.findByTestId("dispute-notice-dsp-1");
+  expect(notice.textContent).toBe(`${UNKNOWN} ${READ_CHECK}`);
+  expect(responseBox()).toHaveValue("The vaccine is in the visit log.");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("a response whose answer did not arrive, but which had been recorded: the case shows it and the form is gone", async () => {
+  caseAnswer = () => Promise.resolve({ data: RESPONDED });
+  await typeAResponse();
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(screen.getByTestId("dispute-response-dsp-1-send"));
+  const notice = await screen.findByTestId("dispute-notice-dsp-1");
+  expect(notice.textContent).toBe(`${UNKNOWN} ${READ_CHECK}`);
+  expect(screen.queryByTestId("dispute-response-dsp-1-text")).toBeNull();
+  expect(screen.getByTestId("dispute-response-open-dsp-1")).toBeEnabled();
+});
+
+test("a form left open does not come back by itself when a later read returns the case to a status that offers it", async () => {
+  await typeAResponse();
+  listAnswer = () => Promise.resolve({ data: { items: [ASKED], kinds: KINDS } });
+  fireEvent.click(screen.getByTestId("provider-disputes-reload"));
+  await waitFor(() => expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(nextWords(ASKED, "provider")));
+  expect(screen.queryByTestId("dispute-response-dsp-1-text")).toBeNull();   // no response is offered while it waits
+  listAnswer = () => Promise.resolve({ data: { items: [ANSWERED], kinds: KINDS } });
+  fireEvent.click(screen.getByTestId("provider-disputes-reload"));
+  await waitFor(() => expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(nextWords(ANSWERED, "provider")));
+  expect(screen.queryByTestId("dispute-response-dsp-1-text")).toBeNull();
+  expect(screen.getByTestId("dispute-response-open-dsp-1")).toBeEnabled();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("a later read that brings the case at a higher version closes a form still open on the old one", async () => {
+  await typeAResponse();
+  listAnswer = () => Promise.resolve({ data: { items: [RESPONDED], kinds: KINDS } });   // responded from another tab
+  fireEvent.click(screen.getByTestId("provider-disputes-reload"));
+  await waitFor(() => expect(screen.queryByTestId("dispute-response-dsp-1-text")).toBeNull());
+  expect(screen.getByTestId("dispute-response-open-dsp-1")).toBeEnabled();
+});

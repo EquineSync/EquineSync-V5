@@ -100,6 +100,9 @@ export default function useDisputes() {
   // Read one case again (after a 409, the server's own read is what is true now). Answers the case only when it
   // was put in place; GONE when the server says this reader is no longer a party to it, so it left the list; and
   // null when the read failed or answered something that is not a case, so what is shown is as old as before.
+  // A 404 is also what every /disputes route answers while disputes are switched off, so after one the list is read
+  // again: if the switch is off, that read is answered 404 too and the section goes (load); if not, the list comes
+  // back without this case.
   const refresh = useCallback(async (id) => {
     const current = capture();
     try {
@@ -109,10 +112,10 @@ export default function useDisputes() {
       return data;
     } catch (error) {
       if (!current()) return null;
-      if (error?.response?.status === 404) { drop(id); return GONE; }
+      if (error?.response?.status === 404) { drop(id); load(); return GONE; }
       return null;
     }
-  }, [capture, requestConfig, replace, drop]);
+  }, [capture, requestConfig, replace, drop, load]);
 
   const claim = useCallback((id) => {
     if (inflight.current.has(id)) return false;

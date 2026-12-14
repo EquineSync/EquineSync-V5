@@ -2,10 +2,11 @@
 // after a later read.
 //  - An answer that did not arrive, or an error in its place, does not say whether the step was recorded. The case
 //    is read again. Every write raises the case's version (core/dispute_cases._act), so the same version means the
-//    step was not recorded: the form stays open with what was typed. A higher version means the case moved (this
-//    step, or someone else's): the form closes, as it does after a 409.
+//    step had not been recorded when the case was read: the form stays open with what was typed. A higher version
+//    means the case moved (this step, or someone else's): the form closes, as it does after a 409.
 //  - A step answered 404: the case is read again. If that read is answered 404 too, this reader is no longer a party
-//    and the case leaves the list. Otherwise the server's sentence is shown with how the read went.
+//    and the case leaves the list, and the list is read again: if disputes were switched off meanwhile, that read is
+//    answered 404 as well and the section goes. Otherwise the server's sentence is shown with how the read went.
 //  - The intake form says whether the list was read again after a lost answer. If it was not, and Try again reads it
 //    later, the form says so.
 import React from "react";
@@ -90,6 +91,7 @@ async function openCase(row) {
   fireEvent.click(await screen.findByTestId(`payer-dispute-toggle-${row.id}`));
 }
 const flush = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+const listReads = () => api.get.mock.calls.filter(([url]) => url === "/disputes").length;
 const answerBox = () => screen.getByTestId("dispute-information-dsp-1-text");
 async function typeAnAnswer() {
   await openCase(ASKED);
@@ -166,7 +168,11 @@ describe("a step the server answers 404", () => {
   // core/dispute_cases.get answers 404 "Case not found" to anyone who is not a party to the case now.
   test("when the case's own read is answered 404 too, the reader is no longer a party: the case leaves the list and nothing is said", async () => {
     api.post.mockRejectedValueOnce(refused(404, "Case not found"));
-    await typeAnAnswer();
+    await openCase(ASKED);
+    listAnswer = () => Promise.resolve({ data: { items: [], kinds: KINDS } });   // nor does the list hold it now
+    fireEvent.click(screen.getByTestId("dispute-information-open-dsp-1"));
+    fireEvent.change(answerBox(), { target: { value: "On the 3rd" } });
+    fireEvent.click(screen.getByTestId("dispute-information-dsp-1-send"));
     await waitFor(() => expect(screen.queryByTestId("payer-dispute-dsp-1")).toBeNull());
     await flush();
     expect(api.get).toHaveBeenCalledWith("/disputes/dsp-1", mockConfig);
@@ -182,6 +188,52 @@ describe("a step the server answers 404", () => {
     expect(notice).toHaveClass("text-equine-clay");
     expect(screen.getByTestId("payer-dispute-dsp-1")).toBeInTheDocument();
     expect(answerBox()).toHaveValue("On the 3rd");   // as before this change: a 404 never emptied the form
+  });
+
+  test("when the case's own read answers it at the same version, it stays listed under the server's sentence and the read, with what was typed", async () => {
+    api.post.mockRejectedValueOnce(refused(404, "Case not found"));
+    caseAnswer = () => Promise.resolve({ data: ASKED });
+    await typeAnAnswer();
+    const notice = await screen.findByTestId("dispute-notice-dsp-1");
+    expect(notice.textContent).toBe("Case not found. The case was read again; this is where it stands now.");
+    expect(screen.getByTestId("payer-dispute-dsp-1")).toBeInTheDocument();
+    expect(answerBox()).toHaveValue("On the 3rd");
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("when the case's own read is answered 404 too, the list is read again: the reader's other cases stay listed", async () => {
+    const OTHER = caseRow({ id: "dsp-2", summary: "The farm call was charged twice", version: 1 });
+    serve([ASKED, OTHER]);
+    render(<OwnerProviderInvoicesCard />);
+    fireEvent.click(await screen.findByTestId("payer-dispute-toggle-dsp-1"));
+    expect(listReads()).toBe(1);
+    listAnswer = () => Promise.resolve({ data: { items: [OTHER], kinds: KINDS } });
+    api.post.mockRejectedValueOnce(refused(404, "Case not found"));
+    fireEvent.click(screen.getByTestId("dispute-information-open-dsp-1"));
+    fireEvent.change(answerBox(), { target: { value: "On the 3rd" } });
+    fireEvent.click(screen.getByTestId("dispute-information-dsp-1-send"));
+    await waitFor(() => expect(listReads()).toBe(2));
+    await flush();
+    expect(screen.queryByTestId("payer-dispute-dsp-1")).toBeNull();
+    expect(screen.getByTestId("payer-dispute-dsp-2")).toBeInTheDocument();
+  });
+
+  // A second case is listed, so dropping the one stepped on does not empty the section by itself: only the list read's
+  // 404 hides it.
+  test("when disputes were switched off meanwhile, the step, the case read and the list read are all answered 404: the section goes", async () => {
+    const OTHER = caseRow({ id: "dsp-2", summary: "The farm call was charged twice", version: 1 });
+    serve([ASKED, OTHER]);
+    render(<OwnerProviderInvoicesCard />);
+    fireEvent.click(await screen.findByTestId("payer-dispute-toggle-dsp-1"));
+    expect(screen.getByTestId("payer-dispute-dsp-2")).toBeInTheDocument();
+    listAnswer = () => Promise.reject(refused(404, "Not Found"));   // every /disputes route answers 404 while the switch is off
+    api.post.mockRejectedValueOnce(refused(404, "Not Found"));
+    fireEvent.click(screen.getByTestId("dispute-information-open-dsp-1"));
+    fireEvent.change(answerBox(), { target: { value: "On the 3rd" } });
+    fireEvent.click(screen.getByTestId("dispute-information-dsp-1-send"));
+    await waitFor(() => expect(listReads()).toBe(2));
+    await waitFor(() => expect(screen.queryByTestId("payer-disputes")).toBeNull());
+    expect(screen.queryByTestId("payer-dispute-dsp-2")).toBeNull();
   });
 });
 

@@ -489,13 +489,19 @@ def test_the_admin_routes_are_named_outside_p01e_and_step_up_before_any_read():
         assert body.index("_reviewer(user, step_up=True)") < body.index("await "), start
 
 
-def test_a_decision_on_a_version_or_listing_that_is_gone_is_refused_in_a_full_sentence(client, isolated_app_database,
-                                                                                       enabled, step_ups):
+def test_a_decision_on_a_version_that_is_gone_is_refused_in_a_full_sentence(client, isolated_app_database, enabled,
+                                                                            step_ups):
     """The admin queue shows these words and then a second sentence about its re-read
-    (AdminDirectoryReview.jsx noticeWords), so each ends with a full stop."""
-    db = seed(isolated_app_database)
+    (AdminDirectoryReview.jsx noticeWords), so they end with a full stop."""
+    seed(isolated_app_database)
     r = decide(client, "plv_no_such_version")
     assert (r.status_code, r.json()["detail"]) == (404, "Version not found.")
+
+
+def test_a_decision_on_a_listing_that_is_gone_is_refused_in_a_full_sentence(client, isolated_app_database, enabled,
+                                                                            step_ups):
+    """As above, for decide()'s check of the version's listing."""
+    db = seed(isolated_app_database)
     vid = draft(client).json()["id"]
     assert submit(client).status_code == 200
     # Nothing in the application removes a listing row; it is removed here by hand to reach decide()'s own check.
