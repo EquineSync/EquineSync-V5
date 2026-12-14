@@ -178,3 +178,92 @@ describe("offer deadlines", () => {
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("recording the contact's answer", () => {
+  const answerPath = detailPath + "/interests/" + first.id + "/answer";
+  const accept = "Record acceptance for Synthetic Zoe";
+  const decline = "Record decline for Synthetic Zoe";
+
+  async function openAnswers({
+    state = "offered", steps = ["agreement", "guardian", "payer"], lost = false, persists = true, refused = false,
+  } = {}) {
+    let row = { ...offered, state };
+    api.get.mockImplementation(async url => {
+      if (url === list) return { data: { items: [board] } };
+      if (url !== detailPath) throw new Error("Unexpected opening");
+      if (refused) throw Object.assign(new Error("Forbidden"), { response: { status: 403 } });
+      const held = ["offered", "accepted_pending_steps"].includes(row.state) ? 1 : 0;
+      return { data: { ...board, places_held: held, places_free: 1 - held, queue: [later], others: [row] } };
+    });
+    api.post.mockImplementation(async (url, body) => {
+      if (url !== answerPath || typeof body.accepted !== "boolean") throw new Error("Unexpected answer");
+      if (persists) {
+        row = { ...row, state: body.accepted ? "accepted_pending_steps" : "declined",
+          acceptance: body.accepted ? { pending_steps: steps } : null };
+      }
+      if (lost) throw new Error("Lost acknowledgement");
+      return { data: row };
+    });
+    render(<MemoryRouter><ServiceOpenings /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: "View offers for Board opening" }));
+    return within(screen.getByRole("region", { name: "Offers for Board opening" }));
+  }
+
+  test.each([
+    ["adult", ["agreement", "payer"]],
+    ["guardian required", ["agreement", "guardian", "payer"]],
+  ])("acceptance retains the place and shows exactly the server's pending steps (%s)", async (_fixture, steps) => {
+    const panel = await openAnswers({ steps });
+    fireEvent.click(await panel.findByRole("button", { name: accept }));
+    expect(await panel.findByText("Answer recorded.")).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledWith(answerPath, { accepted: true }, scope);
+    await refresh(panel);
+    const entry = await panel.findByText("Synthetic Zoe · Accepted, pending steps");
+    const pending = within(entry.closest("li")).getByRole("list", { name: "Pending steps" });
+    expect(within(pending).getAllByRole("listitem").map(item => item.textContent.toLowerCase())).toEqual(steps);
+    expect(panel.getByText("Places held: 1")).toBeInTheDocument();
+    expect(panel.getByText("Places free: 0")).toBeInTheDocument();
+    expect(panel.queryByRole("button", { name: accept })).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("decline releases the place on readback", async () => {
+    const panel = await openAnswers();
+    fireEvent.click(await panel.findByRole("button", { name: decline }));
+    expect(await panel.findByText("Answer recorded.")).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledWith(answerPath, { accepted: false }, scope);
+    await refresh(panel);
+    expect(await panel.findByText("Synthetic Zoe · Declined")).toBeInTheDocument();
+    expect(panel.getByText("Places held: 0")).toBeInTheDocument();
+    expect(panel.getByText("Places free: 1")).toBeInTheDocument();
+    expect(panel.getByRole("button", { name: "Offer place to Synthetic Ari" })).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["expired", "refused"])("%s detail withholds both answer actions", async kind => {
+    const panel = await openAnswers(kind === "expired" ? { state: "expired" } : { refused: true });
+    if (kind === "expired") expect(await panel.findByText("Synthetic Zoe · Expired")).toBeInTheDocument();
+    else expect(await panel.findByRole("alert")).toHaveTextContent("This opening is unavailable.");
+    expect(panel.queryByRole("button", { name: accept })).toBeNull();
+    expect(panel.queryByRole("button", { name: decline })).toBeNull();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test.each([true, false])("lost answer acknowledgement requires same-opening readback, persisted = %s", async persists => {
+    const panel = await openAnswers({ lost: true, persists });
+    fireEvent.click(await panel.findByRole("button", { name: decline }));
+    expect(await panel.findByRole("alert")).toHaveTextContent(/could not confirm.*answer/i);
+    expect(panel.queryByRole("button", { name: decline })).toBeNull();
+    expect(panel.queryByRole("button", { name: accept })).toBeNull();
+    expect(detailReads()).toBe(1);
+    await refresh(panel);
+    if (persists) {
+      expect(await panel.findByText("Synthetic Zoe · Declined")).toBeInTheDocument();
+      expect(panel.queryByRole("button", { name: decline })).toBeNull();
+    } else {
+      expect(await panel.findByRole("button", { name: decline })).toBeEnabled();
+    }
+    expect(api.post).toHaveBeenCalledWith(answerPath, { accepted: false }, scope);
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});
