@@ -209,8 +209,13 @@ def test_a_kept_barn_that_holds_a_row_the_sweep_does_not_take_stops_the_seed_bef
     lines = stopped.value.lines()
     assert lines[0] == f"Stopped before building anything: {stopped.value}."
     assert "The rest of the previous sample barn was removed first: 1 rows." in lines
+    # What the barn holds comes first, by collection and count, then what the removal did.
+    assert lines.index("What the first barn holds: 2 rows in 1 collections.") < lines.index(
+        "The rest of the previous sample barn was removed first: 1 rows.")
     assert [line for line in lines if line.startswith("  ")] == [
-        "  tasks: 1", "  barns: 1", f"  {kept.COLLECTION}: 1", "  users: 1", "  pasture_notes: 2"]
+        "  pasture_notes: 2", "  tasks: 1", "  barns: 1", f"  {kept.COLLECTION}: 1", "  users: 1", "  pasture_notes: 2"]
+    advice = [line for line in lines if line.startswith("Under ")]
+    assert len(advice) == 1 and advice[0].startswith("Under pasture_notes: ") and "teardown --all" in advice[0]
     assert not any("users" in line and "own barn" in line for line in lines), "no account is held here"
 
 
@@ -230,7 +235,38 @@ def test_an_account_from_outside_that_still_opens_a_kept_barn_stops_the_seed_and
         running.seed(_Untouchable(), mongo_db, _local(mongo_url, mongo_db), casting.load(FIXTURE), clock.anchor_now())
     assert stopped.value.held == {"first": {"users": 1}} and stopped.value.swept == {"account_memberships": 1}
     assert mongo_db.users.count_documents({"id": "user-outside", "barn_id": "barn-kept"}) == 1, "no account changes"
-    assert any("own barn" in line and "teardown --all" in line for line in stopped.value.lines())
+    lines = stopped.value.lines()
+    assert "What the first barn holds: 1 rows in 1 collections." in lines and "  users: 1" in lines
+    advice = [line for line in lines if line.startswith("Under ")]
+    assert len(advice) == 1 and "own barn" in advice[0] and "teardown --all" in advice[0]
+
+
+def test_a_kept_barn_that_holds_an_account_and_rows_of_other_collections_is_told_about_each(mongo_url, mongo_db):
+    """Each barn a refresh kept is named with what it holds, by collection and count, and there is a word on what
+    to do for an account and one for every other collection."""
+    from scripts.sample_barn import kept, tags
+
+    for slot, maker, barn in (("first", "user-maker", "barn-kept"), ("second", "user-maker-2", "barn-kept-2")):
+        kept.record_account(mongo_db, slot, maker)
+        kept.record_barn(mongo_db, slot, barn)
+        mongo_db.users.insert_one({"id": maker, "barn_id": barn, **tags.tag_fields()})
+        mongo_db.barns.insert_one({"id": barn, **tags.tag_fields()})
+    mongo_db.users.insert_one({"id": "user-outside", "barn_id": "barn-kept"})
+    mongo_db.pasture_notes.insert_one({"id": "note-a", "barn_id": "barn-kept-2"})
+    mongo_db.feed_logs.insert_many([{"id": "feed-a", "barn_id": "barn-kept-2"},
+                                    {"id": "feed-b", "barn_id": "barn-kept-2"}])
+    with pytest.raises(running.KeptNotEmpty) as stopped:
+        running.seed(_Untouchable(), mongo_db, _local(mongo_url, mongo_db), casting.load(FIXTURE), clock.anchor_now())
+    assert stopped.value.held == {"first": {"users": 1}, "second": {"feed_logs": 2, "pasture_notes": 1}}
+    lines = stopped.value.lines()
+    first, second = (lines.index("What the first barn holds: 1 rows in 1 collections."),
+                     lines.index("What the second barn holds: 3 rows in 2 collections."))
+    assert lines[first + 1:second] == ["  users: 1"]
+    assert lines[second + 1:second + 3] == ["  feed_logs: 2", "  pasture_notes: 1"]
+    advice = [line for line in lines if line.startswith("Under ")]
+    assert len(advice) == 2
+    assert advice[0].startswith("Under users: ") and "own barn" in advice[0]
+    assert advice[1].startswith("Under feed_logs, pasture_notes: ") and "teardown --all" in advice[1]
 
 
 # ---- files of a barn that is being replaced ----------------------------------------------------------------

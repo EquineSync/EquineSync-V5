@@ -86,6 +86,7 @@ rows are in a working file that is not in the repository (see Sources).
 | Testimonials | Each needs written consent naming the person, the media, the channels, the audience and an end date. Revocable at any time. No payment or credit in exchange. A child's testimonial needs a guardian's authorisation and the child's own assent. | Founder rows A11, B10 (27 Oct 2026) |
 | Referrals | A two-sided referral credit, in months of the member's own plan, earned once the new member has paid for 60 days. Veterinarians are excluded until a separate review. | FD-2026-09-20-24; founder row B19 (27 Oct 2026) |
 | The Google Ads tag | Stays off the website for now. To be added before public launch. That is the whole of the decision. What this plan recommends is finished first is in section 14.8, and awaits the founder's acceptance. | Founder, 12 Nov 2026 (UTC) |
+| Sign-up review | Barns, facilities, trainers and providers do not need an additional verification process at sign-up. Looking around before joining belongs to a demonstration. | Founder, 12 Nov 2026 (UTC), recorded in [#1439](https://github.com/EquineSync/EquineSync-V5/pull/1439) |
 
 The build plan also carries its own rules for marketing (requirement family
 FF-45). They are restated as the ground rules in section 3.
@@ -99,8 +100,9 @@ listings and anything said in a demonstration.
 
 1. **Four audiences, each with its own way in.** Horse owner, trainer or lesson
    programme, facility, and professional provider. Each piece says which route
-   applies to that person: sign up yourself, arrive by invitation, or wait for
-   review. (FF-45-R001)
+   applies to that person: sign up directly or arrive by invitation. To look
+   around before joining, request a demonstration on the labelled sample barn.
+   (FF-45-R001, FF-45-R004)
 2. **Prices come from the public catalogue, read on the day.** Never typed from
    memory, never rounded, never a discount that is not in the catalogue.
    Section 5 shows the catalogue as read on 11 November. (FF-45-R002)
@@ -225,9 +227,8 @@ care plan change, staff acknowledging it, a task done with no signal, the
 owner's view, the invoice line that results.
 
 **How they join.** **Sign up directly**, or begin from a conversation with the
-founder. A barn's sign-up then **waits for review**: EquineSync reviews barn
-accounts before giving access to the workspace. Until then the barn can
-finish signing up and cannot use the workspace. Marketing says so.
+founder. A facility that wants to look around first can request a
+demonstration on the labelled sample barn.
 
 **Avoid.** Leading with transparency. To an owner, seeing their horse's record
 is the promise. To a barn manager, heard cold, it can sound like being watched.
@@ -261,12 +262,8 @@ lesson packages and credits (FF-14).
 **What to show.** The trainer's daily queue on the sample barn, a ride marked
 done with notes added later, and a client's view of their credits.
 
-**How they join.** **Sign up directly.** A trainer's sign-up then **waits for
-review**: EquineSync reviews trainer accounts before giving access to the
-workspace. Until then the trainer can finish signing up and complete their
-intake, and cannot use the workspace.
-Marketing says so. A trainer's riders, guardians and owners then arrive by
-invitation, so a trainer also brings people with them.
+**How they join.** **Sign up directly.** A trainer's riders, guardians and
+owners then arrive by invitation, so a trainer also brings people with them.
 
 **Avoid.** Suggesting EquineSync judges riders or horses. Assessments compare
 evidence. The product never invents a score (FF-16).
@@ -303,9 +300,7 @@ out, and a dose recorded as given once, with an overlapping entry held for
 review.
 
 **How they join.** Most arrive by **invitation** when a barn or owner grants
-them a horse. A provider can also **sign up directly**. A provider's own
-sign-up **waits for review** before EquineSync gives access to the
-workspace, and marketing says so.
+them a horse. A provider can also **sign up directly**.
 
 **Avoid.** Any wording that suggests EquineSync gives clinical advice. Do not mention the referral programme to
 veterinarians: the founder excluded them from it pending a separate review.
@@ -1478,6 +1473,21 @@ launch without it.
 | # | The plan assumes | The question | Recommended answer |
 |---|---|---|---|
 | Q22 | The founder's decision is that the tag stays off now and goes on before public launch. The four steps, their suggested owners and timing, and the Phase 3 and Phase 4 wording in section 7 are this plan's additions. | Do you accept the four steps and that wording, or do you want the tag to go on before launch without them? | Accept them. The first step, rewording the privacy policy, is the one that should not be skipped: without it the site would set an advertising cookie while the policy says it sets none. |
+
+### 14.9 The founder's direction on sign-up review
+
+On 12 November 2026 (UTC), the founder said that barns, facilities, trainers
+and providers do not need to undergo an additional verification process.
+Looking around EquineSync before joining belongs to a demonstration on
+the labelled sample barn. [Retained decision in #1439](https://github.com/EquineSync/EquineSync-V5/pull/1439)
+
+The founder separately confirmed removal of the sign-up review hold. The
+product change landed on development on 13 November in
+[#1442](https://github.com/EquineSync/EquineSync-V5/pull/1442). Use “sign up
+directly” in launch copy. Any claim about when workspace access begins
+needs evidence from the live sign-up walkthrough and the normal claims
+approval. Provider credential checks and directory listing review are
+separate decisions from the sign-up hold.
 
 ---
 

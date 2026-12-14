@@ -151,7 +151,7 @@ export default function AdminActivityFeed({ items, loading, error }) {
       )}
       {error && (
         <div className="text-[13px] text-equinesync-graphite/70" data-testid="admin-activity-error">
-          Could not load activity feed.
+          {typeof error === "string" ? error : "Could not load activity feed."}
         </div>
       )}
       {!loading && items && items.length === 0 && (
