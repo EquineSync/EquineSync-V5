@@ -2,9 +2,9 @@
 
 The Founder classified 77 routes on 18 Oct 2026 (decisions/founder_decisions_2026-10-18/
 audit_route_classifications_approved.csv). This file holds core/audit_policy.py to that table
-for the classes implemented so far: the 19 portal reads that return per-customer rows or the
-audit trail. AE-1 checks the policy module against the table. AE-2 and AE-3 exercise those
-reads through the real application on the local database, each against a record that exists: an
+for the 19 portal reads that return per-customer rows or the audit trail and the four G1b admin
+editor sources. AE-1 checks the policy module against the table. AE-2 and AE-3 exercise the portal
+reads and G1b exercises the editor sources, each against a record that exists on the local database: an
 access row is acknowledged before the answer leaves, and a store that does not acknowledge turns
 the read into a 503 that carries no record content. AE-4
 reaches the route class's fail-open branch with a test-only routine read, since no production
@@ -36,6 +36,7 @@ from privileged_session_support import establish_privileged_session  # noqa: E40
 
 TABLE = ROOT / "docs" / "admin_portal" / "decisions" / "founder_decisions_2026-10-18" / "audit_route_classifications_approved.csv"
 PORTAL = "/api/admin/portal/"
+PORTAL_ACCESS_ROWS = {k for k in ap.GENERIC_ACCESS_ROWS if k[1].startswith(PORTAL)}
 
 
 def _table():
@@ -53,15 +54,16 @@ def test_ae1_the_portal_reads_are_fail_closed_as_approved_and_no_other_approved_
     actions = {k for k, r in table.items() if r["approved_audit_class"] == "FAIL_CLOSED_ACTION"}
     routine = {k for k, r in table.items() if r["approved_audit_class"] == "ROUTINE_READ"}
     assert (len(reads), len(actions), len(routine)) == (45, 29, 3)
-    # Implemented: every approved fail-closed read under the portal prefix, and only those.
     portal_reads = {k for k in reads if k[1].startswith(PORTAL)}
-    assert len(portal_reads) == 19
-    assert ap._D08A_FAIL_CLOSED_READS == portal_reads == ap.GENERIC_ACCESS_ROWS
-    for k in portal_reads:
+    editor_sources = {k for k in reads if k[1].startswith("/api/editor-sources/")}
+    assert len(portal_reads) == 19 and PORTAL_ACCESS_ROWS == portal_reads
+    assert len(editor_sources) == 4
+    implemented = portal_reads | editor_sources
+    assert ap._D08A_FAIL_CLOSED_READS == implemented == ap.GENERIC_ACCESS_ROWS
+    for k in implemented:
         assert ap.classify(*k) == "fail_closed_read", k
-    # Not implemented yet: the other 58 approved routes keep P01-E's class and behaviour.
-    waiting = (reads - portal_reads) | actions | routine
-    assert len(waiting) == 58 and waiting <= ap.UNRESOLVED
+    waiting = (reads - implemented) | actions | routine
+    assert len(waiting) == 54 and waiting <= ap.UNRESOLVED
     for k in waiting:
         assert ap.classify(*k) == "unresolved", k
     assert ap._D08A_ROUTINE_READS == frozenset()
@@ -77,8 +79,8 @@ def test_ae1_the_portal_reads_are_fail_closed_as_approved_and_no_other_approved_
 def test_ae1b_each_of_the_19_is_served_by_the_audited_route_class_under_the_policys_own_key(client):
     """The access row is written by the route class, keyed by (method, route template). A read
     registered on a router without that class, or whose template differs from the policy's key
-    (a missing prefix, say), would answer with no row and no error. This holds every one of the
-    19 to both, whether or not a record exists for it."""
+    (a missing prefix, say), would answer with no row and no error. Check the mounted class
+    and key for every portal and editor-source read in the access-row inventory."""
     from core.audit_route import AuditedRoute
     served = {}
     for route in client.app.routes:
@@ -191,7 +193,7 @@ def test_ae2_every_fail_closed_read_writes_an_acknowledged_access_row_before_it_
     path ids, the query keys and their number, and nothing else; the six that read one record
     name it by the table's type. A read of a record that does not exist answers 404 and leaves
     none."""
-    for method, template in sorted(ap.GENERIC_ACCESS_ROWS):
+    for method, template in sorted(PORTAL_ACCESS_ROWS):
         before = len(_access_rows(actor.db, template))
         r = actor.client.get(_url(template, actor.ids), headers=actor.headers)
         assert r.status_code == 200, (template, r.status_code, r.text[:200])
@@ -223,7 +225,7 @@ def test_ae3_a_store_that_does_not_acknowledge_turns_every_fail_closed_read_into
     store = _Refusing()
     monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
     audit.reset_health_for_tests()
-    for method, template in sorted(ap.GENERIC_ACCESS_ROWS):
+    for method, template in sorted(PORTAL_ACCESS_ROWS):
         r = actor.client.get(_url(template, actor.ids), headers=actor.headers)
         assert r.status_code == 503, (template, r.status_code, r.text[:160])
         assert set(r.json()) == {"detail"}, template
@@ -233,12 +235,78 @@ def test_ae3_a_store_that_does_not_acknowledge_turns_every_fail_closed_read_into
         for value in actor.ids.values():
             assert value not in r.text, (template, value)
     # each refused read tried its access row once
-    assert store.actions.count(ACCESS_ACTION) == len(ap.GENERIC_ACCESS_ROWS) == 19
+    assert store.actions.count(ACCESS_ACTION) == len(PORTAL_ACCESS_ROWS) == 19
     # The refusal is visible on the health indication (process-local, P01-E).
     h = audit.health()
     assert h["failures_in_window"] >= 19 and h["degraded"] is True
     assert actor.client.get("/api/admin/portal/users/p01e2-none", headers=actor.headers).status_code == 404
     assert store.actions.count(ACCESS_ACTION) == 19   # the 404 tried no access row
+
+
+@pytest.fixture
+def editor_source_targets(actor):
+    facility_id = uuid.uuid4().hex
+    actor.db.barns.insert_one({
+        "id": facility_id, "name": "G1b review barn", "contact_email": "g1b-barn@example.com",
+        "population": "customer",
+    })
+    user_id = uuid.uuid4().hex
+    actor.db.users.insert_one({
+        "id": user_id, "full_name": "G1b review user", "email": f"g1b-{user_id}@example.com",
+        "role": "horse_owner", "barn_id": facility_id,
+    })
+    return {"facility": facility_id, "user": user_id, "ticket": actor.ids["{ticket_ref}"]}
+
+
+@pytest.mark.parametrize(
+    ("adapter", "target", "field", "expected"),
+    [
+        ("admin_facility_editor", "facility", "contact_email", "g1b-barn@example.com"),
+        ("admin_facility_status_editor", "facility", "name", "G1b review barn"),
+        ("admin_support_editor", "ticket", "subject", "P01-E2 ticket"),
+        ("admin_user_action_editor", "user", "full_name", "G1b review user"),
+    ],
+    ids=["facility", "facility-status", "support", "user-action"],
+)
+@pytest.mark.parametrize("store_down", [False, True], ids=["acknowledged", "audit-outage"])
+def test_g1b_editor_source_requires_acknowledged_access(
+    actor, editor_source_targets, monkeypatch, adapter, target, field, expected, store_down,
+):
+    path = f"/api/editor-sources/{adapter}"
+    subject_id = editor_source_targets[target]
+    params = {"subject_id": subject_id, "review": "true"}
+    if store_down:
+        store = _Refusing()
+        monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
+
+    response = actor.client.get(path, headers=actor.headers, params=params)
+    rows = [row for row in _access_rows(actor.db, path) if row["actor_user_id"] == actor.uid]
+
+    if store_down:
+        assert response.status_code == 503
+        assert response.json() == {"detail": audit.AuditUnavailable(ACCESS_ACTION).detail}
+        assert store.actions.count(ACCESS_ACTION) == 1
+        assert rows == []
+        return
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["source_version"]
+    assert body["review"][0]["values"][field] == expected
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["barn_id"] == audit.PLATFORM_AUDIT_BARN_ID
+    assert row["outcome"] == "success"
+    assert (row.get("resource_type"), row.get("resource_id")) == (None, None)
+    assert row["metadata"] == {
+        "route": f"GET {path}",
+        "params": {},
+        "query_keys": ["review", "subject_id"],
+        "query_keys_total": 2,
+        "required": True,
+    }
+    assert subject_id not in str(row)
+    assert expected not in str(row)
 
 
 def test_ae3b_a_read_that_is_not_fail_closed_still_answers_when_the_store_is_down(actor, monkeypatch):
