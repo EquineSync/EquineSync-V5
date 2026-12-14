@@ -293,6 +293,20 @@ def test_the_screens_fixture_is_what_the_routes_return(on):
     assert set(recorded) == set(captured)
     for name, response in captured.items():
         assert _shape(response) == _shape(recorded[name]), name
+        # The values the screens act on too, not only their types: a renamed state fails here (the lead, #1701 comment
+        # 7667143793).
+        assert _states(name, response) == _states(name, recorded[name]), name
+
+
+def _states(name, view):
+    if name.startswith("outcomes"):
+        return {"acknowledgment": view["acknowledgment"], "counts": view["counts"], "scope": view["scope"],
+                "recipients": sorted((r["name"], r["acknowledgment"], r["in_app"], r["notice"]) for r in view["recipients"])}
+    if name.startswith("conversation"):
+        return {"acknowledgment": view["messages"][0].get("acknowledgment"), "capabilities": view["capabilities"]}
+    if name == "staff_row":
+        return {"acknowledgment_required": view.get("acknowledgment_required")}
+    return {"can_require_acknowledgment": view.get("can_require_acknowledgment")}
 
 
 def test_a_send_that_names_nobody_as_its_addressee_cannot_ask(on):
@@ -535,4 +549,73 @@ def test_a_record_of_a_message_that_asks_never_counts_nobody_by_mistake(on):
         assert {r["recipient_user_id"]: r["acknowledge_offered"] for r in records} == {"owner-1": True, "vet-x": True}
         assert (await outcomes(as_("trainer-1"), mid))["acknowledgment"] == {"requested": 2, "acknowledged": 0,
                                                                              "outstanding": 2}
+    on(scenario)
+
+
+# --- section 2 (the lead, #1701 comment 7667143793) ------------------------------------------------------------------
+
+@pytest.mark.parametrize("chosen", [[], ["mgr"]], ids=["no-one", "only-the-sender"])
+def test_a_horse_send_that_chooses_no_one_else_cannot_ask(on, chosen):
+    """Pins take's horse branch, which this PR doesn't change: it passes without this PR's fixes too (the lead, #1992
+    comment 7697677758), and it isn't one of the tests that fail on main."""
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        refused = await to_horse_people(as_("mgr"), *chosen, acknowledgment_required=True)
+        assert refused.status_code == 422, refused.text
+        assert "Choose the people" in refused.json()["detail"]
+        assert await stored(db) == []
+    on(scenario)
+
+
+async def as_participant(db, seed, uid, role="horse_owner"):
+    """Their role here becomes a participant's after the send, for the session too. The test writes it directly. A route
+    does reach this state (the lead, #1992 comment 7697677758): ending a staff membership (routes/staff_offboarding ->
+    core/barn_staff_end, behind IDENTITY_FEATURES=barn_staff_end) ends only the staff rows, and rows of other kinds at
+    that barn stay, so for someone whose home barn is elsewhere a remaining owner row becomes their role there
+    (core/active_barn)."""
+    await db.users.update_one({"id": uid}, {"$set": {"role": role}})
+    await db.account_memberships.update_many({"user_id": uid}, {"$set": {"role": role}})
+    next(u for u in seed["users"] if u["id"] == uid)["role"] = role
+
+
+def test_the_author_is_never_asked_to_acknowledge_their_own_message(on):
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        sent = await send(as_("trainer-1"), to_user_id="owner-1", participant_user_ids=["owner-1"],
+                          acknowledgment_required=True)
+        assert sent.status_code == 200, sent.text
+        mid = sent.json()["id"]
+        await as_participant(db, seed, "trainer-1")
+        # Even with a record saying the author was asked (none is ever written for the sender: record_send skips them).
+        from core.message_outcomes import COLLECTION, outcome_key
+        await db[COLLECTION].insert_one({"_id": outcome_key(mid, "trainer-1"), "message_id": mid, "barn_id": "barn-1",
+                                         "recipient_user_id": "trainer-1", "acknowledge_offered": True})
+        own = await conversation(as_("trainer-1"), mid)
+        assert own["capabilities"]["acknowledge"] is False
+        assert "acknowledgment" not in own["messages"][0]
+    on(scenario)
+
+
+def test_someone_not_counted_when_it_was_sent_is_never_asked_later(on):
+    """Who was asked is fixed as it is sent (acknowledge_offered). Someone named who couldn't read it in the inbox then,
+    and can now, reads it as a plain message: no prompt and no Acknowledge for it, so they are never asked by a message
+    whose count leaves them out (the lead, #1701 comment 7694284433). The role change is written directly
+    (as_participant); ending a staff membership while an owner row there stays reaches the same state."""
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        await provider(db, "owner-2", premium=False)   # at send: a farrier member without provider messaging
+        sent = await send(as_("trainer-1"), to_user_id="owner-1", participant_user_ids=["owner-1", "owner-2"],
+                          acknowledgment_required=True)
+        assert sent.status_code == 200, sent.text
+        mid = sent.json()["id"]
+        await as_participant(db, seed, "owner-2")
+        later = await conversation(as_("owner-2"), mid)
+        assert later["capabilities"]["acknowledge"] is False
+        assert "acknowledgment" not in later["messages"][0]
+        asked = await conversation(as_("owner-1"), mid)
+        assert asked["capabilities"]["acknowledge"] is True
+        assert asked["messages"][0]["acknowledgment"] == {"requested": True, "acknowledged": False}
+        counted = await outcomes(as_("trainer-1"), mid)
+        assert sorted((r["name"], r["acknowledgment"]) for r in counted["recipients"]) == [
+            ("Owner-1", "outstanding"), ("Owner-2", "not_counted")]
     on(scenario)

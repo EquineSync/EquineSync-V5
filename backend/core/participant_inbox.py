@@ -241,7 +241,8 @@ async def project(db, user, context, row, *, include_replies=True, scan_filter=T
         # Only a corrected message, and only a reader's (or, below, one that asks for it).
         capabilities['acknowledge'] = row['from_user_id'] != user['id']
     from core import message_ack_required  # FF-28-R009 PR 2 (switched): a message that asks for acknowledgment
-    if message_ack_required.requested(row):
+    # Only of a reader it counted as asked when it was sent; anyone else, the author included, reads a plain message.
+    if await message_ack_required.asked(db, row, user['id']):
         from core.provider_messaging import acknowledged_current
         message['acknowledgment'] = {'requested': True, 'acknowledged': acknowledged_current(row, user['id'])}
         capabilities['acknowledge'] = row['from_user_id'] != user['id']
