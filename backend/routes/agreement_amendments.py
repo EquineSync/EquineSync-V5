@@ -33,9 +33,7 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
     router = APIRouter()
     database = db if db is not None else default_db
 
-    def switched_on() -> None:
-        if not amendments.enabled():
-            raise HTTPException(404, "Not Found")
+    switched_on = amendments.switched_on   # also mounted ahead of the facility gate (server.py)
 
     async def staff_request(user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
         if (user.get("role") or "").strip().lower() not in barn_scope.BARN_MANAGEMENT_ROLES:
@@ -61,19 +59,25 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
     async def read(request_id: str, user=Depends(get_current_user)):
         switched_on()
         doc = await staff_request(user, request_id)
-        return {"request_id": doc["id"], **amendments.view(await amendments.record_for(database, doc))}
+        record = await amendments.record_for(database, doc)
+        if record:
+            await amendments.ensure_drafts(database, doc, record)
+        return {"request_id": doc["id"], **amendments.view(record)}
 
     @router.post("/document-signatures/requests/{request_id}/amendments")
     async def propose(request_id: str, body: ProposeIn, request: Request, user=Depends(get_current_user)):
         switched_on()
         doc = await staff_request(user, request_id)
-        record = await amendments.propose(database, request=doc, user=user, text_version_id=body.text_version_id,
-                                          text_sha256=body.text_sha256, effective_from=body.effective_from,
-                                          effects=body.effects)
-        shown = amendments.view(record)
+        record, committed = await amendments.propose(
+            database, request=doc, user=user, text_version_id=body.text_version_id, text_sha256=body.text_sha256,
+            effective_from=body.effective_from, effects=body.effects)
+        # Answered and audited as committed: a withdrawal or decision landing before the save's re-read changes only
+        # what the record shows next.
         await note("agreement_amendment.proposed", user, request, doc, agreement_id=record["id"],
-                   number=shown["pending"]["number"], effective_from=shown["pending"]["effective_from"])
-        return {"request_id": doc["id"], **shown}
+                   number=committed["number"], effective_from=committed["effective_from"])
+        return {"request_id": doc["id"], **amendments.view(record),
+                "proposed": {"number": committed["number"], "effective_from": committed["effective_from"],
+                             "terms_hash": committed["terms_hash"]}}
 
     @router.post("/document-signatures/requests/{request_id}/amendments/{number}/withdraw")
     async def withdraw(request_id: str, number: int, request: Request, user=Depends(get_current_user)):

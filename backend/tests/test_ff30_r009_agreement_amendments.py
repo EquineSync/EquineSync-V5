@@ -121,7 +121,7 @@ def test_approval_makes_a_new_draft_for_signature_linked_to_the_agreement_it_ame
         assert new and new["id"] == r.json()["new_request_id"]
         assert new["status"] == new["local_status"] == "draft" and new["provider_envelope_id"] is None
         assert (new["template_id"], new["subject_user_id"], new["barn_id"]) == ("tpl-1", "owner", BARN)
-        assert new["amendment"] == {"agreement_id": r.json()["agreement_id"], "number": 2,
+        assert new["amendment"] == {"agreement_id": r.json()["agreement_id"], "number": 2, "text_version": 2,
                                     "text_version_id": (await newer(db))["id"], "effective_from": LATER}
         signed = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         assert signed["local_status"] == "completed" and "amends_request_id" not in signed
@@ -202,7 +202,7 @@ def test_one_proposal_waits_at_a_time_and_an_amended_agreement_is_amended_throug
         shown = (await owner.get(SIGNER)).json()
         assert (await owner.post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": shown["terms_hash"]})).status_code == 200
         again = await propose(as_, db)
-        assert again.status_code == 409 and "newest" in again.text
+        assert again.status_code == 409 and "waiting to be signed" in again.text
     amend(scenario)
 
 
@@ -276,3 +276,110 @@ def test_only_the_signer_asked_decides_even_if_the_request_names_someone_else_la
         assert r.status_code == 404, r.text
         assert await db[REQUESTS].count_documents({}) == 1
     amend(scenario)
+
+
+# --- after CodeRabbit's review of #1998 ---------------------------------------------------------------------------
+
+async def approve(as_):
+    owner = await as_("owner")
+    shown = (await owner.get(SIGNER)).json()
+    r = await owner.post(f"{SIGNER}/{shown['number']}/decision", json={"accept": True, "terms_hash": shown["terms_hash"]})
+    assert r.status_code == 200, r.text
+    return r.json()["new_request_id"]
+
+
+@pytest.mark.parametrize("lapsed", ["voided", "declined", "expired"])
+def test_an_approved_amendment_that_lapses_unsigned_leaves_the_signed_agreement_open_to_another(amend, lapsed):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        first = await approve(as_)
+        # While its draft waits to be signed, nothing else is proposed on the agreement it amends.
+        waiting = await propose(as_, db)
+        assert waiting.status_code == 409 and "waiting to be signed" in waiting.text
+        await db[REQUESTS].update_one({"id": first}, {"$set": {"status": lapsed, "local_status": lapsed}})
+        again = await propose(as_, db)
+        assert again.status_code == 200, again.text
+        # The lapsed approval is marked so, and the signer compares with what they signed, not with it.
+        record = (await (await as_("mgr")).get("/api/document-signatures/requests/req-1/amendments")).json()
+        assert [v["status"] for v in record["versions"]] == ["accepted", "lapsed", "proposed"]
+        assert (await (await as_("owner")).get(SIGNER)).json()["before"]["version"] == 1
+        # Once an amendment is signed, the agreement is amended through it.
+        second = await approve(as_)
+        await db[REQUESTS].update_one({"id": second}, {"$set": {"status": "completed", "local_status": "completed"}})
+        signed = await propose(as_, db)
+        assert signed.status_code == 409 and "newest signed" in signed.text
+    amend(scenario)
+
+
+def test_an_approval_whose_draft_could_not_be_written_gets_it_on_the_next_read_once(amend, monkeypatch):
+    from pymongo.errors import PyMongoError
+    from core import agreement_amendments as amendments
+
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        real, failed = amendments._put_draft, []
+
+        async def fails_once(*args, **kwargs):
+            if not failed:
+                failed.append(1)
+                raise PyMongoError("write lost")
+            return await real(*args, **kwargs)
+        monkeypatch.setattr(amendments, "_put_draft", fails_once)
+        new_id = await approve(as_)
+        assert new_id and await db[REQUESTS].count_documents({"amends_request_id": "req-1"}) == 0
+        for _ in range(2):   # the next read writes it, once
+            assert (await (await as_("mgr")).get("/api/document-signatures/requests/req-1/amendments")).status_code == 200
+            assert [r["id"] for r in await db[REQUESTS].find({"amends_request_id": "req-1"}).to_list(None)] == [new_id]
+    amend(scenario)
+
+
+def test_the_changed_lines_are_bounded_and_both_texts_are_always_shown():
+    from core.agreement_amendments import changed_lines
+    assert changed_lines("a\nb\n", "a\nc\n") == [{"removed": "b", "added": "c"}]
+    before, after = "A\n" * 6000 + "old\n", "A\n" * 6000 + "new\n"
+    assert changed_lines(before, after) is None   # too large to compare line by line: the texts are shown whole
+
+
+def test_the_draft_is_sent_only_on_the_text_approved(amend, ds):  # noqa: F811
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+        v3 = await texts.add_version(db, template=template, text=NEWER + "3. Farrier every six weeks.\n",
+                                     created_by="mgr", expected_latest_version=2)
+        mgr = await as_("mgr")
+        for body in ({}, {"agreement_text_version_id": v3["id"], "agreement_text_sha256": v3["sha256"]}):
+            r = await mgr.post(f"/api/document-signatures/requests/{new_id}/docusign-send", json=body)
+            assert r.status_code == 409 and r.json()["detail"]["code"] == "amendment_text_changed", r.text
+        assert len(ds.created) == 1
+    amend(scenario)
+
+
+def test_a_proposal_is_answered_and_audited_as_committed_whatever_happens_to_it_next(amend, monkeypatch):
+    from core import agreement_lifecycle as al
+
+    async def scenario(db, as_):
+        owner = await as_("owner")
+        assert (await propose(as_, db)).status_code == 200
+        shown = (await owner.get(SIGNER)).json()
+        assert (await owner.post(f"{SIGNER}/2/decision", json={"accept": False, "terms_hash": shown["terms_hash"]})).status_code == 200
+        real = al.save
+
+        async def withdrawn_before_reread(db_, collection, before, after):
+            saved = await real(db_, collection, before, after)
+            for v in saved["versions"]:   # as if the barn withdrew it between the save and its re-read
+                if v["status"] == al.PROPOSED:
+                    v["status"] = al.WITHDRAWN
+            return saved
+        monkeypatch.setattr(al, "save", withdrawn_before_reread)
+        r = await propose(as_, db)
+        assert r.status_code == 200, r.text
+        assert r.json()["proposed"]["number"] == 3 and r.json()["proposed"]["effective_from"] == LATER
+        assert await db.audit_log.count_documents({"action": "agreement_amendment.proposed"}) == 2
+    amend(scenario)
+
+
+def test_switched_off_the_routes_answer_404_before_the_facility_gate():
+    source = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
+    assert ("build_agreement_amendments_router(db=db, get_current_user=get_current_user),\n"
+            "    dependencies=[_Depends(amendments_on), *PRODUCT_FACILITY_DEPS],") in source

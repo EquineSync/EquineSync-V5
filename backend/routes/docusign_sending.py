@@ -206,6 +206,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     "code": "agreement_text_version_changed", "current_version": newest,
                     "message": f"The stored text of this agreement is now version {newest}, not the version you "
                                f"reviewed. Review version {newest}, then send it."})
+            # FF-30-R009: a draft made by an approved amendment is sent only on the text its signer approved.
+            approved = doc.get("amendment") or {}
+            if approved.get("text_version_id") and approved["text_version_id"] != text_row["id"]:
+                raise HTTPException(status_code=409, detail={
+                    "code": "amendment_text_changed", "approved_version": approved.get("text_version"),
+                    "current_version": text_row["version"],
+                    "message": f"This amendment was approved on version {approved.get('text_version')} of the "
+                               f"agreement, and its stored text is now version {text_row['version']}. Propose the "
+                               "change again so the signer approves the text that is sent."})
             title = str(doc.get("display_name") or template.get("display_name") or "Agreement")
             return title, text_row
 
