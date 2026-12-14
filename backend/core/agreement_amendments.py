@@ -275,7 +275,13 @@ async def void_draft(db, *, request: Dict[str, Any], user: Dict[str, Any], numbe
             {"id": draft_id, "barn_id": request["barn_id"], "amends_request_id": request["id"],
              "local_status": ATTENTION, "provider_envelope_id": draft["provider_envelope_id"]}, voiding)
         if voided.matched_count != 1:
-            raise HTTPException(409, "This draft's status changed while it was being voided. Reload it.")
+            # DocuSign's voided webhook may have landed meanwhile: the same envelope voided here too is this void.
+            now_draft = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+                {"id": draft_id, "barn_id": request["barn_id"], "amends_request_id": request["id"]},
+                {"_id": 0, "local_status": 1, "provider_envelope_id": 1}) or {}
+            if now_draft.get("local_status") != "voided" \
+                    or now_draft.get("provider_envelope_id") != draft["provider_envelope_id"]:
+                raise HTTPException(409, "This draft's status changed while it was being voided. Reload it.")
         return await _settle_after_void(db, request)
     # Not while a send of it may have reached DocuSign: a send that may post records its attempt as uncertain in the
     # same write that claims the draft (core/docusign_envelopes.send), and that claim refuses a voided draft, so
@@ -297,9 +303,16 @@ async def _void_at_docusign(envelope_id: str) -> None:
                                           reason="The barn withdrew this amendment before it was signed.")
     except RuntimeError:
         raise HTTPException(502, "DocuSign couldn't be reached, so this draft wasn't voided. Try again.")
-    if outcome != "voided":
-        raise HTTPException(409, "DocuSign says this envelope can no longer be voided: it may already be signed, "
-                                 "declined or voided there. Its status will arrive from DocuSign.")
+    if outcome == "voided":
+        return
+    # Already voided there (an earlier void whose local write failed, say) is voided; signed or declined is not.
+    try:
+        status = await asyncio.to_thread(envelopes.envelope_status, os.environ, envelope_id)
+    except RuntimeError:
+        raise HTTPException(502, "DocuSign couldn't be reached, so this draft wasn't voided. Try again.")
+    if status != "voided":
+        raise HTTPException(409, "DocuSign says this envelope can no longer be voided: it may already be signed or "
+                                 "declined there. Its status will arrive from DocuSign.")
 
 
 async def _settle_after_void(db, request: Dict[str, Any]) -> Dict[str, Any]:

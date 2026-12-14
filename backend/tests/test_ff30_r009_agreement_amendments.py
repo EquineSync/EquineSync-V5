@@ -763,8 +763,14 @@ def test_a_proposal_racing_the_amendments_signature_is_refused_as_stale(amend, m
     amend(scenario)
 
 
-@pytest.mark.parametrize("outcome", ["voided", "not_voidable", "unreachable"])
-def test_a_draft_in_provider_attention_is_voided_at_docusign_first(amend, monkeypatch, outcome):
+@pytest.mark.parametrize("outcome, status, answer", [
+    ("voided", None, 200),
+    ("not_voidable", "completed", 409),     # signed (or declined) there: its status arrives from DocuSign
+    ("not_voidable", "voided", 200),        # an earlier void went through there, but not here
+    ("unreachable", None, 502),
+    ("not_voidable", "unreachable", 502),
+], ids=["voided", "signed-there", "voided-there-before", "unreachable", "status-unreachable"])
+def test_a_draft_in_provider_attention_is_voided_at_docusign_first(amend, monkeypatch, outcome, status, answer):
     # Its envelope exists and DocuSign may still report on it, so it is voided there before it is voided here.
     from core import docusign_envelopes as envelopes
 
@@ -777,22 +783,87 @@ def test_a_draft_in_provider_attention_is_voided_at_docusign_first(amend, monkey
         asked = []
 
         def void(env, envelope_id, *, reason, timeout=15):
-            asked.append(envelope_id)
+            asked.append(("void", envelope_id))
             if outcome == "unreachable":
                 raise RuntimeError("docusign_void_failed")
             return outcome
+
+        def status_of(env, envelope_id, *, timeout=15):
+            asked.append(("status", envelope_id))
+            if status == "unreachable":
+                raise RuntimeError("docusign_envelope_lookup_failed")
+            return status
         monkeypatch.setattr(envelopes, "void_envelope", void)
+        monkeypatch.setattr(envelopes, "envelope_status", status_of, raising=False)
         r = await (await as_("mgr")).post("/api/document-signatures/requests/req-1/amendments/2/void-draft")
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
-        assert asked == ["env-x"]
-        if outcome == "voided":
-            assert r.status_code == 200, r.text
+        assert asked == [("void", "env-x")] + ([("status", "env-x")] if status else [])
+        assert r.status_code == answer, r.text
+        if answer == 200:
             assert draft["local_status"] == "voided" and [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"]
+            assert await db.audit_log.count_documents({"action": "agreement_amendment.draft_voided"}) == 1
             assert (await propose(as_, db)).status_code == 200   # the chain is open again
         else:
-            assert r.status_code == (409 if outcome == "not_voidable" else 502), r.text
             assert draft["local_status"] == "provider_attention"
     amend(scenario)
+
+
+@pytest.mark.parametrize("envelope, answer", [("env-x", 200), ("env-y", 409)], ids=["same-envelope", "other-envelope"])
+def test_a_void_confirmed_by_webhook_meanwhile_is_still_answered_as_done(amend, monkeypatch, envelope, answer):
+    # DocuSign's voided webhook lands between its void and this one: the draft is voided already, for the same
+    # envelope, so the void is answered as done and audited. A draft now on another envelope is not this void.
+    from core import agreement_amendments as amendments
+
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {
+            "status": "provider_attention", "local_status": "provider_attention", "provider_envelope_id": "env-x"}})
+
+        async def voided_and_webhook(envelope_id):
+            await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "voided", "local_status": "voided",
+                                                                    "provider_envelope_id": envelope}})
+        monkeypatch.setattr(amendments, "_void_at_docusign", voided_and_webhook)
+        r = await (await as_("mgr")).post("/api/document-signatures/requests/req-1/amendments/2/void-draft")
+        assert r.status_code == answer, r.text
+        audited = await db.audit_log.count_documents({"action": "agreement_amendment.draft_voided"})
+        if answer == 200:
+            assert [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"] and audited == 1
+        else:
+            assert audited == 0
+    amend(scenario)
+
+
+def test_docusign_unreachable_is_reported_as_such_when_voiding_or_reading_an_envelope(monkeypatch):
+    # void_envelope and envelope_status raise RuntimeError when DocuSign can't be asked, as their callers expect,
+    # for a dropped connection or a timeout as for an error answer.
+    import requests
+    from core import docusign_envelopes as envelopes
+    monkeypatch.setattr(envelopes, "_session", lambda env: {"base": "https://demo.docusign.net/x", "auth": "Bearer t"})
+    for failure in (requests.ConnectionError("down"), requests.Timeout("slow")):
+        def fail(*args, **kwargs):
+            raise failure
+        monkeypatch.setattr(requests, "put", fail)
+        monkeypatch.setattr(requests, "get", fail)
+        with pytest.raises(RuntimeError):
+            envelopes.void_envelope({}, "env-x", reason="r")
+        with pytest.raises(RuntimeError):
+            envelopes.envelope_status({}, "env-x")
+
+
+def test_an_envelopes_status_is_read_from_docusign(monkeypatch):
+    import requests
+    from core import docusign_envelopes as envelopes
+    from test_docusign_sending import _Response
+    monkeypatch.setattr(envelopes, "_session", lambda env: {"base": "https://demo.docusign.net/x", "auth": "Bearer t"})
+    seen = []
+    monkeypatch.setattr(requests, "get", lambda url, **kw: seen.append(url) or _Response(200, {"status": "Voided"}))
+    assert envelopes.envelope_status({}, "env-x") == "voided" and seen == ["https://demo.docusign.net/x/envelopes/env-x"]
+    for answer in (_Response(404, {"errorCode": "ENVELOPE_DOES_NOT_EXIST"}), _Response(200, {"status": " "}),
+                   _Response(200, ValueError("not json"))):
+        monkeypatch.setattr(requests, "get", lambda url, answer=answer, **kw: answer)
+        with pytest.raises(RuntimeError):
+            envelopes.envelope_status({}, "env-x")
 
 
 @pytest.mark.parametrize("failures, shown", [
