@@ -145,7 +145,7 @@ async def _missed_care(db, user: Dict[str, Any], barn_id: str, fenced: List[str]
                   key=lambda r: str(r.get("missed_at") or ""), reverse=True)
     more = len(keep) > LIMIT or len(unacknowledged) > LIMIT or len(acknowledged) > ACKNOWLEDGED_READ
     keep = keep[:LIMIT]
-    # Named here, within this barn (care_lifecycle.list_misses names a horse wherever it is now).
+    # Named here, within this barn, from the pulse's one read: acknowledged rows don't come through list_misses.
     for r in keep:
         r["horse_names"] = _miss_names(here, r.get("horse_ids") or [])
     notices = await db.notifications.find(

@@ -27,6 +27,8 @@ from core.community_help import notify_users
 LIVE_TASK_STATUSES = ["scheduled", "due", "overdue", "in_progress"]
 MISS_GRACE_MINUTES = 60
 STALL_REST_TURNOUT = ("none", "hand_walk", "small_paddock")
+# How a miss names a horse that is no longer in its barn; the Manager pulse says the same (core/manager_pulse.NOT_HERE).
+NOT_IN_BARN = "A horse no longer in this barn"
 
 
 def _now() -> datetime:
@@ -139,9 +141,26 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
     return stamped
 
 
+def _miss_horse_names(here: Dict[str, Any], horse_ids: List[Any]) -> List[Any]:
+    """A miss's horses by name within this barn. One no longer in it is never named from another barn's record: it
+    reads NOT_IN_BARN, said once however many moved. An empty entry is kept as it was."""
+    names: List[Any] = []
+    for h in horse_ids:
+        if not h:
+            name = h
+        elif h in here:
+            name = here[h] or h
+        else:
+            name = NOT_IN_BARN
+        if name != NOT_IN_BARN or NOT_IN_BARN not in names:
+            names.append(name)
+    return names
+
+
 async def list_misses(db, barn_id: str, *, include_acknowledged: bool = False, limit: int = 200,
                       fenced_horse_ids: Iterable[str] = ()) -> List[Dict[str, Any]]:
-    """The barn's missed care, less any naming a horse whose owner removed the reader (FD-27)."""
+    """The barn's missed care, less any naming a horse whose owner removed the reader (FD-27). Its horses are named
+    from this barn only (the lead, #1994 comment 7701493343): one that moved away is never named from its new barn."""
     q: Dict[str, Any] = {"barn_id": barn_id}
     fenced = list(fenced_horse_ids)
     if fenced:
@@ -149,13 +168,14 @@ async def list_misses(db, barn_id: str, *, include_acknowledged: bool = False, l
     if not include_acknowledged:
         q["acknowledged_at"] = None
     rows = await db.care_misses.find(q, {"_id": 0}).sort("missed_at", -1).to_list(limit)
-    horse_ids = sorted({h for r in rows for h in (r.get("horse_ids") or [])})
-    names = {}
+    horse_ids = sorted({h for r in rows for h in (r.get("horse_ids") or []) if h})
+    here = {}
     if horse_ids:
-        for h in await db.horses.find({"id": {"$in": horse_ids}}, {"_id": 0, "id": 1, "name": 1}).to_list(500):
-            names[h["id"]] = h.get("name")
+        for h in await db.horses.find({"barn_id": barn_id, "id": {"$in": horse_ids}},
+                                      {"_id": 0, "id": 1, "name": 1}).to_list(len(horse_ids)):
+            here[h["id"]] = h.get("name")
     for r in rows:
-        r["horse_names"] = [names.get(h) or h for h in (r.get("horse_ids") or [])]
+        r["horse_names"] = _miss_horse_names(here, r.get("horse_ids") or [])
     return rows
 
 
