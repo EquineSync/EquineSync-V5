@@ -33,7 +33,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List
 
-from core import comms_features
+from core import care_lifecycle, comms_features
 
 LIMIT = 200
 ACKNOWLEDGED_DAYS = 7
@@ -44,7 +44,7 @@ ALERT_TYPES = {"feed": "Feed", "hay": "Hay", "hay_net": "Hay net", "water": "Wat
                "general": "General"}   # frontend/src/pages/CareLedgerTab.jsx ALERT_TYPE_LABELS
 REQUEST_TYPES = {"question": "Question", "care_follow_up": "Care follow-up",
                  "appointment_request": "Appointment request", "other": "Other request"}
-NOT_HERE = "A horse no longer in this barn"
+NOT_HERE = care_lifecycle.NOT_IN_BARN   # one word for a horse no longer here, Today's missed care's too
 
 
 def enabled() -> bool:
@@ -89,16 +89,6 @@ def _named(here: Dict[str, Any], horse_id: Any, fallback: Any) -> Any:
     return here[horse_id] or fallback
 
 
-def _miss_names(here: Dict[str, Any], horse_ids: List[Any]) -> List[Any]:
-    """A miss's horses by name within this barn, saying NOT_HERE once however many aren't here now."""
-    names: List[Any] = []
-    for h in horse_ids:
-        name = _named(here, h, h)
-        if name != NOT_HERE or NOT_HERE not in names:
-            names.append(name)
-    return names
-
-
 def _horse_link(horse_id: Any) -> Any:
     return f"/horses/{horse_id}?tab=care" if horse_id else None
 
@@ -126,7 +116,6 @@ async def _misses_acknowledged_recently(db, barn_id: str, fenced: List[str]) -> 
 
 
 async def _missed_care(db, user: Dict[str, Any], barn_id: str, fenced: List[str], here: Dict[str, Any]) -> Dict[str, Any]:
-    from core import care_lifecycle
     unacknowledged = await care_lifecycle.list_misses(db, barn_id, limit=LIMIT + 1, fenced_horse_ids=fenced)
     acknowledged = await _misses_acknowledged_recently(db, barn_id, fenced)
     # The acknowledged read is the later one: a miss acknowledged between the two reads keeps its acknowledgment.
@@ -145,9 +134,10 @@ async def _missed_care(db, user: Dict[str, Any], barn_id: str, fenced: List[str]
                   key=lambda r: str(r.get("missed_at") or ""), reverse=True)
     more = len(keep) > LIMIT or len(unacknowledged) > LIMIT or len(acknowledged) > ACKNOWLEDGED_READ
     keep = keep[:LIMIT]
-    # Named here, within this barn, from the pulse's one read: acknowledged rows don't come through list_misses.
+    # Named and titled by Today's rule (care_lifecycle.name_miss), from the pulse's one read of this barn: acknowledged
+    # rows don't come through list_misses.
     for r in keep:
-        r["horse_names"] = _miss_names(here, r.get("horse_ids") or [])
+        care_lifecycle.name_miss(r, here)
     notices = await db.notifications.find(
         {"user_id": user.get("id"), "event_type": "care.missed",
          "$or": [{"event_id": {"$in": [r["id"] for r in keep]}},
@@ -170,11 +160,7 @@ async def _missed_care(db, user: Dict[str, Any], barn_id: str, fenced: List[str]
             acknowledged_by = {"at": r["acknowledged_at"], "by": r.get("acknowledged_by_name") or "Someone",
                                "action_taken": r.get("action_taken"), "reason": r.get("reason")}
         notice = by_id.get(r["id"]) or covering(r)
-        # A task's title may name its horse (a feed task's always does, core/feed_schedule.task_template_doc): a miss
-        # naming a horse no longer here is titled by its category alone (the lead, #1985 comment 7694478560).
-        gone = any(h and h not in here for h in (r.get("horse_ids") or []))
-        title = (f"{_words(r.get('category'), {}, 'Care')} task" if gone
-                 else r.get("task_title") or _words(r.get("category"), {}, "Care task"))
+        title = r.get("task_title") or _words(r.get("category"), {}, "Care task")
         items.append({"id": r["id"], "kind": "missed_care", "title": title,
                       "horses": list(r.get("horse_names") or []), "since": r.get("missed_at"),
                       # Today's missed-care list holds unacknowledged misses only: nothing to open for one acknowledged.

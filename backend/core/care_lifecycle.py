@@ -27,7 +27,7 @@ from core.community_help import notify_users
 LIVE_TASK_STATUSES = ["scheduled", "due", "overdue", "in_progress"]
 MISS_GRACE_MINUTES = 60
 STALL_REST_TURNOUT = ("none", "hand_walk", "small_paddock")
-# How a miss names a horse that is no longer in its barn; the Manager pulse says the same (core/manager_pulse.NOT_HERE).
+# How a miss names a horse that is no longer in its barn. The Manager pulse uses this word too (core/manager_pulse).
 NOT_IN_BARN = "A horse no longer in this barn"
 
 
@@ -141,20 +141,31 @@ async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = Non
     return stamped
 
 
-def _miss_horse_names(here: Dict[str, Any], horse_ids: List[Any]) -> List[Any]:
-    """A miss's horses by name within this barn. One no longer in it is never named from another barn's record: it
-    reads NOT_IN_BARN, said once however many moved. An empty entry is kept as it was."""
+def name_miss(miss: Dict[str, Any], here: Dict[str, Any]) -> Dict[str, Any]:
+    """Name a miss for reading, in place: the one rule Today's missed care and the Manager pulse share (the lead, #1996
+    comment 7706543935). ``here`` maps the ids of horses in the miss's barn now to their names.
+
+    * Its horses are named within this barn. One no longer in it is never named from another barn's record: it reads
+      NOT_IN_BARN, said once however many left. A horse here keeps its name, even one that reads like NOT_IN_BARN. An
+      empty entry is kept as it was.
+    * A task's title may name its horse (a feed task's always does, core/feed_schedule.task_template_doc), so a miss
+      naming any horse no longer here is titled by its category alone ("Feed task"). Only what is returned changes; the
+      stored miss keeps its title."""
     names: List[Any] = []
-    for h in horse_ids:
+    left = False
+    for h in miss.get("horse_ids") or []:
         if not h:
-            name = h
+            names.append(h)
         elif h in here:
-            name = here[h] or h
-        else:
-            name = NOT_IN_BARN
-        if name != NOT_IN_BARN or NOT_IN_BARN not in names:
-            names.append(name)
-    return names
+            names.append(here[h] or h)
+        elif not left:
+            names.append(NOT_IN_BARN)
+            left = True
+    miss["horse_names"] = names
+    if left:
+        category = str(miss.get("category") or "").strip()
+        miss["task_title"] = f"{category.replace('_', ' ').capitalize() if category else 'Care'} task"
+    return miss
 
 
 async def list_misses(db, barn_id: str, *, include_acknowledged: bool = False, limit: int = 200,
@@ -171,11 +182,12 @@ async def list_misses(db, barn_id: str, *, include_acknowledged: bool = False, l
     horse_ids = sorted({h for r in rows for h in (r.get("horse_ids") or []) if h})
     here = {}
     if horse_ids:
+        # Every row: two rows with one horse's id must not crowd another horse out of the read.
         for h in await db.horses.find({"barn_id": barn_id, "id": {"$in": horse_ids}},
-                                      {"_id": 0, "id": 1, "name": 1}).to_list(len(horse_ids)):
+                                      {"_id": 0, "id": 1, "name": 1}).to_list(None):
             here[h["id"]] = h.get("name")
     for r in rows:
-        r["horse_names"] = _miss_horse_names(here, r.get("horse_ids") or [])
+        name_miss(r, here)
     return rows
 
 
