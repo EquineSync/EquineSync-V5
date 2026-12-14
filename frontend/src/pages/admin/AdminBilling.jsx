@@ -600,8 +600,8 @@ function KycPayoutsTab() {
     let current = true;  // an answer for an account no longer open is dropped
     api.get(`/admin/billing/kyc/accounts/${selected.kind}/${selected.id}`)
       .then((r) => { if (current) { setDetail(r.data); setDetailErr(null); } })
-      // a failed read leaves no older copy of the account showing beside it
-      .catch((e) => { if (current) { setDetail(null); setDetailErr(adminReadError(e, "Could not load the account.")); } });
+      // no older copy is showing here: open, Try again and a resync each drop it before the read
+      .catch((e) => { if (current) setDetailErr(adminReadError(e, "Could not load the account.")); });
     return () => { current = false; };
   }, [selected, detailReloads]);
 
