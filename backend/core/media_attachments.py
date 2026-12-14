@@ -294,7 +294,7 @@ def _shows(data: bytes, width: int, height: int, max_edge: int) -> bool:
 
 async def _check_stored(provider, row: Dict[str, Any], rendition: Rendition) -> Dict[str, Any]:
     """What the store holds for one copy, checked against its row and its bytes; or why the confirmation cannot
-    stand. Returns the store's view (its ETag tells the checked object from a later one)."""
+    stand. Returns the store's view as read before the bytes; its ETag is recorded with the row."""
     key = row["storage_key"]
     try:
         stat = await provider.stat(key)

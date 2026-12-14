@@ -172,8 +172,8 @@ STAYS: Tuple[str, ...] = (
     # and charges nothing, so it stays as a record, as a client access request does (provider_client_requests).
     "provider_booking_requests",
     # FU-HLC-01 slice 1: a stored profile photo is keyed by its horse's id (subject_id) and stays with the merged-away
-    # profile, which shows it no more; the kept horse keeps its own photo. Moving it, or offering it on the kept
-    # horse, is later work.
+    # profile, which still shows it, for no one to change; the kept horse keeps its own photo. Moving it, or offering
+    # it on the kept horse, is later work.
     "media_attachments", *HOLDS)
 # Shown on the preview as staying: collection, and the field that names the horse.
 SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "horse_id", "incidents": "horse_id",
