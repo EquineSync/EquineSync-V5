@@ -284,8 +284,11 @@ describe("Read the case again, after a lost answer whose re-read failed too", ()
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
-  // A 409 says the case moved, so the form closes even when the case cannot be read to show where it went.
-  test("a step refused 409 whose re-read fails: its form closes, and nothing is sent until the case is read", async () => {
+  // A 409 records nothing: the server refuses before any write, for a version conflict or a rule of its own (a cap,
+  // a check on the invoice). Whether the case moved is for a read to say, so with no read the form keeps what was typed
+  // and nothing is sent until the case is read. A read at a higher version then closes the form, saying what was typed
+  // was not recorded; a read at the same version leaves it open with Send on.
+  const refused409 = async () => {
     api.post.mockRejectedValueOnce(refused(409, "The case changed. Reload it and try again."));
     caseAnswer = () => Promise.reject(new Error("Network Error"));
     await openCase(ASKED);
@@ -293,10 +296,46 @@ describe("Read the case again, after a lost answer whose re-read failed too", ()
     fireEvent.change(answerBox(), { target: { value: "On the 3rd" } });
     fireEvent.click(sendButton());
     expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`The case changed. Reload it and try again. ${NOT_READ}`);
-    expect(screen.queryByTestId("dispute-information-dsp-1-text")).toBeNull();
+  };
+  const STANDS = "The case changed. Reload it and try again. The case was read again; this is where it stands now.";
+
+  test("a step refused 409 whose re-read fails: its form keeps what was typed, and nothing is sent until the case is read", async () => {
+    await refused409();
+    expect(answerBox()).toHaveValue("On the 3rd");
+    expect(sendButton()).toBeDisabled();
     expect(screen.getByTestId("dispute-withdraw-dsp-1")).toBeDisabled();
     expect(readAgain()).toBeEnabled();
     expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("a step refused 409 whose re-read fails, then read again at a higher version: the form closes, and the case says what was typed was not recorded", async () => {
+    await refused409();
+    caseAnswer = () => Promise.resolve({ data: ANSWERED });
+    fireEvent.click(readAgain());
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${STANDS} ${CLOSED("answer")}`));
+    expect(screen.queryByTestId("dispute-information-dsp-1-text")).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("a step refused 409 whose re-read fails, then read again at the same version: the form keeps what was typed, with Send on", async () => {
+    await refused409();
+    caseAnswer = () => Promise.resolve({ data: ASKED });
+    fireEvent.click(readAgain());
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(STANDS));
+    expect(answerBox()).toHaveValue("On the 3rd");
+    expect(sendButton()).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("a step refused 409 and read again at once at a higher version: the form closes, and the case says what was typed was not recorded", async () => {
+    api.post.mockRejectedValueOnce(refused(409, "The case changed. Reload it and try again."));
+    caseAnswer = () => Promise.resolve({ data: ANSWERED });
+    await openCase(ASKED);
+    fireEvent.click(screen.getByTestId("dispute-information-open-dsp-1"));
+    fireEvent.change(answerBox(), { target: { value: "On the 3rd" } });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${STANDS} ${CLOSED("answer")}`));
+    expect(screen.queryByTestId("dispute-information-dsp-1-text")).toBeNull();
   });
 
   // Only a read sent after a notice's stamp has read the case after the refusal that notice is about. A case read still

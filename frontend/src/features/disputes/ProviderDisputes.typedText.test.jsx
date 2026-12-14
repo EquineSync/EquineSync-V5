@@ -505,3 +505,30 @@ describe("a form closed while a step is out, or by a step that is not its own", 
     expect(screen.queryByTestId("dispute-response-dsp-1-text")).toBeNull();
   });
 });
+
+// The server refuses some steps with a 409 for a rule of its own, at an unchanged version: a cap on a case's requests,
+// or a reopening while the invoice can still take the accepted outcome. It records nothing, and the read after it
+// shows the case did not move, so the form keeps what was typed, with Send on, and the notice gives the server's words.
+describe("a form's own step refused 409 at an unchanged version", () => {
+  const refused = (status, detail) => ({ response: { status, data: { detail } } });
+  const BLOCKED = caseRow({ status: "under_review", version: 7, responses: [{ by: "prov-1", text: "The vaccine is in the visit log.", at: "2026-12-04T09:00:00Z" }],
+    outcome: { state: "accepted" }, treatment: { state: "awaiting_correction", kind: "refund" } });
+  const STANDS = "The case was read again; this is where it stands now.";
+  test.each([
+    ["a request for information, at the case's cap", RECEIVED, "request", "A case holds at most 25 information requests."],
+    ["a reopening, while the invoice can still take the accepted outcome", BLOCKED, "reopen",
+      "The invoice can still take the accepted outcome; carry it out, or the payer may reopen it."],
+  ])("%s: the form keeps what was typed, with Send on, and the server's words", async (_, row, name, detail) => {
+    listAnswer = () => Promise.resolve({ data: { items: [row], kinds: KINDS } });
+    caseAnswer = () => Promise.resolve({ data: row });
+    await openCase();
+    fireEvent.click(screen.getByTestId(`dispute-${name}-open-dsp-1`));
+    fireEvent.change(screen.getByTestId(`dispute-${name}-dsp-1-text`), { target: { value: "Typed words" } });
+    api.post.mockRejectedValueOnce(refused(409, detail));
+    fireEvent.click(screen.getByTestId(`dispute-${name}-dsp-1-send`));
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${detail} ${STANDS}`));
+    expect(screen.getByTestId(`dispute-${name}-dsp-1-text`)).toHaveValue("Typed words");
+    expect(screen.getByTestId(`dispute-${name}-dsp-1-send`)).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});
