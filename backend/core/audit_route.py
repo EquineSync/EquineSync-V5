@@ -31,8 +31,8 @@ admin editor-command receipts by ``_TEMPLATE_RESOURCES``, for the KYC account by
 names for a few routes, kept only as the resource id: no other query value is kept)
 is written with ``audit.record_required``; a store
 that does not acknowledge raises ``AuditUnavailable`` (503) and the response
-is discarded, so nothing is disclosed without its row. A D-08a routine read
-(``audit_policy._D08A_ROUTINE_READS``) gets the same row fail-open
+is discarded, so nothing is disclosed without its row. A routine read
+(``audit_policy.ROUTINE_ACCESS_ROWS``: D-08a's three and the G1e billing overview) gets the same row fail-open
 (``audit.record``), so a lost row counts in ``audit.health`` without refusing
 static configuration. The four Assist reads
 keep their own in-handler required row (P01-E) and are not written twice.
@@ -66,6 +66,7 @@ _RESOURCE_TYPES = {
     "audit_ref": "audit_log_ref",
     "operation_id": "billing_operation",
     "practice_id": "practice",
+    "subscription_id": "subscription",   # G1e: a subscription and a free period (a comped subscription row)
 }
 
 
@@ -227,7 +228,7 @@ class AuditedRoute(APIRoute):
             if response.status_code < 400:
                 if key in audit_policy.GENERIC_ACCESS_ROWS:
                     await _access_row(request, template, required=True)   # 503 here: nothing is sent
-                elif key in audit_policy._D08A_ROUTINE_READS:
+                elif key in audit_policy.ROUTINE_ACCESS_ROWS:
                     await _access_row(request, template, required=False)
             return response
 

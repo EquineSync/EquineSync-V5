@@ -45,6 +45,19 @@ BILLING_RETENTION = ("/api/admin/billing/", "/api/admin/retention/")
 KYC = "/api/admin/billing/kyc/accounts/{kind}/{account_id}"
 RECEIPTS = "/api/editor-commands/admin_"
 PRACTICE_FLAG = "PROVIDER_PRACTICE_ACCOUNTS_ENABLED"
+# G1e (approved 14 Dec 2026): the seven admin billing reads main added after the 18 Oct table. Six
+# return subscriptions, failed billing events, failed emails (their recipients) or free periods, and are
+# fail-closed reads; the overview returns counts and totals only, and is a routine read.
+G1E_READS = frozenset({
+    ("GET", "/api/admin/billing/subscriptions"),
+    ("GET", "/api/admin/billing/subscriptions/{subscription_id}"),
+    ("GET", "/api/admin/billing/stuck-events"),
+    ("GET", "/api/admin/billing/stuck-emails"),
+    ("GET", "/api/admin/billing/free-periods"),
+    ("GET", "/api/admin/billing/free-periods/{subscription_id}"),
+})
+G1E_ROUTINE = frozenset({("GET", "/api/admin/billing/overview")})
+FREE_FLAG = "FINANCE_FEATURES"   # the free period reads are served behind FINANCE_FEATURES=free_period
 
 
 def _table():
@@ -72,12 +85,18 @@ def test_ae1_the_portal_reads_are_fail_closed_as_approved_and_no_other_approved_
     assert (len(portal_reads), len(editor_sources), len(billing_retention), len(receipts)) == (19, 4, 11, 11)
     implemented = portal_reads | editor_sources | billing_retention | receipts
     assert implemented == reads
-    assert ap._D08A_FAIL_CLOSED_READS == implemented == ap.GENERIC_ACCESS_ROWS
-    for k in implemented:
+    assert ap._D08A_FAIL_CLOSED_READS == implemented
+    # G1e: six reads the table does not hold are fail-closed reads under their own ruling, in their own set.
+    assert not (G1E_READS | G1E_ROUTINE) & set(table)
+    assert ap._G1E_FAIL_CLOSED_READS == G1E_READS and len(G1E_READS) == 6
+    assert ap.GENERIC_ACCESS_ROWS == implemented | G1E_READS and len(ap.GENERIC_ACCESS_ROWS) == 51
+    for k in implemented | G1E_READS:
         assert ap.classify(*k) == "fail_closed_read", k
     # The table's three routine reads (G1c) are routine reads, with a fail-open access row.
     assert len(routine) == 3 and ap._D08A_ROUTINE_READS == routine
-    for k in routine:
+    # G1e: the billing overview is a routine read too, with the same fail-open access row.
+    assert ap._G1E_ROUTINE_READS == G1E_ROUTINE and ap.ROUTINE_ACCESS_ROWS == routine | G1E_ROUTINE
+    for k in routine | G1E_ROUTINE:
         assert ap.classify(*k) == "routine_read", k
     # Not implemented yet: the 29 approved fail-closed actions keep P01-E's class and behaviour.
     waiting = actions
@@ -90,20 +109,21 @@ def test_ae1_the_portal_reads_are_fail_closed_as_approved_and_no_other_approved_
     assert ap.FAIL_CLOSED_READS == ap._ASSIST_READS | ap.GENERIC_ACCESS_ROWS
     assert not (ap.FAIL_CLOSED_READS & ap.FAIL_CLOSED_ACTIONS) and not (ap.FAIL_CLOSED_READS & ap.ROUTINE_READS)
     assert not (ap.FAIL_CLOSED_READS & ap.UNRESOLVED) and not (ap.ROUTINE_READS & ap.UNRESOLVED)
-    assert len(ap.ROUTINE_READS) == 16 and ap._D08A_ROUTINE_READS < ap.ROUTINE_READS
+    assert len(ap.ROUTINE_READS) == 17 and ap.ROUTINE_ACCESS_ROWS < ap.ROUTINE_READS
 
 
 def test_ae1b_each_fail_closed_read_is_served_by_the_audited_route_class_under_the_policys_own_key(client):
     """The access row is written by the route class, keyed by (method, route template). A read
     registered on a router without that class, or whose template differs from the policy's key
     (a missing prefix, say), would answer with no row and no error. This holds every one of the
-    45 fail-closed reads and the three routine reads to both, whether or not a record exists for it."""
+    51 fail-closed reads and the four routine reads to both, whether or not a record exists for it.
+    (G1e: routes/admin_billing.py serves five of the seven billing reads, and takes the class for them.)"""
     from core.audit_route import AuditedRoute
     served = {}
     for route in client.app.routes:
         for method in getattr(route, "methods", None) or ():
             served.setdefault((method, getattr(route, "path", None)), route)   # the first match is the one served
-    for key in sorted(ap.GENERIC_ACCESS_ROWS | ap._D08A_ROUTINE_READS):
+    for key in sorted(ap.GENERIC_ACCESS_ROWS | ap.ROUTINE_ACCESS_ROWS):
         assert key in served, key
         assert isinstance(served[key], AuditedRoute), key
 
@@ -112,7 +132,8 @@ def test_ae1b_each_fail_closed_read_is_served_by_the_audited_route_class_under_t
 # other thirteen, the lists and the export, name none) and four billing reads (G1c). The four
 # editor sources and the revenue report take no path parameter; their row is labelled by a query
 # value (QUERY_RESOURCE below). The KYC account takes two, and is labelled by its `kind` (ae1d).
-# The 11 admin receipts take `request_id`, labelled by their template (ae1e).
+# The 11 admin receipts take `request_id`, labelled by their template (ae1e). G1e: a subscription
+# and a free period (a comped subscription row) name the subscription by its `subscription_id`.
 RESOURCE = {
     "/api/admin/portal/users/{user_id}": ("user", "{user_id}"),
     "/api/admin/portal/facilities/{barn_id}": ("barn", "{barn_id}"),
@@ -124,6 +145,8 @@ RESOURCE = {
     "/api/admin/billing/operations/{operation_id}": ("billing_operation", "{operation_id}"),
     "/api/admin/billing/practices/{practice_id}/fee-tier": ("practice", "{practice_id}"),
     "/api/admin/billing/providers/{user_id}/fee-tier": ("user", "{user_id}"),
+    "/api/admin/billing/subscriptions/{subscription_id}": ("subscription", "{subscription_id}"),
+    "/api/admin/billing/free-periods/{subscription_id}": ("subscription", "{subscription_id}"),
 }
 
 
@@ -137,7 +160,7 @@ def test_ae1c_every_path_parameter_of_a_route_with_an_access_row_has_a_named_res
     it for other things); _TEMPLATE_RESOURCES labels each by its template (ae1e)."""
     from core import audit_route
     named = {}
-    for method, template in sorted(ap.GENERIC_ACCESS_ROWS | ap._D08A_ROUTINE_READS):
+    for method, template in sorted(ap.GENERIC_ACCESS_ROWS | ap.ROUTINE_ACCESS_ROWS):
         names = re.findall(r"\{([^}:]+)", template)
         if template == KYC:
             assert names == ["kind", "account_id"] and not set(names) & set(audit_route._RESOURCE_TYPES)
@@ -268,10 +291,19 @@ def _records(client, db, uid: str, barn: str, headers: dict) -> dict:
     request_id = f"g1d-{uuid.uuid4().hex[:16]}"
     _pending_receipts(db, db.users.find_one({"id": uid}), request_id,
                       {"facility": barn, "support": f"st_{ticket_oid}", "user": target_user})
+    # G1e: a free period, written as POST /api/admin/billing/free-periods writes it (comp_row, then its end)
+    from core import comped_plans, free_periods
+    free_barn = uuid.uuid4().hex
+    db.barns.insert_one({"id": free_barn, "name": "P01-E2 free period barn", "created_by": uid, "created_at": now})
+    comp = comped_plans.comp_row(barn_id=free_barn, owner_user_id=uid, tier="starter_barn", snapshot={},
+                                 admin={"id": uid, "platform_role": "super_admin"}, reason="P01-E2 free period", now=now)
+    comp.update({free_periods.FIELD: "2027-03-01T17:00:00.000000+00:00",
+                 "current_period_end": "2027-03-01T17:00:00.000000+00:00"})
+    db.subscriptions.insert_one(dict(comp))
     return {"{user_id}": uid, "{barn_id}": barn, "{horse_id}": horse, "{admin_ref}": f"as_{sub_oid}",
             "{ticket_ref}": f"st_{ticket_oid}", "{audit_ref}": f"al_{audit_oid}",
             "{provider_id}": provider, "{practice_id}": practice, "{operation_id}": operation,
-            "{request_id}": request_id}
+            "{request_id}": request_id, "{subscription_id}": sub, "{free_period_id}": comp["id"]}
 
 
 # The record each admin command names in its context, by adapter, as its preflight requires it.
@@ -317,6 +349,7 @@ QUERY_RESOURCE = {
 READ_AS = {
     "/api/admin/billing/providers/{user_id}/fee-tier": {"{user_id}": "{provider_id}"},
     KYC: {"{kind}": "individual", "{account_id}": "{provider_id}"},
+    "/api/admin/billing/free-periods/{subscription_id}": {"{subscription_id}": "{free_period_id}"},
 }
 
 
@@ -369,13 +402,14 @@ def _access_rows(db, template: str):
 
 
 def test_ae2_every_fail_closed_read_writes_an_acknowledged_access_row_before_it_answers(actor, monkeypatch):
-    """On the local store every one of the 45, read against a record that exists, answers 200 and
+    """On the local store every one of the 51, read against a record that exists, answers 200 and
     leaves exactly one `admin.read.access` row, filed with the platform, holding the route, the
     path ids, the query keys and their number, and nothing else; a read of one record names it by
     the path table's type, by the one query value QUERY_RESOURCE names, (the KYC account) by its kind,
     or (a receipt) by its request id. A read of a record that does not exist answers 404 and leaves
     none."""
     monkeypatch.setenv(PRACTICE_FLAG, "true")   # the practice fee tier is served behind its switch
+    monkeypatch.setenv(FREE_FLAG, "free_period")
     for method, template in sorted(ap.GENERIC_ACCESS_ROWS):
         before = len(_access_rows(actor.db, template))
         r = actor.client.get(_url(template, actor.ids), headers=actor.headers)
@@ -406,10 +440,11 @@ def test_ae2_every_fail_closed_read_writes_an_acknowledged_access_row_before_it_
 
 
 def test_ae3_a_store_that_does_not_acknowledge_turns_every_fail_closed_read_into_a_503_with_nothing_disclosed(actor, monkeypatch):
-    """Every one of the 45, read against a record that exists, is refused with a 503 that carries
+    """Every one of the 51, read against a record that exists, is refused with a 503 that carries
     none of the record: the body is the refusal alone. (A record that does not exist still answers
     404 while the store is down, so the two statuses do tell whether an id exists.)"""
     monkeypatch.setenv(PRACTICE_FLAG, "true")   # the practice fee tier is served behind its switch
+    monkeypatch.setenv(FREE_FLAG, "free_period")
     store = _Refusing()
     monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
     audit.reset_health_for_tests()
@@ -423,12 +458,12 @@ def test_ae3_a_store_that_does_not_acknowledge_turns_every_fail_closed_read_into
         for value in actor.ids.values():
             assert value not in r.text, (template, value)
     # each refused read tried its access row once
-    assert store.actions.count(ACCESS_ACTION) == len(ap.GENERIC_ACCESS_ROWS) == 45
+    assert store.actions.count(ACCESS_ACTION) == len(ap.GENERIC_ACCESS_ROWS) == 51
     # The refusal is visible on the health indication (process-local, P01-E).
     h = audit.health()
-    assert h["failures_in_window"] >= 45 and h["degraded"] is True
+    assert h["failures_in_window"] >= 51 and h["degraded"] is True
     assert actor.client.get("/api/admin/portal/users/p01e2-none", headers=actor.headers).status_code == 404
-    assert store.actions.count(ACCESS_ACTION) == 45   # the 404 tried no access row
+    assert store.actions.count(ACCESS_ACTION) == 51   # the 404 tried no access row
 
 
 # G1b counterparts of #1970's eight cases (0851c695): each mounted admin editor source, read for
@@ -595,10 +630,11 @@ ROUTINE_KEY = ("GET", "/api/test-only/routine/{thing_id}")
 
 
 def test_ae4_a_routine_read_answers_when_the_store_refuses_and_the_lost_access_row_is_counted(monkeypatch):
-    # the branch's production routes are the table's three routine reads (G1c, AE-4e); a test-only
+    # the branch's production routes are the table's three routine reads (G1c) and the G1e billing
+    # overview (AE-4e); a test-only
     # route stands in for them here, so the class is held apart from the handlers
     assert ap._D08A_ROUTINE_READS == {k for k, r in _table().items() if r["approved_audit_class"] == "ROUTINE_READ"}
-    monkeypatch.setattr(ap, "_D08A_ROUTINE_READS", frozenset({ROUTINE_KEY}))
+    monkeypatch.setattr(ap, "ROUTINE_ACCESS_ROWS", frozenset({ROUTINE_KEY}))
     store = _Refusing()
     monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
     audit.reset_health_for_tests()
@@ -612,7 +648,7 @@ def test_ae4_a_routine_read_answers_when_the_store_refuses_and_the_lost_access_r
 
 
 def test_ae4b_a_routine_read_leaves_a_fail_open_access_row_on_a_working_store(monkeypatch):
-    monkeypatch.setattr(ap, "_D08A_ROUTINE_READS", frozenset({ROUTINE_KEY}))
+    monkeypatch.setattr(ap, "ROUTINE_ACCESS_ROWS", frozenset({ROUTINE_KEY}))
     rows = fake_audit_store(monkeypatch)
     c = _class_app()
     assert c.get("/api/test-only/routine/t-1?colour=bay").status_code == 200
@@ -645,7 +681,7 @@ def test_ae4b_a_routine_read_leaves_a_fail_open_access_row_on_a_working_store(mo
     last = rows.rows[-1]
     assert last.get("resource_id") is None and last["metadata"]["params"] == {"thing_id": "t" * 64}
     # and in the row's resource, for a parameter the table names
-    monkeypatch.setattr(ap, "_D08A_ROUTINE_READS", frozenset({("GET", "/api/test-only/routine-user/{user_id}")}))
+    monkeypatch.setattr(ap, "ROUTINE_ACCESS_ROWS", frozenset({("GET", "/api/test-only/routine-user/{user_id}")}))
     assert c.get("/api/test-only/routine-user/" + "u" * 100).status_code == 200
     last = rows.rows[-1]
     assert (last["resource_type"], last["resource_id"]) == ("user", "u" * 64)
@@ -686,15 +722,17 @@ def test_ae4d_a_read_that_does_not_answer_writes_no_access_row_and_keeps_its_own
 
 
 # G1c: the table's three routine reads, through the real application.
-ROUTINE_PATHS = ("/api/admin/billing/barn-platform-fee", "/api/admin/billing/fee-tiers", "/api/admin/retention/policy")
+ROUTINE_PATHS = ("/api/admin/billing/barn-platform-fee", "/api/admin/billing/fee-tiers", "/api/admin/retention/policy",
+                 "/api/admin/billing/overview")   # G1e: counts and totals, no record
 
 
 def test_ae4e_each_configuration_read_leaves_a_fail_open_access_row_and_still_answers_when_the_store_refuses(actor, monkeypatch):
-    """The three D-08a routine reads return platform configuration and no customer record. On a
+    """The three D-08a routine reads return platform configuration and no customer record, and the
+    billing overview (G1e) returns counts and totals and no record either. On a
     working store each leaves one access row with `required` false and no resource. When the store
     refuses, each answers 200 with the same body, its one attempted row is lost and counted, and
     nothing else was tried."""
-    assert {("GET", path) for path in ROUTINE_PATHS} == ap._D08A_ROUTINE_READS
+    assert {("GET", path) for path in ROUTINE_PATHS} == ap.ROUTINE_ACCESS_ROWS
     bodies = {}
     for path in ROUTINE_PATHS:
         r = actor.client.get(path, headers=actor.headers)
@@ -714,9 +752,9 @@ def test_ae4e_each_configuration_read_leaves_a_fail_open_access_row_and_still_an
     for path in ROUTINE_PATHS:
         r = actor.client.get(path, headers=actor.headers)
         assert r.status_code == 200 and r.json() == bodies[path], (path, r.status_code, r.text[:160])
-    assert store.actions == [ACCESS_ACTION] * 3
+    assert store.actions == [ACCESS_ACTION] * 4
     h = audit.health()
-    assert h["degraded"] is True and h["failures_in_window"] == 3
+    assert h["degraded"] is True and h["failures_in_window"] == 4
 
 
 # G1c counterparts of #1970's two cases (93a8b639): the fee defaults answer during an outage, and the
@@ -894,6 +932,71 @@ def test_g1d_a_completed_receipt_is_withheld_on_audit_outage_and_its_row_names_t
 
 
 # ---------------------------------------------------------------------------
+# G1e: the admin billing reads main added after the 18 Oct table.
+
+def test_g1e_the_billing_reads_withhold_what_they_return_on_audit_outage_and_the_overview_still_answers(actor, monkeypatch):
+    """A failed billing event and a failed email (its recipient) are listed, a subscription list is
+    searched by an owner's email, and a free period is read. On a working store each answers, and its
+    row names the subscription it opened or, for a list, none, and holds none of the search text. With
+    the store refusing, each of the six answers 503 with none of what it would have returned, after
+    one attempt each; the overview still answers, and its lost row is counted. With the free period
+    switch off, the free period reads answer 404 and write no row."""
+    from routes.admin_billing import RETRY_STATUSES, PERMANENT_FAIL_STATUS
+    monkeypatch.setenv(FREE_FLAG, "free_period")
+    tag = uuid.uuid4().hex[:12]
+    event_id = f"evt_g1e_{tag}"
+    recipient = f"g1e-recipient-{tag}@example.com"
+    actor.db.billing_events.insert_one({"event_id": event_id, "processing_status": RETRY_STATUSES[0],
+                                        "updated_at": "2026-01-01T00:00:00+00:00"})
+    actor.db.subscription_email_log.insert_one({"status": PERMANENT_FAIL_STATUS, "recipient_email": recipient,
+                                                "subscription_id": actor.ids["{subscription_id}"],
+                                                "updated_at": "2026-12-01T00:00:00+00:00"})
+    owner_email = actor.db.users.find_one({"id": actor.uid})["email"]
+    free_period = actor.ids["{free_period_id}"]
+    reads = {
+        "/api/admin/billing/stuck-events": ("", event_id, None),
+        "/api/admin/billing/stuck-emails": ("", recipient, None),
+        "/api/admin/billing/subscriptions": (f"?status=active&q={owner_email}", actor.ids["{subscription_id}"], None),
+        "/api/admin/billing/subscriptions/{subscription_id}": ("", owner_email, actor.ids["{subscription_id}"]),
+        "/api/admin/billing/free-periods": ("", free_period, None),
+        "/api/admin/billing/free-periods/{subscription_id}": ("", free_period, free_period),
+    }
+    assert {("GET", t) for t in reads} == ap._G1E_FAIL_CLOSED_READS
+    urls = {t: t.replace("{subscription_id}", rid or "") + query for t, (query, _, rid) in reads.items()}
+    for template, (query, shown, rid) in reads.items():
+        r = actor.client.get(urls[template], headers=actor.headers)
+        assert r.status_code == 200 and shown in r.text, (template, r.status_code, r.text[:200])
+        [row] = _access_rows(actor.db, template)
+        assert (row.get("resource_type"), row.get("resource_id")) == (("subscription", rid) if rid else (None, None)), template
+        assert row["metadata"]["required"] is True, template
+    searched = _access_rows(actor.db, "/api/admin/billing/subscriptions")[0]
+    assert searched["metadata"]["query_keys"] == ["q", "status"] and searched["metadata"]["params"] == {}
+    assert owner_email not in str(searched)   # the search text is not kept
+    overview = actor.client.get("/api/admin/billing/overview", headers=actor.headers)
+    assert overview.status_code == 200, overview.text[:160]
+    [orow] = _access_rows(actor.db, "/api/admin/billing/overview")
+    assert orow["metadata"]["required"] is False and (orow.get("resource_type"), orow.get("resource_id")) == (None, None)
+
+    store = _Refusing()
+    monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
+    audit.reset_health_for_tests()
+    for template, (query, shown, rid) in reads.items():
+        r = actor.client.get(urls[template], headers=actor.headers)
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "audit_unavailable", (template, r.text[:200])
+        for value in (shown, event_id, recipient, owner_email, free_period, actor.ids["{subscription_id}"]):
+            assert value not in r.text, (template, value)
+    assert store.actions == [ACCESS_ACTION] * 6
+    r = actor.client.get("/api/admin/billing/overview", headers=actor.headers)
+    assert r.status_code == 200 and r.json() == overview.json(), r.text[:160]
+    assert store.actions == [ACCESS_ACTION] * 7 and audit.health()["failures_in_window"] == 7
+
+    monkeypatch.delenv(FREE_FLAG)
+    for template in ("/api/admin/billing/free-periods", "/api/admin/billing/free-periods/{subscription_id}"):
+        assert actor.client.get(urls[template], headers=actor.headers).status_code == 404, template
+    assert store.actions == [ACCESS_ACTION] * 7   # a read that does not answer tries no row
+
+
+# ---------------------------------------------------------------------------
 # AE-5 (G1b): the four admin editor sources name their record by a query value. The row keeps
 # that one value, by a closed table keyed by method and route template, and nothing else.
 
@@ -958,7 +1061,7 @@ def test_ae5b_every_record_id_query_value_of_a_route_that_can_write_an_access_ro
             continue
         for method in (route.methods or set()) - {"HEAD", "OPTIONS"}:
             key = (method, route.path)
-            if isinstance(route, AuditedRoute) or key in ap.GENERIC_ACCESS_ROWS or key in ap._D08A_ROUTINE_READS:
+            if isinstance(route, AuditedRoute) or key in ap.GENERIC_ACCESS_ROWS or key in ap.ROUTINE_ACCESS_ROWS:
                 seen |= {(method, route.path, name) for name in names}
             else:
                 others += 1
@@ -968,7 +1071,7 @@ def test_ae5b_every_record_id_query_value_of_a_route_that_can_write_an_access_ro
     for (method, template, name), reason in QUERY_KEYS_ONLY.items():
         assert reason.strip(), (method, template, name)
         if name == "subject_id":
-            assert (method, template) not in ap.GENERIC_ACCESS_ROWS | ap._D08A_ROUTINE_READS, template
+            assert (method, template) not in ap.GENERIC_ACCESS_ROWS | ap.ROUTINE_ACCESS_ROWS, template
     assert others > 0   # routes outside the audited class were seen, and none can write an access row
 
 

@@ -8,8 +8,9 @@ behaviours and requires every classification to be explicit:
   D-08a (Founder, 18 Oct 2026) adds the reads its table classes
   FAIL_CLOSED_READ: the portal reads that return per-customer rows or the
   audit trail, the admin editor sources, billing and retention reads, and the
-  admin editor-command receipts. ``core/audit_route.AuditedRoute`` writes
-  their acknowledged access row (``GENERIC_ACCESS_ROWS`` below).
+  admin editor-command receipts. The G1e ruling (14 Dec 2026) adds six admin
+  billing reads main added after that table. ``core/audit_route.AuditedRoute``
+  writes their acknowledged access row (``GENERIC_ACCESS_ROWS`` below).
 * **FAIL_CLOSED_ACTIONS** — explicitly identified money, messaging and
   critical actions: an intent row must be acknowledged before the action
   starts; an outcome row is linked by ``action_id`` (``audit.required_action``).
@@ -110,7 +111,22 @@ _D08A_FAIL_CLOSED_READS = frozenset({
     ("GET", "/api/editor-commands/admin_user_action_editor/request-info/{request_id}"),
     ("GET", "/api/editor-commands/admin_user_action_editor/suspend/{request_id}"),
 })
-GENERIC_ACCESS_ROWS = _D08A_FAIL_CLOSED_READS
+
+# G1e (approved 14 Dec 2026, the classification of the admin billing reads main added after
+# the 18 Oct table; see "the routes main added after D-08a" above UNRESOLVED). Each returns
+# subscriptions, whole billing_events rows, failed subscription emails with their recipients,
+# or free periods (comped subscription rows with an end), so each is a fail-closed read as the
+# table's billing reads are. The two that open one record name it by `subscription_id`
+# (core/audit_route._RESOURCE_TYPES); the four lists name none, as the table's lists do.
+_G1E_FAIL_CLOSED_READS = frozenset({
+    ("GET", "/api/admin/billing/subscriptions"),
+    ("GET", "/api/admin/billing/subscriptions/{subscription_id}"),
+    ("GET", "/api/admin/billing/stuck-events"),
+    ("GET", "/api/admin/billing/stuck-emails"),
+    ("GET", "/api/admin/billing/free-periods"),
+    ("GET", "/api/admin/billing/free-periods/{subscription_id}"),
+})
+GENERIC_ACCESS_ROWS = _D08A_FAIL_CLOSED_READS | _G1E_FAIL_CLOSED_READS
 
 # D-08a routine reads: static or default configuration with no customer record.
 # AuditedRoute writes the same access row for them fail-open (G1c): a lost row is
@@ -122,7 +138,16 @@ _D08A_ROUTINE_READS = frozenset({
     ("GET", "/api/admin/retention/policy"),
 })
 
-FAIL_CLOSED_READS = _ASSIST_READS | _D08A_FAIL_CLOSED_READS
+# G1e (approved 14 Dec 2026): the billing overview returns counts and totals only (its recurring
+# revenue is summarised and the rows dropped; trials ending is a count), so it is a routine read
+# with the same fail-open access row.
+_G1E_ROUTINE_READS = frozenset({
+    ("GET", "/api/admin/billing/overview"),
+})
+# The routine reads AuditedRoute writes a fail-open access row for.
+ROUTINE_ACCESS_ROWS = _D08A_ROUTINE_READS | _G1E_ROUTINE_READS
+
+FAIL_CLOSED_READS = _ASSIST_READS | GENERIC_ACCESS_ROWS
 
 # money
 _MONEY = {
@@ -179,7 +204,7 @@ ROUTINE_READS = frozenset({
     ("GET", "/api/admin/portal/platform-roles"),
     ("GET", "/api/admin/portal/assist/features"),
     ("GET", "/api/admin/portal/assist/naming"),           # no audit row by design
-}) | _D08A_ROUTINE_READS
+}) | ROUTINE_ACCESS_ROWS
 
 # Named, not implied. Unchanged by P01-E. The D-08a routes among them keep that behaviour until their
 # class is implemented; the routes main added after D-08a need a Founder classification.
@@ -225,13 +250,7 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-release"),
     ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-release"),
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05, FINANCE_FEATURES=barn_credit
-    # A free period's two reads (core/free_periods.py), behind FINANCE_FEATURES=free_period. Since G1c the admin billing
-    # reads beside them differ: the 18 Oct table's reads write an access row (fail-closed, or fail-open for its routine
-    # reads), and the subscription reads in routes/admin_billing.py write none. GENERIC_ACCESS_ROWS and
-    # _D08A_ROUTINE_READS hold only the table's reads, so these two wait here for the lead's ruling, before the switch
-    # goes on (the design's change 5).
-    ("GET", "/api/admin/billing/free-periods"),
-    ("GET", "/api/admin/billing/free-periods/{subscription_id}"),
+    # (A free period's two reads are G1e fail-closed reads, above, as the subscription reads beside them are.)
     ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"),            # configuration (barn fee override / waiver)
     # added by #406 (merged 15 Oct, outside P01-E): private-recovery key rewrap (its inventory
     # read is a fail-closed read now, G1c); rewrap is a critical-action candidate for the Founder to classify

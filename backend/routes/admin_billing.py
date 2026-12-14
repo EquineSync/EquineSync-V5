@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from core.audit_route import AuditedRoute, remember_user
 
 from core.recurring_revenue import (  # P01-F
     CATALOG_CURRENCY, CONTRACT_VERSION, PROVISIONAL_LABEL,
@@ -172,10 +173,14 @@ _PLATFORM_BILLING_READ = ("super_admin", "platform_admin", "billing_admin", "sup
 
 
 def build_router(*, db, get_current_user):
+    # G1e: the route class writes the access row of the reads core/audit_policy classifies (six
+    # fail-closed reads and the routine overview); it needs the user on request.state.
+    get_current_user = remember_user(get_current_user)
     # FF-42-R001 H1: the barn-role gate stands in front of these routes only while
     # IDENTITY_FEATURES=platform_role_matrix is off.
     router = APIRouter(
-        dependencies=[Depends(platform_authority.barn_role_double_gate(get_current_user))]
+        dependencies=[Depends(platform_authority.barn_role_double_gate(get_current_user))],
+        route_class=AuditedRoute,
     )
 
     # =====================================================================
