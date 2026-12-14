@@ -600,7 +600,7 @@ def test_someone_not_counted_when_it_was_sent_is_never_asked_later(on):
     """Who was asked is fixed as it is sent (acknowledge_offered). Someone named who couldn't read it in the inbox then,
     and can now, reads it as a plain message: no prompt and no Acknowledge for it, so they are never asked by a message
     whose count leaves them out (the lead, #1701 comment 7694284433). The role change is written directly
-    (as_participant); ending a staff membership while an owner row there stays reaches the same state."""
+    (as_participant)."""
     async def scenario(db, as_, seed, audits):
         await adults(db)
         await provider(db, "owner-2", premium=False)   # at send: a farrier member without provider messaging
