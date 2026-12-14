@@ -258,3 +258,23 @@ test("a roster failure that arrives after a newer roster read answered is not sh
   });
   expect(screen.queryByTestId("admin-billing-kyc-error")).not.toBeInTheDocument();
 });
+
+test("a roster reload that answers after a failed one clears the failure without Try again", async () => {
+  let rosterReads = 0;
+  api.get.mockImplementation((url) => {
+    if (url === "/admin/billing/kyc/accounts") { rosterReads += 1; return rosterReads === 2 ? refused() : Promise.resolve({ data: roster }); }
+    if (url === "/admin/billing/kyc/accounts/individual/u1") return Promise.resolve({ data: resyncable });
+    return Promise.resolve({ data: { items: [], total: 0, next_cursor: null } });
+  });
+  render(<AdminBilling />);
+  await userEvent.click(screen.getByTestId("admin-billing-tab-kyc"));
+  await userEvent.click(await screen.findByTestId("admin-billing-kyc-open-u1"));
+  await screen.findByTestId("admin-billing-kyc-detail");
+  api.post.mockResolvedValue({ data: { changed: false, status: "pending_verification" } });
+  await resyncOnce("First");
+  expect(await screen.findByTestId("admin-billing-kyc-error")).toBeInTheDocument();
+  await resyncOnce("Second");
+  await act(async () => {});
+  expect(rosterReads).toBe(3);
+  expect(screen.queryByTestId("admin-billing-kyc-error")).not.toBeInTheDocument();
+});
