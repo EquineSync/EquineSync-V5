@@ -3,13 +3,15 @@
 The Founder classified 77 routes on 18 Oct 2026 (decisions/founder_decisions_2026-10-18/
 audit_route_classifications_approved.csv). This file holds core/audit_policy.py to that table
 for the classes implemented so far: the 19 portal reads that return per-customer rows or the
-audit trail (G1a), the four admin editor sources (G1b), and the 11 billing and retention reads and
-three configuration reads (G1c). AE-1 checks the policy module against the table. AE-2 and AE-3
+audit trail (G1a), the four admin editor sources (G1b), the 11 billing and retention reads and
+three configuration reads (G1c), and the 11 admin editor-command receipts (G1d): all 45 of the
+table's fail-closed reads. AE-1 checks the policy module against the table. AE-2 and AE-3
 exercise the fail-closed reads through the real application on the local database, each against
 a record that exists: an access row is acknowledged before the answer leaves, and a store that
 does not acknowledge turns the read into a 503 that carries no record content. AE-4 reaches the
 route class's fail-open branch with a test-only routine read, and AE-4e with the three
-configuration reads. AE-5 holds the tables that label a row by a query value or a path `kind`.
+configuration reads. AE-5 holds the tables that label a row by a query value or a path `kind`;
+AE-1e the table that labels the receipts by their `request_id`.
 """
 from __future__ import annotations
 
@@ -41,6 +43,7 @@ PORTAL = "/api/admin/portal/"
 EDITOR_SOURCES = "/api/editor-sources/admin_"
 BILLING_RETENTION = ("/api/admin/billing/", "/api/admin/retention/")
 KYC = "/api/admin/billing/kyc/accounts/{kind}/{account_id}"
+RECEIPTS = "/api/editor-commands/admin_"
 PRACTICE_FLAG = "PROVIDER_PRACTICE_ACCOUNTS_ENABLED"
 
 
@@ -59,13 +62,16 @@ def test_ae1_the_portal_reads_are_fail_closed_as_approved_and_no_other_approved_
     actions = {k for k, r in table.items() if r["approved_audit_class"] == "FAIL_CLOSED_ACTION"}
     routine = {k for k, r in table.items() if r["approved_audit_class"] == "ROUTINE_READ"}
     assert (len(reads), len(actions), len(routine)) == (45, 29, 3)
-    # Implemented: every approved fail-closed read under the portal prefix (G1a), the four admin
-    # editor sources (G1b), and the billing and retention reads (G1c), and only those.
+    # Implemented: every approved fail-closed read: under the portal prefix (G1a), the four admin
+    # editor sources (G1b), the billing and retention reads (G1c), and the admin editor-command
+    # receipts (G1d), and only those.
     portal_reads = {k for k in reads if k[1].startswith(PORTAL)}
     editor_sources = {k for k in reads if k[1].startswith(EDITOR_SOURCES)}
     billing_retention = {k for k in reads if k[1].startswith(BILLING_RETENTION)}
-    assert (len(portal_reads), len(editor_sources), len(billing_retention)) == (19, 4, 11)
-    implemented = portal_reads | editor_sources | billing_retention
+    receipts = {k for k in reads if k[1].startswith(RECEIPTS)}
+    assert (len(portal_reads), len(editor_sources), len(billing_retention), len(receipts)) == (19, 4, 11, 11)
+    implemented = portal_reads | editor_sources | billing_retention | receipts
+    assert implemented == reads
     assert ap._D08A_FAIL_CLOSED_READS == implemented == ap.GENERIC_ACCESS_ROWS
     for k in implemented:
         assert ap.classify(*k) == "fail_closed_read", k
@@ -73,11 +79,9 @@ def test_ae1_the_portal_reads_are_fail_closed_as_approved_and_no_other_approved_
     assert len(routine) == 3 and ap._D08A_ROUTINE_READS == routine
     for k in routine:
         assert ap.classify(*k) == "routine_read", k
-    # Not implemented yet: the other 40 approved routes keep P01-E's class and behaviour. The 11
-    # reads among them are the admin editor-command receipts (G1d).
-    waiting = (reads - implemented) | actions
-    assert len(waiting) == 40 and waiting <= ap.UNRESOLVED
-    assert all(k[1].startswith("/api/editor-commands/admin_") for k in reads - implemented)
+    # Not implemented yet: the 29 approved fail-closed actions keep P01-E's class and behaviour.
+    waiting = actions
+    assert len(waiting) == 29 and waiting <= ap.UNRESOLVED
     for k in waiting:
         assert ap.classify(*k) == "unresolved", k
     # P01-E's own classes are untouched and the sets stay disjoint.
@@ -93,7 +97,7 @@ def test_ae1b_each_fail_closed_read_is_served_by_the_audited_route_class_under_t
     """The access row is written by the route class, keyed by (method, route template). A read
     registered on a router without that class, or whose template differs from the policy's key
     (a missing prefix, say), would answer with no row and no error. This holds every one of the
-    34 fail-closed reads and the three routine reads to both, whether or not a record exists for it."""
+    45 fail-closed reads and the three routine reads to both, whether or not a record exists for it."""
     from core.audit_route import AuditedRoute
     served = {}
     for route in client.app.routes:
@@ -108,6 +112,7 @@ def test_ae1b_each_fail_closed_read_is_served_by_the_audited_route_class_under_t
 # other thirteen, the lists and the export, name none) and four billing reads (G1c). The four
 # editor sources and the revenue report take no path parameter; their row is labelled by a query
 # value (QUERY_RESOURCE below). The KYC account takes two, and is labelled by its `kind` (ae1d).
+# The 11 admin receipts take `request_id`, labelled by their template (ae1e).
 RESOURCE = {
     "/api/admin/portal/users/{user_id}": ("user", "{user_id}"),
     "/api/admin/portal/facilities/{barn_id}": ("barn", "{barn_id}"),
@@ -127,13 +132,19 @@ def test_ae1c_every_path_parameter_of_a_route_with_an_access_row_has_a_named_res
     route added to either set with a parameter the table does not name, or one whose parameter
     would give it another route's label, fails here until its label is stated. One template takes
     two, the KYC account; it is labelled by _KIND_RESOURCES (ae1d), and neither of its parameters
-    is in the path table, so that table cannot label it first. No other template may take two."""
+    is in the path table, so that table cannot label it first. No other template may take two.
+    The 11 admin receipts take `request_id`, which the path table does not name (other routes use
+    it for other things); _TEMPLATE_RESOURCES labels each by its template (ae1e)."""
     from core import audit_route
     named = {}
     for method, template in sorted(ap.GENERIC_ACCESS_ROWS | ap._D08A_ROUTINE_READS):
         names = re.findall(r"\{([^}:]+)", template)
         if template == KYC:
             assert names == ["kind", "account_id"] and not set(names) & set(audit_route._RESOURCE_TYPES)
+            continue
+        if (method, template) in audit_route._TEMPLATE_RESOURCES:
+            key = audit_route._TEMPLATE_RESOURCES[(method, template)][0]
+            assert names == [key] and key not in audit_route._RESOURCE_TYPES, template
             continue
         assert len(names) <= 1, template
         for name in names:
@@ -164,6 +175,35 @@ def test_ae1d_the_kyc_account_is_labelled_by_its_kind_with_the_type_its_own_id_h
         assert ar._kind_resource("GET", KYC, params) == (None, None), params
     assert ar._kind_resource("POST", KYC, {"kind": "individual", "account_id": "u-1"}) == (None, None)
     assert ar._kind_resource("GET", KYC + "/review", {"kind": "individual", "account_id": "u-1"}) == (None, None)
+
+
+def test_ae1e_the_admin_receipts_are_labelled_by_their_template_and_no_other_route_is():
+    """G1d (7677952777 on #1952): each admin editor-command receipt names the request it
+    acknowledges, as `editor_command_request`, by its `request_id` path value. The mapping is
+    scoped to these receipts: the table is keyed by method and exact template and is exactly the
+    table's 11 receipt reads; `request_id` is not in the path table, so no other route that takes a
+    parameter of that name (an AI draft's receipt, a care checklist's review) is labelled by it."""
+    from core import audit_route as ar
+    reads = {k for k, r in _table().items() if r["approved_audit_class"] == "FAIL_CLOSED_READ"}
+    receipts = {k for k in reads if k[1].startswith(RECEIPTS)}
+    assert len(receipts) == 11 and set(ar._TEMPLATE_RESOURCES) == receipts <= ap.GENERIC_ACCESS_ROWS
+    assert set(ar._TEMPLATE_RESOURCES.values()) == {("request_id", "editor_command_request")}
+    assert "request_id" not in ar._RESOURCE_TYPES
+    assert all(t.endswith("/{request_id}") for _, t in receipts)
+    one = "/api/editor-commands/admin_user_action_editor/suspend/{request_id}"
+    assert ar._template_resource("GET", one, {"request_id": "r-1"}) == ("editor_command_request", "r-1")
+    assert ar._template_resource("get", one, {"request_id": "r-1"}) == ("editor_command_request", "r-1")
+    for params in ({"request_id": ""}, {}, {"id": "r-1"}):
+        assert ar._template_resource("GET", one, params) == (None, None), params
+    assert ar._template_resource("POST", one, {"request_id": "r-1"}) == (None, None)
+    assert ar._template_resource("GET", "/api/editor-commands/admin_user_action_editor/suspend", {"request_id": "r-1"}) == (None, None)
+    # Every route the application mounts with a request_id path value (other editors' receipts, AI and
+    # billing create-receipts, checklist reviews): only the eleven admin receipts take the label.
+    from server import app
+    real = {(m, r.path) for r in app.routes for m in (getattr(r, "methods", None) or ()) if "{request_id}" in r.path}
+    labelled = {k for k in real if ar._template_resource(k[0], k[1], {"request_id": "r-1"}) != (None, None)}
+    assert labelled == receipts, sorted(labelled ^ receipts)
+    assert len(real - receipts) > 100, len(real - receipts)
 
 
 # ---------------------------------------------------------------------------
@@ -219,9 +259,45 @@ def _records(client, db, uid: str, barn: str, headers: dict) -> dict:
     operation = f"op-p01e2-{uuid.uuid4().hex[:12]}"
     db.admin_operations.insert_one({"_id": operation, "action": "admin.billing.credit", "state": "succeeded",
                                     "lease_version": 1, "created_at": now})
+    # G1d: one receipt per admin editor command, all under one request id (a receipt is keyed by its
+    # actor, barn, adapter, action and request id). Each is the claim row the command writes before
+    # its effect, the state its receipt is read in until the effect is proven (core/editor_commands).
+    target_user = uuid.uuid4().hex
+    db.users.insert_one({"id": target_user, "email": f"p01e2-target-{target_user[:8]}@example.com", "role": "owner",
+                         "barn_id": barn, "full_name": "P01-E2 Target", "account_status": "active"})
+    request_id = f"g1d-{uuid.uuid4().hex[:16]}"
+    _pending_receipts(db, db.users.find_one({"id": uid}), request_id,
+                      {"facility": barn, "support": f"st_{ticket_oid}", "user": target_user})
     return {"{user_id}": uid, "{barn_id}": barn, "{horse_id}": horse, "{admin_ref}": f"as_{sub_oid}",
             "{ticket_ref}": f"st_{ticket_oid}", "{audit_ref}": f"al_{audit_oid}",
-            "{provider_id}": provider, "{practice_id}": practice, "{operation_id}": operation}
+            "{provider_id}": provider, "{practice_id}": practice, "{operation_id}": operation,
+            "{request_id}": request_id}
+
+
+# The record each admin command names in its context, by adapter, as its preflight requires it.
+_RECORD_ID = {("admin_support_editor", "notes"): "note", ("admin_support_editor", "assign"): "assignment",
+              ("admin_support_editor", "status"): "status"}
+
+
+def _pending_receipts(db, user: dict, request_id: str, subjects: dict) -> None:
+    """Write, for each of the 11 receipt templates, the receipt row its command writes when it claims
+    the request (core/editor_commands.register_editor_command: identity, context, fingerprint,
+    base version, `pending`). Its receipt then answers 200 with the pending state: the command's
+    reconcile finds no proof of an effect on the target, so the row is left as it is."""
+    from datetime import datetime, timezone
+    from core.editor_commands import COLLECTION, identity, version
+    from core.recovery_admin_editors import SOURCE_VERSION
+    for _, template in sorted(k for k in ap.GENERIC_ACCESS_ROWS if k[1].startswith(RECEIPTS)):
+        adapter, action = template.split("/")[3:5]
+        subject = subjects["facility" if adapter.startswith("admin_facility_") else
+                           "support" if adapter == "admin_support_editor" else "user"]
+        record = _RECORD_ID.get((adapter, action), None if adapter == "admin_facility_editor" else action)
+        context = {"adapter": adapter, "subject_id": subject, "record_id": record, "source_version": SOURCE_VERSION}
+        base = "p01e2-base-version"
+        db[COLLECTION].insert_one({
+            **identity(user, adapter, action, request_id), "context": context,
+            "fingerprint": version({"context": context, "data": {}, "base_version": base}),
+            "base_version": base, "state": "pending", "started_at": datetime.now(timezone.utc).isoformat()})
 
 
 # G1b, G1c: each admin editor source names its record by its `subject_id` query value, and the
@@ -260,6 +336,8 @@ def _expected_resource(template: str, ids: dict) -> tuple:
         return kind, _path_ids(template, ids)[name]
     if template == KYC:   # read as `individual` (READ_AS): a provider's users.id, typed as a user_id is
         return "user", ids["{provider_id}"]
+    if template.startswith(RECEIPTS):   # G1d: the request the receipt acknowledges
+        return "editor_command_request", ids["{request_id}"]
     if template in QUERY_RESOURCE:
         _, kind, name = QUERY_RESOURCE[template]
         return kind, ids[name]
@@ -291,11 +369,12 @@ def _access_rows(db, template: str):
 
 
 def test_ae2_every_fail_closed_read_writes_an_acknowledged_access_row_before_it_answers(actor, monkeypatch):
-    """On the local store every one of the 34, read against a record that exists, answers 200 and
+    """On the local store every one of the 45, read against a record that exists, answers 200 and
     leaves exactly one `admin.read.access` row, filed with the platform, holding the route, the
     path ids, the query keys and their number, and nothing else; a read of one record names it by
-    the path table's type, by the one query value QUERY_RESOURCE names, or (the KYC account) by its
-    kind. A read of a record that does not exist answers 404 and leaves none."""
+    the path table's type, by the one query value QUERY_RESOURCE names, (the KYC account) by its kind,
+    or (a receipt) by its request id. A read of a record that does not exist answers 404 and leaves
+    none."""
     monkeypatch.setenv(PRACTICE_FLAG, "true")   # the practice fee tier is served behind its switch
     for method, template in sorted(ap.GENERIC_ACCESS_ROWS):
         before = len(_access_rows(actor.db, template))
@@ -315,6 +394,8 @@ def test_ae2_every_fail_closed_read_writes_an_acknowledged_access_row_before_it_
         if template in QUERY_RESOURCE:   # the key is kept, and its value only as the resource
             assert row["metadata"]["query_keys"] == [QUERY_RESOURCE[template][0]], template
             assert row["metadata"]["params"] == {}, template
+        if template.startswith(RECEIPTS):   # the receipt answered is the pending one written for it
+            assert r.json()["state"] == "pending" and r.json()["request_id"] == actor.ids["{request_id}"], template
     # the export's row names its query key and not the value
     export = _access_rows(actor.db, "/api/admin/portal/reports/export.csv")[-1]
     assert export["metadata"]["query_keys"] == ["type"] and "facilities" not in str(export["metadata"])
@@ -325,7 +406,7 @@ def test_ae2_every_fail_closed_read_writes_an_acknowledged_access_row_before_it_
 
 
 def test_ae3_a_store_that_does_not_acknowledge_turns_every_fail_closed_read_into_a_503_with_nothing_disclosed(actor, monkeypatch):
-    """Every one of the 34, read against a record that exists, is refused with a 503 that carries
+    """Every one of the 45, read against a record that exists, is refused with a 503 that carries
     none of the record: the body is the refusal alone. (A record that does not exist still answers
     404 while the store is down, so the two statuses do tell whether an id exists.)"""
     monkeypatch.setenv(PRACTICE_FLAG, "true")   # the practice fee tier is served behind its switch
@@ -342,12 +423,12 @@ def test_ae3_a_store_that_does_not_acknowledge_turns_every_fail_closed_read_into
         for value in actor.ids.values():
             assert value not in r.text, (template, value)
     # each refused read tried its access row once
-    assert store.actions.count(ACCESS_ACTION) == len(ap.GENERIC_ACCESS_ROWS) == 34
+    assert store.actions.count(ACCESS_ACTION) == len(ap.GENERIC_ACCESS_ROWS) == 45
     # The refusal is visible on the health indication (process-local, P01-E).
     h = audit.health()
-    assert h["failures_in_window"] >= 34 and h["degraded"] is True
+    assert h["failures_in_window"] >= 45 and h["degraded"] is True
     assert actor.client.get("/api/admin/portal/users/p01e2-none", headers=actor.headers).status_code == 404
-    assert store.actions.count(ACCESS_ACTION) == 34   # the 404 tried no access row
+    assert store.actions.count(ACCESS_ACTION) == 45   # the 404 tried no access row
 
 
 # G1b counterparts of #1970's eight cases (0851c695): each mounted admin editor source, read for
@@ -766,6 +847,53 @@ def test_g1c_kyc_rows_name_the_record_the_fee_tier_rows_name_and_a_refused_kind_
 
 
 # ---------------------------------------------------------------------------
+# G1d: an admin editor-command receipt, end to end through a real command.
+
+def test_g1d_a_completed_receipt_is_withheld_on_audit_outage_and_its_row_names_the_request_alone(actor, monkeypatch):
+    """G1d through a real command: a support note is added through the admin support editor, and its
+    receipt, completed, is read. With a working store the receipt answers and its row names the
+    request (`editor_command_request`, the request id) and holds none of the note. With the store
+    down the receipt is withheld: a 503 with neither the request id nor the note, one attempt, and the
+    stored receipt left as it was. An unknown request id answers 404 either way and writes nothing."""
+    from core.editor_commands import COLLECTION
+    ticket = actor.ids["{ticket_ref}"]
+    src = actor.client.get("/api/editor-sources/admin_support_editor", params={"subject_id": ticket}, headers=actor.headers)
+    assert src.status_code == 200, src.text[:200]
+    request_id = f"g1d-note-{uuid.uuid4().hex[:12]}"
+    body = {"request_id": request_id, "base_version": src.json()["source_version"],
+            "context": {"subject_id": ticket, "record_id": "note", "source_version": "everyday-editor:v1"},
+            "data": {"body": "G1D-PRIVATE-NOTE"}}
+    made = actor.client.post("/api/editor-commands/admin_support_editor/notes", json=body, headers=actor.headers)
+    assert made.status_code == 200, made.text[:200]
+    template = "/api/editor-commands/admin_support_editor/notes/{request_id}"
+    url = "/api/editor-commands/admin_support_editor/notes/"
+    before = len(_access_rows(actor.db, template))
+    r = actor.client.get(url + request_id, headers=actor.headers)
+    assert r.status_code == 200 and r.json()["state"] == "completed", r.text[:200]
+    assert "G1D-PRIVATE-NOTE" not in r.text
+    rows = _access_rows(actor.db, template)
+    assert len(rows) == before + 1
+    [row] = [x for x in rows if x["metadata"]["params"] == {"request_id": request_id}]
+    assert (row["resource_type"], row["resource_id"]) == ("editor_command_request", request_id)
+    assert row["metadata"] == {"route": f"GET {template}", "params": {"request_id": request_id},
+                               "query_keys": [], "query_keys_total": 0, "required": True}
+    assert "G1D-PRIVATE-NOTE" not in str(row)
+    # unknown request id: 404, no row
+    assert actor.client.get(url + "g1d-unknown-request", headers=actor.headers).status_code == 404
+    assert len(_access_rows(actor.db, template)) == before + 1
+    stored = actor.db[COLLECTION].find_one({"request_id": request_id, "action": "notes"})
+    # the store refuses: the receipt is withheld, and the unknown id still answers 404 with no attempt
+    store = _Refusing()
+    monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
+    r = actor.client.get(url + request_id, headers=actor.headers)
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "audit_unavailable", r.text[:200]
+    assert request_id not in r.text and "G1D-PRIVATE-NOTE" not in r.text and store.attempts == 1
+    assert actor.client.get(url + "g1d-unknown-request", headers=actor.headers).status_code == 404
+    assert store.attempts == 1
+    assert actor.db[COLLECTION].find_one({"request_id": request_id, "action": "notes"}) == stored
+
+
+# ---------------------------------------------------------------------------
 # AE-5 (G1b): the four admin editor sources name their record by a query value. The row keeps
 # that one value, by a closed table keyed by method and route template, and nothing else.
 
@@ -986,3 +1114,33 @@ def test_ae5e_the_kyc_account_and_the_revenue_report_take_their_labels_through_t
     for url in (revenue, revenue + "?note=x", revenue + "?barn_id="):
         row = last(url)
         assert (row.get("resource_type"), row.get("resource_id")) == (None, None), url
+
+
+def _g1d_app():
+    """A small app on AuditedRoute at one admin receipt's template; it returns what it was served."""
+    from fastapi import APIRouter, FastAPI
+    from fastapi.testclient import TestClient
+    from core.audit_route import AuditedRoute
+
+    router = APIRouter(route_class=AuditedRoute)
+
+    @router.get("/editor-commands/admin_user_action_editor/suspend/{request_id}")
+    async def receipt(request_id: str, note: Optional[str] = None):
+        return {"request_id": request_id}
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    return TestClient(app)
+
+
+def test_ae5f_a_receipt_row_keeps_the_request_id_cut_to_64_and_no_query_value(monkeypatch):
+    rows = fake_audit_store(monkeypatch)
+    c = _g1d_app()
+    url = "/api/editor-commands/admin_user_action_editor/suspend/"
+    r = c.get(url + "r" * 65 + "?note=QUERY-CANARY")
+    assert r.status_code == 200, r.text[:160]
+    row = rows.rows[-1]
+    assert (row["resource_type"], row["resource_id"]) == ("editor_command_request", "r" * 64)
+    assert row["metadata"]["params"] == {"request_id": "r" * 64}
+    assert row["metadata"]["query_keys"] == ["note"] and "QUERY-CANARY" not in str(row)
+    assert row["metadata"]["required"] is True
