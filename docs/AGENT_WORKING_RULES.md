@@ -104,7 +104,7 @@ GitHub (`EquineSync/EquineSync-V5`: issues, PRs, CI) is the only thing both Macs
 - **Disk and memory:**
   - Tell the founder if free disk is under 20 GB.
   - No wide test runs or mutation batches under 6 GB free.
-  - Start nothing new while macOS reports memory pressure as raised. The check is Activity Monitor's Memory Pressure graph: green is normal; yellow or red means wait. On the main Mac, `sysctl -n kern.memorystatus_vm_pressure_level` printed `1` at rest (macOS 27.3, 21 Nov 2026), so there a reading of `1` is normal and **any other value means wait and check Activity Monitor**. Only the normal value has been confirmed on this build; on any other Mac, use Activity Monitor. `memory_pressure` prints only the free-memory percentage, not the level. macOS grows swap as needed, so the swap figures on their own are not the signal; free disk (above) and the pressure level are.
+  - Check memory pressure before starting new work. Prefer the Memory Pressure graph in Activity Monitor when available. When the graph is unavailable, use a fresh reading from the Air’s verified pressure check or an equivalent check Ops has validated for that specific Mac. On other Macs, use Activity Monitor. Green and yellow permit new starts when the applicable disk, concurrency, power, swap and runner-integrity checks pass. Record yellow for observation. Hold new starts if pressure is red or cannot be reliably determined.
 - **Processes:**
   - Never use the standalone MongoDB on 27017.
   - Stop every `mongod` you start.
