@@ -692,18 +692,23 @@ def test_g1c_revenue_is_withheld_on_audit_outage_and_its_row_names_the_barn_alon
     assert row["metadata"] == {"route": f"GET {path}", "params": {}, "query_keys": ["barn_id"],
                                "query_keys_total": 1, "required": True}
 
-    # a second query key on the report is kept as its key alone
+    # a second query key on the report is kept as its key alone (rows are picked by content: the
+    # audit_log index on (action, ts desc) serves them newest first)
     r = actor.client.get(path, headers=actor.headers, params={"barn_id": actor.barn, "note": "QUERY-CANARY"})
     assert r.status_code == 200
-    row = _access_rows(actor.db, path)[-1]
+    rows = _access_rows(actor.db, path)
+    assert len(rows) == 2
+    [row] = [x for x in rows if x["metadata"]["query_keys"] == ["barn_id", "note"]]
     assert (row["resource_type"], row["resource_id"]) == ("barn", actor.barn)
-    assert row["metadata"]["query_keys"] == ["barn_id", "note"] and "QUERY-CANARY" not in str(row)
+    assert row["metadata"]["query_keys_total"] == 2 and "QUERY-CANARY" not in str(row)
     # the report across every barn names no barn
     r = actor.client.get(path, headers=actor.headers)
     assert r.status_code == 200 and r.json()["barn_id"] is None
-    row = _access_rows(actor.db, path)[-1]
+    rows = _access_rows(actor.db, path)
+    assert len(rows) == 3
+    [row] = [x for x in rows if x["metadata"]["query_keys"] == []]
     assert (row.get("resource_type"), row.get("resource_id")) == (None, None)
-    assert row["metadata"]["query_keys"] == [] and row["metadata"]["params"] == {}
+    assert row["metadata"]["params"] == {}
 
     store = _Refusing()
     monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
@@ -731,7 +736,9 @@ def test_g1c_kyc_rows_name_the_record_the_fee_tier_rows_name_and_a_refused_kind_
         r = actor.client.get(f"/api/admin/billing/kyc/accounts/{kind}/{account}", headers=actor.headers)
         assert r.status_code == 200, (kind, r.text[:160])
         assert actor.client.get(tier_url, headers=actor.headers).status_code == 200, kind
-        kyc_row, tier_row = _access_rows(actor.db, KYC)[-1], _access_rows(actor.db, tier_template)[-1]
+        # picked by content: the audit_log index on (action, ts desc) serves rows newest first
+        [kyc_row] = [x for x in _access_rows(actor.db, KYC) if x["metadata"]["params"].get("kind") == kind]
+        [tier_row] = _access_rows(actor.db, tier_template)
         assert (kyc_row["resource_type"], kyc_row["resource_id"]) == expected, kind
         assert (tier_row["resource_type"], tier_row["resource_id"]) == expected, kind
         assert kyc_row["metadata"]["params"] == {"kind": kind, "account_id": account}, kind
