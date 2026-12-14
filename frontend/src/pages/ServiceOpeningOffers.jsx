@@ -9,6 +9,15 @@ function contact(row, openingId, state) {
   return { id: row.id, name: row.contact_name };
 }
 
+const offerLabels = new Map([
+  ["offered", "Offered"], ["expired", "Expired"],
+  ["accepted_pending_steps", "Accepted, pending steps"], ["declined", "Declined"],
+]);
+
+function canRecordAnswer(row) {
+  return row.state === "offered" && (!row.deadline || Date.parse(row.deadline) > Date.now());
+}
+
 const deadlineFormat = new Intl.DateTimeFormat(undefined, {
   year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
 });
@@ -47,9 +56,10 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
         open: data.status === "open", held: data.places_held, free: data.places_free,
         next: data.queue.length ? contact(data.queue[0], id, "waiting") : null,
         offers: data.others
-          .filter(row => row.state === "offered" || row.state === "expired")
+          .filter(row => offerLabels.has(row.state))
           .map(row => ({
             ...contact(row, id, row.state), state: row.state,
+            steps: row.state === "accepted_pending_steps" ? row.acceptance?.pending_steps : null,
             deadline: row.offer?.deadline ? new Date(row.offer.deadline).toISOString() : null,
           })),
       });
@@ -66,9 +76,8 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   useEffect(() => { load(); }, [load]);
 
   const next = detail?.open && detail.free > 0 ? detail.next : null;
-  async function offer() {
-    const current = capture();
-    if (!current() || phase !== "ready" || !next || writing.current) return;
+  function offer() {
+    if (!next) return;
     const body = {};
     if (deadlineInput.current?.validity.badInput) {
       setMessage("Enter a complete date and time for the deadline.");
@@ -87,26 +96,42 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
       }
       body.deadline = instant.toISOString();
     }
+    return record(next.id, "offer", body, "offered");
+  }
+
+  function answer(row, accepted) {
+    if (!canRecordAnswer(row) || (accepted && !detail?.open)) {
+      setMessage("Refresh offers to check whether this offer can still be answered.");
+      return;
+    }
+    return record(row.id, "answer", { accepted }, accepted ? "accepted_pending_steps" : "declined");
+  }
+
+  async function record(interestId, action, body, expectedState) {
+    const current = capture();
+    if (!current() || writing.current || phase !== "ready") return;
     setMessage("");
     writing.current = true;
     onWritingChange(true);
-    setPhase("saving");
+    setPhase(action === "answer" ? "savingAnswer" : "saving");
     setDetail(null);
     onAvailability(id, null);
     try {
-      const { data } = await api.post(path + "/interests/" + encodeURIComponent(next.id) + "/offer", body, requestConfig);
+      const { data } = await api.post(path + "/interests/" + encodeURIComponent(interestId) + "/" + action, body, requestConfig);
       if (!current()) return;
-      if (data?.id !== next.id || data.opening_id !== id || data.state !== "offered") {
-        throw new Error("Unconfirmed offer");
+      if (data?.id !== interestId || data.opening_id !== id || data.state !== expectedState) {
+        throw new Error("Unconfirmed response");
       }
-      setPhase("recorded");
+      setPhase(action === "answer" ? "answered" : "recorded");
     } catch (error) {
       if (!current()) return;
       const status = error?.response?.status;
       setPhase("error");
       if ([401, 403, 404].includes(status)) setMessage("This opening is unavailable.");
-      else if ([409, 422].includes(status)) setMessage("The offer was declined. Refresh offers to check the queue and availability.");
-      else setMessage("We could not confirm the offer. Refresh offers before trying again.");
+      else if ([409, 422].includes(status)) setMessage(action === "answer"
+        ? "The answer could not be recorded. Refresh offers to check its current state."
+        : "The offer was declined. Refresh offers to check the queue and availability.");
+      else setMessage(`We could not confirm the ${action}. Refresh offers before trying again.`);
     } finally {
       writing.current = false;
       if (current()) onWritingChange(false);
@@ -119,6 +144,8 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
       <h3 className="font-serif text-lg text-equine-ink">Place offers</h3>
       {phase === "loading" && <p role="status">Loading offers…</p>}
       {phase === "saving" && <p role="status">Recording offer…</p>}
+      {phase === "savingAnswer" && <p role="status">Recording answer…</p>}
+      {phase === "answered" && <p role="status">Answer recorded.</p>}
       {phase === "recorded" && <p role="status">Offer recorded.</p>}
       {message && <p role="alert">{message}</p>}
       {detail && (
@@ -129,12 +156,30 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
             <ul className="space-y-2">
               {detail.offers.map(row => (
                 <li key={row.id}>
-                  <span>{row.name} · {row.state === "expired" ? "Expired" : "Offered"}</span>
+                  <span>{row.name} · {offerLabels.get(row.state)}</span>
                   <div className="text-sm text-equine-inkMuted">
                     {row.deadline
                       ? <>Deadline <time dateTime={row.deadline}>{deadlineFormat.format(new Date(row.deadline))}</time></>
                       : "No deadline"}
                   </div>
+                  {Array.isArray(row.steps) && row.steps.length > 0 && (
+                    <>
+                      <p>Pending steps</p>
+                      <ul aria-label="Pending steps" className="list-inside list-disc">
+                        {row.steps.map(step => <li key={step}>{step}</li>)}
+                      </ul>
+                    </>
+                  )}
+                  {canRecordAnswer(row) && (
+                    <div className="flex flex-wrap gap-2">
+                      {detail.open && (
+                        <button type="button" className="btn-secondary" onClick={() => answer(row, true)}
+                          aria-label={`Record acceptance for ${row.name}`}>Record acceptance</button>
+                      )}
+                      <button type="button" className="btn-secondary" onClick={() => answer(row, false)}
+                        aria-label={`Record decline for ${row.name}`}>Record decline</button>
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>
@@ -152,7 +197,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
           )}
         </>
       )}
-      <button type="button" className="btn-secondary" disabled={phase === "loading" || phase === "saving"} onClick={load}>
+      <button type="button" className="btn-secondary" disabled={phase === "loading" || phase === "saving" || phase === "savingAnswer"} onClick={load}>
         Refresh offers
       </button>
     </section>
