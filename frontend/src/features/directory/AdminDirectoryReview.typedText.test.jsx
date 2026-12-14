@@ -1,8 +1,8 @@
 // FF-27-R003: what a reviewer typed for a decision, after the server refuses it because something changed (409, or
-// 404 for a version or listing that is gone). The queue is read again. While the version is still listed its form is
-// still on screen, and the answer typed into it stays: the refusals below leave the version waiting (core/
-// provider_directory.py decide), so the reviewer can read the notice and decide again without typing it twice. When
-// the version has left the queue its form goes with it, and the next version opened starts empty.
+// 404 for a version that is gone). The queue is read again. While the version is still listed its form is still on
+// screen, and the answer typed into it stays: the two 409s below leave the version waiting (core/provider_directory.py
+// decide), so the reviewer can read the notice and decide again without typing it twice. When the version has left
+// the queue its form goes with it, and the next version opened starts empty.
 import React from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import AdminDirectoryReview from "./AdminDirectoryReview";
@@ -52,11 +52,11 @@ beforeEach(() => {
   });
 });
 
-// Each of these leaves the version waiting: the listing moved, the provider's account lapsed, or the listing's row is gone.
+// Each of these leaves the version waiting: the listing moved, or the provider's account lapsed. (decide()'s "Listing
+// not found." is not reached in use: nothing in the application removes a listing row.)
 test.each([
   [409, "The listing is restricted, withdrawn, or changed meanwhile; reload it."],
   [409, "The provider's account is not a current provider account."],
-  [404, "Listing not found."],
 ])("a decision refused while its version stays listed (%i %s) keeps what was typed", async (status, detail) => {
   api.post.mockRejectedValueOnce({ response: { status, data: { detail } } });
   await typeADecision();
