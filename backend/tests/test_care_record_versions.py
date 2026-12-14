@@ -119,3 +119,60 @@ def test_stale_health_write_requires_current_reach_before_returning_record(clien
     assert answer.json() == {"detail": "Permission denied"}
     row = db.farrier_history.find_one({"id": "rec-farrier-history"})
     assert row["data"]["status"] == "scheduled" and "archived_at" not in row
+
+
+def test_farrier_lost_response_retries_saved_operation_once(client, db, monkeypatch, tmp_path):
+    import json
+
+    import httpx
+
+    monkeypatch.setenv(ENV, "true")
+    key = "farrier-history"
+    record_id = "rec-farrier-history"
+    url = f"/api/feature-modules/{key}/records/{record_id}"
+    original_version = _listed(client, key)["record_version"]
+    held_path = tmp_path / "held-farrier-edit.json"
+    held_path.write_text(json.dumps({
+        "url": url,
+        "headers": {"If-Match": original_version, "X-Editor-Request-ID": "farrier-lost-answer-001"},
+        "body": {"data": {"status": "complete"}},
+    }), encoding="utf-8")
+
+    def submit(attempt):
+        return client.patch(attempt["url"], headers=h(**attempt["headers"]), json=attempt["body"])
+
+    def lose_acknowledgment(response):
+        assert response.status_code == 200
+        raise httpx.ReadError("lost save acknowledgment", request=response.request)
+
+    # Drop only the return path, after the real PATCH handler has finished.
+    with monkeypatch.context() as fault:
+        fault.setitem(client.event_hooks, "response", [lose_acknowledgment])
+        with pytest.raises(httpx.ReadError, match="lost save acknowledgment"):
+            submit(json.loads(held_path.read_text(encoding="utf-8")))
+
+    record = {"id": record_id, "barn_id": BARN}
+    audit = {"barn_id": BARN, "module_key": key, "record_id": record_id, "action": "record_updated"}
+    committed = db.farrier_history.find_one(record)
+    assert committed["data"]["status"] == "complete"
+    assert db.backlog_audit_events.count_documents(audit) == 1
+
+    # Rehydrate the original command after a fresh list read. The new version
+    # describes what the server shows now, not what the caller originally edited.
+    reloaded = _listed(client, key)
+    assert reloaded["id"] == record_id
+    assert reloaded["record_version"] != original_version
+    recovered = json.loads(held_path.read_text(encoding="utf-8"))
+    replay = submit(recovered)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["id"] == record_id
+    assert replay.json()["data"]["status"] == "complete"
+
+    # A distinct stale edit must still conflict, even with the same payload.
+    recovered["headers"]["X-Editor-Request-ID"] = "farrier-distinct-edit-002"
+    refused = submit(recovered)
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["code"] == "record_changed"
+    assert _listed(client, key)["record_version"] == reloaded["record_version"]
+    assert db.farrier_history.find_one(record) == committed
+    assert db.backlog_audit_events.count_documents(audit) == 1
