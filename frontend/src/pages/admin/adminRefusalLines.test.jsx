@@ -150,7 +150,8 @@ test("Billing, one KYC account: a refused account read is a line, not [object Ob
   show(<AdminBilling />);
   fireEvent.click(screen.getByTestId("admin-billing-tab-kyc"));
   fireEvent.click(await screen.findByTestId("admin-billing-kyc-open-u1"));
-  expect(await screen.findByTestId("admin-billing-kyc-error")).toHaveTextContent(READ_NOT_SHOWN);
+  expect(await screen.findByTestId("admin-billing-kyc-detail-error")).toHaveTextContent(READ_NOT_SHOWN);
+  expect(screen.getByTestId("admin-billing-kyc-table")).toBeInTheDocument();
   expect(drawn()).not.toMatch(/\[object Object\]/);
 });
 

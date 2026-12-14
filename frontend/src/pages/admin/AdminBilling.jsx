@@ -580,26 +580,45 @@ function KycPayoutsTab() {
   const [err, setErr] = useState(null);
   const [selected, setSelected] = useState(null);
   const [detail, setDetail] = useState(null);
+  // One account's failed read is its own: it is shown in the account's place and the roster stays.
+  const [detailErr, setDetailErr] = useState(null);
   const [reloads, setReloads] = useState(0);
+  const [detailReloads, setDetailReloads] = useState(0);
 
   useEffect(() => {
+    let current = true;  // a roster answer older than the latest read is dropped
     api.get("/admin/billing/kyc/accounts")
-      .then((r) => setRoster(r.data))
-      .catch((e) => setErr(adminReadError(e, "Could not load the KYC roster.")));
+      .then((r) => { if (current) setRoster(r.data); })
+      .catch((e) => { if (current) setErr(adminReadError(e, "Could not load the KYC roster.")); });
+    return () => { current = false; };
   }, [reloads]);
 
-  useEffect(() => { setDetail(null); }, [selected]);  // never show one account while the next one loads
+  // never show one account, or its failure, while the next one loads
+  useEffect(() => { setDetail(null); setDetailErr(null); }, [selected]);
 
   useEffect(() => {
     if (!selected) return undefined;
     let current = true;  // an answer for an account no longer open is dropped
     api.get(`/admin/billing/kyc/accounts/${selected.kind}/${selected.id}`)
       .then((r) => { if (current) setDetail(r.data); })
-      .catch((e) => { if (current) setErr(adminReadError(e, "Could not load the account.")); });
+      .catch((e) => { if (current) setDetailErr(adminReadError(e, "Could not load the account.")); });
     return () => { current = false; };
-  }, [selected, reloads]);
+  }, [selected, reloads, detailReloads]);
 
-  if (err) return <div className="text-[13px] text-red-700" data-testid="admin-billing-kyc-error">{String(err)}</div>;
+  const readRosterAgain = () => { setErr(null); setRoster(null); setReloads((n) => n + 1); };
+  const readAccountAgain = () => { setDetailErr(null); setDetailReloads((n) => n + 1); };
+
+  if (err) {
+    return (
+      <div className="text-[13px]">
+        <div className="text-red-700" role="alert" data-testid="admin-billing-kyc-error">{String(err)}</div>
+        <button type="button" onClick={readRosterAgain} data-testid="admin-billing-kyc-retry"
+                className="mt-2 px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px]">
+          Try again
+        </button>
+      </div>
+    );
+  }
   if (!roster) return <div className="text-[13px] text-equinesync-graphite/60">Loading…</div>;
 
   const items = roster.items || [];
@@ -643,6 +662,18 @@ function KycPayoutsTab() {
           </table>
         </div>
       </div>
+      {selected && detailErr && (
+        <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4" data-testid="admin-billing-kyc-detail-failed">
+          <div className="text-[13px] text-red-700" role="alert" data-testid="admin-billing-kyc-detail-error">{String(detailErr)}</div>
+          <div className="mt-2 flex gap-3">
+            <button type="button" onClick={readAccountAgain} data-testid="admin-billing-kyc-detail-retry"
+                    className="px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px]">
+              Try again
+            </button>
+            <button type="button" className="text-[12px] underline" onClick={() => setSelected(null)}>Close</button>
+          </div>
+        </div>
+      )}
       {selected && detail && (
         <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4" data-testid="admin-billing-kyc-detail">
           <div className="flex items-center justify-between mb-2">

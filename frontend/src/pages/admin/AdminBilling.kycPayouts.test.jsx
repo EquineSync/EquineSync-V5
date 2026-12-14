@@ -109,3 +109,66 @@ test("opening another account starts the read-again form afresh", async () => {
   expect(await screen.findByText(/Sam Shoes · not_started/)).toBeInTheDocument();
   expect(screen.getByTestId("admin-billing-kyc-resync-reason")).toHaveValue("");
 });
+
+// L5: the tab can be read again after a failure, and one account's failed read leaves the roster in place.
+const refused = () => Promise.reject(Object.assign(new Error("Request failed with status code 503"), {
+  response: { status: 503, data: { detail: { code: "audit_unavailable", message: "The audit store did not confirm this action's record, so it was not performed." } } },
+}));
+const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
+
+test("a roster that failed to load is read again from the tab's Try again", async () => {
+  let fail = true;
+  api.get.mockImplementation((url) => {
+    if (url === "/admin/billing/kyc/accounts") return fail ? refused() : Promise.resolve({ data: roster });
+    return Promise.resolve({ data: { items: [], total: 0, next_cursor: null } });
+  });
+  render(<AdminBilling />);
+  await userEvent.click(screen.getByTestId("admin-billing-tab-kyc"));
+  expect(await screen.findByTestId("admin-billing-kyc-error")).toHaveTextContent("Not shown.");
+  fail = false;
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-retry"));
+  expect(await screen.findByTestId("admin-billing-kyc-row-u1")).toBeInTheDocument();
+  expect(screen.queryByTestId("admin-billing-kyc-error")).not.toBeInTheDocument();
+});
+
+test("one account's failed read says so beside the roster, which stays, and its Try again reads that account", async () => {
+  let fail = true;
+  api.get.mockImplementation((url) => {
+    if (url === "/admin/billing/kyc/accounts") return Promise.resolve({ data: roster });
+    if (url === "/admin/billing/kyc/accounts/individual/u1") return fail ? refused() : Promise.resolve({ data: detail });
+    return Promise.resolve({ data: { items: [], total: 0, next_cursor: null } });
+  });
+  render(<AdminBilling />);
+  await userEvent.click(screen.getByTestId("admin-billing-tab-kyc"));
+  await userEvent.click(await screen.findByTestId("admin-billing-kyc-open-u1"));
+  expect(await screen.findByTestId("admin-billing-kyc-detail-error")).toHaveTextContent("Not shown.");
+  expect(screen.getByTestId("admin-billing-kyc-table")).toBeInTheDocument();
+  expect(screen.getByTestId("admin-billing-kyc-row-u2")).toBeInTheDocument();
+  expect(screen.queryByTestId("admin-billing-kyc-error")).not.toBeInTheDocument();
+  const rosterReads = api.get.mock.calls.filter(([u]) => u === "/admin/billing/kyc/accounts").length;
+  fail = false;
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-detail-retry"));
+  expect(await screen.findByTestId("admin-billing-kyc-tripwire")).toHaveTextContent("first payout failed");
+  expect(screen.queryByTestId("admin-billing-kyc-detail-error")).not.toBeInTheDocument();
+  // the account's Try again reads the account, not the roster
+  expect(api.get.mock.calls.filter(([u]) => u === "/admin/billing/kyc/accounts").length).toBe(rosterReads);
+});
+
+test("an account's failure that arrives after another account was opened is not shown against it", async () => {
+  const late = deferred();
+  api.get.mockImplementation((url) => {
+    if (url === "/admin/billing/kyc/accounts") return Promise.resolve({ data: roster });
+    if (url === "/admin/billing/kyc/accounts/individual/u1") return late.promise;
+    if (url === "/admin/billing/kyc/accounts/individual/u2") return Promise.resolve({ data: { id: "u2", full_name: "Sam Shoes", status: "not_started", payouts: [] } });
+    return Promise.resolve({ data: { items: [], total: 0, next_cursor: null } });
+  });
+  render(<AdminBilling />);
+  await userEvent.click(screen.getByTestId("admin-billing-tab-kyc"));
+  await userEvent.click(await screen.findByTestId("admin-billing-kyc-open-u1"));
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-open-u2"));
+  expect(await screen.findByTestId("admin-billing-kyc-detail")).toHaveTextContent("Sam Shoes");
+  late.reject(Object.assign(new Error("x"), { response: { status: 503, data: { detail: { code: "audit_unavailable" } } } }));
+  await new Promise((r) => setTimeout(r, 0));
+  expect(screen.queryByTestId("admin-billing-kyc-detail-error")).not.toBeInTheDocument();
+  expect(screen.getByTestId("admin-billing-kyc-detail")).toHaveTextContent("Sam Shoes");
+});
