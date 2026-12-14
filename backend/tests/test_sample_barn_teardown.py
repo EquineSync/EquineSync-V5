@@ -863,12 +863,14 @@ def test_a_refresh_records_a_barn_made_and_not_recorded_and_keeps_it_with_its_me
                 "account_subscriptions": [f"account_subscriptions_{BARN}"],
                 "account_usage_limits": [f"account_usage_limits_{BARN}"],
                 teardown.AUDIT: sorted(f"audit_{action}_{BARN}" for action in kept.MADE_AUDIT)}
-    before = {name: sorted(_clean(row)["id"] for row in mongo_db[name].find(tags.TAG_FILTER)) for name in recorded}
+    before = {name: [_clean(row) for row in mongo_db[name].find({**tags.TAG_FILTER, "id": {"$in": ids}}).sort("id")]
+              for name, ids in recorded.items()}
     untagged = _untagged(mongo_db)
     removed = teardown.teardown(mongo_db, delete_file=lambda key: None)
     assert kept.makers(mongo_db) == {"first": kept.Maker("first", MAKER, BARN)}
-    assert {name: sorted(_clean(row)["id"] for row in mongo_db[name].find(tags.TAG_FILTER))
-            for name in recorded} == before == recorded
+    after = {name: [_clean(row) for row in mongo_db[name].find(tags.TAG_FILTER).sort("id")] for name in recorded}
+    assert after == before, "the barn, the maker's membership, the plan's rows and how it was made, unchanged"
+    assert {name: sorted(row["id"] for row in rows) for name, rows in after.items()} == recorded
     assert removed["rows"] == {"horses": 1, teardown.SESSIONS: 1, "notification_preferences": 1, "users": 1,
                                teardown.MEMBERSHIPS: 1, teardown.AUDIT: 2}
     assert _untagged(mongo_db) == untagged, "no untagged row is touched"

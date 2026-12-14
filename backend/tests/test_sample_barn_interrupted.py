@@ -174,10 +174,18 @@ def test_the_barn_its_membership_and_its_plan_are_kept_as_the_app_wrote_them(int
     assert after["barns"][0][kept.CREATED_BY] == interrupted.lost.maker.user_id
 
 
-def test_no_untagged_row_of_a_plan_or_a_comp_was_touched(interrupted):
+def _naming(rows, values):
+    return [row for row in rows if any(row.get(field) in values for field in ("barn_id", "account_id", "user_id"))]
+
+
+def test_no_untagged_row_of_the_first_barns_plan_or_comp_was_touched(interrupted):
+    """The refresh that recorded the first barn changed none of its plan's or comp's untagged rows. (The next run
+    then made the second barn the ordinary way, and the app moved that maker's plan onto it, as at any creation.)"""
+    first = {interrupted.lost.barn_id, interrupted.lost.maker.user_id}
     before, after = interrupted.lost.untagged, interrupted.after.untagged
+    assert _naming(before.get("subscriptions", []), first), "the first barn's comp is there to compare"
     for name in ("subscriptions", "account_subscriptions", "account_usage_limits", "billing_actions"):
-        assert after.get(name, []) == before.get(name, []), name
+        assert _naming(after.get(name, []), first) == _naming(before.get(name, []), first), name
 
 
 @pytest.mark.parametrize("what", ["seed", "refresh", "dry run"])

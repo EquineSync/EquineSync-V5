@@ -573,6 +573,58 @@ def test_teardown_all_is_the_only_option_that_removes_the_barn_makers(run_script
         assert never not in output
 
 
+def _made_not_recorded(mongo_db):
+    """A barn maker the seed recorded without a barn, whose account the app moved into the barn it made: the rows
+    a creation leaves when its reply, or the seed's record of it, was lost."""
+    from scripts.sample_barn import kept
+
+    kept.record_account(mongo_db, "first", "user-maker")
+    mongo_db.users.insert_one({"id": "user-maker", "barn_id": "barn-made", "workspace": kept.IN_A_BARN,
+                               "sample_barn": True})
+    mongo_db.barns.insert_one({"id": "barn-made", kept.CREATED_BY: "user-maker", "sample_barn": True})
+    mongo_db.account_memberships.insert_one({"id": "m-made", "barn_id": "barn-made", "user_id": "user-maker",
+                                             "sample_barn": True})
+
+
+def test_the_scripts_teardown_records_and_keeps_a_barn_made_and_not_recorded_and_status_only_counts_it(
+        run_script, mongo_db):
+    from scripts.sample_barn import kept
+
+    _made_not_recorded(mongo_db)
+    keeps = "The barn makers' accounts and barns, {verb} for the next run (teardown --all removes them): 4 rows in "
+    keeps += "4 collections."
+    for command, verb in ((["status"], "would be kept"), (["teardown", "--dry-run"], "would be kept")):
+        code, _, output = run_script(command)
+        assert code == 0 and keeps.format(verb=verb) in output, command
+        assert kept.makers(mongo_db) == {"first": kept.Maker("first", "user-maker", None)}, command
+    code, _, output = run_script(["teardown"])
+    assert code == 0 and keeps.format(verb="kept") in output
+    assert kept.makers(mongo_db) == {"first": kept.Maker("first", "user-maker", "barn-made")}
+    assert "user-maker" not in output and "barn-made" not in output
+
+
+def test_where_the_rows_do_not_agree_which_barn_a_maker_made_status_and_teardown_stop_and_change_nothing(
+        run_script, mongo_db):
+    """Two tagged barns name the maker as their creator: status, the teardown and its dry run stop, say which slot
+    and what to do, print no value and change nothing. ``teardown --all`` removes as always."""
+    from scripts import seed_sample_barn
+    from scripts.sample_barn import kept
+
+    _made_not_recorded(mongo_db)
+    mongo_db.barns.insert_one({"id": "barn-twice", kept.CREATED_BY: "user-maker", "sample_barn": True})
+    before = teardown.snapshot(mongo_db)
+    said = "the first barn's maker was recorded without a barn, and 2 barns name the account as their creator."
+    for command, stop in ((["status"], "A refresh would stop"), (["teardown", "--dry-run"], "Stopped"),
+                          (["teardown"], "Stopped")):
+        code, _, output = run_script(command)
+        assert code == seed_sample_barn.FAILED, command
+        assert f"{stop} before removing anything: {said}" in output and "teardown --all" in output, command
+        assert not [value for value in ("user-maker", "barn-made", "barn-twice") if value in output], command
+        assert teardown.snapshot(mongo_db) == before, command
+    code, _, output = run_script(["teardown", "--all"])
+    assert code == 0 and teardown.count_tagged(mongo_db) == {}
+
+
 SWITCH = "FACILITY_FEATURES"
 LOCATIONS = "locations"
 #: The one setting the training packs' switches share (lessons, the group lesson, the show), and the value that

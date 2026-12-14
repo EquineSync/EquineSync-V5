@@ -61,9 +61,10 @@ class Unverified(RuntimeError):
         self.what = what
         super().__init__(f"the {slot} barn's maker was recorded without a barn, and {what}")
 
-    def lines(self) -> List[str]:
-        """What the script says when a refresh stops here: the stop, why, and what to do."""
-        return [f"Stopped before removing anything: {self}.",
+    def lines(self, *, would: bool = False) -> List[str]:
+        """What the script says when a refresh stops here (``would``: where a refresh would stop, as ``status``
+        counts one): the stop, why, and what to do."""
+        return [f"{'A refresh would stop' if would else 'Stopped'} before removing anything: {self}.",
                 "A run can stop after the app made a barn and before the seed recorded it. A refresh then records "
                 "that barn and keeps it, but only where the maker's account and one tagged barn agree on it. Here "
                 "they do not, so nothing was removed or written.",
@@ -93,6 +94,56 @@ def record_barn(database, slot: str, barn_id: str) -> None:
     _record(database, slot, {"barn_id": barn_id})
 
 
+def recover(database, *, write: bool = True) -> Dict[str, Maker]:
+    """The barn makers, with each barn the app made and the seed did not record, recorded (with ``write``) or only
+    found (without it, as a dry run reads).
+
+    A run can stop after the app made a barn and before the seed recorded it: the reply to the creation was lost,
+    or the record's write was. The app made the barn in one transaction (``core/barn_joining.create_own_barn``),
+    which moved the account into it and named the account as the barn's creator, and the barn's plan and the
+    maker's membership came with it. Removing that barn would leave the account in a barn that is gone, and the
+    next run could not create one again (the app answers that the account already belongs to a barn).
+
+    So for each barn maker recorded without a barn, the barn is found from the app's own rows, and only where they
+    agree: the account is in a barn (``IN_A_BARN``), exactly one barn names it as its creator (``CREATED_BY``, with
+    the tag or without), that barn is the one the account names, it carries the tag, and the other barn maker's
+    record does not name it. A maker whose account is in its own workspace with no barn naming it (a creation the
+    app refused until there is a plan, or never tried) is left as it is. Where the rows disagree, ``Unverified`` is
+    raised before anything is written, and the caller removes nothing."""
+    found = makers(database)
+    taken = {maker.barn_id for maker in found.values() if maker.barn_id}
+    recovered: List[str] = []
+    for slot in sorted(found):
+        maker = found[slot]
+        if maker.barn_id:
+            continue
+        account = database.users.find_one({"id": maker.user_id}, {"_id": 0, "workspace": 1, "barn_id": 1}) or {}
+        in_a_barn = account.get("workspace") == IN_A_BARN
+        naming = [row.get("id") for row in database.barns.find({CREATED_BY: maker.user_id}, {"_id": 0, "id": 1})]
+        if not in_a_barn and not naming:
+            continue
+        if not in_a_barn:
+            raise Unverified(slot, "the account is in its own workspace while a barn names it as its creator")
+        if not naming:
+            raise Unverified(slot, "the account is in a barn while no barn names it as its creator")
+        if len(naming) > 1:
+            raise Unverified(slot, f"{len(naming)} barns name the account as their creator")
+        barn_id = naming[0]
+        if not isinstance(barn_id, str) or not barn_id or barn_id != account.get("barn_id"):
+            raise Unverified(slot, "the account names another barn than the one naming it as its creator")
+        if not database.barns.count_documents({**TAG_FILTER, "id": barn_id}):
+            raise Unverified(slot, "the barn naming the account as its creator does not carry the tag")
+        if barn_id in taken:
+            raise Unverified(slot, "the barn naming the account as its creator is the other barn maker's")
+        found[slot] = Maker(slot, maker.user_id, barn_id)
+        taken.add(barn_id)
+        recovered.append(slot)
+    if write:   # only once every maker agrees: a stop above has written nothing
+        for slot in recovered:
+            record_barn(database, slot, found[slot].barn_id)
+    return found
+
+
 def _record(database, slot: str, fields: Dict[str, Any]) -> None:
     if slot not in SLOTS:
         raise ValueError(f"no such slot: {slot}")
@@ -102,14 +153,16 @@ def _record(database, slot: str, fields: Dict[str, Any]) -> None:
                                     upsert=True)
 
 
-def keep_set(database) -> Dict[str, Dict[str, Any]]:
+def keep_set(database, found: Optional[Dict[str, Maker]] = None) -> Dict[str, Dict[str, Any]]:
     """The exception to a refresh, in one place: for each collection, a selector of the tagged rows a refresh keeps.
 
     For each barn maker the seed recorded: the record itself, the account's row, and, once the barn is made, the
     barn's row, the maker's own membership of it, the barn's plan rows (``PLAN_ROWS``) and the audit rows of how
     the barn was made (``MADE_AUDIT``). Nothing else: every other tagged row goes, the barn makers' sessions and
-    preferences and the rest of the barn's audit rows among them, and the next run makes them again."""
-    found = makers(database)
+    preferences and the rest of the barn's audit rows among them, and the next run makes them again.
+
+    ``found`` gives the barn makers instead of their record (``recover`` without writing, as a dry run reads)."""
+    found = makers(database) if found is None else found
     if not found:
         return {}
     keep: Dict[str, Dict[str, Any]] = {
@@ -128,9 +181,9 @@ def keep_set(database) -> Dict[str, Dict[str, Any]]:
     return keep
 
 
-def kept_accounts(database) -> List[str]:
-    """The ids of the barn makers' accounts a refresh keeps."""
-    return sorted(maker.user_id for maker in makers(database).values())
+def kept_accounts(database, found: Optional[Dict[str, Maker]] = None) -> List[str]:
+    """The ids of the barn makers' accounts a refresh keeps (``found`` as in ``keep_set``)."""
+    return sorted(maker.user_id for maker in (makers(database) if found is None else found).values())
 
 
 def kept_barns(database) -> List[str]:
