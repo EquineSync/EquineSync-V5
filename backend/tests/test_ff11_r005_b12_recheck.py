@@ -334,13 +334,15 @@ NOT_CONFIRMED = {"change": "not_confirmed"}
 
 @pytest.mark.requires_mongo
 @pytest.mark.parametrize("named, change", [("absent", "not_confirmed"), ("another_horse", "not_confirmed"),
-                                           ("here", "saved")])
+                                           ("another_barn", "not_confirmed"), ("here", "saved")])
 def test_a_completed_claim_is_saved_only_where_the_change_it_names_is_in_this_horses_history(
         mongo, monkeypatch, named, change):
     """The lead's ruling on 6c169ce1 (#1888, comment 7635444671): Saved as now, where it is proven. A claim completed
     naming its change, where the change's history row does not carry the command (a row recorded before changes carried
     it), is saved only if that change is in this horse's history here. Naming one that is not there, or one of another
-    horse, it is claimed with no history row: not confirmed."""
+    horse or another barn, it is claimed with no history row: not confirmed. The fresh review of e5c7b5e6 (finding 3):
+    the other horse's or barn's row also carries the command, so the command's own lookup is held to this horse and
+    barn too."""
     monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
     planner = {**care.MANAGER, "role": "trainer"}
 
@@ -352,9 +354,12 @@ def test_a_completed_claim_is_saved_only_where_the_change_it_names_is_in_this_ho
             await _held(client, await care._tell(client, dict(care.MOVED, effective_date="2026-12-10")))
         claim = editor_commands.identity(care.MANAGER, CARE_PLAN_CHANGE, "save", "care-held")
         await db[editor_commands.COLLECTION].insert_one({**claim, "state": "completed", "result": {"id": "cpc_named"}})
-        if named != "absent":
-            await db.care_plan_changes.insert_one({"id": "cpc_named", "barn_id": "barn",
-                                                   "horse_id": "horse" if named == "here" else "another-horse"})
+        if named == "here":
+            await db.care_plan_changes.insert_one({"id": "cpc_named", "barn_id": "barn", "horse_id": "horse"})
+        elif named != "absent":
+            elsewhere = {"horse_id": "another-horse", "barn_id": "barn"} if named == "another_horse" \
+                else {"horse_id": "horse", "barn_id": "another-barn"}
+            await db.care_plan_changes.insert_one({"id": "cpc_named", **elsewhere, "editor_command_id": claim["_id"]})
         await care._now_only_a_turnout_plan_editor(db, planner)
         async with _drafts_client(db, planner) as client:
             for clear in (False, True, True):
@@ -571,31 +576,47 @@ def test_a_cleared_held_save_restored_in_its_window_is_held_again_and_is_not_ans
 def test_two_clears_at_once_are_both_answered_cleared(mongo, monkeypatch):
     """The fresh review of 21ec116f (finding 4). Two clears of the same held save arrive together (two tabs, or a retry
     sent while the first is still running): both read the held draft before either clears it. One clears it; the other
-    finds it already cleared and is answered as the clear was, not told that the draft changed."""
+    finds it already cleared and is answered as the clear was, not told that the draft changed. The fresh review of
+    e5c7b5e6 (finding 1): the two read different things, since the save's claim reaches the server between them (the
+    first finds no claim, not saved; the second a claim with no history row, not confirmed). Both are answered the one
+    word the clear recorded, as a repeated Clear is."""
     monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
     planner = {**care.MANAGER, "role": "trainer"}
 
     async def check(db):
         import asyncio
-        from core.input_recovery import RecoveryStore
+        from core import editor_commands
+        from core.input_recovery import CARE_PLAN_CHANGE, COLLECTION as DRAFTS, RecoveryStore
         await care.seed(db)
         async with _drafts_client(db, care.MANAGER) as client:
-            await _held(client, await care._tell(client, dict(care.MOVED, effective_date="2026-12-10")))
+            draft_id = await _held(client, await care._tell(client, dict(care.MOVED, effective_date="2026-12-10")))
         await care._now_only_a_turnout_plan_editor(db, planner)
-        arrived, both = [], asyncio.Event()
+        claim = editor_commands.identity(care.MANAGER, CARE_PLAN_CHANGE, "save", "care-held")
+        arrived, read, first_read, both = [], [], asyncio.Event(), asyncio.Event()
         original = RecoveryStore._held_change
 
         async def together(self, *args):
             arrived.append(1)
-            if len(arrived) == 2:
+            if len(arrived) == 1:
+                word = await original(self, *args)   # no claim yet
+                first_read.set()
+            else:
+                await asyncio.wait_for(first_read.wait(), 10)
+                await db[editor_commands.COLLECTION].insert_one({**claim, "state": "pending"})   # the save's claim
+                word = await original(self, *args)
                 both.set()
+            read.append(word)
             await asyncio.wait_for(both.wait(), 10)   # each has read the held draft before either clears it
-            return await original(self, *args)
+            return word
         monkeypatch.setattr(RecoveryStore, "_held_change", together)
         async with _drafts_client(db, planner) as client:
             answers = await asyncio.gather(*(client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True}) for _ in range(2)))
-        for answer in answers:
-            assert answer.status_code == 200 and answer.json() == {"change": "not_saved", "cleared": True}, answer.text
+            monkeypatch.setattr(RecoveryStore, "_held_change", original)
+            again = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
+        assert sorted(read) == ["not_confirmed", "not_saved"], read   # the control: they read different things
+        recorded = (await db[DRAFTS].find_one({"draft_id": draft_id}))["held_save_cleared"]["change"]
+        for answer in (*answers, again):
+            assert answer.status_code == 200 and answer.json() == {"change": recorded, "cleared": True}, answer.text
     care.run_db(check)
 
 

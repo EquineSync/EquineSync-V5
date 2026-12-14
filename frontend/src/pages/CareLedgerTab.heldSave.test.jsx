@@ -59,6 +59,16 @@ test.each([
   expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument();
 });
 
+// The fresh review of e5c7b5e6 (finding 2): the probe offers the exit only on one of the three answers. The earlier
+// yes-or-no answer, or another word, is no answer: no exit is offered.
+test.each([["a yes-or-no answer", { change_saved: true, cleared: false }], ["another word", { change: "partly", cleared: false }]])(
+  "a plan-only person whose probe gets %s is offered no exit", async (_name, data) => {
+  show({ held: () => Promise.resolve({ data }) });
+  await waitFor(() => expect(probes()).toHaveLength(1));
+  await screen.findByTestId("care-plan-changes-empty");
+  expect(screen.queryByTestId("care-plan-held-save")).not.toBeInTheDocument();
+});
+
 test("a clear whose answer was lost is not offered again: the held save is already cleared", async () => {
   show({ held: () => Promise.resolve({ data: { change: "not_saved", cleared: true } }) });
   await waitFor(() => expect(probes()).toHaveLength(1));

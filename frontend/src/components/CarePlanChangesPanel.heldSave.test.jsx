@@ -46,17 +46,18 @@ beforeEach(() => {
 
 // The lead's ruling on 6c169ce1 (#1888, comment 7635444671): three answers. Saved where the save is proven, Not saved only
 // where the server holds no claim of it, and Not confirmed where it was claimed with no history row or completed result:
-// the change may be partly recorded, so they check the care plan and its history before recording it again.
+// the change may be partly recorded, so they check the care plan and its history before recording it again. The fresh
+// review of e5c7b5e6 (finding 4): it names the save still running too, so an empty plan is not taken as not saved.
 const OUTCOMES = {
   saved: "Saved: your change is on the care plan. Clearing the held save keeps it.",
   not_saved: "Not saved: your change is not on the care plan. Clearing the held save discards it.",
-  not_confirmed: "Not confirmed: your change may be partly recorded. Check the care plan and its history before recording it again. Clearing the held save leaves the care plan as it is.",
+  not_confirmed: "Not confirmed: your save may still be running, or your change may be partly recorded. Check the care plan and its history before recording it again. Clearing the held save leaves the care plan as it is.",
 };
 
 test.each([
   ["saved", "Held save cleared. Your change stays on the care plan; you can record a plain change."],
   ["not_saved", "Held save cleared. That change was not saved; you can record a plain change."],
-  ["not_confirmed", "Held save cleared. Your change may be partly recorded: check the care plan and its history before you record a plain change."],
+  ["not_confirmed", "Held save cleared. Your save may still be running, or your change may be partly recorded: check the care plan and its history before you record a plain change."],
 ])(
   "item 2: the holder learns whether their change was saved (%s), clears the held save, and the form opens for a plain change",
   async (change, cleared) => {
@@ -188,7 +189,7 @@ test("item 2: the outcome is announced, and a failed second Check removes it and
 test.each([
   ["saved", "Held save cleared. Your change stays on the care plan."],
   ["not_saved", "Held save cleared. That change was not saved."],
-  ["not_confirmed", "Held save cleared. Your change may be partly recorded: check the care plan and its history."],
+  ["not_confirmed", "Held save cleared. Your save may still be running, or your change may be partly recorded: check the care plan and its history."],
 ])("item 2: a plan-only holder is asked for, offered the exit, learns (%s), clears, and no form opens", async (change, cleared) => {
   drafts();
   api.post.mockImplementation((path, body) => (path === HELD
