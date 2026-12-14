@@ -7,7 +7,9 @@
 //    it decides the same way.
 //  - A step answered 404: the case is read again. If that read is answered 404 too, this reader is no longer a party
 //    and the case leaves the list, and the list is read again: if disputes were switched off meanwhile, that read is
-//    answered 404 as well and the section goes. Otherwise the server's sentence is shown with how the read went.
+//    answered 404 as well and the section goes. Otherwise the server's sentence is shown with how the read went. A 404
+//    records nothing, so what was typed follows the read as after a 409: at a higher version the form closes and the
+//    case says it was not recorded; at the same version it stays open.
 //  - The intake form says whether the list was read again after a lost answer. If it was not, and Try again reads it
 //    later, the form says so.
 //  - When the case could not be read again either, nothing typed into any of its forms can be sent until it has been:
@@ -538,6 +540,24 @@ describe("a read that closes a form with typed text in it says so", () => {
     fireEvent.click(readAgain());
     await waitFor(() => expect(notice()).toBe(`${UNKNOWN} ${READ_CHECK} ${CLOSED_AFTER_SEND(what)}`));
     expect(screen.queryByTestId(`dispute-${name}-dsp-1-${field}`)).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  // A refused send records nothing, and the read after it decides. Here the case is read at a higher version with the
+  // same status, where evidence can still be added: only the version closes the form, not the status.
+  test.each([
+    [409, "The case changed. Reload it and try again.", "The case changed. Reload it and try again."],
+    [404, "Case not found", "Case not found."],
+  ])("evidence refused %s and read again at a higher version, at a status that still takes evidence: the form closes, and the case says it was not recorded", async (status, detail, first) => {
+    api.post.mockRejectedValueOnce(refused(status, detail));
+    caseAnswer = () => Promise.resolve({ data: higher(RECEIVED) });
+    await openCase(RECEIVED);
+    fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-1"));
+    fireEvent.change(screen.getByTestId("dispute-evidence-dsp-1-note"), { target: { value: "Typed words" } });
+    fireEvent.click(screen.getByTestId("dispute-evidence-dsp-1-send"));
+    await waitFor(() => expect(notice()).toBe(`${first} The case was read again; this is where it stands now. ${CLOSED("evidence")}`));
+    expect(screen.queryByTestId("dispute-evidence-dsp-1-note")).toBeNull();
+    expect(screen.getByTestId("dispute-evidence-open-dsp-1")).toBeEnabled();
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 });

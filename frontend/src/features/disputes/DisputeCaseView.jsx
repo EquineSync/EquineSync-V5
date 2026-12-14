@@ -12,7 +12,8 @@ import {
 // "reader" (reads only: the horse owner of an invoice someone else pays, or a
 // co-owner's shared view). The server re-checks every step and fences it on its
 // own read. A step it refuses 409 (the case moved, or a rule of its own) or 404,
-// or whose answer did not arrive, is read again and shown as it is. What is said
+// or whose answer did not arrive or came back as an error, is read again and shown
+// as it is. What is said
 // after that read depends on its answer: only a read that put the case in place
 // is called "read again".
 
@@ -510,8 +511,9 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
       const status = error?.response?.status;
       const refusedHere = status === 409 || status === 404;
       if (refusedHere || !error?.response || errorInPlaceOfAnswer(error)) {
-        // The case moved, the server no longer finds it for this reader (404), the answer was lost, or an error came
-        // back in its place: the server's own read is what is true now, and that read's answer decides the words. A
+        // A refusal (409: the case moved, or a rule of the server's own; 404: disputes are switched off, or the server
+        // does not find the case for this reader), a lost answer, or an error in its place: the server's own read is
+        // what is true now, and that read's answer decides the words. A
         // case that left the list (GONE: the read was answered 404, so this reader is no party to it) has no row to
         // say anything under. The stamp is taken now, before the read: a read sent from here on, of the list or of
         // this case, reads the case as it stands after this answer.
@@ -520,17 +522,19 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
         if (current() && fresh !== GONE) {
           // What was typed stays in its form unless a read shows the case moved: a higher version, since every write
           // raises it. A refused answer (409, 404) records nothing: the server refuses before any write, for a version
-          // conflict, a rule of its own such as a cap, or a case it does not find for this reader. So it is left to the
+          // conflict, a rule of its own such as a cap, disputes switched off, or a case it does not find for this
+          // reader. So it is left to the
           // version rule: at a higher version the form closes through its version and the case says what was typed was
           // not recorded (above), or that it may have been if an earlier send from it went unanswered; at the same
           // version it stays open, the server's words in the notice; with no read, it is held until one.
           if (fromForm && !refusedHere) {
             // A lost or errored answer does not say whether the step was recorded. At a higher version the step's own
             // write may be what moved the case, so the form closes here and the notice says to check the case. At the
-            // same version this step had not been recorded when the case was read; a write still under way could be
-            // recorded after that, so the notice says to check the case first, and the form, still open or already
-            // closed by a read that landed while the send was out, is marked so that the words that follow (above)
-            // say what was sent may have been recorded.
+            // same version this step had not been recorded when the case was read, but a write still under way could
+            // be recorded after that; when the case could not be read again, it is not known at all. Either way the
+            // notice says to check the case first, and the form, still open or already closed by a read that landed
+            // while the send was out, is marked so that the words that follow (above) say what was sent may have been
+            // recorded.
             if (fresh && fresh.version > row.version) setForm(null);
             else setOpened((was) => was && { ...was, unanswered: true });
           }
