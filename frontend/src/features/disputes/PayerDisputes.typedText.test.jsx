@@ -483,6 +483,67 @@ describe("a read that closes a form with typed text in it says so", () => {
   });
 });
 
+// A step left asking once more ("Accept this outcome as it stands now?") goes back to its button once a read brings
+// the case at a higher version, as an open form closes: it is then asked again about the case as it now stands. A
+// read at the same version leaves it asking. (A tab with no read since can still confirm against a later case: the
+// server does not yet check which proposal is accepted.)
+describe("a step left asking once more, when a read brings the case at a higher version", () => {
+  const PROPOSED = caseRow({ status: "under_review", version: 5,
+    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine" } });
+  const CONFIRMING = caseRow({ status: "under_review", version: 7, outcome: { state: "accepted" },
+    treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [] } });
+  const higher = (row) => ({ ...row, version: row.version + 1 });
+  const notice = () => screen.getByTestId("dispute-notice-dsp-1").textContent;
+  const addEvidence = () => {
+    fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-1"));
+    fireEvent.change(screen.getByTestId("dispute-evidence-dsp-1-note"), { target: { value: "Visit log" } });
+    fireEvent.click(screen.getByTestId("dispute-evidence-dsp-1-send"));
+  };
+
+  test.each([
+    ["accepting an outcome", PROPOSED, "accept"],
+    ["confirming a correction", CONFIRMING, "confirm"],
+    ["withdrawing", RECEIVED, "withdraw"],
+  ])("%s: another step's answer at a higher version puts it back to its button", async (_, row, name) => {
+    await openCase(row);
+    fireEvent.click(screen.getByTestId(`dispute-${name}-dsp-1`));
+    expect(screen.getByTestId(`dispute-${name}-dsp-1-ask`)).toBeInTheDocument();
+    api.post.mockResolvedValueOnce({ data: higher(row) });
+    addEvidence();
+    await waitFor(() => expect(notice()).toBe("Evidence added."));
+    expect(screen.queryByTestId(`dispute-${name}-dsp-1-ask`)).toBeNull();
+    expect(screen.getByTestId(`dispute-${name}-dsp-1`)).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("accepting an outcome: \u201cRead the case again\u201d at a higher version puts it back to its button", async () => {
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await openCase(PROPOSED);
+    fireEvent.click(screen.getByTestId("dispute-accept-dsp-1"));
+    addEvidence();   // lost, and the case cannot be read again: held, with Accept still asking
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+    expect(screen.getByTestId("dispute-accept-dsp-1-confirm")).toBeDisabled();
+    caseAnswer = () => Promise.resolve({ data: higher(PROPOSED) });
+    fireEvent.click(readAgain());
+    await waitFor(() => expect(notice()).toBe(`${UNKNOWN} ${READ_CHECK} ${CLOSED_AFTER_SEND("evidence")}`));
+    expect(screen.queryByTestId("dispute-accept-dsp-1-ask")).toBeNull();
+    expect(screen.getByTestId("dispute-accept-dsp-1")).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("accepting an outcome: a read at the same version leaves it asking", async () => {
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.resolve({ data: PROPOSED });   // the same version: the evidence was not recorded
+    await openCase(PROPOSED);
+    fireEvent.click(screen.getByTestId("dispute-accept-dsp-1"));
+    addEvidence();
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${READ_CHECK}`);
+    expect(screen.getByTestId("dispute-accept-dsp-1-confirm")).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a step the server answers 404", () => {
   // core/dispute_cases.get answers 404 "Case not found" to anyone who is not a party to the case now.
   test("when the case's own read is answered 404 too, the reader is no longer a party: the case leaves the list and nothing is said", async () => {
