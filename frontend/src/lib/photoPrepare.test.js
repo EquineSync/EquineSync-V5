@@ -23,8 +23,10 @@ test("stripMetadata drops the EXIF, XMP and IPTC blocks and keeps everything els
   expect(Array.from(stripMetadata(bytes))).toEqual([...SOI, ...APP0, ...ICC, ...QUANT, ...SCAN]);
 });
 
-test("stripMetadata stops at the start of scan: the coded picture is kept byte for byte, even bytes that look like a block", () => {
-  // Coded data after the scan header: a stuffed 0xFF 0x00, a restart marker, and bytes that read as an APP1 header.
+test("stripMetadata stops at the start of scan and keeps every byte after it as it is", () => {
+  // After the scan header: a stuffed 0xFF 0x00, a restart marker, then an APP1 marker. A copy the browser drew has
+  // nothing after its one scan but coded data and the end marker; a block found there is left for the server, which
+  // walks every scan and refuses it.
   const coded = [0xff, 0xda, 0x00, 0x04, 0x01, 0x02, 0xff, 0x00, 0x11, 0xff, 0xd0, 0x22, 0xff, 0xe1, 0x00, 0x04, 0x33, 0x44, 0xff, 0xd9];
   const bytes = Uint8Array.from([...SOI, ...APP0, ...EXIF, ...coded]);
   expect(Array.from(stripMetadata(bytes))).toEqual([...SOI, ...APP0, ...coded]);
@@ -80,7 +82,8 @@ test("preparePhoto steps the quality down until a copy fits its size, and says s
     .rejects.toMatchObject({ photoProblem: PHOTO_TOO_LARGE });
 });
 
-test("a picture this browser cannot open says so", async () => {
+test("a picture this browser cannot open says so, in the words the design gives", async () => {
+  expect(PHOTO_UNREADABLE).toBe("This browser cannot open this photo. Choose a JPEG or PNG, or save the photo as a JPEG first.");
   await expect(preparePhoto({}, { decode: async () => { throw new Error("decode"); } }))
     .rejects.toMatchObject({ photoProblem: PHOTO_UNREADABLE });
   await expect(preparePhoto({}, { decode: async () => ({ width: 0, height: 0 }), encode: async () => blobOf(10) }))

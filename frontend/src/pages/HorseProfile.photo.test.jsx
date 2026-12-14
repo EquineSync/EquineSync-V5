@@ -84,6 +84,26 @@ test("with a block for an editor the card offers the control", async () => {
   expect(screen.getByRole("img", { name: "No photo of Bella" })).toBeInTheDocument();
 });
 
+test("a save reads the horse again, so the card shows the saved photo and offers to replace it", async () => {
+  let saved = false;
+  serve({ "h-1": () => horse("h-1", "Bella", saved
+    ? { photo_url: "https://store/new", photo: { ...BLOCK, source: "uploaded", kind: "image", media_id: "m-1" } }
+    : { photo_url: null, photo: BLOCK }) });
+  api.post.mockImplementation(async (url) => {
+    if (url.endsWith("/upload-intent")) return { data: { media_id: "m-1", uploads: { display: {}, thumb: {} } } };
+    saved = true;
+    return { data: { photo: {} } };
+  });
+  mount();
+  await screen.findByRole("button", { name: "Add photo" });
+  fireEvent.change(screen.getByTestId("horse-photo-file"), { target: { files: [new File(["x"], "a.jpg")] } });
+  fireEvent.click(await screen.findByRole("checkbox", { name: STATEMENT.text }));
+  fireEvent.click(screen.getByRole("button", { name: "Save photo" }));
+  expect(await screen.findByRole("button", { name: "Replace photo" })).toBeInTheDocument();
+  expect(screen.getByRole("img", { name: "Bella" })).toHaveAttribute("src", "https://store/new");
+  expect(api.get.mock.calls.filter(([url]) => url === "/horses/h-1")).toHaveLength(2);
+});
+
 test("a save that finishes after another horse was opened leaves that horse's page as it is", async () => {
   serve({
     "h-1": () => horse("h-1", "Bella", { photo_url: null, photo: BLOCK }),

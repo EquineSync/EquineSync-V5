@@ -1,3 +1,5 @@
+import fs from "fs";
+import path from "path";
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import HorsePhotoControl from "./HorsePhotoControl";
@@ -23,6 +25,8 @@ const mount = (horse, onChanged = jest.fn(async () => {}), prepare = jest.fn(asy
 };
 const choose = () => fireEvent.change(screen.getByTestId("horse-photo-file"), { target: { files: [new File(["x"], "a.jpg")] } });
 const chosen = async () => { choose(); await screen.findByTestId("horse-photo-preview"); };
+// The rule for new UI: no platinum, inkSoft, amber or graphite text, nor the dark-page colours, on this light card.
+const EXCLUDED = /text-equine-(platinum|inkSoft|amber|graphite|lavenderDeep|ivory)|equine-cloud/;
 const refusal = (detail, status = 409) => Object.assign(new Error(String(status)), { response: { status, data: { detail } } });
 
 beforeEach(() => {
@@ -148,6 +152,30 @@ test.each([
   expect(screen.getByRole("img", { name: "Bella" })).toHaveAttribute("src", "https://store/old");
 });
 
+test("a picture the browser cannot open, with no reason of its own, gets the design's sentence", async () => {
+  mount({ ...HORSE, photo_url: null, photo: block() }, jest.fn(), jest.fn(async () => { throw new Error("decode"); }));
+  choose();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "This browser cannot open this photo. Choose a JPEG or PNG, or save the photo as a JPEG first.");
+});
+
+test("Cancel after a failed save, or Keep after a failed remove, takes the failure's sentence away", async () => {
+  api.post.mockRejectedValue(new Error("Network Error"));
+  api.delete.mockRejectedValue(new Error("Network Error"));
+  mount({ ...HORSE, photo_url: "https://store/old", photo: block({ source: "uploaded", kind: "image" }) });
+  await chosen();
+  fireEvent.click(screen.getByRole("checkbox", { name: STATEMENT.text }));
+  fireEvent.click(screen.getByRole("button", { name: "Save photo" }));
+  await screen.findByRole("alert");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Remove photo" }));
+  fireEvent.click(screen.getByRole("button", { name: "Remove photo" }));
+  await screen.findByRole("alert");
+  fireEvent.click(screen.getByRole("button", { name: "Keep the photo" }));
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
 test("a picture that cannot be prepared says why, shows no copy and sends nothing", async () => {
   const prepare = jest.fn(async () => { throw Object.assign(new Error("x"), { photoProblem: "This photo's file is too large to save. Choose another photo." }); });
   mount({ ...HORSE, photo_url: null, photo: block() }, jest.fn(), prepare);
@@ -190,8 +218,11 @@ test("a failed remove says so and keeps the photo", async () => {
   expect(onChanged).not.toHaveBeenCalled();
 });
 
-test("every button of the control is at least 44 px high, and the control uses no colour the rule for new UI excludes", async () => {
-  const sized = () => screen.getAllByRole("button").forEach((button) => expect(button.className).toMatch(/(^|\s)min-h-\[44px\](\s|$)/));
+test("every button of the control is at least 44 px high and looks disabled when it is, and the control uses no colour the rule for new UI excludes", async () => {
+  const sized = () => screen.getAllByRole("button").forEach((button) => {
+    expect(button.className).toMatch(/(^|\s)min-h-\[44px\](\s|$)/);
+    expect(button.className).toMatch(/(^|\s)disabled:opacity-50(\s|$)/);
+  });
   const { container } = render(<HorsePhotoControl horse={{ ...HORSE, photo_url: "https://store/display", photo: block({ source: "uploaded", kind: "image" }) }}
     onChanged={jest.fn()} prepare={jest.fn(async () => COPIES)} />);
   sized();
@@ -200,5 +231,10 @@ test("every button of the control is at least 44 px high, and the control uses n
   fireEvent.click(screen.getByRole("button", { name: "Keep the photo" }));
   await chosen();
   sized();
-  expect(container.innerHTML).not.toMatch(/text-equine-(platinum|inkSoft|amber|lavenderDeep|ivory)|equine-cloud/);
+  expect(container.innerHTML).not.toMatch(EXCLUDED);
+});
+
+test("no state of the control, drawn or not, uses a colour the rule for new UI excludes", () => {
+  // Read from the source, so the busy line, the error line, the placeholder and the remove question are all covered.
+  expect(fs.readFileSync(path.join(__dirname, "HorsePhotoControl.jsx"), "utf8")).not.toMatch(EXCLUDED);
 });
