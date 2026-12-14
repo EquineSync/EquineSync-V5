@@ -5,7 +5,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 
-export const MARKED = "Everything sent to you so far is marked as read.";
+// What the mark covers (the lead, #1978 comment 7689191370): what Unread held when this list was loaded. A message that
+// arrived after that stays unread, and the list read again below shows it.
+export const MARKED = "Everything in Unread when this list was loaded is now marked as read.";
 export const NOT_MARKED = "Messages couldn't be marked as read. Try again.";
 export const UNAVAILABLE = "Unread messages aren't available now. Open All messages from the menu.";
 export const NOT_HERE = "Messages can't be marked as read from this account here.";

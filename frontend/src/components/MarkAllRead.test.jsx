@@ -9,7 +9,7 @@ import { api } from "../lib/api";
 import MarkAllRead from "./MarkAllRead";
 
 const REQUEST = { _expectedUser: "owner", _expectedBarn: "barn" };
-const MARKED = "Everything sent to you so far is marked as read.";
+const MARKED = "Everything in Unread when this list was loaded is now marked as read.";
 const AS_OF = "2026-12-13T15:00:00.000000+00:00";
 
 function Page({ show = true, onMarked = () => {} }) {
@@ -177,5 +177,5 @@ test("an answer the session refused on its way back says nothing", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Mark all as read" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Mark all as read" })).not.toHaveAttribute("aria-disabled"));
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.queryByText("Everything sent to you so far is marked as read.")).toBeNull();
+  expect(screen.queryByText("Everything in Unread when this list was loaded is now marked as read.")).toBeNull();
 });

@@ -178,7 +178,7 @@ test("Unread no longer offered (404) says so, rather than that messages couldn't
 });
 
 // Section 2 of #1701 comment 7667143793: Mark all as read.
-const MARKED = "Everything sent to you so far is marked as read.";
+const MARKED = "Everything in Unread when this list was loaded is now marked as read.";
 
 test("Unread offers Mark all as read: once kept, Unread is read again, and with nothing left focus moves to the inbox heading", async () => {
   let marked = false;
