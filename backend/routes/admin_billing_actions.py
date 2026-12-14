@@ -3313,7 +3313,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await db.billing_actions.insert_one(dict(entry))
         return {"ok": True, "comp": _comp_view(ended), "action": entry, **act.summary()}
 
-
     # ---- a free period: a comp with an end (core/free_periods.py), behind FINANCE_FEATURES=free_period -------------
     # Each route checks its authority, then (a write) the step-up, then the switch, as the other switched routes do.
     # The switch decides only whether the routes exist; the gate reads a row's end whatever it says.
@@ -3522,11 +3521,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             act.effect_started()
             moved = await db.subscriptions.update_one(
                 {"id": row["id"], "billing_provider": comped_plans.PROVIDER, "status": "active",
-                 free_periods.FIELD: previous},
+                 "comped_at": row.get("comped_at"), free_periods.FIELD: previous},
                 {"$set": {free_periods.FIELD: ends_at, "current_period_end": ends_at, "updated_at": now,
                           "last_event_at": now}})
             if not moved.matched_count:
-                # Ended, or its end moved, between the read and the write: nothing was written.
+                # Ended, its end moved, or ended and followed by another free period on the same record, between
+                # the read and the write: nothing was written.
                 act.outcome_override, act.status_override = "refused", 409
                 act.note(reason_code="free_period_changed")
                 return JSONResponse(status_code=409, content={"detail": {
@@ -3564,9 +3564,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ) as act:
             act.effect_started()
             ended = await comped_plans.apply_end(db, row=row, admin=user, reason=body.reason, now=now,
-                                                 only_if_active=True)
+                                                 only_if_unchanged=True)
             if ended is None:
-                # Ended, or moved to its holder's new barn under a new id, between the read and the write.
+                # Ended, moved to its holder's new barn under a new id, or ended and followed by another plan on
+                # the same record, between the read and the write.
                 act.outcome_override, act.status_override = "refused", 409
                 act.note(reason_code="free_period_changed")
                 return JSONResponse(status_code=409, content={"detail": {

@@ -61,6 +61,7 @@ NOW = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
 END = datetime(2027, 3, 1, 17, 0, tzinfo=timezone.utc)
 END_TEXT = "2027-03-01T17:00:00Z"
 SECOND = timedelta(seconds=1)
+LATER_GRANT = "2026-12-14T12:30:00.000000+00:00"   # when a plan given on the same record meanwhile was given
 BARN_PLANS = ("starter_barn", "advanced_barn", "elite_barn")
 TRAINER_PLANS = ("trainer_no_lesson", "trainer_lesson_15", "trainer_lesson_50")
 
@@ -643,18 +644,21 @@ def test_an_end_moves_later_only_while_the_free_period_is_the_workspaces_plan(on
     on_mongo(scenario)
 
 
-@pytest.mark.parametrize("meanwhile", ["moved", "ended"])
+@pytest.mark.parametrize("meanwhile", ["moved", "ended", "replaced_by_a_free_period_with_the_same_end"])
 def test_an_end_moved_or_ended_meanwhile_is_never_written_over(on_mongo, monkeypatch, meanwhile):
-    """The move writes only over the end it read, on a row still active: a move or an end that lands between its read
-    and its write keeps its own write, and this one is refused (409 free_period_changed) and recorded refused."""
+    """The move writes only over the free period and the end it read, on a row still active: a move, an end, or an end
+    followed by another free period on the same record with the same end, landing between its read and its write,
+    keeps its own write, and this one is refused (409 free_period_changed) and recorded refused."""
     async def scenario(db, api):
         from core import comped_plans
         assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
         racing = stored(datetime(2027, 5, 1, tzinfo=timezone.utc))
         real = comped_plans.current_paid_source
+        change = {"moved": {"free_period_ends_at": racing}, "ended": {"status": "canceled"},
+                  "replaced_by_a_free_period_with_the_same_end": {"plan_tier_code": "elite_barn",
+                                                                  "comped_at": LATER_GRANT}}[meanwhile]
 
         async def a_write_lands_meanwhile(*args, **kwargs):
-            change = {"free_period_ends_at": racing} if meanwhile == "moved" else {"status": "canceled"}
             await db.subscriptions.update_one({"id": "comp_facility"}, {"$set": change})
             return await real(*args, **kwargs)
         monkeypatch.setattr(comped_plans, "current_paid_source", a_write_lands_meanwhile)
@@ -663,8 +667,11 @@ def test_an_end_moved_or_ended_meanwhile_is_never_written_over(on_mongo, monkeyp
         row = await db.subscriptions.find_one({"id": "comp_facility"})
         if meanwhile == "moved":
             assert (row["status"], row["free_period_ends_at"]) == ("active", racing)
-        else:
+        elif meanwhile == "ended":
             assert (row["status"], row["free_period_ends_at"]) == ("canceled", stored(END))
+        else:
+            assert (row["status"], row["free_period_ends_at"], row["plan_tier_code"]) == (
+                "active", stored(END), "elite_barn")
         assert await db.billing_actions.count_documents({"action": "free_period.extend"}) == 0
         outcome = await db.audit_log.find_one({"action": "admin.billing.free_period.extend",
                                                "metadata.phase": "outcome"})
@@ -705,20 +712,30 @@ def test_ending_a_free_period_cancels_it_and_releases_the_barn(on_mongo):
     on_mongo(scenario)
 
 
-@pytest.mark.parametrize("meanwhile", ["moved", "ended"])
+@pytest.mark.parametrize("meanwhile", ["moved", "ended", "its_end_moved", "replaced_by_a_free_period_with_the_same_end",
+                                       "replaced_by_an_open_ended_comp"])
 def test_an_end_that_finds_its_free_period_moved_or_ended_meanwhile_is_refused(on_mongo, monkeypatch, meanwhile):
-    """The end writes only over the row it read, still active under its id: one that moved to its holder's new barn
-    (core/barn_plan.py: a new id) or was ended between the read and the write is not answered as ended here. 409
-    free_period_changed, recorded refused, and no end in its history."""
+    """The end writes only over the free period it read, still active under its id with the end it read: one that
+    moved to its holder's new barn (core/barn_plan.py: a new id), was ended, had its end moved, or was ended and
+    followed by another plan on the same record (the record's id is the workspace's), between the read and the write
+    is not ended here. 409 free_period_changed, recorded refused, and no end in its history."""
     async def scenario(db, api):
         from core import comped_plans
         assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
         real = comped_plans.apply_end
+        change = {
+            "moved": {"$set": {"id": "comp_new-barn", "barn_id": "new-barn", "moved_from_row_id": "comp_facility"}},
+            "ended": {"$set": {"status": "canceled"}},
+            "its_end_moved": {"$set": {"free_period_ends_at": stored(datetime(2027, 5, 1, tzinfo=timezone.utc))}},
+            "replaced_by_a_free_period_with_the_same_end": {
+                "$set": {"plan_tier_code": "elite_barn", "comped_at": LATER_GRANT}},
+            "replaced_by_an_open_ended_comp": {"$set": {"plan_tier_code": "elite_barn", "comped_at": LATER_GRANT,
+                                                        "current_period_end": None},
+                                               "$unset": {"free_period_ends_at": ""}},
+        }[meanwhile]
 
         async def a_write_lands_meanwhile(db_, **kwargs):
-            change = ({"id": "comp_new-barn", "barn_id": "new-barn", "moved_from_row_id": "comp_facility"}
-                      if meanwhile == "moved" else {"status": "canceled"})
-            await db.subscriptions.update_one({"id": "comp_facility"}, {"$set": change})
+            await db.subscriptions.update_one({"id": "comp_facility"}, change)
             return await real(db_, **kwargs)
         monkeypatch.setattr(comped_plans, "apply_end", a_write_lands_meanwhile)
         r = await end(api, "comp_facility")
@@ -726,6 +743,11 @@ def test_an_end_that_finds_its_free_period_moved_or_ended_meanwhile_is_refused(o
         if meanwhile == "moved":
             moved = await db.subscriptions.find_one({"id": "comp_new-barn"})
             assert (moved["status"], moved.get("canceled_at")) == ("active", None)
+        elif meanwhile.startswith("replaced"):
+            later = await db.subscriptions.find_one({"id": "comp_facility"})
+            assert (later["status"], later.get("canceled_at"), later["plan_tier_code"]) == (
+                "active", None, "elite_barn")
+            assert (await db.barns.find_one({"id": "facility"}))["subscription_id"] == "comp_facility"
         assert await db.billing_actions.count_documents({"action": "free_period.end"}) == 0
         outcome = await db.audit_log.find_one({"action": "admin.billing.free_period.end", "metadata.phase": "outcome"})
         assert outcome["outcome"] == "refused" and outcome["metadata"]["reason_code"] == "free_period_changed"
