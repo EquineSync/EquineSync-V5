@@ -26,7 +26,8 @@ Once the handler has produced a success response and before anything is sent,
 ``admin.read.access`` (the route template, the path ids, the query keys and
 how many there were; no query values, no record content; filed with the
 platform, not in the acting administrator's barn; its resource named by
-``_RESOURCE_TYPES``) is written with ``audit.record_required``; a store
+``_RESOURCE_TYPES``, or for the four admin editor sources by ``_QUERY_RESOURCES``)
+is written with ``audit.record_required``; a store
 that does not acknowledge raises ``AuditUnavailable`` (503) and the response
 is discarded, so nothing is disclosed without its row. A D-08a routine read
 (``audit_policy._D08A_ROUTINE_READS``) gets the same row fail-open
@@ -46,6 +47,7 @@ from core import audit_policy
 from core.permissions import PLATFORM_DENIAL_MESSAGE_PREFIXES
 
 ACCESS_ACTION = "admin.read.access"
+_ID_MAX = 64     # characters kept of a path id, and of the one query value _QUERY_RESOURCES names
 _KEY_MAX = 64    # characters kept of each query key, as for a path id
 _KEYS_MAX = 20   # query keys kept in one row
 
@@ -63,6 +65,20 @@ _RESOURCE_TYPES = {
 }
 
 
+# G1b: the four admin editor sources name their record by a query value, not a path parameter, so
+# the table above cannot label their rows. A fail-closed read that cannot say whose record was
+# opened is no record of it. This table is closed and keyed by method and exact route template,
+# never by anything the request says: it names the one query key whose value a row may keep, and
+# that value's type. The value is cut to 64 characters, as a path id is, and kept only as the
+# row's resource_id; no other query value is kept, for these routes or any other.
+_QUERY_RESOURCES = {
+    ("GET", "/api/editor-sources/admin_facility_editor"): ("subject_id", "barn"),
+    ("GET", "/api/editor-sources/admin_facility_status_editor"): ("subject_id", "barn"),
+    ("GET", "/api/editor-sources/admin_support_editor"): ("subject_id", "support_ticket_ref"),
+    ("GET", "/api/editor-sources/admin_user_action_editor"): ("subject_id", "user"),
+}
+
+
 def _resource(params: dict) -> tuple:
     """(resource_type, resource_id) for the first path parameter ``_RESOURCE_TYPES`` names.
     A parameter it does not name gives the row no resource: the route and the params in the
@@ -74,10 +90,23 @@ def _resource(params: dict) -> tuple:
     return None, None
 
 
+def _query_resource(method: str, template: str, query_params) -> tuple:
+    """(resource_type, resource_id) for a route ``_QUERY_RESOURCES`` names; (None, None) for any
+    other route, or when the named value is absent or empty."""
+    named = _QUERY_RESOURCES.get((method.upper(), template))
+    if not named:
+        return None, None
+    key, kind = named
+    value = str(query_params.get(key) or "")[:_ID_MAX]
+    return (kind, value) if value else (None, None)
+
+
 async def _access_row(request: Request, template: str, *, required: bool) -> None:
     user = getattr(request.state, "user", None)
-    params = {k: str(v)[:64] for k, v in (request.path_params or {}).items()}
+    params = {k: str(v)[:_ID_MAX] for k, v in (request.path_params or {}).items()}
     resource_type, resource_id = _resource(params)
+    if resource_type is None:
+        resource_type, resource_id = _query_resource(request.method, template, request.query_params)
     write = audit.record_required if required else audit.record
     # Filed with the platform, not under the acting administrator's own barn (build_entry's default):
     # a barn's audit readers (GET /api/audit-logs) are served their barn's rows, and this row names
