@@ -28,6 +28,9 @@ from typing import Any, Mapping, Optional
 logger = logging.getLogger(__name__)
 
 FIELD = "free_period_ends_at"
+# When an open-ended comp was first given on this record. An ended open-ended comp counts as money once collected
+# (R6); a free period later written over the same record keeps that, so giving one never takes it away.
+OPEN_ENDED_COMP = "open_ended_comp_given_at"
 NEVER_PAID = "never_paid"
 BARN_PLANS = frozenset({"starter_barn", "advanced_barn", "elite_barn"})
 TRAINER_PLANS = frozenset({"trainer_no_lesson", "trainer_lesson_15", "trainer_lesson_50"})

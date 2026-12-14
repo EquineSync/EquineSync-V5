@@ -28,7 +28,7 @@ and its companion document to one another.
 
 Enforcement, group by group, behind ``IDENTITY_FEATURES=platform_role_matrix``:
 
-- H1 (``H1``): the 25 read and double-gate rows. Each of those routes asks
+- H1 (``H1``): the 27 read and double-gate rows. Each of those routes asks
   ``roles(key, today)`` for the roles its own gate checks. With the switch on,
   that is the entry's ``execute`` set; with it off, it is ``today``, the route's
   own set, unchanged. With the switch on, the legacy routes' barn-role gate
@@ -40,10 +40,10 @@ Enforcement, group by group, behind ``IDENTITY_FEATURES=platform_role_matrix``:
   own row (``core.admin_editor_commands.command_roles``), which records the same
   roles as its canonical handler's (F-PM-2; a test holds the two rows equal);
   its source and receipt reads keep the adapter's roles, as their rows record.
-- H3 (``H3``): the 25 money-action, financial-repair, financial-policy-and-batch
+- H3 (``H3``): the 27 money-action, financial-repair, financial-policy-and-batch
   and KYC-and-reminder rows, the same way. Each asks only for its ``execute``
   set: a role the row records as ``eligible`` runs nothing, as above.
-- ``ENFORCED`` is H1, H2 and H3: every one of the change table's 65 rows. A
+- ``ENFORCED`` is H1, H2 and H3: every one of the change table's 69 rows. A
   route outside it keeps the gate it has, and may not ask ``roles``.
 """
 from __future__ import annotations

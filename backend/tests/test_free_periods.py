@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import logging
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import uuid
@@ -286,6 +287,39 @@ def test_a_barn_plan_goes_to_a_person_only_while_they_are_a_barn_owner_with_no_b
         r = await grant(api, plan_tier_code="starter_barn", user_id=who["id"])
         assert r.status_code == 422 and code(r) == "free_period_target", r.text
         assert await db.subscriptions.count_documents({}) == 0
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("who,gated_roles", [
+    (_person(id="owner-2", role="horse_owner", signup_source="marketplace", subscription_plan_code="individual_owner"),
+     None),
+    (_person(id="bo-5", role="barn_owner", signup_source="marketplace", subscription_plan_code="starter_barn"),
+     "barn_owner"),
+], ids=["a_horse_owner_the_gate_covers", "a_barn_owner_the_gate_covers"])
+def test_a_trainer_plan_is_refused_where_the_accounts_own_checkout_would_refuse_it(
+        on_mongo, monkeypatch, who, gated_roles):
+    """An account the paywall gate covers is sold only its own family's plans (paywall_gate.checkout_refuses_tier):
+    any paid plan in force counts as paid, so a trainer plan would open the product and barn creation to it."""
+    async def scenario(db, api):
+        if gated_roles:
+            monkeypatch.setenv("PAYWALL_GATE_ROLES", gated_roles)
+        await db.users.insert_one(dict(who))
+        r = await grant(api, plan_tier_code="trainer_lesson_15", user_id=who["id"])
+        assert r.status_code == 422 and code(r) == "free_period_target", r.text
+        assert "trainer plan" in r.json()["detail"]["message"]
+        assert await db.subscriptions.count_documents({}) == 0 and await db.billing_actions.count_documents({}) == 0
+    on_mongo(scenario)
+
+
+def test_a_trainer_plan_goes_to_a_trainer_the_gate_covers(on_mongo, monkeypatch):
+    async def scenario(db, api):
+        monkeypatch.setenv("PAYWALL_GATE_ROLES", "trainer")
+        trainer = _person(id="trainer-2", role="trainer", signup_source="marketplace",
+                          subscription_plan_code="trainer_no_lesson")
+        await db.users.insert_one(dict(trainer))
+        r = await grant(api, plan_tier_code="trainer_lesson_50", user_id=trainer["id"])
+        assert r.status_code == 200, r.text
+        assert r.json()["free_period"]["barn_id"] == personal_workspace_id(trainer)
     on_mongo(scenario)
 
 
@@ -659,6 +693,24 @@ def test_a_free_period_is_read_with_its_history_oldest_first(on_mongo):
     on_mongo(scenario)
 
 
+def test_a_free_periods_history_starts_at_its_own_grant_and_shows_its_end_by_either_route(on_mongo):
+    """A second free period on the same record has its own history: not the first's, given and ended before it. Ended
+    through the comp route (which ends any comp row, a free period's included), that end is in it too."""
+    async def scenario(db, api):
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        assert (await end(api, "comp_facility")).status_code == 200
+        second = datetime(2027, 6, 1, tzinfo=timezone.utc)
+        again = await grant(api, plan_tier_code="elite_barn", barn_id="facility", ends_at=stored(second))
+        assert again.status_code == 200, again.text
+        history = (await api.get(f"{GRANT}/comp_facility")).json()["history"]
+        assert [(h["action"], h["ends_at"]) for h in history] == [("free_period.grant", stored(second))]
+        assert (await api.post("/api/admin/billing/comps/comp_facility/end",
+                               json={"reason": "Ended through the comp route"})).status_code == 200
+        history = (await api.get(f"{GRANT}/comp_facility")).json()["history"]
+        assert [h["action"] for h in history] == ["free_period.grant", "comp.end"]
+    on_mongo(scenario)
+
+
 def test_a_free_periods_history_is_its_own_not_an_earlier_comps_on_the_same_record(on_mongo):
     async def scenario(db, api):
         assert (await give_comp(api)).status_code == 200
@@ -667,6 +719,10 @@ def test_a_free_periods_history_is_its_own_not_an_earlier_comps_on_the_same_reco
         assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
         assert await db.billing_actions.count_documents({"subscription_id": "comp_facility",
                                                          "action": {"$regex": "^comp\\."}}) == 2
+        # Another billing action on the same record after the grant (a resync) is not the free period's either.
+        await db.billing_actions.insert_one({"id": "billing_action_resync", "action": "resync", "tier": "platform",
+                                             "subscription_id": "comp_facility",
+                                             "created_at": datetime.now(timezone.utc).isoformat()})
         history = (await api.get(f"{GRANT}/comp_facility")).json()["history"]
         assert [h["action"] for h in history] == ["free_period.grant"]
     on_mongo(scenario)
@@ -725,6 +781,7 @@ def test_the_list_is_newest_end_first_and_pages_by_end_and_id(on_mongo):
             cursor = page["next_cursor"]
             if cursor is None:
                 break
+            assert "+" not in cursor and cursor.split("|")[0].endswith("Z"), cursor
         assert pages == [order[0:2], order[2:4], order[4:6]], pages
         in_force = (await api.get(GRANT, params={"state": "in_force"})).json()["items"]
         assert [item["id"] for item in in_force] == ["comp_b-d", "comp_b-b", "comp_b-a", "comp_b-c"]
@@ -786,6 +843,19 @@ def test_a_barn_plan_free_period_on_its_holders_own_account_counts_until_its_end
     on_mongo(scenario)
 
 
+def test_an_end_that_cannot_be_read_is_logged_with_its_row_by_the_gate(on_mongo, caplog):
+    async def scenario(db, api):
+        from core import paywall_gate
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        await db.subscriptions.update_one({"id": "comp_facility"}, {"$set": {"free_period_ends_at": "next spring"}})
+        with caplog.at_level(logging.ERROR, logger="core.free_periods"):
+            assert await paywall_gate.workspace_has_paid(db, "facility") is False
+            assert await paywall_gate._barn_plan_in_force_on(db, "facility") is False
+        logged = [r.getMessage() for r in caplog.records if r.name == "core.free_periods"]
+        assert len(logged) >= 2 and all("comp_facility" in m for m in logged), logged
+    on_mongo(scenario)
+
+
 def test_an_ended_free_period_is_never_money_once_collected(on_mongo):
     async def scenario(db, api):
         from core import paywall_gate
@@ -820,6 +890,31 @@ def test_an_open_ended_comp_reads_exactly_as_now(on_mongo, ended):
                                    json={"reason": "Pilot finished, back to free"})).status_code == 200
         api.clock.at = datetime(2099, 1, 1, tzinfo=timezone.utc)
         assert await paywall_gate.workspace_has_paid(db, "facility") is True
+        assert await paywall_gate._ever_paid(db, "facility") is True
+    on_mongo(scenario)
+
+
+def test_a_free_period_keeps_what_an_earlier_open_ended_comp_counted_for(on_mongo):
+    """An open-ended comp, ended, counts as money once collected (R6). A free period given on its record afterwards
+    must not take that away: the record keeps when an open-ended comp was first given on it, through every later move
+    of the end, its end, and a free period after it."""
+    async def scenario(db, api):
+        from core import paywall_gate
+        assert (await give_comp(api)).status_code == 200
+        comped_at = (await db.subscriptions.find_one({"id": "comp_facility"}))["comped_at"]
+        assert (await api.post("/api/admin/billing/comps/comp_facility/end",
+                               json={"reason": "Pilot finished, back to free"})).status_code == 200
+        assert await paywall_gate._ever_paid(db, "facility") is True
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        assert (await end_date(api, "comp_facility", "2027-06-01T00:00:00Z")).status_code == 200
+        api.clock.at = datetime(2027, 6, 1, tzinfo=timezone.utc) + SECOND
+        assert await paywall_gate._ever_paid(db, "facility") is True
+        assert await paywall_gate.workspace_has_paid(db, "facility") is True
+        assert (await end(api, "comp_facility")).status_code == 200
+        r = await grant(api, plan_tier_code="elite_barn", barn_id="facility", ends_at="2027-09-01T00:00:00Z")
+        assert r.status_code == 200, r.text
+        assert (await db.subscriptions.find_one({"id": "comp_facility"}))[fp().OPEN_ENDED_COMP] == comped_at
+        api.clock.at = datetime(2027, 9, 1, tzinfo=timezone.utc)
         assert await paywall_gate._ever_paid(db, "facility") is True
     on_mongo(scenario)
 

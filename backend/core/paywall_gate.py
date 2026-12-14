@@ -20,7 +20,8 @@ Paid status is read from the workspace's subscriptions only, never the user row:
 with no card.
 
 A workspace with a paid plan in force now (active, trialing or past due) is let in. Once that ends, it is let in only
-if money was actually collected for it at some point (or EquineSync comped it): it then falls through to the dunning
+if money was actually collected for it at some point (or EquineSync comped it with no end; a free period counts
+only until its end, core/free_periods.py): it then falls through to the dunning
 rules in core.tenancy, where a horse owner keeps their data, since the carve-out is for paying customers who fall
 behind. A trial that ended without a charge (cancelled in the trial, or the card failed at its end) is refused again.
 
@@ -305,7 +306,7 @@ async def _in_force_status(db, workspace_id: str) -> Optional[str]:
     if not sub_id:
         return None
     sub = await db.subscriptions.find_one({"id": sub_id},
-                                          {"_id": 0, "status": 1, "plan_tier_code": 1, free_periods.FIELD: 1})
+                                          {"_id": 0, "id": 1, "status": 1, "plan_tier_code": 1, free_periods.FIELD: 1})
     if not is_active(sub) or (sub.get("plan_tier_code") or "").strip().lower() in FREE_PLANS:
         return None
     if not free_periods.in_force(sub, free_periods.now()):
@@ -348,12 +349,13 @@ async def _ever_paid(db, workspace_id: str) -> bool:
         return True
     # A comp counts, in force or ended, as it always has. A free period (a comp with an end) counts only if what an
     # account is after one says so (core/free_periods.after_end: "never paid", so it does not): money is never
-    # collected for one, and in force it is read above, from the pointer.
+    # collected for one, and in force it is read above, from the pointer. A free period given on the record of an
+    # open-ended comp that had ended keeps what that comp counted for (free_periods.OPEN_ENDED_COMP).
     comps = await db.subscriptions.find(
         {"barn_id": workspace_id, "billing_provider": COMP_PROVIDER, "plan_tier_code": {"$nin": sorted(FREE_PLANS)}},
-        {"_id": 0, free_periods.FIELD: 1}).to_list(length=_SCAN)
-    return any(not free_periods.is_free_period(row) or free_periods.after_end(row) != free_periods.NEVER_PAID
-               for row in comps)
+        {"_id": 0, free_periods.FIELD: 1, free_periods.OPEN_ENDED_COMP: 1}).to_list(length=_SCAN)
+    return any(not free_periods.is_free_period(row) or bool(row.get(free_periods.OPEN_ENDED_COMP))
+               or free_periods.after_end(row) != free_periods.NEVER_PAID for row in comps)
 
 
 async def workspace_has_paid(db, workspace_id: str) -> bool:
@@ -452,7 +454,7 @@ async def _barn_plan_in_force_on(db, account_id: str) -> bool:
     the dunning rules, not refused here (independent review, 15 Nov 2026)."""
     rows = await db.subscriptions.find(
         {"barn_id": account_id, "plan_tier_code": {"$in": sorted(ROLE_PLANS[BARN_RULE_ROLE])}},
-        {"_id": 0, "status": 1, "plan_tier_code": 1, free_periods.FIELD: 1}).to_list(length=_SCAN)
+        {"_id": 0, "id": 1, "status": 1, "plan_tier_code": 1, free_periods.FIELD: 1}).to_list(length=_SCAN)
     at = free_periods.now()
     # A free period counts until its end, as the pointer's plan does (``_in_force_status``).
     in_force = {normalize_subscription_status(row.get("status")) for row in rows

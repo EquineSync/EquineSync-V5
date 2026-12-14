@@ -129,7 +129,7 @@ def _by_editor(client, headers, user, request_id):
 @pytest.mark.parametrize("tier", ["trainer_no_lesson", "trainer_lesson_15", "trainer_lesson_50"])
 @pytest.mark.parametrize("offset,in_force", WHEN, ids=WHEN_IDS)
 def test_a_trainer_with_a_free_period_is_let_in_until_its_end(client, isolated_app_database, monkeypatch,
-                                                               tier, offset, in_force):
+                                                              tier, offset, in_force):
     clock = _pin(monkeypatch)
     _switch(monkeypatch)
     user, headers = _signup(client, role="trainer", tier=tier)
@@ -211,6 +211,13 @@ def test_a_barn_owner_creates_their_barn_during_a_free_period_and_it_keeps_its_e
 
 # --- a barn made by sign-up, the free period given to the barn ------------------------------------------------------
 
+def _past_the_gate(response):
+    """Checkout reached the step after the gate's refusals: the origin check, which this app's settings refuse (no
+    frontend origin is allow-listed here), so nothing goes on to Stripe."""
+    return response.status_code == 400 and response.json()["detail"] == (
+        "origin_url is not in the allow-listed frontend origins.")
+
+
 def _barn_that_never_paid(client, db, monkeypatch):
     """A barn owner who paid, made their barn, and whose plan then ended unpaid, through the real routes: the barn
     rule refuses its management. (test_paywall_gate_roles._created_barn and _plan_ends_unpaid, in one.)"""
@@ -235,14 +242,14 @@ def test_a_barn_given_a_free_period_lets_its_management_in_until_its_end(
         "billing_cycle": "monthly", "origin_url": "http://localhost:3000", "plan_tier_code": "individual_owner"})
     if in_force:
         assert _let_in(client, headers) and _let_in(client, manager)
-        assert checkout.json().get("detail") != gate.BARN_CHECKOUT_DETAIL, checkout.text
+        assert _past_the_gate(checkout), checkout.text
     else:
         assert _refused(client, headers) and _refused(client, manager)
         assert checkout.status_code == 422 and checkout.json()["detail"] == gate.BARN_CHECKOUT_DETAIL, checkout.text
     # Paying for the barn's own plan is never refused by the gate.
     barn_plan = client.post("/api/subscriptions/checkout", headers=headers, json={
         "billing_cycle": "monthly", "origin_url": "http://localhost:3000", "plan_tier_code": "advanced_barn"})
-    assert barn_plan.status_code != 402 and barn_plan.json().get("detail") != gate.BARN_CHECKOUT_DETAIL, barn_plan.text
+    assert _past_the_gate(barn_plan), barn_plan.text
 
 
 def test_a_free_period_ended_early_refuses_the_barn_at_once(client, isolated_app_database, monkeypatch):

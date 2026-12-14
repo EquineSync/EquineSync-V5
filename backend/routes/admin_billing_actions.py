@@ -3318,6 +3318,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     _FREE_PERIOD_ACTIONS = ("free_period.grant", "free_period.extend", "free_period.shorten", "free_period.reopen",
                             "free_period.end")
+    # POST /comps/{id}/end ends any comp row, a free period's included, and records comp.end: its history shows it.
+    _FREE_PERIOD_HISTORY = _FREE_PERIOD_ACTIONS + ("comp.end",)
 
     def _free_period_switch() -> None:
         if not finance_features.enabled(finance_features.FREE_PERIOD):
@@ -3354,7 +3356,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         with no barn yet, where their own checkout would bill it and from where core/barn_plan.py moves it to the barn
         they create."""
         if tier not in free_periods.BARN_PLANS or not user_id:
-            return await comped_plans.workspace_for(db, tier=tier, user_id=user_id, barn_id=barn_id)
+            target = await comped_plans.workspace_for(db, tier=tier, user_id=user_id, barn_id=barn_id)
+            from core.paywall_gate import checkout_refuses_tier
+            if target.get("person") and checkout_refuses_tier(target["person"], tier):
+                # As Checkout refuses it: an account the paywall gate covers is sold only its own family's plans, and
+                # any paid plan in force counts as paid there.
+                _refuse(422, "free_period_target",
+                        "A trainer plan goes to an account whose own Checkout would sell it. The paywall gate covers "
+                        "this account on its own family's plans, so a trainer plan would count as paid for it.")
+            return target
         from core.billing_access import is_minor_account
         from core.billing_workspace import personal_workspace_id
         if barn_id:
@@ -3438,6 +3448,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                     snapshot=await comped_plans._plan_snapshot(db, tier), admin=user,
                                     reason=body.reason, now=now)
         row.update({free_periods.FIELD: ends_at, "current_period_end": ends_at})
+        if current and not free_periods.is_free_period(current):
+            # An open-ended comp on this record, ended: it counts as money once collected (R6), and this free period
+            # keeps that (core/free_periods.OPEN_ENDED_COMP). A later free period keeps it too: nothing unsets it.
+            row[free_periods.OPEN_ENDED_COMP] = current.get("comped_at") or current.get("created_at") or now
         async with audit.required_action(
             action="admin.billing.free_period.grant", user=user, request=request, resource_type="subscription",
             resource_id=row["id"],
@@ -3548,7 +3562,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/admin/billing/free-periods/{subscription_id}")
     async def read_free_period(subscription_id: str, user=Depends(get_current_user)):
         """One free period and its history, oldest first: what was given, each move of its end, and its end. A free
-        period that moved to the barn its holder created keeps the history it had under its old id."""
+        period that moved to the barn its holder created keeps the history it had under its old id. The history starts
+        at its own grant: an earlier comp's or free period's on the same record is not in it."""
         _require_billing_read(user, "GET /api/admin/billing/free-periods/{subscription_id}")  # FF-42-R001 H1
         _free_period_switch()
         at = free_periods.now()
@@ -3557,9 +3572,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if row.get("moved_from_row_id") and row.get("moved_at"):
             # Its old id may be given to another comp on that account after the move: only what came before it.
             mine.append({"subscription_id": row["moved_from_row_id"], "created_at": {"$lte": row["moved_at"]}})
-        history = await db.billing_actions.find(
-            {"action": {"$in": list(_FREE_PERIOD_ACTIONS)}, "$or": mine}, {"_id": 0},
-        ).sort([("created_at", 1), ("_id", 1)]).to_list(500)
+        query: Dict[str, Any] = {"action": {"$in": list(_FREE_PERIOD_HISTORY)}, "$or": mine}
+        if row.get("comped_at"):
+            query["created_at"] = {"$gte": row["comped_at"]}   # its grant's own row is written at comped_at
+        history = await db.billing_actions.find(query, {"_id": 0}).sort(
+            [("created_at", 1), ("_id", 1)]).to_list(500)
         return {"free_period": _free_period_view(row, at), "history": history}
 
     @router.get("/admin/billing/free-periods")
@@ -3591,7 +3608,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             [(free_periods.FIELD, -1), ("id", -1)]).limit(limit + 1).to_list(limit + 1)
         page = rows[:limit]
         more = len(rows) > limit
+        # The end in the cursor is written with Z, not +00:00: a "+" in a query string not encoded reads as a space.
+        last = page[-1][free_periods.FIELD] if more else ""
+        last = last[:-len("+00:00")] + "Z" if last.endswith("+00:00") else last
         return {"items": [_free_period_view(r, instant) for r in page],
-                "next_cursor": f"{page[-1][free_periods.FIELD]}|{page[-1]['id']}" if more else None}
+                "next_cursor": f"{last}|{page[-1]['id']}" if more else None}
 
     return router
