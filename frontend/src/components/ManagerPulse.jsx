@@ -34,6 +34,8 @@ const NOTICE = {
 };
 const SEVERITY = { urgent: "Urgent", attention: "Attention", info: "Info" };
 const RESPONDED = { in_progress: "in progress", note: "staff note added" };
+// A focus reads again at most this often; a change in Care's list, and Retry, read at once.
+export const FOCUS_GAP_MS = 30000;
 // What a source left out because its horse is no longer in this barn (moved, or its row gone), where nothing in this
 // barn can open it (the lead, #1701 comment 7692089324). Said only when there is some.
 const notInBarn = (source) => {
@@ -105,7 +107,8 @@ function Source({ source, timezone }) {
             : "Need help is on."}
         </p>
       ) : source.items.length === 0 ? (
-        <p className="text-[13px] text-equine-inkMuted">Nothing open.</p>
+        // With some left out, the line below says what isn't shown; "Nothing open." would contradict it.
+        notInBarn(source) ? null : <p className="text-[13px] text-equine-inkMuted">Nothing open.</p>
       ) : (
         <ul>{source.items.map((item) => <Item key={item.id} item={item} timezone={timezone} />)}</ul>
       )}
@@ -124,6 +127,7 @@ export default function ManagerPulse({ className = "", timezone, careVersion = 0
   const [state, setState] = useState({ phase: "first", view: null });
   const latest = useRef(0);
   const out = useRef(false);     // a read is out, and no later one has answered
+  const sentAt = useRef(0);      // when the last read was sent (Date.now), so a focus reads at most every FOCUS_GAP_MS
   const ended = useRef(false);   // hidden or signed out: nothing more is read
   // A change of account, barn or role without a reload seals the card, as it seals Today: what was read is cleared, an
   // answer still out is dropped, and this card reads nothing more. (If a 401 had hidden Today's read-once cards, Today's
@@ -135,6 +139,7 @@ export default function ManagerPulse({ className = "", timezone, careVersion = 0
     if (!allowed || !scoped()) return;
     const seq = ++latest.current;
     out.current = true;
+    sentAt.current = Date.now();
     setState((s) => ({ ...s, phase: s.view ? "refreshing" : s.phase === "first" ? "first" : "loading" }));
     api.get("/manager-pulse", { ...requestConfig, timeout: 15000 })
       .then((r) => {
@@ -154,10 +159,12 @@ export default function ManagerPulse({ className = "", timezone, careVersion = 0
       });
   }, [allowed, capture, requestConfig]);
   useEffect(() => { load(); return () => { latest.current += 1; }; }, [load]);
-  // Read again when the window regains focus or the page is shown again, unless a read is still out.
+  // Read again when the window regains focus or the page is shown again, unless a read is still out or the last one
+  // was sent under FOCUS_GAP_MS ago (the lead, #1985 comment 7694478560: every return to the tab built the whole pulse).
   useEffect(() => {
     const again = () => {
       if (ended.current || out.current || document.visibilityState === "hidden") return;
+      if (Date.now() - sentAt.current < FOCUS_GAP_MS) return;
       load();
     };
     window.addEventListener("focus", again);

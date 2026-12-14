@@ -466,6 +466,50 @@ def test_a_miss_on_a_horse_no_longer_here_stays_can_be_acknowledged_and_is_named
     assert acknowledged["status"] == "acknowledged" and acknowledged["horses"] == [NOT_HERE]
 
 
+# --- the follow-up (the lead, #1985 comment 7694478560) --------------------------------------------------------------
+
+def test_a_feed_miss_for_a_horse_no_longer_here_is_titled_without_its_name(client, db):
+    # A feed task's title names the horse (core/feed_schedule.task_template_doc), and a miss copies it.
+    from core.feed_schedule import task_template_doc
+    db.horses.insert_one({"id": "h_fed", "barn_id": BARN, "name": "Willow", "owner_id": "own1"})
+    title = task_template_doc(horse={"id": "h_fed", "name": "Willow"}, feed_template={"id": "ft_evening", "meal": "evening"}, barn_id=BARN,
+                              actor_id="mgr", dtstart=OLD)["title"]
+    assert "Willow" in title
+    task(db, "t_fed", "h_fed", title)
+    task(db, "t_here", "h_open", "Evening feed · Juniper")
+    sweep(client)
+    move_away(db, "h_fed")
+    view = pulse(client)
+    gone = item(view, "missed_care", miss_of(db, "t_fed")["id"])
+    assert gone["title"] == "Feed task" and gone["horses"] == [NOT_HERE]
+    assert "Willow" not in json.dumps(view)
+    # A miss whose horses are all here keeps its own title.
+    assert item(view, "missed_care", miss_of(db, "t_here")["id"])["title"] == "Evening feed · Juniper"
+
+
+def test_a_row_with_no_horse_is_a_horse_with_no_link_and_is_not_counted(client, db):
+    alert(db, "hla_none", None, "open")
+    owner_request(db, "osr_none", None, "new")
+    view = pulse(client)
+    for key, rid in (("care_alerts", "hla_none"), ("owner_requests", "osr_none")):
+        entry = item(view, key, rid)
+        assert entry["horses"] == ["A horse"] and entry["link"] is None, entry
+        assert source(view, key)["not_in_barn"] == 0
+    assert "None" not in json.dumps(view)
+
+
+def test_a_miss_naming_several_horses_no_longer_here_says_so_once(client, db):
+    db.horses.insert_many([{"id": "h_a", "barn_id": BARN, "name": "Aspen"}, {"id": "h_b", "barn_id": BARN, "name": "Beech"}])
+    db.tasks.insert_one({"id": "t_pair", "tenant_id": "default", "barn_id": BARN, "title": "Pair hay", "category": "feed",
+                         "status": "scheduled", "scheduled_at": OLD, "window_start": OLD, "window_end": OLD,
+                         "missed_at": None, "linked_horse_ids": ["h_a", "h_b", "h_open"]})
+    sweep(client)
+    move_away(db, "h_a")
+    remove_row(db, "h_b")
+    entry = item(pulse(client), "missed_care", miss_of(db, "t_pair")["id"])
+    assert entry["horses"] == [NOT_HERE, "Juniper"] and entry["title"] == "Feed task"
+
+
 def test_another_barns_exceptions_never_appear(client, db):
     task(db, "t_far", "h_far", "Far hay", barn=OTHER_BARN)
     db.care_misses.insert_one({"id": "miss_far", "barn_id": OTHER_BARN, "task_id": "t_far", "horse_ids": ["h_far"],
