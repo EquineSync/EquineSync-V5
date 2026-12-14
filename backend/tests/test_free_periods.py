@@ -32,7 +32,7 @@ from core.billing_workspace import personal_workspace_id
 from core.mongo import mongo_client_kwargs
 from privileged_session_support import proven_verdict
 
-SUPER = {"id": "sa-1", "role": "admin", "barn_id": "hq", "email": "founder@equinesync.test",
+SUPER = {"id": "sa-1", "role": "admin", "barn_id": "hq", "email": "sa-1@equinesync.test",
          "platform_role": "super_admin", "_privileged_session": proven_verdict()}
 BILLING_ADMIN = {**SUPER, "id": "ba-1", "platform_role": "billing_admin"}
 AUDITOR = {**SUPER, "id": "aud-1", "platform_role": "read_only_auditor"}
@@ -49,6 +49,8 @@ def _person(**fields):
 TRAINER = _person(id="trainer-1", role="trainer")
 BARN_OWNER = _person(id="bo-1", role="barn_owner")               # a barn owner with no barn yet
 BARN_OWNER_IN_A_BARN = _person(id="bo-2", role="barn_owner", workspace=None, barn_id="facility")
+BARN_OWNER_IN_A_BARN_STILL_PRIVATE = _person(id="bo-3", role="barn_owner", barn_id="facility")
+BARN_OWNER_NOT_IN_THEIR_WORKSPACE = _person(id="bo-4", role="barn_owner", workspace=None)
 OWNER = _person(id="owner-1", role="horse_owner")
 MINOR_TRAINER = _person(id="kid-1", role="trainer", minor_status="minor")
 WHY = "Pilot facility, free through the spring"
@@ -96,8 +98,9 @@ def on_mongo(mongo_url, _require_mongo, monkeypatch):
             db = client["es_free_periods_test_" + uuid.uuid4().hex]
             monkeypatch.setattr(audit, "db", db)
             try:
-                await db.users.insert_many([dict(p) for p in (TRAINER, BARN_OWNER, BARN_OWNER_IN_A_BARN, OWNER,
-                                                              MINOR_TRAINER)])
+                await db.users.insert_many([dict(p) for p in (
+                    TRAINER, BARN_OWNER, BARN_OWNER_IN_A_BARN, BARN_OWNER_IN_A_BARN_STILL_PRIVATE,
+                    BARN_OWNER_NOT_IN_THEIR_WORKSPACE, OWNER, MINOR_TRAINER)])
                 await db.barns.insert_one({"id": "facility", "name": "Spring Facility", "created_by": "mgr-1",
                                            "created_at": "2026-10-01T00:00:00+00:00"})
                 from routes.admin_billing_actions import build_router
@@ -132,7 +135,7 @@ def end(api, row_id, reason="The pilot finished early, back to free"):
 def give_comp(api, tier="advanced_barn"):
     """An open-ended comp on the facility, through the comp route."""
     return api.post("/api/admin/billing/comps", json={"plan_tier_code": tier, "barn_id": "facility",
-                                                     "reason": "Founder comp for the pilot cohort"})
+                                                      "reason": "Open-ended comp for the pilot cohort"})
 
 
 def code(response):
@@ -178,14 +181,18 @@ def test_the_plans_are_a_barns_and_a_trainers_as_the_paywall_gate_names_them():
     ("2027-03-01T17:00:00+00:00", END),
     ("2027-03-01T12:00:00-05:00", END),
     ("2027-03-01T17:00:00.250000Z", END + timedelta(microseconds=250000)),
+    ("2027-03-01T17:00:00z", END),
 ])
 def test_an_end_is_a_utc_instant_with_a_time_and_a_zone(text, instant):
     assert fp().parse_end(text) == instant
     assert fp().stored(fp().parse_end(text)) == stored(instant)
 
 
-@pytest.mark.parametrize("text", ["2027-03-01", "2027-03-01T17:00:00", "March 1st", "", "2027-02-30T00:00:00Z"])
+@pytest.mark.parametrize("text", ["2027-03-01", "2027-03-01T17:00:00", "March 1st", "", "2027-02-30T00:00:00Z",
+                                  "20270301T170000Z", "2027-W09-1T17:00Z", "2027-03-01T17+00:00", "2027-03-01T17Z"])
 def test_a_date_or_an_instant_without_a_zone_is_not_an_end(text):
+    """Only the extended form, with hours and minutes at least: Python reads the basic form, a week date and an hour
+    alone as instants too, and an end is never written so."""
     assert fp().parse_end(text) is None
 
 
@@ -270,8 +277,10 @@ def test_a_barn_plan_goes_to_a_barn_owner_with_no_barn_yet_where_checkout_would_
     on_mongo(scenario)
 
 
-@pytest.mark.parametrize("who", [BARN_OWNER_IN_A_BARN, TRAINER, OWNER], ids=["barn_owner_in_a_barn", "trainer",
-                                                                            "horse_owner"])
+@pytest.mark.parametrize("who", [BARN_OWNER_IN_A_BARN, BARN_OWNER_IN_A_BARN_STILL_PRIVATE,
+                                 BARN_OWNER_NOT_IN_THEIR_WORKSPACE, TRAINER, OWNER],
+                         ids=["barn_owner_in_a_barn", "barn_owner_in_a_barn_still_private",
+                              "barn_owner_not_in_their_workspace", "trainer", "horse_owner"])
 def test_a_barn_plan_goes_to_a_person_only_while_they_are_a_barn_owner_with_no_barn(on_mongo, who):
     async def scenario(db, api):
         r = await grant(api, plan_tier_code="starter_barn", user_id=who["id"])
@@ -454,6 +463,8 @@ def test_the_end_moves_while_the_free_period_is_in_force(on_mongo, ends_at, chan
         assert r.json()["change"] == change and r.json()["free_period"]["ends_at"] == new
         row = await db.subscriptions.find_one({"id": "comp_facility"})
         assert row["free_period_ends_at"] == row["current_period_end"] == new and row["status"] == "active"
+        account = await db.account_subscriptions.find_one({"account_id": "facility"}, {"_id": 0})
+        assert account["current_period_end"] == new
         ledger = await db.billing_actions.find_one({"action": f"free_period.{change}"}, {"_id": 0})
         assert (ledger["previous_ends_at"], ledger["ends_at"], ledger["subscription_id"]) == (
             stored(END), new, "comp_facility")
@@ -536,6 +547,62 @@ def test_a_paid_plan_that_arrived_in_between_is_never_replaced(on_mongo, change)
     on_mongo(scenario)
 
 
+@pytest.mark.parametrize("change,ends_at,refused", [("extend", "2027-06-01T00:00:00Z", True),
+                                                    ("reopen", "2027-09-01T00:00:00Z", True),
+                                                    ("shorten", "2027-01-15T00:00:00Z", False)])
+def test_an_end_moves_later_only_while_the_free_period_is_the_workspaces_plan(on_mongo, change, ends_at, refused):
+    """The workspace's plan moved off it (a paid plan since lapsed, say): its end is not moved later or reopened, which
+    would date a plan the workspace no longer has. Shortening still is."""
+    async def scenario(db, api):
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        await db.subscriptions.insert_one({"id": "sub_lapsed", "barn_id": "facility", "status": "canceled",
+                                           "plan_tier_code": "advanced_barn", "billing_provider": "stripe",
+                                           "stripe_subscription_id": "sub_stripe_lapsed"})
+        await db.barns.update_one({"id": "facility"}, {"$set": {"subscription_id": "sub_lapsed"}})
+        if change == "reopen":
+            api.clock.at = END + SECOND
+        r = await end_date(api, "comp_facility", ends_at)
+        row = await db.subscriptions.find_one({"id": "comp_facility"})
+        if refused:
+            assert r.status_code == 409 and code(r) == "free_period_not_the_workspaces_plan", r.text
+            assert "/api/admin/billing/free-periods/comp_facility/end" in r.json()["detail"]["message"]
+            assert row["free_period_ends_at"] == stored(END)
+            assert await db.billing_actions.count_documents({}) == 1
+        else:
+            assert r.status_code == 200 and r.json()["change"] == "shorten", r.text
+            assert row["free_period_ends_at"] == stored(fp().parse_end(ends_at))
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("meanwhile", ["moved", "ended"])
+def test_an_end_moved_or_ended_meanwhile_is_never_written_over(on_mongo, monkeypatch, meanwhile):
+    """The move writes only over the end it read, on a row still active: a move or an end that lands between its read
+    and its write keeps its own write, and this one is refused (409 free_period_changed) and recorded refused."""
+    async def scenario(db, api):
+        from core import comped_plans
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        racing = stored(datetime(2027, 5, 1, tzinfo=timezone.utc))
+        real = comped_plans.current_paid_source
+
+        async def a_write_lands_meanwhile(*args, **kwargs):
+            change = {"free_period_ends_at": racing} if meanwhile == "moved" else {"status": "canceled"}
+            await db.subscriptions.update_one({"id": "comp_facility"}, {"$set": change})
+            return await real(*args, **kwargs)
+        monkeypatch.setattr(comped_plans, "current_paid_source", a_write_lands_meanwhile)
+        r = await end_date(api, "comp_facility", "2027-06-01T00:00:00Z")
+        assert r.status_code == 409 and code(r) == "free_period_changed", r.text
+        row = await db.subscriptions.find_one({"id": "comp_facility"})
+        if meanwhile == "moved":
+            assert (row["status"], row["free_period_ends_at"]) == ("active", racing)
+        else:
+            assert (row["status"], row["free_period_ends_at"]) == ("canceled", stored(END))
+        assert await db.billing_actions.count_documents({"action": "free_period.extend"}) == 0
+        outcome = await db.audit_log.find_one({"action": "admin.billing.free_period.extend",
+                                               "metadata.phase": "outcome"})
+        assert outcome["outcome"] == "refused" and outcome["metadata"]["reason_code"] == "free_period_changed"
+    on_mongo(scenario)
+
+
 def test_only_a_free_period_has_an_end_date_to_move(on_mongo):
     async def scenario(db, api):
         comp = await give_comp(api)
@@ -589,6 +656,19 @@ def test_a_free_period_is_read_with_its_history_oldest_first(on_mongo):
             stored(END), stored(datetime(2027, 6, 1, tzinfo=timezone.utc)),
             stored(datetime(2027, 7, 1, tzinfo=timezone.utc))]
         assert all("_id" not in h for h in body["history"])
+    on_mongo(scenario)
+
+
+def test_a_free_periods_history_is_its_own_not_an_earlier_comps_on_the_same_record(on_mongo):
+    async def scenario(db, api):
+        assert (await give_comp(api)).status_code == 200
+        assert (await api.post("/api/admin/billing/comps/comp_facility/end",
+                               json={"reason": "Pilot finished, back to free"})).status_code == 200
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        assert await db.billing_actions.count_documents({"subscription_id": "comp_facility",
+                                                         "action": {"$regex": "^comp\\."}}) == 2
+        history = (await api.get(f"{GRANT}/comp_facility")).json()["history"]
+        assert [h["action"] for h in history] == ["free_period.grant"]
     on_mongo(scenario)
 
 
@@ -655,6 +735,18 @@ def test_the_list_is_newest_end_first_and_pages_by_end_and_id(on_mongo):
         rest = (await api.get(GRANT, params={"state": "in_force", "limit": 3, "cursor": first["next_cursor"]})).json()
         assert [i["id"] for i in first["items"] + rest["items"]] == ["comp_b-d", "comp_b-b", "comp_b-a", "comp_b-c"]
         assert rest["next_cursor"] is None
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("written", [END_TEXT, "2027-03-01T12:00:00-05:00", "2027-03-01T17:00:00+00:00"])
+def test_a_cursor_names_its_end_as_an_instant_however_it_is_written(on_mongo, written):
+    """The end in a cursor is read as the instant it names, not as text: written any way the routes accept, it
+    starts the page at the same place as the next_cursor itself."""
+    async def scenario(db, api):
+        await _free_periods(db, {"b-x": END + timedelta(days=1), "b-a": END, "b-b": END,
+                                 "b-c": END - timedelta(days=60)})
+        page = (await api.get(GRANT, params={"cursor": f"{written}|comp_b-b"})).json()
+        assert [item["id"] for item in page["items"]] == ["comp_b-a", "comp_b-c"]
     on_mongo(scenario)
 
 

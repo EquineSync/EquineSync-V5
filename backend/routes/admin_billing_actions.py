@@ -3580,9 +3580,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         elif state == free_periods.ENDED:
             clauses.append({"$or": [{"status": {"$ne": "active"}}, {free_periods.FIELD: {"$lte": at}}]})
         if cursor is not None:
-            after_end, _, after_id = cursor.partition("|")
-            if not after_id or free_periods.parse_end(after_end) is None:
+            cursor_end, _, after_id = cursor.partition("|")
+            after = free_periods.parse_end(cursor_end)
+            if not after_id or after is None:
                 _refuse(422, "free_period_cursor", "cursor is the next_cursor of the page before.")
+            after_end = free_periods.stored(after)   # compared as stored ends compare: as text, in time order
             clauses.append({"$or": [{free_periods.FIELD: {"$lt": after_end}},
                                     {free_periods.FIELD: after_end, "id": {"$lt": after_id}}]})
         rows = await db.subscriptions.find({"$and": clauses}, {"_id": 0}).sort(

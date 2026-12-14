@@ -21,6 +21,7 @@ A leaf: imports nothing of the gate's or the comps', so either may import it.
 from __future__ import annotations
 
 import logging
+import re
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
@@ -33,6 +34,9 @@ TRAINER_PLANS = frozenset({"trainer_no_lesson", "trainer_lesson_15", "trainer_le
 PLANS = BARN_PLANS | TRAINER_PLANS
 LONGEST_YEARS = 3          # 36 months from the request that sets the end
 IN_FORCE, ENDED = "in_force", "ended"
+# The extended form, a date then hours and minutes at least: Python's fromisoformat also reads the basic form
+# (20270301T170000Z), a week date (2027-W09-1T17:00Z) and an hour alone (2027-03-01T17Z) as instants.
+_SHAPE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}")
 
 
 def now() -> datetime:
@@ -47,12 +51,13 @@ def stored(instant: datetime) -> str:
 
 
 def parse_end(text: Any) -> Optional[datetime]:
-    """An end as the routes take it: a date, a time and a zone (``Z`` or an offset). None for anything else, a date
-    alone or a time without a zone included: an end is an instant, never a day read in some unnamed zone."""
+    """An end as the routes take it: a date, a time (hours and minutes at least) and a zone (``Z`` or an offset), in
+    the extended form. None for anything else, a date alone or a time without a zone included: an end is an instant,
+    never a day read in some unnamed zone."""
     if not isinstance(text, str):
         return None
     value = text.strip()
-    if len(value) < 16 or value[10:11] not in ("T", "t", " "):
+    if not _SHAPE.match(value):
         return None
     if value[-1:] in ("Z", "z"):
         value = value[:-1] + "+00:00"
