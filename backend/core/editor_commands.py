@@ -37,8 +37,9 @@ class ModuleActionNotApplied(HTTPException):
     resend or withdrawal, or a create or resend refused by the invitation mail limit (R1, core/outbound_invites: it
     refuses before anything is written), routes/invites.register_invite_action, and for a provider's client request
     refused by that limit, by its preflight's re-run, or by a duplicate key on its insert,
-    core/provider_editor_commands.register_create, and for a dashboard document attach whose file was discarded
-    after its check, register_documents; and for barn creation known not to have committed,
+    core/provider_editor_commands.register_create, and for a dashboard document attach refused by a 4xx from its
+    check's re-run or by a write that found its file discarded after that check, register_documents; and for barn
+    creation known not to have committed,
     core/transition_editor_commands (core.barn_joining.BarnNotCreated). The receipt then says nothing was saved,
     so one refusal no longer holds every later action on the page."""
     def __init__(self, proof, detail):
@@ -76,9 +77,10 @@ MODULE_NOT_APPLIED_CODE = "module_action_not_applied"
 # care_editor_barn_create (core.barn_joining.BarnNotCreated, lead 14 Nov 2026): a barn creation known not to have
 # committed holds nothing.
 # paperwork_renewal: a save refused before writing, or an acknowledged conditional write with no match.
-# provider_document_editor (FF-26, 13 Dec 2026): a dashboard document attach whose file was discarded after its check,
-# refused when the write that records the document on the file matched nothing, before the document or its audit row
-# is written (core/provider_editor_commands.register_documents).
+# provider_document_editor (FF-26, 13 Dec 2026): a dashboard document attach refused before the document or the
+# attach's audit row is written: by a 4xx from its check's re-run (the file discarded since the preflight, the grant
+# gone, the source changed), or, for a file discarded after that check, by the write that records the document on the
+# file matching nothing (core/provider_editor_commands.register_documents).
 RELEASED_WORKSPACE_ADAPTERS = frozenset({"workspace_module", "workspace_invite", "workspace_invite_action",
                                          "provider_client_editor", "provider_document_editor",
                                          "care_editor_barn_create", "paperwork_renewal"})
