@@ -537,17 +537,17 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
         // does not find the case for this reader), a lost answer, or an error in its place: the server's own read is
         // what is true now, and that read's answer decides the words. A case that left the list (GONE: its read was
         // answered 404, because this reader is no longer a party to it or disputes are switched off) has no row to
-        // say anything under. The stamp is taken now, before the read: a read sent from here on, of the list or of
+        // say anything under. A send of theirs whose answer was lost may still have been recorded there (core _act
+        // refuses someone who is no longer a party before it looks for a repeat), but they can no longer read it.
+        // The stamp is taken now, before the read: a read sent from here on, of the list or of
         // this case, reads the case as it stands after this answer.
         const since = disputes.stamp();
         const fresh = await disputes.refresh(row.id);
         if (current() && fresh !== GONE) {
           // What was typed stays in its form unless a read shows the case moved: a higher version, since every write
-          // raises it. A refused answer (409, 404) records nothing itself: the server refuses before any write, for a
-          // version conflict, a rule of its own such as a cap, disputes switched off, or a case it does not find for
-          // this reader. (A send repeated after a lost answer by someone who is no longer a party is refused before the
-          // server looks for the repeat, core _act, so its first send may still have been recorded.) So it is left to
-          // the version rule: at a higher version the form closes through its version and
+          // raises it. A refused answer (409, 404) records nothing: the server refuses before any write, for a version
+          // conflict, a rule of its own such as a cap, disputes switched off, or a case it does not find for this
+          // reader. So it is left to the version rule: at a higher version the form closes through its version and
           // the case says what was typed was not recorded (above), or that it may have been if an earlier send from it
           // went unanswered; at the same version it stays open, the server's words in the notice; with no read, it is
           // held until one.

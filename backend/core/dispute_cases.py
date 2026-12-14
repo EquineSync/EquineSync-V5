@@ -352,7 +352,8 @@ async def _replay_if_party(db, user, earlier: Dict[str, Any], body: Dict[str, An
     """A retry returns the earlier case only to someone who is still a party to it (a lapsed
     designee replaying their own request reads nothing)."""
     if not is_own_row(earlier) or not await _party_now(db, earlier, user):
-        # The same 404 a fresh create gives this person, so a replay never tells them a case exists; another
+        # A 404, the answer a fresh create gives someone with no access to the invoice (an owner whose invoice
+        # another adult now pays gets 403 there), so a replay never shows them the case as it stands now; another
         # writer's row under the same operation id is never returned here.
         raise HTTPException(404, "Invoice not found")
     return _replay(earlier, body)

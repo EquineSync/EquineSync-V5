@@ -7,11 +7,11 @@ import { LINE_KINDS, OPENABLE_KINDS, ROUTE, dollars, errorInPlaceOfAnswer, newOp
 // saves it as a draft. The operation_id is the attempt's idempotency key: a retry
 // of the same form sends the same key, whether it is sent or saved as a draft, and
 // any change to the form makes a new attempt with a new key. To someone still a
-// party to the case that key already made, the server answers with that case, as
-// it was made (core open_case, _replay). To someone who no longer is (for example,
-// a payer designation that ended after the first try), it answers 404 "Invoice not
-// found", the answer a fresh create gives them, so a replay never shows them the
-// case as it stands now (core _replay_if_party). So that 404 does not mean nothing
+// party to the case that key already made, the server answers with that case as
+// it stands now (core open_case, _replay). To someone who no longer is (for
+// example, a payer designation that ended after the first try), it answers 404
+// "Invoice not found", so a replay never shows them the case or what others have
+// written in it since (core _replay_if_party). So that 404 does not mean nothing
 // was saved: the first try may have made a case this person can no longer see. It
 // is shown in the server's words, as every refusal with a sentence is.
 const AMOUNT = /^\d+(?:\.\d{1,2})?$/;
@@ -21,9 +21,9 @@ const AMOUNT_WORDS = "A disputed amount is a number above zero and at most the l
 // neither says whether the case was saved. A 5xx with the server's own sentence is shown in those words.
 const NO_ANSWER = "The answer did not arrive";
 const ERROR_BACK = "An error came back";
-// The same attempt sent again after one of its tries went unanswered, and refused with no sentence of the app's (a
-// gateway's 429 page): that try saved nothing, but the unanswered one may have saved the case.
-const REFUSED_AFTER = "It was refused with no reason given, and an earlier try of this form went unanswered";
+// The same attempt sent again after one of its tries got no answer or an error in place of one, and refused with no
+// sentence of the app's (a gateway's 429 page): that try saved nothing, but the earlier one may have saved the case.
+const REFUSED_AFTER = "It was refused with no reason given, and an earlier try of this form got no answer or an error";
 const checking = (first) => `${first}. Reading your disputes again...`;
 const notKnown = (first, read) => (read
   ? `${first}, so it is not known whether the case was saved. Your disputes were read again: if it was saved, it is listed under Disputes below. Sending or saving this form again unchanged never makes a second case.`
@@ -42,7 +42,7 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
   // notice that said the disputes could not be read again says they were once a later Try again has read them.
   const [notice, setNotice] = useState(null);
   const gate = useRef(false);
-  // The attempt: its form, its operation_id, and whether one of its tries went unanswered.
+  // The attempt: its form, its operation_id, and whether one of its tries got no answer or an error in place of one.
   const attempt = useRef({ key: null, id: null, unanswered: false });
 
   const items = Array.isArray(invoice.items) ? invoice.items : [];
@@ -90,7 +90,7 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
       if (unanswered) attempt.current.unanswered = true;
       if (unanswered || (attempt.current.unanswered && refusal(error, null) === null)) {
         // The case may have been saved: read the list again before another send is offered, and say so. A refusal
-        // with no sentence is never "Nothing was sent" once a try of this attempt went unanswered.
+        // with no sentence is never "Nothing was sent" once a try of this attempt got no answer or an error.
         const first = !unanswered ? REFUSED_AFTER : error?.response ? ERROR_BACK : NO_ANSWER;
         const since = disputes.stamp();
         setNotice({ first, since, checking: true });

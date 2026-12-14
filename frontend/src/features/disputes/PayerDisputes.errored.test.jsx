@@ -257,7 +257,7 @@ describe("an intake answered by a server error", () => {
   // gateway's 429 page). That try saved nothing, but the earlier one may have saved the case (the server answers a
   // resend of a saved case with that case: core open_case, _replay). So the form says it is not known whether the case
   // was saved and reads the list again, as after the lost answer, and never says nothing was sent.
-  const REFUSED_AFTER = "It was refused with no reason given, and an earlier try of this form went unanswered";
+  const REFUSED_AFTER = "It was refused with no reason given, and an earlier try of this form got no answer or an error";
   const UNANSWERED_FIRST = [["no answer at all", () => new Error("Network Error")], ...ERRORS];
   async function sendTwice(firstError) {
     api.post.mockRejectedValueOnce(firstError).mockRejectedValueOnce(GATEWAY_429());
@@ -273,6 +273,7 @@ describe("an intake answered by a server error", () => {
     fireEvent.click(id("send"));
     await waitFor(() => expect(id("notice").textContent).toBe(`${REFUSED_AFTER}. Reading your disputes again...`));
     expect(id("send")).toBeDisabled();
+    expect(id("draft")).toBeDisabled();
     // The first try had saved the case: the list read again brings it.
     await act(async () => { reread({ data: { items: [COMPLAINT], kinds: KINDS } }); });
     expect(id("notice").textContent).toBe(`${REFUSED_AFTER}, so it is not known whether the case was saved. Your disputes were read again: if it was saved, it is listed under Disputes below. Sending or saving this form again unchanged never makes a second case.`);
@@ -289,6 +290,23 @@ describe("an intake answered by a server error", () => {
     fireEvent.click(id("send"));
     await waitFor(() => expect(id("notice").textContent).toBe(`${REFUSED_AFTER}, so it is not known whether the case was saved, and your disputes could not be read again to check. Sending or saving this form again unchanged never makes a second case.`));
     expect(id("send")).toBeEnabled();
+  });
+
+  test("a lost draft, then Send refused with no sentence twice: each time it is not known whether the case was saved", async () => {
+    api.post.mockRejectedValueOnce(new Error("Network Error")).mockRejectedValueOnce(GATEWAY_429()).mockRejectedValueOnce(GATEWAY_429());
+    await fillComplaint();
+    fireEvent.click(id("draft"));
+    await waitFor(() => expect(id("notice")).toHaveTextContent("Your disputes were read again"));
+    const said = `${REFUSED_AFTER}, so it is not known whether the case was saved. Your disputes were read again: if it was saved, it is listed under Disputes below. Sending or saving this form again unchanged never makes a second case.`;
+    fireEvent.click(id("send"));
+    await waitFor(() => expect(id("notice").textContent).toBe(said));
+    fireEvent.click(id("send"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(listReads()).toBe(4));
+    expect(id("notice").textContent).toBe(said);
+    const keys = api.post.mock.calls.map((call) => call[1].operation_id);
+    expect(new Set(keys).size).toBe(1);
+    expect(api.post.mock.calls.map((call) => call[1].draft)).toEqual([true, false, false]);
   });
 
   test("a form changed after a lost answer is a new attempt: refused with no sentence, it says nothing was sent", async () => {

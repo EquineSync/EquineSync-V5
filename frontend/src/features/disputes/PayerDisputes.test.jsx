@@ -543,7 +543,7 @@ test("a lost draft followed by Send is the same attempt, and the list is read ag
   expect(first.draft).toBe(true);
   expect(second.draft).toBe(false);
   expect(second.operation_id).toBe(first.operation_id);
-  // the server answers a replay with the case that key made, as it was made: here, the draft
+  // the server answers a replay with the case that key made, as it stands: here, the draft
   expect(await screen.findByTestId("owner-provider-invoice-dispute-done-pinv-1")).toHaveTextContent("Saved as a draft.");
 });
 
@@ -563,8 +563,8 @@ test("a lost answer whose list could not be read again says so, and claims no re
 });
 
 // core _replay_if_party: a resend after a lost answer, from someone who stopped being a party to the case the first
-// send made (a payer designation that ended meanwhile), is answered 404 "Invoice not found", the answer a fresh create
-// gives them, so it never shows them the case as it stands now. The form shows those words alone: it does not say the
+// send made (a payer designation that ended meanwhile), is answered 404 "Invoice not found", so it never shows them the
+// case as it stands now (a party's replay gets that case). The form shows those words alone: it does not say the
 // case could not be saved, nor that nothing was sent, since the first send may have made a case they can no longer see.
 test("a resend after a lost answer, refused 404 because the sender no longer pays the invoice: the server's words alone", async () => {
   api.post.mockRejectedValueOnce(new Error("Network Error")).mockRejectedValueOnce(refused(404, "Invoice not found"));
