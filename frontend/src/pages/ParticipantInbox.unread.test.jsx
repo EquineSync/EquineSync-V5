@@ -169,7 +169,7 @@ test("Unread no longer offered (404) says so, and seals nothing", async () => {
 });
 
 // Section 2 of #1701 comment 7667143793: Mark all as read.
-const MARKED = "Everything sent to you so far is marked as read.";
+const MARKED = "Everything in Unread when this list was loaded is now marked as read.";
 
 test("Unread offers Mark all as read: once kept, Unread is read again, and with nothing left focus moves to the list heading", async () => {
   listResult = { ...listResult, unread_as_of: "2026-12-13T15:00:00.000000+00:00" };

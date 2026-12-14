@@ -14,6 +14,14 @@ than now. So a message that lands after that read stays unread. A message whose 
 the mark is not unread: its created_at, or its corrected_at once corrected, so a correction made after the mark is
 unread again. A message whose time can't be read is taken out by any mark. Marking records no open and changes no
 message. While either switch is off the route answers 404 before sign-in and the facility gate (server.py).
+
+When it was visible (the lead, #1978 comment 7689191370): a write stamps its time before it commits (a send awaits its
+delivery-policy record and attachment lookups before inserting; a reply and a send with files commit a transaction
+later; a correction stamps corrected_at before its update), so a list read in that window doesn't show it. While both
+switches are on, each such write stores ``visible_at: null`` with the message (or the correction's new wording) and,
+once it has committed, sets it to now (mark_visible). A mark covers a row only when its visible_at is set and at or
+before the mark: a null one, written but not yet marked visible, stays unread. A row written before this, or while the
+switches are off, carries no visible_at and keeps the rule above.
 """
 import asyncio
 import hashlib
@@ -36,7 +44,8 @@ logger = logging.getLogger(__name__)
 
 VIEW = "unread"
 FIELDS = {"_id": 0, "id": 1, "barn_id": 1, "from_user_id": 1, "to_user_id": 1, "participant_user_ids": 1,
-          "guardian_user_ids": 1, "correction_version": 1, "created_at": 1, "corrected_at": 1}
+          "guardian_user_ids": 1, "correction_version": 1, "created_at": 1, "corrected_at": 1, "visible_at": 1}
+VISIBLE = "visible_at"
 MARKS = "message_read_marks"
 PRIVATE = {"Cache-Control": "no-store, private"}
 UNCHECKED = "Unread messages couldn't be checked. Try again."
@@ -121,9 +130,39 @@ def _instant(value: Any) -> Optional[datetime]:
 
 
 def _wording_sent(row: Dict[str, Any]) -> Optional[datetime]:
-    """When the wording a reader sees now was sent: corrected_at once corrected, else created_at."""
+    """When the wording a reader sees now was sent: its visible_at once it has one, else corrected_at once corrected,
+    else created_at."""
+    if VISIBLE in row:
+        return _instant(row[VISIBLE])
     from core.provider_messaging import current_wording   # call time, as message_opens imports it
     return _instant(row.get("corrected_at") if current_wording(row) > 1 else row.get("created_at"))
+
+
+def _not_yet_visible(row: Dict[str, Any]) -> bool:
+    """Written, but not yet marked visible: no mark covers it."""
+    return VISIBLE in row and row[VISIBLE] is None
+
+
+def pending_visibility(row: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """What a write stores with a message (or a correction's new wording) so that no mark covers it before it has
+    committed: visible_at null while both switches are on, or on a row that already carries one; nothing otherwise."""
+    return {VISIBLE: None} if enabled() or (row is not None and VISIBLE in row) else {}
+
+
+async def _set_visible(db, query: Dict[str, Any]):
+    # Only a row written with visible_at null (never one that has none: that keeps its rule).
+    return await db.messages.update_one({**query, VISIBLE: {"$type": "null"}}, {"$set": {VISIBLE: read_time()}})
+
+
+async def mark_visible(db, query: Dict[str, Any], pending: Dict[str, Any]) -> None:
+    """Once the write that stored ``pending`` has committed: its row is visible from now. A time that can't be kept is
+    logged and the write stands; the row stays unread (no mark covers it) until it is opened."""
+    if VISIBLE not in pending:
+        return
+    try:
+        await _set_visible(db, query)
+    except PyMongoError as failure:
+        logger.warning("Unread: a message's visible time wasn't kept: %s", type(failure).__name__)
 
 
 async def _read_mark(db, barn_id: Any, user_id: str) -> Optional[Dict[str, Any]]:
@@ -174,7 +213,7 @@ async def unread_ids(db, barn_id: Any, user_id: str, rows: Iterable[Dict[str, An
     for row in rows:
         if user_id not in _named(row):
             continue
-        if mark is not None:
+        if mark is not None and not _not_yet_visible(row):
             sent = _wording_sent(row)
             if sent is None or sent <= mark:
                 continue
@@ -315,6 +354,7 @@ async def conversations_after(db, barn_id: Any, user_id: str, mark: datetime) ->
              else mark).date().isoformat()
     query = addressed({"$and": [{"barn_id": barn_id},
                                 {"$or": [{"created_at": {"$gte": bound}}, {"corrected_at": {"$gte": bound}},
+                                         {VISIBLE: {"$gte": bound}}, {VISIBLE: {"$type": "null"}},
                                          {"created_at": {"$not": {"$type": "string"}}}]}]}, user_id)
     ensure_indexes(db)
     try:
