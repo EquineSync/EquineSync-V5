@@ -104,7 +104,7 @@ GitHub (`EquineSync/EquineSync-V5`: issues, PRs, CI) is the only thing both Macs
 - **Disk and memory:**
   - Tell the founder if free disk is under 20 GB.
   - No wide test runs or mutation batches under 6 GB free.
-  - Check the Memory Pressure graph in Activity Monitor before starting new work. Green and yellow permit new starts when the applicable disk, concurrency, power, swap and runner-integrity checks pass. Record yellow for observation. Red means hold new starts.
+  - Check memory pressure before starting new work. Prefer the Memory Pressure graph in Activity Monitor when available. Otherwise, use a fresh equivalent reading verified for that host. Green and yellow permit new starts when the applicable disk, concurrency, power, swap and runner-integrity checks pass. Record yellow for observation. Hold new starts if pressure is red or cannot be reliably determined.
 - **Processes:**
   - Never use the standalone MongoDB on 27017.
   - Stop every `mongod` you start.
