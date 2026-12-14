@@ -838,9 +838,10 @@ def test_docusign_unreachable_is_reported_as_such_when_voiding_or_reading_an_env
     # void_envelope and envelope_status raise RuntimeError when DocuSign can't be asked, as their callers expect,
     # for a dropped connection or a timeout as for an error answer.
     import requests
+    from requests.exceptions import ConnectionError as Dropped, Timeout as Slow
     from core import docusign_envelopes as envelopes
     monkeypatch.setattr(envelopes, "_session", lambda env: {"base": "https://demo.docusign.net/x", "auth": "Bearer t"})
-    for failure in (requests.ConnectionError("down"), requests.Timeout("slow")):
+    for failure in (Dropped("down"), Slow("slow")):   # requests.put and requests.get are patched: nothing is sent
         def fail(*args, **kwargs):
             raise failure
         monkeypatch.setattr(requests, "put", fail)
