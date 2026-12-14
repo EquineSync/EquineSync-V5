@@ -33,9 +33,12 @@ def db(isolated_app_database, monkeypatch):
     monkeypatch.setenv("COMMS_FEATURES", "messages_navigation")
     db = isolated_app_database
     db.barns.insert_one({"id": BARN, "name": "Views Barn", "status": "active"})
+    # Adults, recorded as such: a rider with no age recorded is of unknown age, which the recipient rules treat as a minor
+    # (FF-04-R008), and a minor participant is offered no views (below).
     for role in READERS + OTHERS:
         db.users.insert_one({"id": f"u_{role}", "email": f"{role}@example.test", "full_name": role.title(), "role": role,
-                             "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
+                             "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                             "minor_status": "adult"})
     return db
 
 
@@ -101,3 +104,51 @@ def test_the_drafts_catalogue_lists_a_saved_message_draft_as_the_screens_expect(
         assert type(kept["items"][0][key]) is type(value), key
     for key in ("adapter", "state", "can_restore", "can_export", "subject_id", "record_id"):
         assert kept["items"][0][key] == items[0][key], key
+
+
+# --- a minor (the lead, #1701 comment 7667143793): the inbox refuses a minor participant, so no view is offered --------
+
+def membership(db, uid, role):
+    db.account_memberships.insert_one({"id": f"member-{uid}-{BARN}", "user_id": uid, "account_id": BARN, "barn_id": BARN,
+                                       "account_type": "facility", "role": role, "role_status": "active",
+                                       "membership_status": "active"})
+
+
+def person(db, uid, role, minor_status):
+    db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid.title(), "role": role, "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": minor_status})
+    membership(db, uid, role)
+    return {"Authorization": f"Bearer {create_token(uid, role, BARN)}"}
+
+
+@pytest.mark.parametrize("role", ["rider", "horse_owner", "parent"])
+def test_a_minor_participant_is_offered_no_views_as_the_inbox_refuses_them(client, db, monkeypatch, role):
+    monkeypatch.setenv("COMMS_FEATURES", "messages_navigation,opened_state")
+    minor, adult = person(db, f"teen_{role}", role, "minor_13_to_17"), person(db, f"grown_{role}", role, "adult")
+    # Why: the inbox each view opens refuses a minor (participant_inbox.current_context), and serves the adult.
+    assert client.get("/api/messages/inbox", headers=minor).status_code == 403
+    assert client.get("/api/messages/inbox", headers=adult).status_code == 200
+    refused = client.get("/api/messages/views", headers=minor)
+    assert refused.status_code == 403, refused.text
+    assert "views" not in refused.text
+    assert client.get("/api/messages/views", headers=adult).json() == {"views": ["all", "unread", "drafts"]}
+
+
+def test_a_rider_of_unknown_age_is_offered_no_views_as_the_inbox_refuses_them(client, db):
+    # FF-04-R008: a rider account with no age recorded anywhere is of unknown age, which the recipient rules treat as a
+    # minor; the inbox refuses them, so no view is offered.
+    db.users.insert_one({"id": "unsure", "email": "unsure@example.test", "full_name": "Unsure", "role": "rider",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
+    membership(db, "unsure", "rider")
+    unsure = {"Authorization": f"Bearer {create_token('unsure', 'rider', BARN)}"}
+    assert client.get("/api/messages/inbox", headers=unsure).status_code == 403
+    assert client.get("/api/messages/views", headers=unsure).status_code == 403
+
+
+@pytest.mark.parametrize("role", ["groom", "working_student"])
+def test_a_minor_on_staff_keeps_their_views(client, db, role):
+    # Staff Messaging serves a minor reader, showing only what names them (minor_communication.with_minor_reader).
+    staff = person(db, f"teen_{role}", role, "minor_13_to_17")
+    assert client.get("/api/messages", headers=staff).status_code == 200
+    assert client.get("/api/messages/views", headers=staff).json() == {"views": ["all", "drafts"]}
