@@ -18,6 +18,7 @@ merge are PR 0's (test_horse_profile_edit_rule), so "the same rule as PATCH /hor
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import os
 import re
@@ -563,30 +564,42 @@ DELETES_HORSES_WITHOUT_PURGE = {
     "backend/seed_data.py", "backend/scripts/sample_barn/teardown.py", "backend/scripts/seed_demo_account.py",
     "backend/scripts/apg_p01a_staging_specimens.py",
 }
-# Modules that name "horses" and delete through a subscripted handle, but only ever of their own collection.
+# Modules that name "horses" and delete through a subscripted handle or through a helper given a collection's name in
+# a variable, but only ever of their own collections.
 DELETES_ONLY_OTHER_COLLECTIONS = {
     "backend/core/account_lifecycle.py": "connection candidates and the personal list steps' collections",
     "backend/core/care_note_review.py": "REVIEWS (care_legacy_note_reviews)",
     "backend/core/facility_maintenance.py": "RESPONSIBILITIES (maintenance_routes)",
+    "backend/core/horse_moves.py": "RETAINED_COLLECTIONS, medication_logs, tasks and training, through "
+                                   "transition_editor_commands.delete_many",
     "backend/core/quick_add_commands.py": "COLLECTION (quick_add_command_receipts)",
     "backend/core/setup_step_assignments.py": "COLLECTION (setup_step_assignments)",
 }
 
 
+def _calls_purge_subject(text):
+    """Whether the module's code (not a comment, a docstring or the definition) calls purge_subject."""
+    return any(isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", None)) == "purge_subject"
+               for node in ast.walk(ast.parse(text)))
+
+
 def test_no_code_deletes_a_horse_without_archiving_its_photo_first():
-    # A static check on the forms of delete the code uses today: a delete on the horses collection by name, whatever
-    # the handle is called, or through a helper given the name (transition_editor_commands.delete_many(db, "horses",
-    # ...)); and a delete through a subscripted handle in a module that names "horses", which may be a loop over
-    # collection names. Each of the latter is read and listed above, so a new one fails here until someone has looked
-    # at it. A module is passed only if it calls purge_subject.
+    # A static check. It reads: a delete on the horses collection by name, whatever the handle is called, or through
+    # a helper given the name (transition_editor_commands.delete_many(db, "horses", ...)); and, in a module that names
+    # "horses", a delete through a subscripted handle or through a helper given a collection's name in a variable,
+    # either of which may be a loop over collection names. Each module of the second kind is read and listed above,
+    # so a new one fails here until someone has looked at it. It does not read a variable that holds a collection
+    # handle, getattr, bulk_write or drop; none of them deletes horse rows today. A module is passed only if its code
+    # calls purge_subject (none does today: nothing deletes horse rows outside the four scripts).
     direct = re.compile(r"""(?:\.horses|\[\s*["']horses["']\s*\])\s*\.\s*(?:delete_one|delete_many|find_one_and_delete)"""
                         r"""|(?:delete_one|delete_many|find_one_and_delete)\(\s*[\w.]+\s*,\s*["']horses["']""")
     named = re.compile(r"""["']horses["']""")
-    by_handle = re.compile(r"""\]\s*\.\s*(?:delete_one|delete_many|find_one_and_delete)\b""")
+    by_handle = re.compile(r"""\]\s*\.\s*(?:delete_one|delete_many|find_one_and_delete)\b"""
+                           r"""|(?:delete_one|delete_many|find_one_and_delete)\(\s*[\w.]+\s*,\s*[A-Za-z_]\w*\s*,""")
     flagged = set()
     for path in _backend_sources():
         text = path.read_text(encoding="utf-8", errors="ignore")
-        if "purge_subject(" in text:
+        if _calls_purge_subject(text):
             continue
         where = path.relative_to(ROOT).as_posix()
         assert not direct.search(text), f"{where} deletes horses without media_attachments.purge_subject"
