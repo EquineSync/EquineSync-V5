@@ -109,7 +109,17 @@ SOFT_DELETE_COLLECTIONS: tuple = (
     # Owner horse documents (core/horse_documents.py, G1 A9): same archive and
     # object-first removal contract.
     "horse_documents",
+    # Stored photos (core/media_attachments.py, FU-HLC-01): a replaced, removed
+    # or withdrawn photo is archived; its object goes first, thirty days later.
+    "media_attachments",
 )
+
+# A soft-delete collection whose rows are not all this job's to remove: only the
+# rows matching the filter are purged. A stored photo held by another service
+# (a video, later) is left to that service's own clean-up.
+SOFT_DELETE_FILTERS: Dict[str, Dict[str, Any]] = {
+    "media_attachments": {"provider": "object_store"},
+}
 
 # Legal and audit records: collection -> timestamp field the seven-year
 # window is measured from. ``digital_forms`` (signed forms), ``expenses``,
@@ -801,6 +811,8 @@ ABANDONED_UPLOAD_COLLECTIONS: Dict[str, Dict[str, Any]] = {
     "provider_documents": {},
     "lease_agreement_copies": {},
     "message_attachments": {"message_id": None},
+    # Stored photos (core/media_attachments.py): only the object store's rows.
+    "media_attachments": {"provider": "object_store"},
 }
 
 
@@ -902,7 +914,7 @@ async def run_retention_job(
 
     soft: Dict[str, Any] = {"cutoff": soft_cutoff, "collections": {}}
     for name in SOFT_DELETE_COLLECTIONS:
-        query: Dict[str, Any] = {"archived_at": {"$lte": soft_cutoff}}
+        query: Dict[str, Any] = {"archived_at": {"$lte": soft_cutoff}, **SOFT_DELETE_FILTERS.get(name, {})}
         if name in CLINICAL_RECORD_COLLECTIONS:
             # Clinical rows wait for their own seven-year window below.
             query = {"$and": [query, {"$nor": [CLINICAL_RECORD_COLLECTIONS[name][1]]}]}

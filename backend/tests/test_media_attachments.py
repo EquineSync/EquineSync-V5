@@ -150,7 +150,7 @@ async def _writer(db, user, subject_id):
     return ma.Subject(subject_id=subject_id, barn_id="barn-w", horse_id=None)
 
 
-async def _on_current_changed(db, subject, *, session):
+async def _on_current_changed(db, subject, *, session, media_changed):
     HOOK["calls"].append(subject.subject_id)
     if HOOK["raise"] is not None:
         raise HOOK["raise"]
