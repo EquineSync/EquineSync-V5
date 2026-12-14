@@ -15,7 +15,7 @@
  *   - Approved palette only (Graphite / Slate / Frost / Lilac).
  *   - NO Phase 9 invoices. NO Stripe IDs.
  */
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Receipt, Activity, AlertTriangle, Landmark } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
 import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
@@ -538,7 +538,7 @@ function KycResync({ account, onStart, onDone }) {
     try {
       const r = await api.post(`/admin/billing/kyc/accounts/${account.kind}/${account.id}/resync`, { reason: reason.trim() });
       setReason("");
-      onDone(r.data.changed
+      onDone(account, r.data.changed
         ? `Read from Stripe: ${r.data.previous_status} is now ${r.data.status}.`
         : `Read from Stripe: still ${r.data.status}. Nothing had changed.`);
     } catch (error) {
@@ -606,10 +606,22 @@ function KycPayoutsTab() {
   }, [selected, detailReloads]);
 
   // never show one account, its failure or its result while the next one loads
-  const open = (account) => { setDetail(null); setDetailErr(null); setResyncResult(null); setSelected(account); };
+  // The account open now, for answers that arrive after the click that opened another one.
+  const openKey = useRef(null);
+  const keyOf = (account) => (account ? `${account.kind}/${account.id}` : null);
+  const open = (account) => {
+    openKey.current = keyOf(account);
+    setDetail(null); setDetailErr(null); setResyncResult(null); setSelected(account);
+  };
   const readRosterAgain = () => { setErr(null); setReloads((n) => n + 1); };
   const readAccountAgain = () => { setDetailErr(null); setDetailReloads((n) => n + 1); };
-  const resynced = (text) => { setResyncResult(text); setReloads((n) => n + 1); setDetailReloads((n) => n + 1); };
+  // A resync answer re-reads the roster. It is shown, and its account re-read, only while that account
+  // is still the one open; the old copy goes while it is read, so the result never sits beside it.
+  const resynced = (account, text) => {
+    setReloads((n) => n + 1);
+    if (keyOf(account) !== openKey.current) return;
+    setResyncResult(text); setDetail(null); setDetailReloads((n) => n + 1);
+  };
 
   const rosterFailed = err && (
     <div className="text-[13px] mb-3">

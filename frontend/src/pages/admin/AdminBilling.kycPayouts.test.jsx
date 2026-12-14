@@ -226,12 +226,13 @@ test("a roster reload that fails after a resync keeps the roster and the open ac
   expect(await screen.findByTestId("admin-billing-kyc-error")).toHaveTextContent("Not shown.");
   expect(screen.getByTestId("admin-billing-kyc-table")).toBeInTheDocument();
   expect(screen.getByTestId("admin-billing-kyc-resync-result")).toHaveTextContent("is now eligible");
-  expect(screen.getByTestId("admin-billing-kyc-detail")).toBeInTheDocument();
+  expect(await screen.findByTestId("admin-billing-kyc-detail")).toBeInTheDocument();
   const accountReads = api.get.mock.calls.filter(([u]) => u === "/admin/billing/kyc/accounts/individual/u1").length;
   await userEvent.click(screen.getByTestId("admin-billing-kyc-retry"));
+  // after the third read has answered (a failed one would put the line back), the line is gone
+  await waitFor(() => expect(rosterReads).toBe(3));
   await act(async () => {});
   expect(screen.queryByTestId("admin-billing-kyc-error")).not.toBeInTheDocument();
-  expect(rosterReads).toBe(3);
   expect(api.get.mock.calls.filter(([u]) => u === "/admin/billing/kyc/accounts/individual/u1").length).toBe(accountReads);
 });
 
@@ -277,4 +278,33 @@ test("a roster reload that answers after a failed one clears the failure without
   // the failure is on screen before this, so waiting for it to go fails if it never does
   await waitFor(() => expect(screen.queryByTestId("admin-billing-kyc-error")).not.toBeInTheDocument());
   expect(rosterReads).toBe(3);
+});
+
+test("a resync answer that arrives after another account was opened is not shown against it", async () => {
+  const answer = deferred();
+  const other = { id: "u2", full_name: "Sam Shoes", status: "not_started", payout_summary: {}, payouts: [], resync_enabled: true };
+  let rosterReads = 0;
+  api.get.mockImplementation((url) => {
+    if (url === "/admin/billing/kyc/accounts") { rosterReads += 1; return Promise.resolve({ data: roster }); }
+    if (url === "/admin/billing/kyc/accounts/individual/u1") return Promise.resolve({ data: resyncable });
+    if (url === "/admin/billing/kyc/accounts/individual/u2") return Promise.resolve({ data: other });
+    return Promise.resolve({ data: { items: [], total: 0, next_cursor: null } });
+  });
+  render(<AdminBilling />);
+  await userEvent.click(screen.getByTestId("admin-billing-tab-kyc"));
+  await userEvent.click(await screen.findByTestId("admin-billing-kyc-open-u1"));
+  await screen.findByTestId("admin-billing-kyc-detail");
+  api.post.mockReturnValueOnce(answer.promise);
+  await resyncOnce("Webhook lost");
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-open-u2"));
+  expect(await screen.findByTestId("admin-billing-kyc-detail")).toHaveTextContent("Sam Shoes · not_started");
+  const u2Reads = api.get.mock.calls.filter(([u]) => u === "/admin/billing/kyc/accounts/individual/u2").length;
+  await act(async () => {
+    answer.resolve({ data: { changed: true, previous_status: "pending_verification", status: "eligible" } });
+    await answer.promise;
+  });
+  await waitFor(() => expect(rosterReads).toBe(2));   // the roster is read again: u1's status changed
+  expect(screen.queryByTestId("admin-billing-kyc-resync-result")).not.toBeInTheDocument();
+  expect(screen.getByTestId("admin-billing-kyc-detail")).toHaveTextContent("Sam Shoes · not_started");
+  expect(api.get.mock.calls.filter(([u]) => u === "/admin/billing/kyc/accounts/individual/u2").length).toBe(u2Reads);
 });
