@@ -9,6 +9,9 @@
 //    answered 404 as well and the section goes. Otherwise the server's sentence is shown with how the read went.
 //  - The intake form says whether the list was read again after a lost answer. If it was not, and Try again reads it
 //    later, the form says so.
+//  - When the case could not be read again either, nothing typed into any of its forms can be sent until it has been:
+//    the notice offers "Read the case again", and a later list read counts too (useDisputes.load). The notice and
+//    Send go by the same fact, so they never disagree. Cancel stays available throughout.
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { api } from "../../lib/api";
@@ -93,6 +96,9 @@ async function openCase(row) {
 const flush = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 const listReads = () => api.get.mock.calls.filter(([url]) => url === "/disputes").length;
 const answerBox = () => screen.getByTestId("dispute-information-dsp-1-text");
+const sendButton = () => screen.getByTestId("dispute-information-dsp-1-send");
+const readAgain = () => screen.getByTestId("dispute-reread-dsp-1");
+const cancel = (testid) => within(screen.getByTestId(testid)).getByRole("button", { name: "Cancel" });
 async function typeAnAnswer() {
   await openCase(ASKED);
   fireEvent.click(screen.getByTestId("dispute-information-open-dsp-1"));
@@ -117,13 +123,20 @@ describe("what was typed into a step, when the step's answer did not arrive or w
     expect(api.post).toHaveBeenCalledTimes(1);   // never sent again on its own
   });
 
-  test.each(LOST)("%s, and the case cannot be read again either: the form stays open with what was typed", async (_, error, first) => {
+  test.each(LOST)("%s, and the case cannot be read again either: the form keeps what was typed, and Send is off until the case is read", async (_, error, first) => {
     api.post.mockRejectedValueOnce(error());
     caseAnswer = () => Promise.reject(new Error("Network Error"));
     await typeAnAnswer();
     const notice = await screen.findByTestId("dispute-notice-dsp-1");
     expect(notice.textContent).toBe(`${first} ${NOT_READ}`);
     expect(answerBox()).toHaveValue("On the 3rd");
+    expect(sendButton()).toBeDisabled();
+    expect(readAgain()).toBeEnabled();
+    expect(cancel("dispute-information-dsp-1")).toBeEnabled();
+    fireEvent.click(sendButton());
+    fireEvent.submit(screen.getByTestId("dispute-information-dsp-1"));   // Enter in a field submits the form too
+    await flush();
+    expect(api.post).toHaveBeenCalledTimes(1);
   });
 
   test.each(LOST)("%s, and the answer had been recorded: the case shows it and the form is gone", async (_, error, first) => {
@@ -164,6 +177,70 @@ describe("what was typed into a step, when the step's answer did not arrive or w
   });
 });
 
+describe("Read the case again, after a lost answer whose re-read failed too", () => {
+  async function lostAndNotRead() {
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await typeAnAnswer();
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+    expect(sendButton()).toBeDisabled();
+  }
+
+  test("at the same version: Send comes back on with what was typed, and nothing is sent by itself", async () => {
+    await lostAndNotRead();
+    caseAnswer = () => Promise.resolve({ data: ASKED });
+    fireEvent.click(readAgain());
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${READ_CHECK}`));
+    expect(answerBox()).toHaveValue("On the 3rd");
+    expect(sendButton()).toBeEnabled();
+    expect(screen.queryByTestId("dispute-reread-dsp-1")).toBeNull();
+    expect(api.get).toHaveBeenCalledWith("/disputes/dsp-1", mockConfig);
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("at a higher version: the form closes and the notice says the case was read again", async () => {
+    await lostAndNotRead();
+    caseAnswer = () => Promise.resolve({ data: ANSWERED });   // the answer had been recorded
+    fireEvent.click(readAgain());
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${READ_CHECK}`));
+    expect(screen.queryByTestId("dispute-information-dsp-1-text")).toBeNull();
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(nextWords(ANSWERED, "payer"));
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("when that read fails too: Send stays off and the notice is unchanged", async () => {
+    await lostAndNotRead();
+    let fail;
+    caseAnswer = () => new Promise((_, reject) => { fail = reject; });
+    fireEvent.click(readAgain());
+    expect(readAgain()).toBeDisabled();   // one read at a time
+    await act(async () => { fail(new Error("Network Error")); });
+    await flush();
+    expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+    expect(sendButton()).toBeDisabled();
+    expect(answerBox()).toHaveValue("On the 3rd");
+    expect(readAgain()).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  // The gate is the case's, not one form's: a form opened again, or another form, cannot send either.
+  test("a form cancelled and opened again cannot send either until the case is read", async () => {
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await openCase(RECEIVED);
+    fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-1"));
+    fireEvent.change(screen.getByTestId("dispute-evidence-dsp-1-note"), { target: { value: "The visit log shows no vaccine" } });
+    fireEvent.click(screen.getByTestId("dispute-evidence-dsp-1-send"));
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+    expect(screen.getByTestId("dispute-evidence-dsp-1-send")).toBeDisabled();
+    fireEvent.click(cancel("dispute-evidence-dsp-1"));
+    fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-1"));
+    fireEvent.change(screen.getByTestId("dispute-evidence-dsp-1-note"), { target: { value: "The visit log shows no vaccine" } });
+    expect(screen.getByTestId("dispute-evidence-dsp-1-send")).toBeDisabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("a step the server answers 404", () => {
   // core/dispute_cases.get answers 404 "Case not found" to anyone who is not a party to the case now.
   test("when the case's own read is answered 404 too, the reader is no longer a party: the case leaves the list and nothing is said", async () => {
@@ -188,6 +265,8 @@ describe("a step the server answers 404", () => {
     expect(notice).toHaveClass("text-equine-clay");
     expect(screen.getByTestId("payer-dispute-dsp-1")).toBeInTheDocument();
     expect(answerBox()).toHaveValue("On the 3rd");   // as before this change: a 404 never emptied the form
+    expect(sendButton()).toBeDisabled();   // the notice says to read the case first, and Send goes by the same fact
+    expect(readAgain()).toBeEnabled();
   });
 
   test("when the case's own read answers it at the same version, it stays listed under the server's sentence and the read, with what was typed", async () => {

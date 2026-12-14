@@ -6,9 +6,11 @@
 //  - A form left open does not come back by itself. Once a read brings the case at a higher version than the one the
 //    form was opened on, the form is closed, so a later read that returns the case to the same status shows the
 //    step's button again, not an empty form for a case that has moved on.
+//  - When the case could not be read again after a lost answer, Send is off until it has been: a later list read
+//    ("Read the list again") counts, as the notice's own words do.
 // On the real page (ProviderInvoices) with the real context hook, set up as ProviderDisputes.reread.test.jsx is.
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { api } from "../../lib/api";
 import ProviderInvoices from "../../pages/ProviderInvoices";
@@ -67,6 +69,8 @@ const ANSWERED = caseRow({ ...ASKED, status: "under_review", version: 5,
   information_requests: [{ ...ASKED.information_requests[0], answer: "On the 3rd", answered_at: "2026-12-05T09:00:00Z" }] });
 const UNKNOWN = "The answer did not arrive, so it is not known whether this step was recorded.";
 const READ_CHECK = "The case was read again; check it before trying again.";
+const NOT_READ = "The case could not be read again, so what is shown may be out of date. Reload the page before trying again.";
+const responseSend = () => screen.getByTestId("dispute-response-dsp-1-send");
 const responseBox = () => screen.getByTestId("dispute-response-dsp-1-text");
 async function typeAResponse() {
   await openCase();
@@ -116,4 +120,24 @@ test("a later read that brings the case at a higher version closes a form still 
   fireEvent.click(screen.getByTestId("provider-disputes-reload"));
   await waitFor(() => expect(screen.queryByTestId("dispute-response-dsp-1-text")).toBeNull());
   expect(screen.getByTestId("dispute-response-open-dsp-1")).toBeEnabled();
+});
+
+test("a response whose answer did not arrive, on a case that cannot be read again: Send is off until a later list read has read it", async () => {
+  caseAnswer = () => Promise.reject(new Error("Network Error"));
+  await typeAResponse();
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(responseSend());
+  expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+  expect(responseBox()).toHaveValue("The vaccine is in the visit log.");
+  expect(responseSend()).toBeDisabled();
+  expect(within(screen.getByTestId("dispute-response-dsp-1")).getByRole("button", { name: "Cancel" })).toBeEnabled();
+  fireEvent.click(responseSend());
+  expect(api.post).toHaveBeenCalledTimes(1);
+  // Read the list again: the case is at the same version, so the response had not been recorded.
+  fireEvent.click(screen.getByTestId("provider-disputes-reload"));
+  await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${READ_CHECK}`));
+  expect(responseBox()).toHaveValue("The vaccine is in the visit log.");
+  expect(responseSend()).toBeEnabled();
+  expect(screen.queryByTestId("dispute-reread-dsp-1")).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
 });
