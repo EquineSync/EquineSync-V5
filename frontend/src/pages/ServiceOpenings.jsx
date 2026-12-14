@@ -5,6 +5,7 @@ import { operationError, useOperationalContext } from "../hooks/useOperationalRe
 import { activeBarn, api, fmtDate } from "../lib/api";
 import { ADMIN_ROLES } from "../lib/permissions";
 import ServiceOpeningInquiries from "./ServiceOpeningInquiries";
+import ServiceOpeningOffers from "./ServiceOpeningOffers";
 
 export const SERVICE_OPENINGS_ROLES = [...ADMIN_ROLES, "trainer"];
 
@@ -34,6 +35,7 @@ function OpeningsWorkspace() {
   const [list, setList] = useState({ phase: "loading", items: [] });
   const [form, setForm] = useState(null);
   const [selectedOpening, setSelectedOpening] = useState(null);
+  const [showOffers, setShowOffers] = useState(false);
   const [closing, setClosing] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -71,6 +73,12 @@ function OpeningsWorkspace() {
   }, [capture, lock, requestConfig]);
 
   useEffect(() => { load(); }, [load]);
+
+  const updateAvailability = useCallback((id, placesFree) => {
+    setList(previous => ({
+      ...previous, items: previous.items.map(row => row.id === id ? { ...row, places_free: placesFree } : row),
+    }));
+  }, []);
 
   const canEdit = list.phase === "ready" && !refreshRequired && !busy;
   const services = user?.role === "trainer" ? TRAINER_SERVICES : Object.keys(SERVICES);
@@ -207,18 +215,27 @@ function OpeningsWorkspace() {
                           {" · Capacity "}{opening.capacity}
                         </p>
                         {opening.starts_on && <p className="text-sm text-equine-inkMuted">Starts {fmtDate(opening.starts_on)}</p>}
-                        {opening.status === "open" && <p className="text-sm text-equine-inkMuted">Places free: {opening.places_free}</p>}
+                        {opening.status === "open" && opening.places_free != null && <p className="text-sm text-equine-inkMuted">Places free: {opening.places_free}</p>}
                       </div>
                       {services.includes(opening.service) && !form && (
-                        <button type="button" className="btn-secondary" disabled={!canEdit}
-                          aria-expanded={selectedOpening === opening.id}
-                          aria-label={`${selectedOpening === opening.id ? "Hide" : "View"} inquiries for ${opening.label}`}
-                          onClick={() => {
-                            setClosing(null);
-                            setSelectedOpening(selectedOpening === opening.id ? null : opening.id);
-                          }}>
-                          {selectedOpening === opening.id ? "Hide inquiries" : "View inquiries"}
-                        </button>
+                        <div className="flex flex-wrap gap-2">
+                          {["inquiries", "offers"].map(view => {
+                            const offers = view === "offers";
+                            const expanded = selectedOpening === opening.id && showOffers === offers;
+                            const action = expanded ? "Hide" : "View";
+                            return (
+                              <button key={view} type="button" className="btn-secondary" disabled={!canEdit}
+                                aria-expanded={expanded} aria-label={`${action} ${view} for ${opening.label}`}
+                                onClick={() => {
+                                  setClosing(null);
+                                  setShowOffers(offers);
+                                  setSelectedOpening(expanded ? null : opening.id);
+                                }}>
+                                {action} {view}
+                              </button>
+                            );
+                          })}
+                        </div>
                       )}
                       {opening.status === "open" && !form && (
                         closing === opening.id ? (
@@ -242,7 +259,9 @@ function OpeningsWorkspace() {
                       )}
                     </div>
                     {selectedOpening === opening.id && services.includes(opening.service) && (
-                      <ServiceOpeningInquiries opening={opening} onWritingChange={setBusy} />
+                      showOffers
+                        ? <ServiceOpeningOffers opening={opening} onWritingChange={setBusy} onAvailability={updateAvailability} />
+                        : <ServiceOpeningInquiries opening={opening} onWritingChange={setBusy} />
                     )}
                   </Card>
                 </li>
