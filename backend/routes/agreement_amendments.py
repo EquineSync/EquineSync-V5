@@ -1,7 +1,8 @@
 """FF-30-R009 PR A: amendments of a signed agreement (core/agreement_amendments.py), behind
-COMMS_FEATURES=agreement_amendments. Every route answers 404 while it is off.
+COMMS_FEATURES=agreement_amendments. Every route answers 404 unless both it and signature sending are on.
 
-Staff (barn management of the agreement's barn) read, propose and withdraw; the signer reads the proposal waiting for
+Staff (barn management of the agreement's barn, DOCUMENT_MANAGER_ROLES as send checks them) read, propose, withdraw
+and void an unsent approved draft; the signer reads the proposal waiting for
 them, both texts side by side, and approves or declines it."""
 from __future__ import annotations
 
@@ -11,10 +12,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from core import agreement_amendments as amendments
-from core import audit, barn_scope
+from core import audit
 from core.db import db as default_db
 from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
 from core.tenancy import barn_filter
+from routes.document_signatures import DOCUMENT_MANAGER_ROLES   # the send route's check, so the two never drift
 
 
 class ProposeIn(BaseModel):
@@ -36,7 +38,7 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
     switched_on = amendments.switched_on   # also mounted ahead of the facility gate (server.py)
 
     async def staff_request(user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
-        if (user.get("role") or "").strip().lower() not in barn_scope.BARN_MANAGEMENT_ROLES:
+        if (user or {}).get("role") not in DOCUMENT_MANAGER_ROLES:
             raise HTTPException(403, "Only the barn's management amends an agreement.")
         doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(barn_filter(user, {"id": request_id}), {"_id": 0})
         if not doc:

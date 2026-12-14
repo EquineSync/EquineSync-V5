@@ -5,18 +5,24 @@ it was sent with recorded at send (``docusign_send.sent.text``, core/docusign_en
 apart, in ``agreement_amendments``, as one core/agreement_lifecycle record per signed request: the text signed is its
 agreed version 1, and each proposal is a later version, so the founder's QR-103 rules hold as built there.
 
-* Barn management proposes (the barn owns the template text): a newer stored text of the same template, the date it
+* Barn management (DOCUMENT_MANAGER_ROLES, as send checks) proposes: the template's newest stored text, the date it
   would take effect (today or later) and ``effects``, a plain statement of what changes for the signer.
-* The signer decides, against the exact terms they were shown (``terms_hash``), before the effective date. A pending,
-  declined or withdrawn proposal never touches the signed request. One proposal waits at a time.
-* An approval makes a new **draft** request for signature from the same template, linked by ``amends_request_id``;
-  staff send it as any other, and send refuses it if the template's newest text has moved past the one approved. An
-  amended agreement is amended again through its newest signed request.
-* Nothing here is read by billing, invoices or finance (pinned by a test): only signed requests are ever in force.
+* The signer decides, against the exact terms they were shown (``terms_hash``: the signed text and the proposed one,
+  each by id and sha256, the date and the stored effects), before the effective date. They are checked again when they
+  decide: an account that now needs a guardian is refused, and staff send a fresh agreement. A pending, declined or
+  withdrawn proposal never touches the signed request. One proposal waits at a time.
+* An approval makes a new **draft** request for signature from the same template, linked by ``amends_request_id``
+  and naming the original request of its chain. The decision is not the signature: staff send the draft through the
+  send route and every gate it applies, and send refuses it unless it carries the text approved. Once it is signed, the
+  amendment takes effect on the later of its date and the signature (``effective_from_actual``), never earlier.
+* An amended agreement is amended again only through its newest signed request: a proposal or decision on an older
+  one is refused as stale.
+* Nothing here is read by billing, invoices or finance (pinned by tests): only signed requests are ever in force.
 
 PR A covers an adult's agreement. A minor's is refused: making its new request passes the guardian checks of the
-request create route, which this module does not repeat. Nothing is sent or written while the switch is off; the
-routes answer 404 (routes/agreement_amendments.py).
+request create route, which this module does not repeat. The routes answer 404 unless both this switch and signature
+sending are on (routes/agreement_amendments.py), since an amendment takes effect only through a signed request; then
+nothing is sent or written.
 """
 from __future__ import annotations
 
@@ -57,7 +63,10 @@ _indexed: set = set()
 
 
 def enabled() -> bool:
-    return comms_features.enabled(comms_features.AGREEMENT_AMENDMENTS)
+    """On only with signature sending (docusign_envelopes.enabled()): an amendment takes effect only through a signed
+    request (lead, #1701 comment 7708779271)."""
+    from core import docusign_envelopes as envelopes
+    return comms_features.enabled(comms_features.AGREEMENT_AMENDMENTS) and envelopes.enabled()
 
 
 def switched_on() -> None:
@@ -74,7 +83,11 @@ def _check_terms(terms: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-SUBJECT = al.Subject(kind="document_request", terms_keys=("text_version_id", "text_version", "text_sha256", "effects"),
+# What a decision binds to (al.terms_hash covers the terms, the number and the date): the text signed and the text
+# proposed, each by id and sha256, and the effects as stored, so what is shown, stored and hashed is one string.
+SUBJECT = al.Subject(kind="document_request",
+                     terms_keys=("before_text_version_id", "before_text_sha256", "text_version_id", "text_version",
+                                 "text_sha256", "effects"),
                      pause_effect_keys=(), continuation_terms_keys=(), validate_terms=_check_terms)
 
 
@@ -97,6 +110,17 @@ def signed_text(request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _utc_day(value: Any) -> Optional[str]:
+    try:
+        when = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).date().isoformat()
+
+
+MINOR_REFUSED = "A minor's agreement can't be amended here yet. Send a new agreement instead."
+
+
 def _require_amendable(request: Dict[str, Any]) -> Dict[str, Any]:
     from core.minor_safety import requires_guardian
     if request.get("guardian_envelope_of"):
@@ -105,11 +129,29 @@ def _require_amendable(request: Dict[str, Any]) -> Dict[str, Any]:
         raise HTTPException(409, "Only a signed agreement can be amended.")
     if requires_guardian(request.get("minor_status")) or "guardian" in (request.get("signer_roles") or []) \
             or not request.get("subject_user_id"):
-        raise HTTPException(422, "A minor's agreement can't be amended here yet. Send a new agreement instead.")
+        raise HTTPException(422, MINOR_REFUSED)
     signed = signed_text(request)
     if not signed:
         raise HTTPException(409, "This agreement has no record of the text it was signed with, so it can't be amended.")
     return signed
+
+
+async def _needs_guardian_today(db, request: Dict[str, Any]) -> bool:
+    """The signer's age as request create reads it today (core/minor_communication.account_minor_status), not as it
+    was when the agreement was made."""
+    from core.minor_communication import account_minor_status
+    from core.minor_safety import requires_guardian
+    return requires_guardian(await account_minor_status(db, barn_id=request["barn_id"],
+                                                        user_id=str(request["subject_user_id"])))
+
+
+async def _require_newest(db, request: Dict[str, Any], what: str) -> None:
+    """A chain is amended only through its newest signed request: once a request amending this one is signed, a
+    proposal or decision on this one is stale."""
+    if await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+            {"barn_id": request["barn_id"], "amends_request_id": request["id"], "local_status": SIGNED}, {"_id": 1}):
+        raise HTTPException(409, f"This agreement has been amended since, and that amendment is signed, so this "
+                                 f"{what} is stale. Use the newest signed agreement instead.")
 
 
 async def _ensure_indexes(db) -> None:
@@ -135,7 +177,8 @@ def _baseline(request: Dict[str, Any], signed: Dict[str, Any]) -> Dict[str, Any]
     record = al.agreed_baseline(
         SUBJECT, subject_id=request["id"], offeror_id=barn_side(request["barn_id"]),
         acceptor_ids=[request["subject_user_id"]], effective_from=day, agreed_by=request["subject_user_id"],
-        agreed_at=when, terms={"text_version_id": signed["version_id"], "text_version": signed["version"],
+        agreed_at=when, terms={"before_text_version_id": signed["version_id"], "before_text_sha256": signed["sha256"],
+                               "text_version_id": signed["version_id"], "text_version": signed["version"],
                                "text_sha256": signed["sha256"], "effects": "As signed."})
     return {**record, "barn_id": request["barn_id"], "template_id": request.get("template_id")}
 
@@ -148,42 +191,50 @@ async def _text(db, barn_id: str, version_id: str) -> Optional[Dict[str, Any]]:
 
 
 async def _settle_approvals(db, request: Dict[str, Any], record: Dict[str, Any]) -> Dict[str, Any]:
-    """Any approval still standing is in the way of a new proposal: while its draft waits to be signed, and for good
-    once it is signed, when the agreement is amended through it (see _lapse_ended for one that ended unsigned)."""
-    record, waiting, signed = await _lapse_ended(db, request, record)
-    if signed:
-        raise HTTPException(409, "This agreement was amended, and the amendment is signed. Amend the newest signed "
-                                 "agreement instead.")
+    """An approval whose draft waits to be signed is in the way of a new proposal (one signed is refused before this,
+    by _require_newest; one that ended unsigned lapses, see _settle)."""
+    record, waiting = await _settle(db, request, record)
     if waiting:
         raise HTTPException(409, "An approved amendment of this agreement is waiting to be signed. Propose again "
                                  "once it is signed, or after it lapses unsigned.")
     return record
 
 
-async def _lapse_ended(db, request: Dict[str, Any], record: Dict[str, Any]):
-    """An approved amendment whose draft ended unsigned (voided, declined, expired) lapses: its version is marked
-    LAPSED, so it never governs, never stands in a later comparison and never needs superseding; the signed agreement
-    stands. Returns the record, and whether any approval still waits to be signed or is signed."""
-    lapsed, waiting, signed = [], False, False
+async def _settle(db, request: Dict[str, Any], record: Dict[str, Any]):
+    """What each approval's draft has come to, recorded on its version:
+
+    * ended unsigned (voided, declined, expired): the version lapses (LAPSED), so it never governs, never stands in a
+      later comparison and never needs superseding; the signed agreement stands;
+    * signed: the version keeps its proposed ``effective_from`` and gains ``effective_from_actual``, the later of that
+      date and the day it was signed (UTC), so an amendment never takes effect before its signature (lead, #1701
+      comment 7708779271). A signature with no recorded time counts from the day it is seen, never earlier.
+
+    Returns the record, and whether any approval still waits to be signed."""
+    changes, waiting = {}, False
     for version in record.get("versions") or []:
         if version.get("status") != al.ACCEPTED or version.get("number", 1) <= 1:
             continue
         draft = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
-            {"id": version.get("new_request_id"), "barn_id": request["barn_id"]}, {"_id": 0, "local_status": 1})
-        status = (draft or {}).get("local_status")
+            {"id": version.get("new_request_id"), "barn_id": request["barn_id"]},
+            {"_id": 0, "local_status": 1, "provider_status_changed_at": 1, "provider_event_at": 1}) or {}
+        status = draft.get("local_status")
         if status in LAPSED:
-            lapsed.append((version["number"], status))
+            changes[version["number"]] = {"status": LAPSED_VERSION, "lapsed_because": status, "lapsed_at": _now()}
         elif status == SIGNED:
-            signed = True
+            if not version.get("effective_from_actual"):
+                signed_at = draft.get("provider_status_changed_at") or draft.get("provider_event_at")
+                day = _utc_day(signed_at) if signed_at else None
+                if not day:
+                    signed_at, day = _now(), _now()[:10]
+                changes[version["number"]] = {"signed_at": str(signed_at),
+                                              "effective_from_actual": max(version["effective_from"], day)}
         else:
             waiting = True
-    if lapsed:
-        marks = dict(lapsed)
-        after = {**record, "versions": [{**v, "status": LAPSED_VERSION, "lapsed_because": marks[v["number"]],
-                                          "lapsed_at": _now()} if v.get("number") in marks else v
-                                         for v in record["versions"]]}
+    if changes:
+        after = {**record, "versions": [{**v, **changes[v["number"]]} if v.get("number") in changes else v
+                                        for v in record["versions"]]}
         record = await al.save(db, COLLECTION, record, after)
-    return record, waiting, signed
+    return record, waiting
 
 
 async def void_draft(db, *, request: Dict[str, Any], user: Dict[str, Any], number: int) -> Dict[str, Any]:
@@ -210,13 +261,16 @@ async def void_draft(db, *, request: Dict[str, Any], user: Dict[str, Any], numbe
     if voided.matched_count != 1:
         raise HTTPException(409, "This amendment's draft has been sent for signature, or a send of it may have "
                                  "reached DocuSign, so it isn't voided here. It ends through its envelope.")
-    record, _, _ = await _lapse_ended(db, request, record)
+    record, _ = await _settle(db, request, record)
     return record
 
 
 async def propose(db, *, request: Dict[str, Any], user: Dict[str, Any], text_version_id: str, text_sha256: str,
                   effective_from: Any, effects: Any, today: Optional[str] = None) -> Dict[str, Any]:
     signed = _require_amendable(request)
+    if await _needs_guardian_today(db, request):
+        raise HTTPException(422, MINOR_REFUSED)
+    await _require_newest(db, request, "proposal")
     row = await _text(db, request["barn_id"], str(text_version_id or ""))
     if not row or row.get("template_id") != request.get("template_id"):
         raise HTTPException(404, "That stored text of this agreement was not found.")
@@ -239,7 +293,8 @@ async def propose(db, *, request: Dict[str, Any], user: Dict[str, Any], text_ver
         await ensure_drafts(db, request, record)
         record = await _settle_approvals(db, request, record)
     before = record or _baseline(request, signed)
-    terms = {"text_version_id": row["id"], "text_version": row["version"], "text_sha256": row["sha256"],
+    terms = {"before_text_version_id": signed["version_id"], "before_text_sha256": signed["sha256"],
+             "text_version_id": row["id"], "text_version": row["version"], "text_sha256": row["sha256"],
              "effects": effects.strip() if isinstance(effects, str) else effects}
     after = al.propose(SUBJECT, before, by=barn_side(request["barn_id"]), terms=terms, effective_from=effective_from,
                        today=today)
@@ -291,17 +346,18 @@ async def pending_for_signer(db, *, request: Dict[str, Any], user: Dict[str, Any
     pending = next((v for v in record.get("versions") or [] if v.get("status") == al.PROPOSED), None)
     if not pending:
         raise HTTPException(404, "Nothing is waiting for your decision.")
-    compared = al.compare(record, pending["number"])
-    current = next(v for v in record["versions"] if v["number"] == compared["current_number"])
-    old = await _text(db, request["barn_id"], current["terms"]["text_version_id"])
-    new = await _text(db, request["barn_id"], pending["terms"]["text_version_id"])
-    if not old or not new:
+    terms = pending["terms"]
+    old = await _text(db, request["barn_id"], terms["before_text_version_id"])
+    new = await _text(db, request["barn_id"], terms["text_version_id"])
+    if not old or not new or old["sha256"] != terms["before_text_sha256"] or new["sha256"] != terms["text_sha256"]:
         raise HTTPException(409, "The texts of this amendment can't be read just now, so it can't be decided.")
     return {"agreement_id": record["id"], "request_id": request["id"], "number": pending["number"],
-            "effective_from": pending["effective_from"], "effects": pending["terms"]["effects"],
-            "proposed_at": pending.get("proposed_at"), "terms_hash": pending["terms_hash"],
-            "before": {"version": old["version"], "text": old["text"]},
-            "after": {"version": new["version"], "text": new["text"]},
+            "effective_from": pending["effective_from"], "effective_from_actual": pending.get("effective_from_actual"),
+            "effects": terms["effects"], "proposed_at": pending.get("proposed_at"), "terms_hash": pending["terms_hash"],
+            "before": {"version": old["version"], "version_id": old["id"], "sha256": old["sha256"],
+                       "text": old["text"]},
+            "after": {"version": new["version"], "version_id": new["id"], "sha256": new["sha256"],
+                      "text": new["text"]},
             "changed_lines": changed_lines(old["text"], new["text"])}
 
 
@@ -314,6 +370,9 @@ def _draft(request: Dict[str, Any], record: Dict[str, Any], version: Dict[str, A
             "expires_at": None, "note_present": False, "guardian_guard_state_token": None,
             "amends_request_id": request["id"],
             "amendment": {"agreement_id": record["id"], "number": version["number"],
+                          # the first request of the chain: an amendment of an amendment names it too
+                          "original_request_id": (request.get("amendment") or {}).get("original_request_id")
+                          or request["id"],
                           "text_version_id": version["terms"]["text_version_id"],
                           "text_version": version["terms"]["text_version"],
                           "effective_from": version["effective_from"]}}
@@ -329,9 +388,10 @@ async def _put_draft(db, draft: Dict[str, Any]) -> None:
 
 
 async def settle_for_reading(db, request: Dict[str, Any], record: Dict[str, Any]) -> Dict[str, Any]:
-    """What a read shows: a draft not written yet is written, and an approval whose draft ended unsigned is lapsed."""
+    """What a read shows: a draft not written yet is written, an approval whose draft ended unsigned is lapsed, and one
+    whose draft is signed has its actual effective date."""
     await ensure_drafts(db, request, record)
-    record, _, _ = await _lapse_ended(db, request, record)
+    record, _ = await _settle(db, request, record)
     return record
 
 
@@ -351,6 +411,12 @@ async def decide(db, *, request: Dict[str, Any], user: Dict[str, Any], number: i
     record = await record_for(db, request)
     if not record or user.get("id") not in (record.get("acceptor_ids") or []):
         raise HTTPException(404, "Nothing is waiting for your decision.")
+    # Checked again now, not only when it was proposed: the decider is still a valid signer of this agreement today,
+    # and it is still the newest signed one of its chain.
+    if await _needs_guardian_today(db, request):
+        raise HTTPException(409, "This change can't be decided here any more: signing for this account now needs a "
+                                 "guardian. The barn will send a fresh agreement instead.")
+    await _require_newest(db, request, "decision")
     after = al.decide(record, number, by=user["id"], accept=bool(accept), terms_hash_seen=terms_hash, today=today)
     if not accept:
         return {"record": await al.save(db, COLLECTION, record, after), "new_request_id": None}
@@ -371,6 +437,7 @@ def view(record: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if not record:
         return {"agreement_id": None, "versions": [], "pending": None}
     rows = [{"number": v["number"], "status": v["status"], "effective_from": v.get("effective_from"),
+             "effective_from_actual": v.get("effective_from_actual"), "signed_at": v.get("signed_at"),
              "text_version": (v.get("terms") or {}).get("text_version"), "effects": (v.get("terms") or {}).get("effects"),
              "proposed_at": v.get("proposed_at"), "decided_at": v.get("decided_at"),
              "new_request_id": v.get("new_request_id")} for v in record.get("versions") or []]
