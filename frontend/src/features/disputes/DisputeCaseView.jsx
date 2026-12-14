@@ -4,7 +4,8 @@ import { StatusPill } from "../../components/Primitives";
 import { ConfirmStep, FIELD, LinksEditor, TextStep, cleanLinks } from "./DisputeFields";
 import {
   GONE, KIND_LABEL, OPEN, OUTCOME_STATE, RESOLUTION, ROUTE, TREATMENT, TREATMENT_STATE, dollars, linkLabel, nextWords,
-  UNRECORDED, errorInPlaceOfAnswer, refusal, sentence, stageOf, statusOf, stepWords, treatmentBlocked, when,
+  UNRECORDED, errorInPlaceOfAnswer, newOperationId, refusal, sentence, stageOf, statusOf, stepWords, treatmentBlocked,
+  when,
 } from "./disputeWords";
 
 // FF-27-R008: one dispute case, with the steps this reader may take at its status.
@@ -12,10 +13,12 @@ import {
 // "reader" (reads only: the horse owner of an invoice someone else pays, or a
 // co-owner's shared view). The server re-checks every step and fences it on its
 // own read. A step it refuses 409 (the case moved, or a rule of its own) or 404,
-// or whose answer did not arrive or came back as an error, is read again and shown
-// as it is. What is said
-// after that read depends on its answer: only a read that put the case in place
-// is called "read again".
+// or whose answer did not arrive or was an error in its place (disputeWords
+// errorInPlaceOfAnswer), is read again and shown as it is. Any other refusal is
+// shown in the server's words. What is said after that read depends on its
+// answer: only a read that put the case in place is called "read again".
+// Accept and Confirm name what they confirm, and evidence and a response carry a
+// request id (run, below), so the server answers each for what was read and sent.
 
 const UNKNOWN = "The answer did not arrive, so it is not known whether this step was recorded.";
 // The app server's own failure (500, plain text) or a gateway's page (502, 504): neither says whether the step was
@@ -26,6 +29,13 @@ const NOT_READ_AGAIN = "The case could not be read again, so what is shown may b
 const WITHDRAW = "Withdraw this case? It closes the case.";
 const WITHDRAW_INVOICE = "Withdraw this case? It closes the case and releases any hold on the invoice.";
 const AMOUNT = /^\d+(?:\.\d{1,2})?$/;
+// Steps whose send repeats once: the same text sent again from the same form carries the same request id until it is
+// answered, so a send whose answer was lost and which is sent again adds one item (core/dispute_cases add_evidence,
+// respond: a repeat answers the case and writes nothing).
+const REPEAT_ONCE = new Set(["evidence", "response"]);
+// What Accept and Confirm name: the proposal or the correction this reader is shown, by its own time. The server
+// refuses the step 409 when what is pending is another (core/dispute_cases _named), before anything is written.
+const named = (key, at) => (at ? { [key]: at } : undefined);
 
 function Block({ title, children, testid }) {
   return (
@@ -294,7 +304,7 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed }) {
           </p>
           <div className="flex flex-wrap gap-2">
             <ConfirmStep label="Accept" question="Accept this outcome as it stands now?" confirm="Yes, accept it" busy={busy} held={held} primary version={row.version}
-              onConfirm={() => run("outcome/accept", undefined)} testid={t("accept")} />
+              onConfirm={() => run("outcome/accept", undefined, named("proposal_at", row.outcome?.at))} testid={t("accept")} />
             {form !== "appeal" && <Opener label="Appeal" busy={busy} onClick={() => setForm("appeal")} testid={t("appeal-open")} />}
           </div>
           {form === "appeal" && <TextStep label="Why the proposed outcome is not accepted" maxLength={2000} button="Send the appeal" busy={busy} held={held} onTyped={typed}
@@ -306,7 +316,7 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed }) {
           <p className="text-[12.5px] text-equine-inkMuted">The provider recorded the correction. Confirm it only if it was done; that closes the case. If it was not done, it goes back to the provider.</p>
           <div className="flex flex-wrap gap-2">
             <ConfirmStep label="Confirm it was done" question="Confirm the correction was done? This closes the case." confirm="Yes, confirm" busy={busy} held={held} primary version={row.version}
-              onConfirm={() => run("correction/confirm", undefined)} testid={t("confirm")} />
+              onConfirm={() => run("correction/confirm", undefined, named("correction_at", row.treatment?.recorded_at))} testid={t("confirm")} />
             {form !== "reject" && <Opener label="It was not done" busy={busy} onClick={() => setForm("reject")} testid={t("reject-open")} />}
           </div>
           {form === "reject" && <TextStep label="What was not done" maxLength={2000} button="Send" busy={busy} held={held} onTyped={typed} testid={t("reject")}
@@ -464,8 +474,8 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
     told.current = opened;
     if (opened.typed) formClosed(row.id, closedWords(opened));
   }, [busy, opened, row.version, row.id, formClosed]);
-  // A notice that waits for a read (onceRead: an answer that was lost or refused 404 or 409, and a re-read that failed
-  // too) holds every step on this case: nothing can be sent until the case has been read again, by "Read the case
+  // A notice that waits for a read (onceRead: an answer that was lost, an error in its place, or refused 404 or 409,
+  // and a re-read that failed too) holds every step on this case: nothing can be sent until the case has been read again, by "Read the case
   // again" (useDisputes.refresh) or a later list read (useDisputes.load), sent after the notice's stamp. Either puts
   // the notice's onceRead words in place, so the notice and what can be sent go by one fact. A step whose answer was
   // lost may still have been recorded: the read says so by the case's version. Typed text, Cancel and the buttons
@@ -492,16 +502,27 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
     }
   };
 
-  const run = async (path, body) => {
+  // The request id of the evidence or response being sent (REPEAT_ONCE): kept for the same step and text, renewed when
+  // either changes, cleared once a send is answered with the case.
+  const attempt = useRef({ key: null, id: null });
+  const run = async (path, body, names) => {
     if (held || !disputes.claim(row.id)) return false;
     const current = disputes.capture();
-    // The open form's own send: a form's step sends a body, a step with no form sends none. Only that step closes the
-    // open form itself, so nothing is said of what was typed in it; any other step leaves it to its version (above).
+    // The open form's own send: a form's step sends a body, a step with no form sends none (names, if any, say what a
+    // one-click step confirms; they do not make it a form's). Only a form's step closes the open form itself, so
+    // nothing is said of what was typed in it; any other step leaves it to its version (above).
     const fromForm = body !== undefined;
+    let sent = fromForm || names ? { ...body, ...names } : undefined;
+    if (REPEAT_ONCE.has(path)) {
+      const key = `${path} ${JSON.stringify(body)}`;
+      if (attempt.current.key !== key) attempt.current = { key, id: newOperationId() };
+      sent = { ...sent, request_id: attempt.current.id };
+    }
     let said = null;
     try {
-      const { data } = await api.post(`${ROUTE}/${row.id}/${path}`, body, disputes.requestConfig);
+      const { data } = await api.post(`${ROUTE}/${row.id}/${path}`, sent, disputes.requestConfig);
       if (!current()) return false;
+      if (REPEAT_ONCE.has(path)) attempt.current = { key: null, id: null };
       disputes.replace(data);
       if (fromForm) setForm(null);
       said = { ok: true, text: (DONE[path] || (() => "Recorded."))(data || {}) };
@@ -513,8 +534,8 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
       if (refusedHere || !error?.response || errorInPlaceOfAnswer(error)) {
         // A refusal (409: the case moved, or a rule of the server's own; 404: disputes are switched off, or the server
         // does not find the case for this reader), a lost answer, or an error in its place: the server's own read is
-        // what is true now, and that read's answer decides the words. A
-        // case that left the list (GONE: the read was answered 404, so this reader is no party to it) has no row to
+        // what is true now, and that read's answer decides the words. A case that left the list (GONE: its read was
+        // answered 404, because this reader is no longer a party to it or disputes are switched off) has no row to
         // say anything under. The stamp is taken now, before the read: a read sent from here on, of the list or of
         // this case, reads the case as it stands after this answer.
         const since = disputes.stamp();
@@ -523,10 +544,10 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
           // What was typed stays in its form unless a read shows the case moved: a higher version, since every write
           // raises it. A refused answer (409, 404) records nothing: the server refuses before any write, for a version
           // conflict, a rule of its own such as a cap, disputes switched off, or a case it does not find for this
-          // reader. So it is left to the
-          // version rule: at a higher version the form closes through its version and the case says what was typed was
-          // not recorded (above), or that it may have been if an earlier send from it went unanswered; at the same
-          // version it stays open, the server's words in the notice; with no read, it is held until one.
+          // reader. So it is left to the version rule: at a higher version the form closes through its version and
+          // the case says what was typed was not recorded (above), or that it may have been if an earlier send from it
+          // went unanswered; at the same version it stays open, the server's words in the notice; with no read, it is
+          // held until one.
           if (fromForm && !refusedHere) {
             // A lost or errored answer does not say whether the step was recorded. At a higher version the step's own
             // write may be what moved the case, so the form closes here and the notice says to check the case. At the
