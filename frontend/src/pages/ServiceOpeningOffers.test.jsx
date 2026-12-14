@@ -185,18 +185,19 @@ describe("recording the contact's answer", () => {
   const decline = "Record decline for Synthetic Zoe";
 
   async function openAnswers({
-    state = "offered", steps = ["agreement", "guardian", "payer"], lost = false, persists = true, refused = false,
+    state = "offered", steps = ["agreement", "guardian", "payer"], lost = false, persists = true, refusalStatus = null, opening = board,
   } = {}) {
-    let row = { ...offered, state };
+    const path = list + "/" + opening.id;
+    let row = { ...offered, opening_id: opening.id, state };
     api.get.mockImplementation(async url => {
-      if (url === list) return { data: { items: [board] } };
-      if (url !== detailPath) throw new Error("Unexpected opening");
-      if (refused) throw Object.assign(new Error("Forbidden"), { response: { status: 403 } });
+      if (url === list) return { data: { items: [opening] } };
+      if (url !== path) throw new Error("Unexpected opening");
+      if (refusalStatus) throw Object.assign(new Error("Unavailable"), { response: { status: refusalStatus } });
       const held = ["offered", "accepted_pending_steps"].includes(row.state) ? 1 : 0;
-      return { data: { ...board, places_held: held, places_free: 1 - held, queue: [later], others: [row] } };
+      return { data: { ...opening, places_held: held, places_free: 1 - held, queue: [{ ...later, opening_id: opening.id }], others: [row] } };
     });
     api.post.mockImplementation(async (url, body) => {
-      if (url !== answerPath || typeof body.accepted !== "boolean") throw new Error("Unexpected answer");
+      if (url !== path + "/interests/" + first.id + "/answer" || typeof body.accepted !== "boolean") throw new Error("Unexpected answer");
       if (persists) {
         row = { ...row, state: body.accepted ? "accepted_pending_steps" : "declined",
           acceptance: body.accepted ? { pending_steps: steps } : null };
@@ -205,8 +206,8 @@ describe("recording the contact's answer", () => {
       return { data: row };
     });
     render(<MemoryRouter><ServiceOpenings /></MemoryRouter>);
-    fireEvent.click(await screen.findByRole("button", { name: "View offers for Board opening" }));
-    return within(screen.getByRole("region", { name: "Offers for Board opening" }));
+    fireEvent.click(await screen.findByRole("button", { name: "View offers for " + opening.label }));
+    return within(screen.getByRole("region", { name: "Offers for " + opening.label }));
   }
 
   test.each([
@@ -240,8 +241,27 @@ describe("recording the contact's answer", () => {
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
-  test.each(["expired", "refused"])("%s detail withholds both answer actions", async kind => {
-    const panel = await openAnswers(kind === "expired" ? { state: "expired" } : { refused: true });
+  test("a trainer records a response on the training opening they manage", async () => {
+    mockUser.role = "trainer";
+    const panel = await openAnswers({ opening: training });
+    fireEvent.click(await panel.findByRole("button", { name: decline }));
+    expect(await panel.findByText("Answer recorded.")).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledWith(list + "/" + training.id + "/interests/" + first.id + "/answer", { accepted: false }, scope);
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("an offer recipient without management access cannot open staff answer controls", async () => {
+    mockUser = { id: "recipient1", role: "rider", barn_id: board.barn_id };
+    render(<MemoryRouter><ServiceOpenings /></MemoryRouter>);
+    expect(await screen.findByRole("alert")).toHaveTextContent("You do not have access");
+    expect(screen.queryByRole("button", { name: accept })).toBeNull();
+    expect(screen.queryByRole("button", { name: decline })).toBeNull();
+    expect(api.get).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test.each(["expired", "refused", "other barn"])("%s detail withholds both answer actions", async kind => {
+    const panel = await openAnswers(kind === "expired" ? { state: "expired" } : { refusalStatus: kind === "other barn" ? 404 : 403 });
     if (kind === "expired") expect(await panel.findByText("Synthetic Zoe · Expired")).toBeInTheDocument();
     else expect(await panel.findByRole("alert")).toHaveTextContent("This opening is unavailable.");
     expect(panel.queryByRole("button", { name: accept })).toBeNull();
