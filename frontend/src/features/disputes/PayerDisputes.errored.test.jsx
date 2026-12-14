@@ -257,7 +257,7 @@ describe("an intake answered by a server error", () => {
   // gateway's 429 page). That try saved nothing, but the earlier one may have saved the case (the server answers a
   // resend of a saved case with that case: core open_case, _replay). So the form says it is not known whether the case
   // was saved and reads the list again, as after the lost answer, and never says nothing was sent.
-  const REFUSED_AFTER = "It was refused with no reason given, and an earlier try of this form got no answer or an error";
+  const REFUSED_AFTER = "It was refused with no reason given, and an earlier try of this form ended without an answer or with an error";
   const UNANSWERED_FIRST = [["no answer at all", () => new Error("Network Error")], ...ERRORS];
   async function sendTwice(firstError) {
     api.post.mockRejectedValueOnce(firstError).mockRejectedValueOnce(GATEWAY_429());

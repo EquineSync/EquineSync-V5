@@ -23,7 +23,7 @@ const NO_ANSWER = "The answer did not arrive";
 const ERROR_BACK = "An error came back";
 // The same attempt sent again after one of its tries got no answer or an error in place of one, and refused with no
 // sentence of the app's (a gateway's 429 page): that try saved nothing, but the earlier one may have saved the case.
-const REFUSED_AFTER = "It was refused with no reason given, and an earlier try of this form got no answer or an error";
+const REFUSED_AFTER = "It was refused with no reason given, and an earlier try of this form ended without an answer or with an error";
 const checking = (first) => `${first}. Reading your disputes again...`;
 const notKnown = (first, read) => (read
   ? `${first}, so it is not known whether the case was saved. Your disputes were read again: if it was saved, it is listed under Disputes below. Sending or saving this form again unchanged never makes a second case.`
