@@ -421,6 +421,21 @@ describe("a form closed while a step is out, or by a step that is not its own", 
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
+  test("the words go as soon as the next step on the case is sent", async () => {
+    await typeAResponse();
+    readList(RESPONDED);
+    await waitFor(() => expect(notice().textContent).toBe(CLOSED("response")));
+    const answer = deferred();
+    api.post.mockReturnValueOnce(answer.promise);
+    fireEvent.click(screen.getByTestId("dispute-review-dsp-1"));
+    await tick();
+    expect(notice()).toBeNull();
+    await act(async () => { answer.resolve({ data: { ...UNDER_REVIEW, version: 5 } }); });
+    await waitFor(() => expect(notice().textContent).toBe("Review started."));
+    await tick();
+    expect(notice().textContent).toBe("Review started.");
+  });
+
   test("a typed response, then Start the review: the review's notice, and the case says the response was closed", async () => {
     await typeAResponse();
     api.post.mockResolvedValueOnce({ data: UNDER_REVIEW });
