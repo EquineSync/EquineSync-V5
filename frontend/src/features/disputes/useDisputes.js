@@ -109,6 +109,11 @@ export default function useDisputes() {
       const { data } = await api.get(`${ROUTE}/${id}`, requestConfig);
       if (!current() || !isServed(data)) return null;
       replace(data);
+      // The case has been read again: a notice that waited for that says so now (as a list read does in load), which
+      // also lifts the case view's hold. A step's own re-read finds no such notice: claim() cleared it.
+      setSteps((before) => (before[id]?.notice?.onceRead
+        ? { ...before, [id]: { ...before[id], notice: { ok: before[id].notice.ok, text: before[id].notice.onceRead } } }
+        : before));
       return data;
     } catch (error) {
       if (!current()) return null;
