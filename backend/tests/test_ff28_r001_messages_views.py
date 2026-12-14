@@ -135,6 +135,18 @@ def test_a_minor_participant_is_offered_no_views_as_the_inbox_refuses_them(clien
     assert client.get("/api/messages/views", headers=adult).json() == {"views": ["all", "unread", "drafts"]}
 
 
+@pytest.mark.parametrize("role", ["horse_owner", "parent", "rider"])
+def test_an_adult_whose_membership_here_has_ended_is_offered_no_views_as_the_inbox_refuses_them(client, db, role):
+    # The route asks the inbox's own question (participant_inbox.current_context; the lead, #1701 comment 7694283878),
+    # so every reader the inbox refuses is offered nothing, not only a minor: here an adult whose membership has ended.
+    gone = person(db, f"left_{role}", role, "adult")
+    db.account_memberships.update_one({"user_id": f"left_{role}"}, {"$set": {"membership_status": "ended"}})
+    assert client.get("/api/messages/inbox", headers=gone).status_code == 403
+    refused = client.get("/api/messages/views", headers=gone)
+    assert refused.status_code == 403, refused.text
+    assert refused.json() == {"detail": "Messages are not part of this account."}
+
+
 def test_a_rider_of_unknown_age_is_offered_no_views_as_the_inbox_refuses_them(client, db):
     # FF-04-R008: a rider account with no age recorded anywhere is of unknown age, which the recipient rules treat as a
     # minor; the inbox refuses them, so no view is offered.
