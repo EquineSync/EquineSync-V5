@@ -168,6 +168,68 @@ test("a case read sent before a later lost answer does not lift the hold that an
   expect(api.post).toHaveBeenCalledTimes(2);
 });
 
+// A step's stamp is the number of the last read sent when its refusal arrived. A case read pressed just before the
+// step is that read: sent before the step, it cannot say whether the step was recorded, so even it lifts nothing.
+test("a case read whose number is a later lost answer's stamp does not lift that answer's hold", async () => {
+  caseAnswer = () => Promise.reject(new Error("Network Error"));
+  await typeAResponse();
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(responseSend());
+  expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+  let answerList;
+  listAnswer = () => new Promise((resolve) => { answerList = resolve; });
+  fireEvent.click(screen.getByTestId("provider-disputes-reload"));   // a list read, still out
+  let answerCase;
+  caseAnswer = () => new Promise((resolve) => { answerCase = resolve; });
+  fireEvent.click(screen.getByTestId("dispute-reread-dsp-1"));   // a case read sent after it, still out: the last read sent
+  await act(async () => { answerList({ data: { items: [RECEIVED], kinds: KINDS } }); });
+  await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${READ_CHECK}`));
+  caseAnswer = () => Promise.reject(new Error("Network Error"));
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(responseSend());   // no read sent since the case read: its number is this answer's stamp
+  await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${NOT_READ}`));
+  await act(async () => { answerCase({ data: RECEIVED }); await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+  expect(responseSend()).toBeDisabled();
+  expect(api.post).toHaveBeenCalledTimes(2);
+});
+
+// "Read the case again" is busy only for the hold it was pressed for. A later hold has a later stamp, which the read
+// still out cannot lift, so the later hold offers its own read; the earlier read landing first leaves it busy.
+test("while a case read pressed for an earlier hold is out, a later hold offers its own read, and that read lifts it", async () => {
+  caseAnswer = () => Promise.reject(new Error("Network Error"));
+  await typeAResponse();
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(responseSend());
+  expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+  let answerEarly;
+  caseAnswer = () => new Promise((resolve) => { answerEarly = resolve; });
+  fireEvent.click(screen.getByTestId("dispute-reread-dsp-1"));   // still out
+  expect(screen.getByTestId("dispute-reread-dsp-1")).toHaveTextContent("Reading the case...");
+  fireEvent.click(screen.getByTestId("provider-disputes-reload"));   // the list read lands first and lifts the hold
+  await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${READ_CHECK}`));
+  caseAnswer = () => Promise.reject(new Error("Network Error"));
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(responseSend());   // lost again, and the case not read again: held again
+  await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${NOT_READ}`));
+  const reread = () => screen.getByTestId("dispute-reread-dsp-1");
+  expect(reread()).toBeEnabled();
+  expect(reread()).toHaveTextContent("Read the case again");
+  let answerLater;
+  caseAnswer = () => new Promise((resolve) => { answerLater = resolve; });
+  fireEvent.click(reread());
+  expect(reread()).toBeDisabled();
+  await act(async () => { answerEarly({ data: RECEIVED }); await new Promise((resolve) => setTimeout(resolve, 0)); });
+  expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+  expect(reread()).toBeDisabled();   // the earlier read landed; the later one is still out
+  expect(reread()).toHaveTextContent("Reading the case...");
+  await act(async () => { answerLater({ data: RECEIVED }); });
+  await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${READ_CHECK}`));
+  expect(responseSend()).toBeEnabled();
+  expect(responseBox()).toHaveValue("The vaccine is in the visit log.");
+  expect(api.post).toHaveBeenCalledTimes(2);
+});
+
 // Every provider step is held the same way, whichever one's answer was lost. Each row: the case as the server has it
 // when that step is offered, how the step is sent, and the control that must then be off.
 describe("every provider step is held after its own lost answer, with the case not readable again", () => {
