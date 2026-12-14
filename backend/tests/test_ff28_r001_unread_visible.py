@@ -112,7 +112,10 @@ def test_a_correction_stamped_before_a_list_read_and_written_after_it_is_unread_
     monkeypatch.setenv("COMMS_FEATURES", "messages_navigation,opened_state,message_corrections")
     manager(db)
     sent = send(client)
-    stamped = earlier()
+    # The correction is stamped after the message was visible, and a list read after that stamp still showed the old
+    # wording: the window is between the correction's stamp and its write.
+    visible = db.messages.find_one({"id": sent["id"]}, {"_id": 0})["visible_at"]
+    stamped = shifted(visible, microseconds=1)
     monkeypatch.setattr(message_corrections, "_now_iso", lambda: stamped)
     corrected = client.post(f"/api/messages/{sent['id']}/corrections", headers=headers(*MANAGER),
                             json={"body": "The hay is in the loft.", "expected_version": 1,
@@ -121,8 +124,8 @@ def test_a_correction_stamped_before_a_list_read_and_written_after_it_is_unread_
     assert "visible_at" not in corrected.json()
     stored = db.messages.find_one({"id": sent["id"]}, {"_id": 0})
     assert stored["corrected_at"] == stamped and stored["visible_at"] > stamped
-    # The list read after the stamp still showed the old wording: the new one stays unread.
-    mark_all(client, TRAINER, as_of=shifted(stamped, seconds=1))
+    # The new wording stays unread, though the mark covers the message as it was.
+    mark_all(client, TRAINER, as_of=shifted(stamped, microseconds=1))
     assert sent["id"] in staff(client, view="unread")
 
 
