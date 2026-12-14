@@ -130,6 +130,7 @@ from routes.document_signatures import build_webhook_router as build_docusign_we
 from routes.paperwork_review import build_router as build_paperwork_review_router
 from routes.agreement_texts import build_router as build_agreement_texts_router
 from routes.docusign_sending import build_router as build_docusign_sending_router
+from routes.agreement_amendments import build_router as build_agreement_amendments_router
 from routes.docusign_sending import build_platform_router as build_docusign_platform_router
 from routes.rider_profile import build_router as build_rider_profile_router
 from routes.own_lessons import build_router as build_own_lessons_router
@@ -1528,6 +1529,14 @@ api_router.include_router(
 api_router.include_router(
     build_docusign_sending_router(db=db, get_current_user=get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
+)
+# FF-30-R009 PR A — amendments of a signed agreement (core/agreement_amendments.py), behind
+# COMMS_FEATURES=agreement_amendments: its switch is read ahead of the facility gate, so off every route is 404 before
+# anything is read.
+from core.agreement_amendments import switched_on as amendments_on  # noqa: E402
+api_router.include_router(
+    build_agreement_amendments_router(db=db, get_current_user=get_current_user),
+    dependencies=[_Depends(amendments_on), *PRODUCT_FACILITY_DEPS],
 )
 # The DocuSign sign-in check (super admin with a fresh step-up, audited,
 # read-only), without the facility gate, as break-glass is mounted.
