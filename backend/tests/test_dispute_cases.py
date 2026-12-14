@@ -1093,7 +1093,7 @@ def test_an_accept_names_the_proposal_it_read_and_a_newer_one_is_not_accepted_fo
     newer = step(client, VET, cid, "outcome", dict(PARTIAL, amount=30, summary="Refund the vaccine line")).json()
     refused = step(client, OWNER, cid, "outcome/accept", {"proposal_at": read})
     assert refused.status_code == 409 and refused.json()["detail"] == \
-        "A newer proposal replaced the one you read. Read the case again."
+        "A newer proposal replaced the one you read; nothing was accepted."
     held = db.dispute_cases.find_one({"id": cid})
     assert held["version"] == newer["version"] and held["outcome"]["state"] == "proposed"
     assert db.audit_log.count_documents({"action": "dispute_case.outcome_accepted"}) == 0
@@ -1114,7 +1114,7 @@ def test_a_confirm_names_the_correction_it_read_and_a_newer_one_is_not_confirmed
     newer = step(client, VET, cid, "correction", {"note": "Credit of $15 applied today"}).json()
     refused = step(client, OWNER, cid, "correction/confirm", {"correction_at": read["recorded_at"]})
     assert refused.status_code == 409 and refused.json()["detail"] == \
-        "A newer correction replaced the one you read. Read the case again."
+        "A newer correction replaced the one you read; nothing was confirmed."
     held = db.dispute_cases.find_one({"id": cid})
     assert held["version"] == newer["version"] and held["treatment"]["state"] == "awaiting_confirmation"
     closed = step(client, OWNER, cid, "correction/confirm", {"correction_at": newer["treatment"]["recorded_at"]})

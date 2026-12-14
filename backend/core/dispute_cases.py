@@ -588,9 +588,14 @@ async def mine(db, user, *, limit: int = 100, before: Optional[str] = None) -> L
     return visible[:size]
 
 
-async def _act(db, user, case_id: str, *, who: str, statuses: tuple, change) -> Dict[str, Any]:
+async def _act(db, user, case_id: str, *, who: str, statuses: tuple, change, replay=None) -> Dict[str, Any]:
     """Load, check the actor and the status, apply ``change(row)`` -> ($set, event
-    or [events]), and write it only if nobody else moved the case first."""
+    or [events]), and write it only if nobody else moved the case first.
+
+    ``replay(row)`` says whether this request already landed (a repeat of the same request id): checked once the
+    actor is known to be a party now and before the status, so a repeat answers the case even after it moved on and
+    writes nothing; and again when the write loses the version race, in case what moved the case was the request's
+    own first copy. A replayed answer carries ``_replayed`` so the route writes no second audit row."""
     row = await get(db, user, case_id)
     if who not in ("opener", "respondent"):   # the horse owner of a payer's case reads it and acts on nothing
         raise HTTPException(403, "Only the payer or the invoice's provider can do that.")
@@ -599,6 +604,8 @@ async def _act(db, user, case_id: str, *, who: str, statuses: tuple, change) -> 
                             "Only the invoice's provider can do that.")
     if who == "respondent" and not is_provider_user(user):
         raise HTTPException(403, "Service provider account required")
+    if replay is not None and replay(row):
+        return {**for_reader(row, who, user.get("id")), "_replayed": True}
     status = row.get("status")
     if status not in statuses:
         raise HTTPException(409, f"The case is {str(status).replace('_', ' ')}; that step does not apply now.")
@@ -610,6 +617,9 @@ async def _act(db, user, case_id: str, *, who: str, statuses: tuple, change) -> 
         {"$set": {**updates, "version": (version if isinstance(version, int) else 0) + 1},
          "$push": {"events": {"$each": events}}})
     if result.matched_count != 1:
+        fresh = await db[COLLECTION].find_one({"id": case_id}, {"_id": 0}) if replay is not None else None
+        if fresh and replay(fresh):
+            return {**for_reader(fresh, who, user.get("id")), "_replayed": True}
         raise HTTPException(409, "The case changed. Reload it and try again.")
     # Answered as the reads answer (get, mine): the case as this reader may see it. Only the payer or the invoice's
     # provider gets this far and each reads the whole case, so the answer is the stored row today; a rule added to
@@ -620,6 +630,20 @@ async def _act(db, user, case_id: str, *, who: str, statuses: tuple, change) -> 
 def _cap(items: List[Any], limit: int, what: str) -> None:
     if len(items) >= limit:
         raise HTTPException(409, f"A case holds at most {limit} {what}.")
+
+
+def _sent_before(items: List[Any], request_id: Optional[str], uid: Optional[str]) -> bool:
+    """Whether this person's request with this id already added one of these items (a request id repeats only its own
+    sender's request)."""
+    return bool(request_id) and any(isinstance(item, dict) and item.get("request_id") == request_id
+                                    and item.get("by") == uid for item in items)
+
+
+def _named(pending_at: Any, named: Optional[str], what: str, undone: str) -> None:
+    """A step that names what it confirms (the ``at`` it read) is refused when what is pending now is another one,
+    before anything is written. A step that names nothing confirms whatever is pending, as before."""
+    if named is not None and pending_at != named:
+        raise HTTPException(409, f"A newer {what} replaced the one you read; nothing was {undone}.")
 
 
 def _pending(row: Dict[str, Any]) -> Optional[str]:
@@ -689,26 +713,34 @@ async def provide_information(db, user, case_id: str, answer: Any) -> Dict[str, 
     return await _act(db, user, case_id, who="opener", statuses=("awaiting_information",), change=change)
 
 
-async def add_evidence(db, user, case_id: str, note: Any, links: Any) -> Dict[str, Any]:
+async def add_evidence(db, user, case_id: str, note: Any, links: Any,
+                       request_id: Optional[str] = None) -> Dict[str, Any]:
+    """A request id makes a repeat of the same send add nothing (``_act``'s replay): a send whose answer was lost and
+    which is sent again adds one item. Without one, every send adds an item, as before."""
     text, extra = _text(note, 2000), _links(links, user.get("id"))
     if not text and not extra:
         raise HTTPException(422, "Add a note or a link.")
+    rid = _text(request_id, 120)
     row = await get(db, user, case_id)
     who = await _party_now(db, row, user)
 
     def change(r):
         evidence = _list(r, "evidence")
         _cap(evidence, MAX_EVIDENCE, "evidence items")
-        item = {"by": user["id"], "party": who, "note": text, "links": extra, "at": _now()}
+        item = {"by": user["id"], "party": who, "note": text, "links": extra, "at": _now(),
+                **({"request_id": rid} if rid else {})}
         return ({"evidence": evidence + [item], "links": _merge_links(_list(r, "links"), extra)},
                 _event("evidence", user["id"]))
-    return await _act(db, user, case_id, who=who, statuses=OPEN, change=change)
+    return await _act(db, user, case_id, who=who, statuses=OPEN, change=change,
+                      replay=lambda r: _sent_before(_list(r, "evidence"), rid, user.get("id")))
 
 
-async def respond(db, user, case_id: str, text_in: Any) -> Dict[str, Any]:
+async def respond(db, user, case_id: str, text_in: Any, request_id: Optional[str] = None) -> Dict[str, Any]:
+    """A request id makes a repeat of the same send add nothing, as for evidence."""
     text = _text(text_in, 4000)
     if not text:
         raise HTTPException(422, "Write the response.")
+    rid = _text(request_id, 120)
 
     def change(row):
         responses = _list(row, "responses")
@@ -716,9 +748,10 @@ async def respond(db, user, case_id: str, text_in: Any) -> Dict[str, Any]:
         if _pending(row):
             raise HTTPException(409, "The payer is deciding on a proposal, or a correction is due; "
                                 "the response cannot change now.")
-        entry = {"text": text, "by": user["id"], "at": _now()}
+        entry = {"text": text, "by": user["id"], "at": _now(), **({"request_id": rid} if rid else {})}
         return {"status": "under_review", "responses": responses + [entry]}, _event("response", user["id"])
-    return await _act(db, user, case_id, who="respondent", statuses=("received", "under_review"), change=change)
+    return await _act(db, user, case_id, who="respondent", statuses=("received", "under_review"), change=change,
+                      replay=lambda r: _sent_before(_list(r, "responses"), rid, user.get("id")))
 
 
 async def propose_outcome(db, user, case_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -772,8 +805,11 @@ def _closing(row: Dict[str, Any], uid: Optional[str], ts: str) -> tuple:
                    obligation_treatment=outcome.get("obligation_treatment")))
 
 
-async def accept_outcome(db, user, case_id: str) -> Dict[str, Any]:
+async def accept_outcome(db, user, case_id: str, proposal_at: Optional[str] = None) -> Dict[str, Any]:
+    """``proposal_at`` names the proposal the payer read (its ``at``): a newer one pending is not accepted for it."""
     current = await get(db, user, case_id)
+    if (current.get("outcome") or {}).get("state") == "proposed":
+        _named((current.get("outcome") or {}).get("at"), proposal_at, "proposal", "accepted")
     invoice = await db.provider_invoices.find_one({"id": current.get("invoice_id")}, {"_id": 0, "status": 1}) or {}
     why = _feasible((current.get("outcome") or {}).get("obligation_treatment"), invoice)
     if why:
@@ -783,6 +819,7 @@ async def accept_outcome(db, user, case_id: str) -> Dict[str, Any]:
         outcome = row.get("outcome") or {}
         if outcome.get("state") != "proposed":
             raise HTTPException(409, "There is no proposed outcome to accept.")
+        _named(outcome.get("at"), proposal_at, "proposal", "accepted")
         ts = _now()
         accepted = {**outcome, "state": "accepted", "accepted_at": ts}
         event = _event("outcome_accepted", user["id"], resolution=outcome.get("resolution"))
@@ -912,11 +949,13 @@ async def reject_correction(db, user, case_id: str, reason: Any) -> Dict[str, An
     return await _act(db, user, case_id, who="opener", statuses=("under_review",), change=change)
 
 
-async def confirm_correction(db, user, case_id: str) -> Dict[str, Any]:
+async def confirm_correction(db, user, case_id: str, correction_at: Optional[str] = None) -> Dict[str, Any]:
+    """``correction_at`` names the correction the payer read (its ``recorded_at``): a newer one is not confirmed."""
     def change(row):
         treatment = row.get("treatment") or {}
         if treatment.get("state") != "awaiting_confirmation":
             raise HTTPException(409, "No correction is waiting for your confirmation.")
+        _named(treatment.get("recorded_at"), correction_at, "correction", "confirmed")
         ts = _now()
         updates, close = _closing(row, user["id"], ts)
         return ({**updates, "treatment": {**treatment, "state": "confirmed", "confirmed_at": ts}},
