@@ -41,8 +41,8 @@ _ASSIST_READS = frozenset({
     ("GET", "/api/admin/portal/assist/facilities/{barn_id}"),
 })
 
-# D-08a fail-closed reads implemented so far (23 of the table's 45: the 19 portal
-# reads and the four admin editor sources). A sanitised access row is acknowledged before any customer, financial,
+# D-08a fail-closed reads implemented so far (34 of the table's 45: the 19 portal
+# reads, the four admin editor sources, and the 11 billing and retention reads). A sanitised access row is acknowledged before any customer, financial,
 # support or security data leaves the server. core/audit_route.AuditedRoute
 # writes that row (``admin.read.access``) for every route in GENERIC_ACCESS_ROWS
 # once the handler has produced its response and before it is sent; a store that
@@ -76,14 +76,33 @@ _D08A_FAIL_CLOSED_READS = frozenset({
     ("GET", "/api/editor-sources/admin_facility_status_editor"),
     ("GET", "/api/editor-sources/admin_support_editor"),
     ("GET", "/api/editor-sources/admin_user_action_editor"),
+    # G1c: the billing and retention reads. Each returns a customer's or a provider's money,
+    # payout, KYC or retention record. Their rows are labelled by core/audit_route's tables: a
+    # path id by _RESOURCE_TYPES, the KYC account by _KIND_RESOURCES, the revenue report's
+    # barn by _QUERY_RESOURCES; the four lists name no record.
+    ("GET", "/api/admin/billing/barn-platform-fee/revenue"),
+    ("GET", "/api/admin/billing/barns/{barn_id}/platform-fee"),
+    ("GET", "/api/admin/billing/kyc/accounts"),
+    ("GET", "/api/admin/billing/kyc/accounts/{kind}/{account_id}"),
+    ("GET", "/api/admin/billing/operations/{operation_id}"),
+    ("GET", "/api/admin/billing/practices/{practice_id}/fee-tier"),
+    ("GET", "/api/admin/billing/provider-invoices"),
+    ("GET", "/api/admin/billing/providers/{user_id}/fee-tier"),
+    ("GET", "/api/admin/retention/legal-holds"),
+    ("GET", "/api/admin/retention/recovery/inventory"),
+    ("GET", "/api/admin/retention/runs"),
 })
 GENERIC_ACCESS_ROWS = _D08A_FAIL_CLOSED_READS
 
 # D-08a routine reads: static or default configuration with no customer record.
-# AuditedRoute writes the same access row for them fail-open. None is implemented
-# yet: the table's three (billing fee defaults, retention policy) are still in
-# UNRESOLVED below.
-_D08A_ROUTINE_READS: frozenset = frozenset()
+# AuditedRoute writes the same access row for them fail-open (G1c): a lost row is
+# counted in audit.health and the configuration is still shown. They are part of
+# ROUTINE_READS below.
+_D08A_ROUTINE_READS = frozenset({
+    ("GET", "/api/admin/billing/barn-platform-fee"),
+    ("GET", "/api/admin/billing/fee-tiers"),
+    ("GET", "/api/admin/retention/policy"),
+})
 
 FAIL_CLOSED_READS = _ASSIST_READS | _D08A_FAIL_CLOSED_READS
 
@@ -138,7 +157,7 @@ ROUTINE_READS = frozenset({
     ("GET", "/api/admin/portal/platform-roles"),
     ("GET", "/api/admin/portal/assist/features"),
     ("GET", "/api/admin/portal/assist/naming"),           # no audit row by design
-})
+}) | _D08A_ROUTINE_READS
 
 # Named, not implied. Unchanged by P01-E. The D-08a routes among them keep that behaviour until their
 # class is implemented; the routes main added after D-08a need a Founder classification.
@@ -159,14 +178,8 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/billing/resync"),
     ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"),
     ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"),
-    ("GET", "/api/admin/billing/provider-invoices"),
-    ("GET", "/api/admin/billing/fee-tiers"),
-    ("GET", "/api/admin/billing/providers/{user_id}/fee-tier"),
     ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"),
-    ("GET", "/api/admin/billing/practices/{practice_id}/fee-tier"),
     ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"),
-    ("GET", "/api/admin/billing/kyc/accounts"),
-    ("GET", "/api/admin/billing/kyc/accounts/{kind}/{account_id}"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
@@ -190,20 +203,11 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/billing/invoices/{invoice_id}/checkout-release"),
     ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-release"),
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05, FINANCE_FEATURES=barn_credit
-    ("GET", "/api/admin/billing/barn-platform-fee"),
-    ("GET", "/api/admin/billing/barn-platform-fee/revenue"),
-    ("GET", "/api/admin/billing/barns/{barn_id}/platform-fee"),
     ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"),            # configuration (barn fee override / waiver)
-    ("GET", "/api/admin/retention/policy"),
-    ("GET", "/api/admin/retention/runs"),
-    ("GET", "/api/admin/retention/legal-holds"),
-    # added by #406 (merged 15 Oct, outside P01-E): private-recovery inventory and key rewrap;
-    # rewrap is a critical-action candidate for the Founder to classify
-    ("GET", "/api/admin/retention/recovery/inventory"),
+    # added by #406 (merged 15 Oct, outside P01-E): private-recovery key rewrap (its inventory
+    # read is a fail-closed read now, G1c); rewrap is a critical-action candidate for the Founder to classify
     ("POST", "/api/admin/retention/recovery/rewrap"),
     ("POST", "/api/seed"),
-    # the money-operation receipt (ids and provider references, no customer fields)
-    ("GET", "/api/admin/billing/operations/{operation_id}"),
     # #406 editor-command adapters on the portal router (R-420-04). The four source
     # reads are fail-closed reads now (G1b, above); the receipts return stored
     # acknowledgements; the command aliases below call the same portal handlers,

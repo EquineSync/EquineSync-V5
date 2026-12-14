@@ -536,9 +536,19 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
     # trail are fail-closed reads, as are the editor sources above (G1b).
     assert policy.classify("GET", "/api/admin/portal/users") == "fail_closed_read"
     assert policy.classify("GET", "/api/admin/portal/alerts") == "fail_closed_read"  # R-420-05, then D-08a
-    assert len(policy.GENERIC_ACCESS_ROWS) == 23 and policy.GENERIC_ACCESS_ROWS < policy.FAIL_CLOSED_READS
-    assert all(path.startswith(("/api/admin/portal/", "/api/editor-sources/admin_")) for _, path in policy.GENERIC_ACCESS_ROWS)
-    assert not (policy.GENERIC_ACCESS_ROWS & policy.UNRESOLVED) and policy._D08A_ROUTINE_READS == frozenset()
+    # G1c: the billing and retention reads are fail-closed reads, and the three configuration reads are
+    # routine reads with a fail-open access row; the writes on the same paths keep their class.
+    assert policy.classify("GET", "/api/admin/billing/kyc/accounts/{kind}/{account_id}") == "fail_closed_read"
+    assert policy.classify("GET", "/api/admin/retention/recovery/inventory") == "fail_closed_read"
+    assert policy.classify("GET", "/api/admin/billing/fee-tiers") == "routine_read"
+    assert policy.classify("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee") == "unresolved"
+    assert len(policy.GENERIC_ACCESS_ROWS) == 34 and policy.GENERIC_ACCESS_ROWS < policy.FAIL_CLOSED_READS
+    assert all(path.startswith(("/api/admin/portal/", "/api/editor-sources/admin_", "/api/admin/billing/",
+                                "/api/admin/retention/")) for _, path in policy.GENERIC_ACCESS_ROWS)
+    assert not (policy.GENERIC_ACCESS_ROWS & policy.UNRESOLVED)
+    assert policy._D08A_ROUTINE_READS == {("GET", "/api/admin/billing/barn-platform-fee"),
+                                          ("GET", "/api/admin/billing/fee-tiers"), ("GET", "/api/admin/retention/policy")}
+    assert policy._D08A_ROUTINE_READS < policy.ROUTINE_READS and not (policy.ROUTINE_READS & policy.UNRESOLVED)
 
 
 # ---------------------------------------------------------------------------
