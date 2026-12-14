@@ -11,9 +11,10 @@ import {
 // viewpoint: "payer" (acts for the payer side), "provider" (the respondent), or
 // "reader" (reads only: the horse owner of an invoice someone else pays, or a
 // co-owner's shared view). The server re-checks every step and fences it on its
-// own read; a 409 means the case moved, so it is read again and shown as it is.
-// What is said after that read depends on its answer: only a read that put the
-// case in place is called "read again".
+// own read. A step it refuses 409 (the case moved, or a rule of its own) or 404,
+// or whose answer did not arrive, is read again and shown as it is. What is said
+// after that read depends on its answer: only a read that put the case in place
+// is called "read again".
 
 const UNKNOWN = "The answer did not arrive, so it is not known whether this step was recorded.";
 // The app server's own failure (500, plain text) or a gateway's page (502, 504): neither says whether the step was

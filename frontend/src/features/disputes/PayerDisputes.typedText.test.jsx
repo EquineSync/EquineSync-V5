@@ -3,7 +3,8 @@
 //  - An answer that did not arrive, or an error in its place, does not say whether the step was recorded. The case
 //    is read again. Every write raises the case's version (core/dispute_cases._act), so the same version means the
 //    step had not been recorded when the case was read: the form stays open with what was typed. A higher version
-//    means the case moved (this step, or someone else's): the form closes, as it does after a 409.
+//    means the case moved (this step, or someone else's): the form closes. A 409 records nothing, and the read after
+//    it decides the same way.
 //  - A step answered 404: the case is read again. If that read is answered 404 too, this reader is no longer a party
 //    and the case leaves the list, and the list is read again: if disputes were switched off meanwhile, that read is
 //    answered 404 as well and the section goes. Otherwise the server's sentence is shown with how the read went.
@@ -325,6 +326,25 @@ describe("Read the case again, after a lost answer whose re-read failed too", ()
     expect(answerBox()).toHaveValue("On the 3rd");
     expect(sendButton()).toBeEnabled();
     expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  // The first send's answer was lost and the case read at the same version, so it may still be recorded: when a second
+  // send is refused 409 and the case is read at a higher version, the first may be the write that moved it.
+  test("a send whose answer was lost, read at the same version, then sent again and refused 409 and read at a higher version: what was sent may have been recorded", async () => {
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.resolve({ data: ASKED });
+    await openCase(ASKED);
+    fireEvent.click(screen.getByTestId("dispute-information-open-dsp-1"));
+    fireEvent.change(answerBox(), { target: { value: "On the 3rd" } });
+    fireEvent.click(sendButton());
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${READ_CHECK}`);
+    expect(answerBox()).toHaveValue("On the 3rd");
+    api.post.mockRejectedValueOnce(refused(409, "The case changed. Reload it and try again."));
+    caseAnswer = () => Promise.resolve({ data: ANSWERED });
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${STANDS} ${CLOSED_AFTER_SEND("answer")}`));
+    expect(screen.queryByTestId("dispute-information-dsp-1-text")).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(2);
   });
 
   test("a step refused 409 and read again at once at a higher version: the form closes, and the case says what was typed was not recorded", async () => {
