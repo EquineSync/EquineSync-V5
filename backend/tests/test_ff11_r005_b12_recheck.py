@@ -332,6 +332,68 @@ def test_a_held_save_claimed_but_with_no_history_row_is_answered_not_confirmed(m
 NOT_CONFIRMED = {"change": "not_confirmed"}
 
 
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("named, change", [("absent", "not_confirmed"), ("another_horse", "not_confirmed"),
+                                           ("here", "saved")])
+def test_a_completed_claim_is_saved_only_where_the_change_it_names_is_in_this_horses_history(
+        mongo, monkeypatch, named, change):
+    """The lead's ruling on 6c169ce1 (#1888, comment 7635444671): Saved as now, where it is proven. A claim completed
+    naming its change, where the change's history row does not carry the command (a row recorded before changes carried
+    it), is saved only if that change is in this horse's history here. Naming one that is not there, or one of another
+    horse, it is claimed with no history row: not confirmed."""
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    planner = {**care.MANAGER, "role": "trainer"}
+
+    async def check(db):
+        from core import editor_commands
+        from core.input_recovery import CARE_PLAN_CHANGE
+        await care.seed(db)
+        async with _drafts_client(db, care.MANAGER) as client:
+            await _held(client, await care._tell(client, dict(care.MOVED, effective_date="2026-12-10")))
+        claim = editor_commands.identity(care.MANAGER, CARE_PLAN_CHANGE, "save", "care-held")
+        await db[editor_commands.COLLECTION].insert_one({**claim, "state": "completed", "result": {"id": "cpc_named"}})
+        if named != "absent":
+            await db.care_plan_changes.insert_one({"id": "cpc_named", "barn_id": "barn",
+                                                   "horse_id": "horse" if named == "here" else "another-horse"})
+        await care._now_only_a_turnout_plan_editor(db, planner)
+        async with _drafts_client(db, planner) as client:
+            for clear in (False, True, True):
+                answer = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": clear})
+                assert answer.status_code == 200 and answer.json() == {"change": change, "cleared": clear}, answer.text
+    care.run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_cleared_held_save_whose_recorded_answer_is_not_one_of_the_three_is_answered_not_confirmed(
+        mongo, monkeypatch):
+    """The lead's ruling on 6c169ce1 (#1888, comment 7635444671): a cleared held save is answered again as its tombstone
+    recorded it. A tombstone recording anything but one of the three answers (an earlier yes-or-no answer, or nothing)
+    confirms nothing: answered again, it says not confirmed, neither saved nor not saved. The control: as recorded,
+    the clear's own answer comes back."""
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    planner = {**care.MANAGER, "role": "trainer"}
+
+    async def check(db):
+        from core.input_recovery import COLLECTION as DRAFTS
+        await care.seed(db)
+        async with _drafts_client(db, care.MANAGER) as client:
+            draft_id = await _held(client, await care._tell(client, dict(care.MOVED, effective_date="2026-12-10")))
+        await care._now_only_a_turnout_plan_editor(db, planner)
+        async with _drafts_client(db, planner) as client:
+            cleared = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
+            assert cleared.status_code == 200, cleared.text
+            assert cleared.json() == {"change": "not_saved", "cleared": True}, cleared.text
+            again = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": False})
+            assert again.status_code == 200 and again.json() == cleared.json(), again.text   # the control
+            for recorded in ({"change_saved": True}, {"change_saved": False}, {}, {"change": "maybe"}):
+                await db[DRAFTS].update_one({"draft_id": draft_id}, {"$set": {"held_save_cleared": recorded}})
+                for clear in (False, True):
+                    answer = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": clear})
+                    assert answer.status_code == 200, (recorded, answer.text)
+                    assert answer.json() == {**NOT_CONFIRMED, "cleared": True}, (recorded, clear, answer.text)
+    care.run_db(check)
+
+
 async def _the_held_claim(db, person):
     from core import editor_commands
     from core.input_recovery import CARE_PLAN_CHANGE
@@ -369,7 +431,8 @@ def test_a_told_save_stopped_after_its_profile_write_is_answered_not_confirmed(m
             monkeypatch.setattr(care_ledger_turnout, "write_horse_fields", real)
         assert stopped and first.status_code == 503, first.text
         profile = await db.horse_care_profiles.find_one({"horse_id": "horse"})
-        assert profile["turnout"]["pasture_paddock_assignment"] == "North paddock" and profile.get("_owner_told"), profile
+        assert profile["turnout"]["pasture_paddock_assignment"] == "North paddock", profile
+        assert profile.get("_owner_told"), profile   # the told mark the save wrote with it
         assert await care._effects(db) == ([], [], 0)   # no history row, no owner update
         assert (await _the_held_claim(db, planner))["state"] == "pending"
         await care._now_only_a_turnout_plan_editor(db, planner)
@@ -479,7 +542,8 @@ def test_a_cleared_held_save_restored_in_its_window_is_held_again_and_is_not_ans
         await care._now_only_a_turnout_plan_editor(db, planner)
         async with _drafts_client(db, planner) as client:
             cleared = await client.post(HELD_SAVE, json={**DESCRIPTOR, "clear": True})
-            assert cleared.status_code == 200 and cleared.json() == {"change": "not_saved", "cleared": True}, cleared.text
+            assert cleared.status_code == 200, cleared.text
+            assert cleared.json() == {"change": "not_saved", "cleared": True}, cleared.text
             revision = (await db[DRAFTS].find_one({"draft_id": draft_id}))["revision"]
             refused = await client.post(f"/recovery-drafts/{draft_id}/restore", json={"expected_revision": revision})
             assert refused.status_code == 403 and refused.json()["detail"] == PLAN_ONLY, refused.text
