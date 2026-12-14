@@ -59,6 +59,36 @@ def test_missed_care_is_recorded_once_managers_told_and_acknowledged(client, iso
     assert db.audit_log.count_documents({"action": "care.miss_acknowledged"}) == 1
 
 
+def test_missed_care_names_only_horses_in_this_barn(client, isolated_app_database):
+    """A miss names its horses from this barn's records only (the lead, #1994 comment 7701493343). A horse that moved
+    to another barn and was renamed there is never named from that barn: it reads "A horse no longer in this barn",
+    said once per miss however many moved. A horse still here keeps its name."""
+    db = isolated_app_database
+    _seed(db)
+    db.barns.insert_one({"id": "barn_elsewhere", "name": "Elsewhere", "status": "active"})
+    for hid, name in (("h_willow", "Willow"), ("h_ash", "Ash")):
+        db.horses.insert_one({"id": hid, "barn_id": BARN, "name": name, "status": "active", "owner_id": "e2_owner"})
+    admin, groom = _headers("e2_admin", "admin"), _headers("e2_groom", "groom")
+    now = datetime.now(timezone.utc)
+    sched = now - timedelta(hours=4)
+    for tid, horses in (("t_mixed", ["h_comet", "h_willow", "h_ash"]), ("t_moved", ["h_willow"])):
+        db.tasks.insert_one({"id": tid, "tenant_id": "default", "barn_id": BARN, "category": "turnout", "title": f"Turnout {tid}",
+                             "linked_horse_ids": horses, "scheduled_at": _iso(sched), "window_start": _iso(sched - timedelta(minutes=30)),
+                             "window_end": _iso(sched + timedelta(minutes=120)), "status": "scheduled", "priority": "standard",
+                             "created_at": _iso(now), "updated_at": _iso(now)})
+    assert client.post("/api/care/missed/sweep", headers=admin).json()["stamped"] == 2
+    named = client.get("/api/care/missed", headers=groom).json()["misses"]
+    assert {m["task_id"]: m["horse_names"] for m in named} == {"t_mixed": ["Comet", "Willow", "Ash"], "t_moved": ["Willow"]}
+
+    for hid, name in (("h_willow", "Storm"), ("h_ash", "Blaze")):   # moved to another barn and renamed there
+        db.horses.update_one({"id": hid}, {"$set": {"barn_id": "barn_elsewhere", "name": name}})
+    listed = client.get("/api/care/missed", headers=groom)
+    assert listed.status_code == 200
+    assert {m["task_id"]: m["horse_names"] for m in listed.json()["misses"]} == {
+        "t_mixed": ["Comet", "A horse no longer in this barn"], "t_moved": ["A horse no longer in this barn"]}
+    assert "Storm" not in listed.text and "Blaze" not in listed.text
+
+
 def test_stall_rest_order_drives_the_horse_status_and_the_owner_reads_it(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
