@@ -4,7 +4,7 @@
 // are taken out of the encoded bytes here too.
 import { PHOTO_LIMITS, PHOTO_TOO_LARGE } from "./photoLimits";
 
-export const PHOTO_UNREADABLE = "This picture could not be opened here. Choose a JPEG or PNG photo.";
+export const PHOTO_UNREADABLE = "This browser cannot open this photo. Choose a JPEG or PNG, or save the photo as a JPEG first.";
 export const PHOTO_NOT_DRAWN = "This photo could not be prepared on this device. Choose another photo.";
 const QUALITIES = [0.85, 0.75, 0.65, 0.55, 0.45];
 // APP1 (EXIF, XMP) and APP13 (IPTC): the blocks that describe the picture.

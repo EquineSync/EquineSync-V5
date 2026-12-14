@@ -5,7 +5,7 @@
 // keeps showing the saved photo until a new one is saved, so a failure leaves the earlier photo where it was.
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
-import { preparePhoto } from "../lib/photoPrepare";
+import { preparePhoto, PHOTO_UNREADABLE } from "../lib/photoPrepare";
 import { putToIntent } from "../lib/uploads";
 
 const messageOf = (err, fallback) => {
@@ -21,8 +21,8 @@ const BUTTON = "min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed";
 
 const fileOf = (copy) => ({ mime_type: "image/jpeg", byte_size: copy.blob.size, width: copy.width, height: copy.height });
 
-/** ``onChanged(horseId)`` is called after a save or a remove, with the horse it was for: the page reads that horse
- *  again only if it is still the one shown. */
+/** ``onChanged(horseId)`` is called after a save or a remove, with the horse it was for. The page reads the horse
+ *  again and keeps the answer only while that horse is still the one shown. */
 export default function HorsePhotoControl({ horse, onChanged, prepare = preparePhoto }) {
   const photo = horse.photo || {};
   const canEdit = photo.can_edit === true;
@@ -45,7 +45,7 @@ export default function HorsePhotoControl({ horse, onChanged, prepare = prepareP
     );
   }
 
-  const reset = () => { setCopies(null); setAgreed(false); setRemoving(false); };
+  const reset = () => { setCopies(null); setAgreed(false); setRemoving(false); setError(""); };
 
   const choose = async (event) => {
     const file = event.target.files?.[0];
@@ -57,7 +57,7 @@ export default function HorsePhotoControl({ horse, onChanged, prepare = prepareP
     try {
       setCopies(await prepare(file));
     } catch (err) {
-      setError(messageOf(err, "This picture could not be opened here. Choose a JPEG or PNG photo."));
+      setError(messageOf(err, PHOTO_UNREADABLE));
     } finally {
       setBusy("");
     }
