@@ -212,14 +212,17 @@ describe("Read the case again, after a lost answer whose re-read failed too", ()
     await lostAndNotRead();
     let fail;
     caseAnswer = () => new Promise((_, reject) => { fail = reject; });
+    expect(readAgain()).toHaveTextContent("Read the case again");
     fireEvent.click(readAgain());
     expect(readAgain()).toBeDisabled();   // one read at a time
+    expect(readAgain()).toHaveTextContent("Reading the case...");
     await act(async () => { fail(new Error("Network Error")); });
     await flush();
     expect(screen.getByTestId("dispute-notice-dsp-1").textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
     expect(sendButton()).toBeDisabled();
     expect(answerBox()).toHaveValue("On the 3rd");
     expect(readAgain()).toBeEnabled();
+    expect(readAgain()).toHaveTextContent("Read the case again");
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
@@ -255,6 +258,22 @@ describe("Read the case again, after a lost answer whose re-read failed too", ()
     fireEvent.click(readAgain());
     await waitFor(() => expect(screen.getByTestId("dispute-withdraw-dsp-1")).toBeEnabled());
     expect(screen.getByTestId("dispute-evidence-dsp-1-send")).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  // A step that asks once more may already be asking when another step's answer is lost: its second press is off too.
+  test("a step already asking once more cannot be confirmed until the case is read", async () => {
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await openCase(RECEIVED);
+    fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-1"));
+    expect(screen.getByTestId("dispute-withdraw-dsp-1-confirm")).toBeEnabled();
+    fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-1"));
+    fireEvent.change(screen.getByTestId("dispute-evidence-dsp-1-note"), { target: { value: "The visit log shows no vaccine" } });
+    fireEvent.click(screen.getByTestId("dispute-evidence-dsp-1-send"));
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+    expect(screen.getByTestId("dispute-withdraw-dsp-1-confirm")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-1-confirm"));
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 });
