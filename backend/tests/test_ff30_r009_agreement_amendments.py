@@ -261,3 +261,18 @@ def test_a_minors_agreement_is_not_amended_here(amend):
         assert r.status_code == 422 and "minor" in r.text
         assert await db["agreement_amendments"].count_documents({}) == 0
     amend(scenario)
+
+
+def test_only_the_signer_asked_decides_even_if_the_request_names_someone_else_later(amend):
+    # Who decides is fixed when the amendment starts: the signer of the agreement. A request whose subject changes
+    # afterwards gives its new subject nothing to read or decide.
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        shown = (await (await as_("owner")).get(SIGNER)).json()
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"subject_user_id": "other"}})
+        other = await as_("other")
+        assert (await other.get(SIGNER)).status_code == 404
+        r = await other.post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": shown["terms_hash"]})
+        assert r.status_code == 404, r.text
+        assert await db[REQUESTS].count_documents({}) == 1
+    amend(scenario)
