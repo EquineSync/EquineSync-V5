@@ -483,6 +483,27 @@ describe("a read that closes a form with typed text in it says so", () => {
   });
 });
 
+// A step with no form (Accept here) whose answer moves the case closes an open form through its version: the case says
+// so after the step's own notice. Only the form's own step closes it without words.
+describe("a step that is not the form's own, answering while a form holds typed text", () => {
+  const PROPOSED = caseRow({ status: "under_review", version: 5,
+    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine" } });
+  const ACCEPTED = { ...PROPOSED, version: 6, outcome: { ...PROPOSED.outcome, state: "accepted" }, treatment: { state: "awaiting_correction", kind: "credit" } };
+
+  test("evidence typed, then the outcome accepted: the acceptance's notice, and the case says the evidence was closed", async () => {
+    await openCase(PROPOSED);
+    fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-1"));
+    fireEvent.change(screen.getByTestId("dispute-evidence-dsp-1-note"), { target: { value: "Visit log" } });
+    api.post.mockResolvedValueOnce({ data: ACCEPTED });
+    fireEvent.click(screen.getByTestId("dispute-accept-dsp-1"));
+    fireEvent.click(screen.getByTestId("dispute-accept-dsp-1-confirm"));
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent)
+      .toBe(`Accepted. The provider records the correction next. ${CLOSED("evidence")}`));
+    expect(screen.queryByTestId("dispute-evidence-dsp-1-note")).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});
+
 // A step left asking once more ("Accept this outcome as it stands now?") goes back to its button once a read brings
 // the case at a higher version, as an open form closes: it is then asked again about the case as it now stands. A
 // read at the same version leaves it asking. (A tab with no read since can still confirm against a later case: the

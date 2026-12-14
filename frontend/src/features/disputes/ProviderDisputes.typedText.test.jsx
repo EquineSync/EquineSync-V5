@@ -366,3 +366,89 @@ describe("a read that closes a form with typed text in it says so", () => {
     expect(notice()).toHaveClass("text-equine-ink");
   });
 });
+
+// A form is closed by its own step only when that step answers; it then says only what its answer was. Any other
+// step's answer that moves the case (a step with no form), and a read that lands while a step on the case is out,
+// close it through its version: the case says so after that step's answer, once the answer is known.
+describe("a form closed while a step is out, or by a step that is not its own", () => {
+  const refused = (status, detail) => ({ response: { status, data: { detail } } });
+  const UNDER_REVIEW = caseRow({ status: "under_review", version: 4 });
+  const notice = () => screen.queryByTestId("dispute-notice-dsp-1");
+  const readList = (row) => {
+    listAnswer = () => Promise.resolve({ data: { items: [row], kinds: KINDS } });
+    fireEvent.click(screen.getByTestId("provider-disputes-reload"));
+  };
+  const tick = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  const deferred = () => {
+    const out = {};
+    out.promise = new Promise((resolve, reject) => { out.resolve = resolve; out.reject = reject; });
+    return out;
+  };
+  async function sendWhileTheListMoves() {
+    await typeAResponse();
+    const answer = deferred();
+    api.post.mockReturnValueOnce(answer.promise);
+    fireEvent.click(responseSend());
+    readList(RESPONDED);
+    await waitFor(() => expect(screen.queryByTestId("dispute-response-dsp-1-text")).toBeNull());
+    await tick();
+    return answer;
+  }
+
+  test("a list read closes a typed response while its send is out: nothing is said until the answer; a refused send then says what was typed was not recorded", async () => {
+    const answer = await sendWhileTheListMoves();
+    expect(notice()).toBeNull();
+    await act(async () => { answer.reject(refused(422, "The response is too long.")); });
+    await waitFor(() => expect(notice().textContent).toBe(`The response is too long. ${CLOSED("response")}`));
+    expect(notice()).toHaveClass("text-equine-clay");
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("a list read closes a typed response while its send is out, and the send is then recorded: only its answer is said", async () => {
+    const answer = await sendWhileTheListMoves();
+    await act(async () => { answer.resolve({ data: RESPONDED }); });
+    await waitFor(() => expect(notice().textContent).toBe("Response recorded."));
+    await tick();
+    expect(notice().textContent).toBe("Response recorded.");
+    expect(notice()).toHaveClass("text-equine-ink");
+  });
+
+  test("a list read closes a typed response while its send is out, and the send's answer is lost with the case not readable again: what was sent may have been recorded", async () => {
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    const answer = await sendWhileTheListMoves();
+    await act(async () => { answer.reject(new Error("Network Error")); });
+    await waitFor(() => expect(notice().textContent).toBe(`${UNKNOWN} ${NOT_READ} ${CLOSED_AFTER_SEND("response")}`));
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("a typed response, then Start the review: the review's notice, and the case says the response was closed", async () => {
+    await typeAResponse();
+    api.post.mockResolvedValueOnce({ data: UNDER_REVIEW });
+    fireEvent.click(screen.getByTestId("dispute-review-dsp-1"));
+    await waitFor(() => expect(notice().textContent).toBe(`Review started. ${CLOSED("response")}`));
+    expect(notice()).toHaveClass("text-equine-clay");
+    expect(screen.queryByTestId("dispute-response-dsp-1-text")).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("a typed response, then Start the review answered 409 and read again at a higher version: the 409's notice, and the case says the response was closed", async () => {
+    caseAnswer = () => Promise.resolve({ data: UNDER_REVIEW });
+    await typeAResponse();
+    api.post.mockRejectedValueOnce(refused(409, "The case has moved on."));
+    fireEvent.click(screen.getByTestId("dispute-review-dsp-1"));
+    await waitFor(() => expect(notice().textContent)
+      .toBe(`The case has moved on. The case was read again; this is where it stands now. ${CLOSED("response")}`));
+    expect(screen.queryByTestId("dispute-response-dsp-1-text")).toBeNull();
+  });
+
+  test("a typed response, then Start the review answered 409 with the case not readable again: the response stays open, held until the case is read", async () => {
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await typeAResponse();
+    api.post.mockRejectedValueOnce(refused(409, "The case has moved on."));
+    fireEvent.click(screen.getByTestId("dispute-review-dsp-1"));
+    await waitFor(() => expect(notice().textContent).toBe(`The case has moved on. ${NOT_READ}`));
+    expect(responseBox()).toHaveValue("The vaccine is in the visit log.");
+    expect(responseSend()).toBeDisabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});
