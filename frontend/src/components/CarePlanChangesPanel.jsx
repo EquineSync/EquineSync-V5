@@ -52,20 +52,21 @@ const EXIT_ENDED = new Set(["held_save_still_yours", "held_save_not_told", "reco
 // The lead's ruling on 6c169ce1 (#1888, comment 7635444671): an answer says one of three things of the change. Saved
 // where the save is proven; Not saved only where the server holds no claim of it; Not confirmed where it was claimed
 // with no history row or completed result: it may still be running, or may have stopped part way, so the change may be
-// partly recorded (as the direct save's care_plan_change_unfinished says).
+// partly recorded (as the direct save's care_plan_change_unfinished says). The words name both (the fresh review of
+// e5c7b5e6, finding 4), so a plan with nothing on it yet is not taken as not saved.
 const EXIT_OUTCOMES = {
   saved: "Saved: your change is on the care plan. Clearing the held save keeps it.",
   not_saved: "Not saved: your change is not on the care plan. Clearing the held save discards it.",
-  not_confirmed: "Not confirmed: your change may be partly recorded. Check the care plan and its history before recording it again. Clearing the held save leaves the care plan as it is.",
+  not_confirmed: "Not confirmed: your save may still be running, or your change may be partly recorded. Check the care plan and its history before recording it again. Clearing the held save leaves the care plan as it is.",
 };
 // Once cleared: on the form, which opens again for a plain change, and for someone plan-only, who has no form here.
 const EXIT_CLEARED = {
   form: { saved: "Held save cleared. Your change stays on the care plan; you can record a plain change.",
     not_saved: "Held save cleared. That change was not saved; you can record a plain change.",
-    not_confirmed: "Held save cleared. Your change may be partly recorded: check the care plan and its history before you record a plain change." },
+    not_confirmed: "Held save cleared. Your save may still be running, or your change may be partly recorded: check the care plan and its history before you record a plain change." },
   planOnly: { saved: "Held save cleared. Your change stays on the care plan.",
     not_saved: "Held save cleared. That change was not saved.",
-    not_confirmed: "Held save cleared. Your change may be partly recorded: check the care plan and its history." },
+    not_confirmed: "Held save cleared. Your save may still be running, or your change may be partly recorded: check the care plan and its history." },
 };
 // An answer says one of those and whether the held save is cleared; anything else is no answer.
 const exitAnswer = (data) => Object.keys(EXIT_OUTCOMES).includes(data?.change) && typeof data?.cleared === "boolean";
@@ -163,7 +164,7 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, planOnl
   // The fresh review of 21ec116f (finding 1): someone plan-only (turnout-plan authority, not a barn manager: a manager
   // demoted on the same account) has no form here, so no open refuses them and the exit would never show. The panel asks
   // the exit once, by the form's context and clearing nothing, whether a save that tells the owner is held for them, and
-  // offers it only then. Its answer says nothing more than whether the change was saved.
+  // offers it only then. Its answer says nothing more than what is known of the change: saved, not saved or not confirmed.
   const heldProbe = planOnly && !canEdit && !ownerView && !!horseId;
   const probeKey = JSON.stringify(editor.recoveryContext);
   const [heldFor, setHeldFor] = useState(null);

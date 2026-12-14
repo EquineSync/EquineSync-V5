@@ -817,14 +817,14 @@ class RecoveryStore:
         are the owner's copy, ``validate_subject_fields``), Check saved action is refused and discarding waits on the
         save. Asked by the form's own context, this says only what is known of their change (``_held_change``: saved,
         not saved, or not confirmed); with ``clear`` it also tombstones the held draft, as a discard does, so that the
-        form opens empty for a plain change. It releases
-        nothing of the owner's copy, the version it was reviewed at, its readers or the held input, and it neither
-        completes, repeats nor publishes anything: an owner update already published stays published and readable in
-        the app, and its email, if it was not queued, is not queued by this. The clear reconciles the held command: the
-        tombstone is an ordinary discard to disposition (its 30-day window), and restoring it makes it the held save
-        again (core/recovery_custody.restore_draft). A clear is answered again, as it was, while it is the newest discard
-        of the form's context (its answer may be lost). Refused (409) to someone who may still
-        tell the owner (their way is Check saved action) and for a held save that tells no owner (the form opens)."""
+        form opens empty for a plain change. It releases nothing of the owner's copy, the version it was reviewed at,
+        its readers or the held input, and it neither completes, repeats nor publishes anything: an owner update
+        already published stays published and readable in the app, and its email, if it was not queued, is not queued
+        by this. The clear reconciles the held command: the tombstone is an ordinary discard to disposition (its 30-day
+        window), and restoring it makes it the held save again (core/recovery_custody.restore_draft). A clear is
+        answered again, as it was, while it is the newest discard of the form's context (its answer may be lost).
+        Refused (409) to someone who may still tell the owner (their way is Check saved action) and for a held save
+        that tells no owner (the form opens)."""
         _, keys, _ = configuration()
         if context.get("adapter") != CARE_PLAN_CHANGE:
             fail(404, "recovery_not_found", "This private recovery draft is unavailable.")

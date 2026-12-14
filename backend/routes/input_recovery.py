@@ -98,8 +98,9 @@ def build_router(*, db, get_current_user):
 
     @router.post("/held-save")
     async def held_save(body: HeldSave, response: Response, user=Depends(get_current_user)):
-        """#1888, the lead's ruling on 4015cd75 (item 2): whether a held care-plan save that tells the owner was saved,
-        for someone who may no longer tell the owner, and, with ``clear``, clearing it (core/input_recovery.held_save)."""
+        """#1888, the lead's ruling on 4015cd75 (item 2): what is known of a held care-plan save that tells the owner
+        (saved, not saved or not confirmed; the ruling on 6c169ce1), for someone who may no longer tell the owner, and,
+        with ``clear``, clearing it (core/input_recovery.held_save)."""
         # A read-only barn refuses this before it runs (it is not in core/tenancy.ALLOWED_WHILE_READ_ONLY); checked
         # here as well, as for a discard, so listing it there later would still clear nothing on a read-only barn.
         await _only_a_transfer_draft(user, body.adapter)
