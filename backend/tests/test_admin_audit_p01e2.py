@@ -984,7 +984,9 @@ def test_g1e_the_billing_reads_withhold_what_they_return_on_audit_outage_and_the
         assert row["metadata"]["required"] is True, template
     searched = _access_rows(actor.db, "/api/admin/billing/subscriptions")[0]
     assert searched["metadata"]["query_keys"] == ["q", "status"] and searched["metadata"]["params"] == {}
-    assert owner_email not in str(searched)   # the search text is not kept
+    # the search text is not kept (the owner searched for is the acting admin here, so the row's own
+    # actor_email holds that address; every other field must not)
+    assert owner_email not in str({k: v for k, v in searched.items() if k != "actor_email"})
     overview = actor.client.get("/api/admin/billing/overview", headers=actor.headers)
     assert overview.status_code == 200, overview.text[:160]
     [orow] = _access_rows(actor.db, "/api/admin/billing/overview")
