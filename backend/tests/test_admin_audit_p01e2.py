@@ -260,6 +260,76 @@ def test_ae3_a_store_that_does_not_acknowledge_turns_every_fail_closed_read_into
     assert store.actions.count(ACCESS_ACTION) == 23   # the 404 tried no access row
 
 
+# G1b counterparts of #1970's eight cases (0851c695): each mounted admin editor source, read for
+# review against a record that exists, with an acknowledged store and with an audit outage. Under the
+# 14 Dec ruling on #1952 the row names the record by its `subject_id`; it holds none of the record.
+@pytest.fixture
+def editor_source_targets(actor):
+    facility_id = uuid.uuid4().hex
+    actor.db.barns.insert_one({
+        "id": facility_id, "name": "G1b review barn", "contact_email": "g1b-barn@example.com",
+        "population": "customer",
+    })
+    user_id = uuid.uuid4().hex
+    actor.db.users.insert_one({
+        "id": user_id, "full_name": "G1b review user", "email": f"g1b-{user_id}@example.com",
+        "role": "horse_owner", "barn_id": facility_id,
+    })
+    return {"facility": facility_id, "user": user_id, "ticket": actor.ids["{ticket_ref}"]}
+
+
+@pytest.mark.parametrize(
+    ("adapter", "target", "field", "expected", "kind"),
+    [
+        ("admin_facility_editor", "facility", "contact_email", "g1b-barn@example.com", "barn"),
+        ("admin_facility_status_editor", "facility", "name", "G1b review barn", "barn"),
+        ("admin_support_editor", "ticket", "subject", "P01-E2 ticket", "support_ticket_ref"),
+        ("admin_user_action_editor", "user", "full_name", "G1b review user", "user"),
+    ],
+    ids=["facility", "facility-status", "support", "user-action"],
+)
+@pytest.mark.parametrize("store_down", [False, True], ids=["acknowledged", "audit-outage"])
+def test_g1b_editor_source_requires_acknowledged_access(
+    actor, editor_source_targets, monkeypatch, adapter, target, field, expected, kind, store_down,
+):
+    path = f"/api/editor-sources/{adapter}"
+    subject_id = editor_source_targets[target]
+    params = {"subject_id": subject_id, "review": "true"}
+    if store_down:
+        store = _Refusing()
+        monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
+        audit.reset_health_for_tests()
+
+    response = actor.client.get(path, headers=actor.headers, params=params)
+    rows = [row for row in _access_rows(actor.db, path) if row["actor_user_id"] == actor.uid]
+
+    if store_down:
+        assert response.status_code == 503, response.text[:200]
+        assert response.json() == {"detail": audit.AuditUnavailable(ACCESS_ACTION).detail}
+        assert store.actions.count(ACCESS_ACTION) == 1
+        assert rows == []
+        assert expected not in response.text and subject_id not in response.text
+        return
+
+    assert response.status_code == 200, response.text[:200]
+    body = response.json()
+    assert body["source_version"]
+    assert body["review"][0]["values"][field] == expected
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["barn_id"] == audit.PLATFORM_AUDIT_BARN_ID
+    assert row["outcome"] == "success"
+    assert (row.get("resource_type"), row.get("resource_id")) == (kind, subject_id)
+    assert row["metadata"] == {
+        "route": f"GET {path}",
+        "params": {},
+        "query_keys": ["review", "subject_id"],
+        "query_keys_total": 2,
+        "required": True,
+    }
+    assert expected not in str(row)   # the record itself is never in its access row
+
+
 def test_ae3b_a_read_that_is_not_fail_closed_still_answers_when_the_store_is_down(actor, monkeypatch):
     """The route class refuses only the routes in GENERIC_ACCESS_ROWS: a routine read on the
     same router answers, writes no access row, and its lost row is counted."""
