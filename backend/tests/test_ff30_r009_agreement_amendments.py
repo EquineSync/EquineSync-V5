@@ -959,3 +959,62 @@ def test_another_barns_manager_or_signer_reaches_nothing_here(amend):
         assert await db["agreement_amendments"].find_one({}, {"_id": 0}) == before
         assert await db[REQUESTS].count_documents({}) == 1
     amend(scenario)
+
+
+# --- PR B: what the screens read ------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("features, shown", [(ON, True), ("agreement_amendments", False), ("docusign_send", False)])
+def test_the_request_list_says_whether_amendments_are_on(amend, monkeypatch, features, shown):
+    async def scenario(db, as_):
+        monkeypatch.setenv("COMMS_FEATURES", features)
+        listed = await (await as_("mgr")).get("/api/document-signatures/requests")
+        assert listed.status_code == 200, listed.text
+        assert listed.json()["agreement_amendments_enabled"] is shown
+    amend(scenario)
+
+
+def test_my_documents_marks_a_document_with_a_change_waiting_for_this_person(amend, monkeypatch):
+    async def scenario(db, as_):
+        owner = await as_("owner")
+
+        async def waiting():
+            docs = (await owner.get("/api/owner-portal/documents")).json()["documents"]
+            return next(d for d in docs if d["id"] == "req-1").get("amendment_waiting")
+        assert await waiting() is None
+        assert (await propose(as_, db)).status_code == 200
+        assert await waiting() == {"number": 2}
+        # Only for the signer it waits on: another person reading their own list sees nothing of it.
+        other = await as_("other")
+        assert all("amendment_waiting" not in d for d in (await other.get("/api/owner-portal/documents")).json()["documents"])
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
+        assert await waiting() is None   # switched off, nothing is said
+        monkeypatch.setenv("COMMS_FEATURES", ON)
+        shown = (await owner.get(SIGNER)).json()
+        assert (await owner.post(f"{SIGNER}/2/decision", json={"accept": False, "terms_hash": shown["terms_hash"]})).status_code == 200
+        assert await waiting() is None   # decided
+    amend(scenario)
+
+
+@pytest.mark.parametrize("mode, live", [("live", True), ("sandbox", False)])
+def test_the_signer_is_told_whether_signing_is_live(amend, monkeypatch, mode, live):
+    # FD-2026-09-20-21: no screen presents signing as live unless the send mode is live.
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        monkeypatch.setattr(envelopes, "mode", lambda env=None: mode)
+        shown = (await (await as_("owner")).get(SIGNER)).json()
+        assert shown["signing_live"] is live
+    amend(scenario)
+
+
+def test_the_staff_read_says_why_an_approval_lapsed(amend):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "expired", "local_status": "expired",
+                                                                "provider_envelope_id": "env-x"}})
+        rows = (await (await as_("mgr")).get("/api/document-signatures/requests/req-1/amendments")).json()["versions"]
+        assert (rows[1]["status"], rows[1]["lapsed_because"]) == ("lapsed", "expired")
+        assert rows[0].get("lapsed_because") is None
+    amend(scenario)

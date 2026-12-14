@@ -420,7 +420,10 @@ async def pending_for_signer(db, *, request: Dict[str, Any], user: Dict[str, Any
     new = await _text(db, request["barn_id"], terms["text_version_id"])
     if not old or not new or old["sha256"] != terms["before_text_sha256"] or new["sha256"] != terms["text_sha256"]:
         raise HTTPException(409, "The texts of this amendment can't be read just now, so it can't be decided.")
+    from core import docusign_envelopes as envelopes
     return {"agreement_id": record["id"], "request_id": request["id"], "number": pending["number"],
+            # FD-2026-09-20-21: a screen presents signing as live only when sending is live.
+            "signing_live": envelopes.mode() == "live",
             "effective_from": pending["effective_from"], "effective_from_actual": pending.get("effective_from_actual"),
             "effects": terms["effects"], "proposed_at": pending.get("proposed_at"), "terms_hash": pending["terms_hash"],
             "before": {"version": old["version"], "version_id": old["id"], "sha256": old["sha256"],
@@ -428,6 +431,27 @@ async def pending_for_signer(db, *, request: Dict[str, Any], user: Dict[str, Any
             "after": {"version": new["version"], "version_id": new["id"], "sha256": new["sha256"],
                       "text": new["text"]},
             "changed_lines": changed_lines(old["text"], new["text"])}
+
+
+async def waiting_for(db, *, user: Dict[str, Any], requests: List[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
+    """For My Documents (PR B): the requests among ``requests`` (the active barn's, which the signer's routes read)
+    whose amendment waits for this person's decision, each with the version waiting."""
+    me = str(user.get("id") or "")
+    mine = [r for r in requests
+            if me and str(r.get("subject_user_id") or "") == me and not r.get("guardian_envelope_of")]
+    if not mine:
+        return {}
+    by_barn: Dict[str, List[str]] = {}
+    for row in mine:
+        by_barn.setdefault(row["barn_id"], []).append(row["id"])
+    out: Dict[str, Dict[str, int]] = {}
+    for barn_id, ids in by_barn.items():
+        async for record in db[COLLECTION].find({"barn_id": barn_id, "subject_id": {"$in": ids}, "acceptor_ids": me,
+                                                 "versions.status": al.PROPOSED}, {"_id": 0}):
+            pending = next((v for v in record.get("versions") or [] if v.get("status") == al.PROPOSED), None)
+            if pending:
+                out[record["subject_id"]] = {"number": pending["number"]}
+    return out
 
 
 def _draft(request: Dict[str, Any], record: Dict[str, Any], version: Dict[str, Any]) -> Dict[str, Any]:
@@ -507,6 +531,7 @@ def view(record: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         return {"agreement_id": None, "versions": [], "pending": None}
     rows = [{"number": v["number"], "status": v["status"], "effective_from": v.get("effective_from"),
              "effective_from_actual": v.get("effective_from_actual"), "signed_at": v.get("signed_at"),
+             "lapsed_because": v.get("lapsed_because"),
              "text_version": (v.get("terms") or {}).get("text_version"), "effects": (v.get("terms") or {}).get("effects"),
              "proposed_at": v.get("proposed_at"), "decided_at": v.get("decided_at"),
              "new_request_id": v.get("new_request_id")} for v in record.get("versions") or []]

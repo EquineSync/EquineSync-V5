@@ -143,6 +143,14 @@ def _boarding_periods(item, completed, current_ids, now):
     return {**item, "finding": "gap", "reason": "no_boarding_term_in_force"}
 
 
+def _in_force(row: Dict[str, Any], now: datetime) -> bool:
+    """FF-30-R009: a signed amendment's request counts only from the day it takes effect; until then the agreement it
+    amends stands (lead, #1998). Signed by now, it takes effect on its proposed day whenever that is later than today,
+    so that day decides."""
+    starts = str((row.get("amendment") or {}).get("effective_from") or "")[:10]
+    return not starts or starts <= now.date().isoformat()
+
+
 def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], versions: Dict[str, int],
           minor_status: str, now: datetime, *, barn_renewal_days: Optional[int] = None) -> Dict[str, Any]:
     """A match, a gap, or unsettled when the records cannot decide."""
@@ -161,7 +169,7 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
     if any(s not in PENDING | ENDED | {"completed"} for s in statuses) or any(
             r.get("provider_attention") is True and _status(r) in PENDING for r in requests):
         item["uncertain"].append("request_status_needs_attention")
-    completed = [r for r in requests if _status(r) == "completed"]
+    completed = [r for r in requests if _status(r) == "completed" and _in_force(r, now)]
     on_current = [r for r in completed if r.get("template_id") in current_ids]
     if item["document_type"] == boarding_agreement_terms.DOCUMENT_TYPE and any(
             r.get("boarding_term") or r.get("accepted_boarding_term") for r in completed):
