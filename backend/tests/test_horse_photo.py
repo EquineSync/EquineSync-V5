@@ -513,8 +513,8 @@ MISSHAPEN = {
 
 @pytest.mark.parametrize("uid", ["er_groom", "er_outsider", "er_manager"])
 def test_the_rule_answers_before_the_body_is_read(client, isolated_app_database, store, uid):
-    """As PATCH: someone it refuses gets its answer whatever the body says; only someone it lets through hears about
-    the body, and then nothing is written."""
+    """As PATCH, a JSON object is read only after the rule: someone it refuses gets its answer whatever the object
+    holds; someone it lets through hears what is wrong with it (each of these is a 422), and nothing is written."""
     db = isolated_app_database
     _seed(db, client)
     edited = _edit(client, uid)
@@ -557,7 +557,8 @@ def test_no_seed_names_the_photo_collection_or_its_modules():
 
 # Scripts that delete horse rows through a collection name they loop over, without purge_subject. With the switch on,
 # a photo on a horse one of them deletes would stay current and its objects would stay in the store; archiving those
-# rows here is required before the switch goes on.
+# rows there belongs before the switch goes on. For seed_data.py and seed_demo_account.py that also means narrowing
+# test_no_seed_names_the_photo_collection_or_its_modules above.
 DELETES_HORSES_WITHOUT_PURGE = {
     "backend/seed_data.py", "backend/scripts/sample_barn/teardown.py", "backend/scripts/seed_demo_account.py",
     "backend/scripts/apg_p01a_staging_specimens.py",
@@ -573,16 +574,19 @@ DELETES_ONLY_OTHER_COLLECTIONS = {
 
 
 def test_no_code_deletes_a_horse_without_archiving_its_photo_first():
-    # A delete on the horses collection by name, whatever the handle is called; and a delete through a subscripted
-    # handle in a module that names "horses", which may be a loop over collection names. Each of the latter is read
-    # and listed above, so a new one fails here until someone has looked at it.
-    direct = re.compile(r"""(?:\.horses|\[\s*["']horses["']\s*\])\s*\.\s*(?:delete_one|delete_many|find_one_and_delete)""")
+    # A static check on the forms of delete the code uses today: a delete on the horses collection by name, whatever
+    # the handle is called, or through a helper given the name (transition_editor_commands.delete_many(db, "horses",
+    # ...)); and a delete through a subscripted handle in a module that names "horses", which may be a loop over
+    # collection names. Each of the latter is read and listed above, so a new one fails here until someone has looked
+    # at it. A module is passed only if it calls purge_subject.
+    direct = re.compile(r"""(?:\.horses|\[\s*["']horses["']\s*\])\s*\.\s*(?:delete_one|delete_many|find_one_and_delete)"""
+                        r"""|(?:delete_one|delete_many|find_one_and_delete)\(\s*[\w.]+\s*,\s*["']horses["']""")
     named = re.compile(r"""["']horses["']""")
     by_handle = re.compile(r"""\]\s*\.\s*(?:delete_one|delete_many|find_one_and_delete)\b""")
     flagged = set()
     for path in _backend_sources():
         text = path.read_text(encoding="utf-8", errors="ignore")
-        if "purge_subject" in text:
+        if "purge_subject(" in text:
             continue
         where = path.relative_to(ROOT).as_posix()
         assert not direct.search(text), f"{where} deletes horses without media_attachments.purge_subject"

@@ -17,7 +17,8 @@ What is pinned here:
   subjects, slot and record type; links last 15 minutes and are reused only while ten or more remain;
 - retention: the never-confirmed sweep removes a week-old pending row's object, then the row; the 30-day purge removes
   an archived row's object first; a hold on the uploader keeps the rows; a row another service holds is never handed
-  to the object store; the purge adds the store filter with ``$and`` and every other collection keeps its query;
+  to the object store; the purge adds the store filter with ``$and``, every other collection keeps its query, and a
+  filter on a clinical collection keeps both conditions;
 - a spec for many photos, or for a kind other than an image, is refused until that slice exists.
 """
 from __future__ import annotations
@@ -854,10 +855,8 @@ def test_a_row_another_service_holds_is_never_handed_to_the_object_store(world, 
     world(scenario)
 
 
-def test_the_purge_joins_the_store_filter_with_and_and_every_other_collection_keeps_its_query(world, sweeping,
-                                                                                             monkeypatch):
-    """The photo rows' filter is added the way the clinical condition is, with ``$and``, so neither can overwrite the
-    other; a collection without a filter gets exactly the query it had before this change."""
+def _soft_delete_queries(monkeypatch):
+    """The query the 30-day purge hands over for each soft-delete collection, recorded as it runs."""
     seen = {}
     purge = retention._purge_collection
 
@@ -866,6 +865,14 @@ def test_the_purge_joins_the_store_filter_with_and_and_every_other_collection_ke
             seen[name] = query
         return await purge(db, name, query, **kwargs)
     monkeypatch.setattr(retention, "_purge_collection", recording)
+    return seen
+
+
+def test_the_purge_joins_the_store_filter_with_and_and_every_other_collection_keeps_its_query(world, sweeping,
+                                                                                             monkeypatch):
+    """The photo rows' filter is added the way the clinical condition is, with ``$and``; a collection without a
+    filter gets exactly the query it had before this change."""
+    seen = _soft_delete_queries(monkeypatch)
 
     async def scenario(db, store):
         run = await retention.run_retention_job(db, apply=False)
@@ -875,6 +882,22 @@ def test_the_purge_joins_the_store_filter_with_and_and_every_other_collection_ke
         for name in set(retention.SOFT_DELETE_COLLECTIONS) - {ma.COLLECTION}:
             clinical = retention.CLINICAL_RECORD_COLLECTIONS.get(name)
             assert seen[name] == ({"$and": [expired, {"$nor": [clinical[1]]}]} if clinical else expired), name
+    world(scenario)
+
+
+def test_a_filter_on_a_clinical_collection_keeps_both_conditions(world, sweeping, monkeypatch):
+    """No collection has both today, so one is given a filter here: the filter and the clinical condition are each
+    joined to the query with ``$and``, and neither replaces the other."""
+    name = next(n for n in retention.SOFT_DELETE_COLLECTIONS if n in retention.CLINICAL_RECORD_COLLECTIONS)
+    extra = {"provider": "elsewhere"}
+    monkeypatch.setitem(retention.SOFT_DELETE_FILTERS, name, extra)
+    seen = _soft_delete_queries(monkeypatch)
+
+    async def scenario(db, store):
+        run = await retention.run_retention_job(db, apply=False)
+        expired = {"archived_at": {"$lte": run["phases"]["soft_delete_recovery_expired"]["cutoff"]}}
+        clinical = retention.CLINICAL_RECORD_COLLECTIONS[name][1]
+        assert seen[name] == {"$and": [{"$and": [expired, extra]}, {"$nor": [clinical]}]}
     world(scenario)
 
 
