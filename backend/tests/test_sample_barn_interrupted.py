@@ -31,10 +31,10 @@ from scripts.sample_barn import cast as casting
 from scripts.sample_barn import clock, kept, locks, settings, tags, teardown
 from scripts.sample_barn import run as running
 from scripts.sample_barn.driver import StepFailed
-from scripts.sample_barn.packs import all_packs, people, quirks
-from tests.test_sample_barn_gate import (ANCHOR, FIXTURE, FIXTURE_DOMAINS, GATE_SETTING, GATED_ROLES, PASSWORD,
-                                         TRAINING_ON, TRAINING_SETTING, _administrator, _creations, _emptied, _run,
-                                         _untagged)
+from scripts.sample_barn.packs import all_packs, intake, orders, people, quirks
+from tests.test_sample_barn_gate import (ANCHOR, FIXTURE, FIXTURE_DOMAINS, GATE_SETTING, GATED_ROLES, LEFT_OFF,
+                                         PASSWORD, TRAINING_ON, TRAINING_SETTING, _administrator, _creations, _emptied,
+                                         _run, _untagged)
 
 
 class LostReply(ConnectionError):
@@ -74,6 +74,8 @@ def interrupted(app_client, mongo_client):
         patch.setenv("FACILITY_FEATURES", "locations")
         patch.setenv(TRAINING_SETTING, TRAINING_ON)
         patch.delenv(quirks.SETTING, raising=False)
+        for switch in (*orders.SWITCHES, *intake.SWITCHES):  # the office's two packs, off whatever the shell says
+            patch.delenv(switch.setting, raising=False)
         env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD,
                settings.ADDRESS_DOMAINS_SETTING: FIXTURE_DOMAINS}
         seen.before = teardown.snapshot(database)
@@ -166,7 +168,7 @@ def test_the_next_run_carries_on_in_that_barn_and_makes_only_the_second(interrup
     following = interrupted.next
     assert following.report.waiting == []
     assert _creations(following) == [(201, "")], "the first barn is not made again"
-    assert following.report.built == [pack.NAME for pack in all_packs() if pack is not quirks]
+    assert following.report.built == [pack.NAME for pack in all_packs() if pack not in LEFT_OFF]
     assert interrupted.after.makers["first"].barn_id == interrupted.lost.barn_id
     assert [row["id"] for row in interrupted.after.made_for] == [interrupted.lost.barn_id]
 
