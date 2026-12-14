@@ -1,7 +1,7 @@
 // FD-2026-09-19-01: the KYC & payouts tab shows each account's payout
 // summary, flags a failed first payout, and lists one account's payouts.
 import React from "react";
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 jest.mock("../../lib/api", () => ({ api: { get: jest.fn(), put: jest.fn(), post: jest.fn() } }));
@@ -274,7 +274,7 @@ test("a roster reload that answers after a failed one clears the failure without
   await resyncOnce("First");
   expect(await screen.findByTestId("admin-billing-kyc-error")).toBeInTheDocument();
   await resyncOnce("Second");
-  await act(async () => {});
+  // the failure is on screen before this, so waiting for it to go fails if it never does
+  await waitFor(() => expect(screen.queryByTestId("admin-billing-kyc-error")).not.toBeInTheDocument());
   expect(rosterReads).toBe(3);
-  expect(screen.queryByTestId("admin-billing-kyc-error")).not.toBeInTheDocument();
 });
