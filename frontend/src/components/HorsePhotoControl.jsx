@@ -1,8 +1,8 @@
 // FU-HLC-01 slice 1: the horse profile card's photo, and for someone who may edit the profile, its control.
 // The server's ``photo`` block says where the photo comes from and whether this person may change it; this shows
-// that and nothing more. Adding a photo asks for the block's statement first, draws the picture afresh on this
-// device as two JPEG copies, sends them to the store's links, then asks the server to confirm.
-import React, { useRef, useState } from "react";
+// that and nothing more. Choosing a picture draws it afresh on this device as two JPEG copies and shows the display
+// copy with the block's statement; "Save photo" asks for the store's links, sends both copies, then confirms.
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { preparePhoto } from "../lib/photoPrepare";
 import { putToIntent } from "../lib/uploads";
@@ -17,40 +17,20 @@ const messageOf = (err, fallback) => {
 
 const fileOf = (copy) => ({ mime_type: "image/jpeg", byte_size: copy.blob.size, width: copy.width, height: copy.height });
 
+/** ``onChanged(horseId)`` is called after a save or a remove, with the horse it was for: the page reads that horse
+ *  again only if it is still the one shown. */
 export default function HorsePhotoControl({ horse, onChanged, prepare = preparePhoto }) {
   const photo = horse.photo || {};
   const canEdit = photo.can_edit === true;
   const hasPhoto = Boolean(photo.source) && photo.source !== "none";
-  const [step, setStep] = useState("idle");          // idle | choosing | removing
+  const [copies, setCopies] = useState(null);      // the two copies drawn from the chosen picture, until saved
   const [agreed, setAgreed] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const fileInput = useRef(null);
-
-  const reset = () => { setStep("idle"); setAgreed(false); };
-
-  const save = async (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    setError("");
-    setBusy("Saving the photo…");
-    try {
-      const copies = await prepare(file);
-      const intent = (await api.post(`/horses/${horse.id}/photo/upload-intent`, {
-        display: fileOf(copies.display), thumb: fileOf(copies.thumb), statement_key: photo.statement?.key,
-      })).data;
-      await putToIntent(intent.uploads.display, copies.display.blob);
-      await putToIntent(intent.uploads.thumb, copies.thumb.blob);
-      await api.post(`/horses/${horse.id}/photo/${intent.media_id}/confirm`);
-      reset();
-      await onChanged();
-    } catch (err) {
-      setError(messageOf(err, "The photo could not be saved. Try again."));
-    } finally {
-      setBusy("");
-    }
-  };
+  const preview = useMemo(() => (copies ? URL.createObjectURL(copies.display.blob) : ""), [copies]);
+  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
 
   // With the switch off the server sends no photo block, and the card is drawn exactly as it was before.
   if (!horse.photo) {
@@ -61,13 +41,52 @@ export default function HorsePhotoControl({ horse, onChanged, prepare = prepareP
     );
   }
 
+  const reset = () => { setCopies(null); setAgreed(false); setRemoving(false); };
+
+  const choose = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    reset();
+    setError("");
+    setBusy("Preparing the photo…");
+    try {
+      setCopies(await prepare(file));
+    } catch (err) {
+      setError(messageOf(err, "This picture could not be opened here. Choose a JPEG or PNG photo."));
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const save = async () => {
+    const horseId = horse.id;
+    setError("");
+    setBusy("Saving the photo…");
+    try {
+      const intent = (await api.post(`/horses/${horseId}/photo/upload-intent`, {
+        display: fileOf(copies.display), thumb: fileOf(copies.thumb), statement_key: photo.statement?.key,
+      })).data;
+      await putToIntent(intent.uploads.display, copies.display.blob);
+      await putToIntent(intent.uploads.thumb, copies.thumb.blob);
+      await api.post(`/horses/${horseId}/photo/${intent.media_id}/confirm`);
+      reset();
+      await onChanged(horseId);
+    } catch (err) {
+      setError(messageOf(err, "The photo could not be saved. Try again."));
+    } finally {
+      setBusy("");
+    }
+  };
+
   const remove = async () => {
+    const horseId = horse.id;
     setError("");
     setBusy("Removing the photo…");
     try {
-      await api.delete(`/horses/${horse.id}/photo`);
+      await api.delete(`/horses/${horseId}/photo`);
       reset();
-      await onChanged();
+      await onChanged(horseId);
     } catch (err) {
       setError(messageOf(err, "The photo could not be removed. Try again."));
     } finally {
@@ -75,10 +94,14 @@ export default function HorsePhotoControl({ horse, onChanged, prepare = prepareP
     }
   };
 
+  const idle = !copies && !removing;
   return (
     <div data-testid="horse-photo-card">
       <div className="aspect-[4/3] bg-equine-soft">
-        {horse.photo_url ? (
+        {preview ? (
+          <img src={preview} alt={`New photo of ${horse.name}, not saved yet`} className="w-full h-full object-cover"
+            data-testid="horse-photo-preview" />
+        ) : horse.photo_url ? (
           <img src={horse.photo_url} alt={horse.name} className="w-full h-full object-cover" data-testid="horse-photo" />
         ) : (
           <div className="w-full h-full flex items-center justify-center font-display text-6xl text-equine-inkMuted"
@@ -89,21 +112,23 @@ export default function HorsePhotoControl({ horse, onChanged, prepare = prepareP
       </div>
       {canEdit && (
         <div className="px-6 pt-4 space-y-3" data-testid="horse-photo-control">
-          {step === "idle" && (
+          <input ref={fileInput} type="file" accept="image/*" className="sr-only" tabIndex={-1} aria-hidden="true"
+            onChange={choose} data-testid="horse-photo-file" />
+          {idle && (
             <div className="flex flex-wrap gap-2">
               <button type="button" className="btn-secondary" disabled={Boolean(busy)}
-                onClick={() => { setError(""); setStep("choosing"); }} data-testid="horse-photo-add">
-                {hasPhoto ? "Change photo" : "Add photo"}
+                onClick={() => { setError(""); fileInput.current?.click(); }} data-testid="horse-photo-add">
+                {hasPhoto ? "Replace photo" : "Add photo"}
               </button>
               {hasPhoto && (
                 <button type="button" className="btn-secondary" disabled={Boolean(busy)}
-                  onClick={() => { setError(""); setStep("removing"); }} data-testid="horse-photo-remove">
+                  onClick={() => { setError(""); setRemoving(true); }} data-testid="horse-photo-remove">
                   Remove photo
                 </button>
               )}
             </div>
           )}
-          {step === "choosing" && (
+          {copies && (
             <div className="space-y-3">
               <label className="flex items-start gap-3 min-h-[44px] text-equine-ivory">
                 <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={agreed} disabled={Boolean(busy)}
@@ -111,30 +136,28 @@ export default function HorsePhotoControl({ horse, onChanged, prepare = prepareP
                 <span>{photo.statement?.text}</span>
               </label>
               <p className="text-sm text-equine-inkMuted">
-                The photo is redrawn on this device before it is sent, so details the camera saved with it, such as
-                where it was taken, are not kept.
+                The photo was redrawn on this device, so details the camera saved with it, such as where it was
+                taken, are not sent.
               </p>
               <div className="flex flex-wrap gap-2">
-                <button type="button" className="btn-primary" disabled={!agreed || Boolean(busy)}
-                  onClick={() => fileInput.current?.click()} data-testid="horse-photo-choose">
-                  Choose photo
+                <button type="button" className="btn-primary" disabled={!agreed || Boolean(busy)} onClick={save}
+                  data-testid="horse-photo-save">
+                  Save photo
                 </button>
                 <button type="button" className="btn-secondary" disabled={Boolean(busy)} onClick={reset}
                   data-testid="horse-photo-cancel">
                   Cancel
                 </button>
               </div>
-              <input ref={fileInput} type="file" accept="image/*" className="sr-only" tabIndex={-1}
-                aria-label="Photo file" onChange={save} data-testid="horse-photo-file" />
             </div>
           )}
-          {step === "removing" && (
+          {removing && (
             <div className="space-y-3">
               <p className="text-equine-ivory">Remove this photo from {horse.name}&apos;s profile?</p>
               <div className="flex flex-wrap gap-2">
                 <button type="button" className="btn-primary" disabled={Boolean(busy)} onClick={remove}
                   data-testid="horse-photo-remove-confirm">
-                  Remove
+                  Remove photo
                 </button>
                 <button type="button" className="btn-secondary" disabled={Boolean(busy)} onClick={reset}
                   data-testid="horse-photo-remove-cancel">
