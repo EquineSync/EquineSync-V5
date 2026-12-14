@@ -137,6 +137,11 @@ export default function useDisputes() {
     inflight.current.delete(id);
     setSteps((before) => ({ ...before, [id]: { busy: false, notice } }));
   }, []);
+  // A form a read closed with typed text in it: the case view's words for it, shown with the case's notice until the
+  // next step on the case (claim and settle put that step's own state in place).
+  const formClosed = useCallback((id, words) => {
+    setSteps((before) => ({ ...before, [id]: { busy: false, notice: null, ...before[id], formClosed: words } }));
+  }, []);
   // For a notice that waits for a read: the stamp to take when the refusal arrives, and whether a list read sent after
   // that stamp is already in place.
   const stamp = useCallback(() => reads.current, []);
@@ -144,6 +149,6 @@ export default function useDisputes() {
 
   return {
     ...state, uid: user?.id || null, locked: Boolean(locked),
-    load, refresh, replace, drop, capture, requestConfig, steps, claim, settle, stamp, readSince,
+    load, refresh, replace, drop, capture, requestConfig, steps, claim, settle, stamp, readSince, formClosed,
   };
 }
