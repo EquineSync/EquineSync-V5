@@ -8,11 +8,12 @@ import { api } from "../lib/api";
 import routes from "./__fixtures__/ack_required_routes.json";
 
 const mockOptions = [];
+const mockPreserve = jest.fn();
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: () => "today", activeBarn: { get: () => "barn" } }));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "manager", role: "barn_manager", barn_id: "barn" } }) }));
 jest.mock("../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => ({ files: [], ready: true, busy: false, clearDisplay: () => {} }) }));
-jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: options => { mockOptions.push(options); return { ready: true, status: "account", preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true) }; } }));
+jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: options => { mockOptions.push(options); return { ready: true, status: "account", preserve: mockPreserve, complete: jest.fn().mockResolvedValue(true) }; } }));
 jest.mock("../components/MessageOutcomes", () => () => null);
 
 const BOX = "Ask each person to acknowledge it";
@@ -25,6 +26,7 @@ beforeEach(() => {
   api.get.mockImplementation(path => Promise.resolve({ data: path === "/messages/recipient-contexts" ? { horses: [{ id: "horse", name: "Juniper" }] }
     : path === "/messages/recipients" ? scope : path === "/messages" ? inbox : [] }));
   api.post.mockResolvedValue({ data: { id: "message-1" } });
+  mockPreserve.mockResolvedValue(true);
 });
 const fill = () => { fireEvent.change(screen.getByPlaceholderText("Subject"), { target: { value: "Farrier Friday" } }); fireEvent.change(screen.getByPlaceholderText("Message…"), { target: { value: "Please read." } }); };
 
@@ -45,6 +47,24 @@ test("unticked, the send carries no request to acknowledge", async () => {
   fireEvent.click(screen.getByTestId("message-send"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages", expect.anything(), expect.anything()));
   expect(api.post.mock.calls[0][1].acknowledgment_required).toBeFalsy();
+});
+
+// Release order (the lead, #1701 comment 7667143793): a backend below d163aa29 refuses a draft carrying the field, and
+// the send waits on that draft write. Not offered, the draft written as it sends never carries it.
+test("not offered, the draft written before the send carries no request to acknowledge", async () => {
+  const notOffered = { ...scope };
+  delete notOffered.can_require_acknowledgment;
+  api.get.mockImplementation(path => Promise.resolve({ data: path === "/messages/recipient-contexts" ? { horses: [{ id: "horse", name: "Juniper" }] }
+    : path === "/messages/recipients" ? notOffered : path === "/messages" ? inbox : [] }));
+  render(<Messaging />); fill(); await screen.findByRole("option", { name: "Juniper" });
+  await act(async () => { fireEvent.change(screen.getByLabelText("Horse care context"), { target: { value: "horse" } }); });
+  fireEvent.click(await screen.findByLabelText(/Alex Owner/));
+  fireEvent.click(screen.getByLabelText(/Alex Owner/));   // emptied
+  fireEvent.click(screen.getByLabelText(/Alex Owner/));
+  fireEvent.click(screen.getByTestId("message-send"));
+  await waitFor(() => expect(mockPreserve).toHaveBeenCalled());
+  // As it is written (JSON, which leaves out a field that is undefined).
+  for (const [written] of mockPreserve.mock.calls) expect(JSON.parse(JSON.stringify(written.form))).not.toHaveProperty("acknowledgment_required");
 });
 
 test("a recovered draft keeps the tick", async () => {

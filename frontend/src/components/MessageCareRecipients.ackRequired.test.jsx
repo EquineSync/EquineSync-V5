@@ -57,7 +57,9 @@ test("without the capability there is no box, and a restored tick is cleared", a
   render(<Harness initial={{ horse_id: "horse", selected_recipient_ids: ["owner"], recipient_context_version: "v1", acknowledgment_required: true }} />);
   await screen.findByLabelText(/Alex Owner/);
   expect(screen.queryByLabelText(BOX)).toBeNull();
-  await waitFor(() => expect(form().acknowledgment_required).toBe(false));
+  // Cleared by leaving the field out, never by writing false (the lead, #1701 comment 7667143793: a backend below
+  // d163aa29 refuses a draft carrying the field at all).
+  await waitFor(() => expect(form()).not.toHaveProperty("acknowledgment_required"));
 });
 
 test("removing the last person or changing the horse clears the tick", async () => {
@@ -65,14 +67,29 @@ test("removing the last person or changing the horse clears the tick", async () 
   fireEvent.click(screen.getByLabelText(/Alex Owner/));
   fireEvent.click(screen.getByLabelText(BOX));
   fireEvent.click(screen.getByLabelText(/Alex Owner/));   // unchosen: nobody left to ask
-  expect(form().acknowledgment_required).toBe(false);
+  expect(form()).not.toHaveProperty("acknowledgment_required");
   expect(screen.queryByLabelText(BOX)).toBeNull();
   fireEvent.click(screen.getByLabelText(/Alex Owner/));
   fireEvent.click(screen.getByLabelText(BOX));
   fireEvent.click(screen.getByRole("button", { name: "Remove" }));
-  expect(form().acknowledgment_required).toBe(false);
+  expect(form()).not.toHaveProperty("acknowledgment_required");
   fireEvent.click(screen.getByLabelText(/Alex Owner/));
   fireEvent.click(screen.getByLabelText(BOX));
   fireEvent.change(screen.getByLabelText("Horse care context"), { target: { value: "second" } });
-  expect(form().acknowledgment_required).toBe(false);
+  expect(form()).not.toHaveProperty("acknowledgment_required");
+});
+
+// Release order (the lead, #1701 comment 7667143793): with the option not offered (the switch off, or not staff), the
+// form never carries the field, whatever is chosen or changed, so a draft written to an older backend is never refused.
+test("not offered, choosing a horse and people, emptying the choice and changing horse never add the field", async () => {
+  served = scope(false);
+  render(<Harness />); await chooseHorse();
+  fireEvent.click(screen.getByLabelText(/Alex Owner/));
+  fireEvent.click(screen.getByLabelText(/Alex Owner/));
+  fireEvent.click(screen.getByLabelText(/Alex Owner/));
+  fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+  fireEvent.change(screen.getByLabelText("Horse care context"), { target: { value: "second" } });
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
+  expect(form()).not.toHaveProperty("acknowledgment_required");
+  expect(screen.queryByLabelText(BOX)).toBeNull();
 });

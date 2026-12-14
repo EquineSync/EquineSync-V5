@@ -293,6 +293,20 @@ def test_the_screens_fixture_is_what_the_routes_return(on):
     assert set(recorded) == set(captured)
     for name, response in captured.items():
         assert _shape(response) == _shape(recorded[name]), name
+        # The values the screens act on too, not only their types: a renamed state fails here (the lead, #1701 comment
+        # 7667143793).
+        assert _states(name, response) == _states(name, recorded[name]), name
+
+
+def _states(name, view):
+    if name.startswith("outcomes"):
+        return {"acknowledgment": view["acknowledgment"], "counts": view["counts"], "scope": view["scope"],
+                "recipients": sorted((r["name"], r["acknowledgment"], r["in_app"], r["notice"]) for r in view["recipients"])}
+    if name.startswith("conversation"):
+        return {"acknowledgment": view["messages"][0].get("acknowledgment"), "capabilities": view["capabilities"]}
+    if name == "staff_row":
+        return {"acknowledgment_required": view.get("acknowledgment_required")}
+    return {"can_require_acknowledgment": view.get("can_require_acknowledgment")}
 
 
 def test_a_send_that_names_nobody_as_its_addressee_cannot_ask(on):
@@ -535,4 +549,65 @@ def test_a_record_of_a_message_that_asks_never_counts_nobody_by_mistake(on):
         assert {r["recipient_user_id"]: r["acknowledge_offered"] for r in records} == {"owner-1": True, "vet-x": True}
         assert (await outcomes(as_("trainer-1"), mid))["acknowledgment"] == {"requested": 2, "acknowledged": 0,
                                                                              "outstanding": 2}
+    on(scenario)
+
+
+# --- section 2 (the lead, #1701 comment 7667143793) ------------------------------------------------------------------
+
+@pytest.mark.parametrize("chosen", [[], ["mgr"]], ids=["no-one", "only-the-sender"])
+def test_a_horse_send_that_chooses_no_one_else_cannot_ask(on, chosen):
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        refused = await to_horse_people(as_("mgr"), *chosen, acknowledgment_required=True)
+        assert refused.status_code == 422, refused.text
+        assert "Choose the people" in refused.json()["detail"]
+        assert await stored(db) == []
+    on(scenario)
+
+
+async def as_participant(db, seed, uid, role="horse_owner"):
+    """Their role here becomes a participant's after the send, for the session too. The test writes it directly: no
+    route found changes an existing member's role at the same barn (an invitation never overwrites an existing
+    account's barn or role, routes/invites.py; another barn's role is its oldest membership row, core/active_barn)."""
+    await db.users.update_one({"id": uid}, {"$set": {"role": role}})
+    await db.account_memberships.update_many({"user_id": uid}, {"$set": {"role": role}})
+    next(u for u in seed["users"] if u["id"] == uid)["role"] = role
+
+
+def test_the_author_is_never_asked_to_acknowledge_their_own_message(on):
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        sent = await send(as_("trainer-1"), to_user_id="owner-1", participant_user_ids=["owner-1"],
+                          acknowledgment_required=True)
+        assert sent.status_code == 200, sent.text
+        mid = sent.json()["id"]
+        await as_participant(db, seed, "trainer-1")
+        own = await conversation(as_("trainer-1"), mid)
+        assert own["capabilities"]["acknowledge"] is False
+        assert "acknowledgment" not in own["messages"][0]
+    on(scenario)
+
+
+def test_someone_not_counted_when_it_was_sent_is_never_asked_later(on):
+    """Who was asked is fixed as it is sent (acknowledge_offered). Someone named who couldn't read it in the inbox then,
+    and can now, reads it as a plain message: no prompt and no Acknowledge for it, so they are never asked by a message
+    whose count leaves them out (the lead, #1701 comment 7694284433). The role change is written directly
+    (as_participant): this guard covers a state no route found reaches today."""
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        await provider(db, "owner-2", premium=False)   # at send: a farrier member without provider messaging
+        sent = await send(as_("trainer-1"), to_user_id="owner-1", participant_user_ids=["owner-1", "owner-2"],
+                          acknowledgment_required=True)
+        assert sent.status_code == 200, sent.text
+        mid = sent.json()["id"]
+        await as_participant(db, seed, "owner-2")
+        later = await conversation(as_("owner-2"), mid)
+        assert later["capabilities"]["acknowledge"] is False
+        assert "acknowledgment" not in later["messages"][0]
+        asked = await conversation(as_("owner-1"), mid)
+        assert asked["capabilities"]["acknowledge"] is True
+        assert asked["messages"][0]["acknowledgment"] == {"requested": True, "acknowledged": False}
+        counted = await outcomes(as_("trainer-1"), mid)
+        assert sorted((r["name"], r["acknowledgment"]) for r in counted["recipients"]) == [
+            ("Owner-1", "outstanding"), ("Owner-2", "not_counted")]
     on(scenario)

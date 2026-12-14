@@ -40,8 +40,11 @@ export default function MessageCareRecipients({ form, onChange, requestContext, 
   // offered only when the server says this reader may ask. A tick never outlives them, or a capability that has gone.
   const mayAsk = scope?.can_require_acknowledgment === true;
   const asking = form.acknowledgment_required === true;
-  useEffect(() => { if (asking && scope && !mayAsk) onChange({ acknowledgment_required: false }); }, [asking, scope, mayAsk, onChange]);
-  const choose = next => onChange({ selected_recipient_ids: next, recipient_context_version: scope?.context_version || null, ...(next.length ? {} : { acknowledgment_required: false }) });
+  // Cleared by leaving the field out (undefined, which no draft or send carries), never by writing false: a backend below
+  // d163aa29 refuses a draft carrying the field at all, and the send waits on that draft (the lead, #1701 comment
+  // 7667143793). So the form carries it only once the box, offered, has been ticked or unticked.
+  useEffect(() => { if (asking && scope && !mayAsk) onChange({ acknowledgment_required: undefined }); }, [asking, scope, mayAsk, onChange]);
+  const choose = next => onChange({ selected_recipient_ids: next, recipient_context_version: scope?.context_version || null, ...(next.length ? {} : { acknowledgment_required: undefined }) });
   const toggle = id => choose(selected.includes(id) ? selected.filter(value => value !== id) : [...selected, id]);
   const guardians = [...new Map(selected.flatMap(id => contacts.find(contact => contact.user_id === id)?.required_guardians || []).map(person => [person.user_id, person])).values()];
   if (!enabled) return <p>Care contacts are held until this private draft context is ready.</p>;
@@ -52,7 +55,7 @@ export default function MessageCareRecipients({ form, onChange, requestContext, 
     {truncated && <p className="text-[11px]">More current horses match. Refine the horse name to find its care contacts.</p>}
     <label className="block text-[12px]">{horseRequired ? "Horse" : "Horse care contacts (optional)"}
       <select aria-label="Horse care context" value={form.horse_id || ""} disabled={disabled} className="w-full mt-1 rounded border p-2 min-h-[44px] text-equine-ink bg-white"
-        onChange={event => { setQuery(""); onChange({ horse_id: event.target.value || null, selected_recipient_ids: [], recipient_context_version: null, acknowledgment_required: false }); }}>
+        onChange={event => { setQuery(""); onChange({ horse_id: event.target.value || null, selected_recipient_ids: [], recipient_context_version: null, acknowledgment_required: undefined }); }}>
         <option value="">{horseRequired ? "Choose a horse" : "General message"}</option>
         {form.horse_id && !horses.some(horse => horse.id === form.horse_id) && <option value={form.horse_id}>Previously selected horse — review access</option>}
         {horses.map(horse => <option key={horse.id} value={horse.id}>{horse.name}</option>)}

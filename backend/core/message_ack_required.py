@@ -31,6 +31,19 @@ def requested(row: Dict[str, Any]) -> bool:
     return row.get(FIELD) is True and enabled()
 
 
+async def asked(db, row: Dict[str, Any], user_id: Any) -> bool:
+    """Whether this reader is asked by this message now: it asks, and they were counted as asked when it was sent
+    (``acknowledge_offered`` on their outcome record, core/message_outcomes.record_send). Anyone else, the author
+    included, reads it as a plain message, so nobody is asked whom the sender's count leaves out (the lead, #1701
+    comment 7667143793)."""
+    if not requested(row) or not user_id or row.get("from_user_id") == user_id:
+        return False
+    from core.message_outcomes import COLLECTION, outcome_key  # call time: harnesses stub other core modules
+    record = await db[COLLECTION].find_one({"_id": outcome_key(row["id"], str(user_id))},
+                                           {"_id": 0, "acknowledge_offered": 1})
+    return bool(record) and record.get("acknowledge_offered") is True
+
+
 def take(payload: Dict[str, Any], user: Dict[str, Any]) -> None:
     """``POST /messages``: an unticked box (absent, null or false) leaves the payload as it was before this switch. A
     ticked one is kept only for barn staff writing to named people, with the switch on."""
