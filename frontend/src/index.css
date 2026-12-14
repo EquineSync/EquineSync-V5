@@ -221,6 +221,10 @@
      FD-2026-11-02-01. Dark surfaces only - lilac on frost measures 1.98:1 and
      fails WCAG AA. */
   .es-hero-accent { font-style: italic; color: var(--es-lilac); }
+  /* Lilac air (public site, 14 Dec 2026): on light grounds the accent takes the
+     logo's own "Sync" colour on light, #6E5A99 - 3.97:1 on lavender and more on
+     the lighter grounds, which clears 3:1 for the large headline text it is used on. */
+  .es-light .es-hero-accent { color: #6E5A99; }
   .es-interface-heading, .es-body, .es-label, .es-operational {
     font-family: var(--font-interface);
     letter-spacing: 0;
