@@ -16,14 +16,17 @@ const scope = (asks) => ({ horse: { id: "horse", name: "Juniper" }, context_vers
     { user_id: "groom", name: "Care Groom", role: "groom", relation: "assigned_care_staff", required_guardians: [] }],
   ...(asks ? { can_require_acknowledgment: routes.recipients.can_require_acknowledgment } : {}) });
 let served;
+let held;   // every form rendered: no render may hold false, which a draft written then would carry
 function Harness({ initial = {} }) {
   const [form, setForm] = useState({ body: "Retained", ...initial });
+  held.push(form.acknowledgment_required);
   return <><MessageCareRecipients form={form} onChange={change => setForm(current => ({ ...current, ...change }))} requestContext={context} onReady={() => {}} />
     <output data-testid="form">{JSON.stringify(form)}</output></>;
 }
 const form = () => JSON.parse(screen.getByTestId("form").textContent);
 beforeEach(() => {
   jest.clearAllMocks();
+  held = [];
   served = scope(true);
   api.get.mockImplementation(path => Promise.resolve({ data: path === "/messages/recipient-contexts"
     ? { horses: [{ id: "horse", name: "Juniper" }, { id: "second", name: "Birch" }] } : served }));
@@ -48,9 +51,10 @@ test("the box shows once someone is chosen and sets the field", async () => {
   expect(form().acknowledgment_required).toBe(true);
   expect(screen.getByLabelText(BOX)).toBeChecked();
   fireEvent.click(screen.getByLabelText(BOX));
-  // Unticked, the field is left out, never written false (the lead, #1992 comment 7697677758).
+  // Unticked, the field is left out, never written false, not even for a render (the lead, #1992 comment 7697677758).
   expect(form()).not.toHaveProperty("acknowledgment_required");
   expect(screen.getByLabelText(BOX)).not.toBeChecked();
+  expect(held).not.toContain(false);
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -79,6 +83,7 @@ test("removing the last person or changing the horse clears the tick", async () 
   fireEvent.click(screen.getByLabelText(BOX));
   fireEvent.change(screen.getByLabelText("Horse care context"), { target: { value: "second" } });
   expect(form()).not.toHaveProperty("acknowledgment_required");
+  expect(held).not.toContain(false);
 });
 
 // Release order (the lead, #1701 comment 7667143793): with the option not offered (the switch off, or not staff), the
@@ -93,6 +98,7 @@ test("not offered, choosing a horse and people, emptying the choice and changing
   fireEvent.change(screen.getByLabelText("Horse care context"), { target: { value: "second" } });
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
   expect(form()).not.toHaveProperty("acknowledgment_required");
+  expect(held).not.toContain(false);
   expect(screen.queryByLabelText(BOX)).toBeNull();
 });
 

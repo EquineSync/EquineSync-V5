@@ -65,6 +65,8 @@ test("not offered, the draft written before the send carries no request to ackno
   await waitFor(() => expect(mockPreserve).toHaveBeenCalled());
   // As it is written (JSON, which leaves out a field that is undefined).
   for (const [written] of mockPreserve.mock.calls) expect(JSON.parse(JSON.stringify(written.form))).not.toHaveProperty("acknowledgment_required");
+  // Nor did the draft store ever hold it, not even for a render (the lead, #1992 comment 7697677758).
+  expect(mockOptions.filter(options => options.adapter === "message_composer").map(options => options.value?.form?.acknowledgment_required)).not.toContain(false);
 });
 
 // A draft saved before this change can hold false (the lead, #1992 comment 7697677758). Restored, neither the next draft
