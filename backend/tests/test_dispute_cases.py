@@ -1128,6 +1128,7 @@ def test_a_repeated_evidence_request_adds_one_item_and_one_audit_row(client, iso
     again = step(client, OWNER, cid, "evidence", {"note": "Photo of the vial", "request_id": "ev-1"})
     assert first.status_code == again.status_code == 200
     assert again.json()["version"] == first.json()["version"] and len(again.json()["evidence"]) == 1
+    assert "_replayed" not in again.json()
     assert db.audit_log.count_documents({"action": "dispute_case.evidence"}) == 1
     other = step(client, OWNER, cid, "evidence", {"note": "Photo of the vial", "request_id": "ev-2"})
     assert len(other.json()["evidence"]) == 2                 # another request id is another piece of evidence
@@ -1169,20 +1170,29 @@ def test_a_repeat_after_the_case_moved_on_answers_the_case_and_writes_nothing(cl
 
 def test_a_repeat_that_loses_the_race_to_its_own_first_copy_answers_the_case(client, isolated_app_database, enabled,
                                                                              monkeypatch):
+    # The first copy is written after _act's read and before its version-fenced write, so the write misses and the
+    # case is read again; that read finds the first copy, which answers. respond reads the case only inside _act, so
+    # the one read patched here is the one the write is fenced on, and the check before the write cannot see the copy.
     from core import dispute_cases as dc
     db = seed(isolated_app_database)
     cid = open_case(client).json()["id"]
-    real_get = dc.get
+    to_review(client, cid)
+    audits = db.audit_log.count_documents({"action": "dispute_case.response"})
+    real_get, reads = dc.get, []
 
     async def first_copy_lands(dbx, user, case_id):
         row = await real_get(dbx, user, case_id)
-        db.dispute_cases.update_one({"id": case_id}, {     # the first copy is written between this read and its write
-            "$push": {"evidence": {"by": OWNER, "party": "opener", "note": "Photo", "links": [], "at": "x",
-                                   "request_id": "ev-1"}},
-            "$inc": {"version": 1}})
+        reads.append(case_id)
+        if len(reads) == 1:
+            db.dispute_cases.update_one({"id": case_id}, {
+                "$push": {"responses": {"text": "One dose only", "by": VET, "at": "x", "request_id": "rs-1"}},
+                "$inc": {"version": 1}})
         return row
     monkeypatch.setattr(dc, "get", first_copy_lands)
-    r = step(client, OWNER, cid, "evidence", {"note": "Photo", "request_id": "ev-1"})
+    r = step(client, VET, cid, "response", {"text": "One dose only", "request_id": "rs-1"})
     assert r.status_code == 200, r.text
-    assert len(db.dispute_cases.find_one({"id": cid})["evidence"]) == 1
-    assert db.audit_log.count_documents({"action": "dispute_case.evidence"}) == 0
+    assert reads == [cid]
+    assert "_replayed" not in r.json()
+    assert [x["text"] for x in r.json()["responses"]] == ["The vaccine was given on the day", "One dose only"]
+    assert len(db.dispute_cases.find_one({"id": cid})["responses"]) == 2
+    assert db.audit_log.count_documents({"action": "dispute_case.response"}) == audits

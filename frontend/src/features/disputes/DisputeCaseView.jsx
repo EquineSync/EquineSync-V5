@@ -31,7 +31,8 @@ const WITHDRAW_INVOICE = "Withdraw this case? It closes the case and releases an
 const AMOUNT = /^\d+(?:\.\d{1,2})?$/;
 // Steps whose send repeats once: the same text sent again from the same form carries the same request id until it is
 // answered, so a send whose answer was lost and which is sent again adds one item (core/dispute_cases add_evidence,
-// respond: a repeat answers the case and writes nothing).
+// respond: a repeat answers the case and writes nothing). The id lives in this view (attempt, in run): once the case
+// is closed and opened again, text typed again after a lost answer is a new send, and the server adds it.
 const REPEAT_ONCE = new Set(["evidence", "response"]);
 // What Accept and Confirm name: the proposal or the correction this reader is shown, by its own time. The server
 // refuses the step 409 when what is pending is another (core/dispute_cases _named), before anything is written.
