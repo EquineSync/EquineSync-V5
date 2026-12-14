@@ -526,7 +526,7 @@ function money(cents, currency) {
 // so: FINANCE_FEATURES=connect_resync is on and the reader may run the resync
 // (with IDENTITY_FEATURES=platform_role_matrix on, the founder alone; FF-42-R001
 // H3). Reads Stripe, never writes to it.
-function KycResync({ account, onDone }) {
+function KycResync({ account, onStart, onDone }) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null);
@@ -534,14 +534,13 @@ function KycResync({ account, onDone }) {
   const submit = async (event) => {
     event.preventDefault();
     if (busy || reason.trim().length < 3) return;
-    setBusy(true); setNotice(null);
+    setBusy(true); setNotice(null); onStart();
     try {
       const r = await api.post(`/admin/billing/kyc/accounts/${account.kind}/${account.id}/resync`, { reason: reason.trim() });
       setReason("");
-      setNotice(r.data.changed
+      onDone(r.data.changed
         ? `Read from Stripe: ${r.data.previous_status} is now ${r.data.status}.`
         : `Read from Stripe: still ${r.data.status}. Nothing had changed.`);
-      onDone();
     } catch (error) {
       if (privilegedSessionCode(error) === "step_up_required") {
         setNotice("Enter your authenticator code in the box that opened, then press Read again. Nothing was read yet.");
@@ -582,51 +581,60 @@ function KycPayoutsTab() {
   const [detail, setDetail] = useState(null);
   // One account's failed read is its own: it is shown in the account's place and the roster stays.
   const [detailErr, setDetailErr] = useState(null);
+  // The open account's last "Read again from Stripe" result. It is the tab's, so it stays when the
+  // account's re-read fails, and it goes when another account is opened.
+  const [resyncResult, setResyncResult] = useState(null);
   const [reloads, setReloads] = useState(0);
   const [detailReloads, setDetailReloads] = useState(0);
 
   useEffect(() => {
     let current = true;  // a roster answer older than the latest read is dropped
     api.get("/admin/billing/kyc/accounts")
-      .then((r) => { if (current) setRoster(r.data); })
+      .then((r) => { if (current) { setRoster(r.data); setErr(null); } })
       .catch((e) => { if (current) setErr(adminReadError(e, "Could not load the KYC roster.")); });
     return () => { current = false; };
   }, [reloads]);
-
-  // never show one account, or its failure, while the next one loads
-  useEffect(() => { setDetail(null); setDetailErr(null); }, [selected]);
 
   useEffect(() => {
     if (!selected) return undefined;
     let current = true;  // an answer for an account no longer open is dropped
     api.get(`/admin/billing/kyc/accounts/${selected.kind}/${selected.id}`)
-      .then((r) => { if (current) setDetail(r.data); })
-      .catch((e) => { if (current) setDetailErr(adminReadError(e, "Could not load the account.")); });
+      .then((r) => { if (current) { setDetail(r.data); setDetailErr(null); } })
+      // a failed read leaves no older copy of the account showing beside it
+      .catch((e) => { if (current) { setDetail(null); setDetailErr(adminReadError(e, "Could not load the account.")); } });
     return () => { current = false; };
-  }, [selected, reloads, detailReloads]);
+  }, [selected, detailReloads]);
 
-  const readRosterAgain = () => { setErr(null); setRoster(null); setReloads((n) => n + 1); };
+  // never show one account, its failure or its result while the next one loads
+  const open = (account) => { setDetail(null); setDetailErr(null); setResyncResult(null); setSelected(account); };
+  const readRosterAgain = () => { setErr(null); setReloads((n) => n + 1); };
   const readAccountAgain = () => { setDetailErr(null); setDetailReloads((n) => n + 1); };
+  const resynced = (text) => { setResyncResult(text); setReloads((n) => n + 1); setDetailReloads((n) => n + 1); };
 
-  if (err) {
-    return (
-      <div className="text-[13px]">
-        <div className="text-red-700" role="alert" data-testid="admin-billing-kyc-error">{String(err)}</div>
-        <button type="button" onClick={readRosterAgain} data-testid="admin-billing-kyc-retry"
-                className="mt-2 px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px]">
-          Try again
-        </button>
-      </div>
-    );
+  const rosterFailed = err && (
+    <div className="text-[13px] mb-3">
+      <div className="text-red-700" role="alert" data-testid="admin-billing-kyc-error">{String(err)}</div>
+      <button type="button" onClick={readRosterAgain} data-testid="admin-billing-kyc-retry"
+              className="mt-2 px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px]">
+        Try again
+      </button>
+    </div>
+  );
+  // with no roster yet the failure is the whole tab; a failed reload keeps the roster read before
+  if (err && !roster) {
+    return rosterFailed;
   }
   if (!roster) return <div className="text-[13px] text-equinesync-graphite/60">Loading…</div>;
 
   const items = roster.items || [];
+  const openItem = selected ? items.find((it) => it.kind === selected.kind && it.id === selected.id) : null;
+  const openName = (openItem && openItem.full_name) || (selected && selected.id) || "";
   const th = "text-left text-[11px] uppercase tracking-wider text-equinesync-graphite/55 font-medium px-3 py-2";
   const td = "px-3 py-2 text-[13px] text-equinesync-graphite/85 align-top";
 
   return (
     <div data-testid="admin-billing-kyc">
+      {rosterFailed}
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4">
         <div className="text-[12.5px] text-equinesync-graphite/70 mb-3">
           Payout eligibility per provider and trainer account, with the payouts Stripe has reported. A failed first payout is the FD-2026-09-19-01 tripwire.
@@ -646,7 +654,7 @@ function KycPayoutsTab() {
                       data-first-payout-failed={p.first_payout_failed ? "true" : "false"}
                       className={`border-t border-equinesync-graphite/10 ${p.first_payout_failed ? "bg-red-50" : ""}`}>
                     <td className={td}>
-                      <button type="button" className="underline text-left" onClick={() => setSelected({ kind: it.kind, id: it.id })}
+                      <button type="button" className="underline text-left" onClick={() => open({ kind: it.kind, id: it.id })}
                               data-testid={`admin-billing-kyc-open-${it.id}`}>{it.full_name || it.id}</button>
                       <div className="text-[11.5px] text-equinesync-graphite/55">{it.kind}{it.email ? ` · ${it.email}` : ""}</div>
                     </td>
@@ -662,15 +670,23 @@ function KycPayoutsTab() {
           </table>
         </div>
       </div>
+      {selected && resyncResult && (
+        <div className="mb-3 text-[12.5px] text-equinesync-graphite/85" role="status" data-testid="admin-billing-kyc-resync-result">{resyncResult}</div>
+      )}
+      {selected && !detail && !detailErr && (
+        <div className="text-[13px] text-equinesync-graphite/60" data-testid="admin-billing-kyc-detail-loading">Loading {openName}…</div>
+      )}
       {selected && detailErr && (
         <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4" data-testid="admin-billing-kyc-detail-failed">
+          <div className="text-[13.5px] text-equinesync-graphite mb-1">{openName}</div>
           <div className="text-[13px] text-red-700" role="alert" data-testid="admin-billing-kyc-detail-error">{String(detailErr)}</div>
           <div className="mt-2 flex gap-3">
             <button type="button" onClick={readAccountAgain} data-testid="admin-billing-kyc-detail-retry"
                     className="px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px]">
               Try again
             </button>
-            <button type="button" className="text-[12px] underline" onClick={() => setSelected(null)}>Close</button>
+            <button type="button" className="text-[12px] underline" onClick={() => open(null)}
+                    data-testid="admin-billing-kyc-detail-failed-close">Close</button>
           </div>
         </div>
       )}
@@ -681,10 +697,10 @@ function KycPayoutsTab() {
               {detail.full_name || detail.id} · {detail.status}
               {detail.payout_summary?.first_payout_failed && <span className="ml-2 text-red-700" data-testid="admin-billing-kyc-tripwire">first payout failed</span>}
             </div>
-            <button type="button" className="text-[12px] underline" onClick={() => setSelected(null)}>Close</button>
+            <button type="button" className="text-[12px] underline" onClick={() => open(null)}>Close</button>
           </div>
           {detail.resync_enabled && <KycResync key={`${selected.kind}-${selected.id}`} account={selected}
-                                               onDone={() => setReloads((n) => n + 1)} />}
+                                               onStart={() => setResyncResult(null)} onDone={resynced} />}
           <table className="w-full">
             <thead><tr><th className={th}>Payout</th><th className={th}>Status</th><th className={th}>Amount</th><th className={th}>Arrives</th><th className={th}>Destination</th><th className={th}>Failure</th></tr></thead>
             <tbody>
