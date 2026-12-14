@@ -539,14 +539,23 @@ def test_every_entered_ride_has_the_time_the_seeds_list_gave_it_by_import(seeded
     assert others == [], "a ride time is written only by the import"
 
 
+def _taught_on(row):
+    """The day at the barn a lesson row is taught."""
+    return dt.datetime.fromisoformat(str(row["start_time"]).replace("Z", "+00:00")).astimezone(clock.BARN_ZONE).date()
+
+
 def test_no_lesson_and_no_group_lesson_falls_on_a_day_of_the_show(seeded):
     start = seeded.first.show_start
     days = {start + dt.timedelta(days=offset) for offset in range(show.SHOW_DAYS)}
-    taught = {dt.datetime.fromisoformat(str(row["start_time"]).replace("Z", "+00:00")).astimezone(
-        clock.BARN_ZONE).date() for row in seeded.first.lessons}
-    assert taught and not days & taught
+    weekly = {_taught_on(row) for row in seeded.first.lessons if not row.get("group_opening_id")}
+    grouped = {_taught_on(row) for row in seeded.first.lessons if row.get("group_opening_id")}
+    assert weekly and grouped, "weekly lessons and a group date"
+    assert not days & (weekly | grouped), "neither a weekly lesson nor the group date is on a day of the show"
     assert seeded.first.group_weekday not in {day.weekday() for day in days}
-    assert max(taught) < start, "the show comes after the last weekly lesson"
+    # Only the weekly sequence ends before the show. The group date is the app's next date for the opening's
+    # weekday, by the app's own clock (``group._next_date``), not a day counted from the anchor, so it can come
+    # after the show.
+    assert max(weekly) < start, "the show comes after the last weekly lesson"
 
 
 def test_one_trailer_trip_each_way_carries_the_entered_horses(seeded):
