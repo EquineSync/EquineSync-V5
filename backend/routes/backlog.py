@@ -992,14 +992,27 @@ def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[
     }
 
 
+# FF-10-R010: the Health Care Logs stores. A status change or archive names the version the person read, so a
+# change someone else saved in between is shown to them instead of being overwritten.
+CARE_RECORD_VERSION_MODULES = frozenset({"farrier-history", "medication-logs", "injury-tracking"})
+CARE_RECORD_VERSIONS_ENV = "CARE_RECORD_VERSIONS_ENABLED"
+
+
+def _care_record_versions_on() -> bool:
+    import os
+    return str(os.environ.get(CARE_RECORD_VERSIONS_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _versions_required(module_key: str) -> bool:
     """FF-25-R010, behind FACILITY_FEATURES=equipment_versions: an equipment
     edit or archive must name the version it read, so two people changing
     the same item cannot silently overwrite each other."""
     from core import facility_features
     # FF-18-R010, behind FACILITY_FEATURES=locations: stall-map and pasture writes too.
+    # FF-10-R010, behind CARE_RECORD_VERSIONS_ENABLED: farrier, medication-log and injury writes too.
     return ((module_key == "equipment" and facility_features.enabled("equipment_versions"))
-            or (module_key in {"stall-map", "pasture-schedule"} and facility_features.enabled("locations")))
+            or (module_key in {"stall-map", "pasture-schedule"} and facility_features.enabled("locations"))
+            or (module_key in CARE_RECORD_VERSION_MODULES and _care_record_versions_on()))
 
 
 # The workspace editor's pages whose save reads only, until it marks request.state.editor_write_started: every step of
@@ -1130,11 +1143,11 @@ def _dose_correction(module_key: str, existing: Dict[str, Any], data: Dict[str, 
     return {}
 
 
-def _expected_record_version(module_key: str, request: Request, existing: Dict[str, Any]) -> Optional[str]:
+async def _expected_record_version(db, user, module_key: str, request: Request, existing: Dict[str, Any]) -> Optional[str]:
     from core import onboarding_commands as commands
     expected = getattr(request.state, "editor_record_version", None)
     if _versions_required(module_key):
-        # Only an equipment write with the switch on reads If-Match: the bare
+        # Only a write to a versioned module with its switch on reads If-Match: the bare
         # version, or a quoted / weak ETag form of it.
         raw = (request.headers.get("if-match") or "").strip()
         if raw.startswith("W/"):
@@ -1144,6 +1157,12 @@ def _expected_record_version(module_key: str, request: Request, existing: Dict[s
             raise HTTPException(428, {"code": "record_version_required",
                                       "message": "Name the version you read (If-Match) before changing this item."})
         if commands.version(existing) != expected:
+            if module_key in CARE_RECORD_VERSION_MODULES:
+                # The conflict includes the stored record. Check the current read scope before returning it.
+                mod = _module_for(module_key)
+                _require_module_permission(user, mod)
+                barn_scope.require_barn_staff(user, "Permission denied")
+                await module_reach.require_reach(db, user, mod, existing["barn_id"], existing)
             raise HTTPException(409, {"code": "record_changed", "message": "This item changed. Review the current record.",
                                       "current": {**_clean_doc(existing), "record_version": commands.version(existing)}})
     return expected
@@ -2279,7 +2298,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             existing = None
         if not existing or existing.get("archived_at"):
             raise HTTPException(404, "Current record not found")
-        expected = _expected_record_version(module_key, request, existing)
+        expected = await _expected_record_version(db, user, module_key, request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
         financial_automation = module_key == automation_access.MODULE and automation_access.require_write(
@@ -2430,7 +2449,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 _expense_corrections_on() or expense_corrections.carries_state(existing)):
             raise HTTPException(404, "Current record not found")
         expense_corrections.require_seen_version(existing, body.seen_updated_at)
-        expected = _expected_record_version("expenses", request, existing)
+        expected = await _expected_record_version(db, user, "expenses", request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
         fields = expense_corrections.review_fields(existing, user, now=_now_iso())
@@ -2456,7 +2475,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             existing = None
         if not existing or existing.get("archived_at"):
             raise HTTPException(404, "Current record not found")
-        expected = _expected_record_version(module_key, request, existing)
+        expected = await _expected_record_version(db, user, module_key, request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
         # #1780: the delegator's reach too, for every horse the record may be about

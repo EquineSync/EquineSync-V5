@@ -15,6 +15,12 @@ STORES = {
     "farrier-history": ("farrier_history",
                         {"horse_name": "Comet", "farrier_name": "Sam", "status": "scheduled"},
                         {"notes": "Pulled a front shoe"}, {"status": "complete"}),
+    "medication-logs": ("medication_administration_logs",
+                        {"horse_name": "Comet", "medication_name": "Bute", "dosage": "1 g", "status": "scheduled"},
+                        {"dosage": "2 g"}, {"notes": "Given with feed"}),
+    "injury-tracking": ("injury_lameness_cases",
+                        {"horse_name": "Comet", "case_title": "Left fore heat", "status": "open"},
+                        {"severity": "moderate"}, {"status": "resolved"}),
 }
 
 
@@ -37,6 +43,17 @@ def db(isolated_app_database):
 
 def _listed(client, key):
     return client.get(f"/api/feature-modules/{key}", headers=h()).json()["records"][0]
+
+
+@pytest.mark.parametrize("key", sorted(STORES))
+def test_without_the_switch_writes_are_unchanged(client, db, monkeypatch, key):
+    monkeypatch.delenv(ENV, raising=False)
+    collection, _data, _other, mine = STORES[key]
+    assert "record_version" not in _listed(client, key)
+    assert client.patch(f"/api/feature-modules/{key}/records/rec-{key}", headers=h(),
+                        json={"data": mine}).status_code == 200
+    assert client.delete(f"/api/feature-modules/{key}/records/rec-{key}", headers=h()).status_code == 200
+    assert db[collection].find_one({"id": f"rec-{key}"})["archived_at"]
 
 
 @pytest.mark.parametrize("key", sorted(STORES))
@@ -65,3 +82,40 @@ def test_with_the_switch_a_change_saved_in_between_is_shown_not_overwritten(clie
     assert client.delete(url, headers=h(**{"If-Match": seen})).status_code == 409
     assert client.delete(url, headers=h(**{"If-Match": f'"{latest}"'})).status_code == 200
     assert db[collection].find_one({"id": f"rec-{key}"})["archived_at"]
+
+
+def test_the_care_switch_leaves_other_modules_alone(client, db, monkeypatch):
+    monkeypatch.setenv(ENV, "true")
+    monkeypatch.delenv("FACILITY_FEATURES", raising=False)
+    db.equipment_items.insert_one({"id": "eq1", "barn_id": BARN, "data": {"name": "Saddle", "condition": "good"},
+                                   "created_at": "2026-11-01T00:00:00+00:00", "updated_at": "2026-11-01T00:00:00+00:00"})
+    assert client.patch("/api/feature-modules/equipment/records/eq1", headers=h(),
+                        json={"data": {"condition": "repair"}}).status_code == 200
+    assert "record_version" not in client.get("/api/feature-modules/equipment", headers=h()).json()["records"][0]
+
+
+@pytest.mark.parametrize("value,on", [("1", True), ("on", True), (" YES ", True), ("false", False), ("", False)])
+def test_switch_values(monkeypatch, value, on):
+    from routes import backlog
+    monkeypatch.setenv(ENV, value)
+    assert backlog._care_record_versions_on() is on
+    assert backlog._versions_required("medication-logs") is on
+
+
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+def test_stale_health_write_requires_current_reach_before_returning_record(client, db, monkeypatch, method):
+    from core import module_reach
+
+    monkeypatch.setenv(ENV, "true")
+
+    async def refused(*args, **kwargs):
+        raise module_reach.ReachRefused("Permission denied")
+
+    monkeypatch.setattr(module_reach, "require_reach", refused)
+    url = "/api/feature-modules/farrier-history/records/rec-farrier-history"
+    body = {"data": {"status": "complete"}} if method == "PATCH" else None
+    answer = client.request(method, url, headers=h(**{"If-Match": "outdated"}), json=body)
+    assert answer.status_code == 403
+    assert answer.json() == {"detail": "Permission denied"}
+    row = db.farrier_history.find_one({"id": "rec-farrier-history"})
+    assert row["data"]["status"] == "scheduled" and "archived_at" not in row
