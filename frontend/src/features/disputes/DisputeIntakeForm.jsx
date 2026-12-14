@@ -21,6 +21,9 @@ const AMOUNT_WORDS = "A disputed amount is a number above zero and at most the l
 // neither says whether the case was saved. A 5xx with the server's own sentence is shown in those words.
 const NO_ANSWER = "The answer did not arrive";
 const ERROR_BACK = "An error came back";
+// The same attempt sent again after one of its tries went unanswered, and refused with no sentence of the app's (a
+// gateway's 429 page): that try saved nothing, but the unanswered one may have saved the case.
+const REFUSED_AFTER = "It was refused with no reason given, and an earlier try of this form went unanswered";
 const checking = (first) => `${first}. Reading your disputes again...`;
 const notKnown = (first, read) => (read
   ? `${first}, so it is not known whether the case was saved. Your disputes were read again: if it was saved, it is listed under Disputes below. Sending or saving this form again unchanged never makes a second case.`
@@ -33,13 +36,14 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
   const [summary, setSummary] = useState("");
   const [links, setLinks] = useState([]);
   const [busy, setBusy] = useState(false);
-  // Words, or for an answer that did not arrive { first, since, checking }: which first sentence, the count of reads
-  // (of the list or of one case) sent when it failed to arrive (disputes.stamp), and whether the form's own read is
-  // still out. Its words are made as the form draws, from whether a list read sent since then is in place: so a
+  // Words, or, when it is not known whether the case was saved, { first, since, checking }: which first sentence, the
+  // count of reads (of the list or of one case) sent when that answer came (disputes.stamp), and whether the form's
+  // own read is still out. Its words are made as the form draws, from whether a list read sent since then is in place: so a
   // notice that said the disputes could not be read again says they were once a later Try again has read them.
   const [notice, setNotice] = useState(null);
   const gate = useRef(false);
-  const attempt = useRef({ key: null, id: null });
+  // The attempt: its form, its operation_id, and whether one of its tries went unanswered.
+  const attempt = useRef({ key: null, id: null, unanswered: false });
 
   const items = Array.isArray(invoice.items) ? invoice.items : [];
   const lineKind = LINE_KINDS.includes(kind);
@@ -70,21 +74,24 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
       links: cleanLinks(links),
     };
     const key = JSON.stringify(body);   // not `draft`: a lost draft followed by a send is the same attempt
-    if (attempt.current.key !== key) attempt.current = { key, id: newOperationId() };
+    if (attempt.current.key !== key) attempt.current = { key, id: newOperationId(), unanswered: false };
     gate.current = true;
     const current = disputes.capture();
     setBusy(true); setNotice(null);
     try {
       const { data } = await api.post(ROUTE, { ...body, draft, operation_id: attempt.current.id }, disputes.requestConfig);
       if (!current()) return;
-      attempt.current = { key: null, id: null };
+      attempt.current = { key: null, id: null, unanswered: false };
       disputes.replace(data);
       onDone(data);
     } catch (error) {
       if (!current()) return;
-      if (!error?.response || errorInPlaceOfAnswer(error)) {
-        // The case may have been saved: read the list again before another send is offered, and say so.
-        const first = error?.response ? ERROR_BACK : NO_ANSWER;
+      const unanswered = !error?.response || errorInPlaceOfAnswer(error);
+      if (unanswered) attempt.current.unanswered = true;
+      if (unanswered || (attempt.current.unanswered && refusal(error, null) === null)) {
+        // The case may have been saved: read the list again before another send is offered, and say so. A refusal
+        // with no sentence is never "Nothing was sent" once a try of this attempt went unanswered.
+        const first = !unanswered ? REFUSED_AFTER : error?.response ? ERROR_BACK : NO_ANSWER;
         const since = disputes.stamp();
         setNotice({ first, since, checking: true });
         await disputes.load();
