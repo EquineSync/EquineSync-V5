@@ -858,7 +858,7 @@ def test_the_list_is_newest_end_first_and_pages_by_end_and_id(on_mongo):
         order = ["comp_b-d", "comp_b-cancelled", "comp_b-b", "comp_b-a", "comp_b-c", "comp_b-past"]
         assert [item["id"] for item in everything["items"]] == order and everything["next_cursor"] is None
         pages, cursor = [], None
-        while True:
+        for _ in range(len(order)):   # at most a page per item: a cursor that repeats a page fails here, never hangs
             params = {"limit": 2, **({"cursor": cursor} if cursor else {})}
             page = (await api.get(GRANT, params=params)).json()
             pages.append([item["id"] for item in page["items"]])
