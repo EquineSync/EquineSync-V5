@@ -505,6 +505,28 @@ def test_an_upload_without_the_no_person_statement_is_refused(client, isolated_a
     assert _media(db) == [] and store.uploads == []
 
 
+MISSHAPEN = {
+    "an extra key": {"no_person": True}, "no statement": {"statement_key": None}, "a statement that is a number": {"statement_key": 7},
+    "a width of 0": {"display": {**BODY["display"], "width": 0}}, "a copy that is a sentence": {"display": "a photo"},
+}
+
+
+@pytest.mark.parametrize("uid", ["er_groom", "er_outsider", "er_manager"])
+def test_the_rule_answers_before_the_body_is_read(client, isolated_app_database, store, uid):
+    """As PATCH: someone it refuses gets its answer whatever the body says; only someone it lets through hears about
+    the body, and then nothing is written."""
+    db = isolated_app_database
+    _seed(db, client)
+    edited = _edit(client, uid)
+    for name, over in MISSHAPEN.items():
+        started = _intent(client, uid, **over)
+        if edited.status_code == 200:
+            assert started.status_code == 422, (name, started.text)
+        else:
+            assert _answer(started) == _answer(edited), (name, started.text)
+    assert _media(db) == [] and store.uploads == []
+
+
 def test_the_statement_is_one_constant_and_the_row_keeps_which_wording_was_agreed(client, isolated_app_database, store):
     db = isolated_app_database
     _seed(db, client)
@@ -533,13 +555,40 @@ def test_no_seed_names_the_photo_collection_or_its_modules():
             assert name not in text, f"{path.relative_to(ROOT)} names {name}"
 
 
+# Scripts that delete horse rows through a collection name they loop over, without purge_subject. With the switch on,
+# a photo on a horse one of them deletes would stay current and its objects would stay in the store; archiving those
+# rows here is required before the switch goes on.
+DELETES_HORSES_WITHOUT_PURGE = {
+    "backend/seed_data.py", "backend/scripts/sample_barn/teardown.py", "backend/scripts/seed_demo_account.py",
+    "backend/scripts/apg_p01a_staging_specimens.py",
+}
+# Modules that name "horses" and delete through a subscripted handle, but only ever of their own collection.
+DELETES_ONLY_OTHER_COLLECTIONS = {
+    "backend/core/account_lifecycle.py": "connection candidates and the personal list steps' collections",
+    "backend/core/care_note_review.py": "REVIEWS (care_legacy_note_reviews)",
+    "backend/core/facility_maintenance.py": "RESPONSIBILITIES (maintenance_routes)",
+    "backend/core/quick_add_commands.py": "COLLECTION (quick_add_command_receipts)",
+    "backend/core/setup_step_assignments.py": "COLLECTION (setup_step_assignments)",
+}
+
+
 def test_no_code_deletes_a_horse_without_archiving_its_photo_first():
-    # Whatever the database handle is called.
-    deletes = re.compile(r"""(?:\.horses|\[\s*["']horses["']\s*\])\s*\.\s*(?:delete_one|delete_many|find_one_and_delete)""")
+    # A delete on the horses collection by name, whatever the handle is called; and a delete through a subscripted
+    # handle in a module that names "horses", which may be a loop over collection names. Each of the latter is read
+    # and listed above, so a new one fails here until someone has looked at it.
+    direct = re.compile(r"""(?:\.horses|\[\s*["']horses["']\s*\])\s*\.\s*(?:delete_one|delete_many|find_one_and_delete)""")
+    named = re.compile(r"""["']horses["']""")
+    by_handle = re.compile(r"""\]\s*\.\s*(?:delete_one|delete_many|find_one_and_delete)\b""")
+    flagged = set()
     for path in _backend_sources():
         text = path.read_text(encoding="utf-8", errors="ignore")
-        if deletes.search(text):
-            assert "purge_subject" in text, f"{path.relative_to(ROOT)} deletes horses without media_attachments.purge_subject"
+        if "purge_subject" in text:
+            continue
+        where = path.relative_to(ROOT).as_posix()
+        assert not direct.search(text), f"{where} deletes horses without media_attachments.purge_subject"
+        if named.search(text) and by_handle.search(text):
+            flagged.add(where)
+    assert flagged == DELETES_HORSES_WITHOUT_PURGE | set(DELETES_ONLY_OTHER_COLLECTIONS), sorted(flagged)
 
 
 def test_the_browsers_photo_limits_match_the_server():
