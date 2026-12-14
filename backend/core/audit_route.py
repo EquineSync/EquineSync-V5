@@ -24,9 +24,10 @@ Founder-classified fail-closed reads in ``audit_policy.GENERIC_ACCESS_ROWS``
 get their **acknowledged access row**.
 Once the handler has produced a success response and before anything is sent,
 ``admin.read.access`` (the route template, the path ids, the query keys and
-how many there were; no query values, no record content; filed with the
-platform, not in the acting administrator's barn; its resource named by
-``_RESOURCE_TYPES``, or for the four admin editor sources by ``_QUERY_RESOURCES``)
+how many there were; no record content; filed with the platform, not in the
+acting administrator's barn; its resource named by ``_RESOURCE_TYPES``, for the
+KYC account by ``_KIND_RESOURCES``, or by the one query value ``_QUERY_RESOURCES``
+names for a few routes, kept only as the resource id: no other query value is kept)
 is written with ``audit.record_required``; a store
 that does not acknowledge raises ``AuditUnavailable`` (503) and the response
 is discarded, so nothing is disclosed without its row. A D-08a routine read
@@ -62,20 +63,35 @@ _RESOURCE_TYPES = {
     "admin_ref": "subscription_ref",
     "ticket_ref": "support_ticket_ref",
     "audit_ref": "audit_log_ref",
+    "operation_id": "billing_operation",
+    "practice_id": "practice",
 }
 
 
-# G1b: the four admin editor sources name their record by a query value, not a path parameter, so
-# the table above cannot label their rows. A fail-closed read that cannot say whose record was
-# opened is no record of it. This table is closed and keyed by method and exact route template,
-# never by anything the request says: it names the one query key whose value a row may keep, and
-# that value's type. The value is cut to 64 characters, as a path id is, and kept only as the
-# row's resource_id; no other query value is kept, for these routes or any other.
+# G1c: the KYC account read names its record by two path parameters: `kind` says which collection
+# `account_id` is an id in. The row takes the type the path table gives that collection's own id
+# (a provider's users.id is a user, a provider_practices.id is a practice), so it joins with the rows
+# that name the same record by path. This table is closed and keyed by method, exact route template
+# and the `kind` value; it names the parameter whose value is the id. Any other `kind` labels nothing.
+_KIND_RESOURCES = {
+    ("GET", "/api/admin/billing/kyc/accounts/{kind}/{account_id}", "individual"): ("account_id", "user"),
+    ("GET", "/api/admin/billing/kyc/accounts/{kind}/{account_id}", "practice"): ("account_id", "practice"),
+}
+
+
+# G1b, G1c: a few reads name their record by a query value, not a path parameter, so the path
+# table cannot label their rows. A fail-closed read that cannot say whose record was opened is no
+# record of it. This table is closed and keyed by method and exact route template, never by
+# anything the request says: it names the one query key whose value a row may keep, and that
+# value's type. The value is cut to 64 characters, as a path id is, and kept only as the row's
+# resource_id. This table is the only way a query value enters an access row: every other query
+# value, on these routes and every other, is kept as its key alone.
 _QUERY_RESOURCES = {
     ("GET", "/api/editor-sources/admin_facility_editor"): ("subject_id", "barn"),
     ("GET", "/api/editor-sources/admin_facility_status_editor"): ("subject_id", "barn"),
     ("GET", "/api/editor-sources/admin_support_editor"): ("subject_id", "support_ticket_ref"),
     ("GET", "/api/editor-sources/admin_user_action_editor"): ("subject_id", "user"),
+    ("GET", "/api/admin/billing/barn-platform-fee/revenue"): ("barn_id", "barn"),
 }
 
 
@@ -88,6 +104,18 @@ def _resource(params: dict) -> tuple:
         if kind:
             return kind, value
     return None, None
+
+
+def _kind_resource(method: str, template: str, params: dict) -> tuple:
+    """(resource_type, resource_id) for a route ``_KIND_RESOURCES`` names, by its ``kind`` path value;
+    (None, None) for any other route or kind, or when the named id is absent or empty. ``params`` are
+    the row's own path params, already cut to 64 characters."""
+    named = _KIND_RESOURCES.get((method.upper(), template, params.get("kind")))
+    if not named:
+        return None, None
+    key, kind = named
+    value = params.get(key) or ""
+    return (kind, value) if value else (None, None)
 
 
 def _query_resource(method: str, template: str, query_params) -> tuple:
@@ -105,6 +133,8 @@ async def _access_row(request: Request, template: str, *, required: bool) -> Non
     user = getattr(request.state, "user", None)
     params = {k: str(v)[:_ID_MAX] for k, v in (request.path_params or {}).items()}
     resource_type, resource_id = _resource(params)
+    if resource_type is None:
+        resource_type, resource_id = _kind_resource(request.method, template, params)
     if resource_type is None:
         resource_type, resource_id = _query_resource(request.method, template, request.query_params)
     write = audit.record_required if required else audit.record
