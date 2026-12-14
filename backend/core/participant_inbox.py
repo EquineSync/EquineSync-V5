@@ -316,12 +316,22 @@ def register_read_routes(router, db, get_current_user):
         if cursor:
             previous = decode_cursor(user, context, cursor)
             query = {'$and': [query, {'$or': [{'created_at': {'$lt': previous['at']}}, {'created_at': previous['at'], 'id': {'$lt': previous['id']}}]}]}
+        # Unread: when this list was read, for Mark all as read; then the reader's mark, read once. After a mark, only the
+        # conversations it may leave open are read, so a long history all marked reads as nothing unread.
+        as_of = message_unread.read_time() if unread else None
+        mark = await message_unread.read_mark(db, context['barn_id'], user['id']) if unread else None
+        if mark is not None:
+            after = await message_unread.conversations_after(db, context['barn_id'], user['id'], mark)
+            if after is not None:
+                query = {'$and': [query, {'id': {'$in': after}}]}
         rows = await db.messages.find(query, {'_id': 0}).sort([('created_at', -1), ('id', -1)]).to_list(101)
+        # Unread: a conversation with nothing unread in what it shows is skipped before the cost of projecting it. The
+        # whole page is decided at once (its replies, then the opened record), not per conversation.
+        unread_roots = await message_unread.unread_conversations(db, context['barn_id'], user['id'], rows[:100], mark) if unread else None
         scanned, items = [], []
         for row in rows[:100]:
             scanned.append(row)
-            # Unread: a conversation with nothing unread in what it shows is skipped before the cost of projecting it.
-            if unread and not await message_unread.thread_unread(db, context['barn_id'], user['id'], row):
+            if unread and row.get('id') not in unread_roots:
                 continue
             try:
                 item = await project(db, user, context, row)
@@ -339,7 +349,10 @@ def register_read_routes(router, db, get_current_user):
         state = 'loaded' if items else 'partial_page' if next_cursor else 'empty'
         if await current_context(db, user) != context:
             deny(403)
-        return JSONResponse({'scope': 'ordinary_addressed', 'state': state, 'items': items, 'next_cursor': next_cursor}, headers=PRIVATE_HEADERS)
+        body = {'scope': 'ordinary_addressed', 'state': state, 'items': items, 'next_cursor': next_cursor}
+        if unread:
+            body['unread_as_of'] = as_of
+        return JSONResponse(body, headers=PRIVATE_HEADERS)
 
     # Query alias transports opaque legacy ids containing slashes unchanged.
     # Both routes share the exact same current-authority resolver.
