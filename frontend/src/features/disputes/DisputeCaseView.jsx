@@ -447,16 +447,19 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
   const step = disputes.steps?.[row.id] || {};
   const busy = Boolean(step.busy);
   const notice = step.notice || null;
-  // When a read closes the open form (above) with typed text in it, the case says so, once, naming the form: what was
-  // typed went with it (useDisputes.formClosed). A read that is not a step's own: a step's own answer or re-read that
-  // closes its form is followed by that step's notice (useDisputes.settle), which takes the place of these words.
+  // When the open form (above) is closed by a higher version with typed text in it, the case says so, once, naming the
+  // form, after its notice: what was typed went with it (useDisputes.formClosed). Only the form's own step, when it
+  // answers, closes the form itself (run's setForm), and then nothing more is said than its answer. Any other step's
+  // answer, and any read, closes it through the version. Nothing is said while a step on this case is out (busy):
+  // settle puts that step's notice in place when it answers, and the words follow it, saying what was sent from the
+  // form may have been recorded if run marked its send unanswered.
   const { formClosed } = disputes;
   const told = useRef(null);
   useEffect(() => {
-    if (!opened || opened.version >= row.version || told.current === opened) return;
+    if (busy || !opened || opened.version >= row.version || told.current === opened) return;
     told.current = opened;
     if (opened.typed) formClosed(row.id, closedWords(opened));
-  }, [opened, row.version, row.id, formClosed]);
+  }, [busy, opened, row.version, row.id, formClosed]);
   // A notice that waits for a read (onceRead: an answer that was lost or refused 404 or 409, and a re-read that failed
   // too) holds every step on this case: nothing can be sent until the case has been read again, by "Read the case
   // again" (useDisputes.refresh) or a later list read (useDisputes.load), sent after the notice's stamp. Either puts
@@ -488,12 +491,15 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
   const run = async (path, body) => {
     if (held || !disputes.claim(row.id)) return false;
     const current = disputes.capture();
+    // The open form's own send: a form's step sends a body, a step with no form sends none. Only that step closes the
+    // open form itself, so nothing is said of what was typed in it; any other step leaves it to its version (above).
+    const fromForm = body !== undefined;
     let said = null;
     try {
       const { data } = await api.post(`${ROUTE}/${row.id}/${path}`, body, disputes.requestConfig);
       if (!current()) return false;
       disputes.replace(data);
-      setForm(null);
+      if (fromForm) setForm(null);
       said = { ok: true, text: (DONE[path] || (() => "Recorded."))(data || {}) };
       return true;
     } catch (error) {
@@ -509,14 +515,16 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
         const since = disputes.stamp();
         const fresh = await disputes.refresh(row.id);
         if (current() && fresh !== GONE) {
-          // What was typed stays in its open form unless the case is known to have moved: a 409 says so, and so does
-          // a read that brings a higher version, since every write raises it (the step's own, when its answer was
-          // lost, or someone else's). The same version means this step had not been recorded when the case was read;
-          // a write still under way could be recorded after that, so the notice says to check the case first.
-          if (status === 409 || (fresh && fresh.version > row.version)) setForm(null);
-          // A send from the open form (the steps with no form send no body) whose answer did not say whether it was
-          // recorded, and the form stays open: if a read closes it later, the case says what was sent may have been.
-          else if (!refusedHere && body !== undefined) setOpened((was) => was && { ...was, unanswered: true });
+          // What was typed stays in its form unless the case is known to have moved: a 409 says so, and so does a read
+          // that brings a higher version, since every write raises it (the step's own, when its answer was lost, or
+          // someone else's). The same version means this step had not been recorded when the case was read; a write
+          // still under way could be recorded after that, so the notice says to check the case first.
+          if (fromForm) {
+            if (status === 409 || (fresh && fresh.version > row.version)) setForm(null);
+            // Its answer did not say whether it was recorded: the form is marked, still open or already closed by a
+            // read that landed while the send was out, so the words that follow (above) say it may have been.
+            else if (!refusedHere) setOpened((was) => was && { ...was, unanswered: true });
+          }
           const first = status === 409 ? refusal(error, "The case changed.")
             : status === 404 ? sentence(refusal(error, "The case was not found."))
               : error?.response ? ERRORED : UNKNOWN;
