@@ -408,6 +408,23 @@ describe("a read that closes a form with typed text in it says so", () => {
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
+  // A step with no form sends no body: its lost answer says nothing about the evidence typed while it was out.
+  test("evidence typed, then a Withdraw whose answer was lost: the evidence was never sent, so the words say it was not recorded", async () => {
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await openCase(RECEIVED);
+    fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-1"));
+    fireEvent.change(evidenceNote(), { target: { value: "The visit log shows no vaccine" } });
+    fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-1"));
+    fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-1-confirm"));
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+    expect(evidenceNote()).toHaveValue("The visit log shows no vaccine");
+    caseAnswer = () => Promise.resolve({ data: WITH_EVIDENCE });
+    fireEvent.click(readAgain());
+    await waitFor(() => expect(notice()).toBe(`${UNKNOWN} ${READ_CHECK} ${CLOSED("evidence")}`));
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
   test("a form typed in and then cleared, closed by the same read: nothing more is said", async () => {
     await heldByWithdraw();
     fireEvent.change(evidenceNote(), { target: { value: "Draft" } });
