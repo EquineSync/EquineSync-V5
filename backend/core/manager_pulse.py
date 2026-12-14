@@ -21,6 +21,11 @@ Each item keeps four things apart (FF-29-AC005), each read from the record that 
 It only reads. backend/routes/pulse.py and Care's files are unchanged, and Need help is reported as it is, never
 switched on. FD-27: a horse whose owner removed the reader is left out of every source. Owner requests are listed only
 for those who can open them (GET /horse-ledger/{id}/owner-service-requests: admin and barn manager).
+
+A horse that moved to another barn (core/horse_moves; the lead, #1701 comment 7667143793) leaves its rows here, under
+this barn's barn_id. Its care alerts and owner requests can't be opened or settled from this barn (the horse is read
+within the reader's barn), so they are left out and counted (``moved_away``). Its misses stay, as Today lists them and
+this barn can acknowledge them. Horses are named only within this barn: one now elsewhere is MOVED_NAME.
 """
 from __future__ import annotations
 
@@ -38,6 +43,7 @@ ALERT_TYPES = {"feed": "Feed", "hay": "Hay", "hay_net": "Hay net", "water": "Wat
                "general": "General"}   # frontend/src/pages/CareLedgerTab.jsx ALERT_TYPE_LABELS
 REQUEST_TYPES = {"question": "Question", "care_follow_up": "Care follow-up",
                  "appointment_request": "Appointment request", "other": "Other request"}
+MOVED_NAME = "A horse that moved to another barn"
 
 
 def enabled() -> bool:
@@ -66,19 +72,45 @@ async def _names(db, collection: str, ids: Iterable[Any], field: str) -> Dict[st
     return {r["id"]: r.get(field) for r in rows if r.get(field)}
 
 
+async def _horse_names(db, barn_id: str, ids: Iterable[Any]) -> Dict[str, str]:
+    """This barn's horses by name. One on file in another barn is MOVED_NAME: its name there isn't this barn's."""
+    wanted = sorted({str(i) for i in ids if i})
+    if not wanted:
+        return {}
+    rows = await db.horses.find({"id": {"$in": wanted}}, {"_id": 0, "id": 1, "barn_id": 1, "name": 1}).to_list(len(wanted))
+    return {r["id"]: (r.get("name") if r.get("barn_id") == barn_id else MOVED_NAME) for r in rows
+            if r.get("barn_id") != barn_id or r.get("name")}
+
+
+async def _moved_away(db, collection: str, query: Dict[str, Any], barn_id: str) -> List[str]:
+    """The horses of ``query``'s rows that are on file in another barn now."""
+    horse_ids = sorted({str(i) for i in await db[collection].distinct("horse_id", query) if i})
+    if not horse_ids:
+        return []
+    rows = await db.horses.find({"id": {"$in": horse_ids}, "barn_id": {"$ne": barn_id}}, {"_id": 0, "id": 1}
+                                ).to_list(len(horse_ids))
+    return sorted(r["id"] for r in rows if r.get("id"))
+
+
+async def _leave_out_moved(db, collection: str, query: Dict[str, Any], barn_id: str, fenced: List[str]) -> int:
+    """Narrow ``query`` (already fenced) to horses still in this barn; how many of its rows that leaves out."""
+    gone = await _moved_away(db, collection, query, barn_id)
+    if not gone:
+        return 0
+    moved = await db[collection].count_documents({**query, "horse_id": {"$in": gone}})
+    query["horse_id"] = {"$nin": sorted({*fenced, *gone})}
+    return moved
+
+
 async def _misses_acknowledged_recently(db, barn_id: str, fenced: List[str]) -> List[Dict[str, Any]]:
-    """Misses acknowledged within ACKNOWLEDGED_DAYS, with list_misses' FD-27 clause and horse names."""
+    """Misses acknowledged within ACKNOWLEDGED_DAYS, with list_misses' FD-27 clause (named in _missed_care)."""
     since = (datetime.now(timezone.utc) - timedelta(days=ACKNOWLEDGED_DAYS)).isoformat()
     query: Dict[str, Any] = {"barn_id": barn_id, "acknowledged_at": {"$gte": since}}
     if fenced:
         query["horse_ids"] = {"$nin": fenced}
     fields = {"_id": 0, **{f: 1 for f in ("id", "task_id", "task_title", "category", "horse_ids", "missed_at",
                                             "acknowledged_at", "acknowledged_by_name", "reason", "action_taken")}}
-    rows = await db.care_misses.find(query, fields).sort("acknowledged_at", -1).to_list(ACKNOWLEDGED_READ + 1)
-    names = await _names(db, "horses", (h for r in rows for h in (r.get("horse_ids") or [])), "name")
-    for r in rows:
-        r["horse_names"] = [names.get(h) or h for h in (r.get("horse_ids") or [])]
-    return rows
+    return await db.care_misses.find(query, fields).sort("acknowledged_at", -1).to_list(ACKNOWLEDGED_READ + 1)
 
 
 async def _missed_care(db, user: Dict[str, Any], barn_id: str, fenced: List[str]) -> Dict[str, Any]:
@@ -101,6 +133,10 @@ async def _missed_care(db, user: Dict[str, Any], barn_id: str, fenced: List[str]
                   key=lambda r: str(r.get("missed_at") or ""), reverse=True)
     more = len(keep) > LIMIT or len(unacknowledged) > LIMIT or len(acknowledged) > ACKNOWLEDGED_READ
     keep = keep[:LIMIT]
+    # Named here, within this barn (care_lifecycle.list_misses names a horse wherever it is now).
+    names = await _horse_names(db, barn_id, (h for r in keep for h in (r.get("horse_ids") or [])))
+    for r in keep:
+        r["horse_names"] = [names.get(h) or h for h in (r.get("horse_ids") or [])]
     notices = await db.notifications.find(
         {"user_id": user.get("id"), "event_type": "care.missed",
          "$or": [{"event_id": {"$in": [r["id"] for r in keep]}},
@@ -138,10 +174,11 @@ async def _care_alerts(db, barn_id: str, fenced: List[str]) -> Dict[str, Any]:
     query: Dict[str, Any] = {"barn_id": barn_id, "status": {"$in": ["open", "acknowledged"]}}
     if fenced:
         query["horse_id"] = {"$nin": fenced}
+    moved = await _leave_out_moved(db, "horse_ledger_alerts", query, barn_id, fenced)
     rows = await db.horse_ledger_alerts.find(query, {"_id": 0}).sort(
         [("severity_rank", -1), ("first_seen_at", -1)]).to_list(LIMIT + 1)
     more, rows = len(rows) > LIMIT, rows[:LIMIT]
-    horses = await _names(db, "horses", (r.get("horse_id") for r in rows), "name")
+    horses = await _horse_names(db, barn_id, (r.get("horse_id") for r in rows))
     people = await _names(db, "users", (r.get("acknowledged_by_user_id") for r in rows), "full_name")
     items = []
     for r in rows:
@@ -154,18 +191,19 @@ async def _care_alerts(db, barn_id: str, fenced: List[str]) -> Dict[str, Any]:
                       "since": r.get("first_seen_at"), "link": f"/horses/{r.get('horse_id')}?tab=care",
                       "status": r.get("status"), "notice": "not_sent", "acknowledged": acknowledged, "responded": None,
                       "work": "open"})
-    return _source("care_alerts", "Care alerts", None, items, more)
+    return {**_source("care_alerts", "Care alerts", None, items, more), "moved_away": moved}
 
 
 async def _owner_requests(db, barn_id: str, fenced: List[str]) -> Dict[str, Any]:
     query: Dict[str, Any] = {"barn_id": barn_id, "source": "owner_care_ledger", "status": {"$in": ["new", "in_progress"]}}
     if fenced:
         query["horse_id"] = {"$nin": fenced}
+    moved = await _leave_out_moved(db, "service_requests", query, barn_id, fenced)
     rows = await db.service_requests.find(query, {"_id": 0, "staff_note": 1, "id": 1, "horse_id": 1, "status": 1,
                                                   "request_type": 1, "created_at": 1, "updated_at": 1}
                                           ).sort("created_at", -1).to_list(LIMIT + 1)
     more, rows = len(rows) > LIMIT, rows[:LIMIT]
-    horses = await _names(db, "horses", (r.get("horse_id") for r in rows), "name")
+    horses = await _horse_names(db, barn_id, (r.get("horse_id") for r in rows))
     items = []
     for r in rows:
         responded = None
@@ -178,7 +216,7 @@ async def _owner_requests(db, barn_id: str, fenced: List[str]) -> Dict[str, Any]
                       "horses": [horses.get(r.get("horse_id")) or "A horse"], "since": r.get("created_at"),
                       "link": f"/horses/{r.get('horse_id')}?tab=care", "status": r.get("status"),
                       "notice": "not_sent", "acknowledged": None, "responded": responded, "work": "open"})
-    return _source("owner_requests", "Owner requests", None, items, more)
+    return {**_source("owner_requests", "Owner requests", None, items, more), "moved_away": moved}
 
 
 async def _need_help(db, barn_id: str) -> Dict[str, Any]:

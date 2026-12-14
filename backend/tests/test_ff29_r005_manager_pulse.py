@@ -367,6 +367,11 @@ def test_a_horse_whose_owner_removed_the_reader_is_left_out_of_every_source(clie
     for horse in ("h_open", "h_fenced"):
         alert(db, f"hla_{horse}", horse, "open")
         owner_request(db, f"osr_{horse}", horse, "new")
+    # Not yet acknowledged, the fenced horse's miss is left out by the unacknowledged read's own fence (the lead, #1701
+    # comment 7667143793: read only after acknowledging, dropping that fence changed nothing).
+    unacknowledged = pulse(client, "mgr_removed")
+    assert [i["title"] for i in source(unacknowledged, "missed_care")["items"]] == ["Open hay"]
+    assert "h_fenced" not in json.dumps(unacknowledged) and "Birch" not in json.dumps(unacknowledged)
     # Acknowledged, a miss on the fenced horse is still left out (the acknowledged read keeps the fence too).
     fenced_miss = miss_of(db, "t_fenced")
     assert client.post(f"/api/care/missed/{fenced_miss['id']}/acknowledge", headers=h("mgr"),
@@ -378,6 +383,68 @@ def test_a_horse_whose_owner_removed_the_reader_is_left_out_of_every_source(clie
     assert ids(other, "care_alerts") == ["hla_h_fenced", "hla_h_open"]
     assert ids(other, "owner_requests") == ["osr_h_fenced", "osr_h_open"]
     assert sorted(i["title"] for i in source(other, "missed_care")["items"]) == ["Fenced hay", "Open hay"]
+
+
+# --- a horse that moved to another barn (the lead, #1701 comment 7667143793) ------------------------------------------
+# Its rows stay the old barn's records (core/horse_moves keeps them until its management deletes them), so they keep
+# the old barn's barn_id. MOVED_NAME stands in for the horse's name there, which is no longer this barn's to read.
+MOVED_NAME = "A horse that moved to another barn"
+
+
+def move_away(db, horse):
+    db.horses.update_one({"id": horse}, {"$set": {"barn_id": OTHER_BARN, "name": "Willow at Elsewhere"}})
+
+
+def test_a_horse_that_moved_has_its_alerts_and_requests_left_out_of_the_old_barns_pulse_and_counted(client, db):
+    db.horses.insert_one({"id": "h_moved", "barn_id": BARN, "name": "Willow", "owner_id": "own1"})
+    for horse in ("h_open", "h_moved"):
+        alert(db, f"hla_{horse}", horse, "open")
+        owner_request(db, f"osr_{horse}", horse, "new")
+    before = pulse(client)
+    assert ids(before, "care_alerts") == ["hla_h_moved", "hla_h_open"]
+    assert ids(before, "owner_requests") == ["osr_h_moved", "osr_h_open"]
+    assert source(before, "care_alerts")["moved_away"] == 0 and source(before, "owner_requests")["moved_away"] == 0
+    move_away(db, "h_moved")
+    # Why they are left out: nothing in the old barn opens or settles them once the horse has gone.
+    assert client.patch("/api/horse-ledger/h_moved/alerts/hla_h_moved", headers=h("mgr"),
+                        json={"status": "acknowledged"}).status_code == 404
+    assert client.patch("/api/horse-ledger/h_moved/owner-service-requests/osr_h_moved", headers=h("mgr"),
+                        json={"status": "in_progress"}).status_code == 404
+    after = pulse(client)
+    assert ids(after, "care_alerts") == ["hla_h_open"] and source(after, "care_alerts")["moved_away"] == 1
+    assert ids(after, "owner_requests") == ["osr_h_open"] and source(after, "owner_requests")["moved_away"] == 1
+    assert "h_moved" not in json.dumps(after) and "Willow" not in json.dumps(after)
+    # Read only: the rows are kept as they were.
+    assert db.horse_ledger_alerts.find_one({"id": "hla_h_moved"})["status"] == "open"
+    assert db.service_requests.find_one({"id": "osr_h_moved"})["status"] == "new"
+
+
+def test_a_moved_horse_the_reader_was_removed_from_is_neither_listed_nor_counted(client, db):
+    db.horses.insert_one({"id": "h_gone", "barn_id": BARN, "name": "Hazel", "owner_id": "own1",
+                          "removed_custodian_user_ids": ["mgr_removed"]})
+    alert(db, "hla_gone", "h_gone", "open")
+    owner_request(db, "osr_gone", "h_gone", "new")
+    move_away(db, "h_gone")
+    removed, other = pulse(client, "mgr_removed"), pulse(client, "mgr")
+    assert source(removed, "care_alerts")["moved_away"] == 0 and source(removed, "owner_requests")["moved_away"] == 0
+    assert source(other, "care_alerts")["moved_away"] == 1 and source(other, "owner_requests")["moved_away"] == 1
+
+
+def test_a_miss_on_a_horse_that_moved_stays_can_be_acknowledged_and_names_it_as_moved(client, db):
+    db.horses.insert_one({"id": "h_moved", "barn_id": BARN, "name": "Willow", "owner_id": "own1"})
+    task(db, "t_moved", "h_moved", "Moved hay")
+    sweep(client)
+    missed = miss_of(db, "t_moved")
+    move_away(db, "h_moved")
+    view = pulse(client)
+    entry = item(view, "missed_care", missed["id"])
+    assert entry["horses"] == [MOVED_NAME] and entry["link"] == f"/today?missId={missed['id']}"
+    assert "Willow" not in json.dumps(view)
+    # Today still lists it, and the old barn can still acknowledge it.
+    assert client.post(f"/api/care/missed/{missed['id']}/acknowledge", headers=h("mgr"),
+                       json={"reason": "Late", "action_taken": "Fed"}).status_code == 200
+    acknowledged = item(pulse(client), "missed_care", missed["id"])   # its task is still open, so it stays
+    assert acknowledged["status"] == "acknowledged" and acknowledged["horses"] == [MOVED_NAME]
 
 
 def test_another_barns_exceptions_never_appear(client, db):
