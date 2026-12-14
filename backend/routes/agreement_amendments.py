@@ -61,7 +61,7 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
         doc = await staff_request(user, request_id)
         record = await amendments.record_for(database, doc)
         if record:
-            await amendments.ensure_drafts(database, doc, record)
+            record = await amendments.settle_for_reading(database, doc, record)
         return {"request_id": doc["id"], **amendments.view(record)}
 
     @router.post("/document-signatures/requests/{request_id}/amendments")

@@ -659,7 +659,9 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
         # Written ahead of the provider POST. An attempt that may only look (new envelopes refused) never posts, so it
         # leaves nothing here: only attempts that may have sent stay on record for a later lookup.
         claim["$push"] = {f"{SEND_FIELD}.uncertain": {**attempt, "contents": contents}}
-    key = {"id": doc["id"], "barn_id": doc["barn_id"], "provider_envelope_id": None}
+    # A voided request is never claimed: a draft voided where it was made (an amendment's, FF-30-R009) has no envelope
+    # id, so the envelope id alone would not stop it.
+    key = {"id": doc["id"], "barn_id": doc["barn_id"], "provider_envelope_id": None, "local_status": {"$ne": "voided"}}
     mine = {**key, f"{SEND_FIELD}.attempt_id": attempt_id}
     before = await db[collection].find_one_and_update(
         {**key, "$or": [{f"{SEND_FIELD}.state": {"$nin": [CLAIMED, SENT]}},
@@ -668,9 +670,11 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
         projection={"_id": 0, SEND_FIELD: 1}, return_document=ReturnDocument.BEFORE)
     if before is None:
         current = await db[collection].find_one({"id": doc["id"], "barn_id": doc["barn_id"]},
-                                                {"_id": 0, SEND_FIELD: 1, "provider_envelope_id": 1})
+                                                {"_id": 0, SEND_FIELD: 1, "provider_envelope_id": 1, "local_status": 1})
         if (current or {}).get("provider_envelope_id") or ((current or {}).get(SEND_FIELD) or {}).get("state") == SENT:
             raise SendRefused(409, "already_sent", "This agreement has already been sent for signature.")
+        if (current or {}).get("local_status") == "voided":
+            raise SendRefused(409, "request_voided", "This agreement was voided, so it can't be sent.")
         raise SendRefused(409, "send_in_progress", "This agreement is being sent. Check again in a few minutes.")
     earlier_send = before.get(SEND_FIELD) or {}
     uncertain = list(earlier_send.get("uncertain") or [])     # earlier attempts only (BEFORE this claim)

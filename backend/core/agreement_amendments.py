@@ -199,14 +199,17 @@ async def void_draft(db, *, request: Dict[str, Any], user: Dict[str, Any], numbe
         raise HTTPException(409, "Only an approved amendment's draft can be voided.")
     await ensure_drafts(db, request, record)
     now = _now()
+    # Not while a send of it may have reached DocuSign: a send that may post records its attempt as uncertain in the
+    # same write that claims the draft (core/docusign_envelopes.send), and that claim refuses a voided draft, so
+    # whichever comes first, the other is refused.
     voided = await db[DOCUMENT_REQUESTS_COLLECTION].update_one(
         {"id": version["new_request_id"], "barn_id": request["barn_id"], "amends_request_id": request["id"],
-         "local_status": "draft", "provider_envelope_id": None},
+         "local_status": "draft", "provider_envelope_id": None, "docusign_send.uncertain.0": {"$exists": False}},
         {"$set": {"status": "voided", "local_status": "voided", "voided_at": now, "voided_by_user_id": user.get("id"),
                   "voided_reason": "amendment_draft_voided", "updated_at": now}})
     if voided.matched_count != 1:
-        raise HTTPException(409, "This amendment's draft has been sent for signature, so it isn't voided here. It "
-                                 "ends through its envelope.")
+        raise HTTPException(409, "This amendment's draft has been sent for signature, or a send of it may have "
+                                 "reached DocuSign, so it isn't voided here. It ends through its envelope.")
     record, _, _ = await _lapse_ended(db, request, record)
     return record
 
@@ -323,6 +326,13 @@ async def _put_draft(db, draft: Dict[str, Any]) -> None:
     await _ensure_indexes(db)
     await db[DOCUMENT_REQUESTS_COLLECTION].update_one({"id": draft["id"], "barn_id": draft["barn_id"]},
                                                       {"$setOnInsert": draft}, upsert=True)
+
+
+async def settle_for_reading(db, request: Dict[str, Any], record: Dict[str, Any]) -> Dict[str, Any]:
+    """What a read shows: a draft not written yet is written, and an approval whose draft ended unsigned is lapsed."""
+    await ensure_drafts(db, request, record)
+    record, _, _ = await _lapse_ended(db, request, record)
+    return record
 
 
 async def ensure_drafts(db, request: Dict[str, Any], record: Dict[str, Any]) -> None:

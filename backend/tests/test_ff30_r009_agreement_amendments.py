@@ -458,3 +458,44 @@ def test_a_proposal_names_the_newest_stored_text_which_is_what_send_takes(amend)
         assert r.status_code == 409 and "version 3" in r.text
         assert await db["agreement_amendments"].count_documents({}) == 0
     amend(scenario)
+
+
+def test_a_voided_draft_is_never_sent(amend, ds):  # noqa: F811
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        mgr = await as_("mgr")
+        assert (await mgr.post("/api/document-signatures/requests/req-1/amendments/2/void-draft")).status_code == 200
+        v2 = await newer(db)
+        for body in ({}, {"agreement_text_version_id": v2["id"], "agreement_text_sha256": v2["sha256"]}):
+            r = await mgr.post(f"/api/document-signatures/requests/{new_id}/docusign-send", json=body)
+            assert r.status_code == 409 and r.json()["detail"]["code"] == "request_voided", r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "voided" and draft["provider_envelope_id"] is None and len(ds.created) == 1
+    amend(scenario)
+
+
+def test_a_draft_whose_send_may_have_reached_docusign_is_not_voided_here(amend):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        # As a send claim leaves it while its envelope may be being created: still a draft, no envelope id yet.
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {
+            "docusign_send.state": "claimed", "docusign_send.attempt_id": "a1", "docusign_send.uncertain": [
+                {"attempt_id": "a1", "claimed_at": "2026-12-14T19:00:00+00:00", "contents": {}}]}})
+        r = await (await as_("mgr")).post("/api/document-signatures/requests/req-1/amendments/2/void-draft")
+        assert r.status_code == 409, r.text
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "draft"
+    amend(scenario)
+
+
+def test_the_staff_read_shows_an_approval_lapsed_once_its_sent_draft_ends_unsigned(amend):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "declined", "local_status": "declined",
+                                                                "provider_envelope_id": "env-x"}})
+        for _ in range(2):
+            record = (await (await as_("mgr")).get("/api/document-signatures/requests/req-1/amendments")).json()
+            assert [v["status"] for v in record["versions"]] == ["accepted", "lapsed"]
+    amend(scenario)
