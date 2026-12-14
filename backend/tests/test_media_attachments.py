@@ -10,7 +10,8 @@ What is pinned here:
 - an intent: the record type's own statement, JPEG only, the byte cap and long edge of each copy, links that sign the
   type and the exact length, and a new intent retires the same person's earlier pending one;
 - confirm: only its starter; twice is one photo; every refusal of the design's section 6, each leaving the rows pending
-  and nothing current; the checks run whatever ``verified_uploads`` says; replace retires the earlier photo in the same
+  and nothing current; a copy that is not the size named is refused before its bytes are read; the checks run
+  whatever ``verified_uploads`` says; replace retires the earlier photo in the same
   transaction; two confirms at once leave one current;
 - remove archives, and no link is made for an archived photo; ``links_for`` gives only current rows of the named
   subjects, slot and record type; links last 15 minutes and are reused only while ten or more remain;
@@ -89,6 +90,15 @@ def _with_segment(data: bytes, marker: int, payload: bytes) -> bytes:
     return data[:2] + bytes([0xFF, marker]) + struct.pack(">H", len(payload) + 2) + payload + data[2:]
 
 
+def _undecodable(data: bytes) -> bytes:
+    """``data`` with its first Huffman table's code counts zeroed: every segment still walks and the header still
+    opens, but the picture cannot be decoded."""
+    i = 2
+    while data[i + 1] != 0xC4:
+        i += 2 + ((data[i + 2] << 8) | data[i + 3])
+    return data[:i + 5] + bytes(16) + data[i + 21:]
+
+
 def _png(width=1600, height=1200):
     from PIL import Image
     out = io.BytesIO()
@@ -116,6 +126,7 @@ class Store:
         self.stat_none = False           # a store that cannot tell (the local stub)
         self.stat_answer = None          # else, when set: this answer, or this error raised
         self.fetch_answer = None
+        self.fetched = []                # the keys whose bytes were read
 
     def name(self):
         return "s3_compatible"
@@ -149,6 +160,7 @@ class Store:
         return {"exists": True, "size": len(data), "content_type": content_type, "etag": f'"{len(data)}-{data[-8:].hex()}"'}
 
     async def fetch(self, key):
+        self.fetched.append(key)
         if self.fetch_answer is not None:
             if isinstance(self.fetch_answer, Exception):
                 raise self.fetch_answer
@@ -482,6 +494,7 @@ REFUSALS = {
                       409, NOT_A_PHOTO),
     "another width than declared": (_jpeg(1599, 1200), _display_as(_jpeg(1599, 1200)), 409, NOT_A_PHOTO),
     "a cmyk jpeg": (_jpeg_as("CMYK"), _display_as(_jpeg_as("CMYK")), 409, NOT_A_PHOTO),
+    "a jpeg that does not decode": (_undecodable(DISPLAY), _display_as(_undecodable(DISPLAY)), 409, NOT_A_PHOTO),
 }
 
 
@@ -540,6 +553,17 @@ def test_confirm_refuses_a_copy_over_its_bytes_even_when_its_row_says_that_size(
                                            {"$set": {"byte_size": len(big)}})
         assert await _refused(ma.confirm(db, ANN, SPEC, "w-1", intent["media_id"]), 409) == MISMATCH
         assert await _rows(db, status=ma.STATUS_CURRENT) == []
+    world(scenario)
+
+
+def test_a_stored_copy_of_another_size_is_refused_before_its_bytes_are_read(world):
+    """The store's size is compared first, so an object that is not the size the intent named is never fetched."""
+    async def scenario(db, store):
+        intent = await _intent(db)
+        store.put(intent, "display", DISPLAY + bytes(KB))
+        store.put(intent, "thumb", THUMB)
+        assert await _refused(ma.confirm(db, ANN, SPEC, "w-1", intent["media_id"]), 409) == MISMATCH
+        assert store.fetched == []
     world(scenario)
 
 
@@ -668,8 +692,11 @@ def test_links_for_gives_only_current_rows_of_the_named_subjects_slot_and_record
              "provider": "video_service", "storage_key": "k/store.jpg", "width": 10, "height": 10},
         ])
         ma.reset_link_cache()
+        reads = len(store.reads)
         links = await ma.links_for(db, SPEC, ["w-1", "w-3", "w-4", "w-5", "w-9"], "display")
         assert set(links) == {"w-1"} and links["w-1"]["media_id"] == mine["media_id"]
+        # A link is made for each row the query finds, so one read means no other row was found, whatever its order.
+        assert len(store.reads) == reads + 1
         assert set(links["w-1"]) == {"media_id", "kind", "url", "width", "height", "uploaded_at"}
         thumbs = await ma.links_for(db, SPEC, ["w-1"], "thumb")
         assert (thumbs["w-1"]["width"], thumbs["w-1"]["height"]) == (640, 480)
