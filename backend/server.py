@@ -85,6 +85,7 @@ from routes.invites import build_router as build_invites_router
 from routes.onboarding import build_router as build_onboarding_router, ONBOARDING_STEPS
 from routes.care import build_router as build_care_router
 from routes.horses import build_router as build_horses_router
+from routes.horse_photos import build_router as build_horse_photos_router
 from routes.leasee_grants import build_router as build_leasee_grants_router
 from routes.planned_rides import build_router as build_planned_rides_router
 from routes.show_approvals import build_router as build_show_approvals_router
@@ -810,6 +811,14 @@ api_router.include_router(build_horses_router(
     new_id=new_id,
     require_active_facility=require_active_facility,
 ), dependencies=PAYWALL_DEPS)
+
+# A horse's profile photo (routes/horse_photos.py; FU-HLC-01 slice 1, dormant behind HLC_FEATURES=horse_profile_photo).
+# No include-level dependencies: the router puts its switch before the facility gate, so off it is 404 to anyone.
+api_router.include_router(build_horse_photos_router(
+    db=db,
+    get_current_user=get_current_user,
+    require_active_facility=require_active_facility,
+))
 
 # Care records (routes/care.py)
 api_router.include_router(build_care_router(

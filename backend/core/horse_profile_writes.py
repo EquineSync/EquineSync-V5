@@ -30,6 +30,7 @@ import time
 import json
 import re
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any, Dict, Optional, Tuple
 
 from fastapi import HTTPException
@@ -86,6 +87,45 @@ async def require_profile_edit(db, user: Dict[str, Any], horse: Dict[str, Any]) 
         await require_owner_write(db, user, horse, EDIT_REFUSED)
     refuse_merged_profile(horse)
 
+
+
+# The request the facility gate judges may_edit_profile by: the profile's own edit, PATCH /horses/{id}, a write. Its
+# route is not one the gate lets past while a barn is read-only or unpaid.
+_PROFILE_EDIT = SimpleNamespace(method="PATCH", scope={"route": SimpleNamespace(path_format="/api/horses/{horse_id}")},
+                                path_params={})
+# What PATCH /horses/{id} refuses with before it reads a field: the facility gate or the paywall (402, 403), the limited
+# trial window (402), a horse the person cannot read (404), the rule (403) and a merged profile (409).
+_REFUSALS = frozenset({402, 403, 404, 409})
+
+
+async def editable_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
+    """The horse, read as PATCH /horses/{id} reads it for this person, once they may edit its profile; or PATCH's
+    refusal, in its order: the limited trial window (402), a horse they cannot read (404: another barn's, or one they
+    were removed from), then ``require_profile_edit`` (403, or 409 for a merged profile). The facility gate is the
+    caller's, as it is PATCH's dependency. Another write to the profile calls this, not its own copy (FU-HLC-01)."""
+    from core import limited_trial
+    from core.horse_scope import HORSE_NOT_FOUND, horse_read_filter
+    await limited_trial.require_write_allowed(db, user)
+    horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
+    if not horse:
+        raise HTTPException(404, HORSE_NOT_FOUND)
+    await require_profile_edit(db, user, horse)
+    return horse
+
+
+async def may_edit_profile(db, user: Dict[str, Any], horse_id: str) -> bool:
+    """Whether this person may edit this horse's profile now: PATCH /horses/{id}'s answer as yes or no, with its
+    facility gate judged as for that write. One of PATCH's own refusals is no; any other failure is raised, never read
+    as no. For a screen that offers the edit (the photo's ``can_edit``); a write still asks ``editable_horse``."""
+    from core.tenancy import make_require_active_facility
+    try:
+        await make_require_active_facility(db, lambda: None)(user=user, request=_PROFILE_EDIT)
+        await editable_horse(db, user, horse_id)
+    except HTTPException as refusal:
+        if refusal.status_code in _REFUSALS:
+            return False
+        raise
+    return True
 
 def _has_operator(value: Any) -> bool:
     if isinstance(value, dict):

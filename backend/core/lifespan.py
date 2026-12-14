@@ -38,6 +38,7 @@ from core import audit
 from core.audit import ensure_audit_indexes
 from core.provider_documents import ensure_provider_document_indexes
 from core.horse_documents import ensure_horse_document_indexes
+from core.media_attachments import ensure_indexes as ensure_media_attachment_indexes
 from core.account_memberships import (
     ensure_account_membership_indexes,
     backfill_account_memberships_from_users,
@@ -217,6 +218,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             await ensure_audit_indexes(db)
             await ensure_provider_document_indexes(db)
             await ensure_horse_document_indexes(db)
+            await ensure_media_attachment_indexes(db)
             # Codex backlog foundations: module records, location sharing, upload
             # intents, export manifests, and integration readiness collections.
             await ensure_backlog_indexes(db)
