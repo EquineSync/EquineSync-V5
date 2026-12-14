@@ -389,21 +389,22 @@ test("once hidden, a focus reads nothing more", async () => {
   expect(api.get).toHaveBeenCalledTimes(1);
 });
 
-// --- a horse that moved to another barn: its alerts and requests can't be opened here, so they are left out and counted
+// --- a horse no longer in this barn: its alerts and requests can't be opened here, so they are left out and counted
 
-test("care alerts and owner requests say how many were left out for horses that moved, and why", async () => {
-  source(view, "care_alerts").moved_away = 1;
-  source(view, "owner_requests").moved_away = 3;
+test("care alerts and owner requests say how many were left out for horses no longer in this barn, and why", async () => {
+  source(view, "care_alerts").not_in_barn = 1;
+  source(view, "owner_requests").not_in_barn = 3;
   show();
   const alerts = await screen.findByTestId("manager-pulse-source-care_alerts");
   expect(alerts).toHaveTextContent(
-    "1 alert isn't shown here: its horse has moved to another barn, and it can't be opened from this barn.");
+    "1 for a horse no longer in this barn isn't shown here: it can't be opened from this barn.");
   expect(screen.getByTestId("manager-pulse-source-owner_requests")).toHaveTextContent(
-    "3 requests aren't shown here: each is for a horse that has moved to another barn, and they can't be opened from this barn.");
+    "3 for horses no longer in this barn aren't shown here: they can't be opened from this barn.");
 });
 
-test("with none left out, nothing is said of horses that moved", async () => {
+test("with none left out, nothing is said of horses no longer in this barn", async () => {
   show();
   await screen.findByText("Manager pulse");
-  expect(screen.queryByText(/moved to another barn/)).toBeNull();
+  expect(source(view, "care_alerts").not_in_barn).toBe(0);
+  expect(screen.queryByText(/no longer in this barn/)).toBeNull();
 });

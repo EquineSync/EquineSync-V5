@@ -9,7 +9,7 @@
 // Read again (the lead, #1701 comment 7667143793): when the window regains focus or the page is shown again, unless a
 // read is still out, and whenever Care's list changes (careVersion, from Today), even with one out, as that read may
 // predate the change; only the latest answer counts. What is shown stays until the answer comes. Once hidden or signed
-// out, nothing more is read. A horse's alerts and requests left out because it moved to another barn are counted.
+// out, nothing more is read. Alerts and requests left out because their horse is no longer in this barn are counted.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
@@ -34,15 +34,14 @@ const NOTICE = {
 };
 const SEVERITY = { urgent: "Urgent", attention: "Attention", info: "Info" };
 const RESPONDED = { in_progress: "in progress", note: "staff note added" };
-// What a source left out because its horse moved to another barn, where nothing in this barn can open it.
-const MOVED_NOUNS = { care_alerts: ["alert", "alerts"], owner_requests: ["request", "requests"] };
-const movedAway = (source) => {
-  const count = source.moved_away;
-  const nouns = MOVED_NOUNS[source.key];
-  if (!nouns || !Number.isInteger(count) || count < 1) return null;
+// What a source left out because its horse is no longer in this barn (moved, or its row gone), where nothing in this
+// barn can open it (the lead, #1701 comment 7692089324). Said only when there is some.
+const notInBarn = (source) => {
+  const count = source.not_in_barn;
+  if (!Number.isInteger(count) || count < 1) return null;
   return count === 1
-    ? `1 ${nouns[0]} isn't shown here: its horse has moved to another barn, and it can't be opened from this barn.`
-    : `${count} ${nouns[1]} aren't shown here: each is for a horse that has moved to another barn, and they can't be opened from this barn.`;
+    ? "1 for a horse no longer in this barn isn't shown here: it can't be opened from this barn."
+    : `${count} for horses no longer in this barn aren't shown here: they can't be opened from this barn.`;
 };
 // Every time in the card, on the barn's clock like Today's other cards' notes (WidgetReadNote), with its date: a card
 // left open overnight never passes a day-old read off as minutes old. Without the barn's zone yet, the viewer's, named.
@@ -113,7 +112,7 @@ function Source({ source, timezone }) {
       {/* Said plainly: Today's missed-care list holds unacknowledged misses only, and alerts and requests have no one
           page, so nowhere shows every item past the first 200. */}
       {source.more && <p className="text-[12px] text-equine-inkMuted">More than are shown here.</p>}
-      {movedAway(source) && <p className="text-[12px] text-equine-inkMuted">{movedAway(source)}</p>}
+      {notInBarn(source) && <p className="text-[12px] text-equine-inkMuted">{notInBarn(source)}</p>}
     </section>
   );
 }
