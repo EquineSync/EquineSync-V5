@@ -259,6 +259,14 @@ def wait_until_built(db, seconds=15):
         time.sleep(0.05)
 
 
+def unread_indexes(db):
+    """The names of the indexes on messages whose keys are one of Unread's (message_unread.INDEXES). Other features
+    index messages too (core/provider_dormancy on from_user_id, say), so only these are counted."""
+    wanted = {tuple((field, int(direction)) for field, direction in keys) for keys in message_unread.INDEXES}
+    return {name for name, info in db.messages.index_information().items()
+            if tuple((field, int(direction)) for field, direction in info["key"]) in wanted}
+
+
 def _drop_named_indexes(db, monkeypatch):
     for name, info in db.messages.index_information().items():
         if name != "_id_" and any(field in NAMED_BY for field, _ in info["key"]):
@@ -312,12 +320,12 @@ def test_nothing_is_built_until_an_unread_read_and_an_index_already_on_those_key
     _drop_named_indexes(db, monkeypatch)
     staff(client)
     inbox(client, view="unread")
-    assert set(db.messages.index_information()) == {"_id_"}
+    assert unread_indexes(db) == set()
     db.messages.create_index([("barn_id", 1), ("to_user_id", 1), ("created_at", -1)], name="made_by_hand")
     staff(client, view="unread")
     wait_until_built(db)
-    names = set(db.messages.index_information())
-    assert "made_by_hand" in names and len(names) == 4
+    names = unread_indexes(db)
+    assert "made_by_hand" in names and len(names) == len(message_unread.INDEXES)
 
 
 def test_an_index_that_cant_be_built_never_takes_unread_down(client, db, monkeypatch):
