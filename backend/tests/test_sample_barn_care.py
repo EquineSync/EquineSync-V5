@@ -145,6 +145,8 @@ def seeded(app_client, mongo_client):
     with pytest.MonkeyPatch.context() as patch, _staff_notes_mounted(app_client.app):
         for name, value in SWITCHES.items():
             patch.setenv(name, value)
+        for switch in orders.SWITCHES:                  # the vet's order's routes, off whatever the shell says
+            patch.delenv(switch.setting, raising=False)
         _emptied(database)
         before = teardown.snapshot(database)
         env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD,

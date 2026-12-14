@@ -133,6 +133,9 @@ def seeded(app_client, mongo_client):
         patch.setenv(TRAINING_SETTING, TRAINING_ON)
         # The app's staff-notes routes are off in both runs, whatever the shell says: care quirks are not recorded.
         patch.delenv(quirks.SETTING, raising=False)
+        # The vet's order's routes are off too, whatever the shell says (the intake's are off by the setting above).
+        for switch in orders.SWITCHES:
+            patch.delenv(switch.setting, raising=False)
         _emptied(database)                               # rows earlier tests left, a barn of an interrupted run
         for name, rows in LOOK_ALIKES.items():
             database[name].insert_many([dict(row) for row in rows])
