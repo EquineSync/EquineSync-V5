@@ -239,6 +239,24 @@ describe("Read the case again, after a lost answer whose re-read failed too", ()
     expect(screen.getByTestId("dispute-evidence-dsp-1-send")).toBeDisabled();
     expect(api.post).toHaveBeenCalledTimes(1);
   });
+
+  // A step with no form is held too. Otherwise its refusal (a 403, say) would replace the notice, and Send would come
+  // back on with the case still unread.
+  test("a step with no form is off too until the case is read", async () => {
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await openCase(RECEIVED);
+    fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-1"));
+    fireEvent.change(screen.getByTestId("dispute-evidence-dsp-1-note"), { target: { value: "The visit log shows no vaccine" } });
+    fireEvent.click(screen.getByTestId("dispute-evidence-dsp-1-send"));
+    expect((await screen.findByTestId("dispute-notice-dsp-1")).textContent).toBe(`${UNKNOWN} ${NOT_READ}`);
+    expect(screen.getByTestId("dispute-withdraw-dsp-1")).toBeDisabled();
+    caseAnswer = () => Promise.resolve({ data: RECEIVED });
+    fireEvent.click(readAgain());
+    await waitFor(() => expect(screen.getByTestId("dispute-withdraw-dsp-1")).toBeEnabled());
+    expect(screen.getByTestId("dispute-evidence-dsp-1-send")).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("a step the server answers 404", () => {
