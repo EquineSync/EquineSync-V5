@@ -88,3 +88,32 @@ test("canonical home label keeps the configured destination", () => {
   fireEvent.click(screen.getByRole("link", { name: "EquineSync home", exact: true }));
   expect(screen.getByTestId("location").textContent).toBe("/dashboard");
 });
+
+test.each([
+  ["light", { tone: "light" }, "#667085", "#6E5A99"],
+  ["dark", { tone: "dark" }, "#BCC9D6", "#B8AECF"],
+])("stacked %s tagline is three stepped italic lines ending in a Sync-coloured In Sync.", (_name, props, taglineColor, syncColor) => {
+  show({ ...props, variant: "stacked", taglineSize: 10 });
+  const tagline = screen.getByTestId("logo-tagline");
+  expect(tagline.textContent).toBe("Every Horse. Every Task. In Sync.");
+  expect(tagline).toHaveClass("es-tagline", "es-tagline--stepped");
+  expect(tagline).toHaveStyle({ color: taglineColor, fontStyle: "italic", textTransform: "none" });
+  const lines = [...tagline.querySelectorAll(".es-tagline-line")];
+  expect(lines.map((line) => line.textContent)).toEqual(["Every Horse.", "Every Task.", "In Sync."]);
+  expect(lines[0]).not.toHaveAttribute("style");
+  expect(lines[1]).not.toHaveAttribute("style");
+  expect(lines[2]).toHaveClass("es-tagline-line--sync");
+  expect(lines[2]).toHaveStyle({ color: syncColor });
+  // The 14px floor still applies to the requested size; CSS scales it by 1.2 for the italic.
+  expect(screen.getByTestId("logo-home-link").style.getPropertyValue("--es-tagline-size")).toBe("0.875rem");
+});
+
+test("horizontal tagline keeps its one-colour upright treatment", () => {
+  show({ tone: "dark" });
+  const tagline = screen.getByTestId("logo-tagline");
+  expect(tagline).not.toHaveClass("es-tagline--stepped");
+  expect(tagline).toHaveStyle({ color: "#BCC9D6", fontStyle: "normal" });
+  for (const line of tagline.querySelectorAll(".es-tagline-line")) {
+    expect(line).not.toHaveAttribute("style");
+  }
+});
