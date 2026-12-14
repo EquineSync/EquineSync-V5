@@ -664,6 +664,19 @@ describe("a step the server answers 404", () => {
     expect(notice.textContent).toBe("Case not found. The case was read again; this is where it stands now.");
     expect(screen.getByTestId("payer-dispute-dsp-1")).toBeInTheDocument();
     expect(answerBox()).toHaveValue("On the 3rd");
+    expect(sendButton()).toBeEnabled();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  // A 404 records nothing (the server refuses before any write), so when the case's own read shows it moved, the form
+  // closes and the case says what was typed was not recorded, as after a 409.
+  test("when the case's own read answers it at a higher version, the form closes and the case says what was typed was not recorded", async () => {
+    api.post.mockRejectedValueOnce(refused(404, "Case not found"));
+    caseAnswer = () => Promise.resolve({ data: ANSWERED });
+    await typeAnAnswer();
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent)
+      .toBe(`Case not found. The case was read again; this is where it stands now. ${CLOSED("answer")}`));
+    expect(screen.queryByTestId("dispute-information-dsp-1-text")).toBeNull();
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
