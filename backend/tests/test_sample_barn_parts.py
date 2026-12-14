@@ -115,7 +115,61 @@ def test_a_cast_with_no_parts_at_all_names_every_part_a_pack_needs(sheet):
     del sheet["parts"]
     with pytest.raises(cast.CastError) as stopped:
         running.require_parts(cast.build(sheet), EVERY_SWITCH_ON)
-    assert len(stopped.value.problems) == len(cast.PARTS)
+    assert len(stopped.value.problems) == 1 + len(cast.PARTS)
+    assert {problem.split(" ", 1)[0] for problem in stopped.value.problems[1:]} == {
+        f"parts.{part}" for part in cast.PARTS}
+
+
+#: The placeholder the example gives a part of each kind.
+_PLACEHOLDER_KIND = {str: (cast.ONE_HORSE, cast.ONE_PERSON), list: (cast.SEVERAL_HORSES,)}
+
+
+@pytest.mark.parametrize("given", ["absent", "empty"])
+def test_a_cast_with_no_parts_at_all_is_told_the_key_and_given_a_one_line_example(sheet, given):
+    if given == "absent":
+        del sheet["parts"]
+    else:
+        sheet["parts"] = {}
+    loaded = cast.build(sheet)
+    with pytest.raises(cast.CastError) as stopped:
+        running.require_parts(loaded, EVERY_SWITCH_ON)
+    first = stopped.value.problems[0]
+    assert '"parts"' in first and "\n" not in first
+    example = json.loads("{" + first.split("For example: ", 1)[1] + "}")["parts"]
+    # The example holds every part the run needs, each a placeholder of its kind, and nothing from the file.
+    assert sorted(example) == sorted(cast.PARTS)
+    for name, value in example.items():
+        assert cast.PARTS[name].kind in _PLACEHOLDER_KIND[type(value)], name
+        assert all(placeholder.startswith("<") for placeholder in ([value] if isinstance(value, str) else value))
+    assert not any(word and word in first for word in loaded.private_words())
+
+
+@pytest.mark.parametrize("given", ["absent", "empty"])
+def test_a_moment_that_names_a_part_in_a_cast_with_no_parts_is_told_the_key_and_given_a_one_line_example(
+        sheet, given):
+    """The cast's own check meets the missing key first where a moment names a part: it says the same, once."""
+    named = sorted(name for name, part in cast.PARTS.items() if part.kind == cast.ONE_HORSE)[:2]
+    for moment, part in zip(sheet["skit_moments"], named):
+        moment["part"] = part
+    if given == "absent":
+        del sheet["parts"]
+    else:
+        sheet["parts"] = {}
+    with pytest.raises(cast.CastError) as stopped:
+        cast.build(sheet)
+    told = [problem for problem in stopped.value.problems if '"parts"' in problem]
+    assert len(told) == 1 and "\n" not in told[0]
+    example = json.loads("{" + told[0].split("For example: ", 1)[1] + "}")["parts"]
+    assert sorted(example) == named and all(value.startswith("<") for value in example.values())
+    words = {row["name"] for row in sheet["horses"]} | {row["display_name"] for row in sheet["people"]}
+    assert not any(word in told[0] for word in words)
+
+
+def test_a_cast_that_has_parts_and_lacks_one_is_given_no_example(sheet):
+    del sheet["parts"][cast.LESSON_TRAINER]
+    with pytest.raises(cast.CastError) as stopped:
+        running.require_parts(cast.build(sheet), EVERY_SWITCH_ON)
+    assert len(stopped.value.problems) == 1 and "For example" not in stopped.value.problems[0]
 
 
 class _Untouchable:

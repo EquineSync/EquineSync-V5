@@ -44,6 +44,13 @@ def _answer_code(response) -> str:
     return str(detail)[:160] if detail else ""
 
 
+def refused_with(response, status: int, code: str) -> bool:
+    """Whether ``response`` is the app's refusal ``status`` with the answer code ``code``, read as the app gave it. A
+    step tells one refusal from another by this, never by the code a ``StepFailed`` shows: the cast's private words
+    are taken out of that, and a part of a name can sit inside a code."""
+    return response.status_code == status and _answer_code(response) == code
+
+
 class _NoStartUp:
     """The app, with its start-up and shut-down answered here instead of run."""
 
@@ -129,6 +136,11 @@ class Driver:
 
     def _failed(self, method: str, path: str, response) -> StepFailed:
         return StepFailed(method, path, response.status_code, _without(self.private, _answer_code(response)))
+
+    def refusal(self, method: str, path: str, response) -> StepFailed:
+        """The step failure ``response`` makes, to be raised: its status and its code, with the private words taken
+        out (``refused_with`` tells one refusal from another)."""
+        return self._failed(method, path, response)
 
     def call(self, method: str, path: str, body: Optional[Mapping[str, Any]] = None, *,
              expect: tuple = (200, 201)) -> Any:
