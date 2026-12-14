@@ -42,8 +42,15 @@ export default function MessageCareRecipients({ form, onChange, requestContext, 
   const asking = form.acknowledgment_required === true;
   // Cleared by leaving the field out (undefined, which no draft or send carries), never by writing false: a backend below
   // d163aa29 refuses a draft carrying the field at all, and the send waits on that draft (the lead, #1701 comment
-  // 7667143793). So the form carries it only once the box, offered, has been ticked or unticked.
-  useEffect(() => { if (asking && scope && !mayAsk) onChange({ acknowledgment_required: undefined }); }, [asking, scope, mayAsk, onChange]);
+  // 7667143793). So the form carries it only while the box, offered, is ticked. Any other value is removed, a false a
+  // draft saved before this change holds included (#1992 comment 7697677758): false says nothing an absent field
+  // doesn't, a tick needs a horse, and once the contacts are read, the box offered. While they load a tick is kept, as
+  // nothing can be sent before they are read.
+  const ack = form.acknowledgment_required;
+  const offered = mayAsk && selected.length > 0;
+  useEffect(() => {
+    if (ack !== undefined && (ack !== true || !form.horse_id || (scope && !offered))) onChange({ acknowledgment_required: undefined });
+  }, [ack, form.horse_id, scope, offered, onChange]);
   const choose = next => onChange({ selected_recipient_ids: next, recipient_context_version: scope?.context_version || null, ...(next.length ? {} : { acknowledgment_required: undefined }) });
   const toggle = id => choose(selected.includes(id) ? selected.filter(value => value !== id) : [...selected, id]);
   const guardians = [...new Map(selected.flatMap(id => contacts.find(contact => contact.user_id === id)?.required_guardians || []).map(person => [person.user_id, person])).values()];
@@ -83,7 +90,7 @@ export default function MessageCareRecipients({ form, onChange, requestContext, 
         {guardians.map(person => <div key={person.user_id}>Required guardian: {person.name} · {label(person.role)}</div>)}
       </div>}
       {mayAsk && selected.length > 0 && <label className="flex items-center gap-2 min-h-[44px] text-[12px]">
-        <input type="checkbox" checked={asking} disabled={disabled} onChange={event => onChange({ acknowledgment_required: event.target.checked })} />
+        <input type="checkbox" checked={asking} disabled={disabled} onChange={event => onChange({ acknowledgment_required: event.target.checked || undefined })} />
         Ask each person to acknowledge it
       </label>}
       {stale && <p role="status">Care contacts changed or this draft needs a fresh review. Confirm the visible recipients before sending.

@@ -67,6 +67,20 @@ test("not offered, the draft written before the send carries no request to ackno
   for (const [written] of mockPreserve.mock.calls) expect(JSON.parse(JSON.stringify(written.form))).not.toHaveProperty("acknowledgment_required");
 });
 
+// A draft saved before this change can hold false (the lead, #1992 comment 7697677758). Restored, neither the next draft
+// written nor the send carries the field, so a backend below d163aa29 never refuses it.
+test("a restored draft holding false: neither the next draft nor the send carries the field", async () => {
+  render(<Messaging />);
+  await act(async () => [...mockOptions].reverse().find(options => options.adapter === "message_composer").onRestore({ form: {
+    subject: "Recovered", body: "Recovered text", visibility: "staff_only", horse_id: "horse", selected_recipient_ids: ["owner"],
+    recipient_context_version: "current", acknowledgment_required: false } }));
+  await screen.findByLabelText(/Alex Owner/);
+  fireEvent.click(screen.getByTestId("message-send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages", expect.anything(), expect.anything()));
+  for (const [written] of mockPreserve.mock.calls) expect(JSON.parse(JSON.stringify(written.form))).not.toHaveProperty("acknowledgment_required");
+  expect(JSON.parse(JSON.stringify(api.post.mock.calls[0][1]))).not.toHaveProperty("acknowledgment_required");
+});
+
 test("a recovered draft keeps the tick", async () => {
   render(<Messaging />);
   await act(async () => [...mockOptions].reverse().find(options => options.adapter === "message_composer").onRestore({ form: {

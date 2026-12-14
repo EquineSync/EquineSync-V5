@@ -48,7 +48,9 @@ test("the box shows once someone is chosen and sets the field", async () => {
   expect(form().acknowledgment_required).toBe(true);
   expect(screen.getByLabelText(BOX)).toBeChecked();
   fireEvent.click(screen.getByLabelText(BOX));
-  expect(form().acknowledgment_required).toBe(false);
+  // Unticked, the field is left out, never written false (the lead, #1992 comment 7697677758).
+  expect(form()).not.toHaveProperty("acknowledgment_required");
+  expect(screen.getByLabelText(BOX)).not.toBeChecked();
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -92,4 +94,19 @@ test("not offered, choosing a horse and people, emptying the choice and changing
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
   expect(form()).not.toHaveProperty("acknowledgment_required");
   expect(screen.queryByLabelText(BOX)).toBeNull();
+});
+
+// A draft saved before this change can hold false (the lead, #1992 comment 7697677758): false says nothing an absent
+// field doesn't, so it is removed whether or not the box is offered, and a tick with no horse to ask about goes too.
+test.each([["offered", true], ["not offered", false]])("a restored false is removed (%s)", async (_label, asks) => {
+  served = scope(asks);
+  render(<Harness initial={{ horse_id: "horse", selected_recipient_ids: ["owner"], recipient_context_version: "v1", acknowledgment_required: false }} />);
+  await screen.findByLabelText(/Alex Owner/);
+  await waitFor(() => expect(form()).not.toHaveProperty("acknowledgment_required"));
+});
+
+test("a restored tick with no horse chosen is removed", async () => {
+  render(<Harness initial={{ acknowledgment_required: true }} />);
+  await screen.findByRole("option", { name: "Juniper" });
+  await waitFor(() => expect(form()).not.toHaveProperty("acknowledgment_required"));
 });

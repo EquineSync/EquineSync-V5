@@ -556,6 +556,8 @@ def test_a_record_of_a_message_that_asks_never_counts_nobody_by_mistake(on):
 
 @pytest.mark.parametrize("chosen", [[], ["mgr"]], ids=["no-one", "only-the-sender"])
 def test_a_horse_send_that_chooses_no_one_else_cannot_ask(on, chosen):
+    """Pins take's horse branch, which this PR doesn't change: it passes without this PR's fixes too (the lead, #1992
+    comment 7697677758), and it isn't one of the tests that fail on main."""
     async def scenario(db, as_, seed, audits):
         await adults(db)
         refused = await to_horse_people(as_("mgr"), *chosen, acknowledgment_required=True)
@@ -566,9 +568,11 @@ def test_a_horse_send_that_chooses_no_one_else_cannot_ask(on, chosen):
 
 
 async def as_participant(db, seed, uid, role="horse_owner"):
-    """Their role here becomes a participant's after the send, for the session too. The test writes it directly: no
-    route found changes an existing member's role at the same barn (an invitation never overwrites an existing
-    account's barn or role, routes/invites.py; another barn's role is its oldest membership row, core/active_barn)."""
+    """Their role here becomes a participant's after the send, for the session too. The test writes it directly. A route
+    does reach this state (the lead, #1992 comment 7697677758): ending a staff membership (routes/staff_offboarding ->
+    core/barn_staff_end, behind IDENTITY_FEATURES=barn_staff_end) ends only the staff rows, and rows of other kinds at
+    that barn stay, so for someone whose home barn is elsewhere a remaining owner row becomes their role there
+    (core/active_barn)."""
     await db.users.update_one({"id": uid}, {"$set": {"role": role}})
     await db.account_memberships.update_many({"user_id": uid}, {"$set": {"role": role}})
     next(u for u in seed["users"] if u["id"] == uid)["role"] = role
@@ -596,7 +600,7 @@ def test_someone_not_counted_when_it_was_sent_is_never_asked_later(on):
     """Who was asked is fixed as it is sent (acknowledge_offered). Someone named who couldn't read it in the inbox then,
     and can now, reads it as a plain message: no prompt and no Acknowledge for it, so they are never asked by a message
     whose count leaves them out (the lead, #1701 comment 7694284433). The role change is written directly
-    (as_participant): this guard covers a state no route found reaches today."""
+    (as_participant); ending a staff membership while an owner row there stays reaches the same state."""
     async def scenario(db, as_, seed, audits):
         await adults(db)
         await provider(db, "owner-2", premium=False)   # at send: a farrier member without provider messaging
