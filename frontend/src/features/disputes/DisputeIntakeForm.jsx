@@ -27,10 +27,10 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
   const [summary, setSummary] = useState("");
   const [links, setLinks] = useState([]);
   const [busy, setBusy] = useState(false);
-  // Words, or for an answer that did not arrive { first, since, checking }: which first sentence, the count of list
-  // reads sent when it failed to arrive (disputes.stamp), and whether the form's own read is still out. Its words
-  // are made as the form draws, from whether a list read sent since then is in place: so a notice that said the
-  // disputes could not be read again says they were once a later Try again has read them.
+  // Words, or for an answer that did not arrive { first, since, checking }: which first sentence, the count of reads
+  // (of the list or of one case) sent when it failed to arrive (disputes.stamp), and whether the form's own read is
+  // still out. Its words are made as the form draws, from whether a list read sent since then is in place: so a
+  // notice that said the disputes could not be read again says they were once a later Try again has read them.
   const [notice, setNotice] = useState(null);
   const gate = useRef(false);
   const attempt = useRef({ key: null, id: null });

@@ -425,23 +425,31 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
   const step = disputes.steps?.[row.id] || {};
   const busy = Boolean(step.busy);
   const notice = step.notice || null;
-  // A notice that waits for a read (onceRead: an answer that was lost or refused 404 or 409, and a re-read that failed too)
-  // holds every step on this case: nothing can be sent until the case has been read again, by "Read the case again"
-  // (useDisputes.refresh) or a later list read (useDisputes.load), sent after the notice's stamp. Either puts the
-  // notice's onceRead words in place, so the notice and what can be sent go by one fact. A step whose answer was lost may still have been recorded:
-  // the read says so by the case's version. Typed text, Cancel and the buttons that open a form stay available.
+  // A notice that waits for a read (onceRead: an answer that was lost or refused 404 or 409, and a re-read that failed
+  // too) holds every step on this case: nothing can be sent until the case has been read again, by "Read the case
+  // again" (useDisputes.refresh) or a later list read (useDisputes.load), sent after the notice's stamp. Either puts
+  // the notice's onceRead words in place, so the notice and what can be sent go by one fact. A step whose answer was
+  // lost may still have been recorded: the read says so by the case's version. Typed text, Cancel and the buttons
+  // that open a form stay available.
   const held = Boolean(notice?.onceRead);
-  const reading = useRef(false);
-  const [readingNow, setReadingNow] = useState(false);
+  // "Read the case again" is busy only for the hold it was pressed for, named by that notice's stamp (null: no read
+  // out). A later hold has a later stamp, which a read still out from before cannot lift, so the later hold offers its
+  // own read; and the earlier read, landing, leaves the later one's busy state alone.
+  const reading = useRef(null);
+  const [readingFor, setReadingFor] = useState(null);
+  const readingNow = held && readingFor === notice.since;
   const readAgain = async () => {
-    if (reading.current) return;
-    reading.current = true;
-    setReadingNow(true);
+    const since = notice?.since;
+    if (reading.current === since) return;
+    reading.current = since;
+    setReadingFor(since);
     try {
       await disputes.refresh(row.id);   // answers null on a failed read: the notice and the hold stay as they are
     } finally {
-      reading.current = false;
-      setReadingNow(false);
+      if (reading.current === since) {
+        reading.current = null;
+        setReadingFor(null);
+      }
     }
   };
 
@@ -478,8 +486,9 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
             : status === 404 ? sentence(refusal(error, "The case was not found."))
               : error?.response ? ERRORED : UNKNOWN;
           const read = `${first} ${refusedHere ? "The case was read again; this is where it stands now." : "The case was read again; check it before trying again."}`;
-          // onceRead: what this notice becomes if the list is read afresh later (useDisputes.load). If a list read
-          // sent since the stamp is already in place, the case has been read again and the notice says so now.
+          // onceRead: what this notice becomes once a read sent after the stamp has read the case again (a list read,
+          // useDisputes.load, or "Read the case again", useDisputes.refresh). If a list read sent since the stamp is
+          // already in place, the case has been read again and the notice says so now.
           said = fresh || disputes.readSince(since) ? { ok: false, text: read }
             : { ok: false, text: `${first} ${NOT_READ_AGAIN}`, onceRead: read, since };
         }
