@@ -2,6 +2,7 @@
 // again once they've decided.
 import React from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter, useNavigate } from "react-router-dom";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: value => `date(${value})` }));
@@ -48,6 +49,51 @@ test.each([
   try {
     await act(async () => { render(<OwnerDocuments />); });
     expect(target()).toHaveFocus();
+  } finally {
+    window.history.pushState({}, "", "/");
+  }
+});
+
+test("a notice opened while My Documents is showing brings its card into view", async () => {
+  let go;
+  function Grab() { go = useNavigate(); return null; }
+  await act(async () => {
+    render(<MemoryRouter initialEntries={["/owner-documents"]}><Grab /><OwnerDocuments /></MemoryRouter>);
+  });
+  await act(async () => { go("/owner-documents?document=waiting"); });
+  expect(within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" })).toHaveFocus();
+});
+
+test("a linked document beyond the list is asked for by name, and its card takes focus", async () => {
+  api.get.mockImplementation(async (url, options) => {
+    if (url === "/owner-portal/documents") {
+      const extra = options?.params?.document === "far" ? [doc("far")] : [];
+      return { data: { documents: [doc("plain"), ...extra], live_signing_enabled: false } };
+    }
+    throw new Error(`unexpected ${url}`);
+  });
+  window.history.pushState({}, "", "/owner-documents?document=far");
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    expect(api.get).toHaveBeenCalledWith("/owner-portal/documents", { params: { document: "far" } });
+    expect(card("far")).toHaveFocus();
+  } finally {
+    window.history.pushState({}, "", "/");
+  }
+});
+
+test("a link's target waits for its card while the page still says it's loading", async () => {
+  const answers = [];
+  api.get.mockImplementation(url => (url === "/owner-portal/documents"
+    ? new Promise(resolve => answers.push(resolve)) : Promise.reject(new Error(`unexpected ${url}`))));
+  const list = { data: { documents: [doc("plain")], live_signing_enabled: false } };
+  window.history.pushState({}, "", "/owner-documents?document=plain");
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Refresh/ })); });
+    await act(async () => { answers[0](list); });   // the older read lands first, while the newer one still loads
+    await act(async () => { answers[1](list); });
+    expect(card("plain")).toHaveFocus();
   } finally {
     window.history.pushState({}, "", "/");
   }

@@ -1233,3 +1233,47 @@ def test_a_notice_that_cant_be_written_leaves_the_proposal_standing_and_says_so(
         assert await db.notifications.count_documents({}) == 0
     amend(scenario)
 
+
+
+
+# --- PR C2: CodeRabbit's five minors on #2002 -----------------------------------------------------------------------------
+
+def test_the_notice_names_the_barn_from_its_profile_also_before_migration(amend):
+    # An un-migrated barn keeps its name in the wizard's record (core/tenancy.find_barn_doc), not in barns.
+    async def scenario(db, as_):
+        await db.barns.update_one({"id": BARN}, {"$set": {"id": BARN, "name": "Seed Name"}}, upsert=True)
+        await db.barn.insert_one({"id": BARN, "name": "Willow Creek"})
+        assert (await propose(as_, db)).status_code == 200
+        notice = await db.notifications.find_one({"user_id": "owner"}, {"_id": 0})
+        assert "Willow Creek" in notice["title"] and "Seed Name" not in notice["title"]
+    amend(scenario)
+
+
+def test_a_stored_text_failing_its_own_check_is_a_text_refusal(amend, monkeypatch):
+    async def failing(*args, **kwargs):
+        raise texts.AgreementTextError("text_check_failed", "This stored text doesn't match its recorded hash.")
+
+    async def scenario(db, as_):
+        monkeypatch.setattr(texts, "get", failing)
+        refused = await propose(as_, db)
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"] == {"code": "text_not_current",
+                                            "message": "This stored text doesn't match its recorded hash."}
+    amend(scenario)
+
+
+def test_my_documents_includes_a_linked_document_beyond_the_newest_hundred(amend):
+    async def scenario(db, as_):
+        newer = [request_row(f"req-n{i}", local_status="completed", status="completed",
+                             updated_at=f"2099-01-01T00:00:{i % 60:02d}+00:00") for i in range(100)]
+        await db[REQUESTS].insert_many(newer)
+        owner = await as_("owner")
+        ids = {d["id"] for d in (await owner.get("/api/owner-portal/documents")).json()["documents"]}
+        assert "req-1" not in ids and len([i for i in ids if i.startswith("req-")]) == 100
+        linked = (await owner.get("/api/owner-portal/documents", params={"document": "req-1"})).json()["documents"]
+        assert "req-1" in {d["id"] for d in linked}
+        # Only through the same checks: another person's request is never added by naming it.
+        await db[REQUESTS].insert_one(request_row("req-other", subject_user_id="other", required_signer_user_ids=["other"]))
+        named = (await owner.get("/api/owner-portal/documents", params={"document": "req-other"})).json()["documents"]
+        assert "req-other" not in {d["id"] for d in named}
+    amend(scenario)

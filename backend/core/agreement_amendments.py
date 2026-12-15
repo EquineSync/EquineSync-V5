@@ -380,7 +380,8 @@ async def tell_signer(db, *, request: Dict[str, Any], number: int) -> bool:
     from core import in_app_notices
     now = _now()
     try:
-        barn = await db.barns.find_one({"id": request["barn_id"]}, {"_id": 0, "name": 1}) or {}
+        from core.tenancy import find_barn_doc   # the barn's one record, also before its profile is migrated
+        barn = await find_barn_doc(db, request["barn_id"], {"_id": 0, "name": 1}) or {}
         agreement = str(request.get("display_name") or "Your agreement")
         where = str(barn.get("name") or "").strip()
         title = f"{agreement} at {where}: a change is proposed" if where else f"{agreement}: a change is proposed"
@@ -416,7 +417,10 @@ def _text_refused(status: int, message: str) -> HTTPException:
 async def propose(db, *, request: Dict[str, Any], user: Dict[str, Any], text_version_id: str, text_sha256: str,
                   effective_from: Any, effects: Any, today: Optional[str] = None) -> Dict[str, Any]:
     signed = await _may_propose(db, request, user)
-    row = await _text(db, request["barn_id"], str(text_version_id or ""))
+    try:
+        row = await texts.get(db, barn_id=request["barn_id"], version_id=str(text_version_id or ""))
+    except texts.AgreementTextError as error:   # a stored text failing its own check is about the text too
+        raise _text_refused(409, error.message)
     if not row or row.get("template_id") != request.get("template_id"):
         raise _text_refused(404, "That stored text of this agreement was not found.")
     if row.get("sha256") != text_sha256:

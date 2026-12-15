@@ -18,7 +18,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from core import agreement_text_receipts
@@ -459,7 +459,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         }
 
     @router.get("/owner-portal/documents")
-    async def owner_portal_documents(user=Depends(get_current_user)):
+    async def owner_portal_documents(document: Optional[str] = Query(None, max_length=200),
+                                     user=Depends(get_current_user)):
         role = (user or {}).get("role")
         if role not in OWNER_DOCUMENT_ROLES:
             raise HTTPException(status_code=403, detail="Permission denied")
@@ -486,6 +487,13 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                 request_query,
                 {"_id": 0},
             ).sort("updated_at", -1).to_list(100) if request_clauses else []
+            # A notice's link names one document (?document=, core/agreement_amendments.tell_signer): when it isn't
+            # among the newest hundred, it is read on its own through the same checks.
+            if document and request_clauses and not any(row.get("id") == document for row in requests):
+                linked = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
+                    {**request_query, "id": document}, {"_id": 0})
+                if linked:
+                    requests.append(linked)
             forms = await database.digital_forms.find(
                 form_query,
                 {"_id": 0},
@@ -559,8 +567,11 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                 "live_signing_enabled": False,
                 "provider_live_activation": "disabled",
             }
+        shown = documents[:100]
+        if document and all(row.get("id") != document for row in shown):   # the linked one stays past the trim
+            shown += [row for row in documents if row.get("id") == document and row.get("kind") == "document_request"]
         return {
-            "documents": documents[:100],
+            "documents": shown,
             "live_signing_enabled": False,
             "provider_live_activation": "disabled",
         }
