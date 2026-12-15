@@ -534,6 +534,117 @@ def test_a_company_deleted_in_attio_is_made_again_for_a_customer_and_left_alone_
     world(scenario)
 
 
+COMPANY = "/v2/objects/companies/records/"
+EMPTY = {slug: [] for slug, _ in ab.FIELDS}
+REFUSED = {"error": lambda: httpx.Response(503, json={}),
+           "not_cleared": lambda: httpx.Response(200, json={"data": {"values": {
+               **EMPTY, ab.CONTACT: [{"value": "x", "active_until": None}]}}})}
+
+
+async def move_the_id(db, attio):
+    """A person in Attio moves the barn's id from our company to another; then something about the barn changes."""
+    attio.companies["co-1"][ab.BARN_ID] = []
+    attio.companies["co-9"] = {"name": ["Their own"], ab.BARN_ID: ["barn-1"]}
+    await db.barns.update_one({"id": "barn-1"}, {"$set": {"name": "Rivers Stables"}})
+    attio.calls.clear()
+
+
+def test_when_the_id_is_moved_the_old_company_is_emptied_first_and_both_end_without_a_deleted_contact(world):
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await sync()
+        await move_the_id(db, attio)
+        assert (await sync())["sent"] == 1
+        assert attio.companies["co-1"] == {"name": ["Rivers Farm"], **EMPTY}        # its name and list place are left
+        assert attio.companies["co-9"]["name"] == ["Rivers Stables"]
+        assert attio.companies["co-9"][ab.CONTACT] == ["Dana@Example.com"]
+        assert attio.writes()[:2] == [("PUT", COMPANY + "co-1"), ("PUT", COMPANY + "co-9")]
+        assert [e["parent_record_id"] for e in attio.entries] == ["co-1", "co-9"]
+        await delete_account(db)
+        assert (await sync())["contacts_cleared"] == 1
+        assert [attio.companies[c][ab.CONTACT] for c in ("co-1", "co-9")] == [[], []]
+    world(scenario)
+
+
+@pytest.mark.parametrize("how", sorted(REFUSED))
+def test_a_moved_id_waits_until_the_old_company_is_empty(world, how):
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await sync()
+        await move_the_id(db, attio)
+        attio.answer = lambda m, p, b: REFUSED[how]() if (m, p) == ("PUT", COMPANY + "co-1") else None
+        assert (await sync())["failed"] == 1
+        row = await db[ab.ROWS].find_one({"_id": "barn-1"})
+        assert (row["owed"], row["company_id"], row["listed"]) == ("send", "co-1", True)
+        assert attio.companies["co-9"] == {"name": ["Their own"], ab.BARN_ID: ["barn-1"]}   # not written to yet
+        attio.answer = lambda m, p, b: None
+        await due(db)
+        assert (await sync())["sent"] == 1
+        assert attio.companies["co-1"][ab.CONTACT] == [] and attio.companies["co-9"][ab.CONTACT] == ["Dana@Example.com"]
+        assert (await db[ab.ROWS].find_one({"_id": "barn-1"}))["company_id"] == "co-9"
+    world(scenario)
+
+
+def test_the_old_company_still_gives_up_a_deleted_contact_while_its_emptying_is_owed(world):
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await sync()
+        await move_the_id(db, attio)
+        attio.answer = lambda m, p, b: httpx.Response(503, json={}) if m == "PUT" else None
+        await sync()
+        await delete_account(db)
+        attio.answer = lambda m, p, b: None
+        assert (await sync())["contacts_cleared"] == 1 and attio.companies["co-1"][ab.CONTACT] == []
+    world(scenario)
+
+
+def test_a_moved_id_whose_old_company_was_deleted_goes_to_the_new_one(world):
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await sync()
+        await move_the_id(db, attio)
+        del attio.companies["co-1"]
+        assert (await sync())["sent"] == 1 and list(attio.companies) == ["co-9"]
+        assert attio.companies["co-9"][ab.CONTACT] == ["Dana@Example.com"]
+    world(scenario)
+
+
+def test_the_new_company_is_named_before_it_is_written_to(world):
+    """The write lands but its answer is lost, and the id is moved away again: only the row still knows co-9."""
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await sync()
+        await move_the_id(db, attio)
+        attio.lose = ("PUT", COMPANY + "co-9")
+        assert (await sync())["failed"] == 1 and attio.companies["co-9"][ab.CONTACT] == ["Dana@Example.com"]
+        assert (await db[ab.ROWS].find_one({"_id": "barn-1"}))["company_id"] == "co-9"
+        attio.companies["co-9"][ab.BARN_ID] = []
+        await db.barns.delete_one({"id": "barn-1"})
+        assert (await sync())["cleared"] == 1 and attio.companies["co-9"][ab.CONTACT] == []
+    world(scenario)
+
+
+@pytest.mark.parametrize("new, change", [("co-9", "moved"), ("co-2", "remade")])
+def test_a_new_company_whose_list_add_failed_is_put_on_the_list_next_time(world, new, change):
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await sync()
+        await move_the_id(db, attio)
+        if change == "remade":
+            attio.companies = {"other": {}}                  # ours was deleted, and no company has the id
+        attio.answer = lambda m, p, b: httpx.Response(503, json={}) if (m, p) == (
+            "POST", "/v2/lists/customers/entries") else None
+        assert (await sync())["failed"] == 1 and len(attio.entries) == 1
+        row = await db[ab.ROWS].find_one({"_id": "barn-1"})
+        assert (row["company_id"], row["listed"], row["owed"]) == (new, False, "send")
+        attio.answer = lambda m, p, b: None
+        await due(db)
+        assert (await sync())["sent"] == 1
+        assert [e["parent_record_id"] for e in attio.entries] == ["co-1", new]
+        assert (await db[ab.ROWS].find_one({"_id": "barn-1"}))["listed"] is True
+    world(scenario)
+
+
 def test_a_rate_limit_stops_the_pass_until_the_time_attio_names(world):
     async def scenario(db, attio, sync):
         await seed(db)

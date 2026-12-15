@@ -20,7 +20,10 @@ stay owed until Attio's own answer shows the fields empty, and both still run wi
 is set. The company itself is never deleted or archived, and never taken off a list.
 
 Matching is by the text field ``equinesync_barn_id``. Nothing is sent to two companies with one barn's id: a person
-has to merge them. Taking back clears both. One pass runs at a time, under a lease (``attio_barn_pass``).
+has to merge them. Taking back clears both. When a person moves the id to another company, the next send first empties
+our fields on the company the row names, then names the new one, then writes to it. So the row always names a known
+company before it is written to, and never forgets one that may still hold our fields. One pass runs at a time, under
+a lease (``attio_barn_pass``).
 
 Configuration (all on the API service):
   ENABLE_ATTIO_BARN_SYNC   true to send; off when unset
@@ -283,6 +286,16 @@ class _Attio:
             if not isinstance(now.get(slug), list) or any(v.get("active_until") is None for v in now[slug]):
                 raise AttioError("company_write:not_cleared")
 
+    async def write_unless_deleted(self, record_id: str, values: Dict[str, List[Any]]) -> bool:
+        """False when the company was deleted in Attio, so there is nothing to write to or to clear."""
+        try:
+            await self.write(record_id, values)
+        except AttioError as exc:
+            if str(exc) != "company_write:404":
+                raise
+            return False
+        return True
+
     async def on_list(self, record_id: str, stage: str, stats: Dict[str, Any]) -> None:
         """Put the company on the customers list once. An entry that is there is left as the team set it."""
         body = await self.call("GET", "list_lookup", f"{COMPANIES}/{record_id}/entries", params={"limit": 1000})
@@ -358,6 +371,11 @@ async def _work(db, barn_id: str, barn: Optional[Dict[str, Any]], c: Dict[str, A
             "stage": "In trial" if (sub or {}).get("status") == "trialing" else "Onboarding"}
 
 
+async def _name_company(db, barn_id: str, record_id: str) -> None:
+    """The row names this company from now on. It is not known to be on the customers list until that is checked."""
+    await db[ROWS].update_one({"_id": barn_id}, {"$set": {"company_id": record_id, "listed": False}})
+
+
 async def _settle(db, attio: _Attio, barn_id: str, work: Dict[str, Any], stats: Dict[str, Any]) -> None:
     """Write one barn's work to Attio and then to its row. Raises AttioError with the work still owed."""
     saved, values = work["row"].get("company_id"), work["values"]
@@ -366,30 +384,25 @@ async def _settle(db, attio: _Attio, barn_id: str, work: Dict[str, Any], stats: 
     if work["do"] == "send":
         if len(found) > 1:
             raise AttioError("company_lookup:duplicate")
-        record_id = found[0] if found else saved
-        if record_id:
-            try:
-                await attio.write(record_id, values)
-            except AttioError as exc:
-                if str(exc) != "company_write:404":
-                    raise
-                record_id = None          # the company we knew was deleted in Attio
-        if not record_id:
+        record_id, listed = found[0] if found else saved, bool(work["row"].get("listed"))
+        if record_id != saved:
+            if saved:                     # emptied before the other is written: Attio may answer for both with one company
+                await attio.write_unless_deleted(saved, {slug: [] for slug, _ in FIELDS})
+            await _name_company(db, barn_id, record_id)
+            listed = False
+        if not record_id or not await attio.write_unless_deleted(record_id, values):
             record_id = _record_id(await attio.call("POST", "company_create", COMPANIES,
                                                     json={"data": {"values": {k: v for k, v in values.items() if v}}}),
                                    "company_create")
-        await db[ROWS].update_one({"_id": barn_id}, {"$set": {"company_id": record_id}})
-        if not work["row"].get("listed") or record_id != saved:
+            await _name_company(db, barn_id, record_id)
+            listed = False
+        if not listed:
             await attio.on_list(record_id, work["stage"], stats)
         done = {"listed": True, "digest": work["digest"], "has_contact": bool(work["email"]),
                 "contact_user_ids": [work["user_id"]] if work["email"] else []}
     else:
         for record_id in targets:         # every company that may hold our fields, duplicates included
-            try:
-                await attio.write(record_id, values)
-            except AttioError as exc:
-                if str(exc) != "company_write:404":
-                    raise                  # 404: deleted in Attio, so there is nothing left to clear
+            await attio.write_unless_deleted(record_id, values)
         done = {"digest": None, "has_contact": False, "contact_user_ids": []}
     await db[ROWS].update_one({"_id": barn_id}, {"$set": {**done, "state": work["state"], "owed": None, "attempts": 0,
                                                           "last_error": None, "settled_at": _now()},
