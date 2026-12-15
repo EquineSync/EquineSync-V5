@@ -532,6 +532,8 @@ class StaleSnapshot(Exception):
 
 
 _ANY = object()
+# How many times an update is built in all, when admin actions keep landing while it is being worked out.
+ACCOUNT_UPDATE_TRIES = 3
 
 
 async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional[datetime] = None,
@@ -551,54 +553,64 @@ async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional
     or ``disabled`` is audited too. Idempotent: the same Stripe snapshot
     twice changes nothing and notifies nobody. ``source`` names what supplied
     the snapshot in the history (an operator's resync passes ``stripe.resync``).
-    With ``expected_updated_at`` (and ``expected_admin_action_id``) the write
-    happens only while the row still carries that ``stripe_connect_updated_at``
-    (and that ``payout_eligibility.last_admin_action_id``: a hold, lift or
-    review since then); otherwise ``StaleSnapshot`` is raised before anyone is
-    notified or anything audited.
+    The write replaces the whole object, so it happens only while the row still
+    carries the ``payout_eligibility.last_admin_action_id`` it was built from: a
+    hold, lift or review placed since the read is never erased. The row is then
+    read again and the update rebuilt over it, ``ACCOUNT_UPDATE_TRIES`` times in
+    all, and then ``StaleSnapshot`` is raised (the webhooks answer 500, so Stripe
+    sends the event again). Two Stripe updates racing each other do not refuse
+    one another.
+    A caller that names ``expected_updated_at`` or ``expected_admin_action_id``
+    gets one try: the write happens only while the row still carries what was
+    named (and, when no admin action was named, the one just read); otherwise
+    ``StaleSnapshot`` is raised at once.
+    Either way it is raised before anyone is notified or anything audited.
     """
     current = now or now_utc()
     account_id = account_obj.get("id")
     if not account_id:
         return None
-    resolved = await resolve_account_target(db, account_obj)
-    if not resolved:
-        return None
-    target, row, recipients = resolved
+    expected = expected_updated_at is not _ANY or expected_admin_action_id is not _ANY
+    for _ in range(1 if expected else ACCOUNT_UPDATE_TRIES):
+        resolved = await resolve_account_target(db, account_obj)
+        if not resolved:
+            return None
+        target, row, recipients = resolved
 
-    existing = row.get("payout_eligibility") or {}
-    elig = build_eligibility(account_obj, existing=existing, now=current)
-    legacy = connect_status_from_account(account_obj)
+        existing = row.get("payout_eligibility") or {}
+        elig = build_eligibility(account_obj, existing=existing, now=current)
+        legacy = connect_status_from_account(account_obj)
 
-    previous_stripe_status = existing.get("stripe_status")
-    previously_due = bool(existing.get("currently_due") or existing.get("past_due") or existing.get("current_deadline"))
-    now_due = bool(elig["currently_due"] or elig["past_due"] or elig["current_deadline"])
-    step_up = elig["details_submitted"] and now_due and not previously_due
-    status_changed = previous_stripe_status != elig["stripe_status"]
+        previous_stripe_status = existing.get("stripe_status")
+        previously_due = bool(existing.get("currently_due") or existing.get("past_due") or existing.get("current_deadline"))
+        now_due = bool(elig["currently_due"] or elig["past_due"] or elig["current_deadline"])
+        step_up = elig["details_submitted"] and now_due and not previously_due
+        status_changed = previous_stripe_status != elig["stripe_status"]
 
-    if status_changed:
-        elig["history"] = (elig["history"] + [{
-            "at": iso(current), "from": previous_stripe_status, "to": elig["stripe_status"],
-            "source": source, "reasons": elig["reasons"],
-        }])[-HISTORY_LIMIT:]
-    if now_due and not previously_due:
-        # A fresh requirement cycle: earlier reminders no longer apply.
-        elig["reminders_sent"] = []
+        if status_changed:
+            elig["history"] = (elig["history"] + [{
+                "at": iso(current), "from": previous_stripe_status, "to": elig["stripe_status"],
+                "source": source, "reasons": elig["reasons"],
+            }])[-HISTORY_LIMIT:]
+        if now_due and not previously_due:
+            # A fresh requirement cycle: earlier reminders no longer apply.
+            elig["reminders_sent"] = []
 
-    match = {"id": row["id"]}
-    if expected_updated_at is not _ANY:
-        match["stripe_connect_updated_at"] = expected_updated_at
-    if expected_admin_action_id is not _ANY:
-        match["payout_eligibility.last_admin_action_id"] = expected_admin_action_id
-    written = await db[target["collection"]].update_one(
-        match,
-        {"$set": {
-            "payout_eligibility": elig,
-            "stripe_connect_status": legacy,
-            "stripe_connect_updated_at": iso(current),
-        }},
-    )
-    if (expected_updated_at is not _ANY or expected_admin_action_id is not _ANY) and written.matched_count != 1:
+        match = {"id": row["id"], "payout_eligibility.last_admin_action_id": (
+            existing.get("last_admin_action_id") if expected_admin_action_id is _ANY else expected_admin_action_id)}
+        if expected_updated_at is not _ANY:
+            match["stripe_connect_updated_at"] = expected_updated_at
+        written = await db[target["collection"]].update_one(
+            match,
+            {"$set": {
+                "payout_eligibility": elig,
+                "stripe_connect_status": legacy,
+                "stripe_connect_updated_at": iso(current),
+            }},
+        )
+        if written.matched_count == 1:
+            break
+    else:
         raise StaleSnapshot()
     ident = {target["id_field"]: row["id"]}
     if target is not _INDIVIDUAL_TARGET:
