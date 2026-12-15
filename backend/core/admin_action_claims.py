@@ -81,11 +81,19 @@ Confirmed completion (G2)
     resolution row could not be stored is answered the same way.
 
 Re-derivations (R-487-D06)
-    An action with no single-record proof passes ``landed=None``. An uncertain one
-    is held (409 ``admin_action_unresolved``), never run again automatically; the
-    operator checks the result and sends a new key to run it again. No route does
-    this yet: the first one must also store enough of its result to settle a lost
-    completion.
+    An action with no single-record proof (a re-read from Stripe, say) passes
+    ``landed=None``. Its effect awaits ``attempt.begin()`` just before it can change
+    something, and returns its result, a mapping, which is saved on the claim under
+    the holder's lease. Every answer, the first one included, is built from that
+    saved result. ``begin`` renews the lease, so a holder that was taken over while
+    it read stops there. Anything raised before or by ``begin`` applied nothing, and
+    frees the key while this attempt still holds the claim; a retry that took it over
+    has already left it held. From then until the result is saved, any failure (a refusal, a
+    result whose save is not confirmed) leaves the action held: 503
+    ``admin_action_uncertain`` with the refusal's own words as ``reason``, then
+    409 ``admin_action_unresolved`` under the same key, never run again
+    automatically; the operator checks the current state and sends a new key to run
+    it again. Once the result is saved, the same key completes the action from it.
 
 Siblings (R-487-D05)
     Before a new identity acts on a record it reads every unsettled claim of the
@@ -104,9 +112,10 @@ Stored data (N-487-D01)
     The claim keeps the fingerprint, the initiating actor's id and platform
     role, the plan (timestamps, ids, before evidence, and the reason strings a
     financial ledger row records, which the intent audit row already carries)
-    and sanitized evidence for a replay. It never keeps a note body, a review
-    note or changed contact values: an effect takes those from its own request,
-    whose fingerprint the claim pins. No retention rule yet.
+    and sanitized evidence for a replay. A re-derivation's claim also keeps its
+    result (record ids, statuses, amounts and dates). It never keeps a note body, a
+    review note or changed contact values: an effect takes those from its own
+    request, whose fingerprint the claim pins. No retention rule yet.
 """
 from __future__ import annotations
 
@@ -214,8 +223,8 @@ class Superseded(Exception):
 
 
 class _Unproven(Exception):
-    """A write matched nothing and the record's proof could not be read, so whether an
-    earlier attempt of this action landed is not known."""
+    """What was applied is not known: a write matched nothing and the record's proof could
+    not be read, or a re-derivation ran and the save of its result was not confirmed."""
 
 
 def _now() -> datetime:
@@ -466,6 +475,9 @@ class Attempt:
         self.actor: Dict[str, Any] = dict(claim.get("actor") or {})
         self.plan: Dict[str, Any] = dict(claim.get("plan") or {})
         self.evidence: Dict[str, Any] = dict(claim.get("evidence") or {})
+        self.result: Optional[Dict[str, Any]] = claim.get("result")  # a re-derivation's saved result
+        self.begun = False
+        self._renew: Optional[Callable[[], Awaitable[bool]]] = None
         # An alias names the action by its receipt id and already stamps
         # _editor_command_proofs[<receipt id>] in the same update, so the
         # canonical proof uses that key: one record, one proof (R-420-03).
@@ -494,6 +506,14 @@ class Attempt:
         """Filter clauses for EVERY single-record write: not applied yet (R-487-D03),
         and nothing later landed on the record in this group."""
         return {self.proof_path: {"$exists": False}, self.order_path: {"$not": {"$gte": self.order}}}
+
+    async def begin(self) -> None:
+        """A re-derivation awaits this just before the first step that can change anything:
+        a failure after it no longer means that nothing was applied. It renews the lease, and
+        refuses when another attempt has taken the claim."""
+        if self._renew is not None and not await self._renew():
+            raise _in_progress({"action_id": self.action_id}, self.key)
+        self.begun = True
 
     def entry_id(self, prefix: str) -> str:
         """A deterministic row id for a ledger or review row of this action."""
@@ -605,6 +625,15 @@ def _uncertain(claim, key):
                                       "This action may have been applied; its confirmation was lost. Repeat it with the "
                                       "same Idempotency-Key to confirm it. It will not be applied twice.",
                                       claim, key, audit_outcome="uncertain"))
+
+
+def _stopped_rederivation(claim, key, reason):
+    return HTTPException(503, _detail("admin_action_uncertain",
+                                      "This action started and its result could not be confirmed, so some of it may have "
+                                      "been applied. Repeat it with the same Idempotency-Key: it is not run again, and it "
+                                      "answers with the result if that was saved. If it was not, check the current state "
+                                      "and send a new key to run it again.",
+                                      claim, key, audit_outcome="uncertain", **({"reason": reason} if reason else {})))
 
 
 def _unconfirmed(claim, key, *, outcome, recorded):
@@ -774,7 +803,8 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
     ``attempt.entry_id``, compare-and-set pointers), from ``attempt.plan`` and
     ``attempt.actor`` only, returning the receipt. ``receipt(attempt)`` the same
     answer rebuilt read-only for a replay. ``landed(attempt)`` the proof read;
-    None marks a re-derivation. ``order_group`` names the fields this action
+    None marks a re-derivation, whose effect returns its result and whose answers
+    read ``attempt.result``. ``order_group`` names the fields this action
     writes when another action writes them too (see "Order between different
     keys"); every such route must pass the same name. ``settles`` names the other
     actions whose unsettled claims on this record this one may settle (see
@@ -844,6 +874,8 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
 
     if prior_started:
         if landed is None:
+            if attempt.result is not None:
+                return await _settle(ctx, claim, attempt)
             await _release(store, claim, UNCERTAIN)
             raise _held_rederivation(claim, key)
         try:
@@ -902,6 +934,9 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
     intent = {**(attempt.plan.get("intent") or {}), "claim_id": claim_id, "idempotency_key_supplied": supplied,
               "attempt": int(claim.get("attempts") or 1)}
     overtaken = False
+    stopped_by: Optional[str] = None
+    if landed is None:
+        attempt._renew = lambda: _cas(store, claim, {"lease_until": _iso(_now() + timedelta(seconds=LEASE_SECONDS))})
     try:
         async with audit.required_action(action=action, user=user, request=request, resource_type=resource_type,
                                          resource_id=resource_id, metadata=intent,
@@ -914,10 +949,18 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
             act.effect_started()
             try:
                 applied = await effect(attempt)
-            except HTTPException:
+            except Exception as stopped:
                 # A refusal raised by the write itself (a provider read refused, an
-                # acknowledged compare-and-set that matched nothing) applied nothing.
-                act.no_effect()
+                # acknowledged compare-and-set that matched nothing) applied nothing. So
+                # did anything that stopped a re-derivation before it began; after that,
+                # nothing is known to be absent.
+                if attempt.begun:
+                    logger.exception("admin action stopped after it began claim=%s", claim_id)
+                    if isinstance(stopped, HTTPException) and isinstance(stopped.detail, str):
+                        stopped_by = stopped.detail
+                        act.note(stopped_by=stopped_by)
+                elif landed is None or isinstance(stopped, HTTPException):
+                    act.no_effect()
                 raise
             if applied is False:
                 try:
@@ -936,6 +979,12 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
                         "The record changed before this action could be saved; nothing was applied. "
                         "Read the record again, then send the action with a new Idempotency-Key.", claim, key))
                 act.note(applied_by_earlier_attempt=True)
+            if landed is None:
+                if not isinstance(applied, dict):
+                    raise TypeError("a re-derivation's effect returns its result")
+                if not await _cas(store, claim, {"result": applied}):
+                    raise _Unproven()  # it ran, and what it did is not known to be saved
+                attempt.result = claim["result"]
             result = await complete(attempt)
     except Exception as exc:
         started = attempt.handle is not None and attempt.handle.external_started_at
@@ -959,6 +1008,8 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
             await _release(store, claim, UNCERTAIN if prior_started else OPEN, attempt, no_effect=not prior_started)
             raise
         await _release(store, claim, UNCERTAIN, attempt)
+        if landed is None and attempt.result is None:
+            raise _stopped_rederivation(claim, key, stopped_by) from exc
         raise _uncertain(claim, key) from exc
     if not await _finish(store, claim, attempt, outcome=act.outcome, recorded=act.outcome_recorded):
         raise _unconfirmed(claim, key, outcome=act.outcome, recorded=act.outcome_recorded)
