@@ -12,11 +12,12 @@ entry; an archive with the archive's answer. The same id with another change is 
 
 A refusal before the write began releases the claim (the route marks ``request.state.editor_write_started`` just
 before it writes), and so does a conditional write that matched nothing: nothing was saved, so the id is free again.
+A request that took a claim over (below) keeps it instead, as its own original may still be running.
 Anything else after the claim leaves it pending, as the write may have happened. The same request is then answered
 409 ``record_request_pending`` while the first could still be running (``STALE_AFTER``). After that, the entry
 decides: if it is still the version the write was made from, nothing was written, so the request takes the claim
-over and runs (the write's own condition on that version still keeps it to one); otherwise it is answered 409
-``record_request_unconfirmed`` with the entry as it is now, since the change may have been saved.
+over and runs, held to that version with the switch on or off; otherwise, or if the entry moves on before that write,
+it is answered 409 ``record_request_unconfirmed`` with the entry as it is now, since the change may have been saved.
 
 An answer already given stays: with the switch off, a request whose id has a completed receipt for the same request
 is still answered from it, and one still pending is settled as above (it may have been saved, so it is not simply run
@@ -37,9 +38,8 @@ COLLECTION = "care_record_write_receipts"
 ADAPTER = "care_record_write"
 HEADER = "X-Editor-Request-ID"
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{6,128}")
-# Longer than any request lives: a pending claim younger than this may still be running. (A request that did run
-# longer, and wrote after another request took its claim over, leaves that one answered "record_changed" for a change
-# that was saved; nothing is saved twice.)
+# Longer than any request lives: a pending claim younger than this may still be running. (One that does run longer is
+# still saved once: the request that took its claim over writes only at the version it checked.)
 STALE_AFTER = timedelta(minutes=10)
 
 PENDING = {"code": "record_request_pending", "message": "This change is not confirmed yet. Check again in a moment."}
@@ -150,15 +150,27 @@ async def _settle_pending(db, key, prior, action, record_id, request, write, cur
         {"$set": {"claim_token": token, "claimed_at": _now().isoformat()}})
     if taken.modified_count != 1:
         raise HTTPException(409, PENDING)
-    return await _write_under(db, key, token, action, record_id, request, write)
+    # The write keeps to the version just checked, with the switch off too (routes/backlog._expected_record_version
+    # reads it). If the entry moves on first, the original may be what moved it: "may be saved", and the claim stays.
+    request.state.editor_record_version = prior.get("if_match")
+    try:
+        return await _write_under(db, key, token, action, record_id, request, write, keep=True)
+    except (HTTPException, FieldConflict) as error:
+        refused_first = (isinstance(error, HTTPException) and error.status_code == 409
+                         and not getattr(request.state, "editor_write_started", False))
+        if not (refused_first or isinstance(error, FieldConflict)):
+            raise
+        entry = await current()
+        shown = {**entry, "record_version": record_version(entry)}
+        raise HTTPException(409, {**UNCONFIRMED, "current": shown}) from error
 
 
-async def _write_under(db, key, token, action, record_id, request, write):
+async def _write_under(db, key, token, action, record_id, request, write, keep=False):
     held = {"_id": key["_id"], "state": "pending", "claim_token": token}
     try:
         answer = await write()
     except BaseException as error:
-        if not getattr(request.state, "editor_write_started", False) or isinstance(error, FieldConflict):
+        if not keep and (not getattr(request.state, "editor_write_started", False) or isinstance(error, FieldConflict)):
             await db[COLLECTION].delete_one(held)
         raise
     if action == "archive":

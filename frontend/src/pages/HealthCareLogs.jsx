@@ -259,7 +259,9 @@ export default function HealthCareLogs() {
       }
       if (attempt.requestId && status === 404) {
         // The entry is gone or no longer shown (archived, perhaps by this very write): say so and show the list now.
-        toast.error(refusalText(err, attempt.fallback));
+        toast.error(attempt.method === "delete"
+          ? "This entry is no longer in the list. It may have been archived by this change."
+          : refusalText(err, attempt.fallback));
         load({ quiet: true });
         return;
       }
