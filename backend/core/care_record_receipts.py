@@ -19,7 +19,8 @@ over and runs (the write's own condition on that version still keeps it to one);
 ``record_request_unconfirmed`` with the entry as it is now, since the change may have been saved.
 
 An answer already given stays: with the switch off, a request whose id has a completed receipt for the same request
-is still answered from it. With the switch off, nothing new is claimed.
+is still answered from it, and one still pending is settled as above (it may have been saved, so it is not simply run
+again). With the switch off, nothing new is claimed.
 """
 from datetime import datetime, timedelta, timezone
 import json
@@ -36,7 +37,9 @@ COLLECTION = "care_record_write_receipts"
 ADAPTER = "care_record_write"
 HEADER = "X-Editor-Request-ID"
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{6,128}")
-# Longer than any request lives: a pending claim younger than this may still be running.
+# Longer than any request lives: a pending claim younger than this may still be running. (A request that did run
+# longer, and wrote after another request took its claim over, leaves that one answered "record_changed" for a change
+# that was saved; nothing is saved twice.)
 STALE_AFTER = timedelta(minutes=10)
 
 PENDING = {"code": "record_request_pending", "message": "This change is not confirmed yet. Check again in a moment."}
@@ -96,14 +99,17 @@ async def _key_and_fingerprint(user, module_key, record_id, action, request):
             fingerprint(module_key, record_id, _if_match(request), await _sent_body(request)))
 
 
-async def answered_before(db, user, *, module_key: str, record_id: str, action: str, request: Request, write, replay):
-    """With the switch off: a request whose completed receipt matches is answered from it; anything else runs as it
-    always did, and nothing is claimed."""
+async def answered_before(db, user, *, module_key: str, record_id: str, action: str, request: Request, write, replay,
+                          current):
+    """With the switch off: a request whose receipt matches is answered from it if it completed, and settled as with
+    the switch on if it is still pending; anything else runs as it always did, and nothing is claimed."""
     _request_id, key, fingerprinted = await _key_and_fingerprint(user, module_key, record_id, action, request)
     if key:
         prior = await db[COLLECTION].find_one({"_id": key["_id"]})
-        if prior and prior.get("state") == "completed" and prior.get("fingerprint") == fingerprinted:
-            return await replay(prior["result"])
+        if prior and prior.get("fingerprint") == fingerprinted:
+            if prior.get("state") == "completed":
+                return await replay(prior["result"])
+            return await _settle_pending(db, key, prior, action, record_id, request, write, current)
     return await write()
 
 
@@ -120,19 +126,7 @@ async def run(db, user, *, module_key: str, record_id: str, action: str, request
             raise HTTPException(409, MISMATCH)
         if prior.get("state") == "completed":
             return await replay(prior["result"])
-        if not _stale(prior):
-            raise HTTPException(409, PENDING)
-        entry = await current()
-        if record_version(entry) != prior.get("if_match"):
-            raise HTTPException(409, {**UNCONFIRMED, "current": {**entry, "record_version": record_version(entry)}})
-        # Still the version the write was made from: nothing was written under this claim. Take it over.
-        token = uuid.uuid4().hex
-        taken = await db[COLLECTION].update_one(
-            {"_id": key["_id"], "state": "pending", "claim_token": prior.get("claim_token")},
-            {"$set": {"claim_token": token, "claimed_at": _now().isoformat()}})
-        if taken.modified_count != 1:
-            raise HTTPException(409, PENDING)
-        return await _write_under(db, key, token, action, record_id, request, write)
+        return await _settle_pending(db, key, prior, action, record_id, request, write, current)
     token = uuid.uuid4().hex
     claim = {**key, "module_key": module_key, "record_id": record_id, "fingerprint": fingerprinted,
              "if_match": _if_match(request), "claim_token": token, "state": "pending", "claimed_at": _now().isoformat()}
@@ -140,6 +134,22 @@ async def run(db, user, *, module_key: str, record_id: str, action: str, request
         await db[COLLECTION].insert_one(claim)
     except DuplicateKeyError as error:
         raise HTTPException(409, PENDING) from error
+    return await _write_under(db, key, token, action, record_id, request, write)
+
+
+async def _settle_pending(db, key, prior, action, record_id, request, write, current):
+    if not _stale(prior):
+        raise HTTPException(409, PENDING)
+    entry = await current()
+    if record_version(entry) != prior.get("if_match"):
+        raise HTTPException(409, {**UNCONFIRMED, "current": {**entry, "record_version": record_version(entry)}})
+    # Still the version the write was made from: nothing was written under this claim. Take it over.
+    token = uuid.uuid4().hex
+    taken = await db[COLLECTION].update_one(
+        {"_id": key["_id"], "state": "pending", "claim_token": prior.get("claim_token")},
+        {"$set": {"claim_token": token, "claimed_at": _now().isoformat()}})
+    if taken.modified_count != 1:
+        raise HTTPException(409, PENDING)
     return await _write_under(db, key, token, action, record_id, request, write)
 
 

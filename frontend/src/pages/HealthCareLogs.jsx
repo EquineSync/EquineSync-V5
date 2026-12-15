@@ -121,6 +121,11 @@ export default function HealthCareLogs() {
     heldRef.current = next;
     setHeld(next);
   }, []);
+  // An answer ends a hold only when it answers the held write itself. An answer to another write on the same row
+  // (a refusal, say) leaves it held; a reload that shows the entry changed ends it (below).
+  const answered = useCallback((recordId, attempt) => {
+    if (heldRef.current[recordId]?.requestId === attempt.requestId) keepHeld(recordId, null);
+  }, [keepHeld]);
   // A reload that shows an entry at another version than its held write was made from (or no longer shows it) ends
   // the hold: what happened is now on screen. One still at that version keeps it, as nothing has changed it yet.
   const endHoldsOvertaken = useCallback((rows) => {
@@ -245,17 +250,23 @@ export default function HealthCareLogs() {
         load({ quiet: true }); // still held, unless the entry now shows it changed
         return;
       }
-      keepHeld(record.id, null); // answered: nothing is held any more
+      answered(record.id, attempt);
       if (attempt.requestId && status === 409 && code === "record_request_unconfirmed") {
         // It may have been saved: the entry as it is now is shown, and it is not called someone else's change.
         toast.error(refusalText(err, "This change may have been saved. Check the entry as it is now."));
         load({ quiet: true });
         return;
       }
+      if (attempt.requestId && status === 404) {
+        // The entry is gone or no longer shown (archived, perhaps by this very write): say so and show the list now.
+        toast.error(refusalText(err, attempt.fallback));
+        load({ quiet: true });
+        return;
+      }
       refused(moduleKey, record, err, attempt.fallback);
       return;
     }
-    keepHeld(record.id, null);
+    answered(record.id, attempt);
     toast.success(attempt.done);
     setPending(null);
     settle(record.id);

@@ -2324,7 +2324,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         kwargs = dict(module_key=module_key, record_id=record_id, action="update", request=request, replay=replay,
                       write=lambda: _update_record(module_key, record_id, body, request, user))
         if mode == "answered_before":
-            return await care_record_receipts.answered_before(db, user, **kwargs)
+            return await care_record_receipts.answered_before(db, user, current=current, **kwargs)
         return await care_record_receipts.run(db, user, current=current, **kwargs)
 
     async def _update_record(module_key: str, record_id: str, body: FeatureRecordIn, request: Request, user):
@@ -2519,7 +2519,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         kwargs = dict(module_key=module_key, record_id=record_id, action="archive", request=request, replay=replay,
                       write=lambda: _archive_record(module_key, record_id, request, user, body))
         if mode == "answered_before":
-            return await care_record_receipts.answered_before(db, user, **kwargs)
+            return await care_record_receipts.answered_before(db, user, current=current, **kwargs)
         return await care_record_receipts.run(db, user, current=current, **kwargs)
 
     async def _archive_record(module_key: str, record_id: str, request: Request, user,
