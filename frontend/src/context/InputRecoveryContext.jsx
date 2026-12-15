@@ -14,7 +14,8 @@ const previewFields = (value, prefix = "") => Object.entries(value || {}).flatMa
   return item === null || item === "" ? [] : [`${name}: ${String(item)}`];
 });
 
-export function RecoveryStatus({ recovery, className = "" }) {
+// ``busy``: the form is sending, and a retained copy chosen now would be finished by that save's cleanup.
+export function RecoveryStatus({ recovery, className = "", busy = false }) {
   if (!recovery) return null;
   const labels = {
     preparing: "Preparing private recovery…", ready: "Private recovery ready",
@@ -28,13 +29,13 @@ export function RecoveryStatus({ recovery, className = "" }) {
     <span>{labels[recovery.status] || "Private recovery needs attention"}</span>
     {recovery.restored && <span> · Saved input restored</span>}
     {recovery.error && <div className="text-equine-clay">{recovery.error}</div>}
-    {!recovery.openFailed && (recovery.status === "conflict" || (recovery.retainedCopies && recovery.ready)) && <button type="button" className="underline mt-1" onClick={recovery.loadConflicts}>Review retained copies</button>}
+    {!recovery.openFailed && (recovery.status === "conflict" || (recovery.retainedCopies && recovery.ready)) && <button type="button" className="underline mt-1" disabled={busy} onClick={recovery.loadConflicts}>Review retained copies</button>}
     {recovery.conflicts && <div className="mt-2 space-y-3">
       <p>Review a saved copy. The other encrypted copies remain on this device; no official record changes.</p>
       {recovery.conflicts.map((copy, index) => <div key={copy.id} className="border rounded-lg p-3">
         <div className="font-semibold">{copy.label} {index + 1}</div>
         <ul className="max-h-48 overflow-auto break-words my-2">{previewFields(copy.value).map((line, i) => <li key={i}>{line}</li>)}</ul>
-        <button type="button" className="btn-secondary" onClick={() => recovery.chooseConflict(copy.id)}>Continue with this copy</button>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={() => recovery.chooseConflict(copy.id)}>Continue with this copy</button>
       </div>)}
     </div>}
   </div>;
