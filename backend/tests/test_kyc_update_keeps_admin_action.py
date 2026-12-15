@@ -66,7 +66,8 @@ def _reviewed(row, n=1):
 @pytest.fixture(params=list(CASES))
 def hook(request, monkeypatch):
     for name in ("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", "STRIPE_PROVIDER_WEBHOOK_SECRET",
-                 "STRIPE_BARN_INVOICE_WEBHOOK_SECRET"):
+                 "STRIPE_BARN_INVOICE_WEBHOOK_SECRET", "STRIPE_TRAINER_PACKAGE_CONNECT_WEBHOOK_SECRET",
+                 "STRIPE_PROVIDER_CONNECT_WEBHOOK_SECRET", "STRIPE_BARN_INVOICE_CONNECT_WEBHOOK_SECRET"):
         monkeypatch.delenv(name, raising=False)
     path, ledger, collection, row = CASES[request.param]
     audits, db = K._capture_audit(monkeypatch), K._DB()
@@ -187,6 +188,29 @@ def test_a_caller_that_names_what_it_expects_is_refused_at_once(hook, monkeypatc
     with pytest.raises(kyc.StaleSnapshot):
         asyncio.run(kyc.apply_account_update(hook.db, K._account(requirements=DUE), now=K.NOW, **expected))
     assert len(writes) == 1 and hook.row["payout_eligibility"]["last_admin_action_id"] == "ba_hold_1"
+
+
+def test_a_named_admin_action_that_is_already_out_of_date_is_refused(hook, monkeypatch):
+    """The hold landed before this call read the row, so only the name the caller gave can tell."""
+    _hold(hook.row)
+    writes = _before_the_write(monkeypatch, hook.rows, [])
+    with pytest.raises(kyc.StaleSnapshot):
+        asyncio.run(kyc.apply_account_update(hook.db, K._account(requirements=DUE), now=K.NOW,
+                                             expected_admin_action_id=None))
+    assert len(writes) == 1 and hook.row["payout_eligibility"]["currently_due"] == []
+    assert hook.audits == [] and hook.db.notifications.rows == []
+
+
+@pytest.mark.parametrize("hook", ["practice"], indirect=True)
+def test_after_a_retry_the_people_told_are_the_ones_the_last_read_names(hook, monkeypatch):
+    hook.db.users.rows.append({**MANAGER, "id": "told-2", "email": "n@example.test"})
+
+    def hold_and_new_representative():
+        _hold(hook.row)
+        hook.row["authorized_representative"] = {"user_id": "told-2"}
+    _before_the_write(monkeypatch, hook.rows, [hold_and_new_representative])
+    assert hook.send(requirements=DUE).json() == {"ok": True}
+    assert [n["user_id"] for n in hook.db.notifications.rows] == ["told-2"]
 
 
 # ---------------------------------------------------------------------------

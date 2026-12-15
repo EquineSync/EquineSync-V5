@@ -532,7 +532,7 @@ class StaleSnapshot(Exception):
 
 
 _ANY = object()
-# How often an update is rebuilt over an admin action that landed while it was being worked out.
+# How many times an update is built in all, when admin actions keep landing while it is being worked out.
 ACCOUNT_UPDATE_TRIES = 3
 
 
@@ -560,9 +560,10 @@ async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional
     all, and then ``StaleSnapshot`` is raised (the webhooks answer 500, so Stripe
     sends the event again). Two Stripe updates racing each other do not refuse
     one another.
-    With ``expected_updated_at`` (and ``expected_admin_action_id``) the write
-    happens only while the row still carries that ``stripe_connect_updated_at``
-    (and that admin action); otherwise ``StaleSnapshot`` is raised at once.
+    A caller that names ``expected_updated_at`` or ``expected_admin_action_id``
+    gets one try: the write happens only while the row still carries what was
+    named (and, when no admin action was named, the one just read); otherwise
+    ``StaleSnapshot`` is raised at once.
     Either way it is raised before anyone is notified or anything audited.
     """
     current = now or now_utc()
