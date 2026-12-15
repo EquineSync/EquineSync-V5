@@ -1,0 +1,274 @@
+"""#1587 PR 1 — public sign-up records the versions the person was shown.
+
+The sign-up page sends the Terms of Service and Privacy Policy versions it
+displayed beside the two boxes. The server checks them against the current
+versions before anything is written: a version that was sent is always
+checked, and a mismatch creates nothing and answers 409
+``legal_versions_changed`` naming the current versions. The receipt records
+the versions shown, and it never leaves in an API response (the account
+export still carries it).
+
+Behind ``IDENTITY_FEATURES=account_terms`` (off is today's behaviour, tested
+here too): a request that sends no versions is refused the same way, and a
+role-only rider or parent sign-up must agree to both documents.
+
+Fake DB (the repo's in-process auth harness), no Mongo, no network.
+"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
+os.environ.setdefault("DB_NAME", "equinesync_test")
+
+ROOT = Path(__file__).resolve().parents[2]
+BACKEND = ROOT / "backend"
+for _p in (BACKEND, BACKEND / "tests"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from _signup_fixtures import signup_fields  # noqa: E402
+from test_minor_account_policy import _age_birthdate  # noqa: E402
+from test_signup_required_fields import BASE, _client  # noqa: E402
+
+from core import signup_requirements as rules  # noqa: E402
+
+CURRENT = {"terms_version": rules.TERMS_VERSION, "privacy_version": rules.PRIVACY_VERSION}
+
+
+@pytest.fixture(autouse=True)
+def _audit(monkeypatch):
+    captured = []
+
+    async def record(**kwargs):
+        captured.append(kwargs)
+
+    monkeypatch.setattr("core.audit.record", record)
+    return captured
+
+
+@pytest.fixture
+def switch(monkeypatch):
+    """Turn IDENTITY_FEATURES=account_terms on or off, keeping any other switch named."""
+    def _set(on: bool):
+        others = "unrelated_switch"  # another name, so the parser reads a list
+        monkeypatch.setenv("IDENTITY_FEATURES", f"{others},account_terms" if on else others)
+    return _set
+
+
+def _owner(**over):
+    body = {**BASE, "role": "horse_owner", **signup_fields("horse_owner")}
+    body.pop("terms_version", None)
+    body.pop("privacy_version", None)
+    body.update(over)
+    return body
+
+
+# ---------------------------------------------------------------------------
+# The switch
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("raw", "on"), [
+    (None, False), ("", False), ("birthdate_required", False), ("account_terms_x", False),
+    ("account_terms", True), (" Account_Terms ", True), ("birthdate_required, account_terms", True),
+])
+def test_the_switch_is_one_name_in_the_identity_list(raw, on):
+    env = {} if raw is None else {"IDENTITY_FEATURES": raw}
+    assert rules.account_terms_enabled(env) is on
+
+
+# ---------------------------------------------------------------------------
+# The versions shown are the versions recorded (both switch states)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("on", [False, True])
+def test_the_versions_sent_are_checked_and_recorded(switch, on):
+    switch(on)
+    client, db = _client()
+    r = client.post("/api/auth/signup", json=_owner(**CURRENT))
+    assert r.status_code == 200, r.text
+    receipt = db.users.rows[0]["signup_consent"]
+    assert receipt["terms_version"] == rules.TERMS_VERSION
+    assert receipt["privacy_version"] == rules.PRIVACY_VERSION
+    assert receipt["versions_presented"] is True
+    assert receipt["source"] == "marketplace_signup"
+    assert receipt["terms_accepted_at"] == receipt["privacy_accepted_at"]
+
+
+@pytest.mark.parametrize("on", [False, True])
+@pytest.mark.parametrize("shown", [
+    {"terms_version": "2026-01-01", "privacy_version": rules.PRIVACY_VERSION},
+    {"terms_version": rules.TERMS_VERSION, "privacy_version": "2026-01-01"},
+    {"terms_version": rules.TERMS_VERSION},
+    {"privacy_version": rules.PRIVACY_VERSION},
+    {"terms_version": rules.PRIVACY_VERSION + " ", "privacy_version": rules.PRIVACY_VERSION},
+    {"terms_version": "", "privacy_version": ""},
+])
+def test_a_version_that_is_not_current_creates_nothing_and_names_the_current_ones(switch, _audit, on, shown):
+    switch(on)
+    client, db = _client()
+    r = client.post("/api/auth/signup", json=_owner(**shown))
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "legal_versions_changed"
+    assert detail["terms_version"] == rules.TERMS_VERSION and detail["privacy_version"] == rules.PRIVACY_VERSION
+    assert "Reload" in detail["message"]
+    assert db.users.rows == []
+    refused = [c for c in _audit if c["action"] == "auth.signup_rejected"]
+    assert len(refused) == 1 and refused[0]["status_code"] == 409 and refused[0]["outcome"] == "denied"
+    assert refused[0]["metadata"]["code"] == "legal_versions_changed"
+    # Nothing the client sent is copied into the trail.
+    assert "2026-01-01" not in str(refused[0]["metadata"])
+
+
+def test_the_version_check_runs_before_the_field_check(switch):
+    """A stale form is told to reload first: fixing the other fields would be lost on the reload."""
+    switch(False)
+    client, db = _client()
+    stale = {"terms_version": "2026-01-01", "privacy_version": rules.PRIVACY_VERSION}
+    r = client.post("/api/auth/signup", json={**BASE, "role": "trainer", **stale})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "legal_versions_changed"
+    assert db.users.rows == []
+
+
+def test_switch_off_a_request_without_versions_is_recorded_as_today(switch):
+    switch(False)
+    client, db = _client()
+    r = client.post("/api/auth/signup", json=_owner())
+    assert r.status_code == 200, r.text
+    receipt = db.users.rows[0]["signup_consent"]
+    assert receipt["terms_version"] == rules.TERMS_VERSION and receipt["privacy_version"] == rules.PRIVACY_VERSION
+    # The record says the form did not confirm what it showed.
+    assert receipt["versions_presented"] is False
+
+
+def test_switch_on_a_request_without_versions_creates_nothing(switch):
+    switch(True)
+    client, db = _client()
+    r = client.post("/api/auth/signup", json=_owner())
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "legal_versions_changed"
+    assert db.users.rows == []
+
+
+# ---------------------------------------------------------------------------
+# Each document needs its own yes
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("choices", "missing"), [
+    ({**CURRENT, "accept_terms": False, "accept_privacy": True}, ["accept_terms"]),
+    ({**CURRENT, "accept_terms": True, "accept_privacy": None}, ["accept_privacy"]),
+    ({**CURRENT, "accept_privacy": True}, ["accept_terms"]),
+    ({**CURRENT, "accept_terms": "yes", "accept_privacy": 1}, ["accept_terms", "accept_privacy"]),
+    ({**CURRENT, "accept_terms": True, "accept_privacy": True}, []),
+])
+def test_documents_need_independent_affirmative_choices(choices, missing):
+    assert rules.missing_agreements(choices) == missing
+    record = rules.consent_record(choices, now_iso="2026-12-15T12:00:00Z", ip=None)
+    assert (record is None) == bool(missing)
+
+
+def test_the_receipt_names_where_it_was_given():
+    choices = {**CURRENT, "accept_terms": True, "accept_privacy": True}
+    assert rules.consent_record(choices, now_iso="t", ip=None)["source"] == "marketplace_signup"
+    assert rules.consent_record(choices, now_iso="t", ip=None, source="registration")["source"] == "registration"
+
+
+def test_the_receipt_records_what_was_sent_never_a_different_pair():
+    """The route checks first; the record still refuses a pair that isn't current rather than store it."""
+    stale = {"accept_terms": True, "accept_privacy": True, "terms_version": "2026-01-01",
+             "privacy_version": rules.PRIVACY_VERSION}
+    with pytest.raises(ValueError):
+        rules.consent_record(stale, now_iso="2026-12-15T12:00:00Z", ip=None)
+
+
+# ---------------------------------------------------------------------------
+# A role-only rider or parent
+# ---------------------------------------------------------------------------
+
+def _role_only(role, **over):
+    body = {**BASE, "role": role}
+    if role == "rider":
+        body["birthdate"] = _age_birthdate(30)
+    body.update(over)
+    return body
+
+
+@pytest.mark.parametrize("role", ["rider", "parent"])
+def test_switch_on_a_role_only_rider_or_parent_agrees_to_both(switch, role):
+    switch(True)
+    client, db = _client()
+    for choices in ({}, {"accept_terms": True}, {"accept_privacy": True}):
+        r = client.post("/api/auth/signup", json=_role_only(role, **CURRENT, **choices))
+        assert r.status_code == 422, r.text
+        detail = r.json()["detail"]
+        assert detail["code"] == "signup_fields_required"
+        assert detail["missing"] == [f for f in ("accept_terms", "accept_privacy") if choices.get(f) is not True]
+        assert db.users.rows == []
+    r = client.post("/api/auth/signup", json=_role_only(role, **CURRENT, accept_terms=True, accept_privacy=True))
+    assert r.status_code == 200, r.text
+    receipt = db.users.rows[-1]["signup_consent"]
+    assert receipt["terms_version"] == rules.TERMS_VERSION and receipt["versions_presented"] is True
+
+
+@pytest.mark.parametrize("role", ["rider", "parent"])
+def test_switch_off_a_role_only_rider_or_parent_is_unchanged(switch, role):
+    switch(False)
+    client, db = _client()
+    r = client.post("/api/auth/signup", json=_role_only(role))
+    assert r.status_code == 200, r.text
+    assert db.users.rows[-1]["signup_consent"] is None
+    assert rules.validate_marketplace_signup(role, _role_only(role), None) == ([], {})
+
+
+# ---------------------------------------------------------------------------
+# The receipt stays private, and the first one stays
+# ---------------------------------------------------------------------------
+
+def test_the_receipt_never_leaves_in_a_response_but_the_export_keeps_it(switch):
+    from core.account_lifecycle import _account_export_row
+    from core.helpers import USER_SECRET_FIELDS, _user_safe
+
+    switch(False)
+    client, db = _client()
+    r = client.post("/api/auth/signup", json=_owner(**CURRENT))
+    assert r.status_code == 200, r.text
+    assert "signup_consent" not in r.json()["user"]
+    assert "testclient" not in r.text  # the client IP the receipt holds
+    row = db.users.rows[0]
+    assert row["signup_consent"]["ip"] == "testclient"
+    assert "signup_consent" in USER_SECRET_FIELDS and "signup_consent" not in _user_safe(row)
+    exported = _account_export_row(row)["signup_consent"]
+    assert exported["terms_version"] == rules.TERMS_VERSION and exported["ip"] == "testclient"
+    assert exported["versions_presented"] is True
+
+
+def test_assist_never_returns_the_receipt():
+    sys.path.insert(0, str(BACKEND / "scripts"))
+    import apg_p01a_staging_specimens as specimens
+    assert "signup_consent" in specimens.FORBIDDEN_RESPONSE_KEYS
+
+
+def test_a_second_signup_with_the_same_email_keeps_the_first_receipt(switch):
+    switch(False)
+    client, db = _client()
+    assert client.post("/api/auth/signup", json=_owner(**CURRENT)).status_code == 200
+    first = dict(db.users.rows[0]["signup_consent"])
+    again = client.post("/api/auth/signup", json=_owner(**CURRENT, full_name="Someone Else"))
+    assert again.status_code == 400
+    assert len(db.users.rows) == 1 and db.users.rows[0]["signup_consent"] == first
+
+
+# ---------------------------------------------------------------------------
+# The page sends what it shows
+# ---------------------------------------------------------------------------
+
+def test_the_page_sends_the_versions_it_shows_and_resets_both_boxes_on_a_change():
+    src = (ROOT / "frontend" / "src" / "pages" / "Signup.jsx").read_text(encoding="utf-8")
+    assert "terms_version: TERMS_VERSION" in src and "privacy_version: PRIVACY_VERSION" in src
+    assert "(version {TERMS_VERSION})" in src and "(version {PRIVACY_VERSION})" in src
+    assert "legal_versions_changed" in src
