@@ -202,6 +202,13 @@ def historical_note(world):
     return note
 
 
+def _shown(row):
+    """The amount a horse read shows, or "none" when it carries no instruction at all (the field null or absent)."""
+    from core.emergency_vet_record import RECORD
+
+    return "none" if row.get(RECORD) is None else row[RECORD].get("max_amount")
+
+
 def _instruction_on_every_read(client, world):
     """What each product read this PR guards shows of the instruction: the card and incident read (owner, manager,
     provider), the horse detail (owner, manager), the staff horse list, the provider's list and detail, and the editor
@@ -216,16 +223,16 @@ def _instruction_on_every_read(client, world):
     for role in ("owner", "mgr"):
         detail = client.get(f"/api/horses/{hid}", headers=world[role])
         assert detail.status_code == 200, detail.text
-        seen["detail:" + role] = (detail.json().get(RECORD) or {}).get("max_amount")
+        seen["detail:" + role] = _shown(detail.json())
         assert CHANGE not in detail.json()
     listing = client.get("/api/horses", headers=world["mgr"])
     assert listing.status_code == 200, listing.text
-    seen["list:mgr"] = (next(row for row in listing.json() if row["id"] == hid).get(RECORD) or {}).get("max_amount")
+    seen["list:mgr"] = _shown(next(row for row in listing.json() if row["id"] == hid))
     for name, url in (("provider-list", "/api/horses"), ("provider-detail", f"/api/horses/{hid}")):
         got = client.get(url, headers=world["prov"])
         assert got.status_code == 200, got.text
         row = next(r for r in got.json() if r["id"] == hid) if name == "provider-list" else got.json()
-        seen[name] = (row.get(RECORD) or {}).get("max_amount")
+        seen[name] = _shown(row)
         assert CHANGE not in row and "owner_period" not in (row.get(RECORD) or {})
     review = client.get("/api/editor-sources/care_editor_emergency",
                         params={"subject_id": hid, "review": True}, headers=world["owner"])
@@ -235,7 +242,7 @@ def _instruction_on_every_read(client, world):
 
 
 ENDED = {**{"card:" + r: ("lapsed", False, None, None, False, None) for r in ("owner", "mgr", "prov")},
-         "detail:owner": None, "detail:mgr": None, "list:mgr": None, "provider-list": None, "provider-detail": None,
+         "detail:owner": "none", "detail:mgr": "none", "list:mgr": "none", "provider-list": "none", "provider-detail": "none",
          "review": False}
 
 
@@ -270,11 +277,55 @@ def test_an_older_instruction_with_no_ownership_stamp_after_it_stays_current(cli
     else:
         db.horses.update_one({"id": hid}, {"$set": {"ownership_transfer_last_at": "2023-12-31T00:00:00Z"}})
         db.horse_transfers.update_one({"id": historical_note["id"]}, {"$set": {"created_at": "2023-12-31T00:00:00Z"}})
-    current = ("set" if sg.emergency_authority_enabled() else None, True, True, 500, False, None)
-    assert _instruction_on_every_read(client, world) == {
-        **{"card:" + r: current for r in ("owner", "mgr", "prov")},
-        "detail:owner": 500, "detail:mgr": 500, "list:mgr": 500, "provider-list": 500, "provider-detail": 500,
-        "review": True}
+    assert _instruction_on_every_read(client, world) == _current()
+
+
+def _current():
+    state = ("set" if sg.emergency_authority_enabled() else None, True, True, 500, False, None)
+    return {**{"card:" + r: state for r in ("owner", "mgr", "prov")},
+            "detail:owner": 500, "detail:mgr": 500, "list:mgr": 500, "provider-list": 500, "provider-detail": 500,
+            "review": True}
+
+
+def _note(client, world, to_owner_id):
+    response = client.post(f"/api/horses/{world['hid']}/transfer", headers=world["mgr"],
+                           json={"transfer_status": "completed", "to_owner_id": to_owner_id, "reason": "Recorded"})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_a_same_owner_note_on_an_unstamped_horse_keeps_a_current_instruction_until_a_later_sale(client, world, historical_note):
+    """The note stamps the horse and carries its empty period through. The instruction is bound to that period in the
+    same update, so the note itself never reads as a change of hands that ended it; a later sale still ends it."""
+    from core.emergency_vet_record import RECORD
+
+    db, hid = world["db"], world["hid"]
+    db.horses.update_one({"id": hid}, {"$unset": {"ownership_transfer_last_id": "", "ownership_transfer_last_at": ""}})
+    db.horse_transfers.delete_one({"id": historical_note["id"]})
+    assert _instruction_on_every_read(client, world) == _current()
+    same = _note(client, world, world["owner_id"])
+    stored = db.horses.find_one({"id": hid})
+    assert stored["ownership_transfer_last_id"] == same["id"]
+    assert stored[RECORD]["owner_period"] == [None, None] and stored[RECORD]["max_amount"] == 500
+    assert _instruction_on_every_read(client, world) == _current()
+    buyer = db.users.find_one({"barn_id": world["bid"], "role": "horse_owner", "id": {"$ne": world["owner_id"]}})
+    _note(client, world, buyer["id"])
+    view = _read(client, world, world["other"])
+    assert view.get("state") == "lapsed" and view.get("owner_change_confirmed") is True and not view["set"]
+    assert db.horses.find_one({"id": hid})[RECORD] is None
+
+
+def test_a_same_owner_note_after_an_unstamped_sale_clears_the_instruction_it_ended(client, world, historical_note):
+    """An earlier change of hands with no stamp has already ended the instruction; a same-owner note now clears it in
+    the same update rather than leaving the end to a later read."""
+    from core.emergency_vet_record import CHANGE, RECORD
+
+    db, hid = world["db"], world["hid"]
+    db.horses.update_one({"id": hid}, {"$unset": {"ownership_transfer_last_id": "", "ownership_transfer_last_at": ""}})
+    _note(client, world, world["owner_id"])
+    stored = db.horses.find_one({"id": hid})
+    assert stored[RECORD] is None and stored[CHANGE]["ended_record"] is True
+    assert _instruction_on_every_read(client, world) == ENDED
 
 
 @pytest.mark.parametrize("history", ["completed-note-after-it", "accepted-request-after-it", "undated-note",
