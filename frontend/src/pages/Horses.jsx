@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api } from "../lib/api";
+import { activeBarn, api, subscribeAuthorityChanges } from "../lib/api";
+import StaffTemporaryRequests from "./StaffTemporaryRequests";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import { Search, Plus } from "lucide-react";
 import { VisibilityTemplateDrawer } from "./CareLedgerTab";
@@ -27,8 +28,17 @@ const ADD_FIELDS = [
   { key: "feed_plan", label: "Feed notes", full: true, kind: "textarea", rows: 2 },
 ];
 
+const currentBarn = () => activeBarn?.get?.() || null;
+const listenForBarn = listener => subscribeAuthorityChanges?.(listener) || (() => {});
+
 export default function Horses() {
   const { user } = useAuth();
+  const active = useSyncExternalStore(listenForBarn, currentBarn);
+  const barn = active || user?.barn_id || user?.primary_barn_id;
+  return <HorseDirectory key={JSON.stringify([user?.id, barn, user?.role])} user={user} />;
+}
+
+function HorseDirectory({ user }) {
 
   const [params,setParams] = useSearchParams();
   const canEditTemplates = ["admin","barn_owner","barn_manager"].includes(user?.role);
@@ -88,6 +98,8 @@ export default function Horses() {
           </div>
         }
       />
+
+      <StaffTemporaryRequests horses={horses} />
 
       {horses.length > 0 && (
         <Card hover={false} className="mb-6 !py-3 flex items-center gap-3 !border-equine-field">
