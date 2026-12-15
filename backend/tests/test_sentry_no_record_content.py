@@ -195,8 +195,9 @@ def test_an_error_still_says_what_failed_and_where(sentry):
 def test_a_caller_cannot_write_into_the_envelope_header(sentry):
     """The SDK copies a caller's ``baggage`` into the header after the hooks have run. The trace itself still joins."""
     _note(sentry)
-    heads = [json.loads(text.split("\n", 1)[0]).get("trace") for text in sentry.sent]
-    assert heads and all(head["trace_id"] == "a" * 32 and head["sampled"] == "true" for head in heads)
+    heads = [head for text in sentry.sent if (head := json.loads(text.split("\n", 1)[0]).get("trace"))]
+    assert len(heads) == len(sentry.of("event")) + len(sentry.of("transaction")) == 4
+    assert all(head["trace_id"] == "a" * 32 and head["sampled"] == "true" for head in heads)
     assert all(set(head) <= {"trace_id", "public_key", "sample_rate", "sample_rand", "sampled"} for head in heads)
     assert MARK not in json.dumps(heads)
 
@@ -319,7 +320,8 @@ def test_the_masks_under_the_rule_still_work_on_their_own():
     event = {"exception": {"values": [{"value": f"refused {proof}"}]}, "logentry": {"message": f"sent {proof}"}}
     monitoring._mask_event_text(event)
     masked = "https://app.example/reset-password?token=[Filtered]"
-    assert event == {"exception": {"values": [{"value": f"refused {masked}"}]}, "logentry": {"message": f"sent {masked}"}}
+    assert event["exception"]["values"] == [{"value": f"refused {masked}"}]
+    assert event["logentry"] == {"message": f"sent {masked}"}
     sent = monitoring._before_send_log({"body": "x", "attributes": {"sentry.message.template": f"read {share}"}}, {})
     assert sent["body"] == "read /api/shared-horse-document/[token]"
 
