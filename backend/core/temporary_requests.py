@@ -28,6 +28,9 @@ So:
 * A named provider must currently be granted the horse (``provider_grants``:
   every assignment shape, FD-27 ledger grants, categories, disabled barns),
   and reads only approved requests naming them while that grant lasts.
+* ``options`` tells the owner's form whether a request would be taken from
+  them, and which providers and documents it could name, by the same tests
+  ``create`` applies.
 * Once approved, the request is ``upcoming``, ``in_effect`` or ``ended`` by the
   barn's local date. Ending changes nothing: it restores no instruction and
   marks no work done. The view says so.
@@ -49,7 +52,9 @@ from core.barn_clock import barn_zone
 from core.barn_scope import BARN_MANAGEMENT_ROLES
 from core.leasee_grants import is_assigned_trainer, is_owner_of
 from core.care_item_instructions import stopped_as_a_minor
-from core.provider_access import is_provider_user, provider_grants
+from core.minor_communication import resolve_minor_recipients
+from core.minor_safety import MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNDER_13
+from core.provider_access import ACTIVE_GRANT_STATUS, is_provider_user, provider_grants
 from core.tenancy import resolve_barn_id
 
 FEATURE = "temporary_requests"
@@ -57,6 +62,8 @@ COLLECTION = "temporary_requests"
 KINDS = ("service", "care_change")
 AFTERWARD_MODES = ("arrangement", "staff_review")
 MAX_DOCUMENTS = 10
+MAX_OFFERED = 100   # the most providers, and the most documents, one form is given to choose from
+NOT_THE_OWNER, MINOR, AGE_UNKNOWN = "not_the_owner", "minor", "age_unknown"
 ENDED_NOTE = ("This request has ended. Nothing was restored or marked done automatically; "
               "check the horse's current instructions and the approved arrangement afterward.")
 CARE_NOTE = ("Care-instruction changes follow care approval: record this change through the horse's care plan. "
@@ -107,6 +114,22 @@ def may_decide(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     return is_assigned_trainer(user, horse) or user.get("role") in BARN_MANAGEMENT_ROLES
 
 
+async def why_not_ask(db, user: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
+    """None when this person may ask for the horse now, else why not. ``create`` and ``options`` both ask here, so the
+    form is offered exactly where a request would be taken."""
+    if not is_owner_of(user, horse) or not await _current(db, user.get("id")):
+        return NOT_THE_OWNER
+    if not await stopped_as_a_minor(db, user, horse.get("barn_id")):
+        return None
+    found = await resolve_minor_recipients(db, barn_id=horse.get("barn_id"), user_ids=[user["id"]])
+    known = any(m.get("minor_status") in (MINOR_STATUS_UNDER_13, MINOR_STATUS_MINOR_13_TO_17) for m in found)
+    return MINOR if known else AGE_UNKNOWN
+
+
+def _attachable(horse: Dict[str, Any]) -> Dict[str, Any]:
+    return {"horse_id": horse.get("id"), "barn_id": horse.get("barn_id"), "status": "uploaded", "archived_at": None}
+
+
 async def _documents(db, horse: Dict[str, Any], ids: List[str]) -> List[Dict[str, Any]]:
     wanted = list(dict.fromkeys(str(i) for i in (ids or [])))
     if len(wanted) > MAX_DOCUMENTS:
@@ -114,22 +137,80 @@ async def _documents(db, horse: Dict[str, Any], ids: List[str]) -> List[Dict[str
     if not wanted:
         return []
     rows = await db.horse_documents.find(
-        {"id": {"$in": wanted}, "horse_id": horse.get("id"), "barn_id": horse.get("barn_id"),
-         "status": "uploaded", "archived_at": None}, {"_id": 0, "id": 1, "title": 1}).to_list(len(wanted))
+        {"id": {"$in": wanted}, **_attachable(horse)}, {"_id": 0, "id": 1, "title": 1}).to_list(len(wanted))
     if len(rows) != len(wanted):
         raise HTTPException(422, "Each document must be an uploaded document on this horse.")
     return [{"id": r["id"], "title": r.get("title")} for r in rows]
 
 
+async def _granted_provider(db, horse: Dict[str, Any], provider_user_id: str) -> Optional[Dict[str, Any]]:
+    """The provider's account, while it is current and holds an active grant for this horse."""
+    provider = await _current(db, provider_user_id)
+    full = provider and await db.users.find_one({"id": provider["id"]}, {"_id": 0})
+    if full and is_provider_user(full) \
+            and any(g.get("horse_id") == horse.get("id") for g in await provider_grants(db, full)):
+        return full
+    return None
+
+
 async def _provider(db, horse: Dict[str, Any], provider_user_id: Optional[str]) -> Optional[str]:
     if not provider_user_id:
         return None
-    provider = await _current(db, str(provider_user_id))
-    full = provider and await db.users.find_one({"id": provider["id"]}, {"_id": 0})
-    if not (full and is_provider_user(full)
-            and any(g.get("horse_id") == horse.get("id") for g in await provider_grants(db, full))):
+    if not await _granted_provider(db, horse, str(provider_user_id)):
         raise HTTPException(422, "That provider does not hold an active grant for this horse.")
     return provider_user_id
+
+
+def _name(account: Optional[Dict[str, Any]]) -> Optional[str]:
+    return _text((account or {}).get("full_name"), 200) or _text((account or {}).get("business_name"), 200)
+
+
+async def _providers(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The providers this horse's owner can name: everyone an assignment or an FD-27 grant on the horse may lead to,
+    kept only where ``create`` would accept them."""
+    from core import horse_ledger_grants as hlg
+    rows = await db.horse_provider_assignments.find(
+        {"horse_id": horse["id"], "status": ACTIVE_GRANT_STATUS},
+        {"_id": 0, "provider_user_id": 1, "provider_user_ids": 1, "provider_id": 1}).to_list(500)
+    grants = await db[hlg.COLLECTION].find(
+        {"horse_id": horse["id"], "category": hlg.CATEGORY_PROVIDER, "status": hlg.STATUS_ACTIVE},
+        {"_id": 0, "grantee_user_id": 1}).to_list(500)
+    ids = {r.get("provider_user_id") for r in rows} | {g.get("grantee_user_id") for g in grants}
+    for r in rows:
+        ids.update(r.get("provider_user_ids") or [])
+    # A barn's directory entry is linked to an account by id or by its email (provider_service_provider_ids).
+    entries = await db.service_providers.find(
+        {"id": {"$in": sorted({r["provider_id"] for r in rows if isinstance(r.get("provider_id"), str)})}},
+        {"_id": 0, "provider_user_id": 1, "user_id": 1, "linked_user_id": 1, "email": 1}).to_list(500)
+    for e in entries:
+        ids.update(e.get(f) for f in ("provider_user_id", "user_id", "linked_user_id"))
+    emails = sorted({e["email"] for e in entries if isinstance(e.get("email"), str) and e["email"]})
+    if emails:
+        ids.update(u["id"] for u in await db.users.find({"email": {"$in": emails}}, {"_id": 0, "id": 1}).to_list(500))
+    out = []
+    for uid in sorted(i for i in ids if isinstance(i, str) and i)[:MAX_OFFERED]:
+        name = _name(await _granted_provider(db, horse, uid))
+        if name and not hlg.is_removed_custodian({"id": uid}, horse):   # FD-27: never someone the owner removed
+            out.append({"id": uid, "name": name})
+    return sorted(out, key=lambda p: (p["name"].lower(), p["id"]))
+
+
+async def options(db, user, horse: Dict[str, Any]) -> Dict[str, Any]:
+    """What the owner's form may offer: whether a request would be taken from them now, and the providers and documents
+    it could name. Nothing is listed for someone whose request would be refused."""
+    from core import horse_documents as docs
+    why_not = await why_not_ask(db, user, horse)
+    if why_not == NOT_THE_OWNER:
+        raise HTTPException(403, "The horse's owner makes a temporary request.")
+    out: Dict[str, Any] = {"horse_id": horse["id"], "may_ask": why_not is None, "why_not": why_not,
+                           "providers": [], "documents": [], "max_documents": MAX_DOCUMENTS}
+    if why_not is None:
+        rows = await db.horse_documents.find(_attachable(horse), {"_id": 0, "id": 1, "title": 1}) \
+            .sort("created_at", -1).to_list(MAX_OFFERED)
+        listed = await docs.document_refs_for_reader(db, user, horse["id"], rows, id_key="id")
+        out["documents"] = [{"id": d["id"], "title": d["title"]} for d in listed if d.get("available") is not False]
+        out["providers"] = await _providers(db, horse)
+    return out
 
 
 async def ensure_indexes(db) -> None:
@@ -142,9 +223,10 @@ async def ensure_indexes(db) -> None:
 
 async def create(db, user, horse: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
     uid = user.get("id")
-    if not is_owner_of(user, horse) or not await _current(db, uid):
+    why_not = await why_not_ask(db, user, horse)
+    if why_not == NOT_THE_OWNER:
         raise HTTPException(403, "The horse's owner makes a temporary request.")
-    if await stopped_as_a_minor(db, user, horse.get("barn_id")):
+    if why_not:
         raise HTTPException(403, "A minor's temporary request is made by a guardian, which is not built yet.")
     kind = body.get("kind")
     if kind not in KINDS:
@@ -246,8 +328,10 @@ async def _today(db, barn_id: Optional[str]) -> str:
 
 
 async def view(db, row: Dict[str, Any], today: Optional[str] = None, *, reader: Dict[str, Any],
-               _may_list: Optional[Dict[str, bool]] = None) -> Dict[str, Any]:
-    """The request as ``reader`` sees it. FF-31-R006: each named document's title is the document's own, read now,
+               _may_list: Optional[Dict[str, bool]] = None,
+               _names: Optional[Dict[str, Optional[str]]] = None) -> Dict[str, Any]:
+    """The request as ``reader`` sees it. A named provider's name is their account's, read now, and None once that
+    account isn't current. FF-31-R006: each named document's title is the document's own, read now,
     and only while it is still listed and the reader may list the horse's documents; otherwise the id stays with no
     title (horse_documents ``document_refs_for_reader``)."""
     from core import horse_documents as docs
@@ -256,6 +340,13 @@ async def view(db, row: Dict[str, Any], today: Optional[str] = None, *, reader: 
     if out.get("documents"):
         out["documents"] = await docs.document_refs_for_reader(db, reader, row.get("horse_id"), out["documents"],
                                                                id_key="id", _may_list=_may_list)
+    named = out.get("provider_user_id")
+    if named:
+        names = _names if _names is not None else {}
+        if named not in names:
+            names[named] = _name(await _current(db, named) and await db.users.find_one(
+                {"id": named}, {"_id": 0, "full_name": 1, "business_name": 1}))
+        out["provider_name"] = names[named]
     out["phase"] = phase(row, today)
     out["note"] = (ENDED_NOTE if out["phase"] == "ended"
                    else CARE_NOTE if row.get("status") == "care_approval_needed" else None)
@@ -267,7 +358,8 @@ async def for_horse(db, horse: Dict[str, Any], reader: Dict[str, Any]) -> List[D
                                      {"_id": 0}).sort("created_at", -1).to_list(200)
     today = await _today(db, horse.get("barn_id"))
     cache: Dict[str, bool] = {}
-    return [await view(db, r, today, reader=reader, _may_list=cache) for r in rows]
+    names: Dict[str, Optional[str]] = {}
+    return [await view(db, r, today, reader=reader, _may_list=cache, _names=names) for r in rows]
 
 
 async def for_provider(db, user) -> List[Dict[str, Any]]:
