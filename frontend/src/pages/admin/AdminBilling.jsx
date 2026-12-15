@@ -8,9 +8,9 @@
  * Historical fee-tier authoring was retired by FD-2026-09-28-39.
  *
  * Strict guardrails:
- *   - Read-only, except on KYC & payouts: "Read again from Stripe" and the hold on
- *     new payments (KycPayoutHold), each shown only when the server says the reader
- *     may use it. Legacy fee-tier assignments remain historical records.
+ *   - Read-only, except on KYC & payouts: "Read again from Stripe", the hold on new
+ *     payments (KycPayoutHold) and recording a review (KycReviews), each shown only
+ *     when the server says the reader may use it. Legacy fee-tier assignments remain historical records.
  *   - support_admin gets 403 on both tabs (enforced at the API layer);
  *     this page also defensively hides itself for them via
  *     canSeeAdminSection("billing").
@@ -24,6 +24,7 @@ import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
 import KycPayoutHold from "./KycPayoutHold";
+import KycReviews from "./KycReviews";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
@@ -576,7 +577,7 @@ function KycResync({ account, kept, onKept, onDone }) {
 
 // `changes` counts, per account, the answers after which it has to be read again. The page keeps it with the holds, so
 // an answer to something sent before the tab was left and reopened still reaches the tab that is open now.
-function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, resyncs, onResync, changes, onChanged }) {
+function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, reviews, onReview, onReviewAnswer, resyncs, onResync, changes, onChanged }) {
   const [roster, setRoster] = useState(null);
   const [err, setErr] = useState(null);
   // The open account's last read, or its failure, each with the count of changes it was read at. One account's failed
@@ -686,6 +687,11 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, resync
                        failed={Boolean(detailErr)}
                        entry={holds[keyOf(selected)]} onEntry={holdChanged} onAnswer={onHoldAnswer} />
       )}
+      {selected && (
+        <KycReviews key={`reviews-${keyOf(selected)}`} account={selected} name={openName} detail={detail}
+                    failed={Boolean(detailErr)}
+                    entry={reviews[keyOf(selected)]} onEntry={onReview} onAnswer={onReviewAnswer} />
+      )}
       {selected && !detail && !detailErr && (
         <div className="text-[13px] text-equinesync-graphite/60" data-testid="admin-billing-kyc-detail-loading">Loading {openName}…</div>
       )}
@@ -742,6 +748,8 @@ export default function AdminBilling() {
   // What each account's hold panel keeps (KycPayoutHold). It is the page's, so an action whose answer was lost keeps
   // its key while another account or tab is open.
   const [holds, setHolds] = useState({});
+  // The same for its review form (KycReviews).
+  const [reviews, setReviews] = useState({});
   // Each account's "Read again from Stripe": its form and its last result. It stays while the account is re-read or
   // when that fails. It goes when the account or the tab is left, unless it is still running: that one's answer is kept
   // for when the account is next opened, and no second one can be started over it.
@@ -755,6 +763,9 @@ export default function AdminBilling() {
   const onChanged = useCallback((account) => setChanges((all) => (
     { ...all, [keyOf(account)]: (all[keyOf(account)] || 0) + 1 })), []);
   const onHoldAnswer = useCallback((account, patch) => { onHold(account, patch); onChanged(account); }, [onHold, onChanged]);
+  const onReview = useCallback((account, patch) => setReviews((all) => (
+    { ...all, [keyOf(account)]: { ...all[keyOf(account)], ...patch } })), []);
+  const onReviewAnswer = useCallback((account, patch) => { onReview(account, patch); onChanged(account); }, [onReview, onChanged]);
   // Leaving an account drops what was said about an action that is over; one still open keeps its words and its key.
   const select = (account) => {
     setResyncs((all) => (all[keyOf(selected)]?.busy ? all : { ...all, [keyOf(selected)]: undefined }));
@@ -763,6 +774,12 @@ export default function AdminBilling() {
       if (!left || left.busy || left.unknown) return all;
       return left.key || left.reason || left.until
         ? { ...others, [keyOf(selected)]: { ...left, said: null, standing: false, tied: false, badEnd: false } } : others;
+    });
+    setReviews((all) => {
+      const { [keyOf(selected)]: left, ...others } = all;
+      if (!left || left.busy || left.unknown) return all;
+      return left.key || left.note || left.outcome
+        ? { ...others, [keyOf(selected)]: { ...left, said: null, badOutcome: false, badNote: false } } : others;
     });
     setSelected(account);
   };
@@ -774,14 +791,15 @@ export default function AdminBilling() {
         </div>
         <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Billing control center</h1>
         <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
-          Payments, webhook health, nonpayment notices and payout readiness, and holds on new payments to a payee. Historical provider fee tiers are retired; current payment quotes use the approved fee schedule.
+          Payments, webhook health, nonpayment notices and payout readiness, with reviews of payout accounts and holds on new payments to a payee. Historical provider fee tiers are retired; current payment quotes use the approved fee schedule.
         </p>
       </div>
       <TabHeader active={active} onChange={(tab) => { if (tab !== active) { select(null); setActive(tab); } }} />
       {active === "payments" ? <PaymentsTab />
         : active === "events" ? <EventsTab />
         : active === "kyc" ? <KycPayoutsTab selected={selected} onSelect={select} holds={holds} onHold={onHold}
-                                             onHoldAnswer={onHoldAnswer} resyncs={resyncs} onResync={onResync} changes={changes} onChanged={onChanged} />
+                                             onHoldAnswer={onHoldAnswer} reviews={reviews} onReview={onReview} onReviewAnswer={onReviewAnswer}
+                                             resyncs={resyncs} onResync={onResync} changes={changes} onChanged={onChanged} />
         : <DunningTab />}
     </div>
   );

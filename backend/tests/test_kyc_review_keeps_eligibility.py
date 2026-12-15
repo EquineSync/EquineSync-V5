@@ -98,3 +98,50 @@ def test_an_account_with_an_eligibility_names_the_review_and_keeps_its_status(pa
     entry = payee.post("review", REVIEW)["action"]
     assert payee.row()["payout_eligibility"] == {**before, "last_admin_action_id": entry["id"]}
     assert payee.own() == own and own["payout_eligibility"]["status"] == kyc.ELIGIBLE
+
+
+def test_a_review_writes_its_own_records_and_notifies_no_one(payee, isolated_app_database, monkeypatch):
+    """The billing page says a review changes nothing at Stripe and notifies no one. Mail and Stripe are both given
+    what they need to be called here, so a call would be seen."""
+    import socket
+
+    import mailer
+    import stripe
+
+    db, calls, real = isolated_app_database, [], socket.getaddrinfo
+
+    async def send(**kwargs):
+        calls.append(("mail", kwargs.get("subject")))
+        return {"status": "sent", "id": "re_1"}
+
+    def stripe_called(*args, **kwargs):
+        calls.append(("stripe",))
+        raise AssertionError("Stripe was called")
+
+    def resolve(host, *args, **kwargs):
+        if host not in ("localhost", "127.0.0.1", "::1"):
+            calls.append(("network", host))
+            raise OSError("no network in this test")
+        return real(host, *args, **kwargs)
+
+    monkeypatch.setenv("STRIPE_API_KEY", "not-a-key")
+    monkeypatch.setattr(kyc, "external_notifications_enabled", lambda: True)
+    monkeypatch.setattr(mailer, "send", send)
+    monkeypatch.setattr(stripe, "StripeClient", stripe_called)
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    payee.give(kyc.build_eligibility({"id": "acct_1", "details_submitted": True, "charges_enabled": True,
+                                      "payouts_enabled": True}))
+    payee.log()  # the same reads have already been made once before the copy below is taken
+
+    def rows():
+        return {name: sorted(map(repr, db[name].find())) for name in db.list_collection_names()}
+    before = rows()
+    for outcome in ("cleared", "needs_follow_up", "escalate"):
+        payee.post("review", {**REVIEW, "outcome": outcome})
+    after = rows()
+    changed = {name for name in after if after[name] != before.get(name, [])}
+    assert calls == []
+    assert len(after["provider_kyc_reviews"]) == 3
+    # besides its records: the payee's row names the review, and the admin's own session says when it was last used
+    assert changed - {"users", "provider_practices", "privileged_sessions"} == {
+        "provider_kyc_reviews", "billing_actions", "audit_log", "admin_action_claims", "admin_action_keys"}
