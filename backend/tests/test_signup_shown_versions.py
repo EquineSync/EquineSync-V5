@@ -103,14 +103,16 @@ def test_the_versions_sent_are_checked_and_recorded(switch, on):
     assert receipt["terms_accepted_at"] == receipt["privacy_accepted_at"]
 
 
-# An earlier published Terms version beside the current Privacy Policy (``earlier_terms`` publishes it).
+# An earlier published Terms version beside the current Privacy Policy (``earlier_versions`` publishes it).
 STALE = {"terms_version": "2026-01-01", "privacy_version": rules.PRIVACY_VERSION}
 
 
 @pytest.fixture
-def earlier_terms(monkeypatch):
-    """Terms 2026-01-01 as a version that was published before the current one."""
+def earlier_versions(monkeypatch):
+    """2026-01-01 as a version of each document published before the current one, so a pair naming it is stale,
+    not unconfirmed."""
     monkeypatch.setattr(rules, "PUBLISHED_TERMS_VERSIONS", ("2026-01-01", *rules.PUBLISHED_TERMS_VERSIONS))
+    monkeypatch.setattr(rules, "PUBLISHED_PRIVACY_VERSIONS", ("2026-01-01", *rules.PUBLISHED_PRIVACY_VERSIONS))
 
 
 NOT_A_PAIR = [
@@ -144,7 +146,8 @@ def test_the_current_versions_are_published_and_no_version_is_dropped():
     {"terms_version": rules.TERMS_VERSION, "privacy_version": "2026-01-01"},
     *NOT_A_PAIR,
 ])
-def test_switch_on_a_version_that_is_not_current_creates_nothing_and_names_the_current_ones(switch, _audit, shown):
+def test_switch_on_a_version_that_is_not_current_creates_nothing_and_names_the_current_ones(switch, _audit, shown,
+                                                                                           earlier_versions):
     switch(True)
     client, db = _client()
     r = client.post("/api/auth/signup", json=_owner(**shown))
@@ -170,7 +173,7 @@ def test_switch_on_the_version_check_runs_before_the_field_check(switch):
     assert db.users.rows == []
 
 
-def test_switch_off_a_stale_pair_is_recorded_as_shown_never_refused(switch, _audit, earlier_terms):
+def test_switch_off_a_stale_pair_is_recorded_as_shown_never_refused(switch, _audit, earlier_versions):
     """The native app bundles the web build: after a version change it sends the old pair until its update is
     installed. With the switch off it still signs people up, and the receipt says which versions they saw."""
     switch(False)
@@ -241,7 +244,7 @@ def test_the_receipt_names_where_it_was_given():
     assert rules.consent_record(choices, now_iso="t", ip=None, source="registration")["source"] == "registration"
 
 
-def test_the_receipt_records_the_pair_shown_or_says_it_was_not_confirmed(earlier_terms):
+def test_the_receipt_records_the_pair_shown_or_says_it_was_not_confirmed(earlier_versions):
     yes = {"accept_terms": True, "accept_privacy": True}
     shown = rules.consent_record({**yes, **STALE}, now_iso="t", ip=None)
     assert (shown["terms_version"], shown["privacy_version"], shown["versions_presented"]) == (
