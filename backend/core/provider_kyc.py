@@ -36,7 +36,9 @@ import logging
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from fastapi import HTTPException
 
 from core import audit
 from core.provider_payments import (
@@ -304,6 +306,35 @@ def onboarding_link_type(user_row: Optional[Dict[str, Any]]) -> str:
     return "account_update" if elig.get("details_submitted") else "account_onboarding"
 
 
+async def save_new_account(collection, row_id: str, account_id: str,
+                           fields: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[str]]:
+    """Save an account just made at Stripe on a row that has none.
+
+    Two onboarding requests at once each make one. The first saved is kept: a
+    later one changes nothing on the row, and its request makes the link for the
+    account the row names. The write names the row by ``_id``, so if two rows share
+    an ``id`` the account cannot land on the one that is not read. Returns that
+    row's account and eligibility, and the id of the account left unused at Stripe,
+    if this was the later one.
+
+    ``fields`` replaces the whole ``payout_eligibility``. That loses no payout hold
+    only because the override route refuses a hold while the row has no account. If
+    holds are ever allowed before that, this write must keep ``admin_hold``."""
+    found = await collection.find_one({"id": row_id}, {"_id": 1})
+    if found is not None:
+        await collection.update_one({"_id": found.get("_id"), "id": row_id, "stripe_connect_account_id": {"$in": [None, ""]}},
+                                    {"$set": {**fields, "stripe_connect_account_id": account_id}})
+    row = await collection.find_one({"id": row_id}, {"_id": 0, "stripe_connect_account_id": 1, "payout_eligibility": 1}) or {}
+    kept = row.get("stripe_connect_account_id")
+    if kept == account_id:
+        return row, None
+    # Logged here because the audit row is written only once a link is made.
+    logger.warning("connect onboarding left Stripe account %s unused", account_id)
+    if not kept:
+        raise HTTPException(409, "Payout onboarding could not be started. Try again.")
+    return row, account_id
+
+
 def admin_view(user_row: Dict[str, Any], *, now: Optional[datetime] = None) -> Dict[str, Any]:
     elig = user_row.get("payout_eligibility") or {}
     status = effective_status(elig, now) if user_row.get("stripe_connect_account_id") else NOT_STARTED
@@ -506,8 +537,11 @@ async def recipients_for(db, target: Dict[str, Any], row: Dict[str, Any]) -> Lis
 
 async def resolve_account_target(db, account_obj: Dict[str, Any]):
     """Find the row that owns a Stripe Account: by stored account id first,
-    then by the metadata we stamped at creation. Individuals are checked
-    before practices. Returns (target, row, recipients) or None."""
+    then by the metadata we stamped at creation, for a row that has no account
+    yet. A row that names another account is not this one's: two onboarding
+    requests at once leave an unused account at Stripe, and its updates change
+    nothing here. Individuals are checked before practices. Returns (target,
+    row, recipients) or None."""
     account_id = account_obj.get("id")
     metadata = account_obj.get("metadata") or {}
     for target in TARGETS:
@@ -517,6 +551,8 @@ async def resolve_account_target(db, account_obj: Dict[str, Any]):
             meta_id = (metadata.get(target["metadata_key"]) or "").strip()
             if meta_id:
                 row = await coll.find_one({"id": meta_id}, {"_id": 0})
+                if row and row.get("stripe_connect_account_id"):
+                    row = None
         if row:
             recipients = await recipients_for(db, target, row)
             return target, row, recipients
@@ -555,7 +591,8 @@ async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional
     the snapshot in the history (an operator's resync passes ``stripe.resync``).
     The write replaces the whole object, so it happens only while the row still
     carries the ``payout_eligibility.last_admin_action_id`` it was built from: a
-    hold, lift or review placed since the read is never erased. The row is then
+    hold, lift or review placed since the read is never erased. It must also still
+    name the same account, or none if it had none. If either moved, the row is
     read again and the update rebuilt over it, ``ACCOUNT_UPDATE_TRIES`` times in
     all, and then ``StaleSnapshot`` is raised (the webhooks answer 500, so Stripe
     sends the event again). Two Stripe updates racing each other do not refuse
@@ -596,7 +633,8 @@ async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional
             # A fresh requirement cycle: earlier reminders no longer apply.
             elig["reminders_sent"] = []
 
-        match = {"id": row["id"], "payout_eligibility.last_admin_action_id": (
+        match = {"id": row["id"], "stripe_connect_account_id": row.get("stripe_connect_account_id"),
+                 "payout_eligibility.last_admin_action_id": (
             existing.get("last_admin_action_id") if expected_admin_action_id is _ANY else expected_admin_action_id)}
         if expected_updated_at is not _ANY:
             match["stripe_connect_updated_at"] = expected_updated_at

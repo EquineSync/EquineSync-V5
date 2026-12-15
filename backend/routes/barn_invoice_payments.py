@@ -450,7 +450,8 @@ def build_router(*, db) -> APIRouter:
                     elig = await kyc.apply_account_update(db, obj, request=request)
                     if elig is None:
                         # No barn carries this account (a delivery for another
-                        # surface's account, or one not yet stored): legacy write only.
+                        # surface's account, one not yet stored, or one left unused when
+                        # two onboarding requests overlapped): legacy write only.
                         await db.barns.update_one(
                             {"stripe_connect_account_id": account_id},
                             {"$set": {
@@ -458,7 +459,8 @@ def build_router(*, db) -> APIRouter:
                                 "stripe_connect_updated_at": _iso(_now()),
                             }},
                         )
-                    outcome, summary, resource_id = ledger.STATUS_OK, f"account_synced {account_id}", account_id
+                    summary = f"account_{'ignored' if elig is None else 'synced'} {account_id}"
+                    outcome, resource_id = ledger.STATUS_OK, account_id
 
             elif payouts.is_payout_event(event_type):
                 # F-27-7: the barn's payouts are recorded against the barn row.
