@@ -331,3 +331,12 @@ test("when a kept outcome gives way, focus moves to the card's review", async ()
   await act(async () => { rerender(<AmendmentDecision doc={{ ...doc, amendment_waiting: { number: 3 } }} onDecided={jest.fn()} />); });
   expect(screen.getByRole("button", { name: OPEN })).toHaveFocus();
 });
+
+// The lead's review of #2009, point 2: what changes keeps its line breaks on the signer's screen, as on the cover page.
+test("what changes keeps its line breaks", async () => {
+  api.get.mockResolvedValue({ data: { ...PROPOSAL, effects: "Board moves to the 5th.\nTurnout is unchanged." } });
+  render(<AmendmentDecision doc={doc} onDecided={jest.fn()} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  const shown = screen.getByText((_, el) => el?.tagName === "P" && el.textContent === "Board moves to the 5th.\nTurnout is unchanged.");
+  expect(shown).toHaveClass("whitespace-pre-wrap");
+});

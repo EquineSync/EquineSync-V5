@@ -30,7 +30,8 @@ export const HERO_FEATURES = [
 // invitation page shares. The same promise as the landing hero, so a person
 // who arrives at sign-in first meets the same company.
 export const SIGN_IN_PANEL = {
-  eyebrow: "For owners, barns, trainers, vets and farriers",
+  eyebrow: "For owners, riders, barns, trainers, vets, farriers, bodyworkers and everyone who cares for a horse",
+  welcome: "However you fit into the equine world, there's a place for you on EquineSync.",
   title: ["Everyone who cares for your horse, ", "on the same page", "."],
   body: "One shared record of what was planned, what was done and what changed. The horse comes first, and the horse's story stays whole when it moves barns or changes hands.",
 };
@@ -78,8 +79,8 @@ export const DIFFERENCES = [
   },
   {
     id: "structured_care",
-    usual: "Care instructions live in a group chat and a whiteboard.",
-    here: "Care plans are structured and dated. Only authorised people change them, and staff acknowledge each change.", // FF-08
+    usual: "Care instructions live in a group chat, on a whiteboard or in one person's memory, and no one else really knows how the barn runs.",
+    here: "Care plans are structured and dated, so whoever steps in finds them written down. Only authorised people change them, and staff acknowledge each change.", // FF-08
   },
   {
     id: "orders_stay",
@@ -119,7 +120,7 @@ export const FEATURE_GROUPS = [
     title: "Day-to-day care",
     points: [
       "Feeding, turnout and care plans staff acknowledge",
-      "Medications given by qualified people, each dose recorded once",
+      "Medications given only by the people your barn authorises, each dose recorded once",
       "Owner requests, wellness notes and incident reports",
     ],
   },
@@ -200,3 +201,27 @@ export const FEATURE_GROUPS = [
 // "See it work". Each item is a real screen of a sample barn, never a mock-up
 // (FF-45-R004: a demonstration says plainly that its data is synthetic).
 export const SHOWCASE_NOTE = "Every screen here is EquineSync itself, showing a sample barn. The people and horses are not real.";
+
+// The founder's story, as the founder approved it on 14 Dec 2026 ("Yes,
+// approve it"). Change no word of it without the founder's approval. Zoe and
+// the horses are real, and the founder allowed Zoe to be named and pictured.
+export const FOUNDER_STORY = {
+  eyebrow: "Our story",
+  title: "Why I built EquineSync",
+  headline: "Built by a horse owner who needed it.",
+  intro: "EquineSync started in a barn aisle, with two horses who couldn't say what was happening to them.",
+  paragraphs: [
+    "It started with me standing in the barn aisle, looking at Valencia and wishing she could tell me how her training was going. Wishing Ladybug could tell me why she was suddenly losing weight. They couldn't, and nobody else was telling me either.",
+    "Updates on their training came only if I happened to catch my trainer at the barn, or in passing during Zoe's lessons. Worse, what the barn told me was happening wasn't what was being done. Ladybug was often being ridden while dinner was handed out, and instead of leaving her feed in her stall, they forgot her altogether. She wasn't brought in from turnout when I asked. Once, she was left alone in a pasture with no shelter during a tornado.",
+    "I was paying several thousand dollars a year for their care, and I couldn't see any of it. I knew I couldn't be the only owner who felt that frustration: no communication, no accountability, no transparency, and no reason to trust.",
+    "Valencia and Ladybug were my first horses. They came into our lives in November 2025, and since then Zoe and I have been at the barn about five days a week. Valencia was sold to us as kid-safe. She wasn't even broke. Four months later, by March 2026, she and Zoe were winning first-place ribbons. In June 2026 we added Rita, an off-track Thoroughbred, as Zoe's next horse for when Valencia, now 18, is ready to slow down or Zoe outgrows what she can do.",
+    "I'm a horse owner, a rider, a lesson student, a show parent and an investor in an equine facility. I built EquineSync because the people who care for our horses should be on the same page as the people who love them.",
+  ],
+  // The home page's short version: whole sentences from the paragraphs above.
+  highlights: [
+    "It started with me standing in the barn aisle, looking at Valencia and wishing she could tell me how her training was going.",
+    "I knew I couldn't be the only owner who felt that frustration: no communication, no accountability, no transparency, and no reason to trust.",
+    "I built EquineSync because the people who care for our horses should be on the same page as the people who love them.",
+  ],
+  signOff: "Every Horse. Every Task. In Sync.",
+};

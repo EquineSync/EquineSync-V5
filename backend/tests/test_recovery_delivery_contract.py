@@ -32,10 +32,12 @@ def test_public_blueprint_throttles_auth():
 
 
 
-# Deployment pairs recorded in V5_PRODUCTION_CUTOVER_PLAN sections 1 and 4.7.
+# The pairs in core.config._RECOVERY_FRONTENDS, as V5_PRODUCTION_CUTOVER_PLAN section 1 records them: the
+# main-branch web origin pairs the Gate D API. The rehearsal API that build was first pointed at (section 4.7,
+# 17 Sep 2026) is paired with no origin.
 PRODUCTION = ("srv-d8uc4eraml3c73dd2mng", "https://www.equine-sync.com")
-STAGING = ("srv-d9ls2fe417fc73dgpri0", "https://equine-sync-v5-git-main-equine-sync.vercel.app")
-GATE_D = "srv-dac5ttp5efls73flnsgg"  # Directive 38 section 1 found no paired web build.
+GATE_D = ("srv-dac5ttp5efls73flnsgg", "https://equine-sync-v5-git-main-equine-sync.vercel.app")
+FORMER_STAGING = "srv-d9ls2fe417fc73dgpri0"
 
 
 @pytest.mark.parametrize("sender,field,path", [
@@ -44,12 +46,13 @@ GATE_D = "srv-dac5ttp5efls73flnsgg"  # Directive 38 section 1 found no paired we
 ])
 @pytest.mark.parametrize("service,base,should_send", [
     (*PRODUCTION, True),
-    (*STAGING, True),
-    (PRODUCTION[0], STAGING[1], False),
-    (STAGING[0], PRODUCTION[1], False),
-    (GATE_D, PRODUCTION[1], False),
-    (GATE_D, STAGING[1], False),
-    (GATE_D, "", False),
+    (*GATE_D, True),
+    (PRODUCTION[0], GATE_D[1], False),
+    (GATE_D[0], PRODUCTION[1], False),
+    (FORMER_STAGING, PRODUCTION[1], False),
+    (FORMER_STAGING, GATE_D[1], False),
+    (FORMER_STAGING, "", False),
+    (GATE_D[0], "", False),
     (PRODUCTION[0], "", False),
     (PRODUCTION[0], "http://www.equine-sync.com", False),
     ("", PRODUCTION[1], False),
@@ -80,7 +83,7 @@ def test_render_recovery_mail_requires_paired_frontend(monkeypatch, sender, fiel
     ("srv-synthetic", PRODUCTION[1], ""),
     ("srv-synthetic", "https://app.equine-sync.com", ""),
     ("srv-synthetic", "https://equine-sync-v5.vercel.app", ""),
-    ("srv-synthetic", STAGING[1], ""),
+    ("srv-synthetic", GATE_D[1], ""),
     ("srv-synthetic", "http://recovery.example.test", ""),
     ("srv-synthetic", "https://recovery.example.test/path", ""),
     ("srv-synthetic", "https://recovery.example.test?next=elsewhere", ""),
@@ -103,6 +106,21 @@ def test_explicit_recovery_pairing_is_scoped_to_issuing_service(monkeypatch, att
         assert transport.await_args.kwargs["variables"]["reset_url"] == f"{expected}/reset-password?token=synthetic-proof"
     else:
         transport.assert_not_awaited()
+
+
+@pytest.mark.parametrize("service,expected", [(GATE_D[0], True), (FORMER_STAGING, False)])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_main_branch_recovery_origin_belongs_to_gate_d(service, expected, explicit):
+    """One origin pairs one service. The main-branch web build's origin pairs the Gate D API, whether the service
+    names it as its base URL or records the pair explicitly; the rehearsal API claiming it either way is refused."""
+    from core.config import recovery_mail_paired
+
+    env = {"RENDER": "true", "RENDER_SERVICE_ID": service}
+    if explicit:
+        env.update(RECOVERY_FRONTEND_SERVICE_ID=service, RECOVERY_FRONTEND_ORIGIN=GATE_D[1])
+    else:
+        env["APP_BASE_URL"] = GATE_D[1]
+    assert recovery_mail_paired(env) is expected
 
 
 @pytest.mark.parametrize("template", ["verify_email", "password_reset"])

@@ -239,6 +239,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 title, text_row = await agreement_text()
                 student = await _load_student_profile(db, user, doc.get("subject_student_profile_id"))
                 if envelopes.is_minor(doc, student):
+                    if doc.get("amends_request_id") or doc.get("amendment"):
+                        # A guardian's copy doesn't carry an amendment's cover page yet (guardian_envelopes.child_row),
+                        # so it would read as an ordinary agreement: refused until C2b (the lead's review of #2009).
+                        raise envelopes.SendRefused(
+                            409, "amendment_guardian_copies_not_ready",
+                            "This change's signer now needs a guardian to sign, and a guardian's copy can't carry the "
+                            "change's cover page yet. Void this draft and send a new agreement instead.")
                     return await _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode,
                                                     new_envelope_refused)
                 signers = await envelopes.resolve_signers(

@@ -568,6 +568,7 @@ DELETES_HORSES_WITHOUT_PURGE = {
 # a variable, but only ever of their own collections.
 DELETES_ONLY_OTHER_COLLECTIONS = {
     "backend/core/account_lifecycle.py": "connection candidates and the personal list steps' collections",
+    "backend/core/attio_barns.py": "ROWS (attio_barns)",
     "backend/core/care_note_review.py": "REVIEWS (care_legacy_note_reviews)",
     "backend/core/facility_maintenance.py": "RESPONSIBILITIES (maintenance_routes)",
     "backend/core/horse_moves.py": "RETAINED_COLLECTIONS, medication_logs, tasks and training, through "

@@ -31,6 +31,7 @@ invented fresh:
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
@@ -1061,10 +1062,12 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
     {"kind": "removed", "title": "Removed when you delete", "items": [
         "Your name, email address, phone number and photo on your account, and your password: you can no longer "
         "sign in.",
+        "Your email address wherever a barn lists it as its contact email. That barn's contact email is left blank.",
         "Your rider health records, your tack list, your recurring orders and the report settings you saved.",
         "Your Gmail connection, if you connected one.",
         "If you are a provider, the record of how owners and barns brought you in.",
-        "If one of these steps fails, it is tried again automatically, and support finishes it if it keeps failing.",
+        "Once your account is deleted, any of these steps that failed is tried again automatically, and support "
+        "finishes it if it keeps failing.",
     ]},
     {"kind": "ended", "title": "Ended now, kept as history", "items": [
         "Horse sharing and leases, delegations, trainer access, trainer-client links and trainer-program billing "
@@ -1174,12 +1177,23 @@ def _derived_collections() -> tuple:
     return (planned_rides.COLLECTION, show_approvals.COLLECTION)
 
 
+# A barn's one record, and the older one its profile may still be in (core.tenancy.find_barn_doc).
+_BARN_RECORDS = ("barns", "barn")
+
+
+def _barns_naming_as_contact(user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The barn records whose contact email is this person's address, as someone typed it: any capitals, and spaces
+    around it. They can be at home in another barn. None when the account has no address to look for."""
+    email = (user.get("email") or "").strip()
+    return {"contact_email": {"$regex": rf"^\s*{re.escape(email)}\s*$", "$options": "i"}} if email else None
+
+
 async def deletion_targets(db, user: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """Collection -> a filter for the rows this account's deletion would change. Beyond deletion_rows: a lease or
     ledger grant addressed to the person's email before they claimed it (the deletion's own email filter), and, for the
     open grants the deletion revokes (each module's revoke, review of #1492), the horse rows it rewrites (the lessee
     or ledger-viewer list, whichever side the person is on), the planned rides it ends and the show approvals it closes
-    (both by lease id)."""
+    (both by lease id). And any barn's record that gives the person's address as its contact email."""
     from core import leasee_grants
     uid = user["id"]
     targets = {name: {"$or": [{field: uid} for field in fields]} for name, fields in deletion_rows().items()}
@@ -1203,6 +1217,9 @@ async def deletion_targets(db, user: Dict[str, Any]) -> Dict[str, Dict[str, Any]
     notices = await provider_booking_requests.notices_a_deletion_rewrites(db, uid)
     if notices:
         targets[_NOTICES] = notices
+    named = _barns_naming_as_contact(user)
+    if named:
+        targets.update({name: named for name in _BARN_RECORDS})
     return targets
 
 
@@ -1249,6 +1266,9 @@ async def deletion_holds(db, user: Dict[str, Any], *, collections: Optional[Iter
             # Everything else by effect. The user row carries the home barn, so a hold on it is found here.
             for name, rows in ({only: targets[only]} if only else targets).items():
                 clauses = retention.hold_clauses(name, [hold])
+                if (name in _BARN_RECORDS and scope.get("barn_id")
+                        and not (scope.get("record_id") or scope.get("user_id"))):
+                    clauses = [*clauses, {"id": scope["barn_id"]}]   # a barn's own record names the barn by ``id``
                 if (clauses and name in ("provider_brought_in_records", "provider_credential_answers")
                         and scope.get("record_id")):
                     # A record there written before core/provider_brought_in stored its key as ``id`` has only
@@ -1304,6 +1324,14 @@ async def anonymize_and_deactivate_user(
     now = _now_iso()
     tombstone_email = f"deleted-{uid}@{_TOMBSTONE_DOMAIN}"
     unusable_hash = "!" + secrets.token_hex(32)  # never a valid bcrypt hash — login becomes impossible
+
+    # First, while the account still has its address: afterwards nothing says which barns gave it as their contact, so
+    # no later pass could finish this. It is therefore not a _step: a failure here stops the deletion, and the person
+    # can try again. Not in the result either: a barn's manager reads that, and the barns can be other people's.
+    named = _barns_naming_as_contact(user)
+    if named:
+        for name in _BARN_RECORDS:
+            await db[name].update_many(named, {"$set": {"contact_email": ""}})
 
     await db.users.update_one(
         {"id": uid},

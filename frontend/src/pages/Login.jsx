@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import GoogleAccountAction from "../components/GoogleAccountAction";
 import { Logo } from "../components/Logo";
+import { PasswordInput } from "../components/PasswordInput";
 import { api } from "../lib/api";
 import { resolveLoginReturnPath } from "../lib/roleLanding";
 import { GUARDIAN_MANAGED_MESSAGE } from "../lib/guardianManaged";
@@ -140,15 +141,15 @@ export default function Login() {
               <div>
                 <label htmlFor="login-email" className="label-eyebrow block mb-2">Email</label>
                 <input
-                  type="email" value={email} onChange={(e) => setEmail(e.target.value)} required
+                  type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required
                   id="login-email" data-testid="login-email"
                   className="input-field min-w-0"
                 />
               </div>
               <div>
                 <label htmlFor="login-password" className="label-eyebrow block mb-2">Password</label>
-                <input
-                  type="password" value={password} onChange={(e) => setPassword(e.target.value)} required
+                <PasswordInput
+                  autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required
                   id="login-password" data-testid="login-password"
                   className="input-field min-w-0"
                 />

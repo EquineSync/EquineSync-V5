@@ -4,10 +4,11 @@ import { GUARDIAN_SIGNUP, selfSignupRefusal } from "../lib/signupBirthdate";
 import { useAuth } from "../context/AuthContext";
 import { api, tokens } from "../lib/api";
 import { Logo } from "../components/Logo";
+import { PasswordInput } from "../components/PasswordInput";
 import PurchaseTerms from "../components/PurchaseTerms";
 import { Check, ArrowRight, ArrowLeft } from "lucide-react";
 import {
-  CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, PLAN_ORDER, availableCycles, cycleSavingsPct, effectiveCycle,
+  CONTACT_SALES_MAILTO, CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, PLAN_ORDER, availableCycles, cycleSavingsPct, effectiveCycle,
   firstAvailableCycle, formatCents, isPlanCheckoutable, priceCentsForCycle, sortPlans,
 } from "../lib/subscriptionBilling";
 import {
@@ -247,6 +248,17 @@ const PROFILE_TYPE_PROFILE_FIELDS = {
     { name: "connection_description", label: "How you are connected to horses", placeholder: "", textarea: true, required: true },
   ],
 };
+// The profile step's heading names what its fields ask about: the profile type's own, or its role's.
+const PROFILE_HEADINGS = {
+  horse_owner: "Tell us about your horse",
+  rider: "Tell us about your riding",
+  parent: "Tell us about your rider",
+  trainer: "Tell us about your training business",
+  barn_owner: "Tell us about your facility",
+  service_provider: "Tell us about the services you provide",
+  prospective_horse_owner: "Tell us about the horse you're looking for",
+  other: "Tell us about your connection to horses",
+};
 const LESSON_SUFFIX = (key) => key.split("_").pop();
 const profileFieldMissing = (f, profileValues) => {
   if (f.kind === "services") {
@@ -281,8 +293,8 @@ const describeSignupError = (detail) => {
 
 // An age refusal names who can act and where (lead, 9 Nov 2026): never a dead end.
 export const SignupError = ({ err, next }) => (err ? (
-  <div className="mt-5 text-[13px]" data-testid="signup-error">
-    <div className="text-equine-clay">{err}</div>
+  <div className="mt-5 text-[13px]" role="alert" data-testid="signup-error">
+    <div className="text-white">{err}</div>
     {next?.path && (
       <a href={next.path} className="mt-2 inline-block text-equine-lavender underline" data-testid="signup-error-next">{next.label}</a>
     )}
@@ -353,6 +365,8 @@ export default function Signup() {
     birthdate: "",
     role: resolvedInitialRole,
   });
+  // Typed twice so a slip is caught here; only the first is sent.
+  const [passwordConfirm, setPasswordConfirm] = useState("");
   const [profile, setProfile] = useState({});
   const [tier, setTier] = useState(initialTier);
   const [signupCycle, setSignupCycle] = useState("monthly");
@@ -360,6 +374,7 @@ export default function Signup() {
   // created (the endpoint requires auth). Falls back to an empty array, which
   // hides the catalog UI and lets the user proceed on Free.
   const [plans, setPlans] = useState([]);
+  const [plansFailed, setPlansFailed] = useState(false);
   // What the server said of the account this page just created: it must pay before it reaches the product.
   const [paymentRequired, setPaymentRequired] = useState(false);
   const shownPlans = plansShownFor(form.role, plans, paymentRequired);
@@ -404,9 +419,15 @@ export default function Signup() {
   // account is created and the session is set in submitAccount).
   useEffect(() => {
     if (stepIdx < 2) return;
-    if (plans.length) return;
-    api.get("/billing/plans").then((r) => setPlans(sortPlans(r.data))).catch(() => setPlans([]));
-  }, [stepIdx, plans.length]);
+    if (plans.length || plansFailed) return;
+    api.get("/billing/plans")
+      .then((r) => {
+        const loaded = sortPlans(r.data);
+        setPlans(loaded);
+        setPlansFailed(!loaded.length);
+      })
+      .catch(() => setPlansFailed(true));
+  }, [stepIdx, plans.length, plansFailed]);
 
   const updateForm = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const updateProfile = (k, v) => setProfile((p) => ({ ...p, [k]: v }));
@@ -415,19 +436,19 @@ export default function Signup() {
   // four FD-06 roles did already.
   const requiresDecidedFields = REQUIRED_PATH_ROLES.has(form.role) || !!profileType;
 
-  const canProceedStep0 = useMemo(() => {
-    const basics =
-      form.first_name.trim().length >= 1 &&
-      form.last_name.trim().length >= 1 &&
-      /\S+@\S+\.\S+/.test(form.email) &&
-      form.password.length >= 8 &&
-      !!form.role;
-    if (!basics) return false;
-    if (needsBirthdate && !form.birthdate) return false;
-    if (ageRefusal) return false;
-    if (!requiresDecidedFields) return true;
-    return form.phone.trim().length >= 7 && form.country.trim().length >= 2 && form.state.trim().length >= 2;
-  }, [form, needsBirthdate, requiresDecidedFields, ageRefusal]);
+  // What step 1 still needs, in the order the page asks for it.
+  const missingAccountFields = useMemo(() => [
+    form.first_name.trim().length < 1 && "first name",
+    form.last_name.trim().length < 1 && "last name",
+    !/\S+@\S+\.\S+/.test(form.email) && "a valid email",
+    requiresDecidedFields && form.phone.trim().length < 7 && "phone",
+    requiresDecidedFields && form.country.trim().length < 2 && "country",
+    requiresDecidedFields && form.state.trim().length < 2 && "state or province",
+    needsBirthdate && !form.birthdate && "date of birth",
+    form.password.length < 8 && "a password of at least 8 characters",
+    form.password.length >= 8 && !passwordConfirm && "your password a second time",
+  ].filter(Boolean), [form, passwordConfirm, needsBirthdate, requiresDecidedFields]);
+  const passwordsDiffer = !!passwordConfirm && passwordConfirm !== form.password;
 
   const missingProfileFields = useMemo(
     () => profileFields.filter((f) => profileFieldMissing(f, profile)),
@@ -488,7 +509,7 @@ export default function Signup() {
     // Custom-contract tiers route to sales (no Stripe checkout).
     const selected = plans.find((p) => p.tier_code === tier);
     if (selected?.contact_sales) {
-      window.location.assign("mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry");
+      window.location.assign(CONTACT_SALES_MAILTO);
       return;
     }
     // FD-2026-09-11-03: inside the native shell a priced tier is bought
@@ -564,14 +585,15 @@ export default function Signup() {
   const nextStep = async () => {
     setErr("");
     if (stepIdx === 0) {
-      if (!canProceedStep0) {
-        setErr(
-          requiresDecidedFields
-            ? "Please complete name, email, phone, country, state, and an 8+ character password."
-            : "Please complete name, email, an 8+ character password, and choose a role.",
-        );
+      if (missingAccountFields.length) {
+        setErr(`Please complete: ${missingAccountFields.join(", ")}.`);
         return;
       }
+      if (passwordsDiffer) {
+        setErr("The two passwords don't match. Use the eye buttons to check what you typed.");
+        return;
+      }
+      if (ageRefusal) return; // the date field says why and where to go
       setStepIdx(1);
     } else if (stepIdx === 1) {
       // FD-06: the decided paths must complete their profile fields and
@@ -628,27 +650,28 @@ export default function Signup() {
         <div className="mb-10 flex justify-center">
           <Logo onNavy variant="stacked" align="center" size={132} wordmarkSize={32} taglineSize={16} />
         </div>
-        {/* Step indicator */}
+        {/* Step indicator. On a phone each label sits under its number: side
+            by side, the three made the page wider than the screen. */}
         <div className="flex items-center justify-between mb-10" data-testid="signup-step-indicator">
           {STEPS.map((label, i) => (
             <React.Fragment key={label}>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3">
                 <div
                   className={`w-7 h-7 rounded-full flex items-center justify-center text-[12px] font-medium border ${
                     i < stepIdx
                       ? "bg-brand-lilac text-brand-graphite border-brand-lilac"
                       : i === stepIdx
                       ? "border-brand-lilac text-brand-lilac"
-                      : "border-white/15 text-white/30"
+                      : "border-white/40 text-white/65"
                   }`}
                 >
                   {i < stepIdx ? <Check className="w-3.5 h-3.5" /> : i + 1}
                 </div>
-                <div className={`text-[12px] tracking-[0.2em] uppercase ${i === stepIdx ? "text-white" : "text-white/40"}`}>
+                <div className={`text-[12px] tracking-[0.08em] sm:tracking-[0.2em] uppercase ${i === stepIdx ? "text-white" : "text-white/65"}`}>
                   {label}
                 </div>
               </div>
-              {i < STEPS.length - 1 && <div className="flex-1 h-px bg-white/10 mx-3" />}
+              {i < STEPS.length - 1 && <div className="flex-1 h-px bg-white/10 mx-2 sm:mx-3 self-start mt-3.5 sm:self-center sm:mt-0" />}
             </React.Fragment>
           ))}
         </div>
@@ -679,7 +702,7 @@ export default function Signup() {
                           className="mt-2 text-[11px] tracking-[0.18em] uppercase text-brand-lilac"
                           data-testid="signup-limited-trial-note"
                         >
-                          Limited seven-day individual-owner trial
+                          Seven-day limited trial
                         </div>
                       )}
                     </div>
@@ -722,15 +745,18 @@ export default function Signup() {
                     onChange={(e) => updateForm("email", e.target.value)}
                     className={inputCls}
                     data-testid="signup-email"
+                    autoComplete="email"
                     placeholder="you@your-barn.com"
                   />
                 </Field>
                 <Field label="Phone" required={requiresDecidedFields}>
                   <input
+                    type="tel"
                     value={form.phone}
                     onChange={(e) => updateForm("phone", e.target.value)}
                     className={inputCls}
                     data-testid="signup-phone"
+                    autoComplete="tel"
                     placeholder={requiresDecidedFields ? "Mobile or business phone" : "Optional"}
                   />
                 </Field>
@@ -804,16 +830,41 @@ export default function Signup() {
                     </div>
                   </Field>
                 )}
-                <Field label="Password" required full>
-                  <input
-                    type="password"
-                    value={form.password}
-                    onChange={(e) => updateForm("password", e.target.value)}
-                    className={inputCls}
-                    data-testid="signup-password"
-                    placeholder="At least 8 characters"
-                  />
-                </Field>
+                {/* The pair keeps a row of its own, whatever number of fields comes before it. */}
+                <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <Field label="Password" required htmlFor="signup-password">
+                    <PasswordInput
+                      id="signup-password"
+                      value={form.password}
+                      onChange={(e) => updateForm("password", e.target.value)}
+                      className={inputCls}
+                      toggleClassName="text-white/70 hover:text-white"
+                      data-testid="signup-password"
+                      autoComplete="new-password"
+                      placeholder="At least 8 characters"
+                    />
+                  </Field>
+                  <Field label="Confirm password" required htmlFor="signup-password-confirm">
+                    <PasswordInput
+                      id="signup-password-confirm"
+                      name="confirmed password"
+                      value={passwordConfirm}
+                      onChange={(e) => setPasswordConfirm(e.target.value)}
+                      className={inputCls}
+                      toggleClassName="text-white/70 hover:text-white"
+                      data-testid="signup-password-confirm"
+                      autoComplete="new-password"
+                      placeholder="Type it again"
+                      aria-invalid={passwordsDiffer}
+                      aria-describedby={passwordsDiffer ? "signup-password-mismatch" : undefined}
+                    />
+                    {passwordsDiffer && (
+                      <div id="signup-password-mismatch" className="mt-2 text-[13px] text-white" data-testid="signup-password-mismatch">
+                        The two passwords don&apos;t match yet.
+                      </div>
+                    )}
+                  </Field>
+                </div>
               </div>
 
               <div className="mt-8">
@@ -853,7 +904,7 @@ export default function Signup() {
                 </Link>
                 <button
                   onClick={nextStep}
-                  disabled={!canProceedStep0 || submitting}
+                  disabled={!!ageRefusal || submitting}
                   className="bg-white text-brand-graphite hover:bg-brand-lilac disabled:opacity-40 disabled:cursor-not-allowed transition-all px-6 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
                   data-testid="signup-step-next"
                 >
@@ -880,7 +931,7 @@ export default function Signup() {
                 )}
               </div>
               <h2 className="font-display text-3xl md:text-4xl font-medium text-white mb-2">
-                Tell us about your {role?.label?.toLowerCase()}
+                {PROFILE_HEADINGS[profileType?.id] || PROFILE_HEADINGS[form.role]}
               </h2>
               <p className="text-white/60 text-[14px] mb-8">
                 {requiresDecidedFields || enrollmentContext?.limitedAccess
@@ -1022,11 +1073,11 @@ export default function Signup() {
             <div data-testid="signup-step-limited-trial">
               <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium mb-3">Step 3 of 3</div>
               <h2 className="font-display text-3xl md:text-4xl font-medium text-white mb-2">
-                Start with limited individual-owner access
+                Start your seven-day limited trial
               </h2>
               <p className="text-white/60 text-[14px] mb-8 leading-relaxed">
-                We&apos;ll use your facility, trainer, or provider contact details to verify the right
-                workspace connection. Invite-based staff access remains separate.
+                If you gave us a facility, trainer or provider contact, we&apos;ll use it to confirm your connection.
+                Barn staff join through an invitation from their barn.
               </p>
 
               <div className="rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 p-4">
@@ -1042,9 +1093,7 @@ export default function Signup() {
               <SignupError err={err} next={errNext?.forErr === err ? errNext : null} />
 
               <div className="mt-8 flex items-center justify-between flex-wrap gap-4">
-                <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">
-                  <ArrowLeft className="w-4 h-4" /> Back
-                </button>
+                <div className="text-[13px] text-white/70" data-testid="signup-account-created">Your account is created.</div>
                 <button
                   onClick={finalizeFreeRefreshed}
                   disabled={submitting}
@@ -1107,9 +1156,18 @@ export default function Signup() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" data-testid="signup-plan-grid">
                 {plans.length === 0 && (
-                  <div className="col-span-full text-white/40 text-[13px]" data-testid="signup-plan-empty">
-                    Loading plans…
-                  </div>
+                  plansFailed ? (
+                    <div className="col-span-full text-white/80 text-[14px]" role="alert" data-testid="signup-plan-failed">
+                      We couldn&apos;t load the plans. Your account is created, so nothing is lost.{" "}
+                      <button type="button" onClick={() => setPlansFailed(false)} className="text-brand-lilac underline" data-testid="signup-plan-retry">
+                        Try again
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="col-span-full text-white/65 text-[13px]" data-testid="signup-plan-empty">
+                      Loading plans…
+                    </div>
+                  )
                 )}
                 {shownPlans.map((p) => {
                   const selected = tier === p.tier_code;
@@ -1139,11 +1197,11 @@ export default function Signup() {
                         {isContactSales ? (
                           "Let's talk"
                         ) : isFree ? (
-                          <>$0<span className="text-[12px] text-white/40 font-sans"> /mo</span></>
+                          <>$0<span className="text-[12px] text-white/65 font-sans"> /mo</span></>
                         ) : (
                           <>
                             {formatCents(priceCents)}
-                            <span className="text-[12px] text-white/40 font-sans">
+                            <span className="text-[12px] text-white/65 font-sans">
                               {` ${CYCLE_SUFFIX[cardCycle]}`}
                             </span>
                           </>
@@ -1170,9 +1228,7 @@ export default function Signup() {
               <SignupError err={err} next={errNext?.forErr === err ? errNext : null} />
 
               <div className="mt-8 flex items-center justify-between flex-wrap gap-4">
-                <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">
-                  <ArrowLeft className="w-4 h-4" /> Back
-                </button>
+                <div className="text-[13px] text-white/70" data-testid="signup-account-created">Your account is created.</div>
                 {LOCAL_FREE_TIERS.has(tier) ? (
                   <button
                     onClick={launchCheckout}
@@ -1184,7 +1240,7 @@ export default function Signup() {
                   </button>
                 ) : selectedPlanForTier?.contact_sales ? (
                   <a
-                    href="mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry"
+                    href={CONTACT_SALES_MAILTO}
                     className="bg-brand-lilac text-brand-graphite hover:bg-white transition-all px-7 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
                     data-testid="signup-contact-sales"
                   >
@@ -1218,7 +1274,7 @@ export default function Signup() {
                       {noCycles && (
                         <div
                           data-testid="signup-billing-setup-pending"
-                          className="text-equine-clay text-[12px] text-right max-w-[280px]"
+                          className="text-white/80 text-[12px] text-right max-w-[280px]"
                         >
                           Stripe pricing for {selectedPlan?.name || tier} is being configured.
                           Pick a different plan or contact support to subscribe.
@@ -1246,16 +1302,19 @@ export default function Signup() {
 }
 
 const inputCls =
-  "w-full bg-brand-graphite/50 border border-white/10 text-white placeholder:text-white/30 px-4 py-3 rounded-lg text-[14px] focus:outline-none focus:border-brand-lilac/60 transition-colors";
+  "w-full bg-brand-graphite/50 border border-white/10 text-white placeholder:text-white/60 px-4 py-3 rounded-lg text-[14px] focus:outline-none focus:border-brand-lilac/60 transition-colors";
 
-function Field({ label, required, full, children }) {
+// A field with a button inside names its input with htmlFor, so the label doesn't take in the button's words too.
+function Field({ label, required, full, htmlFor, children }) {
+  const Box = htmlFor ? "div" : "label";
+  const Name = htmlFor ? "label" : "span";
   return (
-    <label className={`block ${full ? "md:col-span-2" : ""}`}>
-      <span className="block text-[11px] tracking-[0.2em] uppercase text-white/60 mb-2">
+    <Box className={`block ${full ? "md:col-span-2" : ""}`}>
+      <Name htmlFor={htmlFor} className="block text-[11px] tracking-[0.2em] uppercase text-white/60 mb-2">
         {label}
         {required && <span className="text-brand-lilac ml-1">*</span>}
-      </span>
+      </Name>
       {children}
-    </label>
+    </Box>
   );
 }

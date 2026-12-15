@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
 import { Logo } from "../components/Logo";
+import { PasswordInput } from "../components/PasswordInput";
 import { ShieldCheck, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { tooManyMessage } from "../lib/tooManyRequests";
 
@@ -16,7 +17,7 @@ const C = {
   field: "#1E2230",
   border: "#39415C",
 };
-const serif = { fontFamily: "'Cormorant Garamond', Georgia, serif" };
+const serif = { fontFamily: "var(--font-display)" };
 
 export default function ResetPassword() {
   const [params] = useSearchParams();
@@ -77,7 +78,7 @@ export default function ResetPassword() {
   return (
     <div
       className="min-h-screen w-full flex items-center justify-center px-6 py-12"
-      style={{ background: `linear-gradient(160deg, ${C.graphite} 0%, ${C.navy} 100%)`, fontFamily: "'Inter', sans-serif" }}
+      style={{ background: `linear-gradient(160deg, ${C.graphite} 0%, ${C.navy} 100%)`, fontFamily: "var(--font-interface)" }}
       data-testid="reset-password-page"
     >
       <div className="w-full max-w-md">
@@ -111,17 +112,19 @@ export default function ResetPassword() {
 
               <form onSubmit={submit} className="space-y-5" data-testid="reset-form">
                 <div>
-                  <label className="block text-[11px] tracking-[0.18em] uppercase mb-2" style={{ color: C.mist }}>New password</label>
-                  <input
-                    type="password" value={password} onChange={(e) => setPassword(e.target.value)}
+                  <label htmlFor="reset-password-input" className="block text-[11px] tracking-[0.18em] uppercase mb-2" style={{ color: C.mist }}>New password</label>
+                  <PasswordInput
+                    key={token} id="reset-password-input" autoComplete="new-password" toggleClassName="text-equine-lavender hover:text-white"
+                    value={password} onChange={(e) => setPassword(e.target.value)}
                     required minLength={8} autoFocus data-testid="reset-password-input"
                     className="w-full rounded-xl px-4 py-3 text-sm focus:outline-none" style={inputStyle}
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] tracking-[0.18em] uppercase mb-2" style={{ color: C.mist }}>Confirm password</label>
-                  <input
-                    type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)}
+                  <label htmlFor="reset-confirm-input" className="block text-[11px] tracking-[0.18em] uppercase mb-2" style={{ color: C.mist }}>Confirm password</label>
+                  <PasswordInput
+                    key={token} id="reset-confirm-input" name="confirmed password" autoComplete="new-password" toggleClassName="text-equine-lavender hover:text-white"
+                    value={confirm} onChange={(e) => setConfirm(e.target.value)}
                     required minLength={8} data-testid="reset-confirm-input"
                     className="w-full rounded-xl px-4 py-3 text-sm focus:outline-none" style={inputStyle}
                   />

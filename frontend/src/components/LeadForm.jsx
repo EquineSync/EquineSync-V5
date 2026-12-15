@@ -78,19 +78,20 @@ export default function LeadForm() {
 
   if (state === "sent") {
     return (
-      <section className="border-t border-white/10 py-20 px-6 md:px-12" data-testid="lead-form-sent">
-        <div className="max-w-2xl mx-auto text-white" role="status">
+      <section className="bg-equine-frost py-20 px-6 md:px-12" data-testid="lead-form-sent">
+        <div className="max-w-2xl mx-auto text-equine-ink" role="status">
           <h2 className="font-display text-3xl mb-3">Thank you</h2>
-          <p className="text-white/70">We'll be in touch about a demo.</p>
+          <p className="text-equine-inkMuted">We'll be in touch about a demo.</p>
         </div>
       </section>
     );
   }
 
-  const field = "w-full rounded-lg bg-white/5 border border-white/15 px-3 py-2 text-white";
+  // Light ground (Lilac air): a field border of 3.78:1 against white (WCAG 1.4.11).
+  const field = "mt-1 w-full rounded-lg bg-white border border-equine-field px-3 py-2 text-equine-ink";
   return (
-    <section className="border-t border-white/10 py-20 px-6 md:px-12" aria-labelledby="lead-form-title" data-testid="lead-form">
-      <form className="max-w-2xl mx-auto text-white space-y-4" onSubmit={submit} noValidate>
+    <section className="bg-equine-frost py-20 px-6 md:px-12" aria-labelledby="lead-form-title" data-testid="lead-form">
+      <form className="max-w-2xl mx-auto text-equine-ink space-y-4" onSubmit={submit} noValidate>
         <h2 id="lead-form-title" className="font-display text-3xl">Request a demo</h2>
         <label className="block">Your name<input className={field} required maxLength={120} value={values.name} onChange={set("name")} autoComplete="name" /></label>
         <label className="block">Email<input className={field} type="email" required maxLength={254} value={values.email} onChange={set("email")} autoComplete="email" /></label>
