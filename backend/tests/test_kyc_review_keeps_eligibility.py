@@ -66,7 +66,7 @@ def payee(request, client, isolated_app_database, monkeypatch):
     def detail():
         return {k: v for k, v in get(url, admin).items() if k not in ("reviews", "actions")}
     return SimpleNamespace(post=post, give=give, detail=detail, own=lambda: get(own, signed_in),
-                           log=lambda: get(url, admin)["actions"], row=lambda: rows.find_one({"id": target}))
+                           log=lambda: get(url, admin)["actions"], reviews=lambda: get(url, admin)["reviews"], row=lambda: rows.find_one({"id": target}))
 
 
 @pytest.mark.parametrize("start", [None, "missing"], ids=["null", "missing"])
@@ -110,8 +110,8 @@ def test_a_review_writes_its_own_records_and_notifies_no_one(payee, isolated_app
 
     db, calls, real = isolated_app_database, [], socket.getaddrinfo
 
-    async def send(**kwargs):
-        calls.append(("mail", kwargs.get("subject")))
+    async def send(*args, **kwargs):
+        calls.append(("mail", args, kwargs.get("subject")))
         return {"status": "sent", "id": "re_1"}
 
     def stripe_called(*args, **kwargs):
@@ -134,14 +134,28 @@ def test_a_review_writes_its_own_records_and_notifies_no_one(payee, isolated_app
     payee.log()  # the same reads have already been made once before the copy below is taken
 
     def rows():
-        return {name: sorted(map(repr, db[name].find())) for name in db.list_collection_names()}
-    before = rows()
+        return {name: {row["_id"]: row for row in db[name].find()} for name in db.list_collection_names()}
+    before, me = rows(), payee.row()["_id"]
     for outcome in ("cleared", "needs_follow_up", "escalate"):
         payee.post("review", {**REVIEW, "outcome": outcome})
     after = rows()
-    changed = {name for name in after if after[name] != before.get(name, [])}
+    written = {name for name in after if after[name].keys() != before.get(name, {}).keys()}
+    edited = {(name, row_id, field) for name, stored in before.items() for row_id, old in stored.items()
+              for new in [after[name].get(row_id, {})] for field in {*old, *new} if old.get(field) != new.get(field)}
     assert calls == []
     assert len(after["provider_kyc_reviews"]) == 3
-    # besides its records: the payee's row names the review, and the admin's own session says when it was last used
-    assert changed - {"users", "provider_practices", "privileged_sessions"} == {
-        "provider_kyc_reviews", "billing_actions", "audit_log", "admin_action_claims", "admin_action_keys"}
+    assert written == {"provider_kyc_reviews", "billing_actions", "audit_log", "admin_action_claims", "admin_action_keys"}
+    # of the rows that were already there: the payee's names the review, and the admin's own session says when it was last used
+    assert {(row_id, field) for name, row_id, field in edited if name != "privileged_sessions"} == {(me, "payout_eligibility")}
+    assert {field for name, _, field in edited if name == "privileged_sessions"} <= {"last_activity_at"}
+    was, now = (found["payout_eligibility"] for found in (next(stored[me] for stored in copy.values() if me in stored)
+                                                          for copy in (before, after)))
+    assert {k for k in {*was, *now} if was.get(k) != now.get(k)} == {"last_admin_action_id"}
+
+
+def test_the_reviews_are_listed_newest_first(payee):
+    for note in ("first look", "second look", "third look"):
+        payee.post("review", {**REVIEW, "note": note})
+    assert [(r["note"], r["status_at_review"], r["reviewed_by_platform_role"]) for r in payee.reviews()] == [
+        (note, payee.detail()["status"], "super_admin")
+        for note in ("third look", "second look", "first look")]

@@ -3,7 +3,8 @@
 // A review is kept for good and cannot be edited or removed here, so sending one twice must not file two. The rules
 // are the hold panel's (KycPayoutHold): one Idempotency-Key per review, kept with its body through a refusal or a lost
 // answer, and dropped when the review is settled, changed or let go of. What is kept per account belongs to the page.
-// Unlike a hold, a second review under a new key is always filed, so the words after a lost answer point to the list.
+// Unlike a hold, a second review under a new key is always filed. Leaving the page loses the key, so the form says to
+// stay until a review is confirmed, and every way of letting go of one points to the list.
 import React, { useRef } from "react";
 import { api } from "../../lib/api";
 import { adminErrorText } from "../../lib/adminErrorText";
@@ -13,16 +14,18 @@ const NOTE_MIN = 3;
 const NOTE_MAX = 2000;
 const LIST_MAX = 100;  // the account's read returns its latest 100 reviews
 const OUTCOMES = { cleared: "Cleared", needs_follow_up: "Needs follow-up", escalate: "Escalate" };
-const EMPTY = { outcome: "", note: "", key: null, body: null, busy: false, unknown: false, said: null, badOutcome: false, badNote: false };
+const EMPTY = { outcome: "", note: "", key: null, body: null, busy: false, unknown: false, said: null, badOutcome: false, badNote: false, tied: false };
 
 const LOOK = "look at the list before you record it again.";
 
+const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
+
 // A 422 is a list of what is wrong with the form: every message is shown.
 function refusal(error) {
-  if (error?.notSent) return error.message;
+  if (error?.notSent) return sentence(error.message);
   const detail = error?.response?.data?.detail;
   const listed = Array.isArray(detail) ? detail.map((d) => d?.msg).filter(Boolean).join(". ") : "";
-  return listed || adminErrorText(error, "The request was refused.");
+  return sentence(listed || adminErrorText(error, "The request was refused."));
 }
 
 const refusedText = (error) => (needsCode(error)
@@ -46,13 +49,18 @@ const words = (value, none) => (value ? String(value).replace(/_/g, " ") : none)
 export default function KycReviews({ account, name, detail, failed, entry, onEntry, onAnswer }) {
   const kept = { ...EMPTY, ...entry };
   const heading = useRef(null);
+  const outcomeField = useRef(null);
+  const noteField = useRef(null);
   const sending = useRef(false);
-  // The server says whether this reader may record one. While the account is being read, or its read failed, what is
-  // already under way stays on the screen; nothing new can be sent.
-  const allowed = detail ? detail.review_enabled === true : Boolean(entry);
-  if (!detail && !entry) return null;
+  const offered = useRef(false);
+  // The server says whether this reader may record one. While the account is being read again, or that read failed, the
+  // form stays as it was last offered, so the keyboard is not moved out of it; nothing new can be sent.
+  if (detail) offered.current = detail.review_enabled === true;
+  const allowed = detail ? offered.current : offered.current || Boolean(entry);
+  // words that name the form or its button go when they do
+  const said = allowed || !(kept.unknown || kept.tied) ? kept.said : null;
 
-  const edit = (patch) => onEntry(account, { said: null, badOutcome: false, badNote: false, ...patch });
+  const edit = (patch) => onEntry(account, { said: null, badOutcome: false, badNote: false, tied: false, ...patch });
   const waiting = kept.busy || (!kept.unknown && !detail);
 
   const record = async (event) => {
@@ -65,7 +73,8 @@ export default function KycReviews({ account, name, detail, failed, entry, onEnt
       const badOutcome = !kept.outcome;
       const badNote = length < NOTE_MIN || length > NOTE_MAX;
       if (badOutcome || badNote) {
-        edit({ badOutcome, badNote, said: [badOutcome && "Choose an outcome.", badNote
+        (badOutcome ? outcomeField : noteField).current?.focus();
+        edit({ badOutcome, badNote, tied: true, said: [badOutcome && "Choose an outcome.", badNote
           && `Write a note of 3 to 2,000 characters. Yours has ${length.toLocaleString("en-US")}.`].filter(Boolean).join(" ") });
         return;
       }
@@ -91,7 +100,9 @@ export default function KycReviews({ account, name, detail, failed, entry, onEnt
       } else if (result === "unknown") {
         onAnswer(account, { busy: false, unknown: true, said: unconfirmedText(error, wasUnknown) });
       } else {
-        onEntry(account, { busy: false, said: refusedText(error) });
+        // the account, or what this reader may do, is not as it was shown: read it again
+        const changed = !needsCode(error) && [403, 404].includes(error?.response?.status);
+        (changed ? onAnswer : onEntry)(account, { busy: false, said: refusedText(error), tied: needsCode(error) });
       }
     } finally {
       sending.current = false;
@@ -117,7 +128,7 @@ export default function KycReviews({ account, name, detail, failed, entry, onEnt
             {" "}Once recorded, it can't be edited or removed here.
           </p>
           <label className="block text-[12.5px] text-equinesync-graphite/85 mb-1" htmlFor="kyc-review-outcome">Outcome</label>
-          <select id="kyc-review-outcome" value={kept.outcome} onChange={(e) => edit({ outcome: e.target.value })}
+          <select id="kyc-review-outcome" ref={outcomeField} aria-required="true" value={kept.outcome} onChange={(e) => edit({ outcome: e.target.value })}
                   disabled={locked} aria-invalid={kept.badOutcome} aria-describedby={described(kept.badOutcome)}
                   data-testid="admin-billing-kyc-review-outcome"
                   className="border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[13px] mb-2">
@@ -125,7 +136,7 @@ export default function KycReviews({ account, name, detail, failed, entry, onEnt
             {Object.entries(OUTCOMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
           <label className="block text-[12.5px] text-equinesync-graphite/85 mb-1" htmlFor="kyc-review-note">Note (3 to 2,000 characters)</label>
-          <textarea id="kyc-review-note" value={kept.note} onChange={(e) => edit({ note: e.target.value })} rows={3}
+          <textarea id="kyc-review-note" ref={noteField} aria-required="true" value={kept.note} onChange={(e) => edit({ note: e.target.value })} rows={3}
                     readOnly={locked} aria-invalid={kept.badNote} aria-describedby={described(kept.badNote, "kyc-review-hint")}
                     data-testid="admin-billing-kyc-review-note"
                     className="w-full border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[13px]" />
@@ -141,7 +152,7 @@ export default function KycReviews({ account, name, detail, failed, entry, onEnt
             )}
           </div>
           {kept.unknown && !kept.busy && (
-            <p className={`${muted} mt-2`}>"Check again" sends the same review and cannot record it twice. "Start over" lets go of it; it may still be recorded after that. Use it if every check is refused.</p>
+            <p className={`${muted} mt-2`}>"Check again" sends the same review and cannot record it twice. "Start over" lets go of it; it may still be recorded after that. Use it if every check is refused. Stay on this page until the review is confirmed: if you leave, look at the list before you record it again.</p>
           )}
         </form>
       )}
@@ -151,7 +162,7 @@ export default function KycReviews({ account, name, detail, failed, entry, onEnt
         </p>
       )}
       <div id="kyc-review-notice" role="status" className="text-[12.5px] text-equinesync-graphite/85 mb-2" data-testid="admin-billing-kyc-review-notice">
-        {allowed ? kept.said : null}
+        {said}
       </div>
       {!detail && (
         <p className={muted} data-testid="admin-billing-kyc-reviews-unread">

@@ -142,6 +142,7 @@ test.each([
   expect(notice().textContent).toBe(words);
   expect(screen.getByTestId(id("outcome")).getAttribute("aria-invalid")).toBe(String(badOutcome));
   expect(note().getAttribute("aria-invalid")).toBe(String(badNote));
+  expect(screen.getByTestId(id(badOutcome ? "outcome" : "note"))).toHaveFocus();
   expect(screen.getByTestId(id(badNote ? "note" : "outcome"))).toHaveAccessibleDescription(expect.stringContaining(words));
   expect(api.post).not.toHaveBeenCalled();
   fill("cleared", "Looked at it");
@@ -164,7 +165,7 @@ test("the server's own refusal of the form is shown in full, and what was typed 
   api.post.mockRejectedValueOnce({ response: { status: 422, headers: {}, data: { detail: [
     { loc: ["body", "outcome"], msg: "String should match pattern" }, { loc: ["body", "note"], msg: "String should have at most 2000 characters" }] } } });
   await send();
-  expect(notice().textContent).toBe("Not recorded. String should match pattern. String should have at most 2000 characters");
+  expect(notice().textContent).toBe("Not recorded. String should match pattern. String should have at most 2000 characters.");
   expect(note()).toHaveValue("Looked at the account");
   expect(button()).toHaveTextContent("Record review");
 });
@@ -199,6 +200,8 @@ test.each([
   expect(button()).toHaveTextContent("Check again");
   expect(note()).toHaveAttribute("readonly");
   expect(screen.getByTestId(id("outcome"))).toBeDisabled();
+  expect(screen.getByTestId(id("form"))).toHaveTextContent(
+    "Stay on this page until the review is confirmed: if you leave, look at the list before you record it again.");
   expect(reads(CASEY)).toBe(2);
   api.post.mockResolvedValueOnce({ data: { ok: true } });
   await userEvent.click(button());
@@ -213,7 +216,7 @@ test("a check that is refused does not say the earlier review was not recorded",
   await send();
   api.post.mockRejectedValueOnce({ response: { status: 403, headers: {}, data: { detail: "Not allowed" } } });
   await userEvent.click(button());
-  await waitFor(() => expect(notice().textContent).toBe("This check was refused: Not allowed Your review is not confirmed yet."));
+  await waitFor(() => expect(notice().textContent).toBe("This check was refused: Not allowed. Your review is not confirmed yet."));
   expect(button()).toHaveTextContent("Check again");
 });
 
@@ -290,6 +293,7 @@ test("an unconfirmed review keeps its key while another account and another tab 
   await userEvent.click(await screen.findByTestId("admin-billing-kyc-open-u1"));
   await screen.findByTestId("admin-billing-kyc-detail");
   expect(button()).toHaveTextContent("Check again");
+  expect(notice()).toHaveTextContent("Your review is not confirmed yet");
   api.post.mockResolvedValueOnce({ data: { ok: true } });
   await userEvent.click(button());
   await waitFor(() => expect(notice().textContent).toBe("Your review was recorded."));
@@ -351,4 +355,37 @@ test("a new review is not sent while the account is being read again", async () 
   await act(async () => { reading.resolve({ data: casey }); });
   expect(note()).toHaveValue("Another one");
   expect(button()).not.toHaveAttribute("aria-disabled");
+});
+
+test.each([[403, "Billing access required."], [404, "Account not found."]])(
+  "a %s refusal reads the account again, and its words stay when the form goes", async (status, words) => {
+    await openCasey();
+    fill();
+    api.post.mockImplementationOnce(() => {
+      accounts[CASEY] = { ...casey, review_enabled: false };
+      return Promise.reject({ response: { status, headers: {}, data: { detail: words } } });
+    });
+    await send();
+    await waitFor(() => expect(screen.queryByTestId(id("form"))).not.toBeInTheDocument());
+    expect(reads(CASEY)).toBe(2);
+    expect(notice().textContent).toBe(`Not recorded. ${words}`);
+  });
+
+test("a hold answered beside it leaves an untouched review form, and the keyboard in it", async () => {
+  accounts[CASEY] = { ...casey, override_enabled: true };
+  await openCasey();
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-hold-reason"), "Identity report");
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-hold-review"));
+  const answer = deferred();
+  const reading = deferred();
+  api.post.mockReturnValueOnce(answer.promise);
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-hold-send"));
+  act(() => note().focus());
+  const before = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url === CASEY ? reading.promise : before(url)));
+  await act(async () => { answer.resolve({ data: { ok: true } }); });
+  expect(screen.getByTestId("admin-billing-kyc-reviews-unread")).toBeInTheDocument();
+  expect(note()).toHaveFocus();
+  await act(async () => { reading.resolve({ data: { ...casey, override_enabled: true } }); });
+  expect(note()).toHaveFocus();
 });
