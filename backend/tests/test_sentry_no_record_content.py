@@ -12,6 +12,7 @@ import http.server
 import json
 import logging
 import threading
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -65,7 +66,7 @@ def _database_call(command, number):
     tracer, name = CommandTracer(), next(iter(command))
     where = ("db.internal.example", 27017)
     tracer.started(CommandStartedEvent(dict(command), "equinesync", number, where, number))
-    tracer.succeeded(CommandSucceededEvent(0, {"ok": 1}, name, number, where, number))
+    tracer.succeeded(CommandSucceededEvent(timedelta(0), {"ok": 1}, name, number, where, number))
 
 
 def _work(port):
@@ -82,12 +83,25 @@ def _work(port):
     connection.close()
 
 
+def _send_new_fields():
+    """What a later SDK, or a line someone adds, could send: a field on no list, everywhere a list is kept."""
+    sentry_sdk.set_context("unnamed_context", {"unnamed_field": MARK})
+    sentry_sdk.set_extra("unnamed_extra", MARK)
+    sentry_sdk.add_breadcrumb(category="unnamed", message=MARK, data={"unnamed_field": MARK, "status_code": 200})
+    with sentry_sdk.start_span(op="http.client", name=MARK) as span:
+        span.set_data("unnamed_field", MARK)
+        span.set_data("http.method", "GET")
+    with sentry_sdk.start_span(op="unnamed.kind", name=MARK) as span:
+        span.set_tag("unnamed_tag", MARK)
+    sentry_sdk.get_current_span().set_data("unnamed_field", MARK)
+
+
 def _app(port):
     app = FastAPI()
 
     @app.post("/api/horses/{horse_id}/notes/{slug}")
     def add_note(horse_id: str, slug: str, body: NoteIn, q: str = ""):
-        local_copy = f"held {body.note}"  # noqa: F841  a frame variable with the note in it
+        held = f"held {body.note}"               # a frame variable with the note in it
         _work(port)
         log.warning("note saved for %s", f"Comet {MARK}", extra={"who": MARK})
         log.error("could not file %s", f"Comet {MARK}", extra={"who": MARK})
@@ -95,11 +109,16 @@ def _app(port):
         try:
             raise KeyError(f"inner {MARK}")
         except KeyError as exc:
-            raise ValueError(f"outer {MARK}") from exc
+            raise ValueError(f"outer {held}") from exc
 
     @app.post("/api/horses/{horse_id}/form")
     def add_form(horse_id: str, note: str = Form()):
         raise RuntimeError(f"form {note}")
+
+    @app.get("/api/horses/{horse_id}/unnamed")
+    def unnamed(horse_id: str):
+        _send_new_fields()
+        raise RuntimeError("stop")
 
     @app.get("/api/horses/{horse_id}/plain")
     def plain(horse_id: str):
@@ -210,10 +229,37 @@ def test_the_address_of_a_request_no_route_matched_is_not_sent(sentry):
     assert sent["transaction"] == "/[no route]" and sent["request"]["url"].endswith("/[no route]")
 
 
+def test_a_field_nobody_has_named_is_dropped_in_every_place(sentry):
+    """The lists say what stays, so a field on none of them goes. Beside each one a named field is sent and kept, or
+    an empty event would pass."""
+    sentry.client.get(f"/api/horses/{HORSE}/unnamed", headers={"X-Unnamed-Header": MARK, "Accept": "text/plain"})
+    sentry_sdk.flush()
+    event, trace = _raised(sentry, "RuntimeError"), sentry.of("transaction")[0]
+    everything = "\n".join(sentry.sent)
+    assert MARK not in everything
+    for name in ("unnamed_context", "unnamed_extra", "unnamed_field", "unnamed_tag"):
+        assert name not in everything, name
+    for sent in (event, trace):
+        assert sent["request"]["headers"]["x-unnamed-header"] == "[Filtered]"
+        assert sent["request"]["headers"]["accept"] == "text/plain" and set(sent["contexts"]) >= {"trace"}
+    crumb = next(c for c in event["breadcrumbs"]["values"] if c.get("category") == "unnamed")
+    assert crumb["data"] == {"status_code": 200} and "message" not in crumb
+    call, other = [s for s in trace["spans"] if s["op"] in ("http.client", "unnamed.kind")]
+    assert (call["description"], call["data"]["http.method"]) == ("GET", "GET") and "description" not in other
+
+
+def _first_place():
+    int("x" + MARK)
+
+
+def _second_place():
+    [].index(MARK)
+
+
 def test_errors_without_their_text_still_differ_by_their_stack(sentry):
     """Sentry groups by the stack when there is one. Two errors of one type, raised in two places, must not look alike
     once their text is gone; its own grouping runs on its servers and is not tested here."""
-    for number, site in enumerate((lambda: int("x" + MARK), lambda: [].index(MARK))):
+    for number, site in enumerate((_first_place, _second_place)):
         try:
             site()
         except ValueError:

@@ -164,8 +164,8 @@ _DATA_KEYS = frozenset((
     "http.method", "http.request.method", "http.response.status_code", "status_code", "url", *_QUERY_KEYS,
     "code.filepath", "code.function", "code.lineno", "code.namespace", "sentry.op", "sentry.origin", "logged_at"))
 _CONTEXTS = frozenset(("trace", "runtime", "response"))
-_HEADERS = frozenset(("accept", "accept-encoding", "accept-language", "content-length", "content-type", "host", "origin",
-                      "referer", "user-agent", "x-request-id"))
+_HEADERS = frozenset(("accept", "accept-encoding", "accept-language", "content-length", "content-type", "host",
+                      "origin", "referer", "user-agent", "x-request-id"))
 # Providers whose paths hold only their own names and ids. Any other outgoing call keeps its host alone: a stored
 # file's key ends in the name its uploader gave it, and a calendar's id is often an email address.
 _PATH_HOSTS = frozenset(("api.stripe.com", "api.resend.com", "api.attio.com", "gmail.googleapis.com"))
