@@ -840,6 +840,49 @@ def test_alert_requires_acknowledgement_by_a_recipient(monkeypatch):
     assert [a["status"] for a in queue["alerts"]] == ["acknowledged", "acknowledged"]
 
 
+def _review_command(db: _DB, reviewer, action: str, data: Dict[str, Any], request_id: str):
+    """The review queue's own button: the registered editor command, not the plain route behind it."""
+    from core.recovery_care_editors import SOURCE_VERSION
+    client, editor = _client(reviewer, db), "care_editor_community_review"
+    source = client.get(f"/api/community-help/editor-sources/{editor}", params={"subject_id": BARN})
+    assert source.status_code == 200, source.text
+    return client.post(f"/api/community-help/editor-commands/{editor}/{action}", json={
+        "request_id": request_id, "base_version": source.json()["source_version"], "data": data,
+        "context": {"subject_id": BARN, "record_id": None, "source_version": SOURCE_VERSION}})
+
+
+def _receipts(db: _DB):
+    return [(r["request_id"], r["state"]) for r in db["registered_editor_command_receipts"].rows]
+
+
+def test_acknowledging_an_alert_sent_to_someone_else_is_refused_before_anything_is_held(monkeypatch):
+    # Every trainer sees the alert. A refusal after the receipt is claimed would leave the action unconfirmed, and the
+    # whole review queue off for that trainer.
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    alert = _alert(db, RIDER, "horse-1").json()["alert"]
+    assert alert["recipient_user_ids"] == ["trainer-1"]
+    assert alert["id"] in {a["id"] for a in _client(TRAINER_2, db).get("/api/community-help/review-queue").json()["alerts"]}
+    refused = _review_command(db, TRAINER_2, "acknowledge", {"record_id": alert["id"]}, "not-mine-000001")
+    assert (refused.status_code, refused.json()["detail"]) == (
+        403, {"code": "editor_command_rejected", "message": "This alert was not sent to you"})
+    assert _receipts(db) == []
+    denied = captured[-1]
+    assert (denied["action"], denied["outcome"], denied["status_code"], denied["resource_id"], denied["user"]["id"]) == (
+        "community_help.denied", "denied", 403, "alert.acknowledge", "trainer-2")
+    assert denied["metadata"]["alert_id"] == alert["id"]
+    assert db[ch.ALERTS_COLLECTION].rows[0]["status"] == ch.ALERT_OPEN
+    # The one it was sent to, someone it escalated to, and a barn manager it was never sent to.
+    assert _review_command(db, TRAINER, "acknowledge", {"record_id": alert["id"]}, "mine-000000001").json()["state"] == "completed"
+    second, third = (_alert(db, RIDER, "horse-1").json()["alert"] for _ in range(2))
+    next(a for a in db[ch.ALERTS_COLLECTION].rows if a["id"] == second["id"])["escalation_recipient_user_ids"] = ["trainer-2"]
+    assert _review_command(db, TRAINER_2, "acknowledge", {"record_id": second["id"]}, "escalated-0001").json()["state"] == "completed"
+    assert _review_command(db, MANAGER, "acknowledge", {"record_id": third["id"]}, "manager-000001").json()["state"] == "completed"
+    assert _receipts(db) == [("mine-000000001", "completed"), ("escalated-0001", "completed"), ("manager-000001", "completed")]
+
+
 def test_unacknowledged_alert_escalates_to_the_barn_admin_and_manager_after_24_hours(monkeypatch):
     """Required: if unacknowledged after 24 hours, escalate to the barn
     admin/manager. Exactly once; never for an acknowledged alert."""
@@ -1280,3 +1323,17 @@ def test_overdue_work_from_an_earlier_day_stays_on_the_board(monkeypatch, barn):
     assert _board_at(monkeypatch, barn, {
         "last-week": (-7, 17, 0), "yesterday-evening": (-1, 17, 0), "today": (0, 12, 0)}) == [
             "last-week", "today", "yesterday-evening"]
+
+
+@pytest.mark.parametrize("action", ["approve", "reject", "recuse"])
+def test_a_review_note_that_is_too_long_is_refused_before_anything_is_held(monkeypatch, action):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-water").json()["report"]
+    refused = _review_command(db, MANAGER, action, {"record_id": report["id"], "note": "n" * 2001}, "long-note-0001")
+    assert (refused.status_code, refused.json()["detail"]["message"]) == (422, "Keep the note to 2000 characters or fewer.")
+    assert _receipts(db) == [] and db[ch.REPORTS_COLLECTION].rows[0]["status"] == ch.REPORT_PENDING
+    kept = _review_command(db, MANAGER, action, {"record_id": report["id"], "note": "n" * 2000}, "fits-000000001")
+    assert kept.status_code == 200 and _receipts(db) == [("fits-000000001", "completed")]

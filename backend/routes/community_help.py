@@ -61,7 +61,7 @@ class ReportIn(BaseModel):
 
 
 class ReviewIn(BaseModel):
-    note: Optional[str] = Field(default=None, max_length=2000)
+    note: Optional[str] = Field(default=None, max_length=ch.REVIEW_NOTE_MAX)
 
 
 class AlertIn(BaseModel):
@@ -616,9 +616,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         alert = await db[ch.ALERTS_COLLECTION].find_one({"id": alert_id, "barn_id": barn_id}, {"_id": 0})
         if not alert:
             raise HTTPException(404, "Alert not found")
-        allowed = set(alert.get("recipient_user_ids") or []) | set(alert.get("escalation_recipient_user_ids") or [])
-        if user["id"] not in allowed and ch._role(user) not in ch.ESCALATION_ROLES:
-            _deny(user, "alert.acknowledge", "This alert was not sent to you", request, alert_id=alert_id)
+        # The editor command runs the same check before its receipt is claimed.
+        if not ch.may_acknowledge(user, alert):
+            _deny(user, "alert.acknowledge", ch.ALERT_NOT_SENT_TO_YOU, request, alert_id=alert_id)
         if alert.get("status") == ch.ALERT_ACKNOWLEDGED:
             raise HTTPException(409, "Alert already acknowledged")
         ts = ch.iso(ch.now_utc())

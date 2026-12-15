@@ -518,6 +518,16 @@ async def alert_recipients(db, barn_id: str, horse: Dict[str, Any]) -> Tuple[Lis
     return await barn_staff_ids(db, barn_id, ESCALATION_ROLES), ALERT_ROUTE_BARN_ADMIN
 
 
+ALERT_NOT_SENT_TO_YOU = "This alert was not sent to you"
+REVIEW_NOTE_MAX = 2000
+
+
+def may_acknowledge(user: Dict[str, Any], alert: Dict[str, Any]) -> bool:
+    """Someone it was sent or escalated to, or any barn admin/manager. Other trainers see the alert and cannot."""
+    sent_to = set(alert.get("recipient_user_ids") or []) | set(alert.get("escalation_recipient_user_ids") or [])
+    return user["id"] in sent_to or _role(user) in ESCALATION_ROLES
+
+
 # --- reports -----------------------------------------------------------------------
 
 def build_report_doc(*, task: Dict[str, Any], member: Dict[str, Any], client_report_id: str,

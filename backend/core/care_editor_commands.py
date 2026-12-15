@@ -406,9 +406,20 @@ async def validate_registered(db, name, action, parsed, user, context):
         # A note is checked before the receipt is claimed: recusal and
         # rejection both tell someone why (FF-23-R005).
         if action in {'recuse', 'reject'}: required('note')
+        from core import audit, community_help as ch
+        note = data.get('note')
+        if note is not None and not isinstance(note, str): raise HTTPException(422, 'The note must be text.')
+        if note and len(note) > ch.REVIEW_NOTE_MAX: raise HTTPException(422, f'Keep the note to {ch.REVIEW_NOTE_MAX} characters or fewer.')
         collection = 'community_help_alerts' if action == 'acknowledge' else 'community_help_reports'
         record = await db[collection].find_one({'id': data['record_id'], 'barn_id': resolve_barn_id(user)})
         if not record: raise HTTPException(404, 'Community record unavailable.')
+        # Every trainer may see an alert and press Acknowledge. Refused after the claim, the action stays unconfirmed and
+        # holds their whole queue; so here, with the denial the route records.
+        if action == 'acknowledge' and not ch.may_acknowledge(user, record):
+            await audit.record(action='community_help.denied', user=user, outcome='denied', status_code=403,
+                               resource_type='community_help', resource_id='alert.acknowledge',
+                               metadata={'what': 'alert.acknowledge', 'message': ch.ALERT_NOT_SENT_TO_YOU, 'alert_id': record['id']})
+            raise HTTPException(403, ch.ALERT_NOT_SENT_TO_YOU)
         from core import community_help_v2
         if community_help_v2.enabled(): await community_help_v2.check_review(db, resolve_barn_id(user), user, action, record)
     if name == 'community_task' and action == 'report':
