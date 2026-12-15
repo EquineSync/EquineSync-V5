@@ -219,7 +219,8 @@ def test_native_crashes_reach_sentry_through_the_capacitor_sdk():
     mon = _read("frontend/src/monitoring.js")
     assert 'import * as SentryCapacitor from "@sentry/capacitor";' in mon
     assert "SentryCapacitor.init(config, Sentry.init)" in mon
-    assert '"equinesync-shell"' in mon and '"EquineSync native Sentry proof event"' in mon
+    assert '"equinesync-shell"' in mon and "Sentry.captureMessage(native ? PROOF_MESSAGES.native : PROOF_MESSAGES.web);" in mon
+    assert 'native: "EquineSync native Sentry proof event"' in _read("frontend/src/lib/monitoringContent.js")
 
 
 def test_the_backend_receives_the_store_and_push_sides_and_the_expo_app_is_a_retired_harness():
