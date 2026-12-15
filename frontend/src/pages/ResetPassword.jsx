@@ -1,23 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
-import { Logo } from "../components/Logo";
+import { AccountCard, AccountShell } from "../components/AccountShell";
+import { BUTTON_PRIMARY } from "../lib/siteButtons";
 import { PasswordInput } from "../components/PasswordInput";
 import { ShieldCheck, AlertTriangle, CheckCircle2 } from "lucide-react";
 import { tooManyMessage } from "../lib/tooManyRequests";
-
-// Brand Guide 22 palette — scoped to this auth page.
-const C = {
-  graphite: "#232734",
-  navy: "#2E3550",
-  frost: "#F7F8FA",
-  mist: "#E3E6EB",
-  lilac: "#B8AECF",
-  muted: "#98A2B3",
-  field: "#1E2230",
-  border: "#39415C",
-};
-const serif = { fontFamily: "var(--font-display)" };
 
 export default function ResetPassword() {
   const [params] = useSearchParams();
@@ -71,75 +59,60 @@ export default function ResetPassword() {
     }
   };
 
-  const inputStyle = {
-    background: C.field, border: `1px solid ${C.border}`, color: C.frost,
-  };
-
   return (
-    <div
-      className="min-h-screen w-full flex items-center justify-center px-6 py-12"
-      style={{ background: `linear-gradient(160deg, ${C.graphite} 0%, ${C.navy} 100%)`, fontFamily: "var(--font-interface)" }}
-      data-testid="reset-password-page"
-    >
-      <div className="w-full max-w-md">
-        <div className="mb-8 flex justify-center"><Logo onNavy /></div>
-
-        <div
-          className="rounded-2xl p-8 sm:p-10"
-          style={{ background: "rgba(46,53,80,0.45)", border: `1px solid ${C.navy}`, boxShadow: "0 2px 24px rgba(35,39,52,0.35)" }}
-        >
+    <AccountShell testId="reset-password-page">
+      <main className="flex-1 flex items-center justify-center px-6 pt-4 pb-16">
+        <AccountCard className="w-full max-w-md p-8 sm:p-10">
           {status === "success" ? (
             <div className="text-center" data-testid="reset-success">
-              <CheckCircle2 className="mx-auto mb-4" style={{ color: C.lilac }} size={40} />
-              <h1 className="text-3xl mb-3" style={{ ...serif, color: C.frost }}>Password updated</h1>
-              <p className="text-sm mb-8" style={{ color: C.muted }}>
+              <CheckCircle2 className="mx-auto mb-4 text-equine-ink" size={40} />
+              <h1 className="es-page-title text-equine-ink mb-3">Password updated</h1>
+              <p className="text-[15px] mb-8 text-equine-inkMuted">
                 Your password has been changed and all existing sessions were signed out. You can now sign in with your new password.
               </p>
               <button
                 onClick={() => navigate("/login")}
                 data-testid="reset-goto-login"
-                className="w-full rounded-full py-3 text-sm font-semibold transition-opacity hover:opacity-90"
-                style={{ background: C.lilac, color: C.graphite }}
+                className={`${BUTTON_PRIMARY} w-full py-3 text-[15px] disabled:opacity-60`}
               >
                 Go to sign in
               </button>
             </div>
           ) : (
             <>
-              <div className="text-[11px] tracking-[0.28em] uppercase mb-3" style={{ color: C.lilac }}>Password reset</div>
-              <h1 className="text-4xl mb-2" style={{ ...serif, color: C.frost }}>Set a new password</h1>
-              <p className="text-sm mb-7" style={{ color: C.muted }}>Choose a strong password for your EquineSync account.</p>
+              <div className="label-eyebrow mb-3">Password reset</div>
+              <h1 className="es-page-title text-equine-ink mb-2">Set a new password</h1>
+              <p className="text-[15px] mb-7 text-equine-inkMuted">Choose a strong password for your EquineSync account.</p>
 
               <form onSubmit={submit} className="space-y-5" data-testid="reset-form">
                 <div>
-                  <label htmlFor="reset-password-input" className="block text-[11px] tracking-[0.18em] uppercase mb-2" style={{ color: C.mist }}>New password</label>
+                  <label htmlFor="reset-password-input" className="label-eyebrow block mb-2">New password</label>
                   <PasswordInput
-                    key={token} id="reset-password-input" autoComplete="new-password" toggleClassName="text-equine-lavender hover:text-white"
+                    key={token} id="reset-password-input" autoComplete="new-password"
                     value={password} onChange={(e) => setPassword(e.target.value)}
                     required minLength={8} autoFocus data-testid="reset-password-input"
-                    className="w-full rounded-xl px-4 py-3 text-sm focus:outline-none" style={inputStyle}
+                    className="input-field"
                   />
                 </div>
                 <div>
-                  <label htmlFor="reset-confirm-input" className="block text-[11px] tracking-[0.18em] uppercase mb-2" style={{ color: C.mist }}>Confirm password</label>
+                  <label htmlFor="reset-confirm-input" className="label-eyebrow block mb-2">Confirm password</label>
                   <PasswordInput
-                    key={token} id="reset-confirm-input" name="confirmed password" autoComplete="new-password" toggleClassName="text-equine-lavender hover:text-white"
+                    key={token} id="reset-confirm-input" name="confirmed password" autoComplete="new-password"
                     value={confirm} onChange={(e) => setConfirm(e.target.value)}
                     required minLength={8} data-testid="reset-confirm-input"
-                    className="w-full rounded-xl px-4 py-3 text-sm focus:outline-none" style={inputStyle}
+                    className="input-field"
                   />
                 </div>
 
                 {error && (
-                  <div className="flex items-start gap-2 text-sm" style={{ color: "#E2A8A8" }} data-testid="reset-error">
+                  <div className="flex items-start gap-2 text-[15px] text-equine-clay" data-testid="reset-error">
                     <AlertTriangle size={16} className="mt-0.5 shrink-0" /> <span>{error}</span>
                   </div>
                 )}
 
                 <button
                   type="submit" disabled={submitting || status === "unknown"} data-testid="reset-submit"
-                  className="w-full rounded-full py-3 text-sm font-semibold inline-flex items-center justify-center gap-2 transition-opacity hover:opacity-90 disabled:opacity-60"
-                  style={{ background: C.lilac, color: C.graphite }}
+                  className={`${BUTTON_PRIMARY} w-full py-3 text-[15px] disabled:opacity-60`}
                 >
                   <ShieldCheck size={16} /> {submitting ? "Updating…" : "Update password"}
                 </button>
@@ -148,15 +121,14 @@ export default function ResetPassword() {
               <button
                 onClick={() => navigate("/login")}
                 data-testid="reset-back-login"
-                className="mt-6 w-full text-center text-xs transition-opacity hover:opacity-80"
-                style={{ color: C.muted }}
+                className="mt-6 w-full text-center text-[14px] text-equine-ink hover:underline underline-offset-4"
               >
                 Back to sign in
               </button>
             </>
           )}
-        </div>
-      </div>
-    </div>
+        </AccountCard>
+      </main>
+    </AccountShell>
   );
 }
