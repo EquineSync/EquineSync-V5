@@ -122,7 +122,7 @@ function PassportCard({ horseId, passport, onSaved, disabled }) {
             {[["passport_number", "Passport number"], ["registry_name", "Registry"], ["microchip_number", "Microchip"], ["issued_by", "Issued by"]].map(([k, l]) => (
               <React.Fragment key={k}><dt className="text-equine-inkMuted">{l}</dt><dd className="text-equine-ivory" data-testid={`horse-passport-${k}`}>{show(passport[k])}</dd></React.Fragment>
             ))}
-            {passport.document_url && <><dt className="text-equine-inkMuted">Document</dt><dd><a href={passport.document_url} target="_blank" rel="noreferrer" className="text-equine-lilac">Open</a></dd></>}
+            {passport.document_url && <><dt className="text-equine-inkMuted">Document</dt><dd><a href={passport.document_url} target="_blank" rel="noreferrer" className="text-equine-deepIce underline underline-offset-2">Open</a></dd></>}
             {passport.notes && <><dt className="text-equine-inkMuted">Notes</dt><dd className="text-equine-ivory">{passport.notes}</dd></>}
             <dt className="text-equine-inkMuted">Recorded</dt><dd className="text-equine-ivory">{fmtDate(passport.updated_at)}</dd>
           </dl>
@@ -185,7 +185,7 @@ function CorrectionsCard({ horseId, horse, fields, corrections, onSaved, disable
             <div key={k} className="text-equine-ivory text-[13.5px]"><span className="text-equine-inkMuted">{label(k)}:</span> <span className="line-through text-equine-inkMuted">{show(c.previous?.[k])}</span> → {show(v)}</div>
           ))}
           {Object.keys(c.updates || {}).length === 0 && <div className="text-equine-ivory text-[13.5px]">Note recorded, no field changed</div>}
-          <div className="text-[12.5px] text-equine-inkMuted mt-0.5">{c.reason} · {fmtDate(c.created_at)}{c.created_by_name ? ` · by ${c.created_by_name}` : ""}{c.evidence_url ? <> · <a href={c.evidence_url} target="_blank" rel="noreferrer" className="text-equine-lilac">evidence</a></> : null}</div>
+          <div className="text-[12.5px] text-equine-inkMuted mt-0.5">{c.reason} · {fmtDate(c.created_at)}{c.created_by_name ? ` · by ${c.created_by_name}` : ""}{c.evidence_url ? <> · <a href={c.evidence_url} target="_blank" rel="noreferrer" className="text-equine-deepIce underline underline-offset-2">evidence</a></> : null}</div>
         </div>
       ))}
     </Card>
@@ -334,7 +334,7 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
         <div className="mb-4" data-testid="horse-duplicate-candidates">
           <div className="label-eyebrow mb-1.5">Likely duplicates</div>
           {candidates.map((c) => (
-            <button type="button" key={c.id} onClick={() => setSourceId(c.id)} data-testid={`horse-duplicate-candidate-${c.id}`} className={`w-full text-left py-2 hairline flex items-center justify-between gap-3 ${sourceId === c.id ? "text-equine-lilac" : "text-equine-ivory"}`}>
+            <button type="button" key={c.id} onClick={() => setSourceId(c.id)} data-testid={`horse-duplicate-candidate-${c.id}`} className={`w-full text-left py-2 hairline flex items-center justify-between gap-3 ${sourceId === c.id ? "text-equine-deepIce font-medium" : "text-equine-ivory"}`}>
               <span>{c.name} <span className="text-equine-inkMuted text-[12px]">{[c.breed, c.color].filter(Boolean).join(" · ")}</span></span>
               <StatusPill tone="warning">same {c.match}</StatusPill>
             </button>

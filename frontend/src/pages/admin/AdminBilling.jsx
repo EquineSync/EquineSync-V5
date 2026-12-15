@@ -621,7 +621,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, resync
 
   const rosterFailed = err && (
     <div className="text-[13px] mb-3">
-      <div className="text-red-700" role="alert" data-testid="admin-billing-kyc-error">{String(err)}</div>
+      <div className="font-medium text-equinesync-graphite" role="alert" data-testid="admin-billing-kyc-error">{String(err)}</div>
       <button type="button" onClick={readRosterAgain} data-testid="admin-billing-kyc-retry"
               className="mt-2 px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px]">
         Try again
@@ -660,7 +660,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, resync
                 return (
                   <tr key={`${it.kind}-${it.id}`} data-testid={`admin-billing-kyc-row-${it.id}`}
                       data-first-payout-failed={p.first_payout_failed ? "true" : "false"}
-                      className={`border-t border-equinesync-graphite/10 ${p.first_payout_failed ? "bg-red-50" : ""}`}>
+                      className={`border-t border-equinesync-graphite/10 ${p.first_payout_failed ? "bg-equinesync-lilac/20" : ""}`}>
                     <td className={td}>
                       <button type="button" className="underline text-left" onClick={() => open({ kind: it.kind, id: it.id })}
                               data-testid={`admin-billing-kyc-open-${it.id}`}>{it.full_name || it.id}</button>
@@ -692,7 +692,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, resync
       {selected && detailErr && (
         <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4" data-testid="admin-billing-kyc-detail-failed">
           <div className="text-[13.5px] text-equinesync-graphite mb-1">{openName}</div>
-          <div className="text-[13px] text-red-700" role="alert" data-testid="admin-billing-kyc-detail-error">{String(detailErr)}</div>
+          <div className="text-[13px] font-medium text-equinesync-graphite" role="alert" data-testid="admin-billing-kyc-detail-error">{String(detailErr)}</div>
           <div className="mt-2 flex gap-3">
             <button type="button" onClick={readAccountAgain} data-testid="admin-billing-kyc-detail-retry"
                     className="px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px]">
@@ -708,7 +708,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, resync
           <div className="flex items-center justify-between mb-2">
             <div className="text-[13.5px] text-equinesync-graphite">
               {detail.full_name || detail.id} · {detail.status}
-              {detail.payout_summary?.first_payout_failed && <span className="ml-2 text-red-700" data-testid="admin-billing-kyc-tripwire">first payout failed</span>}
+              {detail.payout_summary?.first_payout_failed && <span className="ml-2 font-medium text-equinesync-graphite" data-testid="admin-billing-kyc-tripwire">first payout failed</span>}
             </div>
             <button type="button" className="text-[12px] underline" onClick={() => open(null)}>Close</button>
           </div>

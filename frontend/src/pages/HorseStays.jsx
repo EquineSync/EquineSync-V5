@@ -130,7 +130,7 @@ export function ArrivalEntryLink({ horseId }) {
   if (!available || !horseId) return null;
   return (
     <Link to={`${HOME}?horse_id=${encodeURIComponent(horseId)}`} state={{ from: `${location.pathname}${location.search}` }}
-      data-testid="horse-arrival-departure-link" className="text-equine-lilac underline underline-offset-4 text-[13px]">
+      data-testid="horse-arrival-departure-link" className="text-equine-deepIce underline underline-offset-4 text-[13px]">
       Arrival &amp; departure
     </Link>
   );

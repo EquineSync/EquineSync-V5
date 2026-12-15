@@ -31,7 +31,7 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
           }`} />
         )}
         {done ? (
-          <span className={`inline-flex items-center gap-1.5 flex-shrink-0 text-[11px] ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-sage"}`}>
+          <span className={`inline-flex items-center gap-1.5 flex-shrink-0 text-[11px] ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-ink"}`}>
             {task.status === "skipped" ? <X aria-hidden="true" className="w-5 h-5" /> : <CheckCircle2 aria-hidden="true" className="w-5 h-5" />}
             <span>{task.status === "skipped" ? "Not completed" : "Recorded complete"}</span>
           </span>

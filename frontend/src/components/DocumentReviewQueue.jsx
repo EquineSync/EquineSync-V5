@@ -25,7 +25,7 @@ export default function DocumentReviewQueue({ className = "", timezone }) {
   if (read.status === "loading" || read.status === "refused" || (read.status === "answered" && !queue.items.length)) return null;
   return (
     <Card hover={false} className={className} data-testid="document-review-queue">
-      <div className="label-eyebrow mb-1 flex items-center gap-2"><FileCheck2 aria-hidden="true" className="w-3.5 h-3.5 text-equine-amber" /> Documents to review{queue ? ` (${queue.count})` : ""}</div>
+      <div className="label-eyebrow mb-1 flex items-center gap-2"><FileCheck2 aria-hidden="true" className="w-3.5 h-3.5 text-equine-inkMuted" /> Documents to review{queue ? ` (${queue.count})` : ""}</div>
       {read.status === "failed" && !queue && (
         <ReadProblem kind="failed" what="Documents to review" testid="document-review-queue" onRetry={reload} retrying={read.retrying} />
       )}

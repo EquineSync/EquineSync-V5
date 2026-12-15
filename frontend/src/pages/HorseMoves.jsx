@@ -62,7 +62,7 @@ function MoveRow({ move, onSaved, minor }) {
         </div>
       </div>
       {move.status === "completed" && move.kind === "facility" && move.owner_account_outcome && (
-        <div className={`text-[12.5px] mt-2 ${move.owner_account_outcome === "stays_other_horses" ? "text-equine-amber" : "text-equine-inkMuted"}`} data-testid={`horse-move-owner-${move.id}`}>
+        <div className={`text-[12.5px] mt-2 ${move.owner_account_outcome === "stays_other_horses" ? "text-equine-ink font-medium" : "text-equine-inkMuted"}`} data-testid={`horse-move-owner-${move.id}`}>
           {OWNER_OUTCOME[move.owner_account_outcome]}
         </div>
       )}

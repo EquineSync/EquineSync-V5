@@ -10,10 +10,10 @@ import QualityGatePanel from "../../components/QualityGatePanel";
 // name it). Read by every platform role; each read is audited.
 
 const SIGNAL_TONE = {
-  healthy: "bg-emerald-100 text-emerald-800",
-  failing: "bg-rose-100 text-rose-800",
-  support_load: "bg-amber-100 text-amber-800",
-  no_activity: "bg-slate-100 text-slate-600",
+  healthy: "bg-equinesync-lilac/40 text-equinesync-graphite",
+  failing: "bg-equinesync-graphite text-equinesync-frost",
+  support_load: "bg-equinesync-frost border border-equinesync-graphite/40 text-equinesync-graphite",
+  no_activity: "bg-equinesync-graphite/5 text-equinesync-graphite/75",
 };
 
 // TW10's launch-readiness evidence lives here rather than on
@@ -42,15 +42,15 @@ export default function AdminFeatures() {
     <div className="space-y-4" data-testid="admin-features-page">
       <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">Features</h1>
-          <p className="text-[13px] text-slate-600 mt-1 max-w-3xl">
+          <h1 className="text-xl font-semibold text-equinesync-graphite">Features</h1>
+          <p className="text-[13px] text-equinesync-graphite/75 mt-1 max-w-3xl">
             What each feature is and how it is holding up: its classification, the audited activity it produced,
             the share that was refused or failed, and the open support tickets that name it.
           </p>
         </div>
-        <label className="text-[12px] text-slate-600">
+        <label className="text-[12px] text-equinesync-graphite/75">
           Window
-          <select value={days} onChange={(e) => setDays(Number(e.target.value))} className="ml-2 border border-slate-300 rounded-lg px-2 py-1 text-[13px]" data-testid="features-window">
+          <select value={days} onChange={(e) => setDays(Number(e.target.value))} className="ml-2 border border-equinesync-graphite/20 rounded-lg px-2 py-1 text-[13px]" data-testid="features-window">
             {[7, 30, 90].map((d) => <option key={d} value={d}>{d} days</option>)}
           </select>
         </label>
@@ -58,14 +58,14 @@ export default function AdminFeatures() {
 
       <QualityGatePanel />
 
-      {busy && !report && <div className="text-[13px] text-slate-500">Loading…</div>}
+      {busy && !report && <div className="text-[13px] text-equinesync-graphite/75">Loading…</div>}
       {report && (
-        <div className="rounded-xl border border-slate-200 bg-white overflow-x-auto">
-          <div className="px-4 py-2 text-[11.5px] text-slate-500 border-b border-slate-100" data-testid="features-meta">
+        <div className="rounded-xl border border-equinesync-graphite/15 bg-white overflow-x-auto">
+          <div className="px-4 py-2 text-[11.5px] text-equinesync-graphite/75 border-b border-equinesync-graphite/10" data-testid="features-meta">
             {report.audit_rows_considered} audit entries since {String(report.since).slice(0, 10)} (sample cap {report.audit_sample_cap}).
           </div>
           <table className="w-full text-[13px]" data-testid="features-table">
-            <thead className="text-left text-[11px] tracking-[0.15em] uppercase text-slate-500">
+            <thead className="text-left text-[11px] tracking-[0.15em] uppercase text-equinesync-graphite/75">
               <tr>
                 <th className="px-4 py-2">Feature</th>
                 <th className="px-4 py-2">Function</th>
@@ -75,14 +75,14 @@ export default function AdminFeatures() {
                 <th className="px-4 py-2">Signal</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-equinesync-graphite/10">
               {report.features.map((f) => (
                 <tr key={f.feature} data-testid={`feature-row-${f.feature}`}>
-                  <td className="px-4 py-2 text-slate-800">{f.feature}</td>
-                  <td className="px-4 py-2 text-slate-600">{f.classification}</td>
-                  <td className="px-4 py-2 text-right text-slate-700">{f.activity}</td>
-                  <td className="px-4 py-2 text-right text-slate-700">{f.failures}{f.activity ? ` (${Math.round(f.failure_share * 100)}%)` : ""}</td>
-                  <td className="px-4 py-2 text-right text-slate-700">{f.open_support_tickets}</td>
+                  <td className="px-4 py-2 text-equinesync-graphite">{f.feature}</td>
+                  <td className="px-4 py-2 text-equinesync-graphite/75">{f.classification}</td>
+                  <td className="px-4 py-2 text-right text-equinesync-graphite/85">{f.activity}</td>
+                  <td className="px-4 py-2 text-right text-equinesync-graphite/85">{f.failures}{f.activity ? ` (${Math.round(f.failure_share * 100)}%)` : ""}</td>
+                  <td className="px-4 py-2 text-right text-equinesync-graphite/85">{f.open_support_tickets}</td>
                   <td className="px-4 py-2"><span className={`rounded-full px-2 py-0.5 text-[11.5px] ${SIGNAL_TONE[f.signal] || SIGNAL_TONE.no_activity}`}>{f.signal.replace(/_/g, " ")}</span></td>
                 </tr>
               ))}

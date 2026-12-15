@@ -354,7 +354,7 @@ function HorseProfileBody({id,user}) {
 const Mini = ({ label, value, accent, small }) => (
   <div>
     <div className="label-eyebrow">{label}</div>
-    <div className={`mt-2 ${small ? "text-[14px] text-equine-silver" : "font-display text-3xl text-equine-ivory"} ${accent === "sage" ? "text-equine-sage" : ""}`}>{value}</div>
+    <div className={`mt-2 ${small ? "text-[14px] text-equine-silver" : "font-display text-3xl text-equine-ivory"} ${accent === "sage" ? "text-equine-ink" : ""}`}>{value}</div>
   </div>
 );
 

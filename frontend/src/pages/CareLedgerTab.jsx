@@ -1492,7 +1492,7 @@ const QUICK_ACTIONS = [
 const StatusBadge = ({ status }) => {
   // Approved EquineSync palette only, with muted non-red status treatment.
   const tone = ({
-    ok:              "border-equine-lilac/40 text-equine-lilac",
+    ok:              "border-equine-lilac text-equine-ink",
     needs_attention: "border-equine-silver/40 text-equine-silver",
     missed:          "border-equine-platinum/35 text-equine-inkMuted",
     not_applicable:  "border-equine-silver/15 text-equine-inkMuted",
@@ -1871,8 +1871,8 @@ const ALERT_STATUS_LABELS = {
 const SeverityBadge = ({ severity }) => {
   // Approved EquineSync palette only. No red/orange warning wash here.
   const tone = ({
-    info:      "border-equine-lilac/40 text-equine-lilac",
-    attention: "border-equine-silverBlue/45 text-equine-silverBlue",
+    info:      "border-equine-lilac text-equine-ink",
+    attention: "border-equine-glacier text-equine-ink",
     urgent:    "border-equine-silver/55 text-equine-silver",
   })[severity] || "border-equine-silver/15 text-equine-inkMuted";
   return (

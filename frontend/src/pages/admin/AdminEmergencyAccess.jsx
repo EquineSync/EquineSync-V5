@@ -52,8 +52,8 @@ const noticeOf = (grant) => {
 const openerOf = (grant, userId) => (grant.operator_user_id === userId ? "Opened by you" : `Opened by ${grant.operator_user_id}`);
 
 const Section = ({ title, children, testId }) => (
-  <section className="rounded-xl border border-slate-200 bg-white p-4" data-testid={testId}>
-    <div className="text-[11px] tracking-[0.2em] uppercase text-slate-500 mb-2">{title}</div>
+  <section className="rounded-xl border border-equinesync-graphite/15 bg-white p-4" data-testid={testId}>
+    <div className="text-[11px] tracking-[0.2em] uppercase text-equinesync-graphite/75 mb-2">{title}</div>
     {children}
   </section>
 );
@@ -83,11 +83,11 @@ function OpenAccess({ userId, checking, attempt, onSent }) {
     <>
       <RecoveryStatus recovery={editor.recovery} />
       <form onSubmit={submit} className="grid grid-cols-1 sm:grid-cols-4 gap-2">
-        <input value={form.barnId} onChange={set("barnId")} placeholder="Barn id" aria-label="Barn id" maxLength={100} className="border border-slate-300 rounded-lg px-3 py-2 text-[13px]" data-testid="emergency-access-barn" />
-        <input value={form.reason} onChange={set("reason")} placeholder="Why this is needed" aria-label="Why this is needed, which the barn sees" maxLength={REASON_MAX} className="sm:col-span-2 border border-slate-300 rounded-lg px-3 py-2 text-[13px]" data-testid="emergency-access-reason" />
-        <button type="submit" disabled={checking || editor.locked} className="rounded-lg bg-slate-900 text-white px-4 py-2 text-[13px] disabled:opacity-50" data-testid="emergency-access-submit">Open access</button>
+        <input value={form.barnId} onChange={set("barnId")} placeholder="Barn id" aria-label="Barn id" maxLength={100} className="border border-equinesync-graphite/20 rounded-lg px-3 py-2 text-[13px]" data-testid="emergency-access-barn" />
+        <input value={form.reason} onChange={set("reason")} placeholder="Why this is needed" aria-label="Why this is needed, which the barn sees" maxLength={REASON_MAX} className="sm:col-span-2 border border-equinesync-graphite/20 rounded-lg px-3 py-2 text-[13px]" data-testid="emergency-access-reason" />
+        <button type="submit" disabled={checking || editor.locked} className="rounded-lg bg-equinesync-graphite text-equinesync-frost px-4 py-2 text-[13px] disabled:opacity-50" data-testid="emergency-access-submit">Open access</button>
       </form>
-      <p className="text-[12px] text-slate-500 mt-2">The barn sees your reason. Once it&apos;s open, read the records in <Link to="/admin/portal/assist" className="underline">Assist</Link>.</p>
+      <p className="text-[12px] text-equinesync-graphite/75 mt-2">The barn sees your reason. Once it&apos;s open, read the records in <Link to="/admin/portal/assist" className="underline">Assist</Link>.</p>
     </>
   );
 }
@@ -116,8 +116,8 @@ function ReviewGrant({ grant, checking, attempt, watch, onSent }) {
   return (
     <div className="space-y-2 pt-1">
       <RecoveryStatus recovery={editor.recovery} />
-      <textarea autoFocus value={summary} onChange={(e) => setSummary(e.target.value)} rows={3} maxLength={REVIEW_MAX} aria-label={`What was looked at at ${grant.barn_name || grant.barn_id}, and why it was needed`} placeholder="What was looked at and why it was needed" className="w-full border border-slate-300 rounded-lg px-3 py-2 text-[13px]" data-testid="emergency-review-summary" />
-      <button type="button" disabled={checking || editor.locked} onClick={submit} className="rounded-lg bg-slate-900 text-white px-4 py-2 text-[13px] disabled:opacity-50" data-testid="emergency-review-submit">Record review</button>
+      <textarea autoFocus value={summary} onChange={(e) => setSummary(e.target.value)} rows={3} maxLength={REVIEW_MAX} aria-label={`What was looked at at ${grant.barn_name || grant.barn_id}, and why it was needed`} placeholder="What was looked at and why it was needed" className="w-full border border-equinesync-graphite/20 rounded-lg px-3 py-2 text-[13px]" data-testid="emergency-review-summary" />
+      <button type="button" disabled={checking || editor.locked} onClick={submit} className="rounded-lg bg-equinesync-graphite text-equinesync-frost px-4 py-2 text-[13px] disabled:opacity-50" data-testid="emergency-review-submit">Record review</button>
     </div>
   );
 }
@@ -199,23 +199,23 @@ function EmergencyAccess({ userId }) {
   return (
     <div className="space-y-4" data-testid="admin-emergency-access-page">
       <div>
-        <h1 className="text-xl font-semibold text-slate-900">Emergency access</h1>
-        <p className="text-[13px] text-slate-600 mt-1 max-w-3xl">
+        <h1 className="text-xl font-semibold text-equinesync-graphite">Emergency access</h1>
+        <p className="text-[13px] text-equinesync-graphite/75 mt-1 max-w-3xl">
           Read one barn&apos;s horse and facility records for 60 minutes, when a person or a horse can&apos;t wait. You can
           open it for one barn at a time, and nothing can be changed through it. The barn&apos;s owner and managers are told
           your reason, not your name. Every use needs a review within 7 days.
         </p>
       </div>
 
-      {problem === "off" && <p className="text-[13px] text-slate-600" data-testid="emergency-access-off">Emergency access isn&apos;t switched on here.</p>}
-      {problem === "denied" && <p className="text-[13px] text-slate-600" data-testid="emergency-access-denied">Only a super admin can use emergency access.</p>}
+      {problem === "off" && <p className="text-[13px] text-equinesync-graphite/75" data-testid="emergency-access-off">Emergency access isn&apos;t switched on here.</p>}
+      {problem === "denied" && <p className="text-[13px] text-equinesync-graphite/75" data-testid="emergency-access-denied">Only a super admin can use emergency access.</p>}
       {problem === "unreadable" && (
-        <div role="alert" className="text-[13px] text-red-700 space-y-2" data-testid="emergency-access-error">
+        <div role="alert" className="text-[13px] font-medium text-equinesync-graphite space-y-2" data-testid="emergency-access-error">
           <p>Emergency access couldn&apos;t be loaded.</p>
           <button type="button" onClick={() => load()} className="underline" data-testid="emergency-access-retry">Try again</button>
         </div>
       )}
-      {notice && <p role="status" className="text-[13px] text-slate-800" data-testid="emergency-access-notice">{notice}</p>}
+      {notice && <p role="status" className="text-[13px] text-equinesync-graphite" data-testid="emergency-access-notice">{notice}</p>}
 
       {grants && (
         <>
@@ -225,24 +225,24 @@ function EmergencyAccess({ userId }) {
 
           <div ref={listRef} tabIndex={-1} className="outline-none" data-testid="emergency-access-list-focus">
           <Section title="Recent emergency access" testId="emergency-access-list">
-            {grants.length === 0 && <p className="text-[13px] text-slate-500">There&apos;s no emergency access on record.</p>}
-            <ul className="divide-y divide-slate-100">
+            {grants.length === 0 && <p className="text-[13px] text-equinesync-graphite/75">There&apos;s no emergency access on record.</p>}
+            <ul className="divide-y divide-equinesync-graphite/10">
               {grants.map((grant) => {
                 const place = grant.barn_name || grant.barn_id;
                 const reviewable = grant.status === "closed" && grant.review_status === "pending";
                 return (
                   <li key={grant.id} className="py-3 space-y-1 text-[13px]" data-testid={`emergency-grant-${grant.id}`}>
-                    <div className="font-medium text-slate-900">{place}</div>
-                    <div className="text-slate-700">{grant.reason}</div>
-                    <div className="text-slate-600">{stateOf(grant)} · {reviewOf(grant)} · {grant.reads || 0} read{grant.reads === 1 ? "" : "s"}</div>
-                    <div className="text-slate-600">{openerOf(grant, userId)} · <span className={grant.notice_gap ? "text-amber-800" : undefined} data-testid={`emergency-notice-${grant.id}`}>{noticeOf(grant)}</span></div>
-                    {grant.review_summary && <div className="text-slate-600">Review: {grant.review_summary}</div>}
+                    <div className="font-medium text-equinesync-graphite">{place}</div>
+                    <div className="text-equinesync-graphite/85">{grant.reason}</div>
+                    <div className="text-equinesync-graphite/75">{stateOf(grant)} · {reviewOf(grant)} · {grant.reads || 0} read{grant.reads === 1 ? "" : "s"}</div>
+                    <div className="text-equinesync-graphite/75">{openerOf(grant, userId)} · <span className={grant.notice_gap ? "font-medium text-equinesync-graphite" : undefined} data-testid={`emergency-notice-${grant.id}`}>{noticeOf(grant)}</span></div>
+                    {grant.review_summary && <div className="text-equinesync-graphite/75">Review: {grant.review_summary}</div>}
                     <div className="flex flex-wrap gap-2 pt-1">
                       {["open", "pending_audit"].includes(grant.status) && grant.operator_user_id === userId && (
-                        <button type="button" disabled={busy} onClick={() => close(grant)} aria-label={`Close access to ${place} opened ${when(grant.opened_at)}`} className="underline text-slate-800 disabled:opacity-50" data-testid={`emergency-close-${grant.id}`}>Close now</button>
+                        <button type="button" disabled={busy} onClick={() => close(grant)} aria-label={`Close access to ${place} opened ${when(grant.opened_at)}`} className="underline text-equinesync-graphite disabled:opacity-50" data-testid={`emergency-close-${grant.id}`}>Close now</button>
                       )}
                       {reviewable && reviewing !== grant.id && (
-                        <button type="button" disabled={busy} onClick={() => setReviewing(grant.id)} aria-label={`Review access to ${place} opened ${when(grant.opened_at)}`} className="underline text-slate-800 disabled:opacity-50" data-testid={`emergency-review-${grant.id}`}>Review</button>
+                        <button type="button" disabled={busy} onClick={() => setReviewing(grant.id)} aria-label={`Review access to ${place} opened ${when(grant.opened_at)}`} className="underline text-equinesync-graphite disabled:opacity-50" data-testid={`emergency-review-${grant.id}`}>Review</button>
                       )}
                     </div>
                     {reviewable && reviewing === grant.id && (

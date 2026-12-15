@@ -298,7 +298,7 @@ function QuickAddEditor({
                 ref={closeRef}
                 onClick={close}
                 data-testid={`${prefix}-close`}
-                className="text-equine-platinum/60 hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05] transition-colors tap-44"
+                className="text-equine-inkMuted hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05] transition-colors tap-44"
                 aria-label="Close"
               >
                 <X strokeWidth={1.6} className="w-5 h-5" />

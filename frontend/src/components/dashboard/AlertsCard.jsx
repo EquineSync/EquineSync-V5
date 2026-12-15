@@ -9,8 +9,8 @@ import { facilityBillingDisplay } from "../../lib/facilityBillingSummary";
 const TONES = {
   warning:  "text-equine-clay",
   clay:     "text-equine-clay",
-  sage:     "text-equine-sage",
-  lilac:    "text-equine-lavender",
+  sage:     "text-equine-ink",
+  lilac:    "text-equine-ink",
   critical: "text-equine-clay",
 };
 
