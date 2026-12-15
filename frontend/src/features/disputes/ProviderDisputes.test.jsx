@@ -940,9 +940,26 @@ describe("remedies, as the provider", () => {
     screen.getByTestId("dispute-response-dsp-1-text").focus();
     await reread(complaintRow([accepted(REWORK)], { version: 6 }));
     expect(screen.queryByTestId("dispute-response-dsp-1")).toBeNull();
-    await act(async () => { answer({ data: { items: [] } }); });   // the press's own answer first: where focus goes can turn on it
+    expect(document.body).toHaveFocus();   // the press's own answer comes first: where focus goes can turn on it
+    await act(async () => { answer({ data: { items: [] } }); });
     expect(at("read-rmd_w")).toBeEnabled();
     expect(screen.getByTestId("dispute-next-dsp-1")).toHaveFocus();
+  });
+
+  test("a list read closes the form the reader went on to, and they come back to Read your visits again: focus stays on it when the visits land", async () => {
+    notShared();
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(REWORK)]));
+    press(screen.getByTestId("dispute-response-open-dsp-1"));
+    let answer;
+    visitsAnswer = () => new Promise((resolve) => { answer = resolve; });
+    press(at("read-rmd_w"));
+    screen.getByTestId("dispute-response-dsp-1-text").focus();
+    await reread(complaintRow([accepted(REWORK)], { version: 6 }));
+    expect(screen.queryByTestId("dispute-response-dsp-1")).toBeNull();
+    at("read-rmd_w").focus();
+    await act(async () => { answer({ data: { items: [] } }); });
+    expect(at("read-rmd_w")).toHaveTextContent("Read your visits again");
+    expect(at("read-rmd_w")).toHaveFocus();
   });
 
   test("the visits read again with focus still on the button: it is not focused a second time, which could scroll the page back to it", async () => {
