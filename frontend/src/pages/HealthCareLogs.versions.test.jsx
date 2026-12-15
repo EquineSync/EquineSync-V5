@@ -340,7 +340,8 @@ test("a held write whose entry is gone when checked again ends the hold, says so
   api.delete.mockRejectedValueOnce({ response: { status: 404, data: { detail: "Current record not found" } } });
   lists = { "farrier-history": [] };
   fireEvent.click(within(status).getByRole("button", { name: "Check again" }));
-  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Current record not found"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    "This entry is no longer in the list. It may have been archived by this change."));
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(6));
   await waitFor(() => expect(screen.queryByText("Sam - trim")).toBeNull());
 });

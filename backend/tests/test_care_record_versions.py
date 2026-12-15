@@ -550,8 +550,10 @@ def test_a_write_that_may_be_saved_shows_the_entry_only_to_who_may_see_it_now(cl
         reach.setattr(module_reach, "require_reach", refused)
         answer = _send(client, "PATCH", "farrier-history", headers)
         assert answer.status_code == 403 and answer.json() == {"detail": "Permission denied"}
+    assert db[RECEIPTS].find_one({"request_id": "shown-001"})["state"] == "pending"   # kept through both refusals
     shown = _send(client, "PATCH", "farrier-history", headers)   # the control
-    assert shown.status_code == 409 and shown.json()["detail"]["current"]["data"]["status"] == "complete"
+    assert shown.status_code == 409 and shown.json()["detail"]["code"] == "record_request_unconfirmed", shown.text
+    assert shown.json()["detail"]["current"]["data"]["status"] == "complete"
 
 
 def test_two_requests_taking_over_one_stale_claim_run_it_once():
@@ -639,3 +641,71 @@ def test_two_requests_taking_over_one_stale_claim_run_it_once():
     assert len(refused) == 1 and refused[0].status_code == 409 and refused[0].detail == receipts.PENDING, answers
     assert rows.rows[key["_id"]]["state"] == "completed"
 
+
+# The independent review of ee6a3596.
+def _stopped_before_its_write(client, monkeypatch, request_id):
+    # The process stops after the claim, as the write starts, before anything is written; the claim is then aged.
+    from core import onboarding_commands
+
+    headers = {"If-Match": _listed(client, "farrier-history")["record_version"], "X-Editor-Request-ID": request_id}
+    with monkeypatch.context() as fault:
+        async def stops(*_args, **_kwargs):
+            raise RuntimeError("process stopped")
+        fault.setattr(onboarding_commands, "cas_fields", stops)
+        try:
+            _send(client, "PATCH", "farrier-history", headers)
+        except RuntimeError:
+            pass
+    return headers
+
+
+def test_with_the_switch_off_a_claim_left_pending_with_nothing_written_is_taken_over_and_saved_once(client, db,
+                                                                                                   monkeypatch):
+    monkeypatch.setenv(ENV, "true")
+    headers = _stopped_before_its_write(client, monkeypatch, "off-none-001")
+    assert db.farrier_history.find_one({"id": "rec-farrier-history"})["data"]["status"] == "scheduled"
+    _age_claim(db, "off-none-001")
+    monkeypatch.delenv(ENV)
+    again = _send(client, "PATCH", "farrier-history", headers)
+    assert again.status_code == 200, again.text
+    assert again.json()["data"]["status"] == "complete"
+    assert _audits(db, "farrier-history", "PATCH") == 1
+    assert db[RECEIPTS].find_one({"request_id": "off-none-001"})["state"] == "completed"
+    saved = db.farrier_history.find_one({"id": "rec-farrier-history"})
+    assert _send(client, "PATCH", "farrier-history", headers).status_code == 200
+    assert db.farrier_history.find_one({"id": "rec-farrier-history"}) == saved
+    assert _audits(db, "farrier-history", "PATCH") == 1
+
+
+@pytest.mark.parametrize("switch", ["on", "off"])
+def test_a_taken_over_write_whose_entry_changed_before_it_ran_is_not_confirmed_and_stays_claimed(client, db,
+                                                                                               monkeypatch, switch):
+    from core import module_reach
+
+    monkeypatch.setenv(ENV, "true")
+    headers = _stopped_before_its_write(client, monkeypatch, "moved-001")
+    _age_claim(db, "moved-001")
+    if switch == "off":
+        monkeypatch.delenv(ENV)
+    reach = module_reach.require_reach
+    moved = []
+
+    async def then_someone_saves(*args, **kwargs):
+        # The takeover reads the entry at the version the claim was made from; someone else saves just after.
+        answer = await reach(*args, **kwargs)
+        if not moved:
+            moved.append(1)
+            db.farrier_history.update_one({"id": "rec-farrier-history"},
+                                          {"$set": {"data.notes": "Someone else",
+                                                    "updated_at": "2026-12-15T09:00:00+00:00"}})
+        return answer
+
+    monkeypatch.setattr(module_reach, "require_reach", then_someone_saves)
+    answer = _send(client, "PATCH", "farrier-history", headers)
+    assert moved, "the takeover read the entry"
+    theirs = db.farrier_history.find_one({"id": "rec-farrier-history"})
+    assert answer.status_code == 409, answer.text
+    assert answer.json()["detail"]["code"] == "record_request_unconfirmed"
+    assert theirs["data"]["status"] == "scheduled" and theirs["data"]["notes"] == "Someone else"
+    assert _audits(db, "farrier-history", "PATCH") == 0
+    assert db[RECEIPTS].find_one({"request_id": "moved-001"})["state"] == "pending"
