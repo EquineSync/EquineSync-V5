@@ -675,8 +675,28 @@ export default function AppShell() {
   );
 }
 
+// #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): /auth/me says where the person stands on the Terms of Service and Privacy
+// Policy. No agreement on record, or one to an earlier version, gets a reminder to the page where they agree. It holds
+// nobody.
+export const TERMS_BANNER_NONE = "Please read and agree to our Terms of Service and Privacy Policy.";
+export const TERMS_BANNER_OLDER = "We've updated our Terms of Service or Privacy Policy.";
+
 function MembershipBanners({ user }) {
   const banners = [];
+  const termsState = user?.terms_status?.state;
+  if (termsState === "none" || termsState === "older") {
+    banners.push({
+      key: "terms",
+      testId: "terms-banner",
+      title: termsState === "none" ? TERMS_BANNER_NONE : TERMS_BANNER_OLDER,
+      body: (
+        <>
+          {termsState === "older" ? "Please read and agree to the current versions. " : ""}
+          <a href="/agree" className="underline text-white" data-testid="terms-banner-agree">Read and agree</a>
+        </>
+      ),
+    });
+  }
   if (user?.role_status === "pending_review") {
     const isTrainer = user?.role === "trainer";
     banners.push({

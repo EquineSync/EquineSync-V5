@@ -1,0 +1,137 @@
+// #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where a signed-in person agrees to the current Terms of Service and
+// Privacy Policy. /auth/me says where they stand (terms_status). The page sends the versions it shows beside the boxes,
+// as sign-up does, and the server checks them and records the agreement apart from sign-up's receipt. It holds nobody.
+// A refusal of the versions is handled as on sign-up: a page older than the server is shut and says to reload (on the
+// web) or to update the app; a page newer than the server says to try again later and keeps the boxes.
+import React, { useState } from "react";
+import { Link } from "react-router-dom";
+import { AccountCard, AccountShell } from "../components/AccountShell";
+import { useAuth } from "../context/AuthContext";
+import { api } from "../lib/api";
+import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
+import { isNativeShell } from "../lib/nativeShell";
+import { BUTTON_PRIMARY } from "../lib/siteButtons";
+import {
+  LEGAL_VERSIONS_AHEAD_IN_APP, LEGAL_VERSIONS_AHEAD_ON_WEB, LEGAL_VERSIONS_CHANGED_IN_APP, LEGAL_VERSIONS_CHANGED_ON_WEB,
+  pageAhead, serverVersionsOf,
+} from "./Signup";
+
+export const AGREE_INTRO_NONE = "Please read and agree to our Terms of Service and Privacy Policy.";
+export const AGREE_INTRO_OLDER =
+  "We've updated our Terms of Service or Privacy Policy since you agreed. Please read and agree to the current versions.";
+export const AGREE_DONE = "You've agreed to the current Terms of Service and Privacy Policy.";
+export const AGREE_NOT_ASKED =
+  "A parent or guardian agrees to the Terms of Service and Privacy Policy for a child's account.";
+export const AGREE_NOTHING = "There's nothing to agree to here.";
+
+const PATH = "/agree";
+
+export default function AgreeTerms() {
+  const { user, refreshMe } = useAuth();
+  const nativeShell = isNativeShell();
+  const [terms, setTerms] = useState(false);
+  const [privacy, setPrivacy] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [agreed, setAgreed] = useState(false);
+  // The server refused the versions this loaded page shows: it doesn't ask again.
+  const [shut, setShut] = useState(false);
+  const [error, setError] = useState(null);           // { words, next }
+  const state = agreed ? "current" : user?.terms_status?.state;
+
+  const send = async () => {
+    setError(null);
+    setSending(true);
+    try {
+      await api.post("/auth/terms/accept", {
+        accept_terms: terms, accept_privacy: privacy, terms_version: TERMS_VERSION, privacy_version: PRIVACY_VERSION,
+      });
+      setAgreed(true);
+      await refreshMe();                               // the reminder elsewhere goes with the account read again
+    } catch (e) {
+      const detail = e?.response?.data?.detail;
+      if (detail?.code === "legal_versions_changed" && pageAhead(serverVersionsOf(detail))) {
+        setError({ words: nativeShell ? LEGAL_VERSIONS_AHEAD_IN_APP : LEGAL_VERSIONS_AHEAD_ON_WEB });
+      } else if (detail?.code === "legal_versions_changed") {
+        setTerms(false);
+        setPrivacy(false);
+        setShut(true);
+        // On the web a reload fetches the current page and its versions; the app bundles them, so only an update helps.
+        setError(nativeShell ? { words: LEGAL_VERSIONS_CHANGED_IN_APP } : { words: LEGAL_VERSIONS_CHANGED_ON_WEB, next: PATH });
+      } else {
+        setError({ words: (typeof detail === "string" && detail) || (typeof detail?.message === "string" && detail.message)
+          || "We couldn't record your agreement. Please try again." });
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const asking = state === "none" || state === "older";
+  let body;
+  if (state === "current") body = <p className="text-[15px] text-equine-ink" data-testid="agree-done">{AGREE_DONE}</p>;
+  else if (state === "not_asked") body = <p className="text-[15px] text-equine-ink" data-testid="agree-not-asked">{AGREE_NOT_ASKED}</p>;
+  else if (!asking) body = <p className="text-[15px] text-equine-ink" data-testid="agree-nothing">{AGREE_NOTHING}</p>;
+  else {
+    body = (
+      <div data-testid="agree-form">
+        <p className="text-[15px] text-equine-ink" data-testid="agree-intro">
+          {state === "older" ? AGREE_INTRO_OLDER : AGREE_INTRO_NONE}
+        </p>
+        <div className="mt-6 space-y-3">
+          <label className="flex items-start gap-3 text-[14px] text-equine-ink cursor-pointer">
+            <input type="checkbox" checked={terms} disabled={shut} onChange={(e) => setTerms(e.target.checked)}
+              className="mt-0.5" data-testid="agree-terms" />
+            <span>
+              I agree to the EquineSync{" "}
+              <Link to="/terms" target="_blank" rel="noopener noreferrer" className="text-equine-ink underline" data-testid="agree-terms-link">
+                Terms of Service
+              </Link>
+              {" "}(version {TERMS_VERSION}).
+            </span>
+          </label>
+          <label className="flex items-start gap-3 text-[14px] text-equine-ink cursor-pointer">
+            <input type="checkbox" checked={privacy} disabled={shut} onChange={(e) => setPrivacy(e.target.checked)}
+              className="mt-0.5" data-testid="agree-privacy" />
+            <span>
+              I agree to the EquineSync{" "}
+              <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="text-equine-ink underline" data-testid="agree-privacy-link">
+                Privacy Policy
+              </Link>
+              {" "}(version {PRIVACY_VERSION}).
+            </span>
+          </label>
+        </div>
+        {error && (
+          <div className="mt-5 text-[14px]" role="alert" data-testid="agree-error">
+            <div className="text-equine-clay font-medium">{error.words}</div>
+            {error.next && (
+              // A plain link, so the browser fetches the page again.
+              <a href={error.next} className="mt-2 inline-block text-equine-ink underline" data-testid="agree-error-next">Reload this page</a>
+            )}
+          </div>
+        )}
+        <button type="button" onClick={send} disabled={shut || sending || !(terms && privacy)}
+          className={`${BUTTON_PRIMARY} disabled:opacity-40 disabled:cursor-not-allowed mt-8 px-6 py-3 text-[15px]`}
+          data-testid="agree-submit">
+          {sending ? "Saving…" : "Agree"}
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <AccountShell testId="agree-page">
+      <main className="flex-1 w-full max-w-xl mx-auto px-6 pb-16">
+        <AccountCard className="p-6 sm:p-8">
+          <h1 className="font-display text-3xl font-medium text-equine-ink mb-4">Terms of Service and Privacy Policy</h1>
+          {body}
+          {!asking && (
+            <Link to="/dashboard" className={`${BUTTON_PRIMARY} mt-8 px-6 py-3 text-[15px]`} data-testid="agree-continue">
+              Continue
+            </Link>
+          )}
+        </AccountCard>
+      </main>
+    </AccountShell>
+  );
+}
