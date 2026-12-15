@@ -129,6 +129,50 @@ test("preserve waits for durable commit and never hides storage failure", async 
   expect(await screen.findByText("blocked")).toBeInTheDocument();
   expect(mockSessions[0].flush).not.toHaveBeenCalled();
 });
+// An editor that says what an empty copy is (isEmptyCopy) builds its value at every render, as here.
+function EditorForm({ follows = true }) {
+  const [text, setText] = useState(""); const [version, setVersion] = useState("v1"); const [pending, setPending] = useState(null);
+  const recovery = useProtectedDraft({ adapter: "care_editor_x", value: { form: { text }, baseVersion: version, pending },
+    ...(follows ? { dirty: Boolean(text || pending), isEmptyCopy: (saved) => !saved.form.text && !saved.pending } : {}) });
+  const send = async () => { try { await recovery.preserve({ form: { text }, baseVersion: version, pending: "held" }); setPending("held"); } catch { setPending(null); } };
+  return <><input aria-label="Words" value={text} onChange={(e) => setText(e.target.value)} />
+    <button onClick={send}>Act</button><button onClick={() => setVersion("v2")}>Newer version</button><div>{recovery.status}</div></>;
+}
+const written = () => mockSessions[0].write.mock.calls.map(([value]) => `${value.form.text}/${value.pending}/${value.baseVersion}`);
+const words = (text) => fireEvent.change(screen.getByLabelText("Words"), { target: { value: text } });
+const opened = async (props) => { render(<EditorForm {...props} />); await screen.findByText("ready"); await act(async () => {}); };
+const slowWrite = () => { let settle; mockSessions[0].write.mockImplementationOnce(() => new Promise((resolve, reject) => { settle = { resolve, reject }; })); return () => settle; };
+
+test("nothing is written behind an action's copy while it is saved; what was typed meanwhile is written with the action", async () => {
+  await opened(); words("Hay"); const save = slowWrite();
+  fireEvent.click(screen.getByText("Act")); words("Hay nets");
+  expect(written()).toEqual(["Hay/null/v1", "Hay/held/v1"]);
+  await act(async () => { save().resolve(); });
+  expect(written()).toEqual(["Hay/null/v1", "Hay/held/v1", "Hay nets/held/v1"]);
+});
+
+test("after an action's copy could not be saved, typing is written again", async () => {
+  await opened(); words("Hay"); const save = slowWrite();
+  fireEvent.click(screen.getByText("Act"));
+  await act(async () => { save().reject(new Error("disk")); });
+  words("Hay nets");
+  expect(written()).toEqual(["Hay/null/v1", "Hay/held/v1", "Hay nets/null/v1"]);
+});
+
+test("a form that does not say what an empty copy is writes as it did before, during an action's save too", async () => {
+  await opened({ follows: false }); words("Hay"); const save = slowWrite();
+  fireEvent.click(screen.getByText("Act")); words("Hay nets");
+  expect(written()).toEqual(["Hay/null/v1", "Hay/held/v1", "Hay nets/null/v1"]);
+  await act(async () => { save().resolve(); });
+});
+
+test("words taken out again are written over the kept ones once; a newer version of the record alone writes nothing", async () => {
+  await opened(); words("Hay"); words("");
+  expect(written()).toEqual(["Hay/null/v1", "/null/v1"]);
+  fireEvent.click(screen.getByText("Newer version")); await act(async () => {});
+  expect(written()).toHaveLength(2);
+});
+
 test("input typed before key loading is not overwritten by a restored draft", async () => {
   let resolve; mockOpen = () => new Promise((done) => { resolve = done; });
   render(<Form />);

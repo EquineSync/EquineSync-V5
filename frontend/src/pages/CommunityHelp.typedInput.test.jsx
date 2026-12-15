@@ -10,6 +10,7 @@ let mockUser;
 const mockSaved = new Map();   // the account's private copies, by adapter and subject; they outlive a visit
 const mockWrites = [];
 let mockOpening;   // a test may hold the read of the private copy open
+let mockSlow = 0;  // or make each write take this many ms; writes queue one behind another, as in the real store
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), warning: jest.fn() } }));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../components/CommunityHelpProgramsCard", () => () => null);
@@ -26,8 +27,14 @@ jest.mock("../lib/protectedDraftJournal", () => ({
       this.options.onState({ status: copy ? "account" : "ready" });
       return copy ? { restored: true, value: JSON.parse(copy) } : { restored: false };
     }
-    async write(value) { mockSaved.set(this.id, JSON.stringify(value)); mockWrites.push(this.id); return true; }
-    async flush() { return true; }
+    write(value) {
+      const copy = JSON.stringify(value); mockWrites.push(this.id);
+      const put = () => { mockSaved.set(this.id, copy); return true; };
+      if (!mockSlow) return Promise.resolve(put());
+      this.chain = (this.chain || Promise.resolve()).then(() => new Promise((resolve) => setTimeout(resolve, mockSlow))).then(put);
+      return this.chain;
+    }
+    async flush() { await this.chain; return true; }
     async discard() { mockSaved.delete(this.id); return true; }
     async complete() { mockSaved.delete(this.id); this.completed = true; return true; }
     async seal() { this.locked = true; this.key = null; return true; }
@@ -64,7 +71,7 @@ const changed = { response: { status: 409, data: { detail: { code: "editor_comma
 
 beforeAll(() => { Object.defineProperty(globalThis, "crypto", { value: require("crypto").webcrypto, configurable: true }); });
 beforeEach(() => {
-  mockSaved.clear(); mockWrites.length = 0; mockOpening = undefined; leave = jest.fn();
+  mockSaved.clear(); mockWrites.length = 0; mockOpening = undefined; mockSlow = 0; leave = jest.fn();
   server = { version: 1, reads: [], reports: [report("r1"), report("r2")], alerts: [], tasks: [task], mine: [], refuse: null,
     horses: [{ id: "horse-1", name: "Valencia" }, { id: "horse-2", name: "Ladybug" }] };
   api.get.mockReset(); api.post.mockReset();
@@ -110,6 +117,11 @@ const sendAlert = () => screen.getByTestId("community-help-alert-send");
 const message = () => screen.getByPlaceholderText("What did you observe?");
 const note = (id) => within(screen.getByTestId(`community-help-review-${id}`)).getByPlaceholderText(/Reviewer note/);
 const approve = (id) => within(screen.getByTestId(`community-help-review-${id}`)).getByRole("button", { name: /Approve/ });
+const reject = (id) => within(screen.getByTestId(`community-help-review-${id}`)).getByRole("button", { name: /Not approved/ });
+const did = () => screen.getByTestId("community-help-report-t-1");
+const taskNote = () => screen.queryByPlaceholderText(/Optional note/);
+const checkSaved = () => screen.findByRole("button", { name: "Check saved action" });
+const stored = async () => act(async () => { await new Promise((resolve) => setTimeout(resolve, mockSlow * 6)); });   // every queued write is done
 const sent = () => api.post.mock.calls.filter(([url]) => url.includes("/editor-commands/"));
 
 describe("input nobody typed is never asked about", () => {
@@ -206,7 +218,6 @@ describe("input nobody typed is never asked about", () => {
 
   test("a member's sent report note is not asked about and does not come back", async () => {
     const first = visit(OWNER);
-    const did = () => screen.getByTestId("community-help-report-t-1");
     await screen.findByTestId("community-help-task-t-1"); await ready(did);
     const box = () => screen.getByPlaceholderText(/Optional note/);
     fireEvent.change(box(), { target: { value: "Left a flake over" } });
@@ -224,8 +235,8 @@ describe("input nobody typed is never asked about", () => {
   test("a reviewer is not asked after a decision, now or on the next visit, and the note does not come back", async () => {
     const first = visit(MANAGER);
     await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
-    fireEvent.change(note("r1"), { target: { value: "Thanks" } });
-    fireEvent.click(approve("r1"));
+    fireEvent.change(note("r1"), { target: { value: "Still empty" } });
+    fireEvent.click(reject("r1"));
     await waitFor(() => expect(screen.queryByTestId("community-help-review-r1")).toBeNull());
     await leaves(false);
     first.unmount(); leave.mockClear();
@@ -264,8 +275,79 @@ describe("input nobody typed is never asked about", () => {
     visit(MANAGER);
     await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
     fireEvent.click(approve("r1"));
-    await screen.findByRole("button", { name: "Check saved action" });
+    await checkSaved();
     await leaves(true);
+  });
+
+  test("a decision not confirmed when the page was left is still held on the next visit, with nothing typed", async () => {
+    api.post.mockRejectedValue(new Error("Lost response"));
+    const first = visit(MANAGER);
+    await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
+    fireEvent.click(approve("r1"));
+    await checkSaved(); await settle();
+    first.unmount();
+    visit(MANAGER);
+    expect(await checkSaved()).toBeInTheDocument();
+    expect(approve("r1")).toBeDisabled();
+    await leaves(true);
+    expect(sent()).toHaveLength(1);
+  });
+
+  // The busy page renders again while the held action is still being written; that render must not write over it.
+  test.each([["nothing typed, a different answer after a refusal", ""], ["a note typed", "Left a flake over"]])(
+    "a report whose answer was lost is held on the next visit when the private copy is slow to save: %s", async (_name, words) => {
+      mockSlow = 15;
+      const first = visit(OWNER);
+      await screen.findByTestId("community-help-task-t-1"); await ready(did);
+      if (words) { fireEvent.change(taskNote(), { target: { value: words } }); await stored(); }
+      else {
+        api.post.mockRejectedValueOnce(changed);
+        fireEvent.click(did());
+        await screen.findByText(/The source changed/); await ready(did); await stored();
+      }
+      const before = sent().length;
+      api.post.mockRejectedValue(new Error("Lost response"));
+      fireEvent.click(words ? did() : screen.getByRole("button", { name: "Partly done" }));
+      await checkSaved(); await stored();
+      expect(sent()).toHaveLength(before + 1);
+      first.unmount();
+      visit(OWNER);
+      expect(await checkSaved()).toBeInTheDocument();
+      expect(did()).toBeDisabled();
+      expect(taskNote()).toHaveValue(words);
+    });
+
+  test("with nothing typed, Refresh after a decision leaves the private copy alone", async () => {
+    visit(MANAGER);
+    await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
+    fireEvent.click(approve("r1"));
+    await waitFor(() => expect(screen.queryByTestId("community-help-review-r1")).toBeNull()); await ready(() => approve("r2"));
+    await settle(); const writes = mockWrites.length;
+    expect(writes).toBeGreaterThan(0);
+    server.version += 1; server.reports = [report("r2"), report("r7")];
+    fireEvent.click(screen.getByTestId("community-help-refresh"));
+    await screen.findByTestId("community-help-review-r7"); await ready(() => approve("r7")); await settle();
+    expect(mockWrites).toHaveLength(writes);   // another tab may be typing into it
+  });
+
+  test("a note on a task someone else has reported is not asked about: it is on no screen", async () => {
+    visit(OWNER);
+    await screen.findByTestId("community-help-task-t-1"); await ready(did);
+    fireEvent.change(taskNote(), { target: { value: "Left a flake over" } });
+    server.tasks = [{ ...task, community_review_state: "pending" }]; server.version += 1;
+    fireEvent.click(screen.getByTestId("community-help-refresh"));
+    await waitFor(() => expect(taskNote()).toBeNull());
+    await leaves(false);
+  });
+
+  test("a note on a report the reviewer may no longer decide is not asked about: its box is gone", async () => {
+    visit(MANAGER);
+    await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
+    fireEvent.change(note("r1"), { target: { value: "Which field?" } });
+    server.reports = [report("r1", { can_review: false }), report("r2")]; server.version += 1;   // they recused themselves elsewhere
+    fireEvent.click(screen.getByTestId("community-help-refresh"));
+    await screen.findByTestId("community-help-barred-r1");
+    await leaves(false);
   });
 });
 
@@ -319,6 +401,19 @@ describe("a decision is checked against the rows on screen", () => {
     await ready(() => approve("r1"));
   });
 
+  test("while the tasks are read again, none can be reported", async () => {
+    visit(OWNER);
+    await screen.findByTestId("community-help-task-t-1"); await ready(did);
+    const rest = api.get.getMockImplementation(); let answer;
+    api.get.mockImplementation((url, config) => (url === "/community-help/board" ? new Promise((resolve) => { answer = resolve; }) : rest(url, config)));
+    fireEvent.click(screen.getByTestId("community-help-refresh"));
+    await waitFor(() => expect(answer).toBeTruthy()); await settle();
+    expect(did()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Partly done" })).toBeDisabled();
+    await act(async () => { answer({ data: board() }); });
+    await ready(did);
+  });
+
   test("when the queue cannot be read, the program switches are still there", async () => {
     const rest = api.get.getMockImplementation();
     api.get.mockImplementation((url, config) => (url === "/community-help/review-queue"
@@ -343,6 +438,95 @@ describe("a decision is checked against the rows on screen", () => {
     await act(async () => { late[0]({ data: queue() }); });
     expect(screen.getByTestId("community-help-review-r5")).toBeInTheDocument();
     expect(screen.queryByTestId("community-help-review-r1")).toBeNull();
+  });
+
+  // Refresh and the member's own opt-in button can overlap; the answers below come back in the wrong order.
+  test.each([
+    ["settings", "/community-help/settings", () => ({ ...settings, membership: { eligible: true, opted_in: false } }), () => settings,
+      () => expect(screen.getByTestId("community-help-opt-in")).toHaveTextContent(/out/i)],
+    ["capabilities", "/community-help/capabilities", () => ({ v2: true, unavailable: { old: "An older answer" } }), () => ({ v2: false, unavailable: {} }),
+      () => expect(screen.queryByTestId("community-help-unavailable")).toBeNull()],
+    ["tasks", "/community-help/board", () => ({ ...board(), tasks: [{ ...task, title: "Older feed" }] }), () => ({ ...board(), tasks: [{ ...task, title: "Newer feed" }] }),
+      () => expect(screen.getByTestId("community-help-task-t-1")).toHaveTextContent("Newer feed")],
+  ])("an older read of the %s answering last changes nothing", async (_name, held, older, newer, shows) => {
+    visit(OWNER);
+    await screen.findByTestId("community-help-task-t-1"); await ready(did);
+    const rest = api.get.getMockImplementation(); const late = [];
+    api.get.mockImplementation((url, config) => (url === held ? new Promise((resolve) => late.push(resolve)) : rest(url, config)));
+    api.put.mockResolvedValue({ data: {} });
+    const optIn = screen.getByTestId("community-help-opt-in");
+    fireEvent.click(screen.getByTestId("community-help-refresh")); await waitFor(() => expect(late).toHaveLength(1));
+    fireEvent.click(optIn); await waitFor(() => expect(late).toHaveLength(2));
+    await act(async () => { late[1]({ data: newer() }); }); await settle();
+    await act(async () => { late[0]({ data: older() }); }); await settle();
+    shows();
+  });
+
+  test("rows read after an own alert wait for the versions a Refresh is still reading", async () => {
+    visit(OWNER);
+    await screen.findByTestId("community-help-task-t-1"); await ready(did); await ready(sendAlert);
+    const rest = api.get.getMockImplementation(); let version; const order = [];
+    fireEvent.change(message(), { target: { value: "Loose shoe" } });
+    let confirm; const post = api.post.getMockImplementation();
+    api.post.mockImplementation((...args) => new Promise((resolve) => { confirm = () => resolve(post(...args)); }));
+    fireEvent.click(sendAlert()); await waitFor(() => expect(confirm).toBeTruthy());
+    api.get.mockImplementation(async (url, config) => {
+      if (url === "/community-help/board") order.push("rows");
+      if (url.endsWith("community_task")) { await new Promise((resolve) => { version = resolve; }); order.push("task version"); }
+      return rest(url, config);
+    });
+    fireEvent.click(screen.getByTestId("community-help-refresh")); await waitFor(() => expect(version).toBeTruthy());
+    await act(async () => { confirm(); }); await waitFor(() => expect(message()).toHaveValue("")); await settle();
+    expect(order).toEqual([]);
+    await act(async () => { version(); }); await waitFor(() => expect(order).toContain("rows"));
+    expect(order).toEqual(["task version", "rows"]);
+    await ready(did);
+  });
+
+  test("after a refusal, Refresh takes the message away and keeps the typed note", async () => {
+    visit(MANAGER);
+    await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
+    fireEvent.change(note("r1"), { target: { value: "Thanks" } });
+    server.version = 4;
+    fireEvent.click(approve("r1"));
+    await screen.findByText(/The source changed/); await ready(() => approve("r1"));
+    fireEvent.click(screen.getByTestId("community-help-refresh"));
+    await waitFor(() => expect(screen.queryByText(/The source changed/)).toBeNull());
+    expect(note("r1")).toHaveValue("Thanks");
+    await ready(() => approve("r1"));
+    fireEvent.click(approve("r1"));
+    await waitFor(() => expect(sent()).toHaveLength(2));
+    expect(sent()[1][1].base_version).toBe("v4");
+  });
+
+  // The alert can be sent while the rows are read; its refusal is the only sign that it was not.
+  test.each([["Refresh", () => screen.getByTestId("community-help-refresh")],
+    ["the review button", () => within(screen.getByTestId("community-help-alert")).getByRole("button", { name: /Review current/ })]])(
+    "an alert refused while %s is reading the rows still says so afterwards", async (_name, button) => {
+      visit(OWNER);
+      await screen.findByTestId("community-help-task-t-1"); await ready(sendAlert);
+      fireEvent.change(message(), { target: { value: "Loose shoe" } });
+      server.version = 4; fireEvent.click(sendAlert()); await screen.findByText(/The source changed/); await ready(sendAlert);
+      const rest = api.get.getMockImplementation(); let answer;
+      api.get.mockImplementation((url, config) => (url === "/community-help/board" ? new Promise((resolve) => { answer = resolve; }) : rest(url, config)));
+      fireEvent.click(button()); await waitFor(() => expect(answer).toBeTruthy());
+      expect(screen.queryByText(/The source changed/)).toBeNull();
+      api.post.mockRejectedValue({ response: { status: 403, data: { detail: { code: "editor_command_rejected", message: "You are no longer opted in." } } } });
+      await ready(sendAlert); fireEvent.click(sendAlert()); await screen.findByText("You are no longer opted in.");
+      await act(async () => { answer({ data: board() }); }); await ready(did); await settle();
+      expect(screen.getByText("You are no longer opted in.")).toBeInTheDocument();
+      expect(message()).toHaveValue("Loose shoe");
+    });
+
+  test("after a lost answer, Refresh leaves the message and the held decision", async () => {
+    api.post.mockRejectedValue(new Error("Lost response"));
+    visit(MANAGER);
+    await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
+    fireEvent.click(approve("r1"));
+    await checkSaved(); expect(screen.getByText("Lost response")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("community-help-refresh")); await settle(); await settle();
+    expect(screen.getByText("Lost response")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check saved action" })).toBeInTheDocument();
   });
 
   test("after a refusal, the review button brings the rows up to date, keeps the typed note and shows no raw ids", async () => {
@@ -381,7 +565,6 @@ describe("a decision is checked against the rows on screen", () => {
 
   test("a report that was not approved can be sent again after Refresh without a refusal", async () => {
     visit(OWNER);
-    const did = () => screen.getByTestId("community-help-report-t-1");
     await screen.findByTestId("community-help-task-t-1"); await ready(did);
     server.tasks = [{ ...task, community_review_state: "pending" }]; server.version = 2;
     fireEvent.click(screen.getByTestId("community-help-refresh"));
@@ -396,7 +579,6 @@ describe("a decision is checked against the rows on screen", () => {
 
   test("a refused report can be reviewed from its own row: no raw ids, and the note stays", async () => {
     visit(OWNER);
-    const did = () => screen.getByTestId("community-help-report-t-1");
     await screen.findByTestId("community-help-task-t-1"); await ready(did);
     fireEvent.change(screen.getByPlaceholderText(/Optional note/), { target: { value: "Left a flake over" } });
     server.version = 5;   // staff changed something this row does not show

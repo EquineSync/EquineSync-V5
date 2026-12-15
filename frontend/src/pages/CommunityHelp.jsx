@@ -52,15 +52,23 @@ const errorText = (err, fallback) => {
 };
 
 // Each editor on this page sends the version it last read, and the server refuses it if the record has changed since.
-// So a version is always read before the rows it stands for, never after: a change made in between is refused, not
-// overwritten. Refresh does that for every editor here (page.follow), an editor's own action for itself (versionFirst).
+// So Refresh (page.follow) and an editor's own action (versionFirst) read the version first and the rows after it: a
+// change made in between is refused, not overwritten. An editor's first version is still read once its row is on screen,
+// on opening the page or coming back from another view; the server's own checks are what hold in that gap.
 const usePageEditor = (page, options) => {
   const editor = useCareEditor({ ...options, versionFirst: true });
   const latest = useRef(editor); latest.current = editor;
   const { follow } = page;
-  useEffect(() => follow(() => latest.current.refreshSource()), [follow]);
+  // An earlier refusal's message goes when a new look is asked for, not when it arrives: an alert can be refused while the
+  // rows are read, and that has to stay on screen. A held action keeps its message.
+  const lookAgain = useCallback(() => {
+    const { pending, setError, refreshSource } = latest.current;
+    if (!pending) setError("");
+    return refreshSource();
+  }, []);
+  useEffect(() => follow(lookAgain), [follow, lookAgain]);
   // The current saved information is this page's own rows, so reviewing it brings them up to date. Typed input stays.
-  return { ...editor, reviewSource: async () => { if (await editor.refreshSource() && await page.loadRows()) editor.setError(""); } };
+  return { ...editor, reviewSource: async () => { if (await lookAgain()) await page.loadRows(); } };
 };
 
 export default function CommunityHelp() {
@@ -80,15 +88,18 @@ export default function CommunityHelp() {
   const read=useCareRead(()=>{setSettings(null);setBoard(null);setQueue(null);});
   const editors = useRef(new Set());
   const follow = useCallback((readVersion) => { editors.current.add(readVersion); return () => { editors.current.delete(readVersion); }; }, []);
-  // Loads are numbered, so an older one that answers last changes nothing.
+  // Loads are numbered, so an older one that answers last changes nothing. One that only reads rows still waits for the
+  // versions a Refresh is reading, or those could be newer than its rows.
   const loads = useRef(0);
+  const versions = useRef(null);
   const load = useCallback(async (readVersions) => {
     const mine = ++loads.current;
     const newest = () => loads.current === mine;
     setRefreshing(true);
     setError(null);
     try {
-      if (readVersions) await Promise.all([...editors.current].map((readVersion) => readVersion()));
+      if (readVersions) versions.current = Promise.all([...editors.current].map((readVersion) => readVersion()));
+      await versions.current;
       const s = await read("/community-help/settings");
       if (!newest()) return false;
       setSettings(s.data);

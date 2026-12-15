@@ -6,6 +6,9 @@ import { ProtectedDraftSession, recoveryError } from "../lib/protectedDraftJourn
 import { createParticipantPreparation, inspectParticipantPreparation, admitParticipantDispatch, bindParticipantCompletion } from "../lib/participantReplyDispatch";
 import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 
+// The same input, whichever version of the record it was typed against.
+const sameInput = (one, other) => JSON.stringify({ ...one, baseVersion: null }) === JSON.stringify({ ...other, baseVersion: null });
+
 // value contains only the adapter's registered raw fields. onSubmit must
 // return true only after its own validation/confirmation and known outcome.
 // isEmptyCopy(saved), optional: whether a kept copy holds nothing to bring back. Such a copy is not restored or
@@ -23,6 +26,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const baseline = useRef(JSON.stringify(value));
   const lastWritten = useRef(null);
   const participantHandoff = useRef(null);
+  const preserving = useRef(null);
   const dirty = useRef(false);
   const [state, setState] = useState({ status: "inactive", error: null, restored: false, ready: false });
   const [conflicts, setConflicts] = useState(null);
@@ -40,7 +44,13 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     }
     dirty.current = callbacks.current.dirtyOverride === undefined ? serialized !== baseline.current : Boolean(callbacks.current.dirtyOverride);
     const current = session.current;
-    const outdated = Boolean(callbacks.current.isEmptyCopy) && lastWritten.current !== null;
+    const followsEmpty = Boolean(callbacks.current.isEmptyCopy);
+    // While an action's own copy is being saved, the page still renders what came before it. Queued behind that copy, it
+    // would replace it, and the next visit would not know of the action. The render that follows the save is written.
+    if (followsEmpty && preserving.current?.session === current) return Promise.resolve(false);
+    // A form that is empty again is written over the words kept before. A newer version alone is not: another tab may be
+    // typing into the same copy. The copies are compared, since what counts as empty can change with the rows on screen.
+    const outdated = followsEmpty && lastWritten.current !== null && !sameInput(JSON.parse(lastWritten.current), next);
     if (!(dirty.current || outdated) || serialized === lastWritten.current || opened.current !== current || !current?.key || current.locked || current.conflicted) return Promise.resolve(false);
     lastWritten.current = serialized;
     return current.write(next).catch((error) => { lastWritten.current = null; throw error; });
@@ -120,12 +130,16 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       participantHandoff.current = JSON.stringify(next);
       await current.synchronize();
     }
-    await current.write(next);
-    if (participantPreparation) {
-      lastWritten.current = JSON.stringify(next);
-      await createParticipantPreparation(current,next);
-    }
-    await current.flush();
+    const hold = { session: current };
+    preserving.current = hold;
+    try {
+      await current.write(next);
+      if (participantPreparation) {
+        lastWritten.current = JSON.stringify(next);
+        await createParticipantPreparation(current,next);
+      }
+      await current.flush();
+    } finally { if (preserving.current === hold) preserving.current = null; }
     if (accountAcknowledgement) {
       // Consequential online callers may require the exact private reference
       // acknowledged before their domain command can change its source.
