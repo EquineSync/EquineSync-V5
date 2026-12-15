@@ -232,7 +232,7 @@ def test_a_cancel_the_resync_cannot_confirm_leaves_the_key_held(admin, resync, s
     assert _outcomes(admin)[0] == ("intent", "intent") and ("outcome", "success") not in _outcomes(admin)
 
 
-def test_stripe_unreadable_after_an_earlier_cancel_leaves_the_key_held(admin, resync, stripe, monkeypatch):  # noqa: F811
+def test_stripe_unreadable_after_an_earlier_cancel_holds_the_key(admin, resync, stripe, monkeypatch):  # noqa: F811
     """The resync's own read answers; the handler's, which decides whether the barn keeps the plan, does not."""
     sid, barn_id = _unconfirmed_cancel(admin, stripe)
     admin.db.barns.update_one({"id": barn_id}, {"$set": {"name": "Late Barn", "stripe_customer_id": "cus_barn"}},
