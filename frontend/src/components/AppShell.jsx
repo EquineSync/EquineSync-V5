@@ -13,7 +13,7 @@ import { activeNavigationItem, mobileNavigationShortcuts } from "../lib/navigati
 import { isNativeShell } from "../lib/nativeShell";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
 import { keepSearchForReturn, noteSearchLocation, recheckSearchForReturn, takeSearchForReturn } from "../lib/searchReturn";
-import { ROLE_GROUPS, STAFF_ROLES } from "../lib/permissions";
+import { ROLE_GROUPS, STAFF_ROLES, canAccessRole } from "../lib/permissions";
 import { barnTime } from "../lib/barnTime";
 import { groupName } from "../lib/groupLessonNames";
 import { OPERATIONAL_MESSAGING_ROLES, PARTICIPANT_MESSAGING_ROLES } from "../lib/participantInbox";
@@ -800,6 +800,27 @@ function MembershipBanners({ user }) {
         ),
       });
     }
+  }
+
+  // Free period slice 1b: /auth/me carries free_period_read_only only while FINANCE_FEATURES=free_period is on and the
+  // workspace's free period ended unpaid. Reads still work; a save is refused until a plan is chosen. The plan page is
+  // role-gated (ROLE_GROUPS.subscriptionBilling, the same check as its route), so only someone who can open it is
+  // offered the link; anyone else is asked to have the account owner choose one.
+  if (user?.free_period_read_only === true) {
+    const canChoose = canAccessRole(user, ROLE_GROUPS.subscriptionBilling);
+    banners.push({
+      key: "free-period",
+      testId: "free-period-read-only-banner",
+      title: "Your free period has ended. This workspace is read-only until you choose a plan.",
+      body: canChoose ? (
+        <>
+          You can still view and export records.{" "}
+          <a href="/billing/subscription" className="underline text-white" data-testid="free-period-choose-plan">
+            Choose a plan
+          </a>
+        </>
+      ) : "You can still view and export records. Ask the account owner to choose a plan.",
+    });
   }
 
   if (!banners.length) return null;

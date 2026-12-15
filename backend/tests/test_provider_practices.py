@@ -623,7 +623,7 @@ def test_admin_roster_detail_review_and_override_cover_practices(monkeypatch):
     row = _practice_row(db)
     assert practices.practice_status(row) == kyc.ADMIN_HOLD
     assert practices.checkout_block_reason({**row, "stripe_connect_status": "active"}) == \
-        "This provider's payouts are on hold pending EquineSync review."
+        "This provider can't take new payments while EquineSync reviews the account."
     assert db.billing_actions.rows[-1]["action"] == "kyc.override.hold"
     assert db.billing_actions.rows[-1]["practice_id"] == pid
     r = admin.post(f"/api/admin/billing/kyc/accounts/practice/{pid}/override",

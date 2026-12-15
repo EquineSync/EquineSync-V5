@@ -413,11 +413,14 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             except Exception:
                 logger.exception("plan-history index creation failed; Checkout stays correct, only slower")
             # FF-31-R009 (F5a-1): an owner's reads walk the horse's recorded changes of hands (core/ownership_period:
-            # by horse_id) and find the last one by id. Each index its own step: a failure costs only speed.
+            # by horse_id) and find the last one by id. The emergency vet record's walk (core/emergency_vet_record)
+            # also reads the profiles merged into a horse, by merged_into_horse_id. Each index its own step: a
+            # failure costs only speed.
             for coll, keys in ((db.horse_transfer_requests, [("horse_id", 1), ("status", 1)]),
                                (db.horse_transfer_requests, [("id", 1)]),
                                (db.horse_transfers, [("horse_id", 1), ("status", 1)]),
-                               (db.horse_transfers, [("id", 1)])):
+                               (db.horse_transfers, [("id", 1)]),
+                               (db.horses, [("merged_into_horse_id", 1)])):
                 try:
                     await _ensure_index_on_keys(coll, keys)
                 except Exception:
@@ -1004,7 +1007,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             asyncio.create_task(_docusign_signed_copy_retry_loop())
 
         # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders, saved report settings or a Gmail
-        # connection that a deletion could not remove is finished on the next hourly pass.
+        # connection that a deletion could not remove is finished on the next hourly pass, and so is an interest in a
+        # barn's opening linked to the person meanwhile.
         async def _deletion_removal_retry_loop():
             await asyncio.sleep(11 * 60)
             while True:
@@ -1012,7 +1016,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     from core.account_lifecycle import finish_removals_of_deleted_accounts
                     removal_counts = await finish_removals_of_deleted_accounts(db)
                     if (removal_counts.get("removed") or removal_counts.get("gmail_revoked")
-                            or removal_counts.get("credentials_closed")):
+                            or removal_counts.get("credentials_closed") or removal_counts.get("interests_cleared")):
                         logger.info("Deletion removal retry sweep: %s", removal_counts)
                     if removal_counts.get("failed"):
                         runtime_state.mark_job_failure("deletion_removal_retry")

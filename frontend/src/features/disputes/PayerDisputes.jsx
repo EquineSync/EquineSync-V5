@@ -57,6 +57,22 @@ const subjectOf = (row, invoice) => {
   return row.respondent_name || "Invoice";
 };
 
+// One case in a list: its headline, and the case itself once it is opened.
+export function CaseItem({ row, viewpoint, subject, invoiceStatus, disputes, open, onToggle }) {
+  return (
+    <li className="rounded-lg border border-equine-hairline p-3" data-testid={`payer-dispute-${row.id}`}>
+      <div className="flex items-start justify-between gap-3">
+        <CaseHeadline row={row} viewpoint={viewpoint} subject={subject} invoiceStatus={invoiceStatus} />
+        <button type="button" className="text-[12.5px] underline text-equine-inkMuted shrink-0" aria-expanded={open}
+          onClick={onToggle} data-testid={`payer-dispute-toggle-${row.id}`}>
+          {open ? "Close" : "Open"}
+        </button>
+      </div>
+      {open && <DisputeCaseView row={row} viewpoint={viewpoint} disputes={disputes} invoiceStatus={invoiceStatus} />}
+    </li>
+  );
+}
+
 // The reader's cases (as payer, or as an owner who reads), newest first, as the server lists them.
 export function PayerDisputesSection({ disputes, invoices }) {
   const [opened, setOpened] = useState(null);
@@ -80,16 +96,8 @@ export function PayerDisputesSection({ disputes, invoices }) {
           const invoice = row.invoice_id ? byId[row.invoice_id] : null;
           const viewpoint = payerActs(row, disputes.uid, byId) ? "payer" : "reader";
           return (
-            <li key={row.id} className="rounded-lg border border-equine-hairline p-3" data-testid={`payer-dispute-${row.id}`}>
-              <div className="flex items-start justify-between gap-3">
-                <CaseHeadline row={row} viewpoint={viewpoint} subject={subjectOf(row, invoice)} invoiceStatus={invoice?.status} />
-                <button type="button" className="text-[12.5px] underline text-equine-inkMuted shrink-0" aria-expanded={opened === row.id}
-                  onClick={() => setOpened(opened === row.id ? null : row.id)} data-testid={`payer-dispute-toggle-${row.id}`}>
-                  {opened === row.id ? "Close" : "Open"}
-                </button>
-              </div>
-              {opened === row.id && <DisputeCaseView row={row} viewpoint={viewpoint} disputes={disputes} invoiceStatus={invoice?.status} />}
-            </li>
+            <CaseItem key={row.id} row={row} viewpoint={viewpoint} subject={subjectOf(row, invoice)} invoiceStatus={invoice?.status}
+              disputes={disputes} open={opened === row.id} onToggle={() => setOpened(opened === row.id ? null : row.id)} />
           );
         })}
       </ul>
