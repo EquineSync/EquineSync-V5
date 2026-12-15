@@ -6,12 +6,15 @@ import useProtectedDraft from "../hooks/useProtectedDraft";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
-jest.mock("../context/InputRecoveryContext", () => ({ RecoveryStatus: () => null }));
+// What the form passes to the private draft's status line (context/InputRecoveryContext), as each render passes it.
+const mockStatus = [];
+jest.mock("../context/InputRecoveryContext", () => ({ RecoveryStatus: (props) => { mockStatus.push(props); return null; } }));
 
 // The private draft (hooks/useProtectedDraft) as each test sets it: ready or not, and what it restores on opening.
 let draft;
 beforeEach(() => {
   jest.clearAllMocks();
+  mockStatus.length = 0;
   window.history.replaceState({}, "", "/");
   draft = { ready: true, status: "ready", restore: null, preserve: jest.fn().mockResolvedValue(true),
     complete: jest.fn().mockResolvedValue(true), guardLeave: (action) => action() };
@@ -468,19 +471,24 @@ test("an unconfirmed save can be given up on too, and a form with nothing pendin
   expect(screen.getByRole("button", { name: "Stop waiting for this save" })).toBeInTheDocument();
 });
 
-test("a save that can't be given up on just now stays, and says so", async () => {
+// The lead on #2056 (7752235138): someone who has lost the horse is never stuck. The form closes whatever this device's
+// cleanup answers; the stop notice already says the save may have been made.
+test.each([
+  ["answers false", () => draft.complete.mockResolvedValue(false)],   // useProtectedDraft's answer when its cleanup failed
+  ["throws", () => draft.complete.mockRejectedValue(new Error("cleanup"))],
+])("Stop waiting closes the form even when this device's cleanup %s", async (_, cleanup) => {
   answer(OPS);
   pendingDraft();
-  draft.complete.mockResolvedValue(false);   // useProtectedDraft's complete answers false when its cleanup failed
+  cleanup();
   api.post.mockRejectedValue({ response: { status: 404, data: { detail: "Horse not found" } } });
   mount();
   await openForm();
   await press();
   await click("Stop waiting for this save");
   await click("Stop waiting");
-  expect(screen.getByTestId("med-order-form")).toBeInTheDocument();
-  expect(screen.getByRole("alert")).toHaveTextContent("Stopping didn't go through. Don't save this order again; try Stop waiting again in a moment.");
-  expect(screen.getByLabelText("Medicine")).toBeDisabled();
+  expect(screen.queryByTestId("med-order-form")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent(STOPPED);
+  expect(api.post).toHaveBeenCalledTimes(1);
 });
 
 test("a retry whose horse moved, with a copy in its new barn, offers the copy or a second order there", async () => {
@@ -688,3 +696,126 @@ test.each([
   expect(api.post.mock.calls[0][1].request_id).toBe("other-device-0002");   // its own save, under its own request
 });
 
+// The lead on #2056 (7752235138), before CARE_ORDER_OPERATIONS_ENABLED goes on: "Stopped waiting" was true on this
+// device only. The account is first asked to keep the draft without its save, so another device no longer offers it;
+// then the draft is cleared either way. "Use the copy" settles the same way.
+const ACCOUNT = "Your account couldn't be updated, so another device may still offer this save.";
+const KEPT_FORM = { name: "Bute", dosage: "1 g", frequency: "daily", route: "", times: [] };
+
+test.each([
+  ["Stop waiting", { response: { status: 404, data: { detail: "Horse not found" } } }, ["Stop waiting for this save", "Stop waiting"], STOPPED],
+  ["Use the copy", moved(true), ["Use the copy in its current barn"], USED_COPY],
+])("%s first keeps the draft on the account without its save, then clears it", async (_, refusal, presses, notice) => {
+  answer(OPS);
+  pendingDraft();
+  const order = [];
+  draft.preserve.mockImplementation(async (value, options) => { order.push(["preserve", value, options]); return true; });
+  draft.complete.mockImplementation(async () => { order.push(["complete"]); draft.restore = null; return true; });
+  api.post.mockRejectedValue(refusal);
+  mount();
+  await openForm();
+  await press();
+  for (const name of presses) await click(name);
+  expect(order).toEqual([["preserve", { form: KEPT_FORM, submission: null }, { accountAcknowledgement: true }], ["complete"]]);
+  expect(screen.queryByTestId("med-order-form")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent(notice);
+  expect(screen.queryByText(/another device/)).toBeNull();
+});
+
+test.each([
+  ["Stop waiting", { response: { status: 404, data: { detail: "Horse not found" } } }, ["Stop waiting for this save", "Stop waiting"], STOPPED],
+  ["Use the copy", moved(true), ["Use the copy in its current barn"], USED_COPY],
+])("%s still closes the form when the account can't be updated, and says another device may offer the save", async (_, refusal, presses, notice) => {
+  answer(OPS);
+  pendingDraft();
+  draft.preserve.mockRejectedValue(new Error("Private account preservation was not confirmed."));
+  api.post.mockRejectedValue(refusal);
+  mount();
+  await openForm();
+  await press();
+  for (const name of presses) await click(name);
+  expect(draft.complete).toHaveBeenCalledTimes(1);   // this device is cleared either way
+  expect(screen.queryByTestId("med-order-form")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent(`${notice} ${ACCOUNT}`);
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+// The lead on #2056: pressing "Stop waiting for this save" removed the button that had the focus, and the question
+// wasn't announced. The question takes the focus, and Keep waiting gives it back to the button.
+test("the stop question takes the focus, and Keep waiting gives it back to the button", async () => {
+  answer(OPS);
+  pendingDraft();
+  api.post.mockRejectedValue({ response: { status: 404, data: { detail: "Horse not found" } } });
+  mount();
+  await openForm();
+  await press();
+  screen.getByRole("button", { name: "Stop waiting for this save" }).focus();
+  await click("Stop waiting for this save");
+  expect(screen.getByText(STOP_WARNING)).toHaveFocus();
+  await click("Keep waiting");
+  expect(screen.getByRole("button", { name: "Stop waiting for this save" })).toHaveFocus();
+});
+
+// CodeRabbit on #2056 (finding 5): after a save or a settled 409, a cleanup this device couldn't finish was hidden when
+// the form closed. The outcome stands; the notice says the draft may open again, and that saving it again is safe.
+const NOT_CLEARED = "Its private draft couldn't be cleared on this device, so it may open again; saving it again won't make a second order.";
+test.each([
+  ["it is saved", (post) => post.mockResolvedValue({ data: { id: "m-1", name: "Bute" } }), "Bute saved as an order.", 1],
+  ["it had already made an order", (post) => post.mockRejectedValue(coded("medication_request_reused")), REUSED, 0],
+])("when this device's cleanup fails after %s, the notice says the draft may open again", async (_, settle, said, created) => {
+  answer(OPS);
+  ids(RID);
+  draft.complete.mockResolvedValue(false);
+  settle(api.post);
+  const onCreated = mount();
+  await openForm();
+  fill();
+  await press();
+  expect(screen.queryByTestId("med-order-form")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent(`${said} ${NOT_CLEARED}`);
+  expect(onCreated).toHaveBeenCalledTimes(created);
+});
+
+test.each([
+  ["it is saved", (post) => post.mockResolvedValue({ data: { id: "m-1", name: "Bute" } }), "Bute saved as an order."],
+  ["it had already made an order", (post) => post.mockRejectedValue(coded("medication_request_reused")), REUSED],
+])("when this device's cleanup works after %s, the notice says nothing more", async (_, settle, said) => {
+  answer(OPS);
+  ids(RID);
+  settle(api.post);
+  mount();
+  await openForm();
+  fill();
+  await press();
+  expect(screen.getByRole("status").textContent).toBe(said);
+});
+
+// CodeRabbit on #2056 (finding 7): a retained copy chosen while a save was in flight was finished by that save's
+// cleanup and lost. No copy can be chosen while a save is in flight.
+test("no retained copy can be chosen while a save is in flight", async () => {
+  answer(OPS);
+  ids(RID);
+  let land;
+  api.post.mockImplementation(() => new Promise((resolve) => { land = resolve; }));
+  mount();
+  await openForm();
+  expect(mockStatus[mockStatus.length - 1]).toEqual(expect.objectContaining({ recovery: draft, busy: false }));
+  fill();
+  await press();
+  expect(mockStatus[mockStatus.length - 1]).toEqual(expect.objectContaining({ recovery: draft, busy: true }));
+  await act(async () => { land({ data: { id: "m-1", name: "Bute" } }); });
+});
+
+// CodeRabbit on #2056 (finding 4): a draft's values are the person's own, but a value that isn't text must not break
+// the form. It opens with that field empty.
+test("a restored draft whose values aren't text opens with those fields empty", async () => {
+  answer(OPS);
+  draft.restore = { form: { name: { text: "Bute" }, dosage: 5, frequency: "daily", route: null, times: ["08:00", 7] }, submission: null };
+  mount();
+  await openForm();
+  expect(screen.getByLabelText("Medicine")).toHaveValue("");
+  expect(screen.getByLabelText("Dose")).toHaveValue("");
+  expect(screen.getByLabelText("How often")).toHaveValue("daily");
+  expect(screen.getByLabelText("Route (optional)")).toHaveValue("");
+  expect(screen.getAllByLabelText(/^Time /).map((input) => input.value)).toEqual(["08:00"]);
+});
