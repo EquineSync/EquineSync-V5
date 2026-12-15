@@ -4,8 +4,10 @@ jest.mock("./lib/nativeShell", () => ({ isNativeShell: () => false }));
 
 test("Google sign-in proofs and chooser URLs stay out of client monitoring and replay network events", () => {
   const previous = process.env.REACT_APP_SENTRY_DSN;
+  const previousRate = process.env.REACT_APP_SENTRY_REPLAY_ON_ERROR_SAMPLE_RATE;
   try {
     process.env.REACT_APP_SENTRY_DSN = "synthetic";
+    process.env.REACT_APP_SENTRY_REPLAY_ON_ERROR_SAMPLE_RATE = "1";
     jest.isolateModules(() => {
       const sentry = require("@sentry/react");
       require("./monitoring");
@@ -17,16 +19,19 @@ test("Google sign-in proofs and chooser URLs stay out of client monitoring and r
         expect(config.beforeSend({ request })).toBeNull();
         expect(config.beforeSend({}, { originalException: { config: request } })).toBeNull();
         const clean = { description: "GET /api/lessons" };
-        expect(config.beforeSendTransaction({ spans: [{ description: url }, clean] }).spans).toEqual([clean]);
+        const sent = config.beforeSendTransaction({ spans: [{ op: "http.client", description: url }, { op: "http.client", ...clean }] });
+        expect(sent.spans.map(span => span.description)).toEqual([clean.description]);
         expect(replay.beforeAddRecordingEvent({ data: { tag: "performanceSpan", payload: { description: url } } })).toBeNull();
       }
       const redacted = config.beforeSend({ extra: { credential: "synthetic-proof", nonce: "synthetic-challenge", count: 1 } });
-      expect(redacted.extra).toEqual({ credential: "[Filtered]", nonce: "[Filtered]", count: 1 });
+      expect(redacted.extra).toBeUndefined();
       const ordinary = { data: { tag: "performanceSpan", payload: { description: "/api/lessons" } } };
       expect(replay.beforeAddRecordingEvent(ordinary)).toBe(ordinary);
     });
   } finally {
     if (previous === undefined) delete process.env.REACT_APP_SENTRY_DSN;
     else process.env.REACT_APP_SENTRY_DSN = previous;
+    if (previousRate === undefined) delete process.env.REACT_APP_SENTRY_REPLAY_ON_ERROR_SAMPLE_RATE;
+    else process.env.REACT_APP_SENTRY_REPLAY_ON_ERROR_SAMPLE_RATE = previousRate;
   }
 });
