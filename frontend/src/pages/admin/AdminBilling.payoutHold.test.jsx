@@ -388,7 +388,7 @@ test.each(["refused", "answered"])("a resync still running when a hold is placed
     await resync.promise.catch(() => {});
   });
   expect(await screen.findByTestId(`${other}-${how === "refused" ? "notice" : "result"}`)).toHaveTextContent(
-    how === "refused" ? "This account changed while Stripe was being read." : "When Stripe was read, this account was eligible and nothing changed.");
+    how === "refused" ? "This account changed while Stripe was being read." : "When Stripe was read, this account's status stayed eligible.");
   expect(await screen.findByTestId(`${other}-reason`)).toHaveValue(how === "refused" ? "Webhook lost" : "");
   expect(notice()).toHaveTextContent("Your hold was placed. A hold is in place on Casey Vet.");
 });
@@ -491,7 +491,7 @@ test("a resync answered while its account is closed is still reported after a ho
   await act(async () => { resync.resolve({ data: { changed: false, status: "eligible" } }); await resync.promise; });
   await act(async () => { hold.resolve({ data: { ok: true } }); await hold.promise; });
   await userEvent.click(screen.getByTestId("admin-billing-kyc-open-u1"));
-  expect(await screen.findByTestId("admin-billing-kyc-resync-result")).toHaveTextContent("When Stripe was read, this account was eligible and nothing changed.");
+  expect(await screen.findByTestId("admin-billing-kyc-resync-result")).toHaveTextContent("When Stripe was read, this account's status stayed eligible.");
   expect(notice()).toHaveTextContent("Your hold was placed.");
 });
 

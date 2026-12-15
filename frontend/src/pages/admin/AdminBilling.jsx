@@ -544,7 +544,7 @@ function KycResync({ account, kept, onKept, onDone }) {
       const r = await api.post(`/admin/billing/kyc/accounts/${account.kind}/${account.id}/resync`, { reason: reason.trim() });
       onDone(account, r.data.changed
         ? `When Stripe was read, this account went from ${r.data.previous_status} to ${r.data.status}.`
-        : `When Stripe was read, this account was ${r.data.status} and nothing changed.`);
+        : `When Stripe was read, this account's status stayed ${r.data.status}.`);
     } catch (error) {
       onKept(account, { busy: false, notice: privilegedSessionCode(error) === "step_up_required"
         ? "Enter your authenticator code in the box that opened, then press Read again. Nothing was read yet."
