@@ -22,8 +22,10 @@ for (const anchor of ["care-plan", "care-history"]) {
   test(`#${anchor} scrolls to that section once the ledger has loaded`, async () => {
     window.history.replaceState(null, "", `/horses/h1?tab=care#${anchor}`);
     render(<MemoryRouter><CareLedgerTab horseId="h1" /></MemoryRouter>);
+    // The section first, then the scroll: the effect that scrolls runs after the ledger is drawn, so on a runner that
+    // stalls during the draw a single wait can run out between the two (main run 49528368916).
+    await waitFor(() => expect(document.getElementById(anchor)).not.toBeNull(), { timeout: 4000 });
     await waitFor(() => expect(scrolled).toContain(anchor));
-    expect(document.getElementById(anchor)).not.toBeNull();
   });
 }
 

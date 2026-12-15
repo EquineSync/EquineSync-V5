@@ -647,11 +647,12 @@ export default function Signup() {
         <div className="mb-10 flex justify-center">
           <Logo onNavy variant="stacked" align="center" size={132} wordmarkSize={32} taglineSize={16} />
         </div>
-        {/* Step indicator */}
+        {/* Step indicator. On a phone each label sits under its number: side
+            by side, the three made the page wider than the screen. */}
         <div className="flex items-center justify-between mb-10" data-testid="signup-step-indicator">
           {STEPS.map((label, i) => (
             <React.Fragment key={label}>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3">
                 <div
                   className={`w-7 h-7 rounded-full flex items-center justify-center text-[12px] font-medium border ${
                     i < stepIdx
@@ -663,11 +664,11 @@ export default function Signup() {
                 >
                   {i < stepIdx ? <Check className="w-3.5 h-3.5" /> : i + 1}
                 </div>
-                <div className={`text-[12px] tracking-[0.2em] uppercase ${i === stepIdx ? "text-white" : "text-white/40"}`}>
+                <div className={`text-[12px] tracking-[0.08em] sm:tracking-[0.2em] uppercase ${i === stepIdx ? "text-white" : "text-white/40"}`}>
                   {label}
                 </div>
               </div>
-              {i < STEPS.length - 1 && <div className="flex-1 h-px bg-white/10 mx-3" />}
+              {i < STEPS.length - 1 && <div className="flex-1 h-px bg-white/10 mx-2 sm:mx-3 self-start mt-3.5 sm:self-center sm:mt-0" />}
             </React.Fragment>
           ))}
         </div>
