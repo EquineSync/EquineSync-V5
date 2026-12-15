@@ -294,10 +294,11 @@ export const LEGAL_VERSIONS_AHEAD_IN_APP =
 
 // #1587 (lead, 15 Dec): load the current page before asking again, and keep what the person typed, except the password.
 // After a version refusal the page that showed the refused versions stays shut (both boxes and Create account) while
-// it is loaded, for up to 15 minutes. On the web what was typed is kept in this tab for the reload, with the versions
-// the server named, and filled in once on the page it was kept for, if it was last saved within 15 minutes. The
-// password, its second copy, the two boxes and the role (the address says it) are never kept. A tab that refuses
-// storage reloads to an empty form.
+// it is open; sign-up opened again within the same loaded page stays shut too, until 15 minutes after the refusal. On
+// the web what was typed is kept in this tab for the reload, with the versions the server named, and filled in once on
+// the page it was kept for, if it was last saved within 15 minutes. Leaving sign-up within the app forgets it: it is
+// for the reload, and the next person at a shared computer mustn't find it. The password, its second copy, the two
+// boxes and the role (the address says it) are never kept. A tab that refuses storage reloads to an empty form.
 export const SIGNUP_KEPT_KEY = "equinesync.signup.kept";
 export const SIGNUP_KEPT_MAX_AGE_MS = 15 * 60 * 1000;
 // Filled in on a page that shows the versions the server named.
@@ -320,13 +321,13 @@ const serverVersionsOf = (detail) => (
     : null);
 const pageShows = (server) => !!server && server.terms_version === TERMS_VERSION && server.privacy_version === PRIVACY_VERSION;
 // Versions are ISO dates, so they compare as text. Ahead: this page shows a newer version of one document than the
-// server named and the same or newer of the other, so no reload or update can bring it closer. (A refusal never names
-// the versions that were sent.) Missing versions count as behind.
-const pageAhead = (server) => !!server
+// server named and the same or newer of the other, so no reload or update can bring it closer. Missing versions, or
+// the page's own (which a correct server never names in a refusal), aren't ahead.
+const pageAhead = (server) => !!server && !pageShows(server)
   && TERMS_VERSION >= server.terms_version && PRIVACY_VERSION >= server.privacy_version;
 
 // The refusal of this loaded page's versions: the server's versions and when. A reload loads the page afresh and
-// forgets it; moving within the app and back to sign-up doesn't, for up to 15 minutes.
+// forgets it; moving within the app and back to sign-up doesn't, until 15 minutes after the refusal.
 let refusedHere = null;
 export const __forgetRefusalForTests = () => { refusedHere = null; };
 const refusalHolds = () => !!refusedHere && Date.now() - refusedHere.at <= SIGNUP_KEPT_MAX_AGE_MS;
@@ -482,17 +483,15 @@ export default function Signup() {
   const [errNext, setErrNext] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   // #1587: `refused`, the server refused the versions this loaded page shows, so it doesn't ask again; `unconfirmed`,
-  // reloaded after a refusal, this page shows older versions than the server named (a cached page), so it says so and
-  // may ask, and the server checks. Either way, on the web, what is typed is kept. A page newer than the server is
-  // neither: it can't do better, so it asks as usual and a refusal says to try again later.
+  // reloaded after a refusal, this page shows an older version of either document than the server named (a cached
+  // page), so it says so and may ask, and the server checks; `ahead`, this page is newer than the server, so it can't
+  // do better and asks as usual. In each, on the web, what is typed is kept for a reload.
   const pagePath = `${here.pathname}${here.search}`;
   const [refused, setRefused] = useState(() => (refusalHolds() ? refusedHere : null));
   const [unconfirmed, setUnconfirmed] = useState(null);
+  const [ahead, setAhead] = useState(null);
   const [keptNote, setKeptNote] = useState(null);       // which note: "current" or "password"
-  // Nothing is kept until what was kept before has been read, or the first save (of the empty form) would replace it.
-  const [arrived, setArrived] = useState(false);
   useEffect(() => {
-    setArrived(true);
     const kept = takeKept(pagePath);
     if (!kept) return;
     setForm((f) => ({ ...f, ...kept.form }));
@@ -500,14 +499,18 @@ export default function Signup() {
     if (pageShows(kept.server)) {
       setKeptNote("current");
     } else {
-      // The refused page itself, opened again, says only to reload: it stays shut.
-      if (!refused) setKeptNote("password");
-      if (!pageAhead(kept.server)) setUnconfirmed({ server: kept.server });
+      setKeptNote("password");
+      // Older than the server: say so again. Newer: nothing on this page can help. No versions named: nothing known.
+      if (pageAhead(kept.server)) setAhead({ server: kept.server });
+      else if (kept.server) setUnconfirmed({ server: kept.server });
     }
     // Once, on arrival: the entry is removed as it is read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const keeping = nativeShell || !arrived ? null : refused || unconfirmed;
+  // Leaving sign-up within the app forgets what was kept. A reload unloads the page without unmounting it, so the
+  // entry is still there for the reload it was kept for.
+  useEffect(() => forgetKept, []);
+  const keeping = nativeShell ? null : refused || unconfirmed || ahead;
   useEffect(() => {
     if (keeping) keepTyped(pagePath, keeping.server, form, profile);
   }, [keeping, pagePath, form, profile]);
@@ -638,6 +641,7 @@ export default function Signup() {
         // #1587: this page is newer than the server, so nothing was created and nothing here can help; the boxes stay.
         setErr(nativeShell ? LEGAL_VERSIONS_AHEAD_IN_APP : LEGAL_VERSIONS_AHEAD_ON_WEB);
         setErrNext(null);
+        setAhead({ server: serverVersionsOf(detail) });   // on the web, kept for a reload (it may come back later)
         throw e;
       }
       if (detail?.code === "legal_versions_changed") {
