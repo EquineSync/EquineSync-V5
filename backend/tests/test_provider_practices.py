@@ -40,6 +40,7 @@ from test_provider_kyc_eligibility import (  # noqa: E402
     _client, _webhook_client,
 )
 
+from idempotency_test_support import auto_keyed  # noqa: E402
 from core import provider_kyc as kyc  # noqa: E402
 from core import provider_practices as practices  # noqa: E402
 from routes.admin_billing_actions import build_router as build_admin_router  # noqa: E402
@@ -575,7 +576,7 @@ def test_admin_roster_detail_review_and_override_cover_practices(monkeypatch):
     _onboard(db, pid, monkeypatch, user=VET2)
     _apply(db, _practice_account(pid, id="acct_new",
                                  requirements={"currently_due": ["company.tax_id"], "current_deadline": 1789000000}))
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
 
     roster = admin.get("/api/admin/billing/kyc/accounts").json()
     assert roster["practice_accounts_enabled"] is True and roster["count"] == 3

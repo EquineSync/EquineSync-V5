@@ -19,6 +19,7 @@ for path in (ROOT / "backend", Path(__file__).resolve().parent):
 
 from core import admin_action_claims as claims  # noqa: E402
 from test_admin_action_claims_d07_p01e2 import direct_run, env, go  # noqa: E402,F401  (env is a fixture)
+from test_admin_action_claims_d07_p01e2 import ACTION, RID, RTYPE, USER, callbacks, direct_request  # noqa: E402
 
 
 def _answers(value):
@@ -237,3 +238,21 @@ def test_an_empty_plan_is_a_stored_plan(env):  # noqa: F811
         go(direct_run(env, "empty-key-0001", prepare=nothing_to_plan, effect=_lost))
     assert env.store.only()["plan"] == {}
     assert go(direct_run(env, "empty-key-0001", prepare=nothing_to_plan))["ok"] is True
+
+
+def test_sharing_an_order_group_settles_nothing_until_the_route_names_the_other_action(env):  # noqa: F811
+    with pytest.raises(HTTPException):
+        go(direct_run(env, "shared-key-0001", order_group="shared", effect=_lost, landed=_answers(True)))
+    lost = dict(env.store.only())
+    assert lost["state"] == claims.UNCERTAIN
+
+    async def other(key, **over):
+        return await claims.run(env.db, request=direct_request(key), user=USER, action="admin.portal.another.action",
+                                resource_type=RTYPE, resource_id=RID, payload={}, **{
+                                    **callbacks(env), "order_group": "shared", "landed": _answers(True), **over})
+    go(other("shared-key-0002"))
+    assert env.store.rows[lost["_id"]] == lost
+    go(other("shared-key-0003", settles=(ACTION,)))
+    assert env.store.rows[lost["_id"]]["state"] == claims.COMPLETED
+    [row] = [r for r in env.audit.rows if r["metadata"]["phase"] == "resolution"]
+    assert (row["action"], row["metadata"]["action_id"]) == (ACTION, lost["action_id"])
