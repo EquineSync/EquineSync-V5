@@ -9,7 +9,7 @@ import logging
 import html as html_lib
 import os
 from datetime import datetime, timezone, timedelta
-from typing import Optional
+from typing import Any, Optional
 
 import bcrypt
 import jwt as pyjwt
@@ -452,6 +452,11 @@ class MarketplaceSignupBody(BaseModel):
     state: Optional[str] = None
     accept_terms: Optional[bool] = None
     accept_privacy: Optional[bool] = None
+    # #1587: the Terms of Service and Privacy Policy versions the form showed beside the two boxes. They are recorded,
+    # and with IDENTITY_FEATURES=account_terms checked against the current ones (core/signup_requirements.py). Any
+    # type is taken: a value that isn't a published version is recorded as unconfirmed, never refused by the model.
+    terms_version: Any = None
+    privacy_version: Any = None
     enrollment_path: Optional[str] = None
     # FD-2026-09-09-30: one of core/signup_profile_types.py's ordered types.
     # When present it decides the role, the enrollment path, the fixed
@@ -679,6 +684,18 @@ def build_router(db) -> APIRouter:
         existing = await db.users.find_one({"email": body.email.lower()})
         if existing:
             raise HTTPException(400, "Email already registered")
+        # #1587: the versions the form showed are the versions recorded. With IDENTITY_FEATURES=account_terms a form
+        # that didn't show the current ones (or doesn't say) is refused, before the other fields, so it is told to
+        # reload before the person fixes anything else on it, and nothing is written. Off, nothing is refused here.
+        versions_detail = signup_rules.versions_refusal(body.model_dump(),
+                                                        required=signup_rules.account_terms_enabled())
+        if versions_detail:
+            await audit.record(
+                action="auth.signup_rejected", actor_email=body.email.lower(), request=request,
+                resource_type="user", outcome="denied", status_code=409,
+                metadata={"role": role, "profile_type": ptype.id if ptype else None, "code": versions_detail["code"]},
+            )
+            raise HTTPException(409, versions_detail)
         # FD-2026-09-09-06: required fields per decided path, enforced here
         # so no client can create a thinner account than the sign-up page.
         missing, invalid = signup_rules.validate_marketplace_signup(
