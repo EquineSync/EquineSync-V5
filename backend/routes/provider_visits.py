@@ -163,6 +163,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if owner:
             from core import provider_word_sharing as ws   # imports core.provider_visits
             await ws.owner_choices(db, user, horse, items)
+            from core import dispute_cases   # FF-46-R010: adds can_complain, only under PROVIDER_FEATURES=disputes
+            await dispute_cases.offer_visit_complaints(db, user, horse, items)
         return {"items": items}
 
     return router
