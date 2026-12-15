@@ -1430,6 +1430,20 @@ def test_a_reviewer_who_may_not_decide_a_report_is_refused_before_anything_is_he
     assert _review_command(db, ADMIN, action, press, "theirs-0000001").json()["state"] == "completed"
 
 
+def test_ones_own_report_is_left_to_the_route_which_records_the_denial(monkeypatch):
+    # A member who is now a reviewer. The page never offers it, so nobody's queue is held by it.
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-water").json()["report"]
+    next(r for r in db[ch.REPORTS_COLLECTION].rows if r["id"] == report["id"])["reported_by_user_id"] = MANAGER["id"]
+    assert _review_command(db, MANAGER, "approve", {"record_id": report["id"]}, "my-own-000001").status_code >= 400
+    assert db[ch.REPORTS_COLLECTION].rows[0]["status"] == ch.REPORT_PENDING
+    denied = [c["metadata"]["message"] for c in captured if c["action"] == "community_help.denied"]
+    assert denied == ["You cannot approve your own community report"]
+
+
 def test_an_alert_someone_else_has_acknowledged_is_refused_before_anything_is_held(monkeypatch):
     _capture_audit(monkeypatch)
     db = _seeded_db()

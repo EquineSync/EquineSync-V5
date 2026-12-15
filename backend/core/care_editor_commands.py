@@ -456,7 +456,7 @@ async def validate_registered(db, name, action, parsed, user, context):
         if action == 'acknowledge' and record.get('status') == ch.ALERT_ACKNOWLEDGED:
             raise HTTPException(409, 'This alert was already acknowledged. Refresh to see by whom.')
         if action in {'reject', 'recuse'} and record.get('status') != ch.REPORT_PENDING: raise HTTPException(409, REPORT_DECIDED)
-        # One's own report is never offered, and the route records that denial.
+        # One's own report is never offered, so it is left to the route, which records the denial of an approval.
         barred = ch.reviewer_barred(user, record) if action in {'approve', 'reject'} and record.get('reported_by_user_id') != user['id'] else None
         if barred: raise HTTPException(409, barred)
         from core import community_help_v2
