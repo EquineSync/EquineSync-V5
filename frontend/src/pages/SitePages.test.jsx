@@ -85,6 +85,13 @@ test("the home page's story highlights are the founder's own sentences, with no 
   expect(screen.getByTestId("story-teaser-link")).toHaveAttribute("href", "/our-story");
 });
 
+test("the hero logo sets its tagline as three lines, with In Sync. set apart", () => {
+  page(<HeroLogo />);
+  const lines = screen.getByTestId("hero-logo").querySelectorAll(".es-hero-tagline > span");
+  expect([...lines].map((line) => line.textContent)).toEqual(["Every Horse.", "Every Task.", "In Sync."]);
+  expect([...lines].map((line) => line.classList.contains("es-hero-tagline-sync"))).toEqual([false, false, true]);
+});
+
 test("the hero logo's key names everyone the coloured lights stand for", () => {
   page(<HeroLogo />);
   const key = within(screen.getByTestId("hero-logo-key"));
