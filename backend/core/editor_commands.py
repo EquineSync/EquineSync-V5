@@ -317,13 +317,10 @@ def _refused_before_claim(error):
     wait = detail.get("retry_after_seconds") if isinstance(detail, dict) else None
     extra = {"retry_after_seconds": wait} if status == 429 and isinstance(wait, int) and wait > 0 else {}
     code = detail.get("code") if isinstance(detail, dict) and detail.get("code") in KEPT_REFUSAL_CODES else "editor_command_rejected"
-    headers = {"Retry-After": str(wait)} if extra else {}
-    # A refusal whose code rides in its own header keeps it (core/paywall_gate.REFUSAL_CODE_HEADER: a workspace
-    # read-only after its free period ended), so the code arrives with the editor's refusal as with any other.
-    from core.paywall_gate import REFUSAL_CODE_HEADER
-    refusal_code = (getattr(error, "headers", None) or {}).get(REFUSAL_CODE_HEADER)
-    if refusal_code:
-        headers[REFUSAL_CODE_HEADER] = refusal_code
+    # The refusal keeps its own headers. Some carry what the screen acts on and nothing in the body does: a workspace
+    # read-only after its free period (core/paywall_gate.REFUSAL_CODE_HEADER), and a platform admin's session that
+    # needs the authenticator code or has ended (core/privileged_session.HEADER).
+    headers = {**(getattr(error, "headers", None) or {}), **({"Retry-After": str(wait)} if extra else {})}
     return HTTPException(status, {"code": code, "message": message or "Review the current requirements before trying again.", **extra},
                          headers=headers or None)
 
@@ -1173,8 +1170,8 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             await authorize(db, user, context)
         except HTTPException as error:
             await financial_attempt(user, context, body.request_id, 'denied')
-            # Nothing was sent, unless an earlier copy of this same request already claimed it.
-            if await db[COLLECTION].find_one(key, {"_id": 1}):
+            # Nothing was sent, unless another copy of this same request has claimed it.
+            if await db[COLLECTION].find_one(key):
                 raise
             raise _refused_before_claim(error) from error
         fingerprint = version({"context": context, "data": body.data, "base_version": body.base_version})
@@ -1199,6 +1196,8 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
                 await preflight(parsed, user, context, body.base_version)
         except (HTTPException, ValidationError, ValueError) as error:
             await financial_attempt(user, context, body.request_id, 'rejected_before_effect')
+            if await db[COLLECTION].find_one(key):  # another copy of this same request claimed it during these checks
+                raise _held() from error
             raise _refused_before_claim(error) from error
         row = {**key, **({"execution_actor": {"id": user["id"], "role": user.get("role")}} if adapter in {"financial_reconciliation", "financial_disclosure"} else {}), "context": context, "fingerprint": fingerprint, "base_version": body.base_version, "state": "pending", "started_at": datetime.now(timezone.utc).isoformat()}
         if claim_record is not None:

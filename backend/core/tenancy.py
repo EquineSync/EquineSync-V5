@@ -238,6 +238,7 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
     ("POST", "/api/student-profiles/{student_id}/guardian-links/{link_id}/revoke"),
     ("POST", "/api/student-profiles/{student_id}/guardian-links/{link_id}/restrict"),
     ("POST", "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict"),
+    ("POST", "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict/withdraw"),   # one that never arrived
     ("POST", "/api/staff-portal/time-clock/clock-in"),
     ("POST", "/api/staff-portal/time-clock/{record_id}/clock-out"),
     # Horse continuity (FF-07-R007; lead 7 Nov, confirmed by the founder 8 Nov 22:29Z): sales between barns,

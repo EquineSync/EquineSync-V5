@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from fastapi import APIRouter, FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, HTTPException
 from motor.motor_asyncio import AsyncIOMotorClient
 from pydantic import BaseModel
 from pymongo import monitoring
@@ -196,11 +196,17 @@ def test_racing_them_many_times_never_says_not_sent_about_an_applied_action(_req
         async with client_for(app_for(db, person())) as client:
             for turn in range(40):
                 request_id = f"request-race-{turn}"
+
+                async def close(after):
+                    await asyncio.sleep(after)
+                    return await client.post(WITHDRAW, json=withdrawal(request_id=request_id))
                 send = client.post(PATH, json=original(request_id=request_id))
-                close = client.post(WITHDRAW, json=withdrawal(request_id=request_id))
-                pair = (send, close) if turn % 2 else (close, send)
-                done = await asyncio.gather(*pair)
-                sent, closed = done if turn % 2 else done[::-1]
+                if turn == 0:     # the withdraw is done before the original is sent
+                    closed, sent = await close(0), await send
+                elif turn == 39:  # and the other way round
+                    sent, closed = await send, await close(0)
+                else:             # together, the withdraw starting a little later each time
+                    sent, closed = await asyncio.gather(send, close(turn / 2000))
                 applied = await db.effects.count_documents({"id": request_id})
                 [row] = await db[commands.COLLECTION].find({"request_id": request_id}).to_list(5)
                 assert closed.status_code == 200
@@ -209,7 +215,7 @@ def test_racing_them_many_times_never_says_not_sent_about_an_applied_action(_req
                 else:
                     assert applied == 1 and sent.status_code == 200 and row["state"] == "completed"
                 outcomes.add(closed.json()["state"] == "withdrawn")
-        assert outcomes  # whichever won, the two answers always agreed with what was written
+        assert outcomes == {True, False}  # each won at least once, and the answers always agreed with what was written
     run_db(check)
 
 
@@ -332,6 +338,42 @@ def test_access_switched_off_does_not_stop_a_withdraw_but_still_hides_a_real_rec
 
 
 @pytest.mark.requires_mongo
+def test_a_receipt_with_its_own_recovery_check_is_still_checked_and_a_withdrawn_one_is_not(_require_mongo):
+    async def check(db):
+        user, asked = person(), []
+
+        async def recovery_authorize(_db, current, row, reading=False):
+            asked.append((row["state"], reading))
+            if current.get("reading_off"):
+                raise HTTPException(403, "This record is no longer yours to read.")
+        async with client_for(app_for(db, user, recovery_authorize=recovery_authorize)) as client:
+            assert (await client.post(PATH, json=original(request_id="request-done"))).json()["state"] == "completed"
+            assert (await client.post(WITHDRAW, json=withdrawal())).json() == WITHDRAWN
+            assert (await client.get(f"{PATH}/{REQUEST}")).json() == WITHDRAWN
+            assert asked == []
+            shown = await client.post(WITHDRAW, json=withdrawal(request_id="request-done"))
+            assert shown.json()["state"] == "completed" and asked == [("completed", True)]
+            user["reading_off"] = True
+            hidden = await client.post(WITHDRAW, json=withdrawal(request_id="request-done"))
+            assert hidden.status_code == 403 and "result" not in hidden.text
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_editors_own_route_gates_do_not_stop_a_withdraw(_require_mongo):
+    """A gate on the route refuses before the command runs, so its refusal carries no word on what was sent. The
+    withdraw is the way out of that, and the gate must not stand in front of it too."""
+    async def check(db):
+        async def switched_off():
+            raise HTTPException(403, "This plan does not include it.")
+        async with client_for(app_for(db, person(), dependencies=[Depends(switched_off)])) as client:
+            refused = await client.post(PATH, json=original())
+            assert refused.status_code == 403 and refused.json()["detail"] == "This plan does not include it."
+            assert (await client.post(WITHDRAW, json=withdrawal())).json() == WITHDRAWN
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
 def test_the_closed_receipt_is_written_to_a_majority(_require_mongo):
     """Told "not sent", the person sends it again. A closed receipt lost in a failover would let the first one in."""
     seen = []
@@ -395,7 +437,9 @@ WITHOUT = {
     "horse_ownership_completion",   # its own receipt protocol (core/horse_ownership_transfers.py)
     "care_editor_plan_change",      # sends its identical command again (#1888)
     "care_editor_barn_create",      # claimed under the person's private workspace; its page lists its receipts
+    # A platform admin's: their write routes are a founder-approved list, and this adds none.
     "admin_facility_editor", "admin_facility_status_editor", "admin_support_editor", "admin_user_action_editor",
+    "notification_sms_proof",
 }
 
 
@@ -421,10 +465,10 @@ def test_every_other_editor_the_app_mounts_offers_one(client):
 
 
 def test_an_editor_kept_open_by_the_payment_gates_keeps_its_withdraw_open():
-    """Sharing and horse transfers stay open in an unpaid or read-only workspace, private draft included. Their withdraw
+    """Sharing, horse transfers and restricting a guardian stay open in an unpaid or read-only workspace. Their withdraw
     has to as well, or a lost answer there would hold the form until someone pays."""
     from core import tenancy
-    for group in (tenancy.SHARING_ROUTES, tenancy.HORSE_CONTINUITY_WHILE_READ_ONLY):
+    for group in (tenancy.SHARING_ROUTES, tenancy.HORSE_CONTINUITY_WHILE_READ_ONLY, tenancy.ALLOWED_WHILE_READ_ONLY):
         sends = {path for method, path in group if method == "POST" and "/editor-commands/" in path
                  and not path.endswith("/withdraw")}
         assert sends and {("POST", path + "/withdraw") for path in sends} <= group
@@ -446,6 +490,55 @@ def test_the_access_check_refusing_says_nothing_was_sent(_require_mongo, refusal
             assert reply.status_code == status
             assert reply.json()["detail"] == {"code": "editor_command_rejected", "message": message}
             assert await receipts(db) == [] and await db.effects.count_documents({}) == 0
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("made_by", ["access", "checks"])
+def test_a_refusal_keeps_its_headers_and_its_wait(_require_mongo, made_by):
+    """The admin screens open the authenticator prompt from this header and nothing else in the answer."""
+    from core.privileged_session import HEADER
+    step_up = HTTPException(403, "Confirm your authenticator code.", headers={HEADER: "step_up_required"})
+    wait = HTTPException(429, {"code": "slow_down", "message": "Try again shortly.", "retry_after_seconds": 30})
+
+    async def check(db):
+        for refusal in (step_up, wait):
+            async def refuse():
+                raise refusal
+            app = (app_for(db, person(access_off=True), refusal=refusal) if made_by == "access"
+                   else app_for(db, person(), before_claim=refuse))
+            async with client_for(app) as client:
+                reply = await client.post(PATH, json=original())
+            assert reply.status_code == refusal.status_code
+            assert reply.json()["detail"]["code"] == "editor_command_rejected"
+            if refusal is step_up:
+                assert reply.headers[HEADER] == "step_up_required"
+            else:
+                assert reply.headers["retry-after"] == "30" and reply.json()["detail"]["retry_after_seconds"] == 30
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_the_checks_never_say_it_about_an_action_another_copy_claimed_meanwhile(_require_mongo):
+    """One request delivered twice: the second copy finds no claim, the first is applied, and the second is then
+    refused because the first changed the source. That refusal must not read as "nothing was sent"."""
+    async def check(db):
+        checking, go, copies = asyncio.Event(), asyncio.Event(), []
+
+        async def before_claim():
+            copies.append(1)
+            if len(copies) == 1:
+                checking.set()
+                await go.wait()
+                raise HTTPException(409, "Changed source")
+        async with client_for(app_for(db, person(), before_claim=before_claim)) as client:
+            second = asyncio.create_task(client.post(PATH, json=original()))
+            await asyncio.wait_for(checking.wait(), 10)
+            assert (await client.post(PATH, json=original())).json()["state"] == "completed"
+            go.set()
+            reply = await asyncio.wait_for(second, 10)
+            assert reply.status_code == 409 and reply.json()["detail"]["code"] == "editor_receipt_pending"
+            assert await db.effects.count_documents({}) == 1
     run_db(check)
 
 
