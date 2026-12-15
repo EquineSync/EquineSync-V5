@@ -58,7 +58,10 @@ def project(snapshot, context):
       'miss': {'status', 'reason', 'action_taken', 'horse_id', 'task_id'},
       'incident': {'title', 'status', 'summary', 'severity', 'escalation_level', 'resolution'},
     }.items(): add(key.replace('_', ' '), pick(snapshot.get(key), fields))
-    if name == 'emergency': add('Emergency veterinary authorization', pick(horse.get('emergency_vet_authorization'), recovery.FORMS['emergency']))
+    if name == 'emergency':
+        from core.emergency_vet_record import current_record
+        current, _ = current_record(horse)
+        add('Emergency veterinary authorization', pick(current, recovery.FORMS['emergency']))
     for key in ('service_requests', 'community_help_reports', 'community_help_alerts'):
         for row in snapshot.get(key, []): add(key.replace('_', ' '), pick(row, {'status', 'horse_id', 'kind', 'request_type'}))
     return output
