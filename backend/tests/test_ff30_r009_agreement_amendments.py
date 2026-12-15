@@ -1449,7 +1449,11 @@ def test_an_amendments_envelope_opens_with_a_cover_page_naming_what_it_amends(am
     from test_docusign_sending import pdf_text
 
     async def scenario(db, as_):
-        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"provider_event_at": "2026-11-02T15:00:00+00:00"}})
+        # DocuSign's own completion time, on the evening of 1 November in New York: 04:30 on 2 November, UTC.
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {
+            "provider_event_at": "2026-11-02T04:30:00+00:00",
+            "webhook_last_applied": {"status": "completed", "changed_at": "2026-11-01T23:30:00-05:00",
+                                     "at": "2026-11-02T04:31:00+00:00"}}})
         assert (await propose(as_, db)).status_code == 200
         new_id = await approve(as_)
         v2 = await newer(db)
@@ -1459,10 +1463,13 @@ def test_an_amendments_envelope_opens_with_a_cover_page_naming_what_it_amends(am
         import unicodedata   # the PDF's text comes back with ligatures (ﬀ): compared as plain letters
         original, amendment = (unicodedata.normalize("NFKC", pdf_text(body)) for body in (ds.created[0], ds.created[-1]))
         flat = " ".join(amendment.split())
-        assert "Change 2 to a signed agreement" in flat
-        assert "It amends Boarding agreement (request req-1), signed on stored text version 1 on 2026-11-02." in flat
-        assert f"Proposed to take effect {LATER}; it takes effect on that day or the day this is signed, whichever is later." in flat
+        # No change number (the lead's review of #2009, point 5): the first change ever isn't "Change 2".
+        assert "A change to a signed agreement" in flat and "Change 2" not in flat
+        assert "It amends Boarding agreement (request req-1), signed on stored text version 1 on 2026-11-02 (UTC)." in flat
+        assert (f"Proposed to take effect {LATER}; it takes effect on that day or the day this is signed (UTC), "
+                "whichever is later.") in flat
         assert f"What changes: {EFFECTS}" in flat
+        assert "first signed as" not in flat   # not a change to a changed agreement
         # The cover comes first, then the agreement as approved; an ordinary send has none.
         assert flat.index("What changes") < flat.index("Board is due on the 5th")
         assert "What changes" not in " ".join(original.split())
@@ -1505,3 +1512,204 @@ def test_the_cover_page_counts_toward_the_page_limit():
     # A cover that fits leaves the agreement its pages.
     assert envelopes.render_pdf(title="Boarding agreement", text="1. Board.", reference=ref, signers=signer,
                                 cover=long_cover[:40]).startswith(b"%PDF")
+
+
+# --- C2c: the cover page's fixes (the lead's review of #2009, 7730640970) ---------------------------------------------
+
+SIGNERS = [{"role": "subject", "name": "Owner", "routing_order": 1},
+           {"role": "facility_countersigner", "name": "Mia Manager", "routing_order": 2}]
+REF = {"version": 2, "sha256": "a" * 64}
+
+
+def _cover(**over):
+    block = {"number": 2, "original_request_id": "req-1", "effective_from": "2026-12-25", "effects": EFFECTS,
+             "amends": {"request_id": "req-1", "display_name": "Boarding agreement", "text_version": 1,
+                        "signed_on": "2026-11-02"}}
+    block.update(over)
+    from core import docusign_envelopes as envelopes
+    return envelopes.amendment_cover(block)
+
+
+def _pages(pdf):
+    import unicodedata
+
+    import pymupdf
+    with pymupdf.open(stream=pdf, filetype="pdf") as doc:
+        return [unicodedata.normalize("NFKC", page.get_text()) for page in doc]
+
+
+@pytest.mark.parametrize("effects", ["See /e\u00ads_sig_1/ for the new day.", "Board moves.\x00 Nothing else.",
+                                     "Board\u200bmoves.", "Board moves.\u202e"],
+                         ids=["soft-hyphen", "nul", "zero-width", "bidi"])
+def test_what_changes_refuses_control_and_invisible_characters(amend, effects):
+    # Point 1 and 2: what is typed is what prints; a NUL drops the rest, a soft hyphen hides the signing marker.
+    async def scenario(db, as_):
+        r = await propose(as_, db, effects=effects)
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"] == ("What changes can't contain control characters or invisible formatting. "
+                                      "Type it again as plain text.")
+        assert await db["agreement_amendments"].count_documents({}) == 0
+    amend(scenario)
+
+
+def test_what_changes_keeps_its_line_breaks(amend):
+    async def scenario(db, as_):
+        r = await propose(as_, db, effects="Board moves to the 5th.\nTurnout is unchanged.")
+        assert r.status_code == 200, r.text
+    amend(scenario)
+
+
+@pytest.mark.parametrize("where", ["text", "title", "cover"])
+def test_a_marker_hidden_from_the_typed_check_is_caught_on_the_printed_page(where):
+    # Point 1, closed on what prints: a soft hyphen hides '/es_' from the typed check, not from the printed page.
+    from core import docusign_envelopes as envelopes
+    hidden = "See /e\u00ads_sig_1/ here."
+    kwargs = {"title": hidden if where == "title" else "Boarding agreement",
+              "text": hidden if where == "text" else "1. Board.", "reference": REF, "signers": SIGNERS,
+              "cover": _cover(effects=hidden) if where == "cover" else None}
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(**kwargs)
+    assert refused.value.code == "reserved_marker_in_text"
+    # The refusal names a cover page only when there is one (the lead's smaller point).
+    assert ("cover page" in refused.value.message) is (where == "cover")
+
+
+def test_the_cover_keeps_line_breaks_and_prints_long_words_whole():
+    # Point 2: a list stays a list, and 400 unbroken characters print as 400.
+    from core import docusign_envelopes as envelopes
+    long_word = "x" * 400
+    pdf = envelopes.render_pdf(title="Boarding agreement", text="1. Board.", reference=REF, signers=SIGNERS,
+                               cover=_cover(effects=f"Board moves to the 5th.\nTurnout is unchanged.\n{long_word}"))
+    cover = _pages(pdf)[0]
+    lines = [line.strip() for line in cover.splitlines()]
+    assert "Turnout is unchanged." in lines   # a line of its own, not run on
+    assert "".join(cover.split()).count("x" * 400) == 1
+
+
+def test_a_cover_line_that_wont_print_in_full_is_refused_at_render():
+    # The printed page is read back: a NUL cuts the rest of its line off, with no error from the renderer.
+    from core import docusign_envelopes as envelopes
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text="1. Board.", reference=REF, signers=SIGNERS,
+                             cover=_cover(effects="Board moves.\x00 Nothing else changes."))
+    assert refused.value.code == "cover_not_printed"
+
+
+def test_the_cover_is_a_page_of_its_own_and_prints_what_changes_as_typed():
+    from core import docusign_envelopes as envelopes
+    pdf = envelopes.render_pdf(title="Boarding agreement", text="1. Board.", reference=REF, signers=SIGNERS,
+                               cover=_cover(effects="<b>Board</b> & turnout move."))
+    pages = _pages(pdf)
+    assert len(pages) == 2
+    assert "A change to a signed agreement" in pages[0] and "Agreement text version" not in pages[0]
+    assert pages[1].lstrip().startswith("Boarding agreement") and "A change to a signed agreement" not in pages[1]
+    assert "What changes: <b>Board</b> & turnout move." in " ".join(pages[0].split())   # escaped, printed as typed
+
+
+def test_the_cover_says_its_days_are_utc_and_leaves_off_a_day_it_doesnt_know():
+    # Points 3 and 4: the signing day says UTC; with no completion time from DocuSign there is no day.
+    lines = _cover()
+    assert lines[1] == "It amends Boarding agreement (request req-1), signed on stored text version 1 on 2026-11-02 (UTC)."
+    unknown = _cover(amends={"request_id": "req-1", "display_name": "Boarding agreement", "text_version": 1,
+                             "signed_on": None})
+    assert unknown[1] == "It amends Boarding agreement (request req-1), signed on stored text version 1."
+    assert "the day this is signed (UTC)" in lines[2]
+
+
+@pytest.mark.parametrize("applied", [
+    {"status": "completed", "changed_at": None, "at": "2026-11-09T10:00:00+00:00"},   # no status time from DocuSign
+    {"status": "viewed", "changed_at": "2026-11-08T10:00:00+00:00", "at": "2026-11-08T10:00:01+00:00"},   # not the signing
+], ids=["completed-untimed", "last-was-a-view"])
+def test_the_signing_day_comes_only_from_docusigns_own_completion_time(amend, applied):
+    # Point 4: the day we heard isn't the day it was signed, and a view's time isn't the signing's.
+    async def scenario(db, as_):
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {
+            "provider_event_at": "2026-11-09T10:00:00+00:00", "webhook_last_applied": applied}})
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["amendment"]["amends"]["signed_on"] is None
+    amend(scenario)
+
+
+def test_a_change_to_a_changed_agreement_names_the_one_it_changes_and_the_first():
+    # Point 5: no number; the agreement directly changed, and the first one of its chain.
+    lines = _cover(number=3, amends={"request_id": "req-2", "display_name": "Boarding agreement", "text_version": 2,
+                                     "signed_on": "2026-12-01"})
+    assert lines[0] == "A change to a signed agreement"
+    assert lines[1] == "It amends Boarding agreement (request req-2), signed on stored text version 2 on 2026-12-01 (UTC)."
+    assert lines[2] == "That agreement itself changed the one first signed as request req-1."
+
+
+@pytest.mark.parametrize("missing", ["amends", "effects"])
+def test_a_draft_made_before_the_cover_page_is_never_sent(amend, ds, missing):  # noqa: F811
+    # Point 6: an amendment draft stored before #2009 has nothing to print on its cover.
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        await db[REQUESTS].update_one({"id": new_id}, {"$unset": {f"amendment.{missing}": ""}})
+        v2 = await newer(db)
+        sent = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                             json={"agreement_text_version_id": v2["id"], "agreement_text_sha256": v2["sha256"]})
+        assert sent.status_code == 409, sent.text
+        assert sent.json()["detail"]["code"] == "amendment_draft_outdated"
+        assert sent.json()["detail"]["message"] == ("This change's draft was made before its cover page could be "
+                                                    "printed. Void it and propose the change again.")
+        assert len(ds.created) == 1   # only the original agreement's envelope
+    amend(scenario)
+
+
+def test_a_minors_amendment_draft_isnt_sent_to_guardians_yet(amend, ds):  # noqa: F811
+    # Point 7: a guardian's copy has no cover yet (C2b gives it one), so the send is refused, not sent as an ordinary
+    # agreement.
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        await db.student_profiles.insert_one({"id": "stu-1", "barn_id": BARN, "user_id": "owner",
+                                              "birthdate": years_ago(15)})
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"subject_student_profile_id": "stu-1"}})
+        v2 = await newer(db)
+        sent = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                             json={"agreement_text_version_id": v2["id"], "agreement_text_sha256": v2["sha256"]})
+        assert sent.status_code == 409, sent.text
+        assert sent.json()["detail"]["code"] == "amendment_guardian_copies_not_ready"
+        assert len(ds.created) == 1
+    amend(scenario)
+
+
+def test_propose_and_decide_render_the_whole_document_first(amend, monkeypatch):
+    # The lead's closure for points 1 and 2: what would print is checked before a proposal or an approval is saved.
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        # A title hiding the marker: refused at propose on the printed page, nothing stored.
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"display_name": "Boarding /e\u00ads_sig_1/"}})
+        refused = await propose(as_, db)
+        assert refused.status_code == 422 and refused.json()["detail"]["code"] == "reserved_marker_in_text", refused.text
+        assert await db["agreement_amendments"].count_documents({}) == 0
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"display_name": "Boarding agreement"}})
+        assert (await propose(as_, db)).status_code == 200
+        # One page fits the agreement alone, not with its cover: refused at decide, before the approval is saved.
+        monkeypatch.setattr(envelopes, "MAX_PAGES", 1)
+        owner = await as_("owner")
+        shown = (await owner.get(SIGNER)).json()
+        r = await owner.post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": shown["terms_hash"]})
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "agreement_text_too_large", r.text
+        record = await db["agreement_amendments"].find_one({}, {"_id": 0})
+        assert [v["status"] for v in record["versions"]] == ["accepted", "proposed"]
+        assert await db[REQUESTS].count_documents({}) == 1
+        # A decline needs nothing printed.
+        declined = await owner.post(f"{SIGNER}/2/decision", json={"accept": False, "terms_hash": shown["terms_hash"]})
+        assert declined.status_code == 200, declined.text
+    amend(scenario)
+
+
+def test_propose_refuses_a_change_whose_cover_would_overrun_the_page_limit(amend, monkeypatch):
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        monkeypatch.setattr(envelopes, "MAX_PAGES", 1)
+        r = await propose(as_, db)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "agreement_text_too_large", r.text
+        assert await db["agreement_amendments"].count_documents({}) == 0
+    amend(scenario)
