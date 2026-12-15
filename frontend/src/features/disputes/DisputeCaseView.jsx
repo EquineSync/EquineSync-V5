@@ -488,7 +488,8 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
   const readingNow = held && readingFor === notice.since;
   // Where focus goes (useFocusMoves): into the form a button opens; from Cancel, back to that button, or to the words in
   // its place; after a step is answered, to the notice; after "Read the case again", to the notice, or back to that
-  // button if the read failed; "Read your visits again" leaves it alone, or it goes to what took that button's place.
+  // button if the read failed; after "Read your visits again", to what took that button's place, or if the button is
+  // still there it is left alone.
   // When a read takes away what has focus, it goes to the start of the form it was in; if that went too, to the notice,
   // or with none to the line that says who acts next. It waits for a step that is out, and for the words about a form
   // closed with typed text in it (above).
@@ -508,7 +509,10 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
     read: (event) => {
       const button = event.currentTarget;
       const place = button.closest("[role='group']") || button.closest("form");
-      move(() => (button.isConnected ? document.activeElement : into(place)), "visits");
+      move((_, lost) => {
+        if (!button.isConnected) return into(place);
+        return lost ? null : document.activeElement;   // lost: the reader had gone on to something this read took away
+      }, "visits");
       visits.read();
     },
   };

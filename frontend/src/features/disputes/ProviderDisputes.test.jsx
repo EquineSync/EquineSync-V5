@@ -857,6 +857,42 @@ describe("remedies, as the provider", () => {
     expect(at("unrecorded-rmd_w")).toHaveTextContent("your visit list is not available");
   });
 
+  test("the visits read again are refused after the reader went on to the note: focus goes to the reason in the form's place", async () => {
+    await openCaseWith(() => Promise.resolve({ data: { items: [visit()] } }), complaintRow([accepted(REWORK)]));
+    press(at("record-open-rmd_w"));
+    let fail;
+    visitsAnswer = () => new Promise((_, reject) => { fail = reject; });
+    press(at("record-rmd_w-read"));
+    at("record-rmd_w-note").focus();
+    type("dispute-remedy-record-rmd_w-note", "Re-shod both fronts");
+    await act(async () => { fail(refused(403, "No visits on this plan")); });
+    expect(screen.queryByTestId("dispute-remedy-record-rmd_w")).toBeNull();
+    expect(at("unrecorded-rmd_w")).toHaveTextContent("your visit list is not available");
+    expect(at("unrecorded-rmd_w")).toHaveFocus();
+  });
+
+  test("the visits read again bring one that fits after the reader went on to the reason's words: focus goes to Record the rework in their place", async () => {
+    notShared();
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(REWORK)]));
+    let answer;
+    visitsAnswer = () => new Promise((resolve) => { answer = resolve; });
+    press(at("read-rmd_w"));
+    at("unrecorded-rmd_w").focus();
+    await act(async () => { answer({ data: { items: [visit()] } }); });
+    expect(screen.queryByTestId("dispute-remedy-unrecorded-rmd_w")).toBeNull();
+    expect(at("record-open-rmd_w")).toHaveFocus();
+  });
+
+  test("Read your visits again activated with focus on the visit to choose, which is cancelled since: focus goes to the form's words", async () => {
+    await openCaseWith(() => Promise.resolve({ data: { items: [visit()] } }), complaintRow([accepted(REWORK)]));
+    press(at("record-open-rmd_w"));
+    expect(at("record-rmd_w-visit")).toHaveFocus();
+    visitsAre();
+    fireEvent.click(at("record-rmd_w-read"));   // not pressed with the keyboard: focus stays where it was
+    await waitFor(() => expect(screen.queryByTestId("dispute-remedy-record-rmd_w-visit")).toBeNull());
+    expect(at("record-rmd_w-visits")).toHaveFocus();
+  });
+
   test("the visits read again after the reader went on to something else: focus stays where they put it", async () => {
     notShared();
     await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(REWORK)]));
@@ -904,8 +940,8 @@ describe("remedies, as the provider", () => {
     screen.getByTestId("dispute-response-dsp-1-text").focus();
     await reread(complaintRow([accepted(REWORK)], { version: 6 }));
     expect(screen.queryByTestId("dispute-response-dsp-1")).toBeNull();
-    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveFocus();
-    await act(async () => { answer({ data: { items: [] } }); });
+    await act(async () => { answer({ data: { items: [] } }); });   // the press's own answer first: where focus goes can turn on it
+    expect(at("read-rmd_w")).toBeEnabled();
     expect(screen.getByTestId("dispute-next-dsp-1")).toHaveFocus();
   });
 
@@ -975,6 +1011,22 @@ describe("remedies, as the provider", () => {
     await waitFor(() => expect(notice()).toHaveFocus());
     expect(notice()).toHaveTextContent("Financial remedies together would exceed the invoice total.");
     expect(offer("amount")).toHaveValue("999999");
+  });
+
+  test("the first visits read takes away what the reader went on to while an offer is out, then the offer is refused: focus goes to the server's words", async () => {
+    let answer, refuse;
+    disputePost.mockImplementationOnce(() => new Promise((_, reject) => { refuse = reject; }));
+    await openCaseWith(() => new Promise((resolve) => { answer = resolve; }), complaintRow([]));
+    openOffer();
+    fireEvent.change(offer("detail"), { target: { value: "I am sorry" } });
+    press(offer("send"));
+    screen.getByTestId("dispute-offer-read-visits-dsp-1").focus();
+    await act(async () => { answer({ data: { items: [] } }); });
+    expect(screen.queryByTestId("dispute-offer-read-visits-dsp-1")).toBeNull();
+    await act(async () => { refuse(refused(422, "Say more about what you offer.")); });
+    expect(notice()).toHaveTextContent("Say more about what you offer.");
+    expect(notice()).toHaveFocus();
+    expect(offer("detail")).toHaveValue("I am sorry");
   });
 
   // ---- what was said of a step goes once the case has moved on from it ----
