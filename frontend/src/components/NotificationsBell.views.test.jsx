@@ -146,17 +146,19 @@ test("an approved arena decision exposes one notice retry through service_decisi
   expect(api.get.mock.calls.filter(([url]) => url === fixture.receiptPath())).toHaveLength(3);
 });
 
-// With arena notices off, the decision screen looks as it did before the notice panel, whatever the receipt read
-// answers.
-test.each(["off", "unreadable"])("with arena notices off, an approved arena decision shows nothing about notices (receipt %s)", async notice => {
+// With arena notices off, the decision screen looks as it did before the notice panel. The server names no notice
+// operation, so no receipt is read; a decision replayed with one from before the switch went off has its read refused.
+test.each([["off", 0], ["unreadable", 1]])("with arena notices off, an approved arena decision shows nothing about notices (%s, %i reads)", async (notice, reads) => {
   useAuth.mockReturnValue({ user: { id: "manager", barn_id: "barn", role: "barn_manager" } });
   const fixture = installArenaNoticeRetry(api, "service_decision_notice", { id: "sr1", type: "arena_use", status: "pending", arena_name: "Indoor" }, { notice });
   await open();
   const approve = await screen.findByRole("button", { name: "Approve" });
   await waitFor(() => expect(approve).toBeEnabled());
   await userEvent.click(approve);
-  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === fixture.receiptPath())).toHaveLength(1));
+  await waitFor(() => expect(api.post.mock.calls.map(([url]) => url)).toEqual([fixture.command]));
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/service-requests").length).toBeGreaterThan(1));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(api.get.mock.calls.filter(([url]) => url.startsWith("/arena-decision-notices/"))).toHaveLength(reads);
   expect(screen.queryByText(/In-app notice/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Check notice status" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Retry failed notice" })).not.toBeInTheDocument();

@@ -124,6 +124,24 @@ def test_privacy_policy_answers_the_store_forms_and_keeps_the_carrier_language()
         assert needle in page, needle
 
 
+def test_the_privacy_policy_names_the_crm_and_what_it_holds():
+    """Attio is named before anything is sent to it: what a demo request holds, why, who gets it, and how it ends."""
+    page = PAGE.read_text(encoding="utf-8")
+    privacy = page[page.index("const PRIVACY_SECTIONS"):page.index("export const sectionId")]
+
+    def section(number):
+        start = privacy.index(f'["{number}. ')
+        return privacy[start:privacy.index(f'["{number + 1}. ')]
+    for number, needle in (
+            (2, "Demo requests: if you ask for a demo on our website, your name, email address, and role"),
+            (3, "answering demo requests and keeping a customer record for each barn"),
+            (4, "Attio (our customer records: demo requests, and for each customer barn its name, plan, price, billing status "
+                "and dates, counts of horses and people, and contact email)"),
+            (9, "we also remove your email address from that barn's record in Attio soon afterwards"),
+            (9, "Demo requests stay in Attio until we no longer need them or you ask us to delete them")):
+        assert needle in section(number), (number, needle)
+
+
 def test_the_react_pages_are_the_only_copies():
     """The static SMS-era pages under frontend/public shadowed the versioned
     pages through vercel.json rewrites; both are gone so /privacy and /terms

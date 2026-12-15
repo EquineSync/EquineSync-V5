@@ -46,11 +46,11 @@ from core.minor_safety import IDENTITY_FEATURES_ENV
 DECIDED_PATH_ROLES = ("horse_owner", "trainer", "barn_owner", "service_provider")
 
 TERMS_VERSION = "2026-09-14"
-PRIVACY_VERSION = "2026-09-14"
+PRIVACY_VERSION = "2026-12-15"
 # #1587: every version each document has been published at, oldest first. A version change adds the new date here and
 # keeps the earlier ones, so a page or app still showing an earlier version is recorded as having shown it.
 PUBLISHED_TERMS_VERSIONS: Tuple[str, ...] = ("2026-09-14",)
-PUBLISHED_PRIVACY_VERSIONS: Tuple[str, ...] = ("2026-09-14",)
+PUBLISHED_PRIVACY_VERSIONS: Tuple[str, ...] = ("2026-09-14", "2026-12-15")
 
 # #1587: with this switch on, a sign-up whose versions aren't the current ones, or that sends none, is refused, and a
 # role-only rider or parent agrees to both documents. Off is the earlier behaviour: no sign-up is refused over versions.

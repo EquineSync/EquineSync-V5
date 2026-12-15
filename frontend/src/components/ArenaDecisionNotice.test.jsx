@@ -26,11 +26,20 @@ test("once a read says notices were on, a later failed or unconfirmed check says
   expect(api.get.mock.calls).toEqual(Array(4).fill([path]));
 });
 
+test("a first read that cannot confirm delivery says so, and can be checked again", async () => {
+  api.get.mockResolvedValueOnce(receipt("unknown")).mockResolvedValueOnce(receipt("delivered"));
+  show();
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Request approved. In-app notice: Delivery is unconfirmed."));
+  expect(screen.queryByRole("button", { name: "Retry failed notice" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Check notice status" }));
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Request approved. In-app notice: Delivered to the requester."));
+  expect(api.get.mock.calls).toEqual(Array(2).fill([path]));
+});
+
 test.each([
   ["before the first read answers", () => new Promise(() => {})],
   ["when notices were off", () => Promise.resolve(receipt("off"))],
   ["when the first read fails", () => Promise.reject(new Error("offline"))],
-  ["when the server cannot confirm notices were on", () => Promise.resolve(receipt("unknown"))],
   ["when the receipt is for another decision", () => Promise.resolve({ data: { ...receipt("delivered").data, status: "declined" } })],
 ])("nothing about notices shows %s", async (_case, read) => {
   api.get.mockImplementationOnce(read);
