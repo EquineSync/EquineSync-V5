@@ -295,6 +295,8 @@ class _Probe:
             "core.billing_provisioning": SimpleNamespace(ensure_stripe_catalog=ensure("catalog")),
             "core.ai_workflow_cleanup": SimpleNamespace(enabled=lambda: False, consume=forbidden),
             "core.dunning": SimpleNamespace(run_dunning_tick=tick),
+            # Startup creates this collection's index and reads nothing else of the module (G2).
+            "core.admin_action_claims": SimpleNamespace(COLLECTION="admin_action_claims"),
         }
         if decision_sweep is not None:
             imports["core.safeguarding"] = SimpleNamespace(sweep_decision_effects=decision_sweep)
