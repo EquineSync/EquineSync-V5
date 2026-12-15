@@ -26,13 +26,13 @@ The privacy text is structured so each section answers a question the store form
 | --- | --- |
 | Pages | `frontend/src/pages/LegalPage.jsx` (one component, `doc="terms"` or `doc="privacy"`), routes `/terms` and `/privacy` in `frontend/src/App.js` |
 | Versions shown on the pages and next to the consent checkboxes | `frontend/src/lib/legalVersions.js` (`TERMS_VERSION`, `PRIVACY_VERSION`, `LEGAL_REVIEW_STATUS`) |
-| Versions recorded on the account at sign-up | `backend/core/signup_requirements.py` (`TERMS_VERSION`, `PRIVACY_VERSION`; `consent_record` writes them with the acceptance timestamps) |
+| Versions recorded on the account at sign-up | `backend/core/signup_requirements.py` (`TERMS_VERSION`, `PRIVACY_VERSION`, and every published version in `PUBLISHED_TERMS_VERSIONS` and `PUBLISHED_PRIVACY_VERSIONS`; `consent_record` writes the versions the page showed with the acceptance timestamps) |
 | Consent links | `frontend/src/pages/Signup.jsx` consent step: each checkbox label links to its page in a new tab and names the version |
 | Pin | `backend/tests/test_legal_pages.py` keeps the two version files equal and the pages, routes, links, and this document consistent |
 
 ## Versioning rule
 
-A new version of either document is exactly two edits: the constant in `legalVersions.js` and the matching constant in `core/signup_requirements.py` (the test fails if they differ). The page shows the new stamp, sign-up records it, and existing accounts are asked to accept the new version at their next sign-in (that re-acceptance prompt is not built yet; until it is, the consent record on each account says which version was accepted).
+A new version of either document is exactly three edits: the constant in `legalVersions.js`, the matching constant in `core/signup_requirements.py` (the test fails if they differ), and the new date appended to that file's `PUBLISHED_TERMS_VERSIONS` or `PUBLISHED_PRIVACY_VERSIONS`, keeping every earlier date (#1587: a page or an installed app still showing an earlier version is then recorded as having shown it; `test_signup_shown_versions.py` fails if the current version isn't the last one listed or an earlier one is gone). Release the API before the web app: until the API knows the new date, a sign-up from the new page is recorded as unconfirmed, and with `IDENTITY_FEATURES=account_terms` on it is refused (the page then says our server doesn't have the newer version yet and to try again later, and keeps both boxes as they were). With the switch on, either order refuses some sign-ups until both are out: API first refuses pages still showing the old version (they are told to reload, which helps once the web app is out); web first refuses the new page (it is told to try again later, and keeps what was typed for a reload). The page shows the new stamp, sign-up records it, and existing accounts are asked to accept the new version at their next sign-in (that re-acceptance prompt is not built yet; until it is, the consent record on each account says which version was accepted).
 
 ## Legal review gate
 
