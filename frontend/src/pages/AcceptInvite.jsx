@@ -1,14 +1,14 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, tokens, fmtDate } from "../lib/api";
+import { AccountPanel } from "../components/AccountShell";
 import { Logo } from "../components/Logo";
+import { BUTTON_OUTLINE, BUTTON_PRIMARY } from "../lib/siteButtons";
 import { PasswordInput } from "../components/PasswordInput";
 import { useAuth } from "../context/AuthContext";
 import { SETUP_ROUTE } from "../lib/roleLanding";
 import { toast } from "sonner";
 import { ShieldCheck, AlertTriangle } from "lucide-react";
-import { BRAND_FOOTLINE } from "../lib/landingContent";
 
 export default function AcceptInvite() {
   const [params] = useSearchParams();
@@ -83,33 +83,14 @@ export default function AcceptInvite() {
   };
 
   return (
-    <div className="min-h-screen w-full grid lg:grid-cols-2 bg-equine-black" data-testid="accept-invite-page">
-      <div className="relative hidden lg:block bg-equine-navy">
-        <img
-          src={brandHorse}
-          alt=""
-          aria-hidden="true"
-          className="absolute inset-0 m-auto w-2/3 max-w-md object-contain opacity-20"
-        />
-        <div className="absolute inset-0 bg-gradient-to-br from-equine-navy via-equine-navy/85 to-equine-navyDeep" />
-        <div className="relative z-10 h-full flex flex-col justify-between p-12 text-white">
-          <Logo onNavy />
-          <div className="max-w-md">
-            <div className="text-[10.5px] tracking-[0.28em] uppercase text-equine-icyLight font-semibold mb-5">You've been invited</div>
-            <h2 className="font-display text-5xl xl:text-6xl leading-[1.05] text-white">
-              A seat at the barn awaits.
-            </h2>
-            <p className="mt-6 text-equine-lavender text-[15px] leading-relaxed">
-              Set your password to join the team. A short guided setup follows so you can get started.
-            </p>
-          </div>
-          <div className="text-[11px] tracking-[0.22em] uppercase text-equine-lavender">© <span className="normal-case">EquineSync</span> · {BRAND_FOOTLINE}</div>
-        </div>
-      </div>
+    <div className="es-light min-h-screen w-full grid lg:grid-cols-2 bg-equine-black" data-testid="accept-invite-page">
+      <AccountPanel eyebrow="You've been invited" title="A seat at the barn awaits.">
+        Set your password to join the team. A short guided setup follows so you can get started.
+      </AccountPanel>
 
       <div className="flex items-center justify-center px-6 py-12">
         <div className="w-full max-w-md">
-          <div className="lg:hidden mb-10"><Logo /></div>
+          <div className="lg:hidden mb-10 [&_.es-tagline]:whitespace-nowrap"><Logo /></div>
           {error && (
             <div className="equine-card p-8 text-center" data-testid="invite-error">
               <AlertTriangle className="mx-auto text-equine-clay mb-3" />
@@ -120,7 +101,7 @@ export default function AcceptInvite() {
                   If you've already joined, sign in. If not, ask the person who invited you to send a new invitation.
                 </p>
               )}
-              <button onClick={() => navigate("/login")} className="btn-secondary mt-6">Go to sign in</button>
+              <button onClick={() => navigate("/login")} className={`${BUTTON_OUTLINE} mt-5 min-h-[44px] px-5 text-[15px]`}>Go to sign in</button>
             </div>
           )}
 
@@ -142,14 +123,14 @@ export default function AcceptInvite() {
                 <div>
                   <label className="label-eyebrow block mb-2">Full name</label>
                   <input value={fullName} onChange={(e) => setFullName(e.target.value)} required data-testid="accept-name"
-                    className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
+                    className="input-field" />
                 </div>
                 {asksBirthdate && (
                   <div>
                     <label className="label-eyebrow block mb-2">Date of birth</label>
                     <input type="date" value={birthdate} onChange={(e) => setBirthdate(e.target.value)} required data-testid="accept-birthdate"
-                      className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
-                    <div className="mt-1 text-[11px] text-equine-inkMuted" data-testid="accept-birthdate-hint">
+                      className="input-field" />
+                    <div className="mt-1 text-[14px] text-equine-inkMuted" data-testid="accept-birthdate-hint">
                       {invite?.birthdate_required ? "Every account gives a date of birth. Anyone under 18 joins through a parent or guardian." : "Riders under 18 join through a parent or guardian."}
                     </div>
                   </div>
@@ -157,17 +138,17 @@ export default function AcceptInvite() {
                 <div>
                   <label htmlFor="accept-password" className="label-eyebrow block mb-2">New password</label>
                   <PasswordInput key={token} id="accept-password" name="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} data-testid="accept-password"
-                    className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
+                    className="input-field" />
                 </div>
                 <div>
                   <label htmlFor="accept-confirm" className="label-eyebrow block mb-2">Confirm password</label>
                   <PasswordInput key={token} id="accept-confirm" name="confirmed password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required minLength={8} data-testid="accept-confirm"
-                    className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
+                    className="input-field" />
                 </div>
-                <button disabled={submitting} data-testid="accept-submit" className="btn-primary w-full disabled:opacity-60 inline-flex items-center justify-center gap-2">
+                <button disabled={submitting} data-testid="accept-submit" className={`${BUTTON_PRIMARY} w-full min-h-[48px] text-[15px] disabled:opacity-60`}>
                   <ShieldCheck className="w-4 h-4" /> {submitting ? "Setting up…" : "Accept & enter the barn"}
                 </button>
-                <div className="text-[11px] text-equine-inkMuted text-center">This invitation expires on {fmtDate(invite.expires_at)}.</div>
+                <div className="text-[14px] text-equine-inkMuted text-center">This invitation expires on {fmtDate(invite.expires_at)}.</div>
               </form>
             </>
           )}

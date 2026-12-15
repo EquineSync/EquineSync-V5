@@ -3,6 +3,7 @@ import { Link, Navigate, NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Logo } from "../components/Logo";
 import { Check, ArrowRight } from "lucide-react";
+import { BUTTON_OUTLINE, BUTTON_PRIMARY } from "../lib/siteButtons";
 import HeroLogo from "../components/landing/HeroLogo";
 import {
   BILLING_CYCLES, CONTACT_SALES_MAILTO, CYCLE_LABEL, CYCLE_SUFFIX, availableCycles, cycleSavingsPct, effectiveCycle, formatCents,
@@ -207,11 +208,6 @@ const SITE_NAV = [
   { to: "/our-story", label: "Our story", testId: "nav-our-story" },
   { to: "/pricing", label: "Pricing", testId: "nav-pricing" },
 ];
-
-const BUTTON_PRIMARY =
-  "group inline-flex items-center justify-center gap-2 rounded-full bg-equine-lilac text-equine-charcoal hover:bg-equine-lavender transition-colors font-semibold";
-const BUTTON_OUTLINE =
-  "inline-flex items-center justify-center gap-2 rounded-full border-[1.5px] border-equine-charcoal text-equine-charcoal hover:bg-equine-lilacMist transition-colors font-semibold";
 
 const navLinkClass = ({ isActive }) =>
   `text-[15px] md:text-base text-equine-charcoal hover:underline underline-offset-[6px] decoration-2 ${isActive ? "underline" : ""}`;
