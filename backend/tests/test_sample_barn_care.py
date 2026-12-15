@@ -232,7 +232,9 @@ def _published_again(hands, manager, database):
     updates pack sends it (the same request, version, words and readers), and the stored updates before and after."""
     keeper = hands.as_(manager.key)
     stored = _tagged(database, "owner_updates")
-    row = next(row for row in stored if row["status"] == "published")
+    row = next((row for row in stored if row["status"] == "published"), None)
+    if row is None:                         # nothing was published: the tests that read this say so
+        return SimpleNamespace(row=None, answer=None, stored=stored, stored_after=stored)
     receipt = row["publication"]
     with tags.tagging(database.name):
         answer = keeper.post(f"/owner-updates/{row['id']}/publish", {
@@ -405,6 +407,7 @@ def test_a_publication_sent_again_is_answered_as_the_first_and_publishes_nothing
     """The publish's request id is the update's own (``updates.publish_request_id``): the same publication sent again,
     as a replayed seed step sends it, gets the stored publication back, and nothing stored changes."""
     again = seeded.first.published_again
+    assert again.row is not None, "the seed published an update"
     assert again.answer["id"] == again.row["id"] and again.answer["status"] == "published"
     assert again.answer["published_at"] == again.row["published_at"]
     assert again.stored_after == again.stored
