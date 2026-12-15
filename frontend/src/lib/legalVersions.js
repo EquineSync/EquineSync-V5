@@ -1,7 +1,8 @@
 // Versioned legal documents. The backend records these versions on every
 // sign-up consent (core/signup_requirements.py TERMS_VERSION and
 // PRIVACY_VERSION); a test pins the two files to the same values, so a new
-// version of either document is one change here and one there.
+// version of either document is one change here and two there: the constant,
+// and the new date appended to its PUBLISHED_* list, keeping the earlier ones.
 export const TERMS_VERSION = "2026-09-14";
 export const PRIVACY_VERSION = "2026-09-14";
 

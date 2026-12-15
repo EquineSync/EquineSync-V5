@@ -109,10 +109,10 @@ STALE = {"terms_version": "2026-01-01", "privacy_version": rules.PRIVACY_VERSION
 
 @pytest.fixture
 def earlier_versions(monkeypatch):
-    """2026-01-01 as a version of each document published before the current one, so a pair naming it is stale,
-    not unconfirmed."""
+    """Terms 2026-01-01 and Privacy 2026-02-02 as versions published before the current ones, so a pair naming them
+    is stale, not unconfirmed. Different dates, so each version is checked against its own document's list."""
     monkeypatch.setattr(rules, "PUBLISHED_TERMS_VERSIONS", ("2026-01-01", *rules.PUBLISHED_TERMS_VERSIONS))
-    monkeypatch.setattr(rules, "PUBLISHED_PRIVACY_VERSIONS", ("2026-01-01", *rules.PUBLISHED_PRIVACY_VERSIONS))
+    monkeypatch.setattr(rules, "PUBLISHED_PRIVACY_VERSIONS", ("2026-02-02", *rules.PUBLISHED_PRIVACY_VERSIONS))
 
 
 NOT_A_PAIR = [
@@ -132,18 +132,28 @@ NOT_A_PAIR = [
 ]
 
 
-def test_the_current_versions_are_published_and_no_version_is_dropped():
+# Every version each document has been published at, oldest first, as of this test. A later version change appends to
+# the lists in core/signup_requirements.py; these stay a prefix of them.
+TERMS_HISTORY = ("2026-09-14",)
+PRIVACY_HISTORY = ("2026-09-14",)
+
+
+@pytest.mark.parametrize(("published", "history", "current"), [
+    ("PUBLISHED_TERMS_VERSIONS", TERMS_HISTORY, "TERMS_VERSION"),
+    ("PUBLISHED_PRIVACY_VERSIONS", PRIVACY_HISTORY, "PRIVACY_VERSION"),
+])
+def test_the_current_versions_are_published_and_no_version_is_dropped(published, history, current):
     """A version change adds the new date and keeps the earlier ones, so an older page's pair is still recorded."""
-    assert rules.TERMS_VERSION in rules.PUBLISHED_TERMS_VERSIONS
-    assert rules.PRIVACY_VERSION in rules.PUBLISHED_PRIVACY_VERSIONS
-    for published in (rules.PUBLISHED_TERMS_VERSIONS, rules.PUBLISHED_PRIVACY_VERSIONS):
-        assert isinstance(published, tuple) and "2026-09-14" in published
-        assert all(isinstance(v, str) for v in published)
+    listed = getattr(rules, published)
+    assert isinstance(listed, tuple) and all(isinstance(v, str) for v in listed)
+    assert listed[:len(history)] == history  # no earlier version dropped, replaced or reordered
+    assert listed[-1] == getattr(rules, current)  # the newest is the current one
+    assert len(set(listed)) == len(listed)
 
 
 @pytest.mark.parametrize("shown", [
     STALE,
-    {"terms_version": rules.TERMS_VERSION, "privacy_version": "2026-01-01"},
+    {"terms_version": rules.TERMS_VERSION, "privacy_version": "2026-02-02"},
     *NOT_A_PAIR,
 ])
 def test_switch_on_a_version_that_is_not_current_creates_nothing_and_names_the_current_ones(switch, _audit, shown,
@@ -352,3 +362,6 @@ def test_the_page_sends_the_same_constants_it_prints_beside_the_boxes():
     assert 'import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";' in src
     assert "terms_version: TERMS_VERSION" in src and "privacy_version: PRIVACY_VERSION" in src
     assert "(version {TERMS_VERSION})" in src and "(version {PRIVACY_VERSION})" in src
+    # The reload offered after a version change is a plain link, so the browser fetches the page and its versions
+    # again; a router link would stay inside the loaded page.
+    assert '<a href={next.path}' in src

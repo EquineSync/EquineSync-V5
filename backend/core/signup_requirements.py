@@ -54,7 +54,8 @@ PUBLISHED_PRIVACY_VERSIONS: Tuple[str, ...] = ("2026-09-14",)
 
 # #1587: with this switch on, a sign-up whose versions aren't the current ones, or that sends none, is refused, and a
 # role-only rider or parent agrees to both documents. Off is the earlier behaviour: no sign-up is refused over versions.
-# Either way the receipt records the versions the form showed.
+# Either way the receipt records the versions the form showed when both are published versions, and otherwise says it
+# could not confirm them.
 ACCOUNT_TERMS_SWITCH = "account_terms"
 
 
