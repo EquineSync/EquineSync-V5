@@ -3,7 +3,7 @@ import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 let mockUser = { id: "u1", barn_id: "barn-a", role: "parent" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
-jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => null } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() }, activeBarn: { get: () => null } }));
 import { api } from "../lib/api";
 import PracticeList, { barnToday } from "./PracticeList";
 
@@ -237,4 +237,114 @@ test("an empty list says so without claiming nothing was ever added, and a stale
   api.get.mockResolvedValueOnce({ data: { ...practice, rider_id: "other" } });
   fireEvent.click(screen.getByRole("button", { name: "Refresh practice list" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
+});
+
+
+test("the guardian must confirm the named private reviewer before a file or report is submitted", async () => {
+  api.get.mockImplementation((path) => Promise.resolve({ data: path.endsWith("/media-reviewer")
+    ? { reviewer_id: "trainer-1", reviewer_name: "Dana", policy_version: "practice-media-v1", purpose: "private_practice_review" }
+    : { ...practice, private_media_enabled: true } }));
+  await open();
+  logFirst();
+  const file = new File(["synthetic"], "practice.png", { type: "image/png" });
+  fireEvent.change(await screen.findByLabelText("Choose a PNG up to 1 MiB"), { target: { files: [file] } });
+  expect(screen.getByRole("checkbox", { name: /share this photo with Dana/ })).not.toBeChecked();
+  save();
+  expect(await screen.findByRole("alert")).toHaveTextContent("confirm who may review it");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("lost photo report acknowledgment retries the original binding without uploading or withdrawing again", async () => {
+  // Jest 27's jsdom has no crypto global, so stub the whole object PrivatePracticeFile digests with.
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  Object.defineProperty(globalThis, "crypto", { configurable: true,
+    value: { subtle: { digest: async () => new Uint8Array(32).buffer } } });
+  try {
+    const consent = "b".repeat(64);
+    const withMedia = { ...practice, private_media_enabled: true,
+      items: practice.items.map(item => ({ ...item, version: item.text_version })) };
+    api.get.mockImplementation(async path => ({ data: path.endsWith("/media-reviewer") ?
+      { reviewer_id: "trainer-1", reviewer_name: "Dana", policy_version: "practice-media-v1", purpose: "private_practice_review" } :
+      withMedia }));
+    api.put.mockResolvedValue({ status: 204 });
+    const reports = [];
+    api.post.mockImplementation(async (path, body) => {
+      if (path.endsWith("/media-consents")) return { data: { consent_id: consent } };
+      reports.push(body);
+      if (reports.length === 1) throw Error("reply lost after commit");
+      return { data: { id: "original-report" } };
+    });
+    await open(); logFirst();
+    const file = new File(["synthetic"], "practice.png", { type: "image/png" });
+    file.arrayBuffer = async () => new Uint8Array(file.size).buffer;
+    fireEvent.change(await screen.findByLabelText("Choose a PNG up to 1 MiB"), { target: { files: [file] } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /share this photo with Dana/ }));
+    save();
+    await screen.findByText(/couldn't confirm this was saved/i);
+    save();
+    await screen.findByText("Practice logged.");
+    expect(reports).toHaveLength(2);
+    expect(reports[1]).toEqual(reports[0]);
+    expect(reports[1].evidence).toEqual({ consent_id: consent });
+    expect(api.put).toHaveBeenCalledTimes(1);
+    expect(api.post.mock.calls.filter(([url]) => url.endsWith("/media-consents"))).toHaveLength(1);
+    expect(api.delete).not.toHaveBeenCalled();
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, "crypto", descriptor);
+    else delete globalThis.crypto;
+  }
+});
+
+test("a photo report refused with 404 says where an outstanding photo consent can be withdrawn", async () => {
+  // Jest 27's jsdom has no crypto global, so stub the whole object PrivatePracticeFile digests with.
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  Object.defineProperty(globalThis, "crypto", { configurable: true,
+    value: { subtle: { digest: async () => new Uint8Array(32).buffer } } });
+  try {
+    const withMedia = { ...practice, private_media_enabled: true,
+      items: practice.items.map(item => ({ ...item, version: item.text_version })) };
+    api.get.mockImplementation(async path => ({ data: path.endsWith("/media-reviewer") ?
+      { reviewer_id: "trainer-1", reviewer_name: "Dana", policy_version: "practice-media-v1", purpose: "private_practice_review" } :
+      withMedia }));
+    api.put.mockResolvedValue({ status: 204 });
+    api.post.mockImplementation(path => (path.endsWith("/media-consents")
+      ? Promise.resolve({ data: { consent_id: "c".repeat(64) } })
+      : Promise.reject({ response: { status: 404, data: { detail: "Not found" } } })));
+    await open(); logFirst();
+    const file = new File(["synthetic"], "practice.png", { type: "image/png" });
+    file.arrayBuffer = async () => new Uint8Array(file.size).buffer;
+    fireEvent.change(await screen.findByLabelText("Choose a PNG up to 1 MiB"), { target: { files: [file] } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /share this photo with Dana/ }));
+    save();
+    expect(await screen.findByText(/Private review is unavailable/))
+      .toHaveTextContent("reopen My lessons or Settings → Your data");
+    expect(api.delete).not.toHaveBeenCalled();
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, "crypto", descriptor);
+    else delete globalThis.crypto;
+  }
+});
+
+test("a report shows the words it was made against where the server sends them, before its photo control", async () => {
+  const row = (extra) => ({ ...report, response: null, ...extra });
+  api.get.mockResolvedValue({ data: { ...practice, private_media_enabled: true, self_reports: [
+    row({ id: "reworded", item_text_at_report: " Two-point, 3 x 1 minute. " }),
+    row({ id: "archived", item_id: "gone", item_changed_since: false, item_text_at_report: "Walk on a long rein" }),
+    row({ id: "no-words" }),
+    row({ id: "same", item_changed_since: false }),
+    row({ id: "not-text", item_changed_since: false, item_text_at_report: { text: "Walk" } }),
+    row({ id: "blank", item_changed_since: false, item_text_at_report: "   " }),
+  ] } });
+  await open();
+  const note = (id) => screen.queryByTestId(`practice-report-item-note-${id}`);
+  expect(note("reworded").textContent).toBe("The item has changed since this report. When this was reported, the item read: “Two-point, 3 x 1 minute.”");
+  expect(note("archived").textContent).toBe("When this was reported, the item read: “Walk on a long rein”");
+  expect(note("no-words").textContent).toBe("The item has changed since this report.");
+  ["same", "not-text", "blank"].forEach((id) => expect(note(id)).toBeNull());
+  expect(note("reworded")).toHaveClass("text-equine-inkMuted");
+  // An archived item's report sits under the earlier heading, where no item text is shown at all.
+  expect(screen.getByText("Reports on items no longer on the list").nextElementSibling).toContainElement(note("archived"));
+  // The words come before the photo control they give context to.
+  const control = within(screen.getByTestId("practice-report-reworded")).getByText("Private attachment");
+  expect(note("reworded").compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });

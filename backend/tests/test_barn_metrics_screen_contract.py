@@ -23,6 +23,7 @@ BARN = "barn-m"
 COACHING = "trainer.coaching_time"
 TURNOUT = "facility.turnout_intervals"
 SETUP = "adoption.barn_setup_progress"
+CAPACITY = "facility.capacity_snapshot"
 EMPTY = {"value": None, "missing": "no_telemetry"}
 
 
@@ -61,13 +62,24 @@ async def world(db):
          "move_history": [move("planned", "active", ago(days=2, hours=3), ["h1"]), move("active", "complete", ago(days=2), ["h1"])]},
         {"id": "b2", "barn_id": BARN, "data": {"pasture": "South", "status": "active"}, "horse_ids": ["h2"],
          "move_history": [move("planned", "active", ago(hours=1), ["h2"])]}])
+    # FF-37-R003: places with and without a capacity, a live stay, a hold and an ended stay.
+    await db.facility_locations.insert_many([
+        {"id": "loc-a1", "barn_id": BARN, "name": "A1", "name_key": "a1", "kind": "stall", "capacity": 1, "status": "active", "live": True},
+        {"id": "loc-a2", "barn_id": BARN, "name": "A2", "name_key": "a2", "kind": "stall", "capacity": 1, "status": "active", "live": True},
+        {"id": "loc-p1", "barn_id": BARN, "name": "Back Paddock", "name_key": "back paddock", "kind": "paddock", "capacity": None,
+         "status": "active", "live": True}])
+    await db.stall_assignments.insert_many([
+        {"id": "sa1", "barn_id": BARN, "data": {"stall_id": "A1", "horse_id": "h1", "horse_name": "Halo", "status": "occupied", "location_id": "loc-a1"}},
+        {"id": "sa2", "barn_id": BARN, "data": {"stall_id": "A2", "horse_id": "h2", "horse_name": "Mercury", "status": "hold", "location_id": "loc-a2"}},
+        {"id": "sa3", "barn_id": BARN, "archived_at": ago(days=1), "ended_reason": "Moved",
+         "data": {"stall_id": "Back Paddock", "horse_name": "Comet", "status": "occupied", "location_id": "loc-p1"}}])
 
 
 @pytest.fixture
 def on_mongo(mongo_url, _require_mongo, monkeypatch):
     from motor.motor_asyncio import AsyncIOMotorClient
     monkeypatch.setenv("COMMS_FEATURES", "report_metrics")
-    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans,locations")
 
     def run(scenario, seed=True):
         async def go():
@@ -99,14 +111,15 @@ def test_the_screens_fixture_is_what_the_routes_return(on_mongo):
         listed = await api.get("/api/analytics/metrics")
         assert listed.status_code == 200, listed.text
         captured["listed"] = listed.json()
-        assert sorted(m["id"] for m in captured["listed"]["metrics"]) == sorted([COACHING, TURNOUT, SETUP])
-        for name, metric in (("coaching", COACHING), ("turnout", TURNOUT), ("setup", SETUP)):
+        assert sorted(m["id"] for m in captured["listed"]["metrics"]) == sorted([COACHING, TURNOUT, SETUP, CAPACITY])
+        for name, metric in (("coaching", COACHING), ("turnout", TURNOUT), ("setup", SETUP), ("capacity", CAPACITY)):
             response = await api.get(f"/api/analytics/metrics/{metric}")
             assert response.status_code == 200, response.text
             captured[name] = response.json()
 
     async def empty(db, api, acting):
-        for name, metric in (("coaching_empty", COACHING), ("turnout_empty", TURNOUT), ("setup_empty", SETUP)):
+        for name, metric in (("coaching_empty", COACHING), ("turnout_empty", TURNOUT), ("setup_empty", SETUP),
+                             ("capacity_empty", CAPACITY)):
             captured[name] = (await api.get(f"/api/analytics/metrics/{metric}")).json()
     on_mongo(filled)
     on_mongo(empty, seed=False)
@@ -163,7 +176,7 @@ def test_with_the_switch_off_there_is_nothing_to_list_or_read(on_mongo, monkeypa
         monkeypatch.delenv("COMMS_FEATURES")
         monkeypatch.delenv("FACILITY_FEATURES")
         assert (await api.get("/api/analytics/metrics")).json()["metrics"] == []
-        for metric in (SETUP, COACHING, TURNOUT):
+        for metric in (SETUP, COACHING, TURNOUT, CAPACITY):
             assert (await api.get(f"/api/analytics/metrics/{metric}")).status_code == 404
     on_mongo(scenario)
 
@@ -425,4 +438,24 @@ def test_a_trainer_who_moved_barns_keeps_their_hours_not_a_name(on_mongo):
         coaching = (await api.get(f"/api/analytics/metrics/{COACHING}")).json()
         assert coaching["names"] == {"sam": "Sam Rivers", "guest": "Works Here"}
         assert coaching["booked_lesson_minutes"]["moved"]["value"] == 30
+    on_mongo(scenario)
+
+
+def test_capacity_needs_the_location_dictionary_too(on_mongo, monkeypatch):
+    async def scenario(db, api, acting):
+        monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
+        listed = (await api.get("/api/analytics/metrics")).json()["metrics"]
+        assert sorted(m["id"] for m in listed) == sorted([SETUP, COACHING, TURNOUT])
+        assert (await api.get(f"/api/analytics/metrics/{CAPACITY}")).status_code == 404
+    on_mongo(scenario)
+
+
+def test_capacity_counts_live_stays_and_says_what_it_cannot_total(on_mongo):
+    async def scenario(db, api, acting):
+        capacity = (await api.get(f"/api/analytics/metrics/{CAPACITY}")).json()
+        assert capacity["usable_capacity"] == {"paddock": EMPTY, "stall": {"value": 2, "fact_kind": "recorded"}}
+        assert capacity["occupied"]["stall"]["value"] == 1 and capacity["held"]["stall"]["value"] == 1
+        assert capacity["occupied"]["paddock"]["value"] == 0           # the ended stay is history
+        assert capacity["occupancy_rate"] == {"paddock": EMPTY, "stall": {"value": 1.0, "fact_kind": "recorded"}}
+        assert capacity["time_zone"] == "America/Chicago"
     on_mongo(scenario)

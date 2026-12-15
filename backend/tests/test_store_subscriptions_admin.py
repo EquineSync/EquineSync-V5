@@ -33,6 +33,16 @@ from routes.admin_billing import _public_sub  # noqa: E402
 from test_admin_portal_dunning import _FakeDB as _PortalDB, _client as _portal_client  # noqa: E402
 from test_equinesync_admin_console import PLATFORM, _RichDB  # noqa: E402
 from test_refund_void_credit_authority import _admin_actions_client, _payment_row, _sub_row  # noqa: E402
+from audit_test_support import fake_audit_store  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _acknowledging_audit_store(monkeypatch):
+    """D-08a: the portal roster, detail and dunning reads are fail-closed (their access row is
+    acknowledged before the page is answered), so the fake app gets an in-memory acknowledging
+    audit store; the read is refused with 503 otherwise."""
+    return fake_audit_store(monkeypatch)
+
 
 RAW_ORIGINAL = "2000000123456789"
 BILLING_ADMIN = {"id": "u-billing", "role": "admin", "platform_role": "billing_admin", "_privileged_session": proven_verdict(), "email": "b@x.test"}

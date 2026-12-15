@@ -204,6 +204,12 @@ async def people(db, user: Dict[str, Any], barn_id: str) -> Dict[str, Any]:
     (a guardian's stop-contact, no guardian left) are shown at review instead, per audience. Not size-bound: naming people
     is how a sender narrows an audience too large to review. Names are for the sender only."""
     clients = await _reachable(db, user, barn_id)
+    # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): someone who has blocked the sender isn't offered, as a
+    # client who isn't one is not, so the list and the review agree and neither says why.
+    from core import contact_blocks
+    blocked = set(await contact_blocks.blocked_among(db, barn_id=barn_id, sender_id=str(user.get("id")),
+                                                     recipient_ids=clients))
+    clients = [uid for uid in clients if uid not in blocked]
     staff = await current_staff(db, barn_id)
     wanted = sorted(set(clients) | set(staff))
     names = {row["id"]: row.get("full_name") or "" for row in await db.users.find(
@@ -256,6 +262,24 @@ async def compute(db, user: Dict[str, Any], barn_id: str, criteria: Any) -> Dict
     else:
         chosen, not_eligible = list(eligible), []
     resolved = await minors.resolve_minor_recipients(db, barn_id=barn_id, user_ids=chosen)
+    # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): someone who has blocked the sender leaves the audience at
+    # review, at send and when an interrupted send is finished. Taken out before the minor rules run, a blocker reads
+    # as a client who isn't in the audience (named: not eligible), and a guardian who blocked reads as a guardian who
+    # no longer stands, so the review's counts never say why.
+    from core import contact_blocks
+    blocked = set(await contact_blocks.blocked_among(
+        db, barn_id=barn_id, sender_id=str(user.get("id")),
+        recipient_ids=[*chosen, *(g for r in resolved for g in (r.get("guardian_user_ids") or []))]))
+    if blocked:
+        if criteria["kind"] == KIND_NAMED:
+            not_eligible = [uid for uid in criteria["user_ids"] if uid in blocked or uid in set(not_eligible)]
+        chosen = [uid for uid in chosen if uid not in blocked]
+        # A minor who blocked leaves the list whole, as one who isn't a client would (and as a minor a guardian's
+        # stop-contact request holds out does, below): HLF-115 withholds a guardian for the minors on the list, so
+        # one withheld only for this minor is reached again for another ward. Keeping it withheld would drop that
+        # ward too, and tell the sender a blocker from someone who isn't a client.
+        resolved = [{**r, "guardian_user_ids": [g for g in (r.get("guardian_user_ids") or []) if g not in blocked]}
+                    for r in resolved if str(r.get("user_id")) not in blocked]
     violations = await restrictions.find_violations(db, actor_user=user, resolved=resolved)
     restricted_students = {str(v.get("student_profile_id")) for v in violations}
     restricted_ids = {str(r.get("user_id")) for r in resolved

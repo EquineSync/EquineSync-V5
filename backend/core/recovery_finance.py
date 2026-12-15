@@ -56,8 +56,15 @@ async def authorize(db, user, context):
     if adapter in {'lesson_action', 'lesson_completion', 'training_action'}:
         require_permission(user, 'training:write')
         collection = 'lessons' if adapter in {'lesson_action','lesson_completion'} else 'training'
-        if not record or not await db[collection].find_one(barn_filter(user, {'id': record}), {'_id': 0, 'id': 1}):
+        from core import lesson_reach  # call time: harnesses stub core modules
+        found = await db[collection].find_one(barn_filter(user, {'id': record}),
+                                              {'_id': 0, 'id': 1, **{field: 1 for field in lesson_reach.HORSE_FIELDS}}) if record else None
+        if not found:
             reject('The lesson or training session is unavailable.', 404)
+        # #1780: the delegator's reach too, for every horse the lesson or session names: its source, command, receipt
+        # and private draft. A horse a substitution would add is asked in the command's preflight
+        # (core/lesson_substitution_guard.py), for a lesson and a training session alike.
+        await lesson_reach.require(db, user, found)
         if adapter == 'lesson_completion':
             if subject != record:
                 reject('This completion belongs to its exact lesson.', 409)

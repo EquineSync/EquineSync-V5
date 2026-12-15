@@ -26,6 +26,7 @@ from core import launch_migrations
 from pymongo.errors import DuplicateKeyError
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core import health_module_fence as health_fence
+from core import module_reach
 from core import barn_scope, billing_access, facility_locations, invoice_aging, payroll_rules, tack_loans, turnout_plans
 from core.training_projection import owner_plan_summary, owner_ride_summary, owner_show_summary, owner_training_summary
 from storage import build_key, get_provider, validate_upload
@@ -2196,6 +2197,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         financial_automation = module_key == automation_access.MODULE and automation_access.require_write(user, body.data)
         data = await _normalize_staff_identity_data(db, user, module_key, body.data, creating=True)
+        from core.delegation import ReachUnchecked
         from core.quick_add_commands import refusal_writes_nothing
         async with refusal_writes_nothing():  # it only reads, so a Quick Add claim isn't left held
             data = await _normalize_training_plan_identity_data(db, user, module_key, data, creating=True)
@@ -2205,11 +2207,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == "handoff-reports":
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data))
         _validate_record(mod, data)
-        async with refusal_writes_nothing():  # a pure check, so a Quick Add claim isn't left held
+        # A pure check, so a Quick Add claim isn't left held; nor by the reach check's 503, raised by a read before any write.
+        async with refusal_writes_nothing(also=(ReachUnchecked,)):
             _check_medication_log_status(module_key, body.data)
             _check_medication_log_horse_name(module_key, body.data)
             _require_finite_numbers(mod, data)
             await health_fence.check_new(db, user, mod["collection"], barn_id, data)
+            # #1780: the delegator's reach too, for every horse the new record may be about
+            await module_reach.require_reach(db, user, mod, barn_id, {"data": data})
             await _meet_the_dose_hold(db, user, barn_id, module_key, data)   # writes no record when it refuses
         # FF-18-R004 (turnout_plans): deciding turnout and living locations needs plan authority.
         await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, data)
@@ -2294,6 +2299,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         _require_finite_numbers(mod, body.data)
         if fence:
             fence.check_change(existing.get("data") or {}, data)
+        # #1780: the delegator's reach too, for every horse the record may be about, before the change and after it
+        await module_reach.require_reach(db, user, mod, existing["barn_id"], {**existing, "data": data}, before=existing)
         await turnout_plans.check(db, user, existing["barn_id"], module_key, data, previous=existing.get("data") or {})
         now = _now_iso()
         dose_fields = _dose_correction(module_key, existing, data, user, body.reason, now=now)
@@ -2452,6 +2459,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         expected = _expected_record_version(module_key, request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
+        # #1780: the delegator's reach too, for every horse the record may be about
+        await module_reach.require_reach(db, user, mod, existing["barn_id"], existing)
         from core import clinical_corrections
         if module_key in clinical_corrections.MODULES and clinical_corrections.enabled():
             # FF-06-R008-A: archiving takes a case or a document out of use, so the same people as a correction.
@@ -3866,7 +3875,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             financial = _financial_report_summary(await invoice_report_rows(db, user, raw[:_REPORT_LIMIT]),
                 _expense_report_rows(expenses[:_REPORT_LIMIT]), as_of=as_of,
                 truncated=len(raw)>_REPORT_LIMIT or len(expenses)>_REPORT_LIMIT)
-        stall_rows = await db.stall_assignments.find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
+        # FF-37-R003: an ended assignment (archived_at set when it is ended) is history, not occupancy.
+        stall_rows = await db.stall_assignments.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).to_list(500)
         health_due = await db.health_reminders.count_documents(await health_fence.scoped(
             db, user, "health_reminders", {"barn_id": barn_id, "data.status": {"$in": ["due", "expired"]}}, barn_id))
         occupied = sum(1 for s in stall_rows if (s.get("data") or {}).get("status") == "occupied")
@@ -4015,15 +4025,21 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             _require_finite_numbers(mod, body.data)
             allowed = {field["key"] for field in mod["fields"]}
             if set(body.data) - allowed: raise HTTPException(422, "This setup editor cannot change those fields.")
+            # #1780: the delegator's reach, for every horse the row names, before the receipt is claimed
+            await module_reach.require_reach(db, user, mod, user.get("barn_id") or DEFAULT_BARN_ID, {"data": body.data})
             if module_key == "stall-map" and facility_locations.enabled():
                 await facility_locations.check_assignment(db, user.get("barn_id") or DEFAULT_BARN_ID, body.data)
             # Refused before the setup editor claims its receipt.
             await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, body.data)
         return check
 
+    from core.delegation import ReachUnchecked
     for module_key in ("stall-map", "pasture-schedule", "supply-inventory", "equipment"):
+        # The create checks the reach again before any write, so its refusal, or a store that cannot answer it, then
+        # releases the claim.
         commands.register_command(router, db=db, get_current_user=get_current_user, action=module_key, model=FeatureRecordIn,
-                                  execute=commands.legacy_execute(create_record, extra={"module_key": module_key}), preflight=setup_module_preflight(module_key))
+                                  execute=commands.legacy_execute(create_record, extra={"module_key": module_key}), preflight=setup_module_preflight(module_key),
+                                  refused_before_write=(ReachUnchecked, module_reach.ReachRefused))
 
     async def location_share_source(user):
         return await db[BACKLOG_LOCATION_SHARE_COLLECTION].find_one({"barn_id": user.get("barn_id") or DEFAULT_BARN_ID}, {"_id": 0})

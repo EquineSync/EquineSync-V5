@@ -46,6 +46,7 @@ from core.barn_platform_fee import FEE_STATUS_COLLECTED, FEE_STATUS_PENDING
 from core import connect_webhook_ledger as ledger
 from core import financial_evidence as fe
 from core import checkout_settle
+from core import finance_features
 from core import invoice_financial_commands as financial_commands
 from core import provider_kyc as kyc
 from core import provider_payouts as payouts
@@ -98,6 +99,33 @@ def _operator_claim_eligible(invoice, claim, session_id):
     return (invoice.get("financial_command") == claim and claim.get("state") == "provider_pending"
             and invoice.get("settlement_status") != "returned"
             and invoice.get("last_expired_checkout_session_id") != session_id)
+
+
+def expiry_applies(existing: Optional[Dict[str, Any]], obj: Dict[str, Any]) -> bool:
+    """Whether Stripe's unpaid expiry of the session `obj` releases this barn invoice: the webhook's rule for
+    `checkout.session.expired`, which the checkout release step (FF-33-R001 PR 5) applies to a session read fresh."""
+    return bool(existing and not program_bound(existing) and existing.get("status") in {"open", "overdue"}
+                and financial_commands.webhook_matches(existing, obj, expired=True)
+                and obj.get("status") == "expired" and obj.get("payment_status") == "unpaid")
+
+
+def expiry_already_applied(existing: Optional[Dict[str, Any]], obj: Dict[str, Any]) -> bool:
+    """Whether this barn invoice already records the unpaid expiry of the session `obj` and holds nothing of that
+    session: that expiry was applied (by the checkout release step, FF-33-R001 PR 5, or by an earlier delivery of it),
+    and this delivery finds nothing to do (the first and second reviews of PR 5). It does not say which applied it; the
+    provider webhook's answer to the same case reads the same. The webhook asks it only with
+    FINANCE_FEATURES=checkout_lookup on, the release's switch; with it off its answers are unchanged."""
+    return bool(existing and obj.get("id") and not program_bound(existing)
+                and obj.get("status") == "expired" and obj.get("payment_status") == "unpaid"
+                and existing.get("last_expired_checkout_session_id") == obj["id"]
+                and existing.get("stripe_checkout_session_id") != obj["id"]
+                and (existing.get("financial_command") or {}).get("session_id") != obj["id"])
+
+
+def expiry_fields(obj: Dict[str, Any]) -> Dict[str, Any]:
+    """What an expiry writes on the invoice, before its claim is released (the webhook's own fields)."""
+    return {"stripe_checkout_session_id": None, "stripe_payment_intent_id": None, "settlement_status": None,
+            "payment_attempt_status": "expired", "last_expired_checkout_session_id": obj.get("id")}
 
 
 async def _finish_paid_claim(db, invoice, session, outcome):
@@ -393,19 +421,22 @@ def build_router(*, db) -> APIRouter:
             elif event_type == "checkout.session.expired":
                 invoice_id = (obj.get("metadata") or {}).get("equinesync_invoice_id")
                 existing = await db.invoices.find_one({"id": invoice_id}, {"_id": 0}) if invoice_id else None
-                if (existing and not program_bound(existing) and existing.get("status") in {"open", "overdue"}
-                        and financial_commands.webhook_matches(existing, obj, expired=True)
-                        and obj.get("status") == "expired" and obj.get("payment_status") == "unpaid"):
-                    changed = await db.invoices.update_one(financial_commands.webhook_scope(existing), {"$set": {
-                        "stripe_checkout_session_id": None, "stripe_payment_intent_id": None,
-                        "settlement_status": None, "payment_attempt_status": "expired",
-                        "last_expired_checkout_session_id": obj.get("id"),
-                    }})
+                if expiry_applies(existing, obj):
+                    changed = await db.invoices.update_one(financial_commands.webhook_scope(existing),
+                                                           {"$set": expiry_fields(obj)})
                     if changed.matched_count == 1:
                         await financial_commands.finish_webhook(db, existing, obj, state="expired")
                         outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
+                    elif (finance_features.enabled(finance_features.CHECKOUT_LOOKUP)
+                          and expiry_already_applied(await db.invoices.find_one({"id": invoice_id}, {"_id": 0}), obj)):
+                        # The release (or another delivery of this expiry) wrote it between this read and this write
+                        # (the second review of PR 5), as the provider webhook answers the same case.
+                        outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
                     else:
                         outcome, summary, resource_id = ledger.STATUS_FAILED, f"invoice_changed_during_expiry {invoice_id}", invoice_id
+                elif (finance_features.enabled(finance_features.CHECKOUT_LOOKUP)
+                      and expiry_already_applied(existing, obj)):
+                    outcome, summary, resource_id = ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
                 else:
                     outcome, summary, resource_id = ledger.STATUS_FAILED, f"invoice_expiry_requires_reconciliation {invoice_id}", invoice_id
 

@@ -6,6 +6,7 @@ import { useSearchParams } from "react-router-dom";
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, activeBarn, fmtDate } from "../../lib/api";
+import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import UserStatusBadge from "./UserStatusBadge";
@@ -67,7 +68,7 @@ function AdminUsersBody() {
       setNextCursor(data.next_cursor);
     } catch (e) {
       if(!current()||attempt!==generation.current)return;
-      setErr(e?.response?.data?.detail || "Failed to load users.");
+      setErr(adminReadError(e, "Failed to load users."));
     } finally {
       if(current()&&attempt===generation.current)setLoading(false);
     }
@@ -130,7 +131,7 @@ function AdminUsersBody() {
       setOpenUserId(re);
     } catch (e) {
       if(!current())return;
-      setErr(e?.response?.data?.detail || "Action failed.");
+      setErr(adminErrorText(e, "Action failed."));
     } finally {
       if(current())setBusyAction(null);
     }

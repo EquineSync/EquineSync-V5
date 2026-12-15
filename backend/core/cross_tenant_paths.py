@@ -198,6 +198,18 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "fields": "recipient directory allowlist; message rows by denylist",
      "purpose_recorded": "none",
      "standing": APPROVED_MANAGED_SHARING},
+    {"id": "current_contact_replies", "modules": ("core/current_contact_replies.py",),
+     "recipient": ("nobody outside the barn: the reply's sender learns only whether the reply may go out (the route's "
+                   "one refusal), or, when a read fails, that it couldn't be stored just now (503); never which grant, "
+                   "horse or barn decided it"),
+     "authority": ("as provider_horse_reads (FF-28-R008 PR 3, COMMS_FEATURES=current_contact_replies; lead ruling, "
+                   "#1701 comment 7666995650); provider_grants is read only to tell which of this barn's horses the "
+                   "sender stands on as a provider, and whether a provider they name holds a current grant on one of "
+                   "the sender's horses here"),
+     "fields": ("allowlist: one yes or no for the whole reply (no grant, horse or barn is returned or stored); of each "
+                "grant only its horse id and barn id are used, in memory"),
+     "purpose_recorded": "none",
+     "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_editors_payments_reminders", "modules": (
         "core/provider_editor_commands.py", "core/recovery_provider_editors.py",
         "routes/service_provider_payments.py", "routes/provider_care_reminders.py"),

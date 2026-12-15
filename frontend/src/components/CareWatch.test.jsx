@@ -59,3 +59,21 @@ test("a barn owner acknowledges missed care (C75); a groom given the capability 
   render(<CareWatch />);
   expect(await screen.findByTestId("care-miss-ack-m1")).toBeInTheDocument();
 });
+
+// FF-29-R005 section 2 (the lead, #1701 comment 7667143793): Today's manager pulse reads again once a miss is
+// acknowledged here, so it is told; a refused acknowledgment tells it nothing.
+test("an acknowledgment that is kept tells Today, and one that isn't tells it nothing", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  mockLoads();
+  const onAcknowledged = jest.fn();
+  mockCareExecute.mockResolvedValueOnce(null);
+  render(<CareWatch onAcknowledged={onAcknowledged} />);
+  await userEvent.click(await screen.findByTestId("care-miss-ack-m1"));
+  await userEvent.type(screen.getByTestId("care-miss-reason-m1"), "Short-staffed");
+  await userEvent.type(screen.getByTestId("care-miss-action-m1"), "Given at 21:00");
+  await userEvent.click(screen.getByTestId("care-miss-confirm-m1"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledTimes(1));
+  expect(onAcknowledged).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByTestId("care-miss-confirm-m1"));
+  await waitFor(() => expect(onAcknowledged).toHaveBeenCalledTimes(1));
+});

@@ -363,7 +363,8 @@ def test_cr8_monitoring_never_sends_the_assist_reason_reference_or_query():
     assert "Zoe" not in str(out)
     plain = {"request": {"url": "https://api.example/api/horses"},
              "exception": {"values": [{"stacktrace": {"frames": [{"module": "routes.horses", "vars": {"x": 1}}]}}]}}
-    assert monitoring._before_send(plain, {})["exception"]["values"][0]["stacktrace"]["frames"][0]["vars"] == {"x": 1}
+    kept = monitoring._before_send(plain, {})["exception"]["values"][0]["stacktrace"]["frames"]
+    assert kept == [{"module": "routes.horses"}]      # no request keeps variables, listed or not
 
     other = {"request": {"url": "https://api.example/api/horses", "query_string": "page=2", "headers": {}}}
-    assert monitoring._before_send_transaction(other, {})["request"]["query_string"] == "page=2"
+    assert monitoring._before_send_transaction(other, {})["request"]["query_string"] == "[Filtered]"

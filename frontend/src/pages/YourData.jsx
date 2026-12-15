@@ -6,6 +6,7 @@ import { useAuth } from "../context/AuthContext";
 import { api, tokens } from "../lib/api";
 import { isNativeShell } from "../lib/nativeShell";
 import { Card, PageHeader } from "../components/Primitives";
+import PracticePhotoConsents from "../components/PracticePhotoConsents";
 import SessionsCard from "../components/SessionsCard";
 
 // Founder, 12 Nov 2026: "Yes, downloads and account cancelation should be functional", and "No refund to be issues
@@ -213,6 +214,7 @@ export default function YourData() {
       <PageHeader eyebrow="Settings · Account" title="Your data" subtitle="Download your data, sign out everywhere, or delete your account." />
       <DownloadCard />
       <SessionsCard />
+      <PracticePhotoConsents />
       <DeleteCard />
     </div>
   );
