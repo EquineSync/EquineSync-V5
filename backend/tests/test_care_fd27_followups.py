@@ -616,3 +616,33 @@ def test_the_per_horse_task_timeline_is_404_for_a_removed_custodian(client, db):
     assert client.get("/api/horses/h_fenced/timeline", headers=h("mgr_removed")).status_code == 404
     assert client.get("/api/horses/h_open/timeline", headers=h("mgr_removed")).status_code == 200
     assert client.get("/api/horses/h_fenced/timeline", headers=h("mgr_other")).status_code == 200
+
+
+# The pulse fence's review (#1772; the lead on #2052, 15 Dec): the owner requests on a horse are a read of that horse, so
+# a custodian its owner removed lists none of them, as the pulse, the summary and GET /service-requests leave them out.
+OWNER_REQUESTS = "/api/horse-ledger/{}/owner-service-requests"
+
+
+def _owner_requests(db):
+    now = dashboard._now_utc().isoformat()
+    db.service_requests.insert_many([
+        {"id": f"or_{horse[2:]}", "barn_id": BARN, "horse_id": horse, "source": "owner_care_ledger", "status": "new",
+         "request_type": "question", "owner_user_id": "owner_former", "message": "Is he sound?", "created_at": now}
+        for horse in ("h_fenced", "h_open")])
+
+
+def test_a_removed_manager_lists_no_owner_request_on_the_horse_they_were_removed_from(client, db):
+    _owner_requests(db)
+    refused = client.get(OWNER_REQUESTS.format("h_fenced"), headers=h("mgr_removed"))
+    assert refused.status_code == 404, refused.text
+    assert "or_fenced" not in refused.text and "Is he sound" not in refused.text
+
+
+def test_the_owner_requests_list_is_as_before_for_a_manager_the_horse_does_not_fence(client, db):
+    _owner_requests(db)
+    other = client.get(OWNER_REQUESTS.format("h_fenced"), headers=h("mgr_other"))
+    assert other.status_code == 200, other.text
+    assert [row["id"] for row in other.json()["items"]] == ["or_fenced"]
+    elsewhere = client.get(OWNER_REQUESTS.format("h_open"), headers=h("mgr_removed"))
+    assert [row["id"] for row in elsewhere.json()["items"]] == ["or_open"]
+
