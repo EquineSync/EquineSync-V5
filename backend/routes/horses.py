@@ -260,7 +260,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
     async def _horse_response(row):
         if row is None:   # A concurrent removal can leave nothing to return after a profile edit.
             return None
-        return emergency_vet_record.for_horse_response(row)
+        return emergency_vet_record.for_horse_response(await emergency_vet_record.end_by_recorded_changes(db, row))
 
     async def _for_reader(user, rows):
         """FD-2026-10-02-43 item 7: staff and the horse's own people get the
@@ -344,7 +344,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if is_provider_user(user):
             grants = await provider_grants(db, user)
             rows = await list_collection("horses", {**grant_horse_filter(grants), **live})
-            return [provider_horse_view(h, grants) for h in await horse_photo.apply_list(db, user, rows)]  # FD-27 redactions, no barn access lists
+            return [provider_horse_view(await emergency_vet_record.end_by_recorded_changes(db, h), grants)
+                    for h in await horse_photo.apply_list(db, user, rows)]  # FD-27 redactions, no barn access lists
         # Read scope is the request's active barn (core.account_route_context.active_read_account: a named account
         # that is not it answers 404); writes remain legacy-scoped.
         rows = await list_collection("horses", await account_horse_read_filter(db, user, account_id=account_id, extra=dict(live)))
@@ -449,6 +450,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             h = await db.horses.find_one(grant_horse_filter(grants, horse_id), {"_id": 0})
             if not h:
                 raise HTTPException(404, "Horse not found")
+            h = await emergency_vet_record.end_by_recorded_changes(db, h)
             return provider_horse_view(await horse_photo.apply_single(db, user, h), grants)  # FD-27 redactions, no barn access lists
         # Scope is the request's active barn (core.account_route_context.active_read_account: a named account that is not it answers 404).
         h = await db.horses.find_one(await account_horse_read_filter(db, user, account_id=account_id, extra={"id": horse_id}), {"_id": 0})

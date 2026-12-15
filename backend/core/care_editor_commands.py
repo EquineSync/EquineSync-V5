@@ -96,6 +96,9 @@ def register_source(router, db, get_current_user, name):
         result = {'source_version': version}
         if review:
             from core.care_editor_review import project
+            if name == 'emergency' and snapshot.get('horse'):
+                from core.emergency_vet_record import end_by_recorded_changes
+                snapshot = {**snapshot, 'horse': await end_by_recorded_changes(db, snapshot['horse'])}
             result['review'] = project(snapshot, context)
         return result
     router.add_api_route('/editor-sources/' + adapter, read_source, methods=['GET'])

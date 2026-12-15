@@ -256,11 +256,17 @@ def test_an_older_instruction_with_a_same_owner_note_after_it_reads_as_ended(cli
     assert _instruction_on_every_read(client, world) == ENDED
 
 
-@pytest.mark.parametrize("stamp", ["none", "before-the-instruction"])
+@pytest.mark.parametrize("stamp", ["none-and-no-recorded-change", "unstamped-change-before-it", "before-the-instruction"])
 def test_an_older_instruction_with_no_ownership_stamp_after_it_stays_current(client, world, historical_note, stamp):
+    """Set by a current owner, with no stamp or recorded change of hands at or after it."""
     db, hid = world["db"], world["hid"]
-    if stamp == "none":
-        db.horses.update_one({"id": hid}, {"$unset": {"ownership_transfer_last_id": "", "ownership_transfer_last_at": ""}})
+    unstamp = {"$unset": {"ownership_transfer_last_id": "", "ownership_transfer_last_at": ""}}
+    if stamp == "none-and-no-recorded-change":
+        db.horses.update_one({"id": hid}, unstamp)
+        db.horse_transfers.delete_one({"id": historical_note["id"]})
+    elif stamp == "unstamped-change-before-it":
+        db.horses.update_one({"id": hid}, unstamp)
+        db.horse_transfers.update_one({"id": historical_note["id"]}, {"$set": {"created_at": "2023-12-31T00:00:00Z"}})
     else:
         db.horses.update_one({"id": hid}, {"$set": {"ownership_transfer_last_at": "2023-12-31T00:00:00Z"}})
         db.horse_transfers.update_one({"id": historical_note["id"]}, {"$set": {"created_at": "2023-12-31T00:00:00Z"}})
@@ -269,6 +275,27 @@ def test_an_older_instruction_with_no_ownership_stamp_after_it_stays_current(cli
         **{"card:" + r: current for r in ("owner", "mgr", "prov")},
         "detail:owner": 500, "detail:mgr": 500, "list:mgr": 500, "provider-list": 500, "provider-detail": 500,
         "review": True}
+
+
+@pytest.mark.parametrize("history", ["completed-note-after-it", "accepted-request-after-it", "undated-note",
+                                     "set-by-someone-no-longer-an-owner"])
+def test_an_unstamped_horses_older_instruction_ends_on_a_later_or_undated_change(client, world, historical_note, history):
+    """Management notes wrote no ownership stamp before #1083, so a horse sold then has none. On such a horse, an
+    instruction saved before ownership periods were recorded has ended when any recorded change of hands is dated at or
+    after it or cannot be dated, or when the person who set it can no longer write as the owner."""
+    db, hid = world["db"], world["hid"]
+    db.horses.update_one({"id": hid}, {"$unset": {"ownership_transfer_last_id": "", "ownership_transfer_last_at": ""}})
+    note = {"id": historical_note["id"]}
+    if history == "accepted-request-after-it":
+        db.horse_transfers.delete_one(note)
+        db.horse_transfer_requests.insert_one({"id": hid + "-request", "horse_id": hid, "status": "accepted",
+                                               "accepted_at": "2024-01-02T00:00:00Z"})
+    elif history == "undated-note":
+        db.horse_transfers.update_one(note, {"$set": {"created_at": "not a date"}})
+    elif history == "set-by-someone-no-longer-an-owner":
+        db.horse_transfers.delete_one(note)
+        db.horses.update_one({"id": hid}, {"$set": {"emergency_vet_authorization.updated_by_user_id": "previous-owner"}})
+    assert _instruction_on_every_read(client, world) == ENDED
 
 
 def test_return_to_an_earlier_owner_never_restores_their_old_instruction(client, world, historical_note):

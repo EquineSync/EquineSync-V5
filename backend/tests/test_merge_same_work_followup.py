@@ -353,6 +353,37 @@ def test_same_owner_merge_keeps_the_kept_vet_record_only_when_signed_after_the_c
         assert authorization_view(kept)["max_amount"] == 275
 
 
+@pytest.mark.parametrize("signed", ["before-the-other-sale", "after-the-other-sale"])
+def test_a_merge_that_keeps_its_own_newer_stamp_checks_the_other_profiles_sale(client, isolated_app_database, signed):
+    """The kept profile's stamp is newer, so the other profile's stays behind, but it names a different change of hands:
+    the kept instruction must also have been signed after that one."""
+    from core.emergency_vet_record import CHANGE, RECORD
+    from core.safeguarding import authorization_view
+
+    db = isolated_app_database
+    _seed(db)
+    kept_stamp = {"ownership_transfer_last_id": "kept-note", "ownership_transfer_last_at": "2026-11-20T12:00:00Z"}
+    # Signed on 1 Nov (carried through the kept profile's same-owner note of 20 Nov) or on 25 Nov.
+    signed_at, bound = (("2026-11-01T12:00:00Z", [None, None]) if signed == "before-the-other-sale"
+                        else ("2026-11-25T12:00:00Z", ["kept-note", "2026-11-20T12:00:00Z"]))
+    db.horses.update_one({"id": "h_main"}, {"$set": {
+        **kept_stamp, RECORD: {"owner_period": bound, "authorized": True, "max_amount": 275,
+                               "updated_by_user_id": "k21_owner", "updated_at": signed_at},
+        **({CHANGE: {"transfer_id": None, "at": None, "through_transfer": {
+            "transfer_id": "kept-note", "at": "2026-11-20T12:00:00Z"}}} if bound == [None, None] else {})}})
+    assert authorization_view(db.horses.find_one({"id": "h_main"}))["max_amount"] == 275
+    db.horses.update_one({"id": "h_dup"}, {"$set": {"ownership_transfer_last_id": "other-sale",
+                                                     "ownership_transfer_last_at": "2026-11-10T12:00:00Z"}})
+    assert _merged(client)["state"] == "completed"
+    kept = db.horses.find_one({"id": "h_main"})
+    assert (kept["ownership_transfer_last_id"], kept["ownership_transfer_last_at"]) == ("kept-note", "2026-11-20T12:00:00Z")
+    if signed == "before-the-other-sale":
+        assert authorization_view(kept).get("state") == "lapsed" and kept[RECORD] is None
+        assert kept[CHANGE]["ended_record"] is True and not authorization_view(kept).get("owner_change_confirmed")
+    else:
+        assert authorization_view(kept)["max_amount"] == 275
+
+
 def _duplicate_note(db, owner):
     note = {"id": "duplicate-note", "horse_id": "h_dup", "status": "completed", "created_at": SALE_AT,
             "from_owner_id": owner, "to_owner_id": owner, "from_owner_people": [owner]}

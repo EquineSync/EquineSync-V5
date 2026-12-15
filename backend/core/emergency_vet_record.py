@@ -51,6 +51,48 @@ def current_record(horse):
     return (row, False) if current else ({}, True)
 
 
+async def end_by_recorded_changes(db, horse, *, session=None):
+    """An instruction saved before ownership periods were recorded, on a horse with no ownership stamp (management notes
+    wrote no stamp before #1083), has ended when any recorded change of hands is dated at or after it or cannot be dated,
+    or when the person who set it can no longer write as its owner. Recorded history can end an instruction here, never
+    keep one: a horse with a stamp is decided by ``current_record`` alone."""
+    from pymongo.errors import PyMongoError
+    from core.ownership_period import HISTORY, HISTORY_CAP
+
+    row = horse.get(RECORD)
+    if not isinstance(row, dict) or not row or "owner_period" in row or not current_record(horse)[0]:
+        return horse
+    period = ownership_period(horse)
+    if period.get("transfer_id") or period.get("at"):
+        return horse
+    ended = {**horse, RECORD: None, CHANGE: {**period, "ended_record": True, "owner_change_confirmed": False}}
+    if not horse.get("id"):
+        return ended
+    written = _moment(row.get("updated_at"))
+    options = {"session": session} if session is not None else {}
+    try:
+        seen = 0
+        for collection, finished, date_field in HISTORY:
+            rows = await getattr(db, collection).find({"horse_id": horse["id"], "status": finished},
+                                                      {"_id": 0, date_field: 1}, **options).to_list(HISTORY_CAP - seen + 1)
+            seen += len(rows)
+            if seen > HISTORY_CAP:
+                return ended
+            for entry in rows:
+                at = _moment(entry.get(date_field))
+                if at is None or written is None or at >= written:
+                    return ended
+        setter = row.get("updated_by_user_id")
+        if setter:
+            from core.leasee_grants import may_write_as_owner
+            person = await db.users.find_one({"id": setter}, {"_id": 0}, **options)
+            if not person or not await may_write_as_owner(db, person, horse):
+                return ended
+    except PyMongoError:
+        return ended
+    return horse
+
+
 def through_transfer(horse, transfer_id, at):
     """Carry the existing care period through a recorded operation that did not change owners."""
     return {**ownership_period(horse), "through_transfer": {"transfer_id": transfer_id, "at": at}}
@@ -122,6 +164,7 @@ async def _owner_relation(db, first, second, *, session=None):
 
 async def transfer_updates_for(db, horse, next_owners, transfer_id, at, *, session=None):
     """Include these care fields in the same transaction as the ownership write."""
+    horse = await end_by_recorded_changes(db, horse, session=session)
     relation = await _owner_relation(db, horse, next_owners, session=session)
     if relation == "same":
         return {CHANGE: through_transfer(horse, transfer_id, at)}
@@ -150,10 +193,20 @@ async def _duplicate_history_keeps_record(db, kept, duplicate, active, transfer_
 
 
 async def merge_updates_for(db, kept, duplicate, stamp, *, owner_added, session):
-    """When the duplicate's stamp is carried, its own history must support the kept instruction."""
+    """When the duplicate's stamp is carried, its own history must support the kept instruction. When it is not carried
+    (the kept stamp is newer) but names a different change of hands, the kept instruction must be newer than that too."""
+    other_id, other_at = duplicate.get("ownership_transfer_last_id"), duplicate.get("ownership_transfer_last_at")
     if not stamp and not owner_added:
-        return {}
+        if not (other_id or other_at) or other_id == kept.get("ownership_transfer_last_id"):
+            return {}
+        kept = await end_by_recorded_changes(db, kept, session=session)
+        active, _ = current_record(kept)
+        written, other = _moment((active or {}).get("updated_at")), _moment(other_at)
+        if not active or (written and other and written > other):
+            return {}
+        return {RECORD: None, CHANGE: {**ownership_period(kept), "ended_record": True, "owner_change_confirmed": False}}
     transfer_id, at = stamp.get("ownership_transfer_last_id"), stamp.get("ownership_transfer_last_at")
+    kept = await end_by_recorded_changes(db, kept, session=session)
     active, lapsed = current_record(kept)
     if not stamp:
         # C99 copies the duplicate's owners onto an ownerless profile. A legacy grant
