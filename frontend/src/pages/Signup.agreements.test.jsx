@@ -280,17 +280,19 @@ test.each([
   expect(screen.getByTestId("signup-accept-terms")).toBeEnabled();
 });
 
-test("a sign-up that succeeds after an unconfirmed reload leaves nothing kept", async () => {
+test("a sign-up that succeeds after an unconfirmed reload leaves nothing kept and no warning on the next step", async () => {
   await refusedOnce();
   reload(null);
   await screen.findByTestId("signup-step-account");
-  api.post.mockResolvedValue({ data: { pending_verification: true } });
+  api.post.mockResolvedValue({ data: { token: "t", refresh_token: "r", user: { id: "u1", role: "horse_owner" } } });
   await typePasswordAndContinue();
   fireEvent.click(screen.getByTestId("signup-accept-terms"));
   fireEvent.click(screen.getByTestId("signup-accept-privacy"));
   createAccount();
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/auth/signup", expect.anything()));
-  await waitFor(() => expect(keptRaw()).toBeNull());
+  await waitFor(() => expect(screen.queryByTestId("signup-step-profile")).toBeNull());
+  expect(keptRaw()).toBeNull();
+  expect(screen.queryByTestId("signup-error")).toBeNull();
 });
 
 test("edits made after a refusal are kept for the reload", async () => {
