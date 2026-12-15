@@ -4,13 +4,11 @@ Rewritten 11 Nov 2026 with the page itself. The founder's direction that day:
 the landing page leads with the product and its features, states what the
 company stands for (the horse first, owners and barns reading the same record,
 the horse's story kept intact, built for real barn life), shows the product
-working, and tells the founder's story on its own page (held since 14 Nov; see
-below). Marketing copy is written against the build plan, on the assumption
+working, and tells the founder's story on its own page. Marketing copy is written against the build plan, on the assumption
 that everything in it is available.
 
-The founder's story is held (founder, 14 Nov 2026: "place founder story on hold
-until I can fully draft"). The page ships without it, and a test below keeps
-the page from linking to a story page that is not there.
+The founder's story was approved on 14 Dec 2026 and has its own page; a test
+below checks that the page exists and is linked.
 
 What stays guarded, as before: the horse ledger and horse passport are named;
 the sign-up boundary is stated exactly; no line claims a gated capability "is
@@ -25,6 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "frontend" / "src"
 LANDING = SRC / "pages" / "Landing.jsx"
+SITE_PAGES = SRC / "pages" / "SitePages.jsx"
+OUR_STORY = SRC / "pages" / "OurStory.jsx"
 SECTIONS = SRC / "components" / "landing" / "LandingSections.jsx"
 CONTENT = SRC / "lib" / "landingContent.js"
 APP = SRC / "App.js"
@@ -51,7 +51,7 @@ def _rendered(path: Path) -> str:
     return " ".join(re.sub(r"<[^>]*>", " ", raw.replace('{" "}', " ")).split())
 
 
-PUBLIC_PAGES = (LANDING, SECTIONS, CONTENT, ROLE_CONTENT, ROLE_SHOWCASE, ROLE_PAGE, ROLE_CAPTURES)
+PUBLIC_PAGES = (LANDING, SITE_PAGES, OUR_STORY, SECTIONS, CONTENT, ROLE_CONTENT, ROLE_SHOWCASE, ROLE_PAGE, ROLE_CAPTURES)
 
 
 def _public_copy() -> str:

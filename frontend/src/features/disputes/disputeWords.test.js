@@ -1,7 +1,8 @@
 // FF-27-R008: the words each dispute status and step shows, checked against the
 // steps backend/core/dispute_cases.py allows at each status.
 import {
-  isServed, nextStep, nextWords, payerActs, refusal, sentence, stageOf, statusOf, treatmentBlocked,
+  carries, isServed, liveRemedies, nextStep, nextWords, openerOf, payerActs, refusal, remediesOf, remedyName, remedyRecord,
+  remedyState, sentence, stageOf, statusOf, stepWords, treatmentBlocked,
 } from "./disputeWords";
 
 const row = (over = {}) => ({ id: "dsp_1", kind: "invoice_dispute", source: "provider_invoice", status: "submitted",
@@ -16,7 +17,12 @@ const NEXT = [
   [row({ status: "under_review" }), "provider", "Next: the provider, to respond to the case.", "Next: you, to respond to the case."],
   [row({ status: "under_review", responses: [{ text: "x" }] }), "provider",
     "Next: the provider, to propose an outcome, respond again, or ask for information.", "Next: you, to propose an outcome, respond again, or ask for information."],
-  [row({ status: "under_review", kind: "service_complaint" }), "provider", "Next: the provider, to respond to the complaint.", "Next: you, to respond to the complaint."],
+  [row({ status: "received", kind: "service_complaint" }), "provider",
+    "Next: the provider, to start the review, respond, offer a remedy, or ask for information.", "Next: you, to start the review, respond, offer a remedy, or ask for information."],
+  [row({ status: "under_review", kind: "service_complaint" }), "provider",
+    "Next: the provider, to respond to the complaint or offer a remedy.", "Next: you, to respond to the complaint or offer a remedy."],
+  [row({ status: "under_review", kind: "service_complaint", responses: [{ text: "x" }] }), "provider",
+    "Next: the provider, to offer a remedy, respond again, or ask for information.", "Next: you, to offer a remedy, respond again, or ask for information."],
   [row({ status: "under_review", outcome: { state: "proposed" } }), "payer",
     "Next: you, to accept the proposed outcome or appeal it.", "Next: the payer, to accept the proposed outcome or appeal it."],
   [row({ status: "under_review", outcome: { state: "accepted" }, treatment: { state: "awaiting_correction", kind: "refund" } }), "provider",
@@ -129,3 +135,122 @@ test.each([[undefined], [null], [""], ["   "], [404], [{ message: "Case not foun
   "sentence(%j) is empty: there are no words to end, and nothing is thrown", (words) => {
     expect(sentence(words)).toBe("");
   });
+
+// ---- remedies on a service complaint (FF-46-R010; core offer_remedy, decide_remedy, fulfil_remedy, confirm_remedy) ----
+
+const remedy = (state, over = {}) => ({ id: `rmd_${state}`, kind: "rework", detail: "I will come back", state, ...over });
+const complaint = (remedies, over = {}) => row({ kind: "service_complaint", status: "under_review", remedies, ...over });
+
+// [remedy states on the case, what it waits on, who is next, the payer's words, the provider's words]
+test.each([
+  [["offered"], "A remedy is offered", "Next: you, to accept or decline each remedy offered.", "Next: the payer, to accept or decline each remedy offered."],
+  [["accepted"], "An accepted remedy is still owed", "Next: the provider, to do what was accepted and record it.", "Next: you, to do what was accepted and record it."],
+  [["awaiting_confirmation"], "A remedy is waiting to be confirmed",
+    "Next: you, to confirm the remedy was done, or say it was not.", "Next: the payer, to confirm the remedy was done, or say it was not."],
+  [["accepted", "offered"], "A remedy is offered. An accepted remedy is still owed",
+    "Next: you, to accept or decline each remedy offered.", "Next: the payer, to accept or decline each remedy offered."],
+  [["awaiting_confirmation", "accepted"], "An accepted remedy is still owed. A remedy is waiting to be confirmed",
+    "Next: you, to confirm the remedy was done, or say it was not.", "Next: the payer, to confirm the remedy was done, or say it was not."],
+  [["fulfilled", "declined"], null, "Next: you, to close the complaint if it is settled.", "Next: the payer, to close the complaint if it is settled."],
+  [["done"], null, "Next: you, to close the complaint if it is settled.", "Next: the payer, to close the complaint if it is settled."],
+  [["declined", "released"], null, "Next: the provider, to offer another remedy, or respond.", "Next: you, to offer another remedy, or respond."],
+])("a complaint with remedies %j: what it waits on and who acts next", (states, stage, payerWords, providerWords) => {
+  const c = complaint(states.map((state) => remedy(state)));
+  expect(stageOf(c)).toBe(stage);
+  expect(nextWords(c, "payer")).toBe(payerWords);
+  expect(nextWords(c, "provider")).toBe(providerWords);
+});
+
+test("a shared view of a complaint carries no remedies, so it does not say who acts next", () => {
+  const c = complaint(undefined, { details_withheld: true });
+  expect(nextWords(c, "reader")).toBe("Remedies are withheld from this view, so it can't say who acts next.");
+  expect(stageOf(c)).toBeNull();
+});
+
+test("on a visit complaint the one who decides a remedy is the horse's owner", () => {
+  const c = complaint([remedy("offered")], { source: "provider_visit", invoice_id: null });
+  expect(openerOf(c)).toBe("the horse's owner");
+  expect(nextWords(c, "provider")).toBe("Next: the horse's owner, to accept or decline each remedy offered.");
+});
+
+test("every state the server gives a remedy has words, and each is told from the others", () => {
+  const states = ["offered", "accepted", "awaiting_confirmation", "fulfilled", "done", "declined", "released", "withdrawn"];
+  const words = states.map((state) => remedyState(remedy(state)));
+  expect(words).toEqual(["Offered, not decided yet", "Accepted, not recorded as done yet", "Recorded as done, not confirmed yet",
+    "Confirmed as done", "Accepted", "Declined", "Released, no longer owed", "Ended when the case was withdrawn"]);
+  // A refund is settled by the billing record; the client is never asked to confirm it.
+  expect(remedyState(remedy("fulfilled", { kind: "financial_correction", method: "refund" }))).toBe("Checked against the provider's billing record");
+  expect(liveRemedies(complaint(states.map((state) => remedy(state)))).map((r) => r.state)).toEqual(["offered", "accepted", "awaiting_confirmation"]);
+});
+
+test("a remedy is named by what it is, a credit or a refund with its amount", () => {
+  expect(remedyName(remedy("offered"))).toBe("Rework");
+  expect(remedyName(remedy("offered", { kind: "apology" }))).toBe("Apology");
+  expect(remedyName(remedy("offered", { kind: "financial_correction", method: "credit", amount: 10 }))).toBe("Credit · $10.00");
+  expect(remedyName(remedy("offered", { kind: "financial_correction", method: "refund", amount: 20.5 }))).toBe("Refund · $20.50");
+});
+
+test("a record the client said was not done is an earlier round, not what was done", () => {
+  const first = { fulfilled_at: "2026-12-03T10:00:00Z", note: "Credit on the next invoice" };
+  expect(remedyRecord(remedy("accepted"))).toBeNull();
+  expect(remedyRecord(remedy("awaiting_confirmation", first))).toMatchObject(first);
+  expect(remedyRecord(remedy("accepted", { ...first, history: [{ ...first, reason: "No credit shows" }] }))).toBeNull();
+  const second = { fulfilled_at: "2026-12-05T10:00:00Z", note: "Credit applied today" };
+  expect(remedyRecord(remedy("awaiting_confirmation", { ...second, history: [{ ...first, reason: "No credit shows" }] }))).toMatchObject(second);
+});
+
+test("rows that are not remedies are left out, and a case with none has none", () => {
+  expect(remediesOf(row())).toEqual([]);
+  expect(remediesOf(complaint([null, "x", { kind: "rework" }, remedy("offered")]))).toEqual([remedy("offered")]);
+});
+
+test.each(["remedy_offered", "remedy_accepted", "remedy_declined", "remedy_released", "remedy_recorded", "remedy_fulfilled",
+  "remedy_confirmed", "remedy_disputed"])("the recorded step %s has its own words", (step) => {
+  expect(stepWords(step)).not.toBe(step.replace(/_/g, " "));
+});
+
+// What a resend checks (DisputeCaseView run): the id is kept until the case shown carries what was sent with it.
+test.each([
+  ["evidence", { evidence: [{ by: "owner-1", note: "Photo", request_id: "r-1" }] }],
+  ["a response", { responses: [{ by: "prov-1", text: "I will look", request_id: "r-1" }] }],
+  ["an offered remedy", { remedies: [{ id: "rmd_1", state: "declined", request_id: "r-1" }] }],
+  ["a remedy's record", { remedies: [{ id: "rmd_1", state: "awaiting_confirmation", fulfil_request_id: "r-1" }] }],
+  ["a record the client said was not done, replaced since", { remedies: [{ id: "rmd_1", state: "awaiting_confirmation",
+    fulfil_request_id: "r-2", history: [{ fulfil_request_id: "r-1", reason: "No credit shows" }] }] }],
+])("the case carries the request id of %s", (_, over) => {
+  const shown = row({ kind: "service_complaint", ...over });
+  expect(carries(shown, "r-1")).toBe(true);
+  expect(carries(shown, "r-9")).toBe(false);
+  expect(carries(shown, undefined)).toBe(false);   // nothing sent yet: items stored without an id are not it
+});
+
+test("a case with none of those fields carries nothing", () => {
+  expect(carries(row({ responses: undefined }), "r-1")).toBe(false);
+  expect(carries(null, "r-1")).toBe(false);
+});
+
+// A step these screens or the server can't take is not named as the next one (Remedies.jsx says the same inside).
+test.each([
+  ["a credit offered on a voided invoice", [{ id: "r1", kind: "financial_correction", method: "credit", state: "offered" }], "void", "Next: the payer, to decline the remedy offered, which can't be accepted now."],
+  ["that credit and an apology, both offered", [{ id: "r1", kind: "financial_correction", method: "credit", state: "offered" }, { id: "r2", kind: "apology", state: "offered" }], "void", "Next: the payer, to accept or decline each remedy offered."],
+  ["an accepted refund", [{ id: "r1", kind: "financial_correction", method: "refund", state: "accepted" }], "paid", "Next: the payer, to release the accepted remedy, which can't be recorded on these screens."],
+  ["an accepted credit on a voided invoice", [{ id: "r1", kind: "financial_correction", method: "credit", state: "accepted" }], "void", "Next: the payer, to release the accepted remedy, which can't be recorded on these screens."],
+  ["an accepted credit on an open invoice", [{ id: "r1", kind: "financial_correction", method: "credit", state: "accepted" }], "open", "Next: you, to do what was accepted and record it."],
+  ["an accepted credit whose invoice is not known here", [{ id: "r1", kind: "financial_correction", method: "credit", state: "accepted" }], undefined, "Next: you, to do what was accepted and record it."],
+  ["a refund and a rework, both accepted", [{ id: "r1", kind: "financial_correction", method: "refund", state: "accepted" }, { id: "r2", kind: "rework", state: "accepted" }], "paid", "Next: you, to do what was accepted and record it."],
+  ["a recorded credit on a voided invoice", [{ id: "r1", kind: "financial_correction", method: "credit", state: "awaiting_confirmation" }], "void", "Next: the payer, to release the remedy, which can't be confirmed now, or say it was not done."],
+])("who acts next on %s, as the provider reads it", (_, remedies, invoiceStatus, words) => {
+  expect(nextWords(row({ kind: "service_complaint", status: "under_review", remedies }), "provider", invoiceStatus)).toBe(words);
+});
+
+// The provider's own screen knows when a rework can't be recorded; the client's can't, and still names the provider.
+test.each([
+  ["an accepted rework", [{ id: "r1", kind: "rework", state: "accepted" }], "Next: the payer, to release the accepted rework, which can't be recorded here now. Tell them in a response if you haven't."],
+  ["that rework and an accepted credit", [{ id: "r1", kind: "rework", state: "accepted" }, { id: "r2", kind: "financial_correction", method: "credit", state: "accepted" }], "Next: you, to do what was accepted and record it."],
+  ["that rework and an accepted refund", [{ id: "r1", kind: "rework", state: "accepted" }, { id: "r2", kind: "financial_correction", method: "refund", state: "accepted" }], "Next: the payer, to release the accepted rework, which can't be recorded here now. Tell them in a response if you haven't."],
+  ["a rework already recorded", [{ id: "r1", kind: "rework", state: "awaiting_confirmation" }], "Next: the payer, to confirm the remedy was done, or say it was not."],
+])("who acts next on %s when the provider can't record a rework", (_, remedies, words) => {
+  const c = row({ kind: "service_complaint", status: "under_review", remedies });
+  expect(nextWords(c, "provider", "paid", true)).toBe(words);
+  expect(nextWords(c, "payer", "paid")).not.toContain("in a response");
+});

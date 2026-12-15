@@ -1,13 +1,15 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useAuth } from "../context/AuthContext";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import GoogleAccountAction from "../components/GoogleAccountAction";
+import { AccountPanel } from "../components/AccountShell";
 import { Logo } from "../components/Logo";
+import { BUTTON_OUTLINE, BUTTON_PRIMARY } from "../lib/siteButtons";
+import { PasswordInput } from "../components/PasswordInput";
 import { api } from "../lib/api";
 import { resolveLoginReturnPath } from "../lib/roleLanding";
 import { GUARDIAN_MANAGED_MESSAGE } from "../lib/guardianManaged";
-import { BRAND_FOOTLINE, SIGN_IN_PANEL } from "../lib/landingContent";
+import { SIGN_IN_PANEL } from "../lib/landingContent";
 import { recentLinkSentence, tooManyMessage } from "../lib/tooManyRequests";
 
 export default function Login() {
@@ -104,33 +106,16 @@ export default function Login() {
   };
 
   return (
-    <div className="min-h-screen w-full min-w-0 grid grid-cols-1 lg:grid-cols-2 bg-equine-black">
-      {/* Left visual */}
-      <div className="relative hidden min-w-0 lg:block bg-equine-navy">
-        <img
-          src={brandHorse}
-          alt=""
-          aria-hidden="true"
-          className="absolute inset-0 m-auto w-2/3 max-w-md object-contain opacity-20"
-        />
-        <div className="absolute inset-0 bg-gradient-to-br from-equine-navy via-equine-navy/85 to-equine-navyDeep" />
-        <div className="relative z-10 h-full min-w-0 flex flex-col justify-between gap-8 p-8 xl:p-12 text-white [overflow-wrap:anywhere]">
-          <div className="es-logo-frame"><Logo onNavy /></div>
-          <div className="min-w-0 max-w-md">
-            <div className="es-label text-equine-icyLight mb-5">{SIGN_IN_PANEL.eyebrow}</div>
-            <h2 className="es-display text-white">
-              {SIGN_IN_PANEL.title[0]}<em className="es-hero-accent">{SIGN_IN_PANEL.title[1]}</em>{SIGN_IN_PANEL.title[2]}
-            </h2>
-            <p className="es-body mt-6 text-white/85 leading-relaxed">{SIGN_IN_PANEL.body}</p>
-          </div>
-          <div className="es-label text-equine-icyLight">© <span className="normal-case">EquineSync</span> · {BRAND_FOOTLINE}</div>
-        </div>
-      </div>
+    <div className="es-light min-h-screen w-full min-w-0 grid grid-cols-1 lg:grid-cols-2 bg-equine-black">
+      <AccountPanel eyebrow={SIGN_IN_PANEL.eyebrow}
+        title={<>{SIGN_IN_PANEL.title[0]}<em className="es-hero-accent">{SIGN_IN_PANEL.title[1]}</em>{SIGN_IN_PANEL.title[2]}</>}>
+        {SIGN_IN_PANEL.body}
+      </AccountPanel>
 
       {/* Right form */}
       <div className="min-w-0 flex items-center justify-center px-4 py-12 sm:px-6 lg:px-8">
         <div className="w-full min-w-0 max-w-md [overflow-wrap:anywhere]">
-          <div className="es-logo-frame lg:hidden mb-10"><Logo /></div>
+          <div className="es-logo-frame lg:hidden mb-10 [&_.es-tagline]:whitespace-nowrap"><Logo /></div>
           <div className="label-eyebrow mb-4">Sign in</div>
           <h1 className="es-page-title text-equine-ivory">Welcome back</h1>
           <p className="es-body mt-3 text-equine-silver">Access your stable operations dashboard.</p>
@@ -140,15 +125,15 @@ export default function Login() {
               <div>
                 <label htmlFor="login-email" className="label-eyebrow block mb-2">Email</label>
                 <input
-                  type="email" value={email} onChange={(e) => setEmail(e.target.value)} required
+                  type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required
                   id="login-email" data-testid="login-email"
                   className="input-field min-w-0"
                 />
               </div>
               <div>
                 <label htmlFor="login-password" className="label-eyebrow block mb-2">Password</label>
-                <input
-                  type="password" value={password} onChange={(e) => setPassword(e.target.value)} required
+                <PasswordInput
+                  autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required
                   id="login-password" data-testid="login-password"
                   className="input-field min-w-0"
                 />
@@ -180,7 +165,7 @@ export default function Login() {
             )}
             {err && <div className="es-label text-equine-clay" data-testid="login-error">{err}</div>}
             <button type="submit" onClick={submit} disabled={loading || (mfa && !code.trim())} data-testid="login-submit"
-              className="btn-primary es-label w-full disabled:opacity-60">
+              className={`${BUTTON_PRIMARY} min-h-[48px] text-[15px] w-full disabled:opacity-60`}>
               {loading ? "Signing in…" : mfa ? "Verify code" : "Enter the barn"}
             </button>
           </form>
@@ -206,7 +191,7 @@ export default function Login() {
                   {forgotError && <p role="alert" className="es-label text-equine-clay">{forgotError}</p>}
                   <button
                     type="submit" disabled={forgotLoading} data-testid="forgot-submit"
-                    className="btn-primary es-label w-full disabled:opacity-60"
+                    className={`${BUTTON_PRIMARY} min-h-[48px] text-[15px] w-full disabled:opacity-60`}
                   >
                     {forgotLoading ? "Sending…" : "Send reset link"}
                   </button>
@@ -222,7 +207,7 @@ export default function Login() {
             </p>
             <Link
               to="/enroll"
-              className="es-label mt-4 inline-flex items-center justify-center w-full bg-equine-lavenderSoft text-equine-navyDeep hover:bg-white transition-colors px-5 py-3 rounded-full"
+              className={`${BUTTON_OUTLINE} mt-4 w-full px-5 py-3 text-[15px]`}
               data-testid="login-join-link"
             >
               Join EquineSync

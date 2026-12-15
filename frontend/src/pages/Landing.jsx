@@ -3,9 +3,10 @@ import { Link, Navigate, NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Logo } from "../components/Logo";
 import { Check, ArrowRight } from "lucide-react";
+import { BUTTON_OUTLINE, BUTTON_PRIMARY } from "../lib/siteButtons";
 import HeroLogo from "../components/landing/HeroLogo";
 import {
-  BILLING_CYCLES, CYCLE_LABEL, CYCLE_SUFFIX, availableCycles, cycleSavingsPct, effectiveCycle, formatCents,
+  BILLING_CYCLES, CONTACT_SALES_MAILTO, CYCLE_LABEL, CYCLE_SUFFIX, availableCycles, cycleSavingsPct, effectiveCycle, formatCents,
   planOffersCycle, priceCentsForCycle, sortPlans,
 } from "../lib/subscriptionBilling";
 import { api } from "../lib/api";
@@ -140,7 +141,6 @@ const HIDDEN_LANDING_PRICING_TIERS = new Set([
   "professional",
 ]);
 
-const CONTACT_SALES_MAILTO = "mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry";
 // FD-2026-09-09-30: role links open the first profile type that creates the role.
 const LANDING_ROLE_SIGNUP_PATHS = {
   horse_owner: "/signup?profile_type=horse_owner&role=horse_owner",
@@ -209,11 +209,6 @@ const SITE_NAV = [
   { to: "/pricing", label: "Pricing", testId: "nav-pricing" },
 ];
 
-const BUTTON_PRIMARY =
-  "group inline-flex items-center justify-center gap-2 rounded-full bg-equine-lilac text-equine-charcoal hover:bg-equine-lavender transition-colors font-semibold";
-const BUTTON_OUTLINE =
-  "inline-flex items-center justify-center gap-2 rounded-full border-[1.5px] border-equine-charcoal text-equine-charcoal hover:bg-equine-lilacMist transition-colors font-semibold";
-
 const navLinkClass = ({ isActive }) =>
   `text-[15px] md:text-base text-equine-charcoal hover:underline underline-offset-[6px] decoration-2 ${isActive ? "underline" : ""}`;
 
@@ -268,7 +263,7 @@ export function SiteFooter() {
   return (
     <footer className="bg-equine-lavender text-equine-charcoal py-12 px-6 md:px-12" data-testid="site-footer">
       <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-8 items-end">
-        <Logo variant="stacked" size={110} wordmarkSize={28} taglineSize={15} linkTo={null} />
+        <Logo variant="stacked" size={110} wordmarkSize={28} taglineSize={16} linkTo={null} />
         <nav className="flex flex-wrap gap-x-6 gap-y-3 md:justify-end text-[15px]" aria-label="Footer">
           {SITE_NAV.map((item) => (
             <Link key={item.to} to={item.to} className="hover:underline underline-offset-4">{item.label}</Link>
@@ -528,7 +523,7 @@ export function PricingSection({ showHeading = true }) {
           <div
             className="inline-flex bg-white border border-equine-field rounded-full p-0.5"
             data-testid="landing-cycle-toggle"
-            role="tablist"
+            role="group"
             aria-label="Billing cycle"
           >
             {toggleCycles.map((c) => (
@@ -536,6 +531,7 @@ export function PricingSection({ showHeading = true }) {
                 key={c}
                 type="button"
                 onClick={() => setBillingCycle(c)}
+                aria-pressed={billingCycle === c}
                 data-testid={`landing-cycle-${c}`}
                 className={`px-4 py-2 text-sm font-medium rounded-full transition-colors ${
                   billingCycle === c

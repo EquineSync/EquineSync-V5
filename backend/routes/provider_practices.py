@@ -279,7 +279,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         now = _now()
 
         account_id = practice.get("stripe_connect_account_id")
-        created = False
+        created, unused = False, None
         if not account_id:
             account = client.v1.accounts.create(params={
                 "type": "express",
@@ -292,18 +292,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
             })
             account_obj = account if isinstance(account, dict) else account.to_dict()
             account_id = account_obj.get("id")
-            created = True
-            await db.provider_practices.update_one(
-                {"id": practice_id},
-                {"$set": {
-                    "stripe_connect_account_id": account_id,
-                    "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
-                    "stripe_connect_business_type": practices.BUSINESS_TYPE,
-                    "stripe_connect_created_at": kyc.iso(now),
-                    "payout_eligibility": kyc.initial_eligibility(now),
-                    "updated_at": kyc.iso(now),
-                }},
-            )
+            holder, unused = await kyc.save_new_account(db.provider_practices, practice_id, account_id, {
+                "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
+                "stripe_connect_business_type": practices.BUSINESS_TYPE,
+                "stripe_connect_created_at": kyc.iso(now),
+                "payout_eligibility": kyc.initial_eligibility(now),
+                "updated_at": kyc.iso(now),
+            })
+            account_id, created = holder["stripe_connect_account_id"], unused is None
             practice = await _load_practice(practice_id)
 
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
@@ -320,6 +316,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             resource_type="stripe_connect_account", resource_id=account_id,
             metadata={"practice_id": practice_id, "is_live": is_live, "account_created": created,
                       "business_type": practices.BUSINESS_TYPE,
+                      **({"unused_stripe_account_id": unused} if unused else {}),
                       "authorized_representative_user_id": (
                           practice.get("authorized_representative") or {}).get("user_id")},
         )

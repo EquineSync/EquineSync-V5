@@ -1093,6 +1093,7 @@ def test_webhook_failed_delivery_is_recorded_and_replayable(monkeypatch):
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("stripe hiccup")
+        return {"status": "eligible"}  # applied to the row that owns the account
 
     monkeypatch.setattr(module.kyc, "apply_account_update", flaky)
     db = _FakeDB()

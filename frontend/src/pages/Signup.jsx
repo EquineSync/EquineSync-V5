@@ -4,10 +4,13 @@ import { GUARDIAN_SIGNUP, selfSignupRefusal } from "../lib/signupBirthdate";
 import { useAuth } from "../context/AuthContext";
 import { api, tokens } from "../lib/api";
 import { Logo } from "../components/Logo";
+import { AccountCard, AccountShell } from "../components/AccountShell";
+import { BUTTON_PRIMARY } from "../lib/siteButtons";
+import { PasswordInput } from "../components/PasswordInput";
 import PurchaseTerms from "../components/PurchaseTerms";
 import { Check, ArrowRight, ArrowLeft } from "lucide-react";
 import {
-  CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, PLAN_ORDER, availableCycles, cycleSavingsPct, effectiveCycle,
+  CONTACT_SALES_MAILTO, CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, PLAN_ORDER, availableCycles, cycleSavingsPct, effectiveCycle,
   firstAvailableCycle, formatCents, isPlanCheckoutable, priceCentsForCycle, sortPlans,
 } from "../lib/subscriptionBilling";
 import {
@@ -247,6 +250,17 @@ const PROFILE_TYPE_PROFILE_FIELDS = {
     { name: "connection_description", label: "How you are connected to horses", placeholder: "", textarea: true, required: true },
   ],
 };
+// The profile step's heading names what its fields ask about: the profile type's own, or its role's.
+const PROFILE_HEADINGS = {
+  horse_owner: "Tell us about your horse",
+  rider: "Tell us about your riding",
+  parent: "Tell us about your rider",
+  trainer: "Tell us about your training business",
+  barn_owner: "Tell us about your facility",
+  service_provider: "Tell us about the services you provide",
+  prospective_horse_owner: "Tell us about the horse you're looking for",
+  other: "Tell us about your connection to horses",
+};
 const LESSON_SUFFIX = (key) => key.split("_").pop();
 const profileFieldMissing = (f, profileValues) => {
   if (f.kind === "services") {
@@ -281,10 +295,10 @@ const describeSignupError = (detail) => {
 
 // An age refusal names who can act and where (lead, 9 Nov 2026): never a dead end.
 export const SignupError = ({ err, next }) => (err ? (
-  <div className="mt-5 text-[13px]" data-testid="signup-error">
-    <div className="text-equine-clay">{err}</div>
+  <div className="mt-5 text-[14px]" role="alert" data-testid="signup-error">
+    <div className="text-equine-clay font-medium">{err}</div>
     {next?.path && (
-      <a href={next.path} className="mt-2 inline-block text-equine-lavender underline" data-testid="signup-error-next">{next.label}</a>
+      <a href={next.path} className="mt-2 inline-block text-equine-ink underline" data-testid="signup-error-next">{next.label}</a>
     )}
   </div>
 ) : null);
@@ -353,6 +367,8 @@ export default function Signup() {
     birthdate: "",
     role: resolvedInitialRole,
   });
+  // Typed twice so a slip is caught here; only the first is sent.
+  const [passwordConfirm, setPasswordConfirm] = useState("");
   const [profile, setProfile] = useState({});
   const [tier, setTier] = useState(initialTier);
   const [signupCycle, setSignupCycle] = useState("monthly");
@@ -360,6 +376,7 @@ export default function Signup() {
   // created (the endpoint requires auth). Falls back to an empty array, which
   // hides the catalog UI and lets the user proceed on Free.
   const [plans, setPlans] = useState([]);
+  const [plansFailed, setPlansFailed] = useState(false);
   // What the server said of the account this page just created: it must pay before it reaches the product.
   const [paymentRequired, setPaymentRequired] = useState(false);
   const shownPlans = plansShownFor(form.role, plans, paymentRequired);
@@ -404,9 +421,15 @@ export default function Signup() {
   // account is created and the session is set in submitAccount).
   useEffect(() => {
     if (stepIdx < 2) return;
-    if (plans.length) return;
-    api.get("/billing/plans").then((r) => setPlans(sortPlans(r.data))).catch(() => setPlans([]));
-  }, [stepIdx, plans.length]);
+    if (plans.length || plansFailed) return;
+    api.get("/billing/plans")
+      .then((r) => {
+        const loaded = sortPlans(r.data);
+        setPlans(loaded);
+        setPlansFailed(!loaded.length);
+      })
+      .catch(() => setPlansFailed(true));
+  }, [stepIdx, plans.length, plansFailed]);
 
   const updateForm = (k, v) => setForm((f) => ({ ...f, [k]: v }));
   const updateProfile = (k, v) => setProfile((p) => ({ ...p, [k]: v }));
@@ -415,19 +438,19 @@ export default function Signup() {
   // four FD-06 roles did already.
   const requiresDecidedFields = REQUIRED_PATH_ROLES.has(form.role) || !!profileType;
 
-  const canProceedStep0 = useMemo(() => {
-    const basics =
-      form.first_name.trim().length >= 1 &&
-      form.last_name.trim().length >= 1 &&
-      /\S+@\S+\.\S+/.test(form.email) &&
-      form.password.length >= 8 &&
-      !!form.role;
-    if (!basics) return false;
-    if (needsBirthdate && !form.birthdate) return false;
-    if (ageRefusal) return false;
-    if (!requiresDecidedFields) return true;
-    return form.phone.trim().length >= 7 && form.country.trim().length >= 2 && form.state.trim().length >= 2;
-  }, [form, needsBirthdate, requiresDecidedFields, ageRefusal]);
+  // What step 1 still needs, in the order the page asks for it.
+  const missingAccountFields = useMemo(() => [
+    form.first_name.trim().length < 1 && "first name",
+    form.last_name.trim().length < 1 && "last name",
+    !/\S+@\S+\.\S+/.test(form.email) && "a valid email",
+    requiresDecidedFields && form.phone.trim().length < 7 && "phone",
+    requiresDecidedFields && form.country.trim().length < 2 && "country",
+    requiresDecidedFields && form.state.trim().length < 2 && "state or province",
+    needsBirthdate && !form.birthdate && "date of birth",
+    form.password.length < 8 && "a password of at least 8 characters",
+    form.password.length >= 8 && !passwordConfirm && "your password a second time",
+  ].filter(Boolean), [form, passwordConfirm, needsBirthdate, requiresDecidedFields]);
+  const passwordsDiffer = !!passwordConfirm && passwordConfirm !== form.password;
 
   const missingProfileFields = useMemo(
     () => profileFields.filter((f) => profileFieldMissing(f, profile)),
@@ -488,7 +511,7 @@ export default function Signup() {
     // Custom-contract tiers route to sales (no Stripe checkout).
     const selected = plans.find((p) => p.tier_code === tier);
     if (selected?.contact_sales) {
-      window.location.assign("mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry");
+      window.location.assign(CONTACT_SALES_MAILTO);
       return;
     }
     // FD-2026-09-11-03: inside the native shell a priced tier is bought
@@ -564,14 +587,15 @@ export default function Signup() {
   const nextStep = async () => {
     setErr("");
     if (stepIdx === 0) {
-      if (!canProceedStep0) {
-        setErr(
-          requiresDecidedFields
-            ? "Please complete name, email, phone, country, state, and an 8+ character password."
-            : "Please complete name, email, an 8+ character password, and choose a role.",
-        );
+      if (missingAccountFields.length) {
+        setErr(`Please complete: ${missingAccountFields.join(", ")}.`);
         return;
       }
+      if (passwordsDiffer) {
+        setErr("The two passwords don't match. Use the eye buttons to check what you typed.");
+        return;
+      }
+      if (ageRefusal) return; // the date field says why and where to go
       setStepIdx(1);
     } else if (stepIdx === 1) {
       // FD-06: the decided paths must complete their profile fields and
@@ -614,78 +638,73 @@ export default function Signup() {
   const back = () => setStepIdx((i) => Math.max(0, i - 1));
 
   return (
-    <div className="min-h-screen w-full bg-equine-navyDeep text-white font-sans" data-testid="signup-page">
-      <header className="px-6 md:px-12 py-6 max-w-5xl mx-auto flex items-center justify-end">
-        <Link to="/" className="text-[12px] tracking-wide text-white/60 hover:text-white" data-testid="signup-back-landing">
-          ← Back to home
-        </Link>
-      </header>
-
-      <div className="max-w-2xl mx-auto px-6 pb-20">
+    <AccountShell testId="signup-page" logo={false} width="max-w-5xl" link={{ to: "/", label: "← Back to home", testId: "signup-back-landing" }}>
+      <main className="w-full max-w-2xl mx-auto px-6 pb-20">
         {/* Primary Logo: reassurance at the point where people hand over
             account details. The header's compact lockup is dropped rather than
             kept alongside it, so the page carries a single mark. */}
         <div className="mb-10 flex justify-center">
-          <Logo onNavy variant="stacked" align="center" size={132} wordmarkSize={32} taglineSize={16} />
+          <Logo variant="stacked" align="center" size={132} wordmarkSize={32} taglineSize={16} />
         </div>
-        {/* Step indicator */}
+        {/* Step indicator. On a phone each label sits under its number: side
+            by side, the three made the page wider than the screen. */}
         <div className="flex items-center justify-between mb-10" data-testid="signup-step-indicator">
           {STEPS.map((label, i) => (
             <React.Fragment key={label}>
-              <div className="flex items-center gap-3">
+              <div className="flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3">
                 <div
-                  className={`w-7 h-7 rounded-full flex items-center justify-center text-[12px] font-medium border ${
+                  className={`w-7 h-7 rounded-full flex items-center justify-center text-[14px] font-medium border ${
                     i < stepIdx
-                      ? "bg-brand-lilac text-brand-graphite border-brand-lilac"
+                      ? "bg-equine-lilac text-equine-charcoal border-equine-lilac"
                       : i === stepIdx
-                      ? "border-brand-lilac text-brand-lilac"
-                      : "border-white/15 text-white/30"
+                      ? "border-2 border-equine-charcoal text-equine-charcoal font-semibold"
+                      : "border-equine-charcoal/60 text-equine-charcoal"
                   }`}
                 >
                   {i < stepIdx ? <Check className="w-3.5 h-3.5" /> : i + 1}
                 </div>
-                <div className={`text-[12px] tracking-[0.2em] uppercase ${i === stepIdx ? "text-white" : "text-white/40"}`}>
+                <div className={`text-[14px] ${i === stepIdx ? "font-semibold" : ""} text-equine-charcoal`}>
                   {label}
                 </div>
               </div>
-              {i < STEPS.length - 1 && <div className="flex-1 h-px bg-white/10 mx-3" />}
+              {i < STEPS.length - 1 && <div className="flex-1 h-px bg-equine-charcoal/30 mx-2 sm:mx-3 self-start mt-3.5 sm:self-center sm:mt-0" />}
             </React.Fragment>
           ))}
         </div>
 
-        <div className="bg-equine-navy/60 border border-white/10 rounded-2xl p-8 md:p-10 backdrop-blur-xl shadow-2xl">
+        <AccountCard className="p-6 sm:p-8 md:p-10">
           {/* Step 1 — account basics */}
           {stepIdx === 0 && (
             <div data-testid="signup-step-account">
-              <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium mb-3">Step 1 of 3</div>
-              <h2 className="font-display text-3xl md:text-4xl font-medium text-white mb-2">Create your account</h2>
-              <p className="text-white/60 text-[14px] mb-8">A few basics — you can finish your profile later.</p>
+              <div className="text-[14px] font-semibold text-equine-ink mb-3">Step 1 of 3</div>
+              <h2 className="font-display text-3xl md:text-4xl font-medium text-equine-ink mb-2">Create your account</h2>
+              <p className="text-equine-inkMuted text-[14px] mb-8">A few basics — you can finish your profile later.</p>
               {enrollmentContext && (
                 <div
-                  className="mb-6 rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 p-4"
+                  className="mb-6 rounded-xl border border-equine-lilac bg-equine-black p-4"
                   data-testid="signup-enrollment-context"
                 >
-                  <div className="text-[10.5px] tracking-[0.24em] uppercase text-brand-lilac mb-1">
-                    Enrollment path
+                  <div className="text-[14px] font-semibold text-equine-ink mb-1">
+                    You&apos;re signing up as
                   </div>
                   <div className="flex items-start justify-between gap-4">
                     <div>
-                      <div className="font-display text-xl text-white">{enrollmentContext.label}</div>
-                      <div className="mt-1 text-[12.5px] text-white/60 leading-relaxed">
+                      <div className="font-display text-xl text-equine-ink">{enrollmentContext.label}</div>
+                      <div className="mt-1 text-[14px] text-equine-inkMuted leading-relaxed">
                         {enrollmentContext.summary}
                       </div>
                       {enrollmentContext.limitedAccess && (
                         <div
-                          className="mt-2 text-[11px] tracking-[0.18em] uppercase text-brand-lilac"
+                          className="mt-2 text-[14px] font-semibold text-equine-ink"
                           data-testid="signup-limited-trial-note"
                         >
-                          Limited seven-day individual-owner trial
+                          Seven-day limited trial
                         </div>
                       )}
                     </div>
                     <Link
                       to="/enroll"
-                      className="text-[12px] text-brand-lilac hover:text-white whitespace-nowrap"
+                      className="text-[14px] text-equine-ink underline underline-offset-4 hover:no-underline whitespace-nowrap"
                       data-testid="signup-change-enrollment"
                     >
                       Change
@@ -722,15 +741,18 @@ export default function Signup() {
                     onChange={(e) => updateForm("email", e.target.value)}
                     className={inputCls}
                     data-testid="signup-email"
+                    autoComplete="email"
                     placeholder="you@your-barn.com"
                   />
                 </Field>
                 <Field label="Phone" required={requiresDecidedFields}>
                   <input
+                    type="tel"
                     value={form.phone}
                     onChange={(e) => updateForm("phone", e.target.value)}
                     className={inputCls}
                     data-testid="signup-phone"
+                    autoComplete="tel"
                     placeholder={requiresDecidedFields ? "Mobile or business phone" : "Optional"}
                   />
                 </Field>
@@ -792,69 +814,85 @@ export default function Signup() {
                       data-testid="signup-birthdate"
                     />
                     {ageRefusal && (
-                      <div className="mt-2 text-[13px]" role="alert" data-testid="signup-age-refusal">
-                        <div className="text-white">{ageRefusal}</div>
-                        <a href={GUARDIAN_SIGNUP.path} className="mt-1 inline-block text-equine-lavender underline" data-testid="signup-age-refusal-next">{GUARDIAN_SIGNUP.label}</a>
+                      <div className="mt-2 text-[14px]" role="alert" data-testid="signup-age-refusal">
+                        <div className="text-equine-ink">{ageRefusal}</div>
+                        <a href={GUARDIAN_SIGNUP.path} className="mt-1 inline-block text-equine-ink underline" data-testid="signup-age-refusal-next">{GUARDIAN_SIGNUP.label}</a>
                       </div>
                     )}
-                    <div className="mt-1 text-[11.5px] text-equine-lavender" data-testid="signup-birthdate-hint">
+                    <div className="mt-1 text-[14px] text-equine-inkMuted" data-testid="signup-birthdate-hint">
                       {birthdateRequired
                         ? "Every account gives a date of birth. You sign up yourself only when you are 18 or over; anyone younger joins through a parent or guardian."
                         : "Riders sign up directly only when over 18; younger riders join through a parent or guardian."}
                     </div>
                   </Field>
                 )}
-                <Field label="Password" required full>
-                  <input
-                    type="password"
-                    value={form.password}
-                    onChange={(e) => updateForm("password", e.target.value)}
-                    className={inputCls}
-                    data-testid="signup-password"
-                    placeholder="At least 8 characters"
-                  />
-                </Field>
-              </div>
-
-              <div className="mt-8">
-                <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium mb-3">Selected path</div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3" data-testid="signup-role-grid">
-                  {role && (
-                    <div
-                      className="text-left p-4 rounded-xl border border-brand-lilac bg-brand-lilac/10"
-                      data-testid={`signup-role-${role.id}`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="font-display text-lg text-white">{role.label}</div>
-                        {role.pending && (
-                          <span className="text-[9px] tracking-[0.2em] uppercase text-brand-lilac bg-brand-lilac/10 border border-brand-lilac/30 px-1.5 py-0.5 rounded-full whitespace-nowrap">
-                            Review
-                          </span>
-                        )}
+                {/* The pair keeps a row of its own, whatever number of fields comes before it. */}
+                <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <Field label="Password" required htmlFor="signup-password">
+                    <PasswordInput
+                      id="signup-password"
+                      value={form.password}
+                      onChange={(e) => updateForm("password", e.target.value)}
+                      className={inputCls}
+                      data-testid="signup-password"
+                      autoComplete="new-password"
+                      placeholder="At least 8 characters"
+                    />
+                  </Field>
+                  <Field label="Confirm password" required htmlFor="signup-password-confirm">
+                    <PasswordInput
+                      id="signup-password-confirm"
+                      name="confirmed password"
+                      value={passwordConfirm}
+                      onChange={(e) => setPasswordConfirm(e.target.value)}
+                      className={inputCls}
+                      data-testid="signup-password-confirm"
+                      autoComplete="new-password"
+                      placeholder="Type it again"
+                      aria-invalid={passwordsDiffer}
+                      aria-describedby={passwordsDiffer ? "signup-password-mismatch" : undefined}
+                    />
+                    {passwordsDiffer && (
+                      <div id="signup-password-mismatch" className="mt-2 text-[14px] text-equine-ink" data-testid="signup-password-mismatch">
+                        The two passwords don&apos;t match yet.
                       </div>
-                      <div className="text-[12px] text-white/55 mt-1 leading-relaxed">{role.blurb}</div>
-                      <Link
-                        to="/enroll"
-                        className="mt-3 inline-flex text-[12px] text-brand-lilac hover:text-white"
-                        data-testid="signup-change-role-path"
-                      >
-                        Change enrollment path
-                      </Link>
-                    </div>
-                  )}
+                    )}
+                  </Field>
                 </div>
               </div>
+
+              {/* The card above names the path; this one stands in when a link's role has no path of its own. */}
+              {!enrollmentContext && role && (
+                <div className="mt-8" data-testid="signup-role-grid">
+                  <div className="text-[14px] font-semibold text-equine-ink mb-3">Selected path</div>
+                  <div className="text-left p-4 rounded-xl border border-equine-charcoal bg-equine-lilacMist" data-testid={`signup-role-${role.id}`}>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="font-display text-lg text-equine-ink">{role.label}</div>
+                      {role.pending && (
+                        <span className="text-[14px] text-equine-ink bg-white border border-equine-lilac px-1.5 py-0.5 rounded-full whitespace-nowrap">
+                          Review
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[14px] text-equine-ink mt-1 leading-relaxed">{role.blurb}</div>
+                    <Link to="/enroll" className="mt-3 inline-flex text-[14px] text-equine-ink underline underline-offset-4 hover:no-underline"
+                      data-testid="signup-change-role-path">
+                      Choose another path
+                    </Link>
+                  </div>
+                </div>
+              )}
 
               <SignupError err={err} next={errNext?.forErr === err ? errNext : null} />
 
               <div className="mt-8 flex items-center justify-between">
-                <Link to="/login" className="text-[13px] text-white/60 hover:text-white" data-testid="signup-have-account">
+                <Link to="/login" className="text-[14px] text-equine-inkMuted hover:text-equine-ink" data-testid="signup-have-account">
                   Already a member? Sign in
                 </Link>
                 <button
                   onClick={nextStep}
-                  disabled={!canProceedStep0 || submitting}
-                  className="bg-white text-brand-graphite hover:bg-brand-lilac disabled:opacity-40 disabled:cursor-not-allowed transition-all px-6 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
+                  disabled={!!ageRefusal || submitting}
+                  className={`${BUTTON_PRIMARY} disabled:opacity-40 disabled:cursor-not-allowed px-6 py-3 text-[15px]`}
                   data-testid="signup-step-next"
                 >
                   {submitting ? "Creating…" : "Continue"} <ArrowRight className="w-4 h-4" />
@@ -867,22 +905,22 @@ export default function Signup() {
           {stepIdx === 1 && (
             <div data-testid="signup-step-profile">
               <div className="flex items-center justify-between mb-3">
-                <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium">Step 2 of 3</div>
+                <div className="text-[14px] font-semibold text-equine-ink">Step 2 of 3</div>
                 {!requiresDecidedFields && !enrollmentContext?.limitedAccess && (
                   <button
                     onClick={skipProfile}
                     disabled={submitting}
-                    className="text-[12px] tracking-wide text-brand-lilac hover:text-white transition-colors px-3 py-1 rounded-full border border-brand-lilac/30 hover:bg-brand-lilac/10"
+                    className="text-[14px] text-equine-ink underline underline-offset-4 hover:no-underline"
                     data-testid="signup-skip-profile"
                   >
                     Skip & complete later
                   </button>
                 )}
               </div>
-              <h2 className="font-display text-3xl md:text-4xl font-medium text-white mb-2">
-                Tell us about your {role?.label?.toLowerCase()}
+              <h2 className="font-display text-3xl md:text-4xl font-medium text-equine-ink mb-2">
+                {PROFILE_HEADINGS[profileType?.id] || PROFILE_HEADINGS[form.role]}
               </h2>
-              <p className="text-white/60 text-[14px] mb-8">
+              <p className="text-equine-inkMuted text-[14px] mb-8">
                 {requiresDecidedFields || enrollmentContext?.limitedAccess
                   ? "Fields marked * are required to open your account; everything else can wait."
                   : "Optional — fill out anything you want now, the rest can wait."}
@@ -900,7 +938,7 @@ export default function Signup() {
                           const disciplinesKey = `lesson_disciplines_${LESSON_SUFFIX(o.key)}`;
                           return (
                             <div key={o.key}>
-                              <label className="flex items-center gap-3 text-[13px] text-white/80 cursor-pointer">
+                              <label className="flex items-center gap-3 text-[14px] text-equine-ink cursor-pointer">
                                 <input type="checkbox" checked={on} onChange={toggle} data-testid={`signup-facility-service-${o.key}`} />
                                 {o.label}
                               </label>
@@ -965,7 +1003,7 @@ export default function Signup() {
               </div>
 
               <div className="mt-8 space-y-3" data-testid="signup-consent">
-                <label className="flex items-start gap-3 text-[13px] text-white/75 cursor-pointer">
+                <label className="flex items-start gap-3 text-[14px] text-equine-ink cursor-pointer">
                   <input
                     type="checkbox"
                     checked={form.accept_terms}
@@ -975,13 +1013,13 @@ export default function Signup() {
                   />
                   <span>
                     I agree to the EquineSync{" "}
-                    <Link to="/terms" target="_blank" rel="noopener noreferrer" className="text-brand-lilac underline" data-testid="signup-terms-link">
+                    <Link to="/terms" target="_blank" rel="noopener noreferrer" className="text-equine-ink underline" data-testid="signup-terms-link">
                       Terms of Service
                     </Link>
-                    {" "}(version {TERMS_VERSION}).<span className="text-brand-lilac ml-1">*</span>
+                    {" "}(version {TERMS_VERSION}).<span className="text-equine-ink ml-1">*</span>
                   </span>
                 </label>
-                <label className="flex items-start gap-3 text-[13px] text-white/75 cursor-pointer">
+                <label className="flex items-start gap-3 text-[14px] text-equine-ink cursor-pointer">
                   <input
                     type="checkbox"
                     checked={form.accept_privacy}
@@ -991,10 +1029,10 @@ export default function Signup() {
                   />
                   <span>
                     I agree to the EquineSync{" "}
-                    <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="text-brand-lilac underline" data-testid="signup-privacy-link">
+                    <Link to="/privacy" target="_blank" rel="noopener noreferrer" className="text-equine-ink underline" data-testid="signup-privacy-link">
                       Privacy Policy
                     </Link>
-                    {" "}(version {PRIVACY_VERSION}).<span className="text-brand-lilac ml-1">*</span>
+                    {" "}(version {PRIVACY_VERSION}).<span className="text-equine-ink ml-1">*</span>
                   </span>
                 </label>
               </div>
@@ -1002,13 +1040,13 @@ export default function Signup() {
               <SignupError err={err} next={errNext?.forErr === err ? errNext : null} />
 
               <div className="mt-8 flex items-center justify-between">
-                <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">
+                <button onClick={back} className="text-[14px] text-equine-inkMuted hover:text-equine-ink inline-flex items-center gap-2" data-testid="signup-step-back">
                   <ArrowLeft className="w-4 h-4" /> Back
                 </button>
                 <button
                   onClick={nextStep}
                   disabled={submitting}
-                  className="bg-white text-brand-graphite hover:bg-brand-lilac transition-all px-6 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
+                  className={`${BUTTON_PRIMARY} px-6 py-3 text-[15px]`}
                   data-testid="signup-step-next"
                 >
                   {submitting ? "Creating…" : "Create account"} <ArrowRight className="w-4 h-4" />
@@ -1020,20 +1058,20 @@ export default function Signup() {
           {/* Step 3 — limited trial confirmation */}
           {stepIdx === 2 && enrollmentContext?.limitedAccess && (
             <div data-testid="signup-step-limited-trial">
-              <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium mb-3">Step 3 of 3</div>
-              <h2 className="font-display text-3xl md:text-4xl font-medium text-white mb-2">
-                Start with limited individual-owner access
+              <div className="text-[14px] font-semibold text-equine-ink mb-3">Step 3 of 3</div>
+              <h2 className="font-display text-3xl md:text-4xl font-medium text-equine-ink mb-2">
+                Start your seven-day limited trial
               </h2>
-              <p className="text-white/60 text-[14px] mb-8 leading-relaxed">
-                We&apos;ll use your facility, trainer, or provider contact details to verify the right
-                workspace connection. Invite-based staff access remains separate.
+              <p className="text-equine-inkMuted text-[14px] mb-8 leading-relaxed">
+                If you gave us a facility, trainer or provider contact, we&apos;ll use it to confirm your connection.
+                Barn staff join through an invitation from their barn.
               </p>
 
-              <div className="rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 p-4">
-                <div className="text-[10.5px] tracking-[0.24em] uppercase text-brand-lilac mb-2">
+              <div className="rounded-xl border border-equine-lilac bg-equine-black p-4">
+                <div className="text-[14px] font-semibold text-equine-ink mb-2">
                   What's included in your trial
                 </div>
-                <div className="text-[13px] text-white/65 leading-relaxed">
+                <div className="text-[14px] text-equine-inkMuted leading-relaxed">
                   This starts as a limited seven-day account with a one-horse cap, not a barn owner,
                   manager, trainer, or service-provider workspace. Your records stay readable after it ends.
                 </div>
@@ -1042,13 +1080,11 @@ export default function Signup() {
               <SignupError err={err} next={errNext?.forErr === err ? errNext : null} />
 
               <div className="mt-8 flex items-center justify-between flex-wrap gap-4">
-                <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">
-                  <ArrowLeft className="w-4 h-4" /> Back
-                </button>
+                <div className="text-[14px] text-equine-inkMuted" data-testid="signup-account-created">Your account is created.</div>
                 <button
                   onClick={finalizeFreeRefreshed}
                   disabled={submitting}
-                  className="bg-white text-brand-graphite hover:bg-brand-lilac transition-all px-7 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
+                  className={`${BUTTON_PRIMARY} px-7 py-3 text-[15px]`}
                   data-testid="signup-finish-limited-trial"
                 >
                   {submitting ? "Finishing…" : "Continue with limited access"} <ArrowRight className="w-4 h-4" />
@@ -1060,12 +1096,12 @@ export default function Signup() {
           {/* Step 3 — membership + Stripe (Phase 15.C) */}
           {stepIdx === 2 && !enrollmentContext?.limitedAccess && (
             <div data-testid="signup-step-membership">
-              <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium mb-3">Step 3 of 3</div>
+              <div className="text-[14px] font-semibold text-equine-ink mb-3">Step 3 of 3</div>
               <div className="flex items-end justify-between flex-wrap gap-4 mb-3">
-                <h2 className="font-display text-3xl md:text-4xl font-medium text-white">Choose your plan</h2>
+                <h2 className="font-display text-3xl md:text-4xl font-medium text-equine-ink">Choose your plan</h2>
                 {/* Monthly / Annual toggle — only meaningful for paid tiers */}
                 <div
-                  className="inline-flex bg-white/5 border border-white/10 rounded-full p-0.5"
+                  className="inline-flex bg-equine-black border border-equine-lilac rounded-full p-0.5"
                   data-testid="signup-cycle-toggle"
                   role="tablist"
                   aria-label="Billing cycle"
@@ -1076,10 +1112,10 @@ export default function Signup() {
                       type="button"
                       onClick={() => setSignupCycle(c)}
                       data-testid={`signup-cycle-${c}`}
-                      className={`px-4 py-1.5 text-[11.5px] tracking-wide uppercase rounded-full transition-colors ${
+                      className={`px-4 py-1.5 text-[14px] rounded-full transition-colors ${
                         signupCycle === c
-                          ? "bg-brand-lilac text-brand-graphite"
-                          : "text-white/65 hover:text-white"
+                          ? "bg-equine-lilac text-equine-charcoal"
+                          : "text-equine-inkMuted hover:text-equine-ink"
                       }`}
                     >
                       {CYCLE_LABEL[c]}
@@ -1087,13 +1123,13 @@ export default function Signup() {
                   ))}
                 </div>
               </div>
-              <p className="text-white/60 text-[14px] mb-8">
-                Your first paid subscription includes a <span className="text-brand-lilac font-medium">14-day free trial</span>;
+              <p className="text-equine-inkMuted text-[14px] mb-8">
+                Your first paid subscription includes a <span className="text-equine-ink font-semibold">14-day free trial</span>;
                 a provider who joined through an invite upgrades without one. Cancel from your account anytime — invited
                 owner portal access stays free.
               </p>
               {paymentRequired && !nativeShell && !selectedPlanForTier?.contact_sales && (
-                <p className="text-white/80 text-[14px] -mt-5 mb-8" data-testid="signup-card-before-access">
+                <p className="text-equine-ink text-[14px] -mt-5 mb-8" data-testid="signup-card-before-access">
                   You will be asked for a card at checkout before you can use EquineSync. It is not charged until the
                   14-day trial ends.
                 </p>
@@ -1102,14 +1138,23 @@ export default function Signup() {
                   cycle named is the one the checkout will bill, by the rule launchCheckout sends. */}
               {termsShown && (
                 <PurchaseTerms cycle={checkoutCycle(selectedPlanForTier, signupCycle)} id={purchaseTermsId} testid="signup-purchase-terms"
-                  className="text-white/80 text-[14px] -mt-5 mb-8" linkClassName="underline text-brand-lilac" />
+                  className="text-equine-ink text-[14px] -mt-5 mb-8" linkClassName="underline text-equine-ink" />
               )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" data-testid="signup-plan-grid">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4" data-testid="signup-plan-grid">
                 {plans.length === 0 && (
-                  <div className="col-span-full text-white/40 text-[13px]" data-testid="signup-plan-empty">
-                    Loading plans…
-                  </div>
+                  plansFailed ? (
+                    <div className="col-span-full text-equine-ink text-[14px]" role="alert" data-testid="signup-plan-failed">
+                      We couldn&apos;t load the plans. Your account is created, so nothing is lost.{" "}
+                      <button type="button" onClick={() => setPlansFailed(false)} className="text-equine-ink underline" data-testid="signup-plan-retry">
+                        Try again
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="col-span-full text-equine-inkMuted text-[14px]" data-testid="signup-plan-empty">
+                      Loading plans…
+                    </div>
+                  )
                 )}
                 {shownPlans.map((p) => {
                   const selected = tier === p.tier_code;
@@ -1127,38 +1172,38 @@ export default function Signup() {
                       onClick={() => setTier(p.tier_code)}
                       className={`text-left p-5 rounded-xl border transition-all flex flex-col ${
                         selected
-                          ? "border-brand-lilac bg-brand-lilac/10"
-                          : "border-white/10 bg-white/5 hover:border-white/30"
+                          ? "border-equine-charcoal ring-1 ring-equine-charcoal bg-equine-black"
+                          : "border-equine-lilac/60 bg-white hover:border-equine-charcoal"
                       }`}
                       data-testid={`signup-tier-${p.tier_code}`}
                     >
                       <div className="flex items-baseline justify-between gap-2">
-                        <div className="font-display text-xl text-white capitalize">{p.name || p.tier_code}</div>
+                        <div className="font-display text-xl text-equine-ink capitalize">{p.name || p.tier_code}</div>
                       </div>
-                      <div className="mt-2 text-white font-display text-2xl">
+                      <div className="mt-2 text-equine-ink font-display text-2xl">
                         {isContactSales ? (
                           "Let's talk"
                         ) : isFree ? (
-                          <>$0<span className="text-[12px] text-white/40 font-sans"> /mo</span></>
+                          <>$0<span className="text-[14px] text-equine-inkMuted font-sans"> /mo</span></>
                         ) : (
                           <>
                             {formatCents(priceCents)}
-                            <span className="text-[12px] text-white/40 font-sans">
+                            <span className="text-[14px] text-equine-inkMuted font-sans">
                               {` ${CYCLE_SUFFIX[cardCycle]}`}
                             </span>
                           </>
                         )}
                       </div>
                       {cardCycle !== "monthly" && savings != null && !isContactSales && !isFree && (
-                        <div className="mt-1 text-[10.5px] tracking-[0.2em] uppercase text-brand-lilac" data-testid={`signup-savings-${p.tier_code}`}>
+                        <div className="mt-1 text-[14px] font-semibold text-equine-ink" data-testid={`signup-savings-${p.tier_code}`}>
                           Save {savings}%
                         </div>
                       )}
-                      <div className="text-[12.5px] text-white/55 mt-2 leading-relaxed flex-1">{p.description}</div>
+                      <div className="text-[14px] text-equine-inkMuted mt-2 leading-relaxed flex-1">{p.description}</div>
                       {featureRows.length > 0 && (
-                        <div className="mt-3 text-[11.5px] text-white/55 space-y-1">
+                        <div className="mt-3 text-[14px] text-equine-inkMuted space-y-1">
                           {featureRows.map((row) => (
-                            <div key={row} className="flex items-center gap-1.5"><Check className="w-3 h-3 text-brand-lilac" /> {row}</div>
+                            <div key={row} className="flex items-center gap-1.5"><Check className="w-3 h-3 text-equine-ink" /> {row}</div>
                           ))}
                         </div>
                       )}
@@ -1170,22 +1215,20 @@ export default function Signup() {
               <SignupError err={err} next={errNext?.forErr === err ? errNext : null} />
 
               <div className="mt-8 flex items-center justify-between flex-wrap gap-4">
-                <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">
-                  <ArrowLeft className="w-4 h-4" /> Back
-                </button>
+                <div className="text-[14px] text-equine-inkMuted" data-testid="signup-account-created">Your account is created.</div>
                 {LOCAL_FREE_TIERS.has(tier) ? (
                   <button
                     onClick={launchCheckout}
                     disabled={submitting}
-                    className="bg-white text-brand-graphite hover:bg-brand-lilac transition-all px-7 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
+                    className={`${BUTTON_PRIMARY} px-7 py-3 text-[15px]`}
                     data-testid="signup-finish-free"
                   >
                     {submitting ? "Finishing…" : tier === "service_provider_free" ? "Start with invited access" : "Start with Free"} <ArrowRight className="w-4 h-4" />
                   </button>
                 ) : selectedPlanForTier?.contact_sales ? (
                   <a
-                    href="mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry"
-                    className="bg-brand-lilac text-brand-graphite hover:bg-white transition-all px-7 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
+                    href={CONTACT_SALES_MAILTO}
+                    className={`${BUTTON_PRIMARY} px-7 py-3 text-[15px]`}
                     data-testid="signup-contact-sales"
                   >
                     Contact sales <ArrowRight className="w-4 h-4" />
@@ -1208,7 +1251,7 @@ export default function Signup() {
                       <button
                         onClick={launchCheckout}
                         disabled={submitting || !tier || noCycles || (!cycleOk && !otherOk)}
-                        className="bg-brand-lilac text-brand-graphite hover:bg-white disabled:opacity-40 disabled:cursor-not-allowed transition-all px-7 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
+                        className={`${BUTTON_PRIMARY} disabled:opacity-40 disabled:cursor-not-allowed px-7 py-3 text-[15px]`}
                         data-testid="signup-start-trial"
                         aria-describedby={termsShown ? purchaseTermsId : undefined}
                       >
@@ -1218,7 +1261,7 @@ export default function Signup() {
                       {noCycles && (
                         <div
                           data-testid="signup-billing-setup-pending"
-                          className="text-equine-clay text-[12px] text-right max-w-[280px]"
+                          className="text-equine-ink text-[14px] text-right max-w-[280px]"
                         >
                           Stripe pricing for {selectedPlan?.name || tier} is being configured.
                           Pick a different plan or contact support to subscribe.
@@ -1227,7 +1270,7 @@ export default function Signup() {
                       {!noCycles && !cycleOk && otherOk && (
                         <div
                           data-testid="signup-cycle-fallback-hint"
-                          className="text-white/60 text-[12px] text-right max-w-[280px]"
+                          className="text-equine-inkMuted text-[14px] text-right max-w-[280px]"
                         >
                           {CYCLE_LABEL[signupCycle]} pricing for {selectedPlan?.name || tier} isn&apos;t available yet —
                           we&apos;ll start you on the {CYCLE_SENTENCE[otherCycle]} cycle instead.
@@ -1239,23 +1282,25 @@ export default function Signup() {
               </div>
             </div>
           )}
-        </div>
-      </div>
-    </div>
+        </AccountCard>
+      </main>
+    </AccountShell>
   );
 }
 
-const inputCls =
-  "w-full bg-brand-graphite/50 border border-white/10 text-white placeholder:text-white/30 px-4 py-3 rounded-lg text-[14px] focus:outline-none focus:border-brand-lilac/60 transition-colors";
+const inputCls = "input-field";
 
-function Field({ label, required, full, children }) {
+// A field with a button inside names its input with htmlFor, so the label doesn't take in the button's words too.
+function Field({ label, required, full, htmlFor, children }) {
+  const Box = htmlFor ? "div" : "label";
+  const Name = htmlFor ? "label" : "span";
   return (
-    <label className={`block ${full ? "md:col-span-2" : ""}`}>
-      <span className="block text-[11px] tracking-[0.2em] uppercase text-white/60 mb-2">
+    <Box className={`block ${full ? "md:col-span-2" : ""}`}>
+      <Name htmlFor={htmlFor} className="block text-[14px] font-medium text-equine-ink mb-1.5">
         {label}
-        {required && <span className="text-brand-lilac ml-1">*</span>}
-      </span>
+        {required && <span className="text-equine-ink ml-1">*</span>}
+      </Name>
       {children}
-    </label>
+    </Box>
   );
 }
