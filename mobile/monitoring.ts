@@ -5,8 +5,8 @@ const sentryEnv = process.env.EXPO_PUBLIC_SENTRY_ENVIRONMENT
   || process.env.EXPO_PUBLIC_APP_ENV
   || (typeof __DEV__ !== 'undefined' && __DEV__ ? 'development' : 'production');
 
-// This retired harness (see README.md) exists to send one proof event, so that event is all it sends. The shipping
-// app's rules are in frontend/src/lib/monitoringContent.js.
+// This retired harness (see README.md) exists to send one proof event, so that is the only error, timing or step its
+// JavaScript sends. The shipping app's rules are in frontend/src/lib/monitoringContent.js.
 const PROOF_MESSAGE = 'EquineSync native Sentry proof event';
 
 export const sentryEnabled = Boolean(process.env.EXPO_PUBLIC_SENTRY_DSN);
@@ -19,8 +19,8 @@ if (sentryEnabled) {
     release: process.env.EXPO_PUBLIC_SENTRY_RELEASE,
     sendDefaultPii: false,
     tracesSampleRate: Number(process.env.EXPO_PUBLIC_SENTRY_TRACES_SAMPLE_RATE || 0),
-    replaysSessionSampleRate: Number(process.env.EXPO_PUBLIC_SENTRY_REPLAY_SESSION_SAMPLE_RATE || 0),
-    replaysOnErrorSampleRate: Number(process.env.EXPO_PUBLIC_SENTRY_REPLAY_ON_ERROR_SAMPLE_RATE || 0),
+    replaysSessionSampleRate: 0,
+    replaysOnErrorSampleRate: 0,
     beforeBreadcrumb: () => null,
     beforeSendTransaction: () => null,
     beforeSend: (event) => (event.message === PROOF_MESSAGE ? event : null),

@@ -74,6 +74,19 @@ test("an error keeps its type, its stack and its route, and none of its words", 
   expect(everything()).not.toContain(MARK);
 });
 
+test("a line of the message that looks like a stack frame does not become one", async () => {
+  const { sentry } = start();
+  const script = `${SITE}/static/js/main.3f2c1a90.js`;
+  const error = new Error("x");
+  error.stack = [`Error: Could not save`, `${MARK} Smith /paddock/${MARK.toLowerCase()}`, `    at ${MARK} (lame on left fore)`,
+    `Owner ${MARK} https://files.example.test/${MARK}`, `    at saveNote (${script}:1:2042)`].join("\n");
+  sentry.captureException(error);
+  await sentry.flush();
+  const { frames } = items("event")[0].exception.values[0].stacktrace;
+  expect(frames.find((frame) => frame.filename === script)).toMatchObject({ function: "saveNote", lineno: 1, colno: 2042 });
+  expect(everything()).not.toMatch(new RegExp(MARK, "i"));
+});
+
 test("a logged message leaves as [Filtered], and the proof's own text stays", async () => {
   process.env.REACT_APP_SENTRY_PROOF_ENABLED = "true";
   const { sentry, monitoring } = start();
@@ -106,7 +119,7 @@ test("the steps before an error say what kind and which route, never a label, a 
   expect(everything()).not.toContain(MARK);
 });
 
-test("a step is cleaned when it is recorded, because the phone copies it to its own crash reporter", () => {
+test("a step is cleaned when it is recorded, not only when it is sent", () => {
   start();
   const crumb = mockConfig.beforeBreadcrumb({ category: "ui.click", timestamp: 5, message: MARK, data: { note: MARK } });
   expect(crumb).toEqual({ category: "ui.click", timestamp: 5, data: {} });
@@ -136,6 +149,33 @@ test("a page's timings keep routes and numbers, and no element, query or file na
   expect(everything()).not.toContain(MARK);
 });
 
+test("Google sign-in requests are dropped from a page's timings, though their address is cleaned first", async () => {
+  const { sentry } = start();
+  sentry.startNewTrace(() => sentry.startSpan({ name: "/login", op: "pageload", forceTransaction: true }, () => {
+    sentry.startSpan({ name: "https://accounts.google.com/gsi/client", op: "resource.script" }, () => {});
+    sentry.startSpan({ name: "POST https://accounts.google.com/gsi/log", op: "http.client" }, () => {});
+    sentry.startSpan({ name: "GET /api/lessons", op: "http.client" }, () => {});
+  }));
+  await sentry.flush();
+  const page = items("transaction").find((sent) => sent.transaction === "/login");
+  expect(page.spans.map((span) => span.description)).toEqual(["GET /api/lessons"]);
+  expect(everything()).not.toContain("google");
+});
+
+test("a timing with no page around it does not put its name in the trace header", async () => {
+  const { sentry } = start();
+  sentry.startNewTrace(() => {
+    sentry.startInactiveSpan({ name: `button[aria-label="${MARK}"]`, op: "ui.interaction.click",
+      attributes: { "sentry.source": "custom", release: "r1", environment: "test", "user_agent.original": "Browser/1" },
+      experimental: { standalone: true }, parentSpan: null }).end();
+  });
+  await sentry.flush();
+  const [alone] = items("span");
+  expect(alone.data).toMatchObject({ release: "r1", environment: "test", "user_agent.original": "Browser/1" });
+  expect(mockSent.some(([header]) => header.trace?.trace_id === alone.trace_id)).toBe(true);
+  expect(everything()).not.toContain(MARK);
+});
+
 test("a timing record sent on its own is cleaned too", async () => {
   const { sentry } = start();
   const span = sentry.startInactiveSpan({ name: `button[aria-label="${MARK}"]`, op: "ui.interaction.click",
@@ -161,6 +201,7 @@ test("a report the SDK makes about its own failure is cleaned, though it skips b
 test("a script file still finds its source map after the cleaning", async () => {
   const { sentry } = start();
   const error = new Error("x");
+  error.stack = `Error: x\n    at save (${SITE}/static/js/main.3f2c1a90.js:1:2042)`;
   const debugId = "11111111-2222-4333-8444-555555555555";
   globalThis._sentryDebugIds = { [error.stack]: debugId };
   try {
@@ -209,7 +250,7 @@ test.each(["REACT_APP_SENTRY_REPLAY_SESSION_SAMPLE_RATE", "REACT_APP_SENTRY_REPL
     expect(mockConfig.integrations.map((integration) => integration.name)).toEqual(["BrowserTracing", "Replay", "RecordContent"]);
   });
 
-test("the phone's report keeps the model, the system and the app version, not the phone's own name or its steps' text", () => {
+test("a device record keeps the model, the system and the app version, not the phone's own name", () => {
   mockNative = true;
   start();
   const event = mockConfig.beforeSend({

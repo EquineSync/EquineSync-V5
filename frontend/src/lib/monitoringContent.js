@@ -39,6 +39,7 @@ const CRUMB_FIELDS = ["type", "category", "level", "timestamp", "event_id"];
 const DATA_FIELDS = [
   "type", "method", "http.method", "http.request.method", "status_code", "http.response.status_code",
   "sentry.op", "sentry.origin", "sentry.source", "sentry.sample_rate", "sentry.exclusive_time",
+  "release", "environment", "user_agent.original",
 ];
 const ADDRESS_FIELDS = ["url", "http.url", "url.full", "url.path", "from", "to", "transaction"];
 
@@ -52,7 +53,9 @@ const pick = (source, fields) => (isObject(source)
 /* Addresses. No query or fragment ever: a reset or invitation link carries its proof there, and a search its words.
    In a path, an id and a fixed lower-case route word stay; a file name, an email address, a token or a typed word
    with a capital, a digit or a space does not. */
-const ID = /^(?:(?:[a-z]+_)?[0-9a-f]{24,32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d{1,6})$/;
+const UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+// With a prefix (barn_, ai_src_) an id may be short, but ten digits and no letter is a phone number.
+const ID = new RegExp(`^(?:[0-9a-f]{20,32}|(?:[a-z]+_){1,3}(?=[0-9]*[a-f])[0-9a-f]{10,32}|(?:[a-z]+_){0,3}${UUID}|\\d{1,6})$`);
 const ROUTE_WORD = /^[a-z][a-z_-]{0,47}$/;
 const BUILT_FILE = /^\/static\/(?:js|css|media)\/[\w.-]+$/;
 // The part after these is never a fixed word: a share link's working token, and a requirement key a barn may name.
@@ -77,6 +80,8 @@ const cleanPath = (path) => {
   }).join("/");
 };
 
+// Any word before a colon parses as a scheme ("Bella: lame"), so only these are addresses.
+const SCHEME = /^(?:https?|wss?|capacitor|data|blob|about|file|(?:chrome|moz|safari-web)-extension):$/;
 const ownHosts = () => {
   const hosts = [globalThis.location?.hostname];
   try { hosts.push(new URL(process.env.REACT_APP_BACKEND_URL).hostname); } catch { /* no API address in this build */ }
@@ -91,6 +96,7 @@ export const cleanUrl = (value) => {
   let url;
   try { url = new URL(value); } catch { return FILTERED; }
   if (url.protocol === "app:") return `app://${cleanPath(url.pathname)}`;       // the shell's rewritten script address
+  if (!SCHEME.test(url.protocol)) return FILTERED;
   if (!url.hostname) return url.protocol;                                         // data:, blob:, about:
   const origin = `${url.protocol}//${url.host}`;                                  // never a user name or a password
   return OWN_HOST.test(url.hostname) || ownHosts().includes(url.hostname) ? origin + cleanPath(url.pathname) : origin;
@@ -129,19 +135,26 @@ export const cleanSpan = (span) => {
   return kept;
 };
 
-// A frame without a stack is given the page's own address as its file, so it is cleaned as an address.
+/* A browser's stack text begins with the error's message, and the SDK reads a later line of that message as a frame if
+   it looks like one. So a frame keeps its function's name only when its file is a built script of ours and the name
+   looks like code, and it keeps its file only when that is a whole address. A frame without a stack is given the
+   page's own address. */
+const SCRIPT = /^(?:https?|capacitor|app):\/\/[^/]*\/static\/js\/[\w.-]+$/;
+const CODE_NAME = /^(?:new |async )?[\w$.<>/]{1,120}(?: \[as [\w$]{1,60}\])?$/;
+const WHOLE_ADDRESS = /^[a-z-]+:/;
 const PLACEHOLDER = /^(?:<anonymous>|\[native code\]|native)$/;
 const cleanFrame = (frame) => {
   const kept = pick(frame, FRAME_FIELDS);
   const file = frame?.filename;
-  if (typeof file === "string") kept.filename = PLACEHOLDER.test(file) ? file : cleanUrl(file);
+  if (typeof file === "string") kept.filename = PLACEHOLDER.test(file) ? file : (WHOLE_ADDRESS.test(file) && cleanUrl(file)) || FILTERED;
+  if ("function" in kept && !(fits(SCRIPT, kept.filename) && fits(CODE_NAME, kept.function))) kept.function = "?";
   return kept;
 };
 const ERROR_TYPE = /^(?:React ErrorBoundary )?[A-Za-z_$][\w$]{0,60}$/;
 const cleanException = (raised) => {
   const kept = { type: fits(ERROR_TYPE, raised?.type) ? raised.type : "Error" };
   if (isObject(raised?.mechanism)) {
-    kept.mechanism = pick(raised.mechanism, ["type", "handled", "synthetic", "exception_id", "parent_id"]);
+    kept.mechanism = pick(raised.mechanism, ["type", "handled", "synthetic", "exception_id", "parent_id", "is_exception_group"]);
   }
   if (raised?.stacktrace) kept.stacktrace = { frames: list(raised.stacktrace.frames).map(cleanFrame) };
   return kept;

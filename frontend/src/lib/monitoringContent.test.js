@@ -9,6 +9,9 @@ test.each([
   [`/training-events/${UUID}/results`, `/training-events/${UUID}/results`],
   [`/api/horse-documents/hdoc_${ID}`, `/api/horse-documents/hdoc_${ID}`],
   ["/api/document-signatures/requests/12", "/api/document-signatures/requests/12"],
+  [`/api/ai/sources/ai_src_${UUID}`, `/api/ai/sources/ai_src_${UUID}`],
+  ["/api/barns/barn_0f8fad5bd9", "/api/barns/barn_0f8fad5bd9"],
+  ["/api/agreements/agr_txt_0f8fad5bd9cb469f", "/api/agreements/agr_txt_0f8fad5bd9cb469f"],
   // nothing after the path, ever
   ["/reset-password?token=abc#frag", "/reset-password"],
   ["/accept-invite#token=abc", "/accept-invite"],
@@ -17,6 +20,8 @@ test.each([
   ["/api/files/Coggins%20test.pdf", "/api/files/:value"],
   ["/api/search/Bella", "/api/search/:value"],
   ["/api/calls/5550142233", "/api/calls/:value"],
+  ["/api/calls/call_5550142233", "/api/calls/:value"],
+  ["/api/cards/4242424242424242", "/api/cards/:value"],
   // the two parents whose next part is never a fixed word
   ["/api/shared-horse-document/plainword", "/api/shared-horse-document/:value"],
   [`/api/shared-horse-document/${ID}`, "/api/shared-horse-document/:value"],
@@ -32,6 +37,9 @@ test.each([
   ["//files.example.test/bella", "[Filtered]"],
   ["data:text/plain,Bella", "data:"],
   ["Bella is lame", "[Filtered]"],
+  ["Bella: lame", "[Filtered]"],
+  ["bella://lame", "[Filtered]"],
+  ["capacitor://localhost/horses/Bella", "capacitor://localhost/horses/:value"],
   // built files keep their names, which the source maps need
   ["https://www.equine-sync.com/static/js/main.3f2c1a90.js", "https://www.equine-sync.com/static/js/main.3f2c1a90.js"],
   ["app:///static/js/main.3f2c1a90.js", "app:///static/js/main.3f2c1a90.js"],
@@ -62,8 +70,29 @@ test("a frame named after the page is cleaned, and a placeholder stays", () => {
   ] } }] } });
   expect(event.exception.values[0].stacktrace.frames).toEqual([
     { filename: "https://www.equine-sync.com/reset-password", function: "?", lineno: 1 },
-    { filename: "<anonymous>", function: "Array.map" },
+    { filename: "<anonymous>", function: "?" },
   ]);
+});
+
+const SCRIPT = "https://www.equine-sync.com/static/js/main.3f2c1a90.js";
+const frameOf = (frame) => cleanEvent({ exception: { values: [{ stacktrace: { frames: [frame] } }] } }).exception.values[0].stacktrace.frames[0];
+test.each(["save", "new Ledger", "async save", "Object.<anonymous>", "Ledger.save [as onSave]", "a/b<", "$e"])(
+  "the function name %s in one of our scripts stays", (name) => {
+    expect(frameOf({ filename: SCRIPT, function: name })).toEqual({ filename: SCRIPT, function: name });
+    expect(frameOf({ filename: "app:///static/js/main.1.js", function: name }).function).toBe(name);
+  });
+test.each([
+  [SCRIPT, "Bella Smith", SCRIPT],
+  [SCRIPT, "SaveFailed: Bella", SCRIPT],
+  ["/paddock/bella", "Bella", "[Filtered]"],
+  ["lame on left fore", "Bella", "[Filtered]"],
+  ["https://files.example.test/static/js/main.1.js", "Bella", "https://files.example.test"],
+])("a frame in %s named %s keeps only %s", (filename, name, kept) => {
+  expect(frameOf({ filename, function: name, lineno: 3 })).toEqual({ filename: kept, function: "?", lineno: 3 });
+});
+
+test("a page's own address is cleaned when it names the report", () => {
+  expect(cleanEvent({ transaction: "/horses/Bella?note=lame" }).transaction).toBe("/horses/:value");
 });
 
 test.each([["TypeError", "TypeError"], ["React ErrorBoundary TypeError", "React ErrorBoundary TypeError"],

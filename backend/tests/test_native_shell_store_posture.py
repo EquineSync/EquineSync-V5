@@ -9,8 +9,8 @@ and never with a link-out to buy elsewhere. One account holds one active
 subscription from one source: a web-bought subscription shows a neutral note
 inside the shell, a store-bought one shows the store note on the web with no
 Stripe portal. The shell also registers a Firebase Cloud Messaging token on
-every live session and reports native crashes through the Sentry Capacitor
-SDK; the Expo application is a proof harness. These are static pins over the
+every live session and reports its web errors through the Sentry Capacitor
+SDK, with the native reporter off; the Expo application is a proof harness. These are static pins over the
 frontend sources, the shell dependencies, and the documents; the behaviour
 behind them is exercised by test_store_subscriptions_webhook.py,
 test_fcm_push_notifications.py, and the founder's device proofs.
@@ -215,10 +215,10 @@ def test_push_registration_uses_firebase_messaging_and_the_fcm_provider():
     assert "await disableNativePush();" in auth  # before the session ends
 
 
-def test_native_crashes_reach_sentry_through_the_capacitor_sdk():
+def test_the_shell_reports_web_errors_through_the_capacitor_sdk_and_leaves_native_reporting_off():
     mon = _read("frontend/src/monitoring.js")
     assert 'import * as SentryCapacitor from "@sentry/capacitor";' in mon
-    assert "SentryCapacitor.init(config, Sentry.init)" in mon
+    assert "SentryCapacitor.init({ ...config, enableNative: false }, Sentry.init)" in mon
     assert '"equinesync-shell"' in mon and "Sentry.captureMessage(native ? PROOF_MESSAGES.native : PROOF_MESSAGES.web);" in mon
     assert 'native: "EquineSync native Sentry proof event"' in _read("frontend/src/lib/monitoringContent.js")
 

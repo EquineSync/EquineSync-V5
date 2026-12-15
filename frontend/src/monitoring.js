@@ -15,13 +15,14 @@ export const sentryProofEnabled = process.env.REACT_APP_SENTRY_PROOF_ENABLED ===
 
 // Calendar import requests and errors can contain a provider credential or a private calendar file.
 const googleSignInRequest = value => typeof value === "string" && (
-  value.includes("/auth/google/") || value.includes("accounts.google.com/gsi/")
+  value.includes("/auth/google/") || value.includes("accounts.google.com")
 );
 const privateRequest = value => googleSignInRequest(value) || (typeof value === "string" && (value.includes("/calendar-import/") || value.includes("/calendar-sync/google/")));
 
 // Every report passes lib/monitoringContent.js, which keeps what failed and where and nothing a person wrote. The
 // requests above are dropped whole.
 const nothing = () => null;
+// A page's timings reach keepEvent already cleaned by keepSpan, so an address on another host is only its host there.
 const keepEvent = safely((event, hint) => {
   if ([event.request?.url, event.transaction, hint?.originalException?.config?.url].some(privateRequest)) return null;
   if (event.spans) event.spans = event.spans.filter(span =>
@@ -38,7 +39,11 @@ const keepSpan = safely(cleanSpan, (span) => ({
 // every event passes before it is packed; nothing can be stopped here, so a failure leaves only the event's id.
 const recordContentIntegration = () => ({
   name: "RecordContent",
-  setup: (client) => { client.on("beforeSendEvent", safely(cleanEvent, emptyEvent)); },
+  setup: (client) => {
+    client.on("beforeSendEvent", safely(cleanEvent, emptyEvent));
+    // The trace header, which our API also gets, can carry a timing's name, and some are named after an element's label.
+    client.on("createDsc", (header) => { delete header.transaction; });
+  },
 });
 
 // A recording shows the screen and lists the page addresses, and none of the rules above reach it. So recordings are
@@ -64,10 +69,11 @@ const sampleTrace = (context) => {
   return Number(process.env.REACT_APP_SENTRY_TRACES_SAMPLE_RATE || 0.2);
 };
 
-// FD-2026-09-11-02: inside the Capacitor shell the Sentry Capacitor SDK wraps
-// the React SDK so native crashes (iOS and Android) reach the same project
-// as the web errors; in a plain browser the React SDK initialises alone.
-const initSentry = (config) => (isNativeShell() ? SentryCapacitor.init(config, Sentry.init) : Sentry.init(config));
+// FD-2026-09-11-02: inside the Capacitor shell the Sentry Capacitor SDK wraps the React SDK; in a plain browser the
+// React SDK starts alone. The phone's own reporter stays off: it sends crash text, native button and screen titles and
+// native requests itself, and no rule in this file reaches it. The plugin turns it on when enableNative is missing.
+const initSentry = (config) => (isNativeShell()
+  ? SentryCapacitor.init({ ...config, enableNative: false }, Sentry.init) : Sentry.init(config));
 
 if (sentryEnabled) {
   initSentry({
