@@ -22,6 +22,10 @@ async def _start(env, *, row=None, read_fails=False, run_pass=None):
             raise RuntimeError("synthetic read failure")
         return row
     probe.db.attio_barns.find_one = find_one
+    probe.said = []
+    probe.lifecycle.logger = SimpleNamespace(**{
+        level: lambda text, *args, **kw: probe.said.append(text % args if args else text)
+        for level in ("debug", "info", "warning", "error", "exception")})
     await probe.start_handlers()
     return probe
 
@@ -38,6 +42,12 @@ def test_the_job_starts_only_when_it_is_on_or_may_owe_a_removal(env, row, read_f
         try:
             assert len(probe.tasks) == starts
             assert probe.asked == [{"reached": True}] * asks
+            # With the switch off the job line says "off", so a job that runs anyway has a line of its own.
+            [jobs] = [line for line in probe.said if line.startswith("background jobs: ")]
+            on = env.get("ENABLE_ATTIO_BARN_SYNC") == "true"
+            assert f"attio_barn_sync={'on' if on else 'off'}" in jobs.split()
+            assert probe.said.count("attio_barn_sync is off and its job is running, only to take back what was sent "
+                                    "before") == (starts and not on)
         finally:
             for task in probe.tasks:
                 await probe.timer.next_delay()

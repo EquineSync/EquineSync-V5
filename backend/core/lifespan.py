@@ -1442,6 +1442,9 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             except Exception:
                 logger.exception("Attio barn rows could not be read; the job starts and looks again")
                 attio_barns = True
+            if attio_barns:
+                # The job line at the end of startup reads only the switch, so it says attio_barn_sync=off.
+                logger.info("attio_barn_sync is off and its job is running, only to take back what was sent before")
         if attio_barns:
             asyncio.create_task(_attio_barn_loop())
 

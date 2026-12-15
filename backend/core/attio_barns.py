@@ -15,12 +15,12 @@ and a digest of the last values sent. It holds no name and no email address. ``r
 write, so a create whose answer was lost still counts as sent.
 
 Taking back. When a barn is gone or may no longer be sent, our fields on its company are cleared and its billing
-status reads GONE. When the contact's account is deleted, the contact is cleared. Both stay owed until Attio's own
-answer shows the fields empty, and both still run with the switch off, as long as a key is set. The company itself
-is never deleted or archived, and never taken off a list.
+status reads GONE. When the contact's account is deleted, the contact is cleared, before anything else is sent. Both
+stay owed until Attio's own answer shows the fields empty, and both still run with the switch off, as long as a key
+is set. The company itself is never deleted or archived, and never taken off a list.
 
-Matching is by the text field ``equinesync_barn_id``. Two companies with one barn's id are never written to: a
-person has to merge them. One pass runs at a time, under a lease (``attio_barn_pass``).
+Matching is by the text field ``equinesync_barn_id``. Nothing is sent to two companies with one barn's id: a person
+has to merge them. Taking back clears both. One pass runs at a time, under a lease (``attio_barn_pass``).
 
 Configuration (all on the API service):
   ENABLE_ATTIO_BARN_SYNC   true to send; off when unset
@@ -140,30 +140,35 @@ async def _standing(db, barn: Dict[str, Any], include: Set[str]) -> Tuple[str, O
     return "unclassified", None
 
 
-async def _account_gone(db, user_id: Optional[str]) -> bool:
+async def _account_gone(db, user_id: str) -> bool:
     """Whether that account was deleted. One that is not there at all counts as deleted."""
-    if not user_id:
-        return False
     user = await db.users.find_one({"id": user_id}, {"_id": 0, "deleted_at": 1})
     return user is None or bool(user.get("deleted_at"))
 
 
-async def _contact(db, barn: Dict[str, Any], row: Dict[str, Any]) -> Tuple[Optional[str], Optional[str], bool]:
+async def _contact(db, barn: Dict[str, Any]) -> Tuple[Optional[str], Optional[str], bool]:
     """The barn's contact address, the account it belongs to, and whether an address was held back.
 
-    Deleting an account takes the address off the account but not off the barn, so afterwards it matches nobody and
-    looks like a shared address (info@...). An address that matches nobody is therefore held back when the barn has
-    a deleted account, or when the account it was last sent for is gone. A minor's address is never sent."""
+    Only a live adult account's address is sent. Deleting an account takes the address off the account but not off
+    the barn, so a deleted person's address then matches nobody, exactly as a shared one (info@...) does. The two
+    cannot be told apart, so both are held back."""
     email = str(barn.get("contact_email") or "").strip()
     if not email:
         return None, None, False
     user = await db.users.find_one({"email": email.lower()}, _ACCOUNT_FIELDS)
-    if user:
-        return (None, None, True) if user.get("deleted_at") or is_minor_account(user) else (email, user["id"], False)
-    if await _account_gone(db, row.get("contact_user_id")) or await db.users.find_one(
-            {"barn_id": barn["id"], "deleted_at": {"$nin": [None, ""]}}, {"_id": 0, "id": 1}):
+    if not user or user.get("deleted_at") or is_minor_account(user):
         return None, None, True
-    return email, None, False
+    return email, user["id"], False
+
+
+async def _contact_owed_back(db, row: Dict[str, Any]) -> bool:
+    """Whether Attio may hold the address of an account that is now gone."""
+    if not row.get("has_contact"):
+        return False
+    for user_id in row.get("contact_user_ids") or []:
+        if await _account_gone(db, user_id):
+            return True
+    return False
 
 
 async def contact_name(db, barn: Dict[str, Any], sub: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -320,8 +325,6 @@ async def _work(db, barn_id: str, barn: Optional[Dict[str, Any]], c: Dict[str, A
             stats["skipped"][why] += 1
         if barn_id in c["include"]:
             stats["include_problems"] += 1
-        if why == "unread" and not (row.get("has_contact") and await _account_gone(db, row.get("contact_user_id"))):
-            return None
         if why != "unread":
             if not row.get("reached"):
                 if row:
@@ -331,14 +334,14 @@ async def _work(db, barn_id: str, barn: Optional[Dict[str, Any]], c: Dict[str, A
                 return None
             return {"do": "clear", "row": row, "state": "cleared",
                     "values": {slug: [GONE] if slug == STATUS else [] for slug, _ in FIELDS}}
-    email, user_id, held_back = (None, None, True) if why == "unread" else await _contact(db, barn, row)
-    if why == "unread" or not c["on"]:
-        # Off, or the plan cannot be read: the one thing that may still be owed is taking a contact back.
-        if row.get("state") == "cleared" or not row.get("has_contact") or not (
-                held_back or not email or await _account_gone(db, row.get("contact_user_id"))):
-            return None
-        return {"do": "contact", "row": row, "state": "sent", "values": {CONTACT: []}}
+    email, user_id, held_back = await _contact(db, barn)
     stats["contacts_held_back"] += held_back
+    # Its own step, before any send: a send can be refused (two companies, a plan that cannot be read, the switch
+    # off) or be waiting for its next try, and none of that may keep a person's address in Attio.
+    if row.get("has_contact") and (not email or await _contact_owed_back(db, row)):
+        return {"do": "contact", "row": row, "state": row.get("state"), "values": {CONTACT: []}}
+    if why == "unread" or not c["on"]:
+        return None
     if not row.get("reached") and not str(barn.get("name") or "").strip():
         stats["skipped"]["no_name"] += 1
         return None
@@ -372,7 +375,7 @@ async def _settle(db, attio: _Attio, barn_id: str, work: Dict[str, Any], stats: 
         if not work["row"].get("listed") or record_id != saved:
             await attio.on_list(record_id, work["stage"], stats)
         done = {"listed": True, "digest": _digest(values), "has_contact": bool(work["email"]),
-                "contact_user_id": work["user_id"]}
+                "contact_user_ids": [work["user_id"]] if work["email"] else []}
     else:
         for record_id in targets:         # every company that may hold our fields, duplicates included
             try:
@@ -380,7 +383,7 @@ async def _settle(db, attio: _Attio, barn_id: str, work: Dict[str, Any], stats: 
             except AttioError as exc:
                 if str(exc) != "company_write:404":
                     raise                  # 404: deleted in Attio, so there is nothing left to clear
-        done = {"digest": None, "has_contact": False, "contact_user_id": None}
+        done = {"digest": None, "has_contact": False, "contact_user_ids": []}
     await db[ROWS].update_one({"_id": barn_id}, {"$set": {**done, "state": work["state"], "owed": None, "attempts": 0,
                                                           "last_error": None, "settled_at": _now()},
                                                  "$unset": {"next_attempt_at": ""}})
@@ -401,8 +404,9 @@ async def _one(db, attio: _Attio, barn_id: str, barn: Optional[Dict[str, Any]], 
     await db[ROWS].update_one({"_id": barn_id}, {"$set": {
         "owed": work["do"], "reached": True, "attempts": tries,
         "next_attempt_at": now + timedelta(minutes=min(5 * 3 ** min(tries, 6), 24 * 60)),
-        # Before the send: if its answer is lost, the contact may be there and can still be taken back.
-        **({"has_contact": True, "contact_user_id": work["user_id"]} if work.get("email") else {})}}, upsert=True)
+        # Before the send: if its answer is lost, Attio may hold this contact, or still the one before it.
+        **({"has_contact": True} if work.get("email") else {})},
+        **({"$addToSet": {"contact_user_ids": work["user_id"]}} if work.get("email") else {})}, upsert=True)
     try:
         await _settle(db, attio, barn_id, work, stats)
     except AttioError as exc:

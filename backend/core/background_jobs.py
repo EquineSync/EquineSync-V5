@@ -13,6 +13,11 @@ environment?" without importing the application, so the restore preflight
 environment before anything boots against restored data. It reads switch
 names and boolean values only and never returns another value.
 
+One job can run with its switch off: `attio_barn_sync`, to take back what it
+sent, when ATTIO_API_KEY is set and the database says a barn was sent. An
+environment cannot show that, so it reads off here, startup logs a line of
+its own, and the preflight refuses on the key (PROVIDER_CREDENTIALS).
+
 Accountable roles are the existing ones in docs/STAGING_REHEARSAL_RUNBOOK.md
 section 1. No named person is assigned here.
 """
@@ -228,7 +233,8 @@ PROVIDER_CREDENTIALS: Tuple[Tuple[str, str], ...] = (
 )
 
 
-# Read so that a job is never reported off when lifespan.py would start it.
+# Read so that a job is never reported off when its switch would start it in
+# lifespan.py (attio_barn_sync can also start without its switch: see above).
 # lifespan.py reads DISABLE_* switches without stripping whitespace (" true"
 # leaves the job on), so an off switch must match exactly; an opt-in or effect
 # switch counts as on when any reader would take it as true.
@@ -246,7 +252,7 @@ def job_enabled(job: JobSpec, env: Mapping[str, str]) -> bool:
 
 
 def effective_states(env: Mapping[str, str]) -> Dict[str, bool]:
-    """Job name (and effect switch name) -> would it be on with this env."""
+    """Job name (and effect switch name) -> would its switch turn it on with this env."""
     states = {job.name: job_enabled(job, env) for job in JOBS}
     states.update({name: _loosely_true(env.get(name)) for name, _ in EFFECT_SWITCHES})
     return states

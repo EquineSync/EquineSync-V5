@@ -226,19 +226,24 @@ def test_a_deleted_account_takes_the_contact_back_and_it_is_never_sent_again(wor
         await sync()
         await delete_account(db)
         stats = await sync()
-        assert attio.companies["co-1"][ab.CONTACT] == [] and stats["contacts_held_back"] == 1
+        assert attio.companies["co-1"][ab.CONTACT] == []
+        assert (stats["contacts_cleared"], stats["contacts_held_back"], stats["sent"]) == (1, 1, 0)
         assert attio.companies["co-1"]["equinesync_plan"] == ["barn_pro"]
         await db.barns.update_one({"id": "barn-1"}, {"$set": {"name": "Rivers Stables"}})
-        await sync()
+        assert (await sync())["sent"] == 1
         assert attio.companies["co-1"]["name"] == ["Rivers Stables"] and attio.companies["co-1"][ab.CONTACT] == []
     world(scenario)
 
 
 @pytest.mark.parametrize("user, sent", [
-    ({}, True), ({"email": "someone@else.test"}, True), ({"minor_status": "minor"}, False),
-    ({"email": "deleted-x@deleted.invalid", "deleted_at": "2026-12-01"}, False)])
-def test_a_contact_that_is_a_minors_or_may_be_a_deleted_persons_is_held_back(world, user, sent):
-    """An address that matches nobody is a shared one, unless the barn has a deleted account it may have been."""
+    ({}, True),
+    ({"barn_id": "barn-2"}, True),                                      # an invited manager, at home elsewhere
+    ({"email": "someone@else.test"}, False),                            # a shared address: nobody's account
+    ({"minor_status": "minor"}, False),
+    ({"email": "deleted-x@deleted.invalid", "deleted_at": "2026-12-01", "barn_id": "barn-2"}, False),
+    ({"deleted_at": "2026-12-01"}, False)])
+def test_only_a_live_adult_accounts_address_is_sent(world, user, sent):
+    """A deleted person's address matches nobody, as a shared one does, and their home barn can be another one."""
     async def scenario(db, attio, sync):
         await seed(db, user=user)
         stats = await sync()
@@ -287,6 +292,34 @@ def test_switched_off_a_replaced_contact_is_taken_back_once_the_old_account_is_d
         await delete_account(db)
         await sync(OFF)
         assert attio.companies["co-1"][ab.CONTACT] == []
+    world(scenario)
+
+
+def test_a_deleted_contact_is_taken_back_even_when_every_send_is_refused(world):
+    """A second company with the barn's id stops sends for good, and a failed send waits hours for its next try."""
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await sync()
+        attio.companies["co-2"] = {ab.BARN_ID: ["barn-1"], ab.CONTACT: ["Dana@Example.com"]}
+        await db.barns.update_one({"id": "barn-1"}, {"$set": {"name": "Rivers Stables"}})
+        assert (await sync())["duplicates"] == 1
+        await delete_account(db)
+        assert (await sync())["contacts_cleared"] == 1
+        assert [c[ab.CONTACT] for c in attio.companies.values()] == [[], []]
+    world(scenario)
+
+
+def test_when_a_new_contacts_send_failed_the_old_contact_is_still_taken_back(world):
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await sync()
+        await db.users.insert_one({"id": "u-new", "email": "new@example.com", "barn_id": "barn-1", "role": "admin"})
+        await db.barns.update_one({"id": "barn-1"}, {"$set": {"contact_email": "new@example.com"}})
+        attio.answer = lambda m, p, b: httpx.Response(503, json={}) if m == "PUT" else None
+        assert (await sync())["failed"] == 1 and attio.companies["co-1"][ab.CONTACT] == ["Dana@Example.com"]
+        attio.answer = lambda m, p, b: None
+        await delete_account(db)
+        assert (await sync(OFF))["contacts_cleared"] == 1 and attio.companies["co-1"][ab.CONTACT] == []
     world(scenario)
 
 
