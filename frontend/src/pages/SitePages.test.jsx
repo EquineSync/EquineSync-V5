@@ -1,6 +1,8 @@
 import React from "react";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import userEvent from "@testing-library/user-event";
+import HeroLogo from "../components/landing/HeroLogo";
 import OurStory from "./OurStory";
 import { HowItWorksPage, JoinPage, PricingPage } from "./SitePages";
 import { FOUNDER_STORY } from "../lib/landingContent";
@@ -59,4 +61,13 @@ test("the join page offers every role and a way to every other kind of sign-up",
     expect(screen.getByTestId(`role-card-${id}`)).toBeInTheDocument());
   expect(screen.getByTestId("join-every-way")).toBeInTheDocument();
   expect(screen.getByTestId("landing-join")).toHaveTextContent("Staff accounts remain invitation-based.");
+});
+
+test("the home page's hero logo has a name for screen readers and can be paused", async () => {
+  page(<HeroLogo />);
+  expect(screen.getByRole("img", { name: "EquineSync. Every Horse. Every Task. In Sync." })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Pause the logo animation" }));
+  expect(screen.getByTestId("hero-logo")).toHaveClass("is-paused");
+  await userEvent.click(screen.getByRole("button", { name: "Play the logo animation" }));
+  expect(screen.getByTestId("hero-logo")).not.toHaveClass("is-paused");
 });

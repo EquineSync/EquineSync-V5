@@ -3,6 +3,7 @@ import { Link, Navigate, NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Logo } from "../components/Logo";
 import { Check, ArrowRight } from "lucide-react";
+import HeroLogo from "../components/landing/HeroLogo";
 import {
   BILLING_CYCLES, CYCLE_LABEL, CYCLE_SUFFIX, availableCycles, cycleSavingsPct, effectiveCycle, formatCents,
   planOffersCycle, priceCentsForCycle, sortPlans,
@@ -724,23 +725,44 @@ export default function Landing() {
 
   return (
     <MarketingShell testId="landing-page">
-      {/* Hero. Product-led: the words say what EquineSync is for, the phone
-          shows it working, and the row beneath names what is inside. A
-          lavender fade, so the page starts light. */}
+      {/* Hero. The logo is the opening moment: centred, large, with light
+          running along its sync lines. The promise and the way in sit under
+          it; the product follows, words beside a phone that shows it working.
+          A lavender fade, so the page starts light. */}
       <section className="relative overflow-hidden bg-gradient-to-b from-equine-lavender via-equine-lilacMist to-equine-frost" data-testid="landing-hero">
-        <div className="relative max-w-7xl mx-auto px-6 md:px-12 pt-10 pb-16 md:pt-14 md:pb-24">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-10 items-center">
+        <div className="relative max-w-7xl mx-auto px-6 md:px-12 pt-8 pb-16 md:pt-10 md:pb-24">
+          <div className="max-w-4xl mx-auto text-center">
+            <HeroLogo />
+            <h1 className="es-hero mt-9 text-4xl md:text-5xl leading-[1.08] text-equine-charcoal">
+              Everyone who cares for your horse,{" "}
+              <span className="inline-block"><em className="es-hero-accent">on the same page</em>.</span>
+            </h1>
+            <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
+              <Link to="/join" className={`${BUTTON_PRIMARY} px-8 py-4 text-[16px]`} data-testid="hero-join-cta">
+                Join EquineSync
+                <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
+              </Link>
+              <Link to="/how-it-works" className={`${BUTTON_OUTLINE} px-6 py-4 text-[16px]`} data-testid="hero-see-it-work">
+                See it work
+              </Link>
+              <Link
+                to="/login"
+                className="text-[15px] text-equine-charcoal hover:underline underline-offset-4 px-2 py-4"
+                data-testid="hero-signin-link"
+              >
+                Already a member? Sign in →
+              </Link>
+            </div>
+          </div>
+
+          <div className="mt-16 md:mt-20 grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-10 items-center">
             <div className="lg:col-span-7">
               <div className="text-sm tracking-[0.04em] text-equine-charcoal font-semibold">
                 {SIGN_IN_PANEL.eyebrow}
               </div>
-              <p className="mt-2 mb-6 font-display italic text-xl md:text-2xl text-equine-charcoal" data-testid="landing-welcome">
+              <p className="mt-3 font-display italic text-3xl md:text-4xl leading-tight text-equine-charcoal" data-testid="landing-welcome">
                 {SIGN_IN_PANEL.welcome}
               </p>
-              <h1 className="es-hero text-5xl md:text-6xl xl:text-7xl leading-[1.04] text-equine-charcoal">
-                Everyone who cares for your horse,{" "}
-                <em className="es-hero-accent">on the same page</em>.
-              </h1>
               <p className="mt-7 text-lg md:text-xl text-equine-charcoal leading-relaxed max-w-2xl">
                 EquineSync puts the horse first. Owners, riders, boarding barns, trainers, vets, farriers and
                 bodyworkers work from one shared record of what was planned, what was done and what changed,
@@ -748,22 +770,6 @@ export default function Landing() {
                 whole when a horse moves barns or changes hands, and the app keeps working in a
                 barn aisle with no signal.
               </p>
-              <div className="mt-9 flex flex-wrap items-center gap-4">
-                <Link to="/join" className={`${BUTTON_PRIMARY} px-8 py-4 text-[16px]`} data-testid="hero-join-cta">
-                  Join EquineSync
-                  <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
-                </Link>
-                <Link to="/how-it-works" className={`${BUTTON_OUTLINE} px-6 py-4 text-[16px]`} data-testid="hero-see-it-work">
-                  See it work
-                </Link>
-                <Link
-                  to="/login"
-                  className="text-[15px] text-equine-charcoal hover:underline underline-offset-4 px-2 py-4"
-                  data-testid="hero-signin-link"
-                >
-                  Already a member? Sign in →
-                </Link>
-              </div>
             </div>
             <figure className="lg:col-span-5">
               <PhoneFrame
