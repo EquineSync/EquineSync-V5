@@ -12,9 +12,34 @@ const recordedAt = (x) => {
   return Number.isNaN(at.getTime()) ? null : at.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 };
 
+// A stored task outcome is encrypted, and this device needs its key from the
+// server again after a reload or a sign-in. Until then its details (also whether
+// it is a turnout outcome) cannot be read here.
+const locked = (x) => Boolean(x.protectedBody && !x.body);
+const isTurnout = (x) => Boolean(x.body?.turnout_source_version || x.meta?.turnout);
+
+// Why a locked outcome has not gone, in what is known: nothing was sent while it
+// was locked, but an earlier attempt whose reply was lost may have been saved.
+const keyText = (x) => {
+  if (x.keyWait) return "its key could not be fetched yet, so it has not been sent. It will be tried again";
+  const why = x.keyStatus === 403 ? "your current access no longer lets this device open it"
+    : x.keyStatus === 404 ? "the task or its saved key no longer exists, so this device cannot open it"
+    : x.keyStatus ? `the server would not release its key (HTTP ${x.keyStatus}), so this device cannot open it`
+    : "the copy saved on this device could not be read";
+  return x.unconfirmedAttempt
+    ? `${why}. An earlier attempt may already have been saved. Check the record before entering it again`
+    : `${why}. It was not sent`;
+};
+
+const heldText = (x) => {
+  if (locked(x)) return x.keyRefused || x.keyWait ? keyText(x) : "its details cannot be opened until this device has its key again";
+  return isTurnout(x) ? "original outcome needs confirmation" : "a matching record exists; staff will review";
+};
+
 // A refusal is described by what is known: current access refused it, and an
 // earlier attempt whose reply was lost may already have been saved.
 const failedText = (x) => {
+  if (x.keyRefused || x.keyWait) return keyText(x);
   if (x.authorityDenied) return x.outcomeUnknown
     ? "your current access refused it, and an earlier attempt may already have been saved. Check the record before entering it again"
     : "your current access refused it, so it was not saved";
@@ -62,7 +87,8 @@ export function PendingWriteList({ items, testid }) {
             {x.meta?.label || x.kind.replace(/_/g, " ")}{x.tooOld && x.meta?.task_id ? ` · ${x.meta.task_id}` : ""}
             {recordedAt(x) && <span>{` · recorded ${recordedAt(x)}`}</span>}
             {x.state === "failed" && failedText(x) ? ` — ${failedText(x)}` : ""}
-            {x.state === "held" ? (x.body?.turnout_source_version || x.meta?.turnout) ? " — original outcome needs confirmation" : " — a matching record exists; staff will review" : ""}
+            {x.state === "held" ? ` — ${heldText(x)}` : ""}
+            {x.keyWait && x.state !== "failed" && x.state !== "held" && x.state !== "synced" ? ` — ${keyText(x)}` : ""}
           </span>
           {x.state === "failed" && (
             <span className="flex gap-2 shrink-0">
@@ -71,9 +97,15 @@ export function PendingWriteList({ items, testid }) {
               <button type="button" onClick={() => dismiss(x.id)} className="underline underline-offset-2">Dismiss</button>
             </span>
           )}
-          {x.state === "held" && (x.body?.turnout_source_version || x.meta?.turnout) && <button type="button" onClick={() => reconcileTurnout(x.id)} className="underline underline-offset-2 shrink-0">Check saved outcome</button>}
-          {x.state === "held" && !(x.body?.turnout_source_version || x.meta?.turnout) && (
+          {x.state === "held" && !locked(x) && isTurnout(x) && <button type="button" onClick={() => reconcileTurnout(x.id)} className="underline underline-offset-2 shrink-0">Check saved outcome</button>}
+          {x.state === "held" && !locked(x) && !isTurnout(x) && (
             <button type="button" onClick={() => dismiss(x.id)} className="underline underline-offset-2 shrink-0">OK</button>
+          )}
+          {x.state === "held" && locked(x) && x.keyRefused && (
+            <span className="flex gap-2 shrink-0">
+              {isRetryEligible(x) && <button type="button" onClick={() => retryItem(x.id)} className="underline underline-offset-2">Retry</button>}
+              <button type="button" onClick={() => dismiss(x.id)} className="underline underline-offset-2">Dismiss</button>
+            </span>
           )}
         </div>
       ))}

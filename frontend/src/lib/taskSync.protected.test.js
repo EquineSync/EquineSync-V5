@@ -15,9 +15,10 @@ const key = Buffer.alloc(32, 47).toString("base64");
 const commands = () => api.post.mock.calls.filter(([path]) => path === "/tasks/fixture-task/complete");
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 const tick = async () => { await flush(); await queue.processQueue(); await flush(); };
+// Every field here is one the screens send. A field this build does not know is
+// refused, not dropped: see taskSync.locked.test.js.
 const options = {client_completion_id: id, notes: "fictional-kept-note", payload_actual: {
-  observed: {minutes: 12, notes: "fictional-observation", private_extra: "never-retain"},
-  limits_version: {"order-id": 3}, private_extra: "never-retain"}};
+  observed: {minutes: 12, notes: "fictional-observation"}, limits_version: {"order-id": 3}}};
 let issueKey;
 beforeEach(() => {
   localStorage.clear();
@@ -43,7 +44,6 @@ test("a protected single completion retains only its supported input and origina
   expect(stored).not.toContain(key);
   expect(commands()[0][1]).toMatchObject({client_completion_id: id, notes: options.notes,
     payload_actual: {observed: {minutes: 12, notes: "fictional-observation"}, limits_version: {"order-id": 3}}});
-  expect(JSON.stringify(commands()[0][1])).not.toContain("never-retain");
   queue.setWriteQueueContext({id: user.id, barn_id: "other"});
   expect(queue.load()).toEqual([]);
   queue.setWriteQueueContext({id: "other", barn_id: user.barn_id});

@@ -24,6 +24,16 @@
  *
  * taskSync.js is an adapter over this engine, so task completion and the
  * D4 field writes share one queue, one retry ladder and one header badge.
+ *
+ * A single task completion or skip is stored encrypted under a key only the
+ * server holds (taskCompletionProtection.js). After a reload, a sign-in or a
+ * return to the app this device fetches that key again before it can send the
+ * item. Until then the item is locked, and why is kept in memory only
+ * (`locks`), never in storage: a key request the server refuses (a final 4xx),
+ * or a stored copy the key cannot read, shows the item as failed with its
+ * reason, a Retry and a Dismiss, and is not asked again unless the person
+ * retries. No answer, 401, 408, 429 or a 5xx leaves it waiting with its
+ * reason, asked again on the retry ladder. Nothing is sent while locked.
  */
 import { api } from "./api";
 import { registerRecoveryLifecycle } from "./recoveryLifecycle";
@@ -42,13 +52,16 @@ export const WRITE_KINDS = Object.freeze([
 const subscribers = new Set();
 let storage = () => (typeof window !== "undefined" ? window.localStorage : null);
 let currentContext = null;
+// One person in one barn: their keys and decrypted outcomes (memory only), and
+// per item id why a stored outcome is still locked on this device.
+const openContext = (userId, barnId) => ({userId, barnId, protection: new TaskCompletionProtection(userId, barnId), locks: new Map()});
 const contextKey = (context) => context ? `${QUEUE_KEY}:${encodeURIComponent(context.userId)}:${encodeURIComponent(context.barnId)}` : null;
 export const setWriteQueueContext = (user) => {
   const barnId = user?.barn_id || user?.primary_barn_id;
   const next = user?.id && barnId ? { userId: user.id, barnId } : null;
   if (contextKey(next) !== contextKey(currentContext)) {
     currentContext?.protection.close();
-    currentContext = next && {...next, protection: new TaskCompletionProtection(next.userId, next.barnId)};
+    currentContext = next && openContext(next.userId, next.barnId);
   }
   subscribers.forEach((fn) => { try { fn(load()); } catch { /* isolated observer */ } });
 };
@@ -57,7 +70,7 @@ registerRecoveryLifecycle({seal: async () => {
   if (currentContext) {
     const {userId, barnId} = currentContext;
     currentContext.protection.close();
-    currentContext = {userId, barnId, protection: new TaskCompletionProtection(userId, barnId)};
+    currentContext = openContext(userId, barnId);
     notify();
   }
 }});
@@ -121,6 +134,7 @@ const canonical = (value) => {
   return value;
 };
 export const isTurnoutCommand = item => Boolean(item.body?.turnout_source_version || item.meta?.turnout);
+const COMMAND_FIELDS = ["id", "kind", "enqueuedAt", "method", "path", "body", "meta", "protectedBody"];
 const commandSignature = (item) => {
   if (item.protectedBody && !item.body) return JSON.stringify(item.protectedBody);
   const { queued_at: _queued, ...body } = item.body;
@@ -147,13 +161,28 @@ export const load = (context = currentContext) => {
     const missingIndex = isTurnoutCommand(item)
       ? events.map(r => r.change.state === "failed" && r.change.turnoutReceiptMissing === true).lastIndexOf(true) : -1;
     const held = heldIndex >= 0 && missingIndex <= heldIndex ? events[heldIndex] : null;
-    const result = { ...item, ...(synced || held || events[events.length - 1])?.change };
-    if (new Set(commands.map(commandSignature)).size > 1) return { ...result, state: "held", error: "Separate inputs use this submission id. Review the retained copies before continuing.", commandCopies: commands };
-    if (protectedTaskAction(result.kind) && (["queued", "syncing"].includes(result.state)
+    // A status record reports progress only. Which command this is, when it was
+    // recorded and what is sent where come from the command record alone (for an
+    // encrypted outcome those are bound into its ciphertext), so a status record
+    // cannot change the 14-day check, the route or the content.
+    const change = { ...(synced || held || events[events.length - 1])?.change };
+    COMMAND_FIELDS.forEach((field) => { delete change[field]; });
+    const result = { ...item, ...change };
+    // A lock counts only while a copy is in fact still closed (or still unencrypted).
+    const closed = protectedTaskAction(item.kind) && commands.some((command) => !command.body || !command.protectedBody);
+    const lock = closed ? context.locks.get(id) : undefined;
+    const locked = lock ? { [lock.refused ? "keyRefused" : "keyWait"]: true, keyStatus: lock.status } : null;
+    if (new Set(commands.map(commandSignature)).size > 1) return { ...result, state: "held", error: "Separate inputs use this submission id. Review the retained copies before continuing.", commandCopies: commands, ...locked };
+    const sendable = ["queued", "syncing"].includes(result.state);
+    // A confirmation counts once the outcome can be opened: while it is locked the
+    // item keeps its "too old" row, with Confirm and Dismiss, and is not stranded.
+    if (protectedTaskAction(result.kind) && (sendable
         || (result.state === "failed" && isRetryEligible(result))) && Date.now() - Date.parse(result.enqueuedAt) > MAX_TASK_AGE
-        && result.confirmedAttempt !== (result.attempts || 0) + 1) {
-      return {...result, state: "failed", tooOld: true};
+        && (result.confirmedAttempt !== (result.attempts || 0) + 1 || locked)) {
+      return {...result, state: "failed", tooOld: true, ...locked};
     }
+    if (locked && sendable) return { ...result, ...locked, ...(lock.refused ? { state: "failed" } : {}) };
+    if (locked && result.state === "held") return { ...result, ...locked };
     return result;
   }).sort((a, b) => a.enqueuedAt.localeCompare(b.enqueuedAt));
 };
@@ -222,7 +251,8 @@ const saveAttempt = (item, context, { explicitRetry = false } = {}) => {
   // A recorded refusal or rejection (perhaps from another tab) is final:
   // only a saved receipt or the person's explicit retry may replace it.
   if (current.state === "failed" && !current.tooOld && item.state !== "synced" && !explicitRetry) return false;
-  const { body: _body, meta: _meta, protectedBody: _cipher, commandCopies: _copies, tooOld: _aged, ...change } = item;
+  const { body: _body, meta: _meta, protectedBody: _cipher, commandCopies: _copies, tooOld: _aged,
+    keyRefused: _refused, keyWait: _waiting, keyStatus: _keyStatus, ...change } = item;
   if (item.protectedBody) {
     delete change.path;
     delete change.method;
@@ -258,13 +288,37 @@ async function prepareStoredTask(id, context) {
   }
 }
 
+// Open one stored outcome: fetch its key and decrypt it into memory, or encrypt in
+// place a command stored before outcomes were encrypted. Why it failed is kept in
+// `locks` so the row can say so and the server is not asked on every pass. Only
+// the person's own retry (`explicit`) asks again before the ladder allows it.
+async function openStored(id, context, { explicit = false } = {}) {
+  const seen = context.locks.get(id);
+  if (seen && !explicit && (seen.refused || Date.now() < seen.retryAt)) return false;
+  try {
+    await prepareStoredTask(id, context);
+  } catch (error) {
+    if (!sameContext(context, currentContext)) return false;
+    const status = error?.keyStatus || null;
+    const failures = (seen?.failures || 0) + 1;
+    context.locks.set(id, {
+      refused: Boolean(error?.unreadable) || (isNonRetryableStatus(status) && status !== SESSION_ENDED),
+      status, failures, retryAt: Date.now() + RETRY_DELAYS[Math.min(failures - 1, RETRY_DELAYS.length - 1)],
+    });
+    notify(context);
+    return false;
+  }
+  if (!sameContext(context, currentContext)) return false;
+  if (context.locks.delete(id)) notify(context);
+  return true;
+}
+
 const attemptItem = async (item, context) => {
   if (!sameContext(context, currentContext)) return false;
-  // The pass's snapshot can be stale: another tab may have settled this item.
   if (protectedTaskAction(item.kind) && (!item.body || !item.protectedBody || item.commandCopies)) {
-    try { await prepareStoredTask(item.id, context); } catch { return false; }
-    if (!sameContext(context, currentContext)) return false;
+    if (!await openStored(item.id, context)) return false;
   }
+  // The pass's snapshot can be stale: another tab may have settled this item.
   const latest = load(context).find((entry) => entry.id === item.id);
   if (!latest || ["synced", "failed", "held"].includes(latest.state)) return false;
   Object.assign(item, latest);
@@ -357,7 +411,11 @@ export const processQueue = async () => {
 
 if (typeof window !== "undefined") {
   setInterval(() => { processQueue().catch(() => {}); }, 4000);
-  window.addEventListener("online", () => { processQueue().catch(() => {}); });
+  window.addEventListener("online", () => {
+    // The connection is back: ask at once for the keys that got no answer.
+    currentContext?.locks.forEach((lock) => { if (!lock.refused) lock.retryAt = 0; });
+    processQueue().catch(() => {});
+  });
   window.addEventListener("storage", (event) => {
     if (event.key?.startsWith(recordPrefix(currentContext))) { notify(); processQueue().catch(() => {}); }
   });
@@ -427,8 +485,7 @@ export const reconcileTurnout = async id => {
   const context = currentContext;
   let item = load(context).find(row => row.id === id);
   if (item?.protectedBody && !item.body) {
-    try { await prepareStoredTask(id, context); } catch { return false; }
-    if (context !== currentContext) return false;
+    if (!await openStored(id, context, { explicit: true })) return false;
     item = load(context).find(row => row.id === id);
   }
   if (!context || !isTurnoutCommand(item || {}) || item.commandCopies || !["task_complete", "task_skip"].includes(item.kind)) return false;
@@ -470,13 +527,24 @@ export const getQueueSummary = () => {
  * server re-evaluates it under the current session), or the explicit turnout
  * lane after its exact receipt was reported missing. A refusal by current
  * authority and any other rejected input stay put until dismissed.
+ *
+ * A stored outcome whose key the server refused for a reason other than current
+ * access (403) may also be retried: the retry asks for the key again and sends
+ * nothing unless the server releases it, and the outcome itself is then judged
+ * by its own route as usual.
  */
 export const isRetryEligible = (item) => Boolean(item) && !item.commandCopies && !item.tooOld && (
   item.state === "queued"
+  || (item.keyRefused && item.keyStatus !== AUTHORITY_DENIED && ["failed", "held"].includes(item.state))
   || (item.state === "failed" && !item.authorityDenied
       && ((item.turnoutReceiptMissing === true && item.errorStatus === 404) || item.errorStatus === SESSION_ENDED)));
 
 const requeue = (item) => {
+  // The person asked: fetch a locked outcome's key again now. A refused key is
+  // memory-only state over the stored item: a held one stays held, and one that
+  // was waiting to be sent is due at once, with its attempt count unchanged.
+  if (currentContext.locks.delete(item.id)) notify();
+  if (item.keyRefused) return item.state === "held" || saveAttempt({ ...item, state: "queued", nextAttemptAt: 0 }, currentContext, { explicitRetry: true });
   if (item.state === "failed") { item.attempts = 0; item.error = null; item.errorStatus = null; }
   item.state = "queued"; item.nextAttemptAt = 0;
   return saveAttempt(item, currentContext, { explicitRetry: true });
@@ -495,6 +563,7 @@ export const confirmAgedCompletion = id => {
   const item = load().find(entry => entry.id === id);
   if (!item?.tooOld || item.commandCopies) return false;
   const approved = {...item, state: "queued", nextAttemptAt: 0, confirmedAttempt: (item.attempts || 0) + 1};
+  currentContext.locks.delete(id);   // the person asked: fetch a locked outcome's key again now
   if (!saveAttempt(approved, currentContext, {explicitRetry: true})) return false;
   processQueue().catch(() => {});
   return true;

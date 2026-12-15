@@ -12,7 +12,10 @@ export const protectedTaskAction = kind => protectedActions.get(kind);
 const commandAAD = (binding, item) => ({
   ...binding, purpose: protectedTaskAction(item.kind).purpose, command_id: item.id, queued_at: item.enqueuedAt,
 });
-const unavailable = () => new Error(UNSAVED_TASK);
+// "Not saved", with why when the caller can use it: `keyStatus` is the HTTP status the
+// server answered the key request with (null when no answer came), and `unreadable`
+// marks a stored copy the right key cannot read, so asking again cannot help.
+const unavailable = (why = {}) => Object.assign(new Error(UNSAVED_TASK), {keyStatus: null, ...why});
 
 // Only the current browser producers' command fields belong in a new entry.
 // Free text is a value inside ciphertext. Unknown nested objects are never copied.
@@ -26,20 +29,30 @@ function scalars(object, fields) {
   }
   return result;
 }
+// What a person entered is kept whole or the save is refused: a field this build
+// does not know is never left out of the stored and sent outcome without a word.
+function known(object, fields) {
+  if (Object.keys(object || {}).some(field => !fields.includes(field))) throw unavailable();
+}
+function entered(object, fields, nested = []) {
+  known(object, [...fields, ...nested]);
+  return scalars(object, fields);
+}
 export function minimalTaskBody(body, taskId, kind) {
   if (kind === "task_skip") {
-    return scalars(body, ["client_completion_id", "completed_at", "refused", "reason", "notes", "turnout_source_version"]);
+    return entered(body, ["client_completion_id", "completed_at", "refused", "reason", "notes", "turnout_source_version"]);
   }
-  const result = scalars(body, ["client_completion_id", "completed_at", "outcome", "notes", "turnout_source_version"]);
+  const result = entered(body, ["client_completion_id", "completed_at", "outcome", "notes", "turnout_source_version"],
+    ["payload_actual", "media_ids", "evidence_attachments"]);
   if (body.payload_actual !== undefined) {
     const actual = body.payload_actual;
-    const kept = scalars(actual, ["amount", "reason", "determination", "action_taken"]);
-    if (actual.observed) kept.observed = scalars(actual.observed, ["minutes", "surface", "notes"]);
+    const kept = entered(actual, ["amount", "reason", "determination", "action_taken"], ["observed", "limits_version", "horse_results"]);
+    if (actual.observed) kept.observed = entered(actual.observed, ["minutes", "surface", "notes"]);
     if (actual.limits_version) {
       if (Object.values(actual.limits_version).some(version => !Number.isSafeInteger(version))) throw unavailable();
       kept.limits_version = {...actual.limits_version};
     }
-    if (actual.horse_results) kept.horse_results = actual.horse_results.map(row => scalars(row, ["horse_id", "moved", "gear_outcome"]));
+    if (actual.horse_results) kept.horse_results = actual.horse_results.map(row => entered(row, ["horse_id", "moved", "gear_outcome"]));
     result.payload_actual = kept;
   }
   if (body.media_ids) {
@@ -69,19 +82,22 @@ export class TaskCompletionProtection {
   async key(taskId, draftId) {
     if (this.closed) throw unavailable();
     const cacheKey = JSON.stringify([taskId, draftId || null]);
-    if (!this.keys.has(cacheKey)) {
-      const request = this.openKey(taskId, draftId);
+    let request = this.keys.get(cacheKey);
+    if (!request) {
+      request = this.openKey(taskId, draftId);
       this.keys.set(cacheKey, request);
-      try {
-        const confirmed = await request;
-        if (this.closed) throw unavailable();
-        this.keys.set(JSON.stringify([taskId, confirmed.binding.draft_id]), request);
-      } catch {
-        this.keys.delete(cacheKey);
-        throw unavailable();
-      }
     }
-    return this.keys.get(cacheKey);
+    // Every caller gets the same answer, also one that joins a request already
+    // in flight: the key, or "not saved" with the status the server gave.
+    let confirmed;
+    try { confirmed = await request; }
+    catch (error) {
+      if (this.keys.get(cacheKey) === request) this.keys.delete(cacheKey);
+      throw unavailable({keyStatus: error?.response?.status || null});
+    }
+    if (this.closed) throw unavailable();
+    this.keys.set(JSON.stringify([taskId, confirmed.binding.draft_id]), request);
+    return confirmed;
   }
 
   async openKey(taskId, draftId) {
@@ -128,7 +144,9 @@ export class TaskCompletionProtection {
     if (this.plain.has(this.cacheKey(item))) return;
     const envelope = item.protectedBody;
     const {key, binding} = await this.key(item.meta.task_id, envelope.draft_id);
-    const value = await decryptDraft(key, commandAAD(binding, item), envelope);
+    let value;
+    try { value = await decryptDraft(key, commandAAD(binding, item), envelope); }
+    catch { throw unavailable({unreadable: true}); }
     if (this.closed || value.body?.client_completion_id !== item.id) throw unavailable();
     this.remember(item, value.body, value.turnout);
   }
