@@ -174,7 +174,7 @@ _PLATFORM_BILLING_READ = ("super_admin", "platform_admin", "billing_admin", "sup
 
 
 def build_router(*, db, get_current_user):
-    # G1e: the route class writes the access row of the reads core/audit_policy classifies (six
+    # G1e: the route class writes the access row of the reads core/audit_policy classifies (the
     # fail-closed reads and the routine overview); it needs the user on request.state.
     get_current_user = remember_user(get_current_user)
     # FF-42-R001 H1: the barn-role gate stands in front of these routes only while

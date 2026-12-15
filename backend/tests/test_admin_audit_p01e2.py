@@ -1070,7 +1070,9 @@ def test_g1f_the_barn_list_leaves_its_access_row_and_a_count_that_names_no_barn(
 
 
 def test_g1f_no_barn_name_leaves_without_the_access_row(actor, monkeypatch):
-    """The access row alone is refused: 503, and none of what the list would have returned."""
+    """The access row alone is refused: 503, and none of what the list would have returned. The count row is
+    written first, so it stays, and it still names nothing: a count without its access row is a list that was
+    read but not sent (as for the portal's facilities list)."""
     tag, barns = _two_barns(actor)
     store = _Store(ACCESS_ACTION)
     monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
@@ -1078,6 +1080,7 @@ def test_g1f_no_barn_name_leaves_without_the_access_row(actor, monkeypatch):
     assert r.status_code == 503 and r.json()["detail"]["code"] == "audit_unavailable", r.text[:200]
     assert set(r.json()) == {"detail"} and tag not in r.text
     assert store.tried.count(ACCESS_ACTION) == 1
+    assert [row["action"] for row in store.rows] == [BARNS_COUNT_ACTION] and tag not in str(store.rows)
 
 
 def test_g1f_a_lost_count_row_does_not_refuse_the_list_and_is_counted(actor, monkeypatch):
