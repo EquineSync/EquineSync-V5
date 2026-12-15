@@ -34,10 +34,23 @@ def test_failed_attempt_keeps_the_decision_and_original_operation():
            "requested_by": "owner", "recovery_decision": operation}
     update = AsyncMock(return_value=SimpleNamespace(matched_count=1))
     db = SimpleNamespace(service_requests=SimpleNamespace(update_one=update))
-    with patch.object(notices, "notify_decision", AsyncMock(return_value="failed")):
+    with (patch.object(notices.facility_features, "enabled", return_value=True),
+          patch.object(notices, "notify_decision", AsyncMock(return_value="failed"))):
         result = asyncio.run(notices.finish_decision(db, row, "approved"))
     assert result["status"] == "approved" and result["notice_status"] == "failed"
     query, change = update.await_args.args
     assert query == {key: value for key, value in row.items() if key != "type"}
     assert change == {"$set": {"arena_notice_receipt": {"status": "failed", "recipient": "owner",
                                                          "operation": operation, "retried": False}}}
+
+
+def test_with_notices_off_a_decision_gets_no_receipt_and_no_notice():
+    row = {"id": "req", "barn_id": "barn", "status": "approved", "type": "arena_use", "requested_by": "owner",
+           "recovery_decision": {"actor_id": "manager", "request_id": "operation-1"}}
+    update = AsyncMock()
+    db = SimpleNamespace(service_requests=SimpleNamespace(update_one=update))
+    with (patch.object(notices.facility_features, "enabled", return_value=False),
+          patch.object(notices, "notify_decision", AsyncMock(return_value="failed")) as notify):
+        assert asyncio.run(notices.finish_decision(db, row, "approved")) is row
+    notify.assert_not_awaited()
+    update.assert_not_awaited()

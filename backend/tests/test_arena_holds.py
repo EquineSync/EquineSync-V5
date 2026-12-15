@@ -195,42 +195,160 @@ def test_saved_decision_and_one_explicit_notice_retry(client, seeded, monkeypatc
     assert seeded.notifications.count_documents({"event_id": sr}) == 0
 
 
-def test_an_older_approval_whose_booking_was_not_written_is_finished_when_its_receipt_is_read(client, seeded, monkeypatch):
-    """An approval saved before the operation named its screen, whose arena booking was not yet written, is
-    finished by its receipt read, as it was before notices were added. Nothing else is approved."""
+def _command(client, headers, adapter, operation, request_id):
+    source = client.get("/api/editor-sources/" + adapter, params={"subject_id": BARN}, headers=headers)
+    return {"request_id": operation, "base_version": source.json()["source_version"],
+            "context": {"subject_id": BARN, "source_version": "everyday-editor:v1"}, "data": {"target_id": request_id}}
+
+
+@pytest.mark.parametrize("action,decision", [("approve", "approved"), ("decline", "declined")])
+def test_with_notices_off_a_decision_is_saved_and_answered_as_before_notices(client, seeded, monkeypatch, action, decision):
+    """With arena_notices off, neither the decision route nor the editor command writes or answers anything about
+    notices: no receipt on the request, no notice status, no notice operation, and the decision names no screen."""
+    monkeypatch.setenv("FACILITY_FEATURES", "")
+    admin, owner = _h("ah_admin", "admin"), _h("ah_owner", "horse_owner")
+    direct = client.post("/api/service-requests", headers=owner, json=REQUEST).json()["id"]
+    answer = client.post(f"/api/service-requests/{direct}/{action}", headers=admin)
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == seeded.service_requests.find_one({"id": direct}, {"_id": 0})  # the saved row, nothing added
+    assert answer.json()["status"] == decision
+    assert not {"notice_status", "arena_notice_receipt", "recovery_decision"} & set(answer.json())
+
+    adapter, operation = "service_decision_portal", "arena-off-0001"
+    sr = client.post("/api/service-requests", headers=owner, json={**REQUEST, "requested_date": "2026-11-03"}).json()["id"]
+    saved = client.post(f"/api/editor-commands/{adapter}/{action}", headers=admin,
+                        json=_command(client, admin, adapter, operation, sr))
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["result"] == {"id": sr, "status": decision}
+    stored = seeded.service_requests.find_one({"id": sr})
+    assert stored["recovery_decision"] == {"request_id": operation, "actor_id": "ah_admin"}
+    assert "arena_notice_receipt" not in stored
+    receipt = client.get(f"/api/editor-commands/{adapter}/{action}/{operation}", headers=admin).json()
+    assert receipt["state"] == "completed" and receipt["result"] == {"id": sr, "status": decision}
+    listed = client.get("/api/service-requests", headers=admin).json()
+    assert {row["id"] for row in listed} == {direct, sr}
+    assert not any({"arena_notice_receipt", "notice_status", "notice_operation_id"} & set(row) for row in listed)
+    assert seeded.notifications.count_documents({}) == 0
+
+
+def _lost_before_saving(client, monkeypatch, headers, adapter, action, command):
+    """Sends a decision whose reply is lost before anything is saved: its receipt stays pending."""
     from fastapi import HTTPException
     from core import arena_admission
-    from core.service_editor_commands import arena_reservation_data
-
-    admin = _h("ah_admin", "admin")
-    sr = client.post("/api/service-requests", headers=_h("ah_owner", "horse_owner"), json=REQUEST).json()["id"]
-    adapter, operation = "service_decision_portal", "arena-legacy-0001"
-    source = client.get("/api/editor-sources/" + adapter, params={"subject_id": BARN}, headers=admin)
-    command = {"request_id": operation, "base_version": source.json()["source_version"],
-               "context": {"subject_id": BARN, "source_version": "everyday-editor:v1"},
-               "data": {"target_id": sr}}
-    original = arena_admission.approve_request
+    from routes import operations
 
     async def outage(*args, **kwargs):
         raise HTTPException(503, "Injected outage")
 
-    monkeypatch.setattr(arena_admission, "approve_request", outage)
-    assert client.post(f"/api/editor-commands/{adapter}/approve", headers=admin, json=command).status_code == 503
-    monkeypatch.setattr(arena_admission, "approve_request", original)
-    receipt = f"/api/editor-commands/{adapter}/approve/{operation}"
-    assert client.get(receipt, headers=admin).json()["state"] == "pending"
-    # What an older server left: the decision saved without the screen it came from, the booking not yet written.
+    def no_clock():
+        raise HTTPException(503, "Injected outage")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(arena_admission, "approve_request", outage)
+        patched.setattr(operations, "_now_utc", no_clock)
+        assert client.post(f"/api/editor-commands/{adapter}/{action}", headers=headers, json=command).status_code == 503
+    assert client.get(f"/api/editor-commands/{adapter}/{action}/{command['request_id']}",
+                      headers=headers).json()["state"] == "pending"
+
+
+@pytest.mark.parametrize("notices", ["arena_notices", ""])
+@pytest.mark.parametrize("action,decision", [("approve", "approved"), ("decline", "declined")])
+def test_a_lost_reply_completes_from_the_saved_decision_after_the_manager_is_fenced(client, seeded, monkeypatch,
+                                                                                    notices, action, decision):
+    """As before notices: a receipt read finishes from the decision this manager saved under the operation, without
+    the fence that now keeps them from deciding on that horse; nothing is decided again."""
+    from fastapi import HTTPException
+    from core import audit, service_request_fence
+
+    monkeypatch.setenv("FACILITY_FEATURES", notices)
+    admin = _h("ah_admin", "admin")
+    sr = client.post("/api/service-requests", headers=_h("ah_owner", "horse_owner"), json=REQUEST).json()["id"]
+    adapter, operation = "service_decision_notice", "arena-lost-0001"
+    original = audit.record
+
+    async def lost_reply(*args, **kwargs):
+        if kwargs.get("action") == "service_request." + decision:
+            raise HTTPException(503, "Injected lost reply")
+        return await original(*args, **kwargs)
+
+    command = _command(client, admin, adapter, operation, sr)
+    other = "decline" if action == "approve" else "approve"
+    _lost_before_saving(client, monkeypatch, admin, adapter, other, command)
+    monkeypatch.setattr(audit, "record", lost_reply)
+    assert client.post(f"/api/editor-commands/{adapter}/{action}", headers=admin, json=command).status_code == 503
+    monkeypatch.setattr(audit, "record", original)
+    assert seeded.service_requests.find_one({"id": sr})["status"] == decision  # saved before the reply was lost
+
+    async def fenced(db, user):
+        return {"id": {"$in": []}}  # the manager may no longer decide on this request's horse
+
+    monkeypatch.setattr(service_request_fence, "decision_clause", fenced)
+    read = client.get(f"/api/editor-commands/{adapter}/{action}/{operation}", headers=admin)
+    assert read.status_code == 200, read.text
+    assert read.json()["state"] == "completed"
+    assert read.json()["result"] == {"id": sr, "status": decision, **({"notice_operation_id": operation} if notices else {})}
+    # The other action, sent under the same operation before this one, finds no decision of its kind.
+    assert client.get(f"/api/editor-commands/{adapter}/{other}/{operation}", headers=admin).json()["state"] == "pending"
+
+
+def _older_approval_with_its_reply_lost(client, seeded, monkeypatch, operation):
+    """An approval whose booking was not written and whose reply was lost: its receipt is pending."""
+    admin = _h("ah_admin", "admin")
+    sr = client.post("/api/service-requests", headers=_h("ah_owner", "horse_owner"), json=REQUEST).json()["id"]
+    adapter = "service_decision_portal"
+    command = _command(client, admin, adapter, operation, sr)
+    _lost_before_saving(client, monkeypatch, admin, adapter, "approve", command)
+    return sr, command, f"/api/editor-commands/{adapter}/approve/{operation}"
+
+
+def _saved_by_an_older_server(seeded, sr, operation):
+    """What an older server left: the decision saved without the screen it came from, the booking not yet written."""
+    from core.service_editor_commands import arena_reservation_data
+
     row = seeded.service_requests.find_one({"id": sr}, {"_id": 0})
     block = {"_id": "legacy-block", "id": "legacy-block", "barn_id": BARN, "data": arena_reservation_data(row)}
     seeded.service_requests.update_one({"id": sr}, {"$set": {
         "status": "approved", "approved_by_user_id": "ah_admin",
         "recovery_decision": {"request_id": operation, "actor_id": "ah_admin"},
         "arena_projection": {"state": "pending", "block": block}}})
+    return block
+
+
+def test_an_older_approval_whose_booking_was_not_written_is_finished_when_its_receipt_is_read(client, seeded, monkeypatch):
+    """An approval saved before the operation named its screen, whose arena booking was not yet written, is
+    finished by its receipt read, as it was before notices were added. Nothing else is approved."""
+    admin = _h("ah_admin", "admin")
+    operation = "arena-legacy-0001"
+    sr, command, receipt = _older_approval_with_its_reply_lost(client, seeded, monkeypatch, operation)
+    # A decline sent under the same operation while the request was still pending, its reply lost too.
+    _lost_before_saving(client, monkeypatch, admin, "service_decision_portal", "decline", command)
+    declined = receipt.replace("/approve/", "/decline/")
+    _saved_by_an_older_server(seeded, sr, operation)
     read = client.get(receipt, headers=admin)
     assert read.status_code == 200, read.text
-    assert read.json()["state"] == "completed" and read.json()["result"]["status"] == "approved"
+    assert read.json()["state"] == "completed" and read.json()["result"] == {"id": sr, "status": "approved"}
     assert [b["id"] for b in seeded.arena_schedule_blocks.find({"data.source_request_id": sr})] == ["legacy-block"]
     assert seeded.service_requests.find_one({"id": sr})["arena_projection"]["state"] == "complete"
-    # The same receipt read as the other screen, or as a decline, finds no decision.
-    other = client.get(receipt.replace("/approve/", "/decline/"), headers=admin).json()
-    assert other.get("state") != "completed"
+    # The decline sent under the same operation finds no decline: its receipt stays pending.
+    assert client.get(declined, headers=admin).json()["state"] == "pending"
+    assert seeded.service_requests.find_one({"id": sr})["status"] == "approved"
+
+
+def test_an_older_approval_whose_slot_was_taken_returns_to_review_when_its_receipt_is_read(client, seeded, monkeypatch):
+    """If another booking took the slot meanwhile, the receipt read returns the request to review and writes no
+    booking for it, as it did before notices were added."""
+    admin = _h("ah_admin", "admin")
+    operation = "arena-legacy-0002"
+    sr, _command_body, receipt = _older_approval_with_its_reply_lost(client, seeded, monkeypatch, operation)
+    block = _saved_by_an_older_server(seeded, sr, operation)
+    seeded.arena_schedule_blocks.insert_one({"id": "taken", "barn_id": BARN,
+                                             "data": {**block["data"], "source_request_id": "another_request"}})
+    read = client.get(receipt, headers=admin)
+    assert read.status_code == 200, read.text
+    assert read.json()["state"] == "completed"
+    assert read.json()["result"] == {"id": sr, "status": "reservation_review_required"}
+    saved = seeded.service_requests.find_one({"id": sr})
+    assert saved["status"] == "pending" and saved["arena_projection"]["state"] == "review_required"
+    assert saved["last_approval_outcome"] == "reservation_review_required"
+    assert seeded.arena_schedule_blocks.count_documents({"data.source_request_id": sr}) == 0
+    assert [b["id"] for b in seeded.arena_schedule_blocks.find({})] == ["taken"]

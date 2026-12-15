@@ -103,7 +103,8 @@ async def observed_delivery(db, row, decision, *, require_read=False):
 
 
 async def finish_decision(db, row, decision, *, retried=False):
-    if not row or row.get("type") != "arena_use" or row.get("status") != decision:
+    # With notices off a decision is saved and answered as it was before notices existed: no receipt, no status.
+    if not facility_features.enabled(FEATURE) or not row or row.get("type") != "arena_use" or row.get("status") != decision:
         return row
     outcome = "unknown"
     try:

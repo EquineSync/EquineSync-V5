@@ -135,12 +135,20 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
         result = await notices.finish_decision(db, row, row["status"], retried=True)
         return {"id": row["id"], "status": row["status"], "notice_status": result["notice_status"]}
 
-    def decision_projection(row):
-        result = default_projection(row)
+    def notices_on():
+        from core import arena_request_notices as notices
+        return notices.facility_features.enabled(notices.FEATURE)
+
+    def notice_reference(row):
+        # Only a decision saved with notices on names its screen; only then, and only while they are on, does
+        # the screen get an operation to read the notice by.
         operation = row.get("recovery_decision") or {}
-        if row.get("type") == "arena_use" and operation.get("adapter"):
-            result["notice_operation_id"] = operation["request_id"]
-        return result
+        if notices_on() and row.get("type") == "arena_use" and operation.get("adapter"):
+            return {"notice_operation_id": operation["request_id"]}
+        return {}
+
+    def decision_projection(row):
+        return {**default_projection(row), **notice_reference(row)}
 
     for adapter in ('service_decision_notice','service_decision_portal'):
         for action in ('approve','decline'):
@@ -153,40 +161,38 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
                     if action=='approve' and row.get('type')=='arena_use':await check_arena_availability(db,row['barn_id'],arena_reservation_data(row))
                 async def execute(body,request,user,context,base,request_id):
                     await preflight(body,user,context,base)
-                    token=active_command.set({'request_id':request_id,'actor_id':user['id'],'adapter':adapter,'action':action})
+                    # With notices off the decision is saved as before they existed, naming neither screen nor action.
+                    token=active_command.set({'request_id':request_id,'actor_id':user['id'],**({'adapter':adapter,'action':action} if notices_on() else {})})
                     try:
                         if action=='approve':return await approve_callback(body.target_id,request,user)
                         return await decline_callback(body.target_id,request,decline_model(reason=body.reason or None),user)
                     finally:active_command.reset(token)
                 async def reconcile(user,context,receipt):
-                    row = await decision_row(user, adapter, action, receipt["request_id"])
-                    if row:
-                        if action == "approve" and row.get("type") == "arena_use":
-                            block = (row.get("arena_projection") or {}).get("block") or {}
-                            if not block.get("id") or not await db.arena_schedule_blocks.find_one(barn_filter(user, {
-                                    "id": block["id"], "data.source_request_id": row["id"]}), {"_id": 1}):
-                                return None
-                        return {"state": "completed", "result": decision_projection(row)}
-                    # Legacy records lack adapter attribution. Preserve recovery only for
-                    # the original decision kind and actor; they carry no notice proof.
-                    legacy = {"recovery_decision.request_id": receipt["request_id"],
-                              "recovery_decision.actor_id": user["id"], "recovery_decision.adapter": {"$exists": False},
-                              ("approved_by_user_id" if action == "approve" else "declined_by_user_id"): user["id"],
-                              **await service_request_fence.decision_clause(db, user)}
-                    row = await db.service_requests.find_one(barn_filter(user, legacy))
+                    # As before notices: a lost reply completes from the decision this manager saved under this
+                    # operation, with no fence or decision-permission check, since nothing is decided again here.
+                    # The one narrowing: the decision must be this screen's and this action's. A decision saved with
+                    # notices on names both; one saved without them names neither, and the manager recorded for this
+                    # kind of decision stands in for the action.
+                    decided = "approved" if action == "approve" else "declined"
+                    saved = {"recovery_decision.request_id": receipt["request_id"], "recovery_decision.actor_id": user["id"]}
+                    row = await db.service_requests.find_one(barn_filter(user, {
+                        **saved, "recovery_decision.adapter": adapter, "recovery_decision.action": action}))
+                    if not row:
+                        row = await db.service_requests.find_one(barn_filter(user, {
+                            **saved, "recovery_decision.adapter": {"$exists": False}, decided + "_by_user_id": user["id"]}))
                     if not row:return None
-                    status = row["status"]
                     if action == "approve" and row.get("type") == "arena_use":
-                        # An older approval may have saved its decision before its booking was written:
-                        # finish that exact booking, or return it to review, never a new approval.
+                        # An approval may have saved its decision before its booking was written (an older server
+                        # did): finish that exact booking, or return it to review, never a new approval.
                         from core.permissions import require
                         require(user, "service_request:approve")
                         status = await repair_arena_projection(db, user, row)
                         if status is None:
                             return None
-                    elif status != ("approved" if action == "approve" else "declined"):
-                        return None
-                    return {'state':'completed','result':{'id':row['id'],'status':status}}
+                    else:
+                        status = row["status"]
+                    return {"state": "completed", "result": {"id": row["id"], "status": status,
+                                                             **(notice_reference(row) if status == decided else {})}}
                 return preflight,execute,reconcile
             preflight,execute,reconcile=handlers(adapter, action)
             register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action=action,model=Decision,project_result=decision_projection,authorize=recovery.authorize,preflight=preflight,execute=execute,reconcile=reconcile)
