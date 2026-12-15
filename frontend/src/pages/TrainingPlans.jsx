@@ -184,7 +184,7 @@ export default function TrainingPlans() {
                           {mayShareNotes(record) && (
                             <button type="button" disabled={savingId === record.id}
                               onClick={() => setNotesShared(record, record.notes_owner_visible !== true)}
-                              className="text-equine-navy hover:text-equine-lilac">
+                              className="text-equine-navy hover:text-equine-deepIce">
                               {record.notes_owner_visible === true ? "Keep private" : "Share with owners"}
                             </button>
                           )}
@@ -193,17 +193,17 @@ export default function TrainingPlans() {
                       {canWriteTrainingPlan && (
                         <div className="hairline mt-3 pt-3 flex flex-wrap items-center gap-2">
                           {status !== "achieved" && (
-                            <button type="button" onClick={() => setStatus(record, "achieved")} className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1">
+                            <button type="button" onClick={() => setStatus(record, "achieved")} className="text-[12px] text-equine-navy hover:text-equine-deepIce inline-flex items-center gap-1">
                               <CheckCircle2 className="w-3.5 h-3.5" /> Achieved
                             </button>
                           )}
                           {status !== "paused" && (
-                            <button type="button" onClick={() => setStatus(record, "paused")} className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1">
+                            <button type="button" onClick={() => setStatus(record, "paused")} className="text-[12px] text-equine-navy hover:text-equine-deepIce inline-flex items-center gap-1">
                               <PauseCircle className="w-3.5 h-3.5" /> Pause
                             </button>
                           )}
                           {status !== "active" && (
-                            <button type="button" onClick={() => setStatus(record, "active")} className="text-[12px] text-equine-navy hover:text-equine-lilac">
+                            <button type="button" onClick={() => setStatus(record, "active")} className="text-[12px] text-equine-navy hover:text-equine-deepIce">
                               Activate
                             </button>
                           )}

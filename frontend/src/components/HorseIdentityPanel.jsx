@@ -48,7 +48,7 @@ export default function HorseIdentityPanel({ horseId, onChanged, refresh = 0 }) 
         <Card hover={false} data-testid="horse-identity-merged-banner">
           <div className="text-equine-ivory">This profile was reconciled into another horse{data.merged_into?.target_horse_name ? `: ${data.merged_into.target_horse_name}` : ""}.</div>
           <div className="text-[12.5px] text-equine-inkMuted mt-1">Reason: {data.merged_into?.reason || "—"} · {fmtDate(data.merged_into?.created_at)}{data.merged_into?.created_by_name ? ` · by ${data.merged_into.created_by_name}` : ""}</div>
-          {data.merged_into?.target_horse_id && <Link to={`/horses/${data.merged_into.target_horse_id}`} className="text-equine-lilac text-[13px] mt-2 inline-block">Open the surviving profile</Link>}
+          {data.merged_into?.target_horse_id && <Link to={`/horses/${data.merged_into.target_horse_id}`} className="text-equine-deepIce text-[13px] mt-2 inline-block">Open the surviving profile</Link>}
         </Card>
       )}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -358,7 +358,7 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
           <div className="label-eyebrow mb-1.5">Reconciled into this profile</div>
           {mergedFrom.map((m) => (
             <div key={m.id} className="py-2 hairline text-[13px]" data-testid={`horse-merged-from-${m.id}`}>
-              <Link to={`/horses/${m.source_horse_id}`} className="text-equine-ivory hover:text-equine-lilac">{m.source_horse_name || m.source_horse_id}</Link>
+              <Link to={`/horses/${m.source_horse_id}`} className="text-equine-ivory hover:text-equine-deepIce">{m.source_horse_name || m.source_horse_id}</Link>
               <span className="text-equine-inkMuted"> · {m.reason} · {fmtDate(m.created_at)}{m.created_by_name ? ` · by ${m.created_by_name}` : ""}</span>
             </div>
           ))}

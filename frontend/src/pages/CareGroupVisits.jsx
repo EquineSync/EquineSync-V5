@@ -409,7 +409,7 @@ function GroupVisitPage({ gid }) {
   };
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="group-visit-page">
-      <Link to={HOME} className="text-equine-lilac text-[13px]">All group visits</Link>
+      <Link to={HOME} className="text-equine-deepIce text-[13px]">All group visits</Link>
       <Header eyebrow={`${CATEGORIES[g.category] || g.category} visit`} title={g.service} />
       <div className={`${card} grid gap-1 text-[13px] text-equine-inkMuted`}>
         <div>When: {timingText(g.visit?.timing || g.timing)}</div>
@@ -561,7 +561,7 @@ function OwnerGroupVisitPage({ gid }) {
   const signable = g.sign_up_horses || [];
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="owner-group-visit-page">
-      <Link to={OWNER_HOME} className="text-equine-lilac text-[13px]">All group visits</Link>
+      <Link to={OWNER_HOME} className="text-equine-deepIce text-[13px]">All group visits</Link>
       <Header eyebrow={`${CATEGORIES[g.category] || g.category} visit`} title={g.service} />
       <div className={`${card} grid gap-1 text-[13px] text-equine-inkMuted`}>
         <div>When: {timingText(g.visit?.timing || g.timing)}</div>

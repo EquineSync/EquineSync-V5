@@ -234,7 +234,7 @@ function HorseProfileBody({id,user}) {
       {/* Admin and barn managers may always share a horse at their barn; a trainer only the horses assigned to them,
           which the Ledger access tab's own Share Passport button knows (core/horse_ledger_grants.grantor_role). */}
       {["admin", "barn_manager"].includes(user?.role) && <div className="mb-3">
-        <Link to={`/horses/${encodeURIComponent(id)}?tab=ledger#share-passport`} className="inline-flex items-center min-h-11 underline text-equine-lilac"
+        <Link to={`/horses/${encodeURIComponent(id)}?tab=ledger#share-passport`} className="inline-flex items-center min-h-11 underline text-equine-deepIce"
           data-testid="horse-share-passport-link">Share Passport</Link>
       </div>}
 
@@ -333,10 +333,10 @@ function HorseProfileBody({id,user}) {
       </>}
       {tab === "Feed" && <><HorseFeedPanel key={id} horseId={id} canManage={canManage} />
         <CarePreparationsPanel key={`prep-${id}`} horseId={id} role={user?.role} merged={horse.lifecycle_state === "merged" || Boolean(horse.merged)} /></>}
-      {tab === "Billing" && <Card hover={false}><p className="text-equine-inkMuted">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
+      {tab === "Billing" && <Card hover={false}><p className="text-equine-inkMuted">See <Link to="/billing" className="text-equine-deepIce underline underline-offset-2">Billing</Link> for full invoice history.</p></Card>}
       {tab === "Owner" && <><Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p>
         {["admin", "barn_manager"].includes(user?.role) && (
-          <Link to={`/horse-transfers?horse_id=${encodeURIComponent(id)}`} className="inline-block mt-3 text-equine-lilac underline min-h-[44px] py-2"
+          <Link to={`/horse-transfers?horse_id=${encodeURIComponent(id)}`} className="inline-block mt-3 text-equine-deepIce underline min-h-[44px] py-2"
             data-testid="horse-transfers-link">Transfers for this horse</Link>
         )}</Card>
         {!canAskIdentity && <HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}

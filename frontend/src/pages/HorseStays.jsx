@@ -143,7 +143,7 @@ function Unavailable({ message }) {
   return (
     <div className="max-w-2xl mx-auto px-4 py-10 space-y-3" data-testid="horse-stays-unavailable">
       <p className="text-equine-inkMuted">{message}</p>
-      <Link to={HOME} className="text-equine-lilac">Arrivals and departures</Link>
+      <Link to={HOME} className="text-equine-deepIce">Arrivals and departures</Link>
     </div>
   );
 }

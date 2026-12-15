@@ -10,10 +10,10 @@ import QualityGatePanel from "../../components/QualityGatePanel";
 // name it). Read by every platform role; each read is audited.
 
 const SIGNAL_TONE = {
-  healthy: "bg-equinesync-lilac/40 text-equinesync-graphite",
-  failing: "bg-equinesync-graphite text-equinesync-frost",
-  support_load: "bg-equinesync-frost border border-equinesync-graphite/40 text-equinesync-graphite",
-  no_activity: "bg-equinesync-graphite/5 text-equinesync-graphite/75",
+  healthy: "border border-equinesync-graphite/40 bg-equinesync-frost text-equinesync-graphite",
+  failing: "border border-transparent bg-equinesync-graphite text-equinesync-frost",
+  support_load: "border border-transparent bg-equinesync-lilac/40 text-equinesync-graphite",
+  no_activity: "border border-transparent bg-equinesync-graphite/5 text-equinesync-graphite/75",
 };
 
 // TW10's launch-readiness evidence lives here rather than on

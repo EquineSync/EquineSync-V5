@@ -708,7 +708,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, resync
           <div className="flex items-center justify-between mb-2">
             <div className="text-[13.5px] text-equinesync-graphite">
               {detail.full_name || detail.id} · {detail.status}
-              {detail.payout_summary?.first_payout_failed && <span className="ml-2 font-medium text-equinesync-graphite" data-testid="admin-billing-kyc-tripwire">first payout failed</span>}
+              {detail.payout_summary?.first_payout_failed && <span className="ml-2 rounded-full bg-equinesync-lilac/40 px-2 font-medium text-equinesync-graphite" data-testid="admin-billing-kyc-tripwire">first payout failed</span>}
             </div>
             <button type="button" className="text-[12px] underline" onClick={() => open(null)}>Close</button>
           </div>

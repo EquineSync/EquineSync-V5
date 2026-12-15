@@ -32,7 +32,7 @@ export function TurnoutRequestRow({ row, busy, onDecide, onWithdraw, showHorse =
     <div className="rounded-lg border border-equine-graphite/60 p-3 mb-2" data-testid={`turnout-request-${row.id}`}>
       <div className="flex items-start justify-between gap-3">
         <div className="text-[14px] text-equine-ivory">
-          {showHorse && <><Link to={`/horses/${row.horse_id}`} className="text-equine-lilac">{row.horse_name || "Horse"}</Link> · </>}
+          {showHorse && <><Link to={`/horses/${row.horse_id}`} className="text-equine-deepIce">{row.horse_name || "Horse"}</Link> · </>}
           {row.field_label}: {shown(row.field, row.base)} → <span data-testid={`turnout-request-value-${row.id}`}>{shown(row.field, row.value)}</span>
         </div>
         <StatusPill tone={tone}>{label}</StatusPill>
@@ -137,7 +137,7 @@ export default function TurnoutRequestsPanel({ horseId }) {
       <div className="flex items-start justify-between gap-3 mb-3">
         <h3 className="font-display text-2xl text-equine-ivory">Turnout changes</h3>
         {ROLE_GROUPS.turnoutRequests.includes(user?.role) &&
-          <Link to="/turnout-requests" className="text-equine-lilac text-[13px]" data-testid="turnout-requests-inbox-link">All turnout requests</Link>}
+          <Link to="/turnout-requests" className="text-equine-deepIce text-[13px]" data-testid="turnout-requests-inbox-link">All turnout requests</Link>}
       </div>
       {authority && (
         <div className="text-[13px] text-equine-inkMuted mb-3" data-testid="turnout-authority">
