@@ -343,12 +343,12 @@ function ScopedExpenses() {
                     <StatusPill tone="neutral">{data.category || "other"}</StatusPill>
                     {record.review_status === "reviewed" && <StatusPill tone="success">Reviewed</StatusPill>}
                     {record.review_status === "unreviewed" && (
-                      <button type="button" onClick={() => reviewRecord(record)} className="text-[12px] text-equine-navy hover:text-equine-lilac" data-testid={`expense-review-${record.id}`}>
+                      <button type="button" onClick={() => reviewRecord(record)} className="text-[12px] text-equine-navy hover:text-equine-deepIce" data-testid={`expense-review-${record.id}`}>
                         Not reviewed yet · Mark reviewed
                       </button>
                     )}
                     {data.receipt_url ? (
-                      <a href={data.receipt_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1">
+                      <a href={data.receipt_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-deepIce inline-flex items-center gap-1">
                         Receipt <ExternalLink className="w-3 h-3" />
                       </a>
                     ) : <span className="text-[12px] text-equine-inkMuted">No receipt</span>}

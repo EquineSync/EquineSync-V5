@@ -58,7 +58,7 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
 
       {meals.length === 0 ? (
         <p className="mt-4 text-[13.5px] text-equine-silver/80" data-testid="horse-feed-empty">
-          The barn has no meals yet.{canManage && <> Describe them in <Link to="/setup/facility" className="text-equine-lilac">Setup → Feed</Link>, then switch them on here.</>}
+          The barn has no meals yet.{canManage && <> Describe them in <Link to="/setup/facility" className="text-equine-deepIce underline underline-offset-2">Setup → Feed</Link>, then switch them on here.</>}
         </p>
       ) : (
         <ul className="mt-4 divide-y divide-equine-graphite/40" data-testid="horse-feed-meals">

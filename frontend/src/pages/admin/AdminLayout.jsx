@@ -80,7 +80,7 @@ function SignInAgainButton({ onSignInAgain, busy, error, testId, children }) {
               className="mt-6 inline-block rounded-full bg-equinesync-slate px-5 py-2.5 text-[13px] text-equinesync-frost disabled:opacity-60">
         {busy ? "Ending this sign-in…" : children}
       </button>
-      {error && <div role="alert" data-testid={`${testId}-error`} className="mt-3 text-[13px] text-red-700">{error}</div>}
+      {error && <div role="alert" data-testid={`${testId}-error`} className="mt-3 text-[13px] font-medium text-equinesync-graphite">{error}</div>}
     </>
   );
 }

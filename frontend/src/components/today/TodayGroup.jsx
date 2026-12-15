@@ -70,7 +70,7 @@ const TodayGroup = ({
           <button
             type="button"
             onClick={() => setOpen((v) => !v)}
-            className="text-equine-inkSoft tap-44 p-1"
+            className="text-equine-inkMuted tap-44 p-1"
             aria-label={open ? "Collapse group" : "Expand group"}
           >
             {open ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}

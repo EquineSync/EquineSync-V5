@@ -437,21 +437,24 @@ def test_admin_portal_components_use_only_approved_color_tokens():
     """
     import re
 
-    admin_dir = pathlib.Path("/app/frontend/src/pages/admin")
+    admin_dir = pathlib.Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "admin"
     forbidden_families = (
         "red", "amber", "green", "yellow", "blue", "indigo",
         "violet", "purple", "pink", "rose", "teal", "cyan",
         "emerald", "lime", "orange", "sky", "fuchsia",
+        "slate", "gray", "zinc", "neutral", "stone",
     )
     # Match Tailwind color tokens of the form `text-red-500`, `bg-amber-50`,
     # `border-green-100`, etc. (numeric suffix required). We deliberately
     # do NOT match `*-equinesync-*` (approved) or bare `text-white`/
     # `bg-black` (not used here either).
     pattern = re.compile(
-        rf"\b(?:bg|text|border|ring|from|to|via|fill|stroke)-(?:{'|'.join(forbidden_families)})-\d+",
+        rf"\b(?:bg|text|border|ring|from|to|via|fill|stroke|divide)-(?:{'|'.join(forbidden_families)})-\d+",
     )
     offenders = {}
-    for f in admin_dir.glob("*.jsx"):
+    sources = [f for f in admin_dir.glob("*.jsx") if ".test." not in f.name]
+    assert sources, f"no admin component sources found in {admin_dir}"
+    for f in sources:
         text = f.read_text()
         hits = pattern.findall(text)
         if hits:

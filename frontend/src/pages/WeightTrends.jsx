@@ -222,7 +222,7 @@ const TrendChart = ({ rows }) => {
       <polyline points={coords} fill="none" stroke="#2E3448" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
       {coords.split(" ").map((pair, i) => {
         const [x, y] = pair.split(",");
-        return <circle key={pair} cx={x} cy={y} r={4} fill={i === coords.split(" ").length - 1 ? "#B89B7A" : "#A7B7E7"} />;
+        return <circle key={pair} cx={x} cy={y} r={4} fill={i === coords.split(" ").length - 1 ? "#6E5A99" : "#A7B7E7"} />;
       })}
       <text x="12" y="14" fontSize="10" fill="#666674">{max} lb</text>
       <text x="12" y="108" fontSize="10" fill="#666674">{min} lb</text>

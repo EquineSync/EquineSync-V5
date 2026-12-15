@@ -103,7 +103,7 @@ export default function AdminBillingDashboard() {
             onClick={refresh}
             disabled={refreshing}
             data-testid="admin-billing-refresh"
-            className="inline-flex items-center gap-1.5 text-[11.5px] uppercase tracking-[0.2em] text-equine-lilac/80 hover:text-equine-lavender transition-colors px-3 py-1.5 rounded-full border border-equine-graphite/40 hover:border-equine-lilac/50"
+            className="inline-flex items-center gap-1.5 text-[11.5px] uppercase tracking-[0.2em] text-equine-inkMuted hover:text-equine-ink transition-colors px-3 py-1.5 rounded-full border border-equine-graphite/40 hover:border-equine-lilac/50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
             {refreshing ? "Refreshing…" : "Refresh"}
@@ -194,7 +194,7 @@ export default function AdminBillingDashboard() {
               value={q}
               onChange={(e) => { setQ(e.target.value); setPage(1); }}
               placeholder="Search by owner email or barn id"
-              className="w-full pl-9 pr-3 py-2 text-[13px] bg-equine-soft/50 border border-equine-hairline rounded-full focus:outline-none focus:border-equine-lilacDeep"
+              className="w-full pl-9 pr-3 py-2 text-[13px] bg-equine-soft/50 border border-equine-hairline rounded-full focus:outline-none focus:border-equine-inkMuted"
               data-testid="admin-billing-search"
             />
           </div>
@@ -401,7 +401,7 @@ function StuckPanel({ title, subtitle, loadPath, count, renderRow, testid }) {
       <button
         onClick={() => setOpen((o) => !o)}
         data-testid={`${testid}-toggle`}
-        className="text-[12px] tracking-wide text-equine-lilacDeep hover:text-equine-ink mt-2"
+        className="text-[12px] tracking-wide text-equine-inkMuted hover:text-equine-ink mt-2"
       >
         {open ? "Hide details" : count > 0 ? "Show details" : "Show recent (none)"}
       </button>
