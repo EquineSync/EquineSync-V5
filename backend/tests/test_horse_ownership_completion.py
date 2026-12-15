@@ -79,6 +79,18 @@ class Collection:
         if self.db.fail == (self.name, verb):
             raise RuntimeError("Injected synthetic failure")
 
+    def find(self, query, projection, *, session):
+        # The care boundary resolves the named accounts and contacts inside this transaction.
+        self.record("find", session)
+        ids = query["id"]["$in"]
+        rows = [{key: copy.deepcopy(row[key]) for key, show in projection.items() if show and key in row}
+                for row in self.db.rows[self.name] if row["id"] in ids]
+
+        async def to_list(limit):
+            return rows[:limit]
+
+        return SimpleNamespace(to_list=to_list)
+
     async def find_one(self, query, *, session):
         self.record("find", session)
         found = [row for row in self.db.rows[self.name] if matches(row, query)]
@@ -168,6 +180,21 @@ class OwnershipKernelTests(unittest.IsolatedAsyncioTestCase):
         await hlc._run_initial_transaction(db, plan=plan)
         self.assertEqual(db.rows["horses"][0]["owner_id"], "B")
         self.assertEqual(db.rows["horses"][0]["removed_custodian_user_ids"], ["C"])
+
+    async def test_recoverable_completion_ends_the_previous_owner_vet_instruction(self):
+        data = inputs()
+        data["horse"]["emergency_vet_authorization"] = {"authorized": True, "max_amount": 400}
+        plan = hlc.compile_ownership_plan(**data)
+        for known_people, confirmed in ((["A", "B"], True), (["A"], False)):
+            with self.subTest(known_people=known_people):
+                db = Store(data)
+                db.rows.update({"owners": [], "users": [{"id": person} for person in known_people]})
+                await hlc._run_initial_transaction(db, plan=plan)
+                horse = db.rows["horses"][0]
+                self.assertIsNone(horse["emergency_vet_authorization"])
+                self.assertEqual(horse["emergency_vet_owner_change"], {
+                    "transfer_id": horse["ownership_transfer_last_id"], "at": horse["ownership_transfer_last_at"],
+                    "ended_record": True, "owner_change_confirmed": confirmed})
 
     async def test_management_postimage_history_proof_and_grants(self):
         data = inputs(); plan = hlc.compile_ownership_plan(**data); db = Store(data)
