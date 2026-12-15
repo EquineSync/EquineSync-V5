@@ -20,7 +20,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import time
-from typing import Optional
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from limits import parse
@@ -134,11 +134,12 @@ def build_router(db) -> APIRouter:
         lead = {"name": body.name.strip(), "email": str(body.email).lower(), "phone": (body.phone or "").strip() or None,
                 "barn_name": (body.barn_name or "").strip() or None, "role": body.role,
                 "horse_count": body.horse_count, "message": (body.message or "").strip() or None}
+        progress: Dict[str, Any] = {}
         try:
-            await attio_leads.post_lead(lead)
+            await attio_leads.post_lead(lead, progress=progress)
         except attio_leads.AttioError as exc:
             try:
-                held = await attio_leads.hold(db, lead, str(exc))
+                held = await attio_leads.hold(db, lead, str(exc), progress)
             except Exception:  # noqa: BLE001
                 held = False
             if not held:

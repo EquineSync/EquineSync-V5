@@ -25,17 +25,60 @@ LEAD = {"name": "Dana Rivers", "email": "Dana@Example.com", "role": "barn_owner_
 
 
 class FakeAttio:
+    """Keeps what it is sent, so a test can count what a retry left behind.
+
+    ``fail_on`` refuses a path before anything is stored. ``lose_answer_on`` stores it and then answers 503,
+    as when the connection drops after Attio did the work; it is (method, end of path)."""
+
     def __init__(self, fail_on=None):
-        self.calls, self.fail_on = [], fail_on
+        self.calls, self.fail_on, self.lose_answer_on = [], fail_on, None
+        self.companies, self.notes, self.entries = {}, [], []
+        self.person_company = None
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content or b"{}")
-        self.calls.append((request.method, request.url.path, dict(request.url.params), request.headers.get("authorization"), body))
-        if self.fail_on and self.fail_on in request.url.path:
+        path, method = request.url.path, request.method
+        self.calls.append((method, path, dict(request.url.params), request.headers.get("authorization"), body))
+        if self.fail_on and self.fail_on in path:
             return httpx.Response(503, json={"message": "unavailable"})
-        if request.url.path.endswith("/objects/people/records"):
+        answer = self._answer(method, path, request.url.params, body.get("data") or {})
+        if self.lose_answer_on and method == self.lose_answer_on[0] and path.endswith(self.lose_answer_on[1]):
+            return httpx.Response(503, json={"message": "unavailable"})
+        return answer
+
+    def _answer(self, method, path, params, data):
+        if (method, path) == ("PUT", "/v2/objects/people/records"):
             return httpx.Response(200, json={"data": {"id": {"record_id": "rec-1"}}})
-        return httpx.Response(200, json={"data": {}})
+        if (method, path) == ("GET", "/v2/objects/people/records/rec-1"):
+            # An ended link stays in Attio's answer with the time it ended.
+            links = [{"target_object": "companies", "target_record_id": "co-former", "active_until": "2026-01-01T00:00:00Z"}]
+            if self.person_company:
+                links.append({"target_object": "companies", "target_record_id": self.person_company, "active_until": None})
+            return httpx.Response(200, json={"data": {"id": {"record_id": "rec-1"}, "values": {"company": links}}})
+        if (method, path) == ("POST", "/v2/objects/companies/records"):
+            company = f"co-{len(self.companies) + 1}"
+            self.companies[company] = data["values"]
+            if data["values"].get("team") == [{"target_object": "people", "target_record_id": "rec-1"}]:
+                self.person_company = company
+            return httpx.Response(200, json={"data": {"id": {"record_id": company}}})
+        if (method, path) == ("POST", "/v2/notes"):
+            self.notes.append(data)
+            return httpx.Response(200, json={"data": {}})
+        if (method, path) == ("GET", "/v2/notes"):
+            at, size = int(params["offset"]), int(params["limit"])
+            mine = [n for n in self.notes if n["parent_record_id"] == params["parent_record_id"]]
+            return httpx.Response(200, json={"data": [{"content_plaintext": n["content"]} for n in mine[at:at + size]]})
+        if (method, path) == ("PUT", "/v2/lists/leads/entries"):
+            if data["parent_object"] != "companies":
+                return httpx.Response(400, json={"message": "wrong parent object"})
+            if data["parent_record_id"] not in self.entries:
+                self.entries.append(data["parent_record_id"])
+            return httpx.Response(200, json={"data": {}})
+        return httpx.Response(404, json={"message": f"no fake for {method} {path}"})
+
+
+async def make_due(db):
+    await db[attio_leads.OUTBOX].update_one({}, {"$set": {"next_attempt_at": datetime(2000, 1, 1, tzinfo=timezone.utc)}})
 
 
 @pytest.fixture
@@ -68,22 +111,140 @@ def aged_token(seconds=10):
     return public_leads.form_token(time.time() - seconds)
 
 
-def test_a_lead_becomes_an_attio_person_a_pipeline_entry_and_a_note_and_nothing_is_stored(world):
+def test_a_lead_with_a_barn_becomes_a_person_a_note_and_a_linked_company_on_the_list(world):
     async def scenario(db, api, attio):
         r = await api.post("/api/public/leads", json={**LEAD, "form_token": aged_token()})
         assert r.status_code == 200 and r.json() == {"received": True}
-        (m1, p1, q1, auth, person), (m2, p2, _, _, entry), (m3, p3, _, _, note) = attio.calls
-        assert (m1, p1, q1) == ("PUT", "/v2/objects/people/records", {"matching_attribute": "email_addresses"})
-        assert auth == "Bearer test-attio-key"
-        assert person["data"]["values"]["email_addresses"] == [{"email_address": "dana@example.com"}]
-        assert person["data"]["values"]["name"][0] == {"first_name": "Dana", "last_name": "Rivers", "full_name": "Dana Rivers"}
-        assert (m2, p2) == ("PUT", "/v2/lists/leads/entries")
-        # No stage: the list's default applies to a new lead, and an existing contact's stage is never reset.
-        assert entry["data"] == {"parent_record_id": "rec-1", "parent_object": "people", "entry_values": {}}
-        assert (m3, p3) == ("POST", "/v2/notes") and "Rivers Farm" in note["data"]["content"]
-        assert "Twenty stalls" in note["data"]["content"]
+        assert [(m, p) for m, p, *_ in attio.calls] == [
+            ("PUT", "/v2/objects/people/records"), ("POST", "/v2/notes"), ("GET", "/v2/objects/people/records/rec-1"),
+            ("POST", "/v2/objects/companies/records"), ("PUT", "/v2/lists/leads/entries")]
+        assert {auth for _, _, _, auth, _ in attio.calls} == {"Bearer test-attio-key"}
+        assert attio.calls[0][2] == {"matching_attribute": "email_addresses"}
+        person = attio.calls[0][4]["data"]["values"]
+        assert person["email_addresses"] == [{"email_address": "dana@example.com"}]
+        assert person["name"][0] == {"first_name": "Dana", "last_name": "Rivers", "full_name": "Dana Rivers"}
+        [note] = attio.notes
+        assert (note["parent_object"], note["parent_record_id"]) == ("people", "rec-1")
+        assert "Rivers Farm" in note["content"] and "Twenty stalls" in note["content"]
+        assert attio.companies == {"co-1": {"name": [{"value": "Rivers Farm"}],
+                                            "team": [{"target_object": "people", "target_record_id": "rec-1"}]}}
+        # No stage: the list's default applies to a new company, and a stage set by hand is never reset.
+        assert attio.calls[4][4]["data"] == {"parent_record_id": "co-1", "parent_object": "companies", "entry_values": {}}
         assert await db[attio_leads.OUTBOX].count_documents({}) == 0
         assert sorted(await db.list_collection_names()) in ([], [attio_leads.OUTBOX])
+    world(scenario)
+
+
+@pytest.mark.parametrize("barn", [None, "   "])
+def test_a_lead_without_a_barn_is_a_person_and_a_note_only(world, barn):
+    async def scenario(db, api, attio):
+        await api.post("/api/public/leads", json={**LEAD, "barn_name": barn, "form_token": aged_token()})
+        assert [(m, p) for m, p, *_ in attio.calls] == [("PUT", "/v2/objects/people/records"), ("POST", "/v2/notes")]
+        assert await db[attio_leads.OUTBOX].count_documents({}) == 0
+    world(scenario)
+
+
+def test_a_person_who_has_a_company_keeps_it_and_no_company_is_looked_up_by_name(world):
+    async def scenario(db, api, attio):
+        attio.person_company = "co-theirs"
+        await api.post("/api/public/leads", json={**LEAD, "form_token": aged_token()})
+        assert attio.companies == {} and attio.entries == ["co-theirs"]
+        assert not any("query" in path or "matching_attribute" in params
+                       for _, path, params, _, _ in attio.calls if "companies" in path)
+    world(scenario)
+
+
+def test_a_list_that_refuses_the_lead_does_not_lose_the_note_and_a_retry_does_not_repeat_it(world):
+    async def scenario(db, api, attio):
+        attio.fail_on = "/lists/"
+        r = await api.post("/api/public/leads", json={**LEAD, "form_token": aged_token()})
+        assert r.json() == {"received": True} and len(attio.notes) == 1
+        [held] = await db[attio_leads.OUTBOX].find({}).to_list(5)
+        assert held["last_error"] == "list_entry:503"
+        assert {k: v for k, v in held["progress"].items() if k != "ref"} == {
+            "person_id": "rec-1", "note_posted": True, "company_id": "co-1"}
+        await make_due(db)
+        assert await attio_leads.flush(db, force=True) == 0        # still refused
+        attio.fail_on, before = None, len(attio.calls)
+        await make_due(db)
+        assert await attio_leads.flush(db, force=True) == 1
+        assert [(m, p) for m, p, *_ in attio.calls[before:]] == [("PUT", "/v2/lists/leads/entries")]
+        assert len(attio.notes) == 1 and len(attio.companies) == 1 and attio.entries == ["co-1"]
+        assert await db[attio_leads.OUTBOX].count_documents({}) == 0
+    world(scenario)
+
+
+@pytest.mark.parametrize("lost", [("POST", "/notes"), ("POST", "/companies/records"), ("PUT", "/entries")])
+def test_a_step_whose_answer_was_lost_is_not_done_twice(world, lost):
+    async def scenario(db, api, attio):
+        attio.lose_answer_on = lost
+        await api.post("/api/public/leads", json={**LEAD, "form_token": aged_token()})
+        assert await db[attio_leads.OUTBOX].count_documents({}) == 1
+        attio.lose_answer_on = None
+        await make_due(db)
+        assert await attio_leads.flush(db, force=True) == 1
+        assert len(attio.notes) == 1 and list(attio.companies) == ["co-1"] and attio.entries == ["co-1"]
+    world(scenario)
+
+
+def test_a_retry_saves_the_steps_it_finished(world):
+    async def scenario(db, api, attio):
+        attio.fail_on = "/notes"
+        await api.post("/api/public/leads", json={**LEAD, "form_token": aged_token()})
+        attio.fail_on = "/lists/"
+        await make_due(db)
+        assert await attio_leads.flush(db, force=True) == 0
+        [held] = await db[attio_leads.OUTBOX].find({}).to_list(5)
+        assert held["progress"]["note_posted"] is True and held["progress"]["company_id"] == "co-1"
+    world(scenario)
+
+
+def test_the_note_is_found_past_the_first_page_and_another_leads_note_is_not_taken_for_it(world):
+    async def scenario(db, api, attio):
+        other = {"parent_object": "people", "parent_record_id": "rec-1", "content": "Reference: 000000000000"}
+        attio.notes = [dict(other) for _ in range(attio_leads.NOTE_PAGE)]
+        attio.lose_answer_on = ("POST", "/notes")
+        await api.post("/api/public/leads", json={**LEAD, "form_token": aged_token()})
+        assert len(attio.notes) == attio_leads.NOTE_PAGE + 1
+        attio.lose_answer_on = None
+        await make_due(db)
+        assert await attio_leads.flush(db, force=True) == 1
+        assert len(attio.notes) == attio_leads.NOTE_PAGE + 1       # found on the second page
+        attio.fail_on = "/notes"                                   # this one was never stored
+        await api.post("/api/public/leads", json={**LEAD, "form_token": aged_token()})
+        attio.fail_on = None
+        await make_due(db)
+        assert await attio_leads.flush(db, force=True) == 1
+        assert len(attio.notes) == attio_leads.NOTE_PAGE + 2
+    world(scenario)
+
+
+@pytest.mark.parametrize("answer", [httpx.Response(503, json={}), httpx.Response(200, json={"data": None})])
+def test_a_retry_that_cannot_read_the_notes_waits_and_does_not_post(world, answer):
+    async def scenario(db, api, attio):
+        attio.lose_answer_on = ("POST", "/notes")
+        await api.post("/api/public/leads", json={**LEAD, "form_token": aged_token()})
+        attio.lose_answer_on, normal = None, attio.handler
+        attio.handler = lambda request: (httpx.Response(answer.status_code, content=answer.content)
+                                         if (request.method, request.url.path) == ("GET", "/v2/notes") else normal(request))
+        await make_due(db)
+        assert await attio_leads.flush(db, force=True) == 0
+        assert len(attio.notes) == 1
+        [held] = await db[attio_leads.OUTBOX].find({}).to_list(5)
+        assert held["last_error"].startswith("note_lookup:")
+    world(scenario)
+
+
+def test_a_lead_held_before_progress_was_kept_is_still_sent(world):
+    async def scenario(db, api, attio):
+        lead = {"name": "Dana Rivers", "email": "dana@example.com", "phone": None, "barn_name": "Rivers Farm",
+                "role": "other", "horse_count": None, "message": None}
+        far = datetime(2099, 1, 1, tzinfo=timezone.utc)
+        await db[attio_leads.OUTBOX].insert_one({"_id": "older", "lead": lead, "attempts": 1, "expires_at": far,
+                                                 "next_attempt_at": datetime(2000, 1, 1, tzinfo=timezone.utc),
+                                                 "created_at": datetime(2000, 1, 1, tzinfo=timezone.utc)})
+        assert await attio_leads.flush(db, force=True) == 1
+        assert len(attio.notes) == 1 and attio.entries == ["co-1"]
     world(scenario)
 
 
@@ -96,20 +257,22 @@ def test_a_failed_post_is_held_only_for_retry_and_a_later_flush_sends_and_delete
         assert held["lead"]["email"] == "dana@example.com" and held["last_error"] == "note:503"
         assert set(held["lead"]) == {"name", "email", "phone", "barn_name", "role", "horse_count", "message"}
         attio.fail_on = None
-        await db[attio_leads.OUTBOX].update_one({}, {"$set": {"next_attempt_at": datetime(2000, 1, 1, tzinfo=timezone.utc)}})
+        await make_due(db)
         assert await attio_leads.flush(db, force=True) == 1
         assert await db[attio_leads.OUTBOX].count_documents({}) == 0
     world(scenario)
 
 
-def test_an_expired_or_exhausted_held_lead_is_dropped(world):
+def test_an_expired_or_exhausted_held_lead_is_dropped_and_the_log_gives_only_a_count(world, caplog):
     async def scenario(db, api, attio):
         far, past = datetime(2099, 1, 1, tzinfo=timezone.utc), datetime(2000, 1, 1, tzinfo=timezone.utc)
         await db[attio_leads.OUTBOX].insert_many([
-            {"_id": "old", "lead": {}, "attempts": 1, "next_attempt_at": far, "expires_at": past},
+            {"_id": "old", "lead": {"email": "dana@example.com"}, "attempts": 1, "next_attempt_at": far, "expires_at": past},
             {"_id": "tired", "lead": {}, "attempts": attio_leads.MAX_ATTEMPTS, "next_attempt_at": far, "expires_at": far}])
-        await attio_leads.flush(db, force=True)
+        with caplog.at_level("WARNING", logger=attio_leads.logger.name):
+            await attio_leads.flush(db, force=True)
         assert await db[attio_leads.OUTBOX].count_documents({}) == 0
+        assert "2 held website lead(s) dropped" in caplog.text and "dana" not in caplog.text
     world(scenario)
 
 
