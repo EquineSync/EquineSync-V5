@@ -35,6 +35,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   const [detail, setDetail] = useState(null);
   const [phase, setPhase] = useState("loading");
   const [message, setMessage] = useState("");
+  const [exception, setException] = useState(null);
   const [withdrawalId, setWithdrawalId] = useState(null);
   const [writeStatus, setWriteStatus] = useState("");
   const [deadline, setDeadline] = useState("");
@@ -47,6 +48,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     if (!current() || writing.current) return;
     const attempt = ++generation.current;
     const accepts = () => current() && generation.current === attempt;
+    setException(null);
     setWithdrawalId(null);
     setWriteStatus("");
     setDeadline("");
@@ -70,6 +72,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
           .map(row => ({
             ...contact(row, id, row.state), state: row.state,
             steps: row.state === "accepted_pending_steps" ? row.acceptance?.pending_steps : null,
+            exceptionReason: row.offer?.exception_reason,
             deadline: row.offer?.deadline ? new Date(row.offer.deadline).toISOString() : null,
           })),
       });
@@ -88,7 +91,10 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   const next = detail?.open && detail.free > 0 ? detail.waiting[0] : null;
   function offer() {
     if (!next) return;
-    const body = {};
+    const target = exception ? detail.waiting.slice(1).find(row => row.id === exception.id) : next;
+    const reason = exception?.reason.trim();
+    if (!target || (exception && !reason)) return;
+    const body = exception ? { exception_reason: reason } : {};
     if (deadlineInput.current?.validity.badInput) {
       setMessage("Enter a complete date and time for the deadline.");
       return;
@@ -106,7 +112,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
       }
       body.deadline = instant.toISOString();
     }
-    return record(next.id, "offer", body, "offered");
+    return record(target.id, "offer", body, "offered");
   }
 
   function answer(row, accepted) {
@@ -134,6 +140,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     writing.current = true;
     onWritingChange(true);
     const copy = writeCopy[action];
+    setException(null);
     setWithdrawalId(null);
     setPhase("saving");
     setWriteStatus(copy.pending);
@@ -182,6 +189,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
                       ? <>Deadline <time dateTime={row.deadline}>{deadlineFormat.format(new Date(row.deadline))}</time></>
                       : "No deadline"}
                   </div>
+                  {row.exceptionReason && <p>Exception reason: <span>{row.exceptionReason}</span></p>}
                   {Array.isArray(row.steps) && row.steps.length > 0 && (
                     <>
                       <p>Pending steps</p>
@@ -216,7 +224,18 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
           )}
           {detail.waiting.length ? (
             <ol aria-label="Waiting contacts" className="list-inside list-decimal">
-              {detail.waiting.map(row => <li key={row.id}>{row.name} · Waiting</li>)}
+              {detail.waiting.map((row, index) => (
+                <li key={row.id}>
+                  <span>{row.name} · Waiting</span>
+                  {next && index > 0 && !exception && (
+                    <button type="button" className="btn-secondary ml-2"
+                      aria-label={`Offer out of order to ${row.name}`}
+                      onClick={() => { setException({ id: row.id, name: row.name, reason: "" }); setMessage(""); }}>
+                      Offer out of order
+                    </button>
+                  )}
+                </li>
+              ))}
             </ol>
           ) : <p>No waiting inquiries.</p>}
           {next && (
@@ -226,7 +245,25 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
                 <input ref={deadlineInput} type="datetime-local" className="rounded border border-equine-hairline p-2"
                   value={deadline} onChange={event => { setDeadline(event.target.value); setMessage(""); }} />
               </label>
-              <button type="button" className="btn-primary" onClick={offer}>Offer place to {next.name}</button>
+              {exception ? (
+                <fieldset className="grid gap-2">
+                  <legend>Offer out of order to {exception.name}</legend>
+                  <label className="grid gap-1">Exception reason
+                    <textarea className="rounded border border-equine-hairline p-2" required maxLength={500}
+                      value={exception.reason} onChange={event => setException({ ...exception, reason: event.target.value })} />
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" className="btn-primary" disabled={!exception.reason.trim()} onClick={offer}>
+                      Confirm out-of-order offer
+                    </button>
+                    <button type="button" className="btn-secondary" onClick={() => { setException(null); setMessage(""); }}>
+                      Cancel
+                    </button>
+                  </div>
+                </fieldset>
+              ) : (
+                <button type="button" className="btn-primary" onClick={offer}>Offer place to {next.name}</button>
+              )}
             </>
           )}
         </>
