@@ -14,22 +14,37 @@ available, and a request never books or charges by itself."
   adds a version; earlier versions are kept). ``seller_kind`` is
   ``provider`` until practices open in G8. A service can be retired; it then
   leaves the menu but stays on the requests that named it.
-* **Requests.** A horse's adult owner requests one of the provider's active
-  services, or makes a custom request, which is always available. The request
-  keeps a snapshot of the service as offered (name, location, price type and
-  amount, terms version). The provider reviews it: accepts or declines, with
-  a note. The client may withdraw while it is waiting.
+* **Requests.** A horse's adult owner, or a minor owner's verified guardian,
+  requests one of the provider's active services, or makes a custom request,
+  which is always available. The request keeps a snapshot of the service as
+  offered (name, location, price type and amount, terms version). The provider
+  reviews it: accepts or declines, with a note. The client may withdraw while
+  it is waiting.
+* **A guardian's request** (founder, 9 Dec 2026: "Yes"). A minor's own request
+  is refused; their guardian asks, on the standing Care's requests use
+  (``care_item_instructions``: a verified link that still stands). The row
+  keeps who asked (``requester_user_id``) apart from whose horse it is
+  (``on_behalf_of_user_ids``), and neither that nor ``requested_through`` leaves
+  the server. It stays the guardian's only while they stand for a minor it was
+  made for who still owns the horse, or own the horse themselves: after that
+  they no longer list, withdraw or replay it, and the provider's next read or
+  answer ends it (stored as ``closed``, audited, served as ``withdrawn``).
+  Closing is final: a guardian standing again asks again. A guardian's visit
+  request lapses in a similar way, by its own rules
+  (core/provider_visit_requests.py): it also closes when the horse changes
+  barn, for one, and this doesn't.
 * **Never a booking or a charge.** Nothing here creates a visit, an invoice or
   a payment; an accepted request is the provider's agreement to arrange the
   work through its normal flows.
 """
 from __future__ import annotations
 
+import logging
 import math
 import re
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
@@ -37,7 +52,6 @@ from pymongo.errors import DuplicateKeyError
 from core import provider_features
 from core.account_memberships import principal_is_current
 from core.leasee_grants import OWNER_LIST_FIELDS, is_owner_of
-from core.minor_communication import resolve_minor_recipients
 from core.provider_access import is_provider_user
 
 FEATURE = "service_menu"
@@ -50,10 +64,10 @@ MAX_SERVICES = 100
 MAX_TERMS_VERSIONS = 50
 MAX_OPEN_REQUESTS = 20   # waiting requests one client holds with one provider
 OPEN, WITHDRAWN = "submitted", "withdrawn"
-# A request the server ends itself (FF-46-R002, the next change to this file, stores it). Nothing writes it yet: it is
-# read here first, so the version before that change already serves such a row as it should (the lead, 15 Dec 2026).
-CLOSED = "closed"   # served as WITHDRAWN (_served_status)
-# What a deleted account's requests lose (forget_person). ``on_behalf_of_user_ids`` is that change's too.
+CLOSED = "closed"   # how _close_if_lapsed stores it; served as WITHDRAWN (_served_status)
+THROUGH_GUARDIAN = "guardian"   # requested_through
+SYSTEM_ACTOR = {"id": None, "full_name": "EquineSync", "role": "system"}   # as core/provider_visit_requests.py
+# What a deleted account's requests lose (forget_person).
 CLEARED = {"requester_name": "Deleted User", "details": None, "custom_title": None, "on_behalf_of_user_ids": None}
 PERSON_FIELDS = ("requester_user_id", "on_behalf_of_user_ids")
 _URL = re.compile(r"^https?://[^\s/$.?#][^\s]*$", re.I)
@@ -261,22 +275,71 @@ def _snapshot(service: Dict[str, Any]) -> Dict[str, Any]:
 async def _requester_allowed(db, user) -> None:
     if is_provider_user(user):
         raise HTTPException(403, "A provider does not request a provider's services here.")
-    if await resolve_minor_recipients(db, barn_id=user.get("barn_id"), user_ids=[user.get("id")]):
-        raise HTTPException(403, "A minor's request is made by a guardian, which is not built yet.")
+    # Care's own pair of checks (this one and _wards): both follow the same age switch, so someone whose age isn't known
+    # and their guardian never both ask. It can be neither, until an age is saved, as for Care's requests: an account
+    # that says "unknown" with the switch on, or (switch off) one that says it, or a rider's, with no profile to go by.
+    from core.care_item_instructions import stopped_as_a_minor   # at call time: test harnesses stub core modules
+    if await stopped_as_a_minor(db, user, user.get("barn_id")):
+        raise HTTPException(403, "A minor's request is made by their guardian.")
 
 
-async def _requester_horse(db, user, horse_id: Any) -> Dict[str, Any]:
+async def _wards(db, user, horse: Dict[str, Any]) -> List[str]:
+    """The horse's minor owners this person is a verified guardian of, through a link that still stands. Being named
+    on the horse as a guardian is never enough (care_item_instructions.guarded_minor_owner_ids)."""
+    from core.care_item_instructions import guarded_minor_owner_ids
+    return await guarded_minor_owner_ids(db, user, horse, horse.get("barn_id") or "")
+
+
+async def _requester_horse(db, user, horse_id: Any) -> Tuple[Dict[str, Any], List[str]]:
+    """The horse, and the minors this person asks for: none when they own it themselves (their own authority comes
+    before acting for someone else)."""
     horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
-    if not horse or not _owns(user, horse):
+    if horse and _owns(user, horse):
+        return horse, []
+    wards = await _wards(db, user, horse) if horse else []
+    if not wards:
         raise HTTPException(404, "Horse not found")
-    return horse
+    return horse, wards
+
+
+async def _still_theirs(db, user, row: Dict[str, Any]) -> bool:
+    """A request made as a guardian is theirs only while they still stand for a minor it was made for who owns the
+    horse, or own the horse themselves by now; an owner's own request always is."""
+    if row.get("requested_through") != THROUGH_GUARDIAN:
+        return True
+    horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0})
+    if not horse:
+        return False
+    return _owns(user, horse) or bool(set(await _wards(db, user, horse)) & set(row.get("on_behalf_of_user_ids") or []))
+
+
+async def _close_if_lapsed(db, row: Dict[str, Any]) -> Dict[str, Any]:
+    """A guardian's waiting request is closed once they no longer stand for it (_still_theirs), when the provider reads
+    or answers it, or when it would count towards the guardian's waiting limit: nobody could act on an acceptance
+    (as provider_visit_requests._close_if_lapsed)."""
+    if row.get("status") != OPEN or row.get("requested_through") != THROUGH_GUARDIAN:
+        return row
+    asker = await db.users.find_one({"id": row.get("requester_user_id")}, {"_id": 0})
+    if asker and principal_is_current(asker) and await _still_theirs(db, asker, row):
+        return row
+    now = _now()
+    done = await db[REQUESTS].update_one(
+        {"id": row["id"], "status": OPEN},
+        {"$set": {"status": CLOSED, "closed_reason": "asker_no_longer_speaks", "closed_at": now, "updated_at": now},
+         "$inc": {"revision": 1}})
+    if done.modified_count == 1:   # this call closed it: say so once
+        from core import audit   # at call time: test harnesses stub core modules
+        await audit.record(action="provider_service_menu.request_closed", user=SYSTEM_ACTOR, barn_id=row.get("barn_id"),
+                           resource_type="provider_service_request", resource_id=row["id"],
+                           metadata={"provider_user_id": row.get("provider_user_id")})   # the row keeps the reason
+    return await db[REQUESTS].find_one({"id": row["id"]}, {"_id": 0})
 
 
 async def request_eligibility(db, user, horse_id: Any) -> Dict[str, Any]:
     """Whether this person may request a provider's service for this horse: the same checks, statuses and words
     as request_service. Read-only; a refusal is raised exactly as a request would be refused."""
     await _requester_allowed(db, user)
-    horse = await _requester_horse(db, user, horse_id)
+    horse, _minors = await _requester_horse(db, user, horse_id)
     return {"horse_id": horse["id"], "may_request": True}
 
 
@@ -287,9 +350,11 @@ async def request_service(db, user, provider_user_id: str, body: Dict[str, Any])
     if operation_id:
         earlier = await db[REQUESTS].find_one({"requester_user_id": uid, "operation_id": operation_id}, {"_id": 0})
         if earlier:
+            if not await _still_theirs(db, user, earlier):   # no longer theirs, so not replayed
+                raise HTTPException(404, "Horse not found")
             return _replay(earlier, provider_user_id, body)
     provider = await _current_provider(db, provider_user_id)
-    horse = await _requester_horse(db, user, body.get("horse_id"))
+    horse, wards = await _requester_horse(db, user, body.get("horse_id"))
     details = _text(body.get("details"), 4000, "details")
     service_id = body.get("service_id")
     if service_id:
@@ -303,8 +368,11 @@ async def request_service(db, user, provider_user_id: str, body: Dict[str, Any])
         if not details:
             raise HTTPException(422, "Describe the custom request in details.")
         snapshot, custom = None, title
-    if await db[REQUESTS].count_documents({"requester_user_id": uid, "provider_user_id": provider["id"],
-                                           "status": OPEN}) >= MAX_OPEN_REQUESTS:
+    waiting = {"requester_user_id": uid, "provider_user_id": provider["id"], "status": OPEN}
+    if await db[REQUESTS].count_documents(waiting) >= MAX_OPEN_REQUESTS:
+        for held in await db[REQUESTS].find(waiting, {"_id": 0}).to_list(500):
+            await _close_if_lapsed(db, held)   # one that lapsed isn't listed for them, so they couldn't withdraw it
+    if await db[REQUESTS].count_documents(waiting) >= MAX_OPEN_REQUESTS:
         raise HTTPException(409, f"You have {MAX_OPEN_REQUESTS} requests waiting with this provider; "
                                  "withdraw one or wait for a decision.")
     ts = _now()
@@ -312,6 +380,8 @@ async def request_service(db, user, provider_user_id: str, body: Dict[str, Any])
            "provider_name": provider.get("full_name"), "service_id": service_id or None, "service": snapshot,
            "custom_title": custom, "horse_id": horse["id"], "horse_name": horse.get("name"),
            "barn_id": horse.get("barn_id"), "requester_user_id": uid, "requester_name": user.get("full_name"),
+           # Who asked is above; whose horse it is, when that is a minor the requester is guardian of, is here.
+           "requested_through": THROUGH_GUARDIAN if wards else None, "on_behalf_of_user_ids": wards or None,
            "details": details, "status": OPEN, "decision": None, "operation_id": operation_id, "revision": 1,
            "created_at": ts, "updated_at": ts}
     await ensure_indexes(db)
@@ -364,14 +434,31 @@ async def provider_requests(db, user, *, status: Optional[str] = None) -> List[D
     query: Dict[str, Any] = {"provider_user_id": user.get("id")}
     if status:
         query["status"] = {"$in": [WITHDRAWN, CLOSED]} if status == WITHDRAWN else status
-    rows = await db[REQUESTS].find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
-    return [_request_view(r, for_provider=True) for r in rows if not status or _served_status(r) == status]
+    out = []
+    for row in await db[REQUESTS].find(query, {"_id": 0}).sort("created_at", -1).to_list(500):
+        try:
+            row = await _close_if_lapsed(db, row)
+        except Exception:   # shown as it is; answering it checks again and fails closed
+            logging.getLogger(__name__).exception("Could not check a guardian's request %s", row.get("id"))
+        if not status or _served_status(row) == status:
+            out.append(_request_view(row, for_provider=True))
+    return out
 
 
 async def my_requests(db, user) -> List[Dict[str, Any]]:
     rows = await db[REQUESTS].find({"requester_user_id": user.get("id")}, {"_id": 0}) \
         .sort("created_at", -1).to_list(500)
-    return [_request_view(r) for r in rows]
+    stands: Dict[Any, bool] = {}   # one check per horse and minor, however many requests were made for them
+    out = []
+    for row in rows:
+        if row.get("requested_through") == THROUGH_GUARDIAN:
+            made_for = (row.get("horse_id"), *sorted(row.get("on_behalf_of_user_ids") or []))
+            if made_for not in stands:
+                stands[made_for] = await _still_theirs(db, user, row)
+            if not stands[made_for]:
+                continue
+        out.append(_request_view(row))
+    return out
 
 
 async def decide(db, user, request_id: str, *, decision: str, note: Any) -> Dict[str, Any]:
@@ -385,6 +472,7 @@ async def decide(db, user, request_id: str, *, decision: str, note: Any) -> Dict
     row = await db[REQUESTS].find_one({"id": request_id, "provider_user_id": user.get("id")}, {"_id": 0})
     if not row:
         raise HTTPException(404, "Request not found")
+    await _close_if_lapsed(db, row)   # then the update below finds nothing waiting, and refuses in its own words
     status = "accepted" if decision == "accept" else "declined"
     result = await db[REQUESTS].update_one(
         {"id": request_id, "status": OPEN},
@@ -396,6 +484,9 @@ async def decide(db, user, request_id: str, *, decision: str, note: Any) -> Dict
 
 
 async def withdraw(db, user, request_id: str) -> Dict[str, Any]:
+    row = await db[REQUESTS].find_one({"id": request_id, "requester_user_id": user.get("id")}, {"_id": 0})
+    if not row or not await _still_theirs(db, user, row):
+        raise HTTPException(409, "Only your own waiting request can be withdrawn.")
     result = await db[REQUESTS].update_one(
         {"id": request_id, "requester_user_id": user.get("id"), "status": OPEN},
         {"$set": {"status": WITHDRAWN, "updated_at": _now()}, "$inc": {"revision": 1}})

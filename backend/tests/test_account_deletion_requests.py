@@ -217,7 +217,7 @@ def test_a_waiting_join_request_is_withdrawn_and_a_half_made_decision_lets_go_of
 
 
 def test_someone_a_request_was_made_for_is_taken_off_it_and_the_request_stays():
-    """``on_behalf_of_user_ids`` as the next change to core/provider_service_menu.py stores it."""
+    """``on_behalf_of_user_ids`` as core/provider_service_menu.py stores it."""
     async def check(db):
         row = _service("r", "u-parent", requested_through="guardian", on_behalf_of_user_ids=["u-1", "u-sibling"])
         await db[SERVICE].insert_one(dict(row))

@@ -169,7 +169,7 @@ def test_the_custom_request_is_always_available(client, isolated_app_database, e
 
 @pytest.mark.parametrize("who,horse,status", [
     (OUTSIDER, "psm-h1", 404),      # not this horse's owner
-    (KID, "psm-h-kid", 403),        # a minor's request goes through a guardian (not built)
+    (KID, "psm-h-kid", 403),        # a minor's request is made by their guardian
     (VET2, "psm-h1", 403),          # a provider does not request here
 ])
 def test_who_may_request(client, isolated_app_database, enabled, who, horse, status):
@@ -359,8 +359,9 @@ def test_the_providers_own_menu_lists_active_then_newest_first(client, isolated_
 
 
 @pytest.mark.parametrize("uid,horse,status", [
-    (OWNER, "psm-h1", 201),        # the horse's direct owner: the only person who may ask
-    (PARENT, "psm-h-kid", 404),    # the minor owner's guardian: a guardian's request is not built
+    (OWNER, "psm-h1", 201),        # the horse's direct owner
+    (PARENT, "psm-h-kid", 201),    # the minor owner's verified guardian
+    (PARENT, "psm-h1", 404),       # ... for a horse that isn't their ward's
     (LESSEE, "psm-h1", 404),       # an active lessee of the horse
     (MANAGER, "psm-h1", 404),      # barn staff
     (KID, "psm-h-kid", 403),       # the minor owner
@@ -387,40 +388,315 @@ def test_the_eligibility_read_needs_a_horse(client, isolated_app_database, enabl
     assert client.get(ELIGIBILITY, headers=h(OWNER)).status_code == 422
 
 
+# ---- a minor owner's guardian asks (founder, 9 Dec 2026: "Yes") ------------------------------------------------------
+
+LINK = {"id": "psm-gl-kid"}
+PROVIDER_LIST = "/api/service-provider/service-requests"
+MINE = "/api/me/provider-service-requests"
+
+
+def decide(client, rid, decision="accept"):
+    return client.post(f"{PROVIDER_LIST}/{rid}/decision", headers=h(VET), json={"decision": decision})
+
+
+def ask_for_kid(client, uid=PARENT, **over):
+    return ask(client, uid=uid, horse_id="psm-h-kid", **{"custom_title": "Teeth check", **over})
+
+
+def test_a_guardians_request_records_who_asked_apart_from_whose_horse_it_is(client, isolated_app_database, enabled):
+    db = seed_people(seed(isolated_app_database))
+    sent = ask_for_kid(client)
+    assert sent.status_code == 201, sent.text
+    rid = sent.json()["id"]
+    row = db.provider_service_requests.find_one({"id": rid})
+    assert (row["requester_user_id"], row["requester_name"]) == (PARENT, PARENT.title())
+    assert (row["requested_through"], row["on_behalf_of_user_ids"]) == ("guardian", [KID])
+    assert row["horse_id"] == "psm-h-kid"
+    listed = client.get(MINE, headers=h(PARENT))
+    assert [r["id"] for r in listed.json()["items"]] == [rid]
+    assert client.get(MINE, headers=h(KID)).json()["items"] == []     # the minor isn't the one who asked
+    seen = client.get(PROVIDER_LIST, headers=h(VET))
+    answered = decide(client, rid)
+    assert answered.status_code == 200 and answered.json()["status"] == "accepted"
+    for said in (sent, listed, seen, answered, client.get(MINE, headers=h(PARENT))):
+        assert PARENT in said.text and KID not in said.text and KID.title() not in said.text
+        assert "on_behalf_of" not in said.text and "requested_through" not in said.text
+    trail = list(db.audit_log.find({"action": {"$regex": "^provider_service_menu"}, "resource_id": rid}))
+    assert len(trail) == 2 and KID not in str(trail)
+
+
+def test_an_owners_own_request_names_no_guardian(client, isolated_app_database, enabled):
+    # A guardian who co-owns the horse asks in their own right, before acting for anyone.
+    db = seed_people(seed(isolated_app_database))
+    assert ask(client, custom_title="x").status_code == 201
+    db.horses.update_one({"id": "psm-h-kid"}, {"$set": {"secondary_owner_ids": [PARENT]}})
+    assert ask_for_kid(client).status_code == 201
+    db.guardian_links.update_one(LINK, {"$set": {"status": "suspended"}})   # theirs whatever becomes of the link
+    assert len(client.get(MINE, headers=h(PARENT)).json()["items"]) == 1
+    for row in list(db.provider_service_requests.find({})):
+        assert (row["requested_through"], row["on_behalf_of_user_ids"]) == (None, None)
+        assert decide(client, row["id"]).status_code == 200
+
+
+@pytest.mark.parametrize("change", [
+    {"status": "pending"}, {"status": "suspended"}, {"status": "revoked"}, {"disputed": True},
+    {"expires_at": "2026-01-01T00:00:00+00:00"}, {"restricted_scopes": ["CONTACT"]}, {"authority_scopes": []},
+    {"guardian_user_id": OUTSIDER},          # nobody's guardian here: someone else is
+    {"student_profile_id": "psm-sp-other"},  # a different minor's guardian
+])
+def test_a_guardian_whose_link_does_not_stand_is_refused_by_the_read_and_the_request(client, isolated_app_database,
+                                                                                     enabled, change):
+    db = seed_people(seed(isolated_app_database))
+    db.student_profiles.insert_one({"id": "psm-sp-other", "barn_id": BARN, "full_name": "Other",
+                                    "minor_status": "minor_13_to_17"})
+    db.horses.update_one({"id": "psm-h-kid"}, {"$set": {"guardian_user_id": PARENT}})   # named there is never enough
+    assert client.get(ELIGIBILITY, headers=h(PARENT), params={"horse_id": "psm-h-kid"}).status_code == 200
+    db.guardian_links.update_one(LINK, {"$set": change})
+    read = client.get(ELIGIBILITY, headers=h(PARENT), params={"horse_id": "psm-h-kid"})
+    sent = ask_for_kid(client)
+    assert (read.status_code, read.json()["detail"]) == (404, "Horse not found")
+    assert (sent.status_code, sent.json()["detail"]) == (404, "Horse not found")
+    assert db.provider_service_requests.count_documents({}) == 0
+
+
+def test_the_minor_is_told_their_guardian_asks(client, isolated_app_database, enabled):
+    db = seed_people(seed(isolated_app_database))
+    sent = ask_for_kid(client, uid=KID)
+    assert (sent.status_code, sent.json()["detail"]) == (403, "A minor's request is made by their guardian.")
+    assert db.provider_service_requests.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("account,known_only,owner,guardian", [
+    ("no_age", False, 403, 201),
+    ("no_age", True, 201, 404),
+    ("unknown", False, 403, 201),
+    ("unknown", True, 403, 404),   # neither, until an age is saved: as for Care's requests
+])
+def test_an_owner_of_unknown_age_and_their_guardian_never_both_ask(client, isolated_app_database, enabled, monkeypatch,
+                                                                   account, known_only, owner, guardian):
+    db = seed_people(seed(isolated_app_database))
+    db.users.update_one({"id": KID}, {"$unset": {"minor_status": ""}} if account == "no_age"
+                        else {"$set": {"minor_status": "unknown", "student_profile_id": "psm-sp-kid"}})
+    db.student_profiles.update_one({"id": "psm-sp-kid"}, {"$unset": {"minor_status": ""}})
+    if known_only:
+        monkeypatch.setenv("HLC_FEATURES", "known_minor_guardians")
+        monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy_setup")
+    assert (ask_for_kid(client, uid=KID).status_code, ask_for_kid(client).status_code) == (owner, guardian)
+
+
+@pytest.mark.parametrize("lapse", ["suspended", "disputed", "account", "sold", "grown"])
+def test_a_guardians_request_is_theirs_only_while_they_stand_for_the_owner(client, isolated_app_database, enabled,
+                                                                           lapse):
+    db = seed_people(seed(isolated_app_database))
+    answered = ask_for_kid(client, custom_title="Answered while standing").json()["id"]
+    assert decide(client, answered).status_code == 200
+    rid = ask_for_kid(client, operation_id="op-lapse").json()["id"]
+    listed_only = ask_for_kid(client, custom_title="Only listed").json()["id"]
+    own = ask(client, custom_title="An owner's own").json()["id"]
+    collection, which, change = {
+        "suspended": (db.guardian_links, LINK, {"status": "suspended"}),
+        "disputed": (db.guardian_links, LINK, {"disputed": True}),
+        "account": (db.users, {"id": PARENT}, {"account_status": "suspended"}),
+        "sold": (db.horses, {"id": "psm-h-kid"}, {"owner_id": OUTSIDER}),
+        "grown": (db.student_profiles, {"id": "psm-sp-kid"}, {"minor_status": "adult"})}[lapse]
+    collection.update_one(which, {"$set": change})
+    if lapse == "grown":
+        db.users.update_one({"id": KID}, {"$set": {"minor_status": "adult"}})
+    if lapse != "account":   # an ended account can't sign in at all
+        assert client.get(MINE, headers=h(PARENT)).json()["items"] == []
+        assert client.post(f"{MINE}/{rid}/withdraw", headers=h(PARENT)).status_code == 409
+        again = ask_for_kid(client, operation_id="op-lapse")
+        assert (again.status_code, again.json()["detail"]) == (404, "Horse not found")
+    assert db.provider_service_requests.find_one({"id": rid})["status"] == "submitted"   # nothing has closed it yet
+    refused = decide(client, rid)
+    assert (refused.status_code, refused.json()["detail"]) \
+        == (409, "This request has already been decided or withdrawn.")
+    waiting = client.get(PROVIDER_LIST, headers=h(VET), params={"status": "submitted"}).json()["items"]
+    assert [r["id"] for r in waiting] == [own]                       # reading the list closes the other one
+    items = client.get(PROVIDER_LIST, headers=h(VET)).json()["items"]
+    assert {r["id"]: r["status"] for r in items} == {answered: "accepted", rid: "withdrawn",
+                                                     listed_only: "withdrawn", own: "submitted"}
+    assert "closed" not in str(items)
+    for status, found in (("withdrawn", {rid, listed_only}), ("closed", set())):
+        filtered = client.get(PROVIDER_LIST, headers=h(VET), params={"status": status}).json()["items"]
+        assert {r["id"] for r in filtered} == found, status
+    assert {r["status"] for r in db.provider_service_requests.find({"id": {"$in": [rid, listed_only]}})} == {"closed"}
+    closes = list(db.audit_log.find({"action": "provider_service_menu.request_closed"}, {"_id": 0}))
+    assert sorted(e["resource_id"] for e in closes) == sorted([rid, listed_only])   # each once
+    assert {e["actor_role"] for e in closes} == {"system"} and {e["barn_id"] for e in closes} == {BARN}
+    assert KID not in str(closes)
+    assert decide(client, own).status_code == 200
+
+
+def test_a_guardian_who_owns_the_horse_by_now_keeps_the_request_when_the_link_ends(client, isolated_app_database,
+                                                                                   enabled):
+    db = seed_people(seed(isolated_app_database))
+    rid = ask_for_kid(client).json()["id"]
+    db.horses.update_one({"id": "psm-h-kid"}, {"$set": {"secondary_owner_ids": [PARENT]}})
+    db.guardian_links.update_one(LINK, {"$set": {"status": "suspended"}})
+    assert [r["id"] for r in client.get(MINE, headers=h(PARENT)).json()["items"]] == [rid]
+    assert decide(client, rid).status_code == 200
+
+
+def test_a_closed_request_stays_closed_and_the_guardian_asks_again(client, isolated_app_database, enabled):
+    db = seed_people(seed(isolated_app_database))
+    rid = ask_for_kid(client).json()["id"]
+    db.guardian_links.update_one(LINK, {"$set": {"status": "suspended"}})
+    assert client.get(PROVIDER_LIST, headers=h(VET)).json()["items"][0]["status"] == "withdrawn"
+    db.guardian_links.update_one(LINK, {"$set": {"status": "active"}})
+    assert decide(client, rid).status_code == 409
+    assert client.post(f"{MINE}/{rid}/withdraw", headers=h(PARENT)).status_code == 409
+    fresh = ask_for_kid(client).json()["id"]
+    assert {r["id"]: r["status"] for r in client.get(MINE, headers=h(PARENT)).json()["items"]} \
+        == {rid: "withdrawn", fresh: "submitted"}
+    assert decide(client, fresh).status_code == 200
+
+
+def another_kid(db, guardian):
+    """A second minor with a horse of their own, recorded as seed_people records the first."""
+    db.users.insert_one({"id": "psm-sib", "barn_id": BARN, "role": "horse_owner", "full_name": "Sib",
+                         "email": "psm-sib@example.invalid", "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "minor_13_to_17"})
+    db.student_profiles.insert_one({"id": "psm-sp-sib", "barn_id": BARN, "full_name": "Sib",
+                                    "linked_user_id": "psm-sib", "minor_status": "minor_13_to_17"})
+    link = db.guardian_links.find_one(LINK, {"_id": 0})
+    db.guardian_links.insert_one({**link, "id": "psm-gl-sib", "student_profile_id": "psm-sp-sib",
+                                  "guardian_user_id": guardian})
+    db.horses.insert_one({"id": "psm-h-sib", "barn_id": BARN, "name": "Cob", "owner_id": "psm-sib"})
+
+
+def test_a_request_made_for_one_ward_is_not_the_guardians_once_the_horse_is_anothers(client, isolated_app_database,
+                                                                                     enabled):
+    db = seed_people(seed(isolated_app_database))
+    another_kid(db, PARENT)
+    rid = ask_for_kid(client).json()["id"]
+    db.horses.update_one({"id": "psm-h-kid"}, {"$set": {"owner_id": "psm-sib"}})
+    assert client.get(MINE, headers=h(PARENT)).json()["items"] == []
+    assert client.post(f"{MINE}/{rid}/withdraw", headers=h(PARENT)).status_code == 409
+    fresh = ask_for_kid(client).json()["id"]
+    assert db.provider_service_requests.find_one({"id": fresh})["on_behalf_of_user_ids"] == ["psm-sib"]
+    assert [r["id"] for r in client.get(MINE, headers=h(PARENT)).json()["items"]] == [fresh]
+    assert (decide(client, rid).status_code, decide(client, fresh).status_code) == (409, 200)
+
+
+def test_each_guardian_of_a_minor_holds_only_their_own_request(client, isolated_app_database, enabled):
+    db = seed_people(seed(isolated_app_database))
+    link = db.guardian_links.find_one(LINK, {"_id": 0})
+    db.guardian_links.insert_one({**link, "id": "psm-gl-two", "guardian_user_id": OUTSIDER, "is_primary": False})
+    first, second = ask_for_kid(client).json()["id"], ask_for_kid(client, uid=OUTSIDER).json()["id"]
+    assert [r["id"] for r in client.get(MINE, headers=h(PARENT)).json()["items"]] == [first]
+    assert client.post(f"{MINE}/{second}/withdraw", headers=h(PARENT)).status_code == 409
+    db.guardian_links.update_one(LINK, {"$set": {"status": "suspended"}})
+    assert (decide(client, first).status_code, decide(client, second).status_code) == (409, 200)
+
+
+def test_a_minor_who_is_someones_guardian_still_does_not_ask(client, isolated_app_database, enabled):
+    db = seed_people(seed(isolated_app_database))
+    another_kid(db, KID)
+    read = client.get(ELIGIBILITY, headers=h(KID), params={"horse_id": "psm-h-sib"})
+    sent = ask(client, uid=KID, horse_id="psm-h-sib", custom_title="Teeth check")
+    for refused in (read, sent):
+        assert (refused.status_code, refused.json()["detail"]) == (403, "A minor's request is made by their guardian.")
+    assert db.provider_service_requests.count_documents({}) == 0
+
+
+def test_requests_that_lapsed_do_not_fill_the_guardians_waiting_limit(client, isolated_app_database, enabled,
+                                                                      monkeypatch):
+    from core import provider_service_menu as menu
+    monkeypatch.setattr(menu, "MAX_OPEN_REQUESTS", 2)
+    db = seed_people(seed(isolated_app_database))
+    lapsed = [ask_for_kid(client).json()["id"] for _ in range(2)]
+    db.horses.update_one({"id": "psm-h1"}, {"$set": {"secondary_owner_ids": [PARENT]}})
+    assert ask(client, uid=PARENT, custom_title="Mine").status_code == 409   # both still stand, so both count
+    db.guardian_links.update_one(LINK, {"$set": {"status": "suspended"}})
+    own = ask(client, uid=PARENT, custom_title="Mine")
+    assert own.status_code == 201, own.text
+    states = {r["id"]: r["status"] for r in list(db.provider_service_requests.find({}))}
+    assert states == {lapsed[0]: "closed", lapsed[1]: "closed", own.json()["id"]: "submitted"}
+
+
+def test_a_request_from_before_guardians_could_ask_is_the_owners_as_it_was(client, isolated_app_database, enabled):
+    db = seed_people(seed(isolated_app_database))
+    kept, withdrawn = [ask(client, custom_title=title).json()["id"] for title in ("Kept", "Withdrawn")]
+    db.provider_service_requests.update_many({}, {"$unset": {"requested_through": "", "on_behalf_of_user_ids": ""}})
+    db.horses.update_one({"id": "psm-h1"}, {"$set": {"owner_id": OUTSIDER}})   # theirs because they asked, as before
+    assert {r["id"] for r in client.get(MINE, headers=h(OWNER)).json()["items"]} == {kept, withdrawn}
+    assert client.post(f"{MINE}/{withdrawn}/withdraw", headers=h(OWNER)).status_code == 200
+    items = client.get(PROVIDER_LIST, headers=h(VET)).json()["items"]
+    assert {r["id"]: r["status"] for r in items} == {kept: "submitted", withdrawn: "withdrawn"}
+    assert decide(client, kept).status_code == 200
+
+
+def test_the_provider_still_reads_the_list_when_a_guardian_cannot_be_checked(client, isolated_app_database, enabled,
+                                                                             monkeypatch):
+    from core import provider_service_menu as menu
+    db = seed_people(seed(isolated_app_database))
+    ids = {ask_for_kid(client).json()["id"], ask(client, custom_title="An owner's own").json()["id"]}
+
+    async def unreadable(*_args, **_kwargs):
+        raise RuntimeError("the guardian links can't be read")
+    monkeypatch.setattr(menu, "_wards", unreadable)
+    items = client.get(PROVIDER_LIST, headers=h(VET)).json()["items"]
+    assert {r["id"]: r["status"] for r in items} == dict.fromkeys(ids, "submitted")
+    assert db.provider_service_requests.count_documents({"status": "submitted"}) == 2
+
+
+def test_a_closed_request_reads_to_the_provider_exactly_as_a_withdrawn_one(client, isolated_app_database, enabled):
+    """The same fields, and the same values apart from ids and dates; the same refusal when it is answered."""
+    db = seed_people(seed(isolated_app_database))
+    closed, withdrawn = [ask_for_kid(client).json()["id"] for _ in range(2)]
+    owners = ask(client, custom_title="An owner's own").json()["id"]
+    assert client.post(f"{MINE}/{withdrawn}/withdraw", headers=h(PARENT)).status_code == 200
+    assert client.post(f"{MINE}/{owners}/withdraw", headers=h(OWNER)).status_code == 200
+    db.guardian_links.update_one(LINK, {"$set": {"status": "suspended"}})
+    rows = {r["id"]: r for r in client.get(PROVIDER_LIST, headers=h(VET)).json()["items"]}
+    stored = db.provider_service_requests.find_one({"id": closed})
+    assert (stored["status"], stored["closed_reason"]) == ("closed", "asker_no_longer_speaks") and stored["closed_at"]
+
+    def same(row):
+        return {k: v for k, v in row.items() if k not in ("id", "created_at", "updated_at")}
+    assert same(rows[closed]) == same(rows[withdrawn]) and rows[closed]["status"] == "withdrawn"
+    assert set(rows[closed]) == set(rows[withdrawn]) == set(rows[owners])
+    for decision in ("accept", "decline"):
+        body = {"decision": decision, "note": "No"}
+        refused = [client.post(f"{PROVIDER_LIST}/{rid}/decision", headers=h(VET), json=body)
+                   for rid in (closed, withdrawn, owners)]
+        assert [(r.status_code, r.json()["detail"]) for r in refused] \
+            == [(409, "This request has already been decided or withdrawn.")] * 3, decision
+
+
 def test_a_request_the_server_ended_reads_as_withdrawn_to_everyone_and_nothing_else_about_it_is_served(
         client, isolated_app_database, enabled):
-    """Rows as the next change to core/provider_service_menu.py stores them. Nothing here writes one yet: they are read
-    here first, so the version before that change already serves them as it should (the lead, 15 Dec 2026)."""
-    db = seed(isolated_app_database)
-    ended, withdrawn, waiting = [ask(client, custom_title=f"Help {n}", operation_id=f"op-{n}").json()["id"]
-                                 for n in range(3)]
-    assert client.post(f"/api/me/provider-service-requests/{withdrawn}/withdraw", headers=h(OWNER)).status_code == 200
-    db.provider_service_requests.update_one({"id": ended}, {
-        "$set": {"status": "closed", "closed_reason": "asker_no_longer_speaks",
-                 "closed_at": "2026-12-01T00:00:00+00:00", "requested_through": "guardian",
-                 "on_behalf_of_user_ids": [KID]}, "$inc": {"revision": 1}})
-    db.provider_service_requests.update_one({"id": waiting}, {
-        "$set": {"requested_through": "guardian", "on_behalf_of_user_ids": [KID]}})
+    db = seed_people(seed(isolated_app_database))
+
+    def asked(n):
+        return ask_for_kid(client, custom_title=f"Help {n}", operation_id=f"op-{n}").json()
+    ended = asked(0)["id"]
+    db.guardian_links.update_one(LINK, {"$set": {"status": "suspended"}})
+    assert client.get(PROVIDER_LIST, headers=h(VET)).json()["items"][0]["status"] == "withdrawn"
+    assert db.provider_service_requests.find_one({"id": ended})["status"] == "closed"
+    db.guardian_links.update_one(LINK, {"$set": {"status": "active"}})   # so the guardian reads all three
+    withdrawn, waiting = asked(1)["id"], asked(2)["id"]
+    assert client.post(f"{MINE}/{withdrawn}/withdraw", headers=h(PARENT)).status_code == 200
 
     def listed(uid, path, **params):
         got = client.get(path, headers=h(uid), params=params)
         assert got.status_code == 200, got.text
         return {r["id"]: r for r in got.json()["items"]}
-    provider = "/api/service-provider/service-requests"
-    for rows in (listed(VET, provider), listed(OWNER, "/api/me/provider-service-requests")):
+    for rows in (listed(VET, PROVIDER_LIST), listed(PARENT, MINE)):
         assert {rid: rows[rid]["status"] for rid in rows} \
             == {ended: "withdrawn", withdrawn: "withdrawn", waiting: "submitted"}
         assert set(rows[ended]) == set(rows[withdrawn]) == set(rows[waiting])
         for row in rows.values():
             assert not {"requested_through", "on_behalf_of_user_ids", "closed_reason", "closed_at"} & set(row)
-    retried = [ask(client, custom_title=f"Help {n}", operation_id=f"op-{n}").json() for n in range(2)]
+    retried = [asked(n) for n in range(2)]
     assert [(r["id"], r["status"]) for r in retried] == [(ended, "withdrawn"), (withdrawn, "withdrawn")]
     assert set(retried[0]) == set(retried[1]) == set(rows[waiting])
-    assert set(listed(VET, provider, status="withdrawn")) == {ended, withdrawn}
-    assert set(listed(VET, provider, status="submitted")) == {waiting}
-    assert listed(VET, provider, status="closed") == {}
-    refused = client.post(f"{provider}/{ended}/decision", headers=h(VET), json={"decision": "accept"})
+    assert set(listed(VET, PROVIDER_LIST, status="withdrawn")) == {ended, withdrawn}
+    assert set(listed(VET, PROVIDER_LIST, status="submitted")) == {waiting}
+    assert listed(VET, PROVIDER_LIST, status="closed") == {}
+    refused = decide(client, ended)
     assert (refused.status_code, refused.json()["detail"]) \
         == (409, "This request has already been decided or withdrawn.")
-    answered = client.post(f"{provider}/{waiting}/decision", headers=h(VET), json={"decision": "accept"})
+    answered = decide(client, waiting)
     assert answered.status_code == 200 and not {"requested_through", "on_behalf_of_user_ids"} & set(answered.json())
