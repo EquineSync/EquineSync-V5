@@ -54,13 +54,14 @@ def test_credential_stack_without_request_scrubs_surrounding_frames(module, func
     assert MARKER not in json.dumps(result)
 
 
-def test_unrelated_request_keeps_ordinary_diagnostic_data():
+def test_unrelated_request_keeps_its_stack_and_no_body_or_variables():
     event = {"request": {"url": "https://example.invalid/api/student-profiles/synthetic-id",
                          "data": {"action": "check"}},
              "exception": _stack(("auth_security", "__call__"), ("fastapi.routing", "app"))}
     result = monitoring._before_send(event, {})
-    assert result["request"]["data"] == {"action": "check"}
-    assert result["exception"]["values"][0]["stacktrace"]["frames"][0]["vars"]
+    assert result["request"]["data"] == "[Filtered]"
+    frames = result["exception"]["values"][0]["stacktrace"]["frames"]
+    assert [f["module"] for f in frames] == ["auth_security", "fastapi.routing"] and not any("vars" in f for f in frames)
 
 
 PROOF = "c3ludGhldGljLXJlY292ZXJ5LXByb29m_-0123456789"   # the shape secrets.token_urlsafe gives a real proof
@@ -84,14 +85,13 @@ def test_a_recovery_link_proof_leaves_in_no_exception_message_or_breadcrumb(path
     event["exception"]["values"][0].update(type="RuntimeError", value=f'provider refused: <a href="{link}">')
     result = monitoring._before_send(event, {})
     assert PROOF not in json.dumps(result)
-    # What happened is still readable: the type, the words around the link, and where the link pointed.
-    masked = f"https://inbox.example.test{path}?token=[Filtered]"
+    # What happened is still readable: the type, the log template, and the host and status of the call.
     raised = result["exception"]["values"][0]
-    assert (raised["type"], raised["value"]) == ("RuntimeError", f'provider refused: <a href="{masked}">')
-    assert result["logentry"] == {"message": "delivery failed: %s", "params": [f"provider said: {masked}"]}
+    assert raised["type"] == "RuntimeError" and "value" not in raised
+    assert result["logentry"] == {"message": "delivery failed: %s"}
     crumb = result["breadcrumbs"]["values"][0]
-    assert crumb["message"] == f"POST {masked}"
-    assert crumb["data"] == {"url": masked, "http.query": "token=[Filtered]", "status_code": 422}
+    assert "message" not in crumb
+    assert crumb["data"] == {"url": "https://inbox.example.test", "http.query": "[Filtered]", "status_code": 422}
 
 
 def test_a_breadcrumb_loses_a_recovery_link_proof_when_it_is_recorded():
@@ -99,5 +99,5 @@ def test_a_breadcrumb_loses_a_recovery_link_proof_when_it_is_recorded():
     crumb = monitoring._before_breadcrumb({"category": "synthetic.delivery", "message": f"sending {link}",
                                            "data": {"url": link}}, {})
     assert PROOF not in json.dumps(crumb)
-    assert crumb["message"] == "sending https://inbox.example.test/reset-password?token=[Filtered]"
+    assert "message" not in crumb and crumb["data"] == {"url": "https://inbox.example.test"}
 
