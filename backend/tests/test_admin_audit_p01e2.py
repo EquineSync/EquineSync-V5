@@ -57,6 +57,9 @@ G1E_READS = frozenset({
     ("GET", "/api/admin/billing/free-periods/{subscription_id}"),
 })
 G1E_ROUTINE = frozenset({("GET", "/api/admin/billing/overview")})
+BARNS = "/api/admin/barns"   # G1f (approved 15 Dec 2026): the barn list by name
+G1F_READS = frozenset({("GET", BARNS)})
+BARNS_COUNT_ACTION = "admin.portal.read.barns"
 FREE_FLAG = "FINANCE_FEATURES"   # the free period reads are served behind FINANCE_FEATURES=free_period
 
 
@@ -87,10 +90,12 @@ def test_ae1_the_portal_reads_are_fail_closed_as_approved_and_no_other_approved_
     assert implemented == reads
     assert ap._D08A_FAIL_CLOSED_READS == implemented
     # G1e: six reads the table does not hold are fail-closed reads under their own ruling, in their own set.
-    assert not (G1E_READS | G1E_ROUTINE) & set(table)
+    # G1f: the barn list likewise.
+    assert not (G1E_READS | G1E_ROUTINE | G1F_READS) & set(table)
+    assert ap._G1F_FAIL_CLOSED_READS == G1F_READS
     assert ap._G1E_FAIL_CLOSED_READS == G1E_READS and len(G1E_READS) == 6
-    assert ap.GENERIC_ACCESS_ROWS == implemented | G1E_READS and len(ap.GENERIC_ACCESS_ROWS) == 51
-    for k in implemented | G1E_READS:
+    assert ap.GENERIC_ACCESS_ROWS == implemented | G1E_READS | G1F_READS and len(ap.GENERIC_ACCESS_ROWS) == 52
+    for k in implemented | G1E_READS | G1F_READS:
         assert ap.classify(*k) == "fail_closed_read", k
     # The table's three routine reads (G1c) are routine reads, with a fail-open access row.
     assert len(routine) == 3 and ap._D08A_ROUTINE_READS == routine
@@ -116,7 +121,7 @@ def test_ae1b_each_fail_closed_read_is_served_by_the_audited_route_class_under_t
     """The access row is written by the route class, keyed by (method, route template). A read
     registered on a router without that class, or whose template differs from the policy's key
     (a missing prefix, say), would answer with no row and no error. This holds every one of the
-    51 fail-closed reads and the four routine reads to both, whether or not a record exists for it.
+    52 fail-closed reads and the four routine reads to both, whether or not a record exists for it.
     (G1e: routes/admin_billing.py serves five of the seven billing reads, and takes the class for them.)"""
     from core.audit_route import AuditedRoute
     served = {}
@@ -402,7 +407,7 @@ def _access_rows(db, template: str):
 
 
 def test_ae2_every_fail_closed_read_writes_an_acknowledged_access_row_before_it_answers(actor, monkeypatch):
-    """On the local store every one of the 51, read against a record that exists, answers 200 and
+    """On the local store every one of the 52, read against a record that exists, answers 200 and
     leaves exactly one `admin.read.access` row, filed with the platform, holding the route, the
     path ids, the query keys and their number, and nothing else; a read of one record names it by
     the path table's type, by the one query value QUERY_RESOURCE names, (the KYC account) by its kind,
@@ -440,7 +445,7 @@ def test_ae2_every_fail_closed_read_writes_an_acknowledged_access_row_before_it_
 
 
 def test_ae3_a_store_that_does_not_acknowledge_turns_every_fail_closed_read_into_a_503_with_nothing_disclosed(actor, monkeypatch):
-    """Every one of the 51, read against a record that exists, is refused with a 503 that carries
+    """Every one of the 52, read against a record that exists, is refused with a 503 that carries
     none of the record: the body is the refusal alone. (A record that does not exist still answers
     404 while the store is down, so the two statuses do tell whether an id exists.)"""
     monkeypatch.setenv(PRACTICE_FLAG, "true")   # the practice fee tier is served behind its switch
@@ -458,12 +463,12 @@ def test_ae3_a_store_that_does_not_acknowledge_turns_every_fail_closed_read_into
         for value in actor.ids.values():
             assert value not in r.text, (template, value)
     # each refused read tried its access row once
-    assert store.actions.count(ACCESS_ACTION) == len(ap.GENERIC_ACCESS_ROWS) == 51
+    assert store.actions.count(ACCESS_ACTION) == len(ap.GENERIC_ACCESS_ROWS) == 52
     # The refusal is visible on the health indication (process-local, P01-E).
     h = audit.health()
-    assert h["failures_in_window"] >= 51 and h["degraded"] is True
+    assert h["failures_in_window"] >= 52 and h["degraded"] is True
     assert actor.client.get("/api/admin/portal/users/p01e2-none", headers=actor.headers).status_code == 404
-    assert store.actions.count(ACCESS_ACTION) == 51   # the 404 tried no access row
+    assert store.actions.count(ACCESS_ACTION) == 52   # the 404 tried no access row
 
 
 # G1b counterparts of #1970's eight cases (0851c695): each mounted admin editor source, read for
@@ -1009,6 +1014,81 @@ def test_g1e_the_billing_reads_withhold_what_they_return_on_audit_outage_and_the
     for template in ("/api/admin/billing/free-periods", "/api/admin/billing/free-periods/{subscription_id}"):
         assert actor.client.get(urls[template], headers=actor.headers).status_code == 404, template
     assert store.actions == [ACCESS_ACTION] * 7   # a read that does not answer tries no row
+
+
+# ---------------------------------------------------------------------------
+# G1f: the barn list by name.
+
+class _Store:
+    """An audit store that keeps every row but those of the actions it refuses."""
+    def __init__(self, *refused):
+        self.refused, self.rows, self.tried = set(refused), [], []
+
+    async def insert_one(self, doc):
+        self.tried.append(doc["action"])
+        if doc["action"] in self.refused:
+            raise RuntimeError("audit store unavailable (injected)")
+        self.rows.append(doc)
+        return SimpleNamespace(inserted_id=doc.get("id"), acknowledged=True)
+
+
+def _two_barns(actor) -> tuple:
+    tag = uuid.uuid4().hex[:12]
+    barns = [{"id": f"g1f-id-{tag}-{n}", "name": f"G1F {tag} stable {n}"} for n in (1, 2)]
+    actor.db.barns.insert_many([dict(b) for b in barns])
+    return tag, barns
+
+
+def test_g1f_the_permission_matrix_records_the_barn_list_as_the_fail_closed_read_the_policy_makes_it():
+    matrix = ROOT / "docs" / "admin_portal" / "APG-01_PERMISSION_MATRIX_D02_D05.csv"
+    with matrix.open(encoding="utf-8-sig", newline="") as fh:
+        [cell] = [r["d08_audit_class"] for r in csv.DictReader(fh) if (r["method"], r["path"]) == ("GET", BARNS)]
+    assert ap.classify("GET", BARNS) == "fail_closed_read" and cell.startswith("FAIL_CLOSED_READ (G1f")
+    assert "unresolved" not in cell.lower() and "F-PM-4" not in cell
+
+
+def test_g1f_the_barn_list_leaves_its_access_row_and_a_count_that_names_no_barn(actor):
+    """Two rows, both filed with the platform: the required access row, and one with the number returned and
+    whether a search was used. Neither holds a name, an id or the search text. The count row stays out of the
+    dashboard feed, as the access row does."""
+    tag, barns = _two_barns(actor)
+    r = actor.client.get(f"{BARNS}?q={tag}", headers=actor.headers)
+    assert r.status_code == 200 and r.json() == {"items": barns}, r.text[:200]
+    [access] = _access_rows(actor.db, BARNS)
+    [count] = list(actor.db.audit_log.find({"action": BARNS_COUNT_ACTION}))
+    assert access["metadata"]["required"] is True and access["metadata"]["query_keys"] == ["q"]
+    assert count["metadata"] == {"count": 2, "searched": True}
+    assert (count["resource_type"], count["resource_id"]) == ("admin_portal", "barns")
+    for row in (access, count):
+        assert row["actor_user_id"] == actor.uid and row["barn_id"] == audit.PLATFORM_AUDIT_BARN_ID
+        assert tag not in str(row)
+    everything = actor.client.get(f"{BARNS}?q=%20", headers=actor.headers).json()["items"]
+    last = list(actor.db.audit_log.find({"action": BARNS_COUNT_ACTION}).sort("ts", 1))[-1]
+    assert last["metadata"] == {"count": len(everything), "searched": False}   # a blank search is no search
+    feed = actor.client.get("/api/admin/portal/activity?limit=100", headers=actor.headers).json()
+    assert BARNS_COUNT_ACTION not in {i["action"] for i in feed["items"]}
+
+
+def test_g1f_no_barn_name_leaves_without_the_access_row(actor, monkeypatch):
+    """The access row alone is refused: 503, and none of what the list would have returned."""
+    tag, barns = _two_barns(actor)
+    store = _Store(ACCESS_ACTION)
+    monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
+    r = actor.client.get(f"{BARNS}?q={tag}", headers=actor.headers)
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "audit_unavailable", r.text[:200]
+    assert set(r.json()) == {"detail"} and tag not in r.text
+    assert store.tried.count(ACCESS_ACTION) == 1
+
+
+def test_g1f_a_lost_count_row_does_not_refuse_the_list_and_is_counted(actor, monkeypatch):
+    tag, barns = _two_barns(actor)
+    store = _Store(BARNS_COUNT_ACTION)
+    monkeypatch.setattr(audit, "db", SimpleNamespace(audit_log=store))
+    audit.reset_health_for_tests()
+    r = actor.client.get(f"{BARNS}?q={tag}", headers=actor.headers)
+    assert r.status_code == 200 and r.json() == {"items": barns}, r.text[:200]
+    assert [row["action"] for row in store.rows] == [ACCESS_ACTION]
+    assert store.tried.count(BARNS_COUNT_ACTION) == 1 and audit.health()["failures_in_window"] == 1
 
 
 # ---------------------------------------------------------------------------

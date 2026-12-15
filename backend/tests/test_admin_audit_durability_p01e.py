@@ -502,10 +502,7 @@ def test_ad18_intent_and_outcome_metadata_are_redacted(store):
 
 # Privileged routes the inventory sees that no ruling has classified yet, each with why. A new one fails
 # ad19 until it is classified or named here.
-AWAITING_CLASS = {
-    ("GET", "/api/admin/barns"): "Barn ids and names for the admin billing screens (routes/admin_billing.py). "
-                                 "Not in the G1e ruling, which classified the seven billing reads beside it.",
-}
+AWAITING_CLASS = {}
 
 
 def test_ad19_the_classification_is_disjoint_and_names_real_routes():
@@ -527,7 +524,7 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
     portal = {(m, "/api" + r.path) for r in build_router(db=_db(), get_current_user=_u).routes
               for m in (getattr(r, "methods", None) or ()) if m not in ("HEAD", "OPTIONS")}
     # G1e: routes/admin_billing.py (the billing overview, subscriptions and stuck lists) is in the
-    # inventory too. Its barn list has no class yet; it is named here, not implied (AWAITING_CLASS).
+    # inventory too, its barn list included (G1f).
     mounted |= {(m, "/api" + r.path) for r in legacy_billing.build_router(db=_db(), get_current_user=_u).routes
                 for m in (getattr(r, "methods", None) or ()) if m not in ("HEAD", "OPTIONS")}
     privileged = portal | {k for k in mounted if k[1].startswith("/api/admin/") or k[1] == "/api/seed"}
@@ -569,11 +566,11 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
     assert policy.classify("GET", "/api/admin/billing/overview") == "routine_read"
     assert policy.classify("POST", "/api/admin/billing/free-periods").startswith("fail_closed_action")
     assert policy.classify("POST", "/api/admin/billing/subscriptions/{subscription_id}/refund").startswith("fail_closed_action")
-    assert policy.classify("GET", "/api/admin/barns") == "unclassified"   # not in the G1e ruling
-    assert len(policy.GENERIC_ACCESS_ROWS) == 51 and policy.GENERIC_ACCESS_ROWS < policy.FAIL_CLOSED_READS
+    assert policy.classify("GET", "/api/admin/barns") == "fail_closed_read"   # G1f (approved 15 Dec 2026)
+    assert len(policy.GENERIC_ACCESS_ROWS) == 52 and policy.GENERIC_ACCESS_ROWS < policy.FAIL_CLOSED_READS
     assert all(path.startswith(("/api/admin/portal/", "/api/editor-sources/admin_", "/api/admin/billing/",
                                 "/api/admin/retention/", "/api/editor-commands/admin_"))
-               for _, path in policy.GENERIC_ACCESS_ROWS)
+               for _, path in policy.GENERIC_ACCESS_ROWS - {("GET", "/api/admin/barns")})
     assert all(method == "GET" for method, _ in policy.GENERIC_ACCESS_ROWS)
     assert not (policy.GENERIC_ACCESS_ROWS & policy.UNRESOLVED)
     assert policy._D08A_ROUTINE_READS == {("GET", "/api/admin/billing/barn-platform-fee"),
