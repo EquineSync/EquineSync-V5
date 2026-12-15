@@ -28,7 +28,7 @@ and its companion document to one another.
 
 Enforcement, group by group, behind ``IDENTITY_FEATURES=platform_role_matrix``:
 
-- H1 (``H1``): the 25 read and double-gate rows. Each of those routes asks
+- H1 (``H1``): the 27 read and double-gate rows. Each of those routes asks
   ``roles(key, today)`` for the roles its own gate checks. With the switch on,
   that is the entry's ``execute`` set; with it off, it is ``today``, the route's
   own set, unchanged. With the switch on, the legacy routes' barn-role gate
@@ -40,10 +40,10 @@ Enforcement, group by group, behind ``IDENTITY_FEATURES=platform_role_matrix``:
   own row (``core.admin_editor_commands.command_roles``), which records the same
   roles as its canonical handler's (F-PM-2; a test holds the two rows equal);
   its source and receipt reads keep the adapter's roles, as their rows record.
-- H3 (``H3``): the 25 money-action, financial-repair, financial-policy-and-batch
+- H3 (``H3``): the 27 money-action, financial-repair, financial-policy-and-batch
   and KYC-and-reminder rows, the same way. Each asks only for its ``execute``
   set: a role the row records as ``eligible`` runs nothing, as above.
-- ``ENFORCED`` is H1, H2 and H3: every one of the change table's 65 rows. A
+- ``ENFORCED`` is H1, H2 and H3: every one of the change table's 69 rows. A
   route outside it keeps the gate it has, and may not ask ``roles``.
 """
 from __future__ import annotations
@@ -184,6 +184,9 @@ AUTHORITY: Mapping[str, Authority] = MappingProxyType({
     # FF-33-R001, Q33 on #1670: the settle step for a checkout each lookup bound, behind that lookup's own switch.
     "POST /api/admin/billing/invoices/{invoice_id}/checkout-settle": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-settle": _a("SA", eligible="PA BA"),
+    # FF-33-R001 PR 5 (Q4 on #1670): the release step on Stripe's complete negative answer, behind each lookup's switch.
+    "POST /api/admin/billing/invoices/{invoice_id}/checkout-release": _a("SA", eligible="PA BA"),
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-release": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back": _a("SA", eligible="PA BA"),
     "POST /api/admin/billing/kyc/reminders/run": _a("SA BA"),
     "GET /api/admin/billing/barn-platform-fee": _a("SA PA BA AUD", section="billing"),
@@ -192,6 +195,13 @@ AUTHORITY: Mapping[str, Authority] = MappingProxyType({
     "PUT /api/admin/billing/barns/{barn_id}/platform-fee": _a("SA"),
     "POST /api/admin/billing/comps": _a("SA"),
     "POST /api/admin/billing/comps/{subscription_id}/end": _a("SA"),
+    # A free period (core/free_periods.py, FINANCE_FEATURES=free_period): a comp with an end, the comps' authority; its
+    # two reads are the billing section's, as the reads beside them.
+    "POST /api/admin/billing/free-periods": _a("SA"),
+    "POST /api/admin/billing/free-periods/{subscription_id}/end-date": _a("SA"),
+    "POST /api/admin/billing/free-periods/{subscription_id}/end": _a("SA"),
+    "GET /api/admin/billing/free-periods": _a("SA PA BA AUD", section="billing"),
+    "GET /api/admin/billing/free-periods/{subscription_id}": _a("SA PA BA AUD", section="billing"),
     "POST /api/admin/care-reminders/run": _a("SA PA"),
     "POST /api/admin/provider-invoices/run": _a("SA"),
     "POST /api/admin/billing/trainer-package-purchases/{purchase_id}/resync": _a("SA"),
@@ -243,6 +253,7 @@ H1 = frozenset({
     "GET /api/admin/billing/kyc/accounts", "GET /api/admin/billing/kyc/accounts/{kind}/{account_id}",
     "GET /api/admin/billing/barn-platform-fee", "GET /api/admin/billing/barn-platform-fee/revenue",
     "GET /api/admin/billing/barns/{barn_id}/platform-fee", "GET /api/admin/billing/operations/{operation_id}",
+    "GET /api/admin/billing/free-periods", "GET /api/admin/billing/free-periods/{subscription_id}",  # born enforced
     # The barn-role double gate (rule 2)
     "GET /api/admin/billing/overview", "GET /api/admin/billing/subscriptions",
     "GET /api/admin/billing/subscriptions/{subscription_id}", "GET /api/admin/billing/stuck-events",
@@ -288,6 +299,8 @@ H3 = frozenset({
     "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup",  # FF-33-R001 PR 3, born enforced
     "POST /api/admin/billing/invoices/{invoice_id}/checkout-settle",  # FF-33-R001, Q33 on #1670: born enforced
     "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-settle",  # FF-33-R001, Q33: born enforced
+    "POST /api/admin/billing/invoices/{invoice_id}/checkout-release",  # FF-33-R001 PR 5, Q4 on #1670: born enforced
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-release",  # FF-33-R001 PR 5, Q4: born enforced
     "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back",
     "POST /api/admin/provider-invoices/run",
     "POST /api/admin/billing/trainer-package-purchases/{purchase_id}/resync",

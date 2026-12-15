@@ -161,3 +161,35 @@ describe("FF-41-R002: the care an incident stopped", () => {
     }
   });
 });
+
+// FF-41-R005: where the server has specialist reports, the incident shows them; its own tests are beside the panel.
+test("the incident carries its specialist reports where the server has them", async () => {
+  useAuth.mockReturnValue({ user: { role: "groom" } });
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/incidents/i1/specialist-reports" ? [] : detail() }));
+  render(<IncidentDetail incidentId="i1" />);
+  const panel = await screen.findByTestId("specialist-reports");
+  expect(screen.getByTestId("incident-detail-i1")).toContainElement(panel);
+  expect(panel).toHaveTextContent("No specialist report yet.");
+});
+
+test.each([
+  ["a confirmed change of owner", { state: "lapsed", owner_change_confirmed: true }, true],
+  ["a co-owner change or merge without confirmation", { state: "lapsed", owner_change_confirmed: false }, false],
+  ["an older instruction ended by a later ownership stamp (worded as a change of owner without confirmation)", { state: "lapsed" }, false],
+  ["the older API's stale response", { state: "set_before_owner_change" }, false],
+])("the incident explains %s without showing the previous instructions", async (_case, lapse, confirmed) => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockImplementation(async url => ({ data: url.endsWith("/emergency-authorization")
+    ? { set: true, authorized: true, max_amount: 300, preferred_vet: "Seller vet", owner_changed_at: "2026-11-05", ...lapse }
+    : detail({ horse_id: "horse-1" }) }));
+  render(<IncidentDetail incidentId="i1" />);
+  const line = await screen.findByTestId("incident-vet-authorization", {}, { timeout: 5000 });
+  expect(line).toHaveTextContent(/reach the current owner before treatment/i);
+  if (confirmed) {
+    expect(line).toHaveTextContent(/new owner/i);
+  } else {
+    expect(line).toHaveTextContent(/owner needs to set a fresh authorization/i);
+    expect(line).not.toHaveTextContent(/new owner|ownership changed|2026-11-05/i);
+  }
+  expect(line).not.toHaveTextContent(/300|Seller vet/);
+});

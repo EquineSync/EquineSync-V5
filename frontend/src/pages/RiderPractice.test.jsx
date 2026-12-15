@@ -152,8 +152,17 @@ test("the person's own save behind a lost answer isn't blamed on someone else, a
   expect(screen.queryByTestId("practice-moved-i1")).toBeNull();
   await waitFor(() => expect(first().getByRole("button", { name: "Save" })).toBeEnabled());
   fireEvent.click(first().getByRole("button", { name: "Save" }));
-  expect(await screen.findByText("Saved. The family sees the new wording.")).toBeInTheDocument();
+  expect(await screen.findByText("Saved. The family sees the new wording. Their earlier reports keep the words they were made against.")).toBeInTheDocument();
   expect(api.patch.mock.calls[1][1]).toEqual(api.patch.mock.calls[0][1]); // the same request, so the server replays it
+});
+
+test("an edit says nothing about earlier reports for an item that has none", async () => {
+  await opened();
+  const second = within(screen.getByTestId("practice-item-i2"));
+  fireEvent.click(second.getByRole("button", { name: "Edit" }));
+  fireEvent.change(second.getByLabelText("Item"), { target: { value: "Rising trot" } });
+  fireEvent.click(second.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("Saved. The family sees the new wording.")).toBeInTheDocument();
 });
 
 test("a definite refusal starts a fresh request id", async () => {
@@ -175,7 +184,7 @@ test("editing an archived item doesn't claim the family sees it", async () => {
   fireEvent.click(archived.getByRole("button", { name: "Edit" }));
   fireEvent.change(archived.getByLabelText("Item"), { target: { value: "Reworded" } });
   fireEvent.click(archived.getByRole("button", { name: "Save" }));
-  expect(await screen.findByText("Saved. This item is archived, so the family doesn't see it.")).toBeInTheDocument();
+  expect(await screen.findByText("Saved. This item is archived, so the family's list doesn't show it.")).toBeInTheDocument();
 });
 
 test("an open edit or reply holds back the actions that could move the item away", async () => {
@@ -193,7 +202,7 @@ test("an open edit or reply holds back the actions that could move the item away
 test("archive and restore say what the family sees", async () => {
   await opened();
   fireEvent.click(first().getByRole("button", { name: "Archive" }));
-  expect(await screen.findByText("Archived. The family no longer sees this item.")).toBeInTheDocument();
+  expect(await screen.findByText("Archived. The family's list no longer shows this item.")).toBeInTheDocument();
   expect(api.patch).toHaveBeenCalledWith("/practice-items/i1", expect.objectContaining({ status: "archived" }), expect.anything());
   fireEvent.click(await screen.findByRole("button", { name: "Restore" }));
   await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/practice-items/i3", expect.objectContaining({ status: "active" }), expect.anything()));
@@ -289,4 +298,27 @@ test("a late answer for the rider left behind isn't shown for the rider chosen n
   answer({ data: practice });
   await waitFor(() => expect(screen.queryByText("Two-point")).toBeNull());
   expect(screen.getByText("Tia's item")).toBeInTheDocument();
+});
+
+test("a report shows the words it was made against where the server sends them, before its photo control", async () => {
+  serve({ ...practice, private_media_enabled: true, self_reports: [
+    { ...report, id: "reworded", item_id: "i2", item_changed_since: true, item_text_at_report: " Old wording. " },
+    { ...report, id: "archived", item_id: "i3", item_text_at_report: "Old item" },
+    { ...report, id: "no-words", item_changed_since: true },
+    { ...report, id: "not-text", item_text_at_report: { text: "Two-point" } },
+    report,
+  ] });
+  await opened();
+  const note = (id) => screen.queryByTestId(`practice-report-item-note-${id}`);
+  expect(note("reworded").textContent).toBe("The item has changed since this report. When this was reported, the item read: “Old wording.”");
+  expect(note("archived").textContent).toBe("When this was reported, the item read: “Old item”");
+  expect(note("no-words").textContent).toBe("The item has changed since this report.");
+  ["not-text", "rep1"].forEach((id) => expect(note(id)).toBeNull());
+  expect(note("reworded")).toHaveClass("text-equine-inkMuted");
+  expect(within(screen.getByTestId("practice-item-i3")).getByTestId("practice-report-archived")).toContainElement(note("archived"));
+  // The trainer is told what the family still sees of an archived item.
+  expect(screen.getByText("The family's list doesn't show these items. Their earlier reports still show the words they were made against.")).toBeInTheDocument();
+  // The words come before the photo control they give context to.
+  const control = within(screen.getByTestId("practice-report-reworded")).getByText("Private attachment");
+  expect(note("reworded").compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });

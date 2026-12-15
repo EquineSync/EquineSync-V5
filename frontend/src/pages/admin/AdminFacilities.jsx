@@ -8,6 +8,7 @@ import { useSearchParams } from "react-router-dom";
  */
 import React, { useEffect, useState } from "react";
 import { api, activeBarn, fmtDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { PLAN_ORDER } from "../../lib/subscriptionBilling";
@@ -77,7 +78,7 @@ function AdminFacilitiesBody() {
       })
       .catch((e) => {
         if (cancelled||!current()) return;
-        setErr(e?.response?.data?.detail || "Failed to load facilities.");
+        setErr(adminReadError(e, "Failed to load facilities."));
         setLoading(false);
       });
     return () => { cancelled = true; };

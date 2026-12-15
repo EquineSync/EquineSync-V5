@@ -13,6 +13,7 @@
  */
 import React, { useEffect, useState } from "react";
 import { api, parseDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
 import AdminAuditLogDrawer from "./AdminAuditLogDrawer";
 
@@ -58,7 +59,7 @@ export default function AdminAuditLogs() {
       })
       .catch((e) => {
         if (cancelled) return;
-        setErr(e?.response?.data?.detail || "Failed to load audit logs.");
+        setErr(adminReadError(e, "Failed to load audit logs."));
         setLoading(false);
       });
     return () => { cancelled = true; };

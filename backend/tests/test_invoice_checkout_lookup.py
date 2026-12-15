@@ -226,16 +226,19 @@ def test_a_lookup_again_says_what_an_unpaid_session_could_have_become(status):
     assert "once the session is paid" not in step
     if status in ("complete", "expired"):
         assert "may since have been paid" not in step, step
-    # Past Stripe's resend limits an expired session's invoice stays held (its release is not built); any other may be
-    # paid, and the settle step follows instead (the review of the settle PR).
+    # Past Stripe's resend limits an expired session's invoice is released by the checkout release step (FF-33-R001
+    # PR 5); any other may be paid, and the settle step follows instead (the review of the settle PR).
+    release = " Past that, release the invoice with the checkout release step (FF-33-R001 PR 5, Q4 on #1670)."
     if status == "expired":
-        assert " The invoice then stays held." in step and "checkout settle step" not in step, step
+        assert release in step and "checkout settle step" not in step, step
     else:
-        assert " The invoice then stays held." not in step and "checkout settle step" in step, step
+        assert release not in step and "checkout settle step" in step, step
         # A complete session is a bank transfer: it is settled or returned, and cannot expire (the third review).
         held = (" If it was returned instead, and that event can no longer be resent, the invoice stays held."
                 if status == "complete" else
-                " If it expired or was returned instead, and that event can no longer be resent, the invoice stays held.")
+                " If it expired instead, and that event can no longer be resent, release the invoice with the checkout "
+                "release step (FF-33-R001 PR 5, Q4 on #1670); if it was returned instead, and that event can no longer "
+                "be resent, the invoice stays held.")
         assert held in step, step
 
 
@@ -288,11 +291,11 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                     if lookup_mod.SETTLE_STEP_IF_PAID in text and (kept == "paid" or expired_then
                                                               or lookup_mod.SETTLE_STEP in text):
                         wrong.append((case, "a session paid, possibly paid, or expired at the bind told what follows if paid since"))
-                    # Past the limits the invoice stays held only where nothing can settle it: said outright for an
-                    # expired session, and otherwise only of a session that expired or was returned (the reviews of the
-                    # settle PR). It is never told to settle the invoice and, unconditionally, that it stays held.
-                    if "checkout settle step" in text and lookup_mod.STAYS_HELD in text:
-                        wrong.append((case, "tells the operator to settle the invoice and that it stays held"))
+                    # Past the limits an expired session is released by the release step (FF-33-R001 PR 5): said
+                    # outright for an expired session, and otherwise only of a session that expired (the reviews of the
+                    # settle PR). It is never told to settle the invoice and, unconditionally, to release it.
+                    if "checkout settle step" in text and lookup_mod.RELEASE_PAST_LIMIT in text:
+                        wrong.append((case, "tells the operator to settle the invoice and to release it"))
                     if lookup_mod.SETTLE_STEP_IF_PAID in text and not (lookup_mod.UNPAID_PAST_LIMIT in text
                                                                      or lookup_mod.RETURNED_PAST_LIMIT in text):
                         wrong.append((case, "a session that may have expired or been returned omits that it stays held"))
@@ -304,7 +307,7 @@ def test_every_answer_is_true_for_what_the_session_can_still_do():
                         wrong.append((case, "a bank transfer still to settle is told it may have expired"))
                     if (lookup_mod.SETTLE_STEP_IF_PAID in text and not complete_then
                             and lookup_mod.UNPAID_PAST_LIMIT not in text):  # the fourth review: both ways
-                        wrong.append((case, "a session that may have expired is not told it then stays held"))
+                        wrong.append((case, "a session that may have expired is not told what follows its expiry"))
                     asked = bool(resend_word.search(without_limit.lower()))
                     if lookup_mod.RESEND_LIMIT in text and not asked:
                         wrong.append((case, "names the resend limits with no resend to make"))
@@ -847,7 +850,28 @@ def test_a_change_while_stripe_is_read_binds_nothing(monkeypatch, change, found)
         [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_lookup"]
         assert (outcome["outcome"], outcome["status_code"]) == ("refused", 409)
         assert outcome["metadata"]["verdict"] == "changed_during_read"
+        # The refused outcome records the hold as it is now, with the change, not as it was read (CodeRabbit round 2
+        # on #1928, a follow-up for the lookups).
+        assert outcome["metadata"]["before"] == {"command_state": "processing", "session_id": None}
+        assert outcome["metadata"]["after"] == _hold_of(stored, receipt), outcome["metadata"]
+        moved = {"financial_command.state": ("command_state", "provider_pending"),
+                 "financial_command.session_id": ("command_session_id", "cs_recorded"),
+                 "stripe_checkout_session_id": ("session_id", "cs_recorded")}
+        for key in change.get("$set", {}):
+            if key in moved:
+                field, value = moved[key]
+                assert outcome["metadata"]["after"][field] == value, outcome["metadata"]
     asyncio.run(scenario(check, monkeypatch))
+
+
+def _hold_of(invoice, receipt):
+    """The hold a refused lookup's outcome records: the invoice's status, its claim's state and session, the session
+    it records, its settlement status, and its claim receipt's state and session."""
+    command = invoice.get("financial_command") or {}
+    return {"status": invoice.get("status"), "command_state": command.get("state"),
+            "command_session_id": command.get("session_id"), "session_id": invoice.get("stripe_checkout_session_id"),
+            "settlement_status": invoice.get("settlement_status"), "receipt_state": (receipt or {}).get("state"),
+            "receipt_session_id": (receipt or {}).get("session_id")}
 
 
 def test_a_session_recorded_while_stripe_is_read_is_never_reported_missing(monkeypatch):
@@ -870,7 +894,8 @@ def test_a_session_recorded_while_stripe_is_read_is_never_reported_missing(monke
                 "state": "provider_pending", "session_id": session["id"]}})
             return listing(params, options)
         fake.checkout.sessions.list = list_while_recorded
-        capture_audit(monkeypatch, [])
+        sink = []
+        capture_audit(monkeypatch, sink)
         try:
             r = await _lookup(db, row)
         finally:
@@ -878,6 +903,11 @@ def test_a_session_recorded_while_stripe_is_read_is_never_reported_missing(monke
         assert r.status_code == 409 and "nothing was bound" in r.json()["detail"], r.text
         [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
         assert (entry["verdict"], entry["session_id"]) == ("changed_during_read", None)
+        [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_lookup"]
+        assert outcome["metadata"]["after"] == {
+            "status": held["status"], "command_state": "provider_pending", "command_session_id": session["id"],
+            "session_id": session["id"], "settlement_status": held.get("settlement_status"),
+            "receipt_state": "provider_pending", "receipt_session_id": session["id"]}, outcome["metadata"]
     asyncio.run(scenario(check, monkeypatch))
 
 
@@ -901,7 +931,8 @@ def test_a_late_reply_written_before_a_negative_answer_holds_the_invoice_is_neve
                 return await original(coll, *args, **kwargs)
             return wrapped
 
-        capture_audit(monkeypatch, [])
+        sink = []
+        capture_audit(monkeypatch, sink)
         with monkeypatch.context() as patch:
             for name in ("update_one", "find_one_and_update"):
                 patch.setattr(collection, name, write_reply_first(getattr(collection, name)))
@@ -914,6 +945,10 @@ def test_a_late_reply_written_before_a_negative_answer_holds_the_invoice_is_neve
         assert receipt["state"] == "processing" and "last_lookup_id" not in receipt
         stored = await db.invoices.find_one({"id": row["id"]})
         assert stored["stripe_checkout_session_id"] == "cs_late" and "checkout_lookup_hold" not in stored
+        # The hold is read again after the refused transaction: it shows the late reply's session.
+        [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_lookup"]
+        assert outcome["metadata"]["after"] == _hold_of(stored, receipt), outcome["metadata"]
+        assert outcome["metadata"]["after"]["session_id"] == "cs_late", outcome["metadata"]
     asyncio.run(scenario(check, monkeypatch))
 
 
@@ -1167,7 +1202,8 @@ def test_a_receipt_that_moves_during_the_read_records_nothing(monkeypatch, found
             writer[db.name].invoice_financial_commands.update_one({"_id": command_id}, {"$set": {"state": "rejected"}})
             return listing(params, options)
         fake.checkout.sessions.list = list_then_move
-        capture_audit(monkeypatch, [])
+        sink = []
+        capture_audit(monkeypatch, sink)
         try:
             r = await _lookup(db, row)
         finally:
@@ -1179,6 +1215,63 @@ def test_a_receipt_that_moves_during_the_read_records_nothing(monkeypatch, found
         assert receipt["state"] == "rejected" and "last_lookup_id" not in receipt
         [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
         assert (entry["verdict"], entry["session_id"]) == ("changed_during_read", None)
+        # Only the claim receipt moved: the refused outcome records it as it is now.
+        [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_lookup"]
+        assert outcome["metadata"]["after"] == _hold_of(stored, receipt), outcome["metadata"]
+        assert (outcome["metadata"]["after"]["command_state"], outcome["metadata"]["after"]["receipt_state"]) == (
+            "processing", "rejected"), outcome["metadata"]
+    asyncio.run(scenario(check, monkeypatch))
+
+
+@pytest.mark.parametrize("unread", ["invoices", "invoice_financial_commands"])
+def test_a_refused_lookup_whose_invoice_cannot_be_read_again_records_its_hold_not_read(monkeypatch, unread):
+    """The refused outcome reads the invoice and its claim receipt again for its hold; when either cannot be read, each
+    field is recorded `not_read`, and the refusal and its words stand (CodeRabbit round 2 on #1928, a follow-up for the
+    lookups). The read fails here once the lookup's record has been refused."""
+    async def check(c, db, actors, actor):
+        fake = _Stripe(make_session=False)
+        row, _ = await _setup(c, actors, actor, monkeypatch, fake, db=db)
+        await _lose_reply(c, db, row)
+        listing = fake._list
+        writer = pymongo.MongoClient(os.environ["PAYER_TEST_MONGO_URL"], serverSelectionTimeoutMS=1500)
+
+        def list_then_change(params=None, options=None):
+            writer[db.name].invoices.update_one({"id": row["id"]}, {"$inc": {"financial_revision": 1}})
+            return listing(params, options)
+        fake.checkout.sessions.list = list_then_change
+        from motor.motor_asyncio import AsyncIOMotorCollection
+
+        from core import invoice_checkout_lookup
+        record, refused = invoice_checkout_lookup.record_unbound, []
+
+        async def noting(*args, **kwargs):
+            written = await record(*args, **kwargs)
+            refused.append(written is None)
+            return written
+        monkeypatch.setattr(invoice_checkout_lookup, "record_unbound", noting)
+        find_one = AsyncIOMotorCollection.find_one
+
+        def unreadable(self, *args, **kwargs):
+            if refused and refused[-1] and self.database.name == db.name and self.name == unread:
+                raise pymongo.errors.AutoReconnect("the hold could not be read")
+            return find_one(self, *args, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", unreadable)
+        sink = []
+        capture_audit(monkeypatch, sink)
+        try:
+            r = await _lookup(db, row)
+        finally:
+            writer.close()
+        assert refused == [True], refused
+        assert r.status_code == 409 and r.json()["detail"] == (
+            "This invoice changed while Stripe was being read; nothing was bound. Open it again to see the latest."), r.text
+        [entry] = await db.billing_actions.find({}, {"_id": 0}).to_list(10)
+        assert (entry["verdict"], entry["session_id"]) == ("changed_during_read", None)
+        [outcome] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_lookup"]
+        assert (outcome["outcome"], outcome["status_code"]) == ("refused", 409)
+        assert outcome["metadata"]["after"] == dict.fromkeys(
+            ("status", "command_state", "command_session_id", "session_id", "settlement_status", "receipt_state",
+             "receipt_session_id"), "not_read"), outcome["metadata"]
     asyncio.run(scenario(check, monkeypatch))
 
 
@@ -1270,12 +1363,13 @@ def test_a_session_stripe_expired_more_than_30_days_ago_is_left_for_the_release(
             assert body["bound_session"]["status"] == "expired"
             assert "`stripe events resend` for 30" in body["next_step"]
             # The next step names when the 30 days end, measured from the session's scheduled expiry as the lookup
-            # measures, and does not suggest that a release will rescue a bound attempt that misses them.
+            # measures, and the release step for a bound attempt that misses them (FF-33-R001 PR 5).
             ends = datetime.fromtimestamp(session["expires_at"], tz=timezone.utc) + timedelta(days=30)
             deadline = (" For this session's expiry event, the 30 days from its scheduled expiry time end at "
                         f"{ends.strftime('%d %b %Y %H:%M UTC')} (sooner if it was expired early by hand).")
             assert body["next_step"].endswith(
-                " an older event cannot be resent. The invoice then stays held." + deadline), body
+                " an older event cannot be resent. Past that, release the invoice with the checkout release step "
+                "(FF-33-R001 PR 5, Q4 on #1670)." + deadline), body
             assert ends - datetime.now(timezone.utc) < timedelta(days=1)  # under a day left at 29 days and 6 minutes
             # A lookup again, as after a lost answer, is answered from the lookup's row and names the same end.
             again = await _lookup(db, row)
@@ -1402,7 +1496,19 @@ def test_two_lookups_at_once_bind_once(monkeypatch):
         assert await db.billing_actions.count_documents({"verdict": "bound"}) == 1
         outcomes = sorted(a["outcome"] for a in sink if a["action"] == "admin.billing.invoice.checkout_lookup")
         assert outcomes == ["refused", "success"]
-        assert (await db.invoices.find_one({"id": row["id"]}))["financial_command"]["state"] == "provider_pending"
+        stored = await db.invoices.find_one({"id": row["id"]})
+        assert stored["financial_command"]["state"] == "provider_pending"
+        # The refused lookup records the hold as the other lookup's bind left it.
+        bound = await db.billing_actions.find_one({"verdict": "bound"})
+        receipt = await db.invoice_financial_commands.find_one({"_id": stored["financial_command"]["id"]})
+        [refused] = [a for a in sink if a["action"] == "admin.billing.invoice.checkout_lookup"
+                     and a["outcome"] == "refused"]
+        assert refused["metadata"]["after"] == _hold_of(stored, receipt), refused["metadata"]
+        assert {k: refused["metadata"]["after"][k] for k in (
+            "command_state", "command_session_id", "session_id", "receipt_state", "receipt_session_id")} == {
+            "command_state": "provider_pending", "command_session_id": bound["session_id"],
+            "session_id": bound["session_id"], "receipt_state": "provider_pending",
+            "receipt_session_id": bound["session_id"]}, refused["metadata"]
     asyncio.run(scenario(check, monkeypatch))
 
 

@@ -57,6 +57,7 @@ def capture_audit(monkeypatch, sink: List[Dict[str, Any]]) -> FakeAuditColl:
 
     async def record_required(**kwargs):
         kwargs.pop("_db", None)
+        kwargs.pop("entry_id", None)  # a durable admin action's fixed row id (core/admin_action_claims.py)
         entry = audit.build_entry(**kwargs)
         sink.append(entry)
         return entry

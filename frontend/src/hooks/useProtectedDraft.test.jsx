@@ -184,3 +184,16 @@ test("reconnect retries only the active authorized private mirror and unregister
   view.unmount(); fireEvent(window, new Event("online"));
   expect(mockSessions[0].retryMirror).toHaveBeenCalledTimes(1);
 });
+
+// #1888, the lead's ruling on 4015cd75 (item 2): a refused open keeps the refusal's code, so a form can offer the way
+// out that refusal has (the care plan's held-save exit, for plan_fields_only). Other failures carry none.
+test.each([
+  [{ response: { status: 403, data: { detail: { code: "plan_fields_only", message: "Ask a barn manager to tell the owner about this change." } } } }, "plan_fields_only"],
+  [{ response: { status: 503 } }, null],
+])("a refused open keeps its refusal's code (%#)", async (failure, code) => {
+  mockOpen = async () => { throw failure; };
+  render(<Form />);
+  await waitFor(() => expect(controls.openFailed).toBe(true));
+  expect(controls.status).toBe("unavailable");
+  expect(controls.code).toBe(code);
+});

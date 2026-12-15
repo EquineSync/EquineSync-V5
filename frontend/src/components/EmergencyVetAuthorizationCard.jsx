@@ -9,7 +9,23 @@ import { fmtDate } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13.5px]";
+// A site can briefly serve a newer frontend with the previous API. Its stale
+// shape includes the former owner's instructions; discard those before display or editing.
+export const effectiveAuthorization = a => {
+  if (!a || !["lapsed", "set_before_owner_change"].includes(a.state)) return a;
+  const confirmed = a.state === "lapsed" && a.owner_change_confirmed === true;
+  return {
+    horse_id: a.horse_id, can_edit: a.can_edit, state: "lapsed", set: false,
+    owner_change_confirmed: confirmed, owner_changed_at: confirmed ? a.owner_changed_at : null,
+  };
+};
+
 export const authorizationSummary = (a) => {
+  if (a?.state === "lapsed") {
+    return a.owner_change_confirmed
+      ? "The new owner must set their own authorization. Reach the current owner before treatment."
+      : "The owner needs to set a fresh authorization. Reach the current owner before treatment.";
+  }
   if (!a || !a.set) return "No emergency authorization on file: reach the owner before the vet treats.";
   if (!a.authorized) return "The owner has not authorized treatment without being reached first.";
   return `Authorized up to ${a.currency || "USD"} ${Number(a.max_amount || 0).toLocaleString()}${a.call_owner_first ? ", try the owner first" : ", no need to reach the owner first"}${a.conditions ? ` · ${a.conditions}` : ""}`;
@@ -20,7 +36,7 @@ export const authorizationSummary = (a) => {
 export const readFailed = (err) => (err?.response ? ![403, 404].includes(err.response.status) : Boolean(err?.isAxiosError || err?.request));
 
 // FF-10-R008, where CARE_EMERGENCY_AUTHORITY_ENABLED is on (the read then carries `state`): who set it and in what
-// capacity, and that it predates the horse's latest change of owner. Whether it still holds then is founder C5.
+// capacity for a currently effective instruction.
 const SET_AS = { owner: " as the owner", guardian: " as the owner's guardian" };
 export const setByLine = (a) => `Set ${fmtDate(a.updated_at)} by ${a.updated_by_name || "someone no longer named"}${SET_AS[a.set_as] || ""}`;
 
@@ -38,7 +54,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
     onSuccess: async () => { await load(); setEditing(false); setReviewed(false); setJustSaved(true); }, onRestore: () => { setEditing(true); setReviewed(false); setJustSaved(false); }, onLock: () => { setData(null); setUnloaded(false); setEditing(false); } });
   const read = editor.read;
   const load = useCallback(() => read(`/horses/${horseId}/emergency-authorization`)
-    .then((r) => { setData(r.data); setUnloaded(false); })
+    .then((r) => { setData(effectiveAuthorization(r.data)); setUnloaded(false); })
     .catch((err) => { setData(null); setUnloaded(readFailed(err)); }), [horseId, read]);
   useEffect(() => { load(); }, [load]);
   if (!data && unloaded) return (
@@ -52,7 +68,6 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
     </Card>
   );
   if (!data) return null;
-  const stale = data.state === "set_before_owner_change";
   // "ready" means nothing is held. A saved authorization keeps its private copy, and saying so straight after the save would
   // read as if it hadn't happened; any other time a closed card can hold a draft someone kept on purpose, which is theirs to see.
   const status = editor.recovery?.status;
@@ -68,7 +83,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   return (
     <Card className={className} data-testid="emergency-authorization-card">
       <div className="flex items-start justify-between gap-3">
-        <div><div className="label-eyebrow mb-1">Emergency vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Emergency authorization</h3></div>
+        <div><div className="label-eyebrow mb-1">Emergency vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Authorization Record</h3></div>
         {data.set && <StatusPill tone={data.authorized ? "success" : "warning"}>{data.authorized ? "authorized" : "reach owner first"}</StatusPill>}
       </div>
       {!settled && <CareEditorStatus editor={editor} />}
@@ -78,12 +93,12 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
           {data.preferred_vet && <div className="text-equine-inkMuted mt-1">Preferred vet: {data.preferred_vet}{data.preferred_vet_phone ? ` · ${data.preferred_vet_phone}` : ""}</div>}
           {data.notes && <div className="text-equine-inkMuted mt-1">{data.notes}</div>}
           {data.updated_at && <div className="text-[12px] text-equine-inkMuted mt-1" data-testid="emergency-authorization-set-by">{data.state ? setByLine(data) : `Set ${fmtDate(data.updated_at)} by ${data.updated_by_name}`}</div>}
-          {stale && (
+          {data.state === "lapsed" && data.owner_changed_at && (
             <p className="text-[12.5px] text-equine-clay mt-2" data-testid="emergency-authorization-stale">
-              Set before this horse changed owners on {fmtDate(data.owner_changed_at)}. The current owner hasn't confirmed it.
+              Ownership changed on {fmtDate(data.owner_changed_at)}.
             </p>
           )}
-          {data.can_edit && <button type="button" onClick={begin} data-testid="emergency-authorization-edit" className="btn-secondary text-[12px] !py-2 !px-3 mt-3">{stale ? "Review and confirm" : data.set ? "Update" : "Set authorization"}</button>}
+          {data.can_edit && <button type="button" onClick={begin} data-testid="emergency-authorization-edit" className="btn-secondary text-[12px] !py-2 !px-3 mt-3">{data.set ? "Update" : "Set authorization"}</button>}
         </div>
       ) : (
         <form onSubmit={save} className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="emergency-authorization-form">

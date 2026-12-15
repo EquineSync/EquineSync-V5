@@ -69,6 +69,7 @@ _SAFE_METADATA_KEYS = {
 
 _MESSAGE_RESPONSE_PRIVATE_FIELDS = {
     "send_command_key",
+    "visible_at",   # FF-28-R001 Unread: when a message was visible, for marks only (core/message_unread)
     "student_profile_id",
     "student_profile_ids",
     "participant_user_ids",
@@ -77,6 +78,8 @@ _MESSAGE_RESPONSE_PRIVATE_FIELDS = {
     "delivery_recipient_policy",
     # FF-28-R011: the request ids that made each correction (retry matching).
     "correction_requests",
+    # FF-28-R009 PR 2: shown only through core/message_ack_required.annotate, and only while its switch is on.
+    "acknowledgment_required",
 }
 
 

@@ -1,0 +1,150 @@
+{
+ "barn_id": "barn_pulse",
+ "sources": [
+  {
+   "as_of": "2026-12-12T16:52:52.207361+00:00",
+   "items": [
+    {
+     "acknowledged": null,
+     "horses": [
+      "Juniper"
+     ],
+     "id": "miss_8ee4f7366fd246eead1773fa",
+     "kind": "missed_care",
+     "link": "/today?missId=miss_8ee4f7366fd246eead1773fa",
+     "notice": "unread",
+     "responded": null,
+     "since": "2026-12-12T16:52:52.105165+00:00",
+     "status": "missed",
+     "title": "Morning water",
+     "work": "open"
+    },
+    {
+     "acknowledged": {
+      "action_taken": "Fed by hand at 7pm",
+      "at": "2026-12-12T16:52:52.163505+00:00",
+      "by": "Mgr",
+      "reason": "Short-staffed at feed time"
+     },
+     "horses": [
+      "Juniper"
+     ],
+     "id": "miss_613142b00a7a443bacbad804",
+     "kind": "missed_care",
+     "link": null,
+     "notice": "unread",
+     "responded": null,
+     "since": "2026-12-12T16:52:52.105165+00:00",
+     "status": "acknowledged",
+     "title": "Evening hay",
+     "work": "open"
+    }
+   ],
+   "key": "missed_care",
+   "label": "Missed care",
+   "link": "/today",
+   "more": false,
+   "state": "listed"
+  },
+  {
+   "as_of": "2026-12-12T16:52:52.212844+00:00",
+   "items": [
+    {
+     "acknowledged": null,
+     "horses": [
+      "Juniper"
+     ],
+     "id": "hla_open",
+     "kind": "care_alert",
+     "link": "/horses/h_open?tab=care",
+     "notice": "not_sent",
+     "responded": null,
+     "severity": "urgent",
+     "since": "2026-01-01T06:00:00+00:00",
+     "status": "open",
+     "title": "Water alert",
+     "work": "open"
+    },
+    {
+     "acknowledged": {
+      "at": "2026-01-01T07:00:00+00:00",
+      "by": "Bo"
+     },
+     "horses": [
+      "Juniper"
+     ],
+     "id": "hla_ack",
+     "kind": "care_alert",
+     "link": "/horses/h_open?tab=care",
+     "notice": "not_sent",
+     "responded": null,
+     "severity": "attention",
+     "since": "2026-01-01T06:00:00+00:00",
+     "status": "acknowledged",
+     "title": "Water alert",
+     "work": "open"
+    }
+   ],
+   "key": "care_alerts",
+   "label": "Care alerts",
+   "link": null,
+   "more": false,
+   "not_in_barn": 0,
+   "state": "listed"
+  },
+  {
+   "as_of": "2026-12-12T16:52:52.216183+00:00",
+   "items": [
+    {
+     "acknowledged": null,
+     "horses": [
+      "Juniper"
+     ],
+     "id": "osr_new",
+     "kind": "owner_request",
+     "link": "/horses/h_open?tab=care",
+     "notice": "not_sent",
+     "responded": null,
+     "since": "2026-01-01T06:00:00+00:00",
+     "status": "new",
+     "title": "Question",
+     "work": "open"
+    },
+    {
+     "acknowledged": null,
+     "horses": [
+      "Juniper"
+     ],
+     "id": "osr_working",
+     "kind": "owner_request",
+     "link": "/horses/h_open?tab=care",
+     "notice": "not_sent",
+     "responded": {
+      "at": "2026-01-02T09:00:00+00:00",
+      "how": "in_progress"
+     },
+     "since": "2026-01-01T06:00:00+00:00",
+     "status": "in_progress",
+     "title": "Question",
+     "work": "open"
+    }
+   ],
+   "key": "owner_requests",
+   "label": "Owner requests",
+   "link": null,
+   "more": false,
+   "not_in_barn": 0,
+   "state": "listed"
+  },
+  {
+   "as_of": "2026-12-12T16:52:52.216233+00:00",
+   "items": [],
+   "key": "need_help",
+   "label": "Need help",
+   "link": null,
+   "more": false,
+   "reaches_nobody": false,
+   "state": "off"
+  }
+ ]
+}

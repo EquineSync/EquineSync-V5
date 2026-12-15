@@ -30,6 +30,8 @@ jest.mock("../components/HorseLedgerAccessPanel", () => stub("ledger"));
 jest.mock("../components/HorseRelationshipsPanel", () => stub("relationships"));
 jest.mock("../components/StallRestPanel", () => stub("stall-rest"));
 jest.mock("../components/HorseFeedPanel", () => stub("feed"));
+jest.mock("../components/CarePreparationsPanel", () => ({ horseId, role, merged }) => (
+  <div data-testid="stub-preparations">{`${horseId}:${role}${merged ? ":merged" : ""}`}</div>));
 jest.mock("../components/HorseIdentityPanel", () => stub("identity"));
 jest.mock("./CareLedgerTab", () => stub("care-ledger"));
 jest.mock("../components/ContextualAssistantAvailability", () => stub("assistant"));
@@ -107,4 +109,56 @@ test("choosing a tab already in view leaves the strip where it is", async () => 
   fireEvent.click(screen.getByTestId("tab-feed"));
   expect(await screen.findByTestId("stub-feed")).toBeInTheDocument();
   expect(strip.scrollLeft).toBe(120);
+});
+
+// B12 review G: a Barn Owner counts as barn management in the active barn for ordinary owner updates, so they get the
+// Updates tab, and only that one of the management tabs: Leasee access, Ledger access and Relationships stay with
+// admin, barn managers and trainers. Other roles (a groom, a horse owner) get no Updates tab (controls).
+test.each([
+  ["barn_owner", [...BASE, "Identity", "Updates"]],
+  ["groom", BASE],
+  ["horse_owner", BASE],
+])("B12 G: a %s's tabs", async (role, expected) => {
+  mockUser = { id: "u-1", role, barn_id: "barn-a" };
+  mount();
+  await screen.findByText("Bella");
+  expect(tabs().map((b) => b.textContent)).toEqual(expected);
+});
+
+test("B12 G: a barn owner's Updates tab opens the horse's owner updates", async () => {
+  mockUser = { id: "u-1", role: "barn_owner", barn_id: "barn-a" };
+  mount("/horses/h-1?tab=updates");
+  expect(await screen.findByTestId("stub-updates")).toBeInTheDocument();
+  expect(screen.queryByTestId("horse-tab-unavailable")).not.toBeInTheDocument();
+});
+
+// Controls (they held before the change): the other management tabs stay closed to a barn owner, Updates to the rest.
+test.each([
+  ["barn_owner", "leasee"], ["barn_owner", "ledger"], ["barn_owner", "relationships"],
+  ["groom", "updates"], ["horse_owner", "updates"],
+])("B12 G: a %s's link to the %s tab says it isn't theirs and opens nothing of it", async (role, slug) => {
+  mockUser = { id: "u-1", role, barn_id: "barn-a" };
+  mount(`/horses/h-1?tab=${slug}`);
+  expect(await screen.findByTestId("horse-tab-unavailable")).toBeInTheDocument();
+  for (const stubbed of ["updates", "leasee", "ledger", "relationships"]) expect(screen.queryByTestId(`stub-${stubbed}`)).not.toBeInTheDocument();
+});
+
+// FF-09-R002: the preparation record sits under the feed schedule, told whose horse and who is reading (the panel
+// itself shows nothing where the server has no preparations).
+test("the Feed tab carries the preparation record for this horse and reader", async () => {
+  mockUser = { id: "g-1", role: "groom", barn_id: "barn-a" };
+  mount("/horses/h-1?tab=feed");
+  await screen.findByText("Bella");
+  expect(await screen.findByTestId("stub-feed")).toBeInTheDocument();
+  expect(screen.getByTestId("stub-preparations")).toHaveTextContent("h-1:groom");
+  fireEvent.click(screen.getByTestId("tab-overview"));
+  expect(screen.queryByTestId("stub-preparations")).toBeNull();
+});
+
+test("a merged profile's Feed tab tells the panel, so nothing new is recorded on it", async () => {
+  mockUser = { id: "g-1", role: "groom", barn_id: "barn-a" };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/horses/h-1" ? { ...HORSE, lifecycle_state: "merged" } : [] }));
+  mount("/horses/h-1?tab=feed");
+  await screen.findByText("Bella");
+  expect(await screen.findByTestId("stub-preparations")).toHaveTextContent("h-1:groom:merged");
 });

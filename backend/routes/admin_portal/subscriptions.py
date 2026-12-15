@@ -295,10 +295,12 @@ def register(router, ctx) -> None:
         # billing_events surface lives on the Billing tab).
         try:
             recent_audit = await db.audit_log.find(
-                {"$or": [
+                # Served reads are left out of both arms, inside the query, so the ten are
+                # the newest rows that are kept (G1a-2).
+                {"$and": [{"$or": [
                     {"resource_id": local_subscription_id, "resource_type": "subscription"},
                     {"resource_id": local_subscription_id, "resource_type": "admin_portal"},
-                ]},
+                ]}, audit.not_a_served_read()]},
                 {"_id": 0, "id": 1, "ts": 1, "action": 1, "actor_email": 1,
                  "resource_type": 1, "outcome": 1, "metadata": 1},
             ).sort("ts", -1).limit(10).to_list(length=10)

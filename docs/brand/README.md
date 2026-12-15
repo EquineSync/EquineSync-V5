@@ -30,10 +30,12 @@ and tools, not for viewers.
 "Equine" and "Sync" are one word in two colours. Never set a space, hyphen or line break
 between them, and never change their case.
 
-The wordmark is outlined from the bundled Libre Bodoni at weight 600 with −0.02em tracking,
-and the tagline from Source Sans 3 at weight 500, both shaped with the fonts' own kerning.
-The lockups keep the proportions of the app's `Logo` component, so a file and the live
-component look the same side by side.
+The wordmark is outlined from the bundled Libre Bodoni at weight 600 with −0.02em tracking.
+The stacked lockup's tagline (founder, 13 Dec 2026) is Libre Bodoni Italic on three stepped
+lines, "Every Horse." / "Every Task." / "In Sync.", with "In Sync." at weight 700 in the
+version's "Sync" colour. Both are shaped with the fonts' own kerning. The lockups keep the
+proportions of the app's `Logo` component, whose stacked version draws the same three
+stepped lines as live text. Its horizontal version keeps an upright Source Sans 3 tagline.
 
 ## Colour versions and the background each is for
 
@@ -151,7 +153,7 @@ separate step.
 | Mark, on-light | The horse **28 device pixels tall** (an image 42px tall) | Use a mono version |
 | Mark, mono, and the one-colour email horse | The horse 20 device pixels tall; 8mm in print | Use the favicon files |
 | Horizontal lockup | Artwork cropped tight (the SVGs): on-dark 323px wide, on-light 226px (the horse is 0.124 of the width), mono 180px (where the wordmark reaches 24px). With clear space (the `png/*-1200w.png` files): 343, 240 and 191px | Use the mark alone |
-| Stacked lockup | 200px wide cropped tight, 254px with clear space: where the tagline reaches 14px | Use the horizontal lockup |
+| Stacked lockup | 200px wide cropped tight, 254px with clear space: the tagline draws at 16.8px there, above the 14px floor | Use the horizontal lockup |
 | Wordmark | 24px type size (the brand guide's compact wordmark) | Use the mark alone |
 
 The extended-palette variations (see "Variations with the extended palette"), on every

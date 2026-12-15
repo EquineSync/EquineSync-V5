@@ -40,6 +40,7 @@ from test_provider_kyc_eligibility import (  # noqa: E402
     _client, _webhook_client,
 )
 
+from idempotency_test_support import auto_keyed  # noqa: E402
 from core import provider_kyc as kyc  # noqa: E402
 from core import provider_practices as practices  # noqa: E402
 from routes.admin_billing_actions import build_router as build_admin_router  # noqa: E402
@@ -256,7 +257,7 @@ def test_attestation_is_required_before_the_account_can_be_created(monkeypatch):
                                         "business_type": "company", "authorized_representative_user_id": "vet-1"}
 
     # A second link reuses the account; after details are submitted it is an account_update link.
-    _apply(db, _practice_account(pid, charges_enabled=False, payouts_enabled=False))
+    _apply(db, _practice_account(pid, id="acct_new", charges_enabled=False, payouts_enabled=False))
     r, calls = _onboard(db, pid, monkeypatch)
     assert r.status_code == 200 and [c_["kind"] for c_ in calls] == ["account_link"]
     assert calls[0]["params"]["type"] == "account_update"
@@ -305,7 +306,7 @@ def test_last_representative_rule_freezes_the_practice_to_restricted(monkeypatch
     assert _invite(db, pid, VET2).status_code == 200 and _accept(db, pid, VET2).status_code == 200
     _attest(db, pid, user=VET2, full_name="Dr. Locum", title="Partner")
     _onboard(db, pid, monkeypatch, user=VET2)
-    _apply(db, _practice_account(pid))
+    _apply(db, _practice_account(pid, id="acct_new"))
     row = _practice_row(db)
     assert practices.practice_status(row) == kyc.ELIGIBLE
     assert practices.checkout_block_reason(row) is None
@@ -342,7 +343,7 @@ def test_last_representative_rule_freezes_the_practice_to_restricted(monkeypatch
     assert r.json()["authorized_representative"] is None
     assert practices.practice_status(_practice_row(db)) == kyc.RESTRICTED
     # An admin hold or a closed account is never masked by the overlay.
-    _apply(db, _practice_account(pid, charges_enabled=False, payouts_enabled=False,
+    _apply(db, _practice_account(pid, id="acct_new", charges_enabled=False, payouts_enabled=False,
                                  requirements={"disabled_reason": "rejected.fraud"}))
     assert practices.practice_status(_practice_row(db)) == kyc.DISABLED
 
@@ -575,7 +576,7 @@ def test_admin_roster_detail_review_and_override_cover_practices(monkeypatch):
     _onboard(db, pid, monkeypatch, user=VET2)
     _apply(db, _practice_account(pid, id="acct_new",
                                  requirements={"currently_due": ["company.tax_id"], "current_deadline": 1789000000}))
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
 
     roster = admin.get("/api/admin/billing/kyc/accounts").json()
     assert roster["practice_accounts_enabled"] is True and roster["count"] == 3
@@ -622,7 +623,7 @@ def test_admin_roster_detail_review_and_override_cover_practices(monkeypatch):
     row = _practice_row(db)
     assert practices.practice_status(row) == kyc.ADMIN_HOLD
     assert practices.checkout_block_reason({**row, "stripe_connect_status": "active"}) == \
-        "This provider's payouts are on hold pending EquineSync review."
+        "This provider can't take new payments while EquineSync reviews the account."
     assert db.billing_actions.rows[-1]["action"] == "kyc.override.hold"
     assert db.billing_actions.rows[-1]["practice_id"] == pid
     r = admin.post(f"/api/admin/billing/kyc/accounts/practice/{pid}/override",

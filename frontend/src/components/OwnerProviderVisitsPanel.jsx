@@ -7,18 +7,22 @@ import { StatusPill } from "./Primitives";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { visitBy } from "../lib/visitAttribution";
 import { AskForCorrection } from "./ClinicalCorrectionRequests";
+import useDisputes from "../features/disputes/useDisputes";
+import VisitComplaints from "../features/disputes/VisitComplaints";
 
 // FF-46-R008-F1: a horse's provider visits, and the owner side's choice to share what a provider wrote with the barn.
 // The server decides who may do what (word_share on each visit) and what each reader sees; this panel only shows it.
 // A notice about a correction links here (#provider-visits). Every route is 404 while PROVIDER_FEATURES omits
 // `provider_visits`, so the panel shows only after a good answer.
+// FF-46-R010: the server marks each visit this reader can complain about (`can_complain`, only while PROVIDER_FEATURES
+// names `disputes`). Until one is marked, nothing about complaints is read or shown.
 const STATE = {
   planned: ["info", "Planned"], missed: ["warning", "Missed"], completed: ["success", "Completed"],
   unresolved: ["warning", "Work remaining"], cancelled: ["neutral", "Cancelled"],
 };
 
 
-function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onClear }) {
+function VisitRow({ horseId, visit, busy, saving, notice, disputes, onShare, onStop, onClear }) {
   const [asking, setAsking] = useState(false);
   const result = visit.result;
   const choice = visit.word_share;
@@ -67,11 +71,18 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
       {choice?.can_withdraw && (
         <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => onStop(horseId, visit)} data-testid={`owner-visit-stop-${visit.id}`}>{saving && !asking ? "Saving..." : "Stop sharing"}</button>
       )}
+      <VisitComplaints visit={visit} disputes={disputes} />
     </li>
   );
 }
 
-export default function OwnerProviderVisitsPanel({ horseId }) {
+// The providers on these visits, once each, for the service menus (FF-46-R002); never shown as an id.
+const providersOf = (items) => [...new Map(items.filter((visit) => visit.provider_user_id)
+  .map((visit) => [visit.provider_user_id, { id: visit.provider_user_id, name: visit.provider_name || visit.attribution?.name || null }])).values()];
+
+// ``onProviders``: told the providers on this horse's visits (none until the read answers, or while it is off), so the
+// owner side's service requests (FF-46-R002, their own section beside this one) can offer each one's menu.
+export default function OwnerProviderVisitsPanel({ horseId, onProviders }) {
   const [items, setItems] = useState(null);
   const [acting, setActing] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -81,6 +92,7 @@ export default function OwnerProviderVisitsPanel({ horseId }) {
   const { hash, key } = useLocation();
   const landing = hash === "#provider-visits" ? key : null;   // each arrival, even from this same page, as the bell's is
   const { capture, requestConfig } = useOperationalContext(() => { setItems(null); setNotice(null); });
+  const disputes = useDisputes(Boolean(items?.some((visit) => visit.can_complain)));
 
   const load = useCallback(async () => {
     const current = capture();
@@ -96,6 +108,9 @@ export default function OwnerProviderVisitsPanel({ horseId }) {
   useEffect(() => { load(); }, [load, landing]);
 
   const ready = Boolean(items?.length);
+  const report = useRef(onProviders);
+  report.current = onProviders;
+  useEffect(() => { report.current?.(providersOf(items || [])); }, [items]);
   useEffect(() => { if (ready && landing !== null) panel.current?.scrollIntoView?.({ block: "start", behavior: "auto" }); }, [ready, landing]);
 
   const act = async (visit, send, done) => {
@@ -160,10 +175,15 @@ export default function OwnerProviderVisitsPanel({ horseId }) {
           This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try again</button>
         </p>
       )}
+      {disputes.failed && (
+        <p className="mb-2 text-[13px] text-equine-clay" data-testid="owner-visits-complaints-failed">
+          Your complaints about these visits could not be loaded{disputes.available ? " again" : ""}. <button type="button" className="underline" onClick={disputes.load}>Try again</button>
+        </p>
+      )}
       <ul className="space-y-3">
         {items.map((visit) => (
           <VisitRow key={visit.id} horseId={horseId} visit={visit} busy={acting !== null} saving={acting === visit.id}
-            notice={notice?.id === visit.id ? notice.text : null} onShare={share} onStop={stop} onClear={() => setNotice(null)} />
+            notice={notice?.id === visit.id ? notice.text : null} disputes={disputes} onShare={share} onStop={stop} onClear={() => setNotice(null)} />
         ))}
       </ul>
     </section>

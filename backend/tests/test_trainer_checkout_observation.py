@@ -105,6 +105,23 @@ def test_authorized_preview_exposes_only_observation_tuple(monkeypatch, state):
     assert result.json()['financial_projection']['collection_hold'] == commands.BUSY
 
 
+@pytest.mark.parametrize('state, words', [
+    ({'payout_eligibility': {'admin_hold': {'active': True}, 'stripe_status': 'eligible'}},
+     "This trainer can't take new payments while EquineSync reviews the account."),
+    ({'stripe_connect_status': 'pending'}, 'This trainer has not completed payment onboarding yet.')])
+def test_a_trainer_who_cannot_take_payments_is_called_a_trainer_in_the_preview_and_at_checkout(monkeypatch, state, words):
+    db, actor = fixture()
+    db.rows['invoices'][0].pop('financial_command')
+    ready = asyncio.run(request(db, actor, monkeypatch, path='/payment-preview', method='GET'))
+    assert ready.json()['collection_hold'] is None and ready.json()['collectable'] is True, ready.text
+    next(u for u in db.rows['users'] if u['id'] == 'trainer').update(state)
+    preview = asyncio.run(request(db, actor, monkeypatch, path='/payment-preview', method='GET'))
+    assert preview.status_code == 200 and preview.json()['collection_hold'] == words, preview.text
+    assert preview.json()['collectable'] is False
+    refused = asyncio.run(request(db, actor, monkeypatch, body={'expected_pending_claim': EXPECTED}))
+    assert (refused.status_code, refused.json()) == (409, {'detail': words})
+
+
 def test_guarded_pending_uses_existing_projection_denial_and_is_repeatable_without_effects(monkeypatch):
     db, actor = fixture()
     for _ in range(2):

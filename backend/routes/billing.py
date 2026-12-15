@@ -72,6 +72,8 @@ from core import invoice_attachments
 from core import trainer_billing_authority as tba
 from core.billing_projection import enrich_invoices
 from core import invoice_financial_commands as financial_commands
+from core import checkout_release
+from core import finance_features
 from core import billing_responsibility as br
 from core.invoice_create_receipts import create_or_replay, lookup_receipt
 from core import provider_payouts as payouts
@@ -1993,7 +1995,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             {"id": barn_id},
             {"_id": 0, "stripe_connect_account_id": 1, "name": 1, "payout_eligibility": 1},
         ) or {}
-        account_id = barn.get("stripe_connect_account_id")
+        account_id, unused = barn.get("stripe_connect_account_id"), None
         if not account_id:
             try:
                 account = client.v1.accounts.create(params={
@@ -2014,19 +2016,22 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # Upsert: the platform-level `barns` row may not exist yet for a
             # barn that only ever had the onboarding-era `barn` singleton
             # doc; the tenancy gate already treats a missing row as an
-            # active "ghost barn", so creating it here is additive.
-            await db.barns.update_one(
-                {"id": barn_id},
-                {"$set": {
-                    "stripe_connect_account_id": account_id,
-                    "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
-                    "stripe_connect_business_type": body.business_type,
-                    "stripe_connect_created_at": _iso(_now_utc()),
-                    "stripe_connect_created_by": user.get("id"),
-                    "payout_eligibility": kyc.initial_eligibility(_now_utc()),
-                }},
-                upsert=True,
-            )
+            # active "ghost barn", so creating it here is additive. `id` is not
+            # always indexed as unique, so the new row's `_id` is fixed: of two
+            # requests at once, one makes the row and the other finds it there.
+            try:
+                await db.barns.update_one({"id": barn_id}, {"$setOnInsert": {"_id": f"connect-onboarding:{barn_id}"}},
+                                          upsert=True)
+            except DuplicateKeyError:
+                pass
+            barn, unused = await kyc.save_new_account(db.barns, barn_id, account_id, {
+                "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
+                "stripe_connect_business_type": body.business_type,
+                "stripe_connect_created_at": _iso(_now_utc()),
+                "stripe_connect_created_by": user.get("id"),
+                "payout_eligibility": kyc.initial_eligibility(_now_utc()),
+            })
+            account_id = barn["stripe_connect_account_id"]
 
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
         link = client.v1.account_links.create(params={
@@ -2040,7 +2045,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await audit.record(
             action="barn.connect.onboarding_link_created", user=user, request=request,
             resource_type="stripe_connect_account", resource_id=account_id,
-            metadata={"barn_id": barn_id, "is_live": is_live},
+            metadata={"barn_id": barn_id, "is_live": is_live, **({"unused_stripe_account_id": unused} if unused else {})},
         )
         return {"url": link_obj.get("url"), "stripe_connect_account_id": account_id}
 
@@ -2210,12 +2215,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "proceeds_cents": fee_view["amount_cents"], "platform_fee_cents": fee_cents,
             "currency": "USD", "payment_rail": rail, "pricing_version": psf.PRICING_VERSION,
         })
+        # FF-33-R001 PR 5 (CodeRabbit on #1928): with the checkout release step's switch on, a release may take a claim
+        # whose window in Stripe's list has closed. This checkout then asks Stripe only within the time that keeps its
+        # session inside that window, offers a session only once it is recorded on the invoice, and moves its receipt
+        # only from `processing`, so a receipt a release moved on stays as it was left. Switched off, as before.
+        guarded = finance_features.enabled(finance_features.CHECKOUT_LOOKUP)
+        only_from = "processing" if guarded else None
         # All adjustment writers share this claim. Re-read linked evidence
         # after acquiring it, so a credit that won first cannot be missed.
         locked = await db.invoices.find_one(scope, {"_id": 0})
         check = await _financial_projection({**locked, "financial_command": None})
         if check["collection_hold"] or check["quote"] != financial["quote"]:
-            await financial_commands.finish(db, existing, command, state="rejected")
+            await financial_commands.finish(db, existing, command, state="rejected", only_from=only_from)
             raise HTTPException(409, check["collection_hold"] or "The invoice changed; review its current payment quote.")
         try:
             current_barn = await db.barns.find_one({"id": barn["id"]}, _BARN_PROJECTION_FOR_FEE) or {}
@@ -2224,22 +2235,31 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 raise HTTPException(409, "The payment recipient changed; review the current payment details.")
             await _enforce_payment_guard(user=user, request=request, invoice_doc=locked, action="invoice.checkout")
             await br.require_personal(db, user, locked, action="pay_assigned", expected_version=body.payer_assignment_version if body else None)
+            if guarded and not checkout_release.checkout_in_time(command["started_at"], checkout_release.checkout_clock()):
+                raise HTTPException(409, checkout_release.CHECKOUT_LATE)
         except HTTPException:
             # No provider effect has begun, so this known authority rejection
             # can release the claim. Unknown failures remain held.
-            await financial_commands.finish(db, existing, command, state="rejected")
+            await financial_commands.finish(db, existing, command, state="rejected", only_from=only_from)
             raise
         session = client.v1.checkout.sessions.create(params=session_params, options={"idempotency_key": f"invoice-checkout:{command['id']}"})
         session_obj = session if isinstance(session, dict) else session.to_dict()
         if not session_obj.get("id"):
             raise HTTPException(502, "Payment session outcome is unknown; the invoice is held for reconciliation.")
 
-        await db.invoices.update_one(
+        bound = await db.invoices.update_one(
             {**scope, "financial_command.id": command["id"]},
             {"$set": checkout_session_record(existing, session_id=session_obj.get("id"), connect_account_id=connect_account_id,
                                              fee_view=fee_view, pricing=pricing, charge=charge, rail=rail, is_live=is_live)},
         )
-        await financial_commands.finish(db, existing, command, state="provider_pending", session_id=session_obj["id"], release=False)
+        if guarded and bound.matched_count != 1:
+            # Stripe holds a session this invoice does not record; it expires unpaid on its own. Logged with its claim,
+            # so its expiry can be traced to this checkout (the review of CodeRabbit round 1).
+            logger.warning("invoice %s checkout: session %s was not recorded, as claim %s was gone once Stripe made it",
+                           invoice_id, session_obj["id"], command["id"])
+            raise HTTPException(409, checkout_release.UNBOUND)
+        await financial_commands.finish(db, existing, command, state="provider_pending", session_id=session_obj["id"],
+                                        release=False, only_from=only_from)
         await audit.record(
             action="invoice.checkout_created", user=user, request=request,
             resource_type="invoice", resource_id=invoice_id,

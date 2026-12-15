@@ -68,7 +68,7 @@ JOB_NAMES = (
     "facility_authority_notice", "lesson_notice_retry", "group_waitlist_booking", "horse_merge_sweep", "sale_arrival_sweep",
     "rider_health_purge_retry", "handover_notice_retry", "deletion_removal_retry", "docusign_signed_copy_retry",
     "provider_credential_queue_notices", "safeguarding_decision_retry",
-    "calendar_link_expiry",
+    "calendar_link_expiry", "attio_barn_sync",
 )
 
 # Sentinel for a block that was deliberately not run because its feature is

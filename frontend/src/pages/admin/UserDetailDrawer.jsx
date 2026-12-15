@@ -7,6 +7,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { X, Mail, Building2, Heart, History } from "lucide-react";
 import { api, activeBarn, parseDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import UserStatusBadge from "./UserStatusBadge";
@@ -46,7 +47,7 @@ function UserDetailBody({
     setErr(null);
     api.get(`/admin/portal/users/${encodeURIComponent(userId)}`,requestConfig)
       .then((r) => { if (!cancelled&&current()) setDetail(r.data); })
-      .catch((e) => { if (!cancelled&&current()) setErr(e?.response?.data?.detail || "Could not load user."); })
+      .catch((e) => { if (!cancelled&&current()) setErr(adminReadError(e, "Could not load user.")); })
       .finally(() => { if (!cancelled&&current()) setLoading(false); });
     return () => { cancelled = true; };
   }, [open, userId,capture,requestConfig,locked]);

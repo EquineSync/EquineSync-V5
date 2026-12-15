@@ -33,7 +33,9 @@ function isPiece(piece) {
   return isRecord(piece) && typeof piece.key === "string" && typeof piece.kind === "string" &&
     [piece.title, piece.discipline, piece.division, piece.date, piece.source?.kind, piece.source?.reference].every(isText) &&
     isRecord(piece.values) && measurements.every(field => isText(piece.values[field]) || Number.isFinite(piece.values[field])) &&
-    isTextList(piece.unknown) && isTextList(piece.not_applicable);
+    isTextList(piece.unknown) && isTextList(piece.not_applicable) &&
+    (piece.withheld === undefined || (textList(piece.withheld) &&
+      piece.withheld.every(field => piece.kind === "lesson_completed_by_trainer" && field === "trainer_rating")));
 }
 
 function isComparison(answer, riderId, selected) {
@@ -46,6 +48,7 @@ function isComparison(answer, riderId, selected) {
   return keys.length === selected.length && selected.every(key => keys.includes(key));
 }
 const valueOf = (piece, field) => {
+  if (piece.withheld?.includes(field)) return "Not shown to you";
   if (piece.not_applicable?.includes(field)) return "Not applicable";
   const value = piece.values?.[field];
   if (piece.unknown?.includes(field) || value == null) return "Unknown";
@@ -101,7 +104,8 @@ function Pieces({ data, riderId, base, staff, config, onExpiry }) {
           {typeof piece.published === "boolean" && <p>{!piece.published ? "Unpublished"
             : piece.published_is_current === false ? "Changes since publication" : "Published"}</p>}
           <dl className="flex flex-wrap gap-x-4">{measurements.filter(field =>
-            piece.values?.[field] != null || piece.unknown?.includes(field) || piece.not_applicable?.includes(field)
+            piece.values?.[field] != null || piece.unknown?.includes(field) || piece.not_applicable?.includes(field) ||
+            piece.withheld?.includes(field)
           ).map(field =>
             <div key={field}><dt className="inline">{label(field)} · </dt><dd className="inline">{valueOf(piece, field)}</dd></div>)}</dl>
         </li>)}</ul>

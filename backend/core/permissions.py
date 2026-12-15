@@ -46,11 +46,14 @@ CAPABILITIES: Dict[str, Set[str]] = {
     "audit:read": {"admin", "barn_manager"},
     # Phase 7A — Owner Update lifecycle (Owner Trust Layer). Additive; scoped to
     # the new /owner-updates routes only — no existing capability/role changed.
-    "owner_update:create": {"admin", "barn_manager", "trainer"},
-    "owner_update:publish": {"admin", "barn_manager", "trainer"},
-    "owner_update:archive": {"admin", "barn_manager", "trainer"},
+    # B12 (#1700, 7506103286, item 2; carried on #1888): a Barn Owner is barn
+    # management in their active barn for ordinary owner updates. The care-plan
+    # save's "Tell the owner" keeps its own roles (TELL_THE_OWNER_ROLES).
+    "owner_update:create": {"admin", "barn_owner", "barn_manager", "trainer"},
+    "owner_update:publish": {"admin", "barn_owner", "barn_manager", "trainer"},
+    "owner_update:archive": {"admin", "barn_owner", "barn_manager", "trainer"},
     # Phase 7B — review gate for the sensitive-update approval flow.
-    "owner_update:review": {"admin", "barn_manager", "trainer"},
+    "owner_update:review": {"admin", "barn_owner", "barn_manager", "trainer"},
     # Phase 9B-1 — recurring charge (billing template) management. Additive;
     # scoped to the new /recurring-charges routes only.
     "recurring_charge:manage": {"admin", "barn_owner", "barn_manager"},
@@ -216,6 +219,18 @@ def require(user: Dict[str, Any], capability: str) -> None:
         except Exception:  # pragma: no cover - audit must never break require()
             pass
         raise HTTPException(status_code=403, detail=message)
+
+
+def refuse(user: Dict[str, Any], capability: str) -> None:
+    """``require``'s refusal, word for word and with the same denial audit, for a check that also asks about the
+    record (``core.delegation.require_for_horse``). ``require`` keeps its own: RF1's source proof reads it there."""
+    message = _DENY_MESSAGES.get(capability, "Insufficient permissions")
+    try:
+        from core.audit import record_denial
+        record_denial(user, capability, message)
+    except Exception:  # pragma: no cover - audit must never break a refusal
+        pass
+    raise HTTPException(status_code=403, detail=message)
 
 
 def require_capability(

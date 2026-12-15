@@ -34,7 +34,7 @@ function RoleHeader() {
         <Link to="/#for-your-role" className="hidden lg:inline text-[13px] tracking-wide text-white/70 hover:text-white transition-colors">
           All roles
         </Link>
-        <Link to="/#pricing" className="hidden sm:inline text-[13px] tracking-wide text-white/70 hover:text-white transition-colors">
+        <Link to="/pricing" className="hidden sm:inline text-[13px] tracking-wide text-white/70 hover:text-white transition-colors">
           Pricing
         </Link>
         <Link to="/login" className="text-[12.5px] md:text-[13px] tracking-wide text-white/70 hover:text-white transition-colors whitespace-nowrap">
@@ -127,7 +127,7 @@ export default function RolePage() {
                     <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" aria-hidden="true" />
                   </Link>
                   <Link
-                    to="/#pricing"
+                    to="/pricing"
                     className="text-[14px] tracking-wide text-white hover:text-equine-lavenderSoft transition-colors px-6 py-4 rounded-full border border-white/25 hover:border-equine-lavenderSoft/60"
                   >
                     See pricing

@@ -227,7 +227,7 @@ Subscriptions are sold inside the shell through Apple In-App Purchase and Google
 The backend receives RevenueCat events at `POST /api/webhook/store-subscriptions` (`backend/routes/store_subscriptions_webhook.py`). Configure it once in the RevenueCat dashboard, Integrations › Webhooks:
 
 - URL: `https://<api host>/api/webhook/store-subscriptions`.
-- Authorization header value: the vault entry `REVENUECAT_WEBHOOK_SECRET`, set on the same service as an environment variable. Production refuses the webhook without it; a wrong header answers 401.
+- Authorization header value: the vault entry `REVENUECAT_WEBHOOK_SECRET`, set on the same service as an environment variable. Set `REVENUECAT_WEBHOOK_ENABLED=true` for an enabled receiver. An enabled receiver requires a usable secret at startup in every environment. A wrong header returns 401. An explicit `false` disables deliveries (503). Existing installations with only the secret set remain enabled.
 - Send all event types; the receiver acknowledges and ignores the ones it does not act on.
 
 The app user id RevenueCat carries must be the EquineSync user id: the shell calls `Purchases.logIn(user.id)` after sign-in and before any purchase (slice 4). A purchase that started anonymously resolves through RevenueCat's aliases. An event for a user the backend does not know answers 503 and RevenueCat retries.

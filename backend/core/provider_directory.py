@@ -306,12 +306,12 @@ async def decide(db, reviewer, version_id: str, *, decision: str, reason: Any) -
         raise HTTPException(422, "Record the reason for the decision.")
     version = await db[VERSIONS].find_one({"id": version_id}, {"_id": 0})
     if not version:
-        raise HTTPException(404, "Version not found")
+        raise HTTPException(404, "Version not found.")
     if version.get("provider_user_id") == reviewer.get("id"):
         raise HTTPException(403, "A reviewer does not decide their own listing.")
     listing = await db[LISTINGS].find_one({"id": version.get("listing_id")}, {"_id": 0})
     if not listing:
-        raise HTTPException(404, "Listing not found")
+        raise HTTPException(404, "Listing not found.")
     record = {"by": reviewer.get("id"), "at": _now(), "decision": decision, "reason": why}
     if decision == "reject":
         result = await db[VERSIONS].update_one({"id": version_id, "status": "submitted"},

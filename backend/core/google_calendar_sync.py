@@ -180,14 +180,17 @@ def _view(row):
     return result
 
 
-async def read(db, user):
+async def read(db, user, *, read_only_check=True):
+    """The connection's view. ``read_only_check=False`` leaves out the read-only check (read_only_for), for a caller
+    that asks it after the facility gate has judged the request, so it reuses the gate's answer (free period slice 1b,
+    routes/google_calendar_sync)."""
     if not _staging(db):
         return {"available": False, "connection": None}
     scope = _owner_scope(user)
     row = await db[COLLECTION].find_one(scope, {"id": 1, "status": 1, "retry_after": 1, "retry_allowed": 1, "calendar_may_exist": 1, "create_in_flight": 1,
                                                 "acknowledgement_id": 1, "revocation_confirmed": 1})
     can_connect = (_allowed(scope["barn_id"], scope["user_id"]) and _settings() is not None
-                   and await _is_trainer(db, user, scope) and not await read_only_for(db, user))
+                   and await _is_trainer(db, user, scope) and not (read_only_check and await read_only_for(db, user)))
     return {"available": can_connect, "connection": _view(row)}
 
 

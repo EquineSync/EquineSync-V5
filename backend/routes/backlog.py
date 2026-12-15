@@ -26,6 +26,8 @@ from core import launch_migrations
 from pymongo.errors import DuplicateKeyError
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core import health_module_fence as health_fence
+from core import module_reach
+from core import care_record_receipts
 from core import barn_scope, billing_access, facility_locations, invoice_aging, payroll_rules, tack_loans, turnout_plans
 from core.training_projection import owner_plan_summary, owner_ride_summary, owner_show_summary, owner_training_summary
 from storage import build_key, get_provider, validate_upload
@@ -991,19 +993,34 @@ def _classify_arena_conflicts(data: Dict[str, Any], existing_records: List[Dict[
     }
 
 
+# FF-10-R010: the Health Care Logs stores. A status change or archive names the version the person read, so a
+# change someone else saved in between is shown to them instead of being overwritten.
+CARE_RECORD_VERSION_MODULES = frozenset({"farrier-history", "medication-logs", "injury-tracking"})
+CARE_RECORD_VERSIONS_ENV = "CARE_RECORD_VERSIONS_ENABLED"
+
+
+def _care_record_versions_on() -> bool:
+    import os
+    return str(os.environ.get(CARE_RECORD_VERSIONS_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _versions_required(module_key: str) -> bool:
     """FF-25-R010, behind FACILITY_FEATURES=equipment_versions: an equipment
     edit or archive must name the version it read, so two people changing
     the same item cannot silently overwrite each other."""
     from core import facility_features
     # FF-18-R010, behind FACILITY_FEATURES=locations: stall-map and pasture writes too.
+    # FF-10-R010, behind CARE_RECORD_VERSIONS_ENABLED: farrier, medication-log and injury writes too.
     return ((module_key == "equipment" and facility_features.enabled("equipment_versions"))
-            or (module_key in {"stall-map", "pasture-schedule"} and facility_features.enabled("locations")))
+            or (module_key in {"stall-map", "pasture-schedule"} and facility_features.enabled("locations"))
+            or (module_key in CARE_RECORD_VERSION_MODULES and _care_record_versions_on()))
 
 
 # The workspace editor's pages whose save reads only, until it marks request.state.editor_write_started: every step of
 # update_record and archive_record before that mark returns early or reads for these modules. A refusal there releases
 # the person's held action (core/editor_commands.ModuleActionNotApplied). Check those steps before adding a module.
+# After the mark, only two refusals release it, because each proves nothing of the action is saved: the conditional
+# write matched nothing (commands.FieldConflict) and the archive was put back whole (tack_loans.ArchiveUndone).
 SAVES_THAT_MARK_THEIR_WRITE = frozenset({"arena-schedule", "equipment"})
 
 
@@ -1129,11 +1146,11 @@ def _dose_correction(module_key: str, existing: Dict[str, Any], data: Dict[str, 
     return {}
 
 
-def _expected_record_version(module_key: str, request: Request, existing: Dict[str, Any]) -> Optional[str]:
+async def _expected_record_version(db, user, module_key: str, request: Request, existing: Dict[str, Any]) -> Optional[str]:
     from core import onboarding_commands as commands
     expected = getattr(request.state, "editor_record_version", None)
     if _versions_required(module_key):
-        # Only an equipment write with the switch on reads If-Match: the bare
+        # Only a write to a versioned module with its switch on reads If-Match: the bare
         # version, or a quoted / weak ETag form of it.
         raw = (request.headers.get("if-match") or "").strip()
         if raw.startswith("W/"):
@@ -1143,6 +1160,12 @@ def _expected_record_version(module_key: str, request: Request, existing: Dict[s
             raise HTTPException(428, {"code": "record_version_required",
                                       "message": "Name the version you read (If-Match) before changing this item."})
         if commands.version(existing) != expected:
+            if module_key in CARE_RECORD_VERSION_MODULES:
+                # The conflict includes the stored record. Check the current read scope before returning it.
+                mod = _module_for(module_key)
+                _require_module_permission(user, mod)
+                barn_scope.require_barn_staff(user, "Permission denied")
+                await module_reach.require_reach(db, user, mod, existing["barn_id"], existing)
             raise HTTPException(409, {"code": "record_changed", "message": "This item changed. Review the current record.",
                                       "current": {**_clean_doc(existing), "record_version": commands.version(existing)}})
     return expected
@@ -2196,6 +2219,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         financial_automation = module_key == automation_access.MODULE and automation_access.require_write(user, body.data)
         data = await _normalize_staff_identity_data(db, user, module_key, body.data, creating=True)
+        from core.delegation import ReachUnchecked
         from core.quick_add_commands import refusal_writes_nothing
         async with refusal_writes_nothing():  # it only reads, so a Quick Add claim isn't left held
             data = await _normalize_training_plan_identity_data(db, user, module_key, data, creating=True)
@@ -2205,11 +2229,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == "handoff-reports":
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data))
         _validate_record(mod, data)
-        async with refusal_writes_nothing():  # a pure check, so a Quick Add claim isn't left held
+        # A pure check, so a Quick Add claim isn't left held; nor by the reach check's 503, raised by a read before any write.
+        async with refusal_writes_nothing(also=(ReachUnchecked,)):
             _check_medication_log_status(module_key, body.data)
             _check_medication_log_horse_name(module_key, body.data)
             _require_finite_numbers(mod, data)
             await health_fence.check_new(db, user, mod["collection"], barn_id, data)
+            # #1780: the delegator's reach too, for every horse the new record may be about
+            await module_reach.require_reach(db, user, mod, barn_id, {"data": data})
             await _meet_the_dose_hold(db, user, barn_id, module_key, data)   # writes no record when it refuses
         # FF-18-R004 (turnout_plans): deciding turnout and living locations needs plan authority.
         await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, data)
@@ -2260,8 +2287,49 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         )
         return clean
 
+    # FF-10-R010 (B11): with CARE_RECORD_VERSIONS_ENABLED, a Health Care Logs write that carries X-Editor-Request-ID
+    # is saved at most once; the same request sent again after its answer was lost is answered from its receipt
+    # (core/care_record_receipts), and still is once the switch is off. The workspace editor's command calls
+    # _update_record and _archive_record directly, under its own receipt.
+    def _care_receipt_mode(module_key: str, request: Request) -> Optional[str]:
+        # "claim" with the switch on; with it off, only an answer already given is kept ("answered_before").
+        if module_key not in CARE_RECORD_VERSION_MODULES or not care_record_receipts.requested(request):
+            return None
+        return "claim" if _care_record_versions_on() else "answered_before"
+
+    async def _care_record_answered_again(user, mod, record_id: str) -> Dict[str, Any]:
+        # The entry as it is now, behind the checks a refused stale write passes before it shows the entry.
+        barn_id = user.get("barn_id") or DEFAULT_BARN_ID
+        current = await db[mod["collection"]].find_one({"id": record_id, "barn_id": barn_id}, {"_id": 0})
+        fence = await health_fence.for_store(db, user, mod["collection"], barn_id)
+        if not current or current.get("archived_at") or (fence and fence.hides(current)):
+            raise HTTPException(404, "Current record not found")
+        _require_module_permission(user, mod)
+        barn_scope.require_barn_staff(user, "Permission denied")
+        await module_reach.require_reach(db, user, mod, current["barn_id"], current)
+        return current
+
     @router.patch("/feature-modules/{module_key}/records/{record_id}")
-    async def update_record(module_key: str, record_id: str, body: FeatureRecordIn, request: Request, user=Depends(get_current_user)):
+    async def update_record(module_key: str, record_id: str, body: FeatureRecordIn, request: Request,
+                            user=Depends(get_current_user)):
+        mode = _care_receipt_mode(module_key, request)
+        if not mode:
+            return await _update_record(module_key, record_id, body, request, user)
+        mod = _module_for(module_key)
+        _require_module_permission(user, mod, "write")
+
+        async def current():
+            return await _care_record_answered_again(user, mod, record_id)
+
+        async def replay(_result):
+            return await current()
+        kwargs = dict(module_key=module_key, record_id=record_id, action="update", request=request, replay=replay,
+                      write=lambda: _update_record(module_key, record_id, body, request, user))
+        if mode == "answered_before":
+            return await care_record_receipts.answered_before(db, user, current=current, **kwargs)
+        return await care_record_receipts.run(db, user, current=current, **kwargs)
+
+    async def _update_record(module_key: str, record_id: str, body: FeatureRecordIn, request: Request, user):
         mod = _module_for(module_key)
         _require_module_permission(user, mod, "write")
         source_query = {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID}
@@ -2274,7 +2342,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             existing = None
         if not existing or existing.get("archived_at"):
             raise HTTPException(404, "Current record not found")
-        expected = _expected_record_version(module_key, request, existing)
+        expected = await _expected_record_version(db, user, module_key, request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
         financial_automation = module_key == automation_access.MODULE and automation_access.require_write(
@@ -2294,6 +2362,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         _require_finite_numbers(mod, body.data)
         if fence:
             fence.check_change(existing.get("data") or {}, data)
+        # #1780: the delegator's reach too, for every horse the record may be about, before the change and after it
+        await module_reach.require_reach(db, user, mod, existing["barn_id"], {**existing, "data": data}, before=existing)
         await turnout_plans.check(db, user, existing["barn_id"], module_key, data, previous=existing.get("data") or {})
         now = _now_iso()
         dose_fields = _dose_correction(module_key, existing, data, user, body.reason, now=now)
@@ -2423,7 +2493,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 _expense_corrections_on() or expense_corrections.carries_state(existing)):
             raise HTTPException(404, "Current record not found")
         expense_corrections.require_seen_version(existing, body.seen_updated_at)
-        expected = _expected_record_version("expenses", request, existing)
+        expected = await _expected_record_version(db, user, "expenses", request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
         fields = expense_corrections.review_fields(existing, user, now=_now_iso())
@@ -2437,6 +2507,25 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.delete("/feature-modules/{module_key}/records/{record_id}")
     async def archive_record(module_key: str, record_id: str, request: Request, user=Depends(get_current_user),
                              body: Optional[FeatureArchiveIn] = None):
+        mode = _care_receipt_mode(module_key, request)
+        if not mode:
+            return await _archive_record(module_key, record_id, request, user, body)
+        mod = _module_for(module_key)
+        _require_module_permission(user, mod, "write")
+
+        async def current():
+            return await _care_record_answered_again(user, mod, record_id)
+
+        async def replay(result):
+            return {"ok": result["ok"], "archived": result["archived"]}
+        kwargs = dict(module_key=module_key, record_id=record_id, action="archive", request=request, replay=replay,
+                      write=lambda: _archive_record(module_key, record_id, request, user, body))
+        if mode == "answered_before":
+            return await care_record_receipts.answered_before(db, user, current=current, **kwargs)
+        return await care_record_receipts.run(db, user, current=current, **kwargs)
+
+    async def _archive_record(module_key: str, record_id: str, request: Request, user,
+                              body: Optional[FeatureArchiveIn] = None):
         mod = _module_for(module_key)
         _require_module_permission(user, mod, "write")
         source_query = {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID}
@@ -2449,9 +2538,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             existing = None
         if not existing or existing.get("archived_at"):
             raise HTTPException(404, "Current record not found")
-        expected = _expected_record_version(module_key, request, existing)
+        expected = await _expected_record_version(db, user, module_key, request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
+        # #1780: the delegator's reach too, for every horse the record may be about
+        await module_reach.require_reach(db, user, mod, existing["barn_id"], existing)
         from core import clinical_corrections
         if module_key in clinical_corrections.MODULES and clinical_corrections.enabled():
             # FF-06-R008-A: archiving takes a case or a document out of use, so the same people as a correction.
@@ -3866,7 +3957,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             financial = _financial_report_summary(await invoice_report_rows(db, user, raw[:_REPORT_LIMIT]),
                 _expense_report_rows(expenses[:_REPORT_LIMIT]), as_of=as_of,
                 truncated=len(raw)>_REPORT_LIMIT or len(expenses)>_REPORT_LIMIT)
-        stall_rows = await db.stall_assignments.find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
+        # FF-37-R003: an ended assignment (archived_at set when it is ended) is history, not occupancy.
+        stall_rows = await db.stall_assignments.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).to_list(500)
         health_due = await db.health_reminders.count_documents(await health_fence.scoped(
             db, user, "health_reminders", {"barn_id": barn_id, "data.status": {"$in": ["due", "expired"]}}, barn_id))
         occupied = sum(1 for s in stall_rows if (s.get("data") or {}).get("status") == "occupied")
@@ -4015,15 +4107,21 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             _require_finite_numbers(mod, body.data)
             allowed = {field["key"] for field in mod["fields"]}
             if set(body.data) - allowed: raise HTTPException(422, "This setup editor cannot change those fields.")
+            # #1780: the delegator's reach, for every horse the row names, before the receipt is claimed
+            await module_reach.require_reach(db, user, mod, user.get("barn_id") or DEFAULT_BARN_ID, {"data": body.data})
             if module_key == "stall-map" and facility_locations.enabled():
                 await facility_locations.check_assignment(db, user.get("barn_id") or DEFAULT_BARN_ID, body.data)
             # Refused before the setup editor claims its receipt.
             await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, body.data)
         return check
 
+    from core.delegation import ReachUnchecked
     for module_key in ("stall-map", "pasture-schedule", "supply-inventory", "equipment"):
+        # The create checks the reach again before any write, so its refusal, or a store that cannot answer it, then
+        # releases the claim.
         commands.register_command(router, db=db, get_current_user=get_current_user, action=module_key, model=FeatureRecordIn,
-                                  execute=commands.legacy_execute(create_record, extra={"module_key": module_key}), preflight=setup_module_preflight(module_key))
+                                  execute=commands.legacy_execute(create_record, extra={"module_key": module_key}), preflight=setup_module_preflight(module_key),
+                                  refused_before_write=(ReachUnchecked, module_reach.ReachRefused))
 
     async def location_share_source(user):
         return await db[BACKLOG_LOCATION_SHARE_COLLECTION].find_one({"barn_id": user.get("barn_id") or DEFAULT_BARN_ID}, {"_id": 0})
@@ -4147,10 +4245,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         async def execute(parsed, request, user, context, base, request_id):
             from core.editor_commands import ModuleActionNotApplied
             from core.tenancy import resolve_barn_id
-            def nothing_saved(refusal):  # the receipt says so, and the page is free again
+            def nothing_saved(refusal, message=None):  # the receipt says so, and the page is free again
                 return ModuleActionNotApplied({"actor_id": user["id"], "barn_id": resolve_barn_id(user), "request_id": request_id,
                     "action": action, "subject_id": context["subject_id"], "target_id": parsed.target_id,
-                    "effect": "not_recorded"}, refusal.detail)
+                    "effect": "not_recorded"}, message or refusal.detail)
             try:  # these only read, as they do before the claim
                 await preflight(parsed, user, context, base)
                 rows = await workspace_module_source(user, context)
@@ -4164,12 +4262,17 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             if parsed.data.get("end_reason"): request.state.editor_end_reason = str(parsed.data["end_reason"]).strip()[:500]
             request.state.editor_write_started = False
             try:
-                if action == "update": await update_record(context["subject_id"], parsed.target_id, FeatureRecordIn(data=parsed.data), request, user)
-                else: await archive_record(context["subject_id"], parsed.target_id, request, user)
+                if action == "update": await _update_record(context["subject_id"], parsed.target_id, FeatureRecordIn(data=parsed.data), request, user)
+                else: await _archive_record(context["subject_id"], parsed.target_id, request, user)
             except HTTPException as refusal:
-                # Only where every step before the write is known to read, and only while the save says it hasn't begun.
-                if (400 <= refusal.status_code < 500 and context["subject_id"] in SAVES_THAT_MARK_THEIR_WRITE
-                        and getattr(request.state, "editor_write_started", True) is False):
+                if context["subject_id"] not in SAVES_THAT_MARK_THEIR_WRITE: raise
+                # FF-25-R010: someone else's change landed between this save's read and its write, so it wrote nothing.
+                if isinstance(refusal, commands.FieldConflict):
+                    raise nothing_saved(refusal, "The record changed while this action was being submitted.") from refusal
+                if isinstance(refusal, tack_loans.ArchiveUndone): raise nothing_saved(refusal) from refusal
+                # Otherwise only where every step before the write is known to read, and only while the save says it
+                # hasn't begun.
+                if 400 <= refusal.status_code < 500 and getattr(request.state, "editor_write_started", True) is False:
                     raise nothing_saved(refusal) from refusal
                 raise
             return {"id": parsed.target_id, "ok": True}

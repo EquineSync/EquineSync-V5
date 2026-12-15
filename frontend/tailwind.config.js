@@ -44,6 +44,12 @@ module.exports = {
           lavender:    '#D8D2E3',  // frosted lavender gray (approved accent alias)
           lavenderSoft:'#C7B6D9',  // dusty lavender
           lavenderDeep:'#A593C0',
+          /* Lilac air (public site, founder 14 Dec 2026: light, lilac-led, no navy blocks) */
+          lilacMist:   '#E8E3EF',  // Lilac Atmosphere end; charcoal/ink text only (inkMuted is 4.48:1 here)
+          frost:       '#F7F8FA',  // Frost White
+          iceMist:     '#EEF4F9',  // Ice Mist
+          deepIce:     '#3A6788',  // Deep Ice: labels and links on light grounds, never on lavender (4.1:1)
+          charcoal:    '#1E2128',  // Rich Charcoal: text on lilac and lavender
           taupe:       '#B8BDC9',  // brushed silver
           steel:       '#A7B7E7',  // icy blue (alias)
 

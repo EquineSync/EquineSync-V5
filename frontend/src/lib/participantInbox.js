@@ -36,7 +36,8 @@ export function currentInbox(value, barn) {
 }
 export function completedReply(value, root, parent) {
   if (value?.state !== "completed" || !identity(value.result?.id) || value.result.conversation_id !== root || value.result.parent_message_id !== parent
-    || value.outcome !== "stored_in_app" || value.notification?.status !== "not_emitted" || value.external_channels !== "not_requested") {
+    // FF-28-R001 PR 3: "emitted" once a reply tells the conversation's other readers in the app (participant_reply_notices).
+    || value.outcome !== "stored_in_app" || !["not_emitted", "emitted"].includes(value.notification?.status) || value.external_channels !== "not_requested") {
     throw new Error("The original reply receipt could not be confirmed. Keep this draft and check the action again; do not send another reply.");
   }
   return value.result;

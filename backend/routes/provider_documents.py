@@ -106,6 +106,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         require_permission(user, HEALTH_READ)
         return horse
 
+    async def _protected_file(row):
+        """The bytes of a document kept in protected recovery storage (a provider dashboard's upload), as a download
+        that is never cached. 409 while the row is not marked uploaded; the reader's own refusals pass through."""
+        from core.recovery_attachments import raw_file
+        from fastapi.responses import Response
+        from urllib.parse import quote
+        if row.get('status')!='uploaded':raise HTTPException(409,'Document upload is not confirmed')
+        meta,content=await raw_file(db,row['private_draft_id'],row['private_attachment_id'])
+        return Response(content,media_type=meta['type'],headers={'Cache-Control':'no-store, private','Content-Disposition':"attachment; filename*=UTF-8''"+quote(meta['name'])})
+
     # ---- provider side ---------------------------------------------------
 
     @router.get("/service-provider/documents")
@@ -149,13 +159,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core.provider_access import require_provider_horse_access
         if is_provider_user(user):await require_provider_horse_access(db,user,row['horse_id'])
         if row.get('storage_provider')=='protected_recovery':
-            from core.recovery_attachments import raw_file
-            from fastapi.responses import Response
-            from urllib.parse import quote
-            if row.get('status')!='uploaded':raise HTTPException(409,'Document upload is not confirmed')
-            meta,content=await raw_file(db,row['private_draft_id'],row['private_attachment_id'])
-            await audit.record(action='provider.document.read',user=user,request=request,resource_type='provider_document',resource_id=document_id,metadata={'horse_id':row['horse_id'],'viewer': 'provider' if is_provider_user(user) else ('owner' if is_owner_of(user,horse) else 'facility')},_db=db)
-            return Response(content,media_type=meta['type'],headers={'Cache-Control':'no-store, private','Content-Disposition':"attachment; filename*=UTF-8''"+quote(meta['name'])})
+            response=await _protected_file(row)
+            await audit.record(action='provider.document.read',user=user,request=request,resource_type='provider_document',resource_id=document_id,metadata={'horse_id':row['horse_id'],'viewer': 'provider'},_db=db)
+            return response
         result = pdocs.read_url(row)
         await audit.record(
             action="provider.document.read", user=user, request=request,
@@ -192,13 +198,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core.provider_access import require_provider_horse_access
         if is_provider_user(user):await require_provider_horse_access(db,user,row['horse_id'])
         if row.get('storage_provider')=='protected_recovery':
-            from core.recovery_attachments import raw_file
-            from fastapi.responses import Response
-            from urllib.parse import quote
-            if row.get('status')!='uploaded':raise HTTPException(409,'Document upload is not confirmed')
-            meta,content=await raw_file(db,row['private_draft_id'],row['private_attachment_id'])
+            response=await _protected_file(row)
             await audit.record(action='provider.document.read',user=user,request=request,resource_type='provider_document',resource_id=document_id,metadata={'horse_id':row['horse_id'],'viewer': 'provider' if is_provider_user(user) else await _viewer(user,horse)},_db=db)
-            return Response(content,media_type=meta['type'],headers={'Cache-Control':'no-store, private','Content-Disposition':"attachment; filename*=UTF-8''"+quote(meta['name'])})
+            return response
         result = pdocs.read_url(row)
         await audit.record(
             action="provider.document.read", user=user, request=request,
@@ -232,12 +234,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             metadata={"horse_id": row["horse_id"], "purpose": row["purpose"], "document_ids": row["document_ids"],
                       "recipient_user_ids": row["recipient_user_ids"]},
         )
-        return handoffs.provider_view(row)
+        # create() refused any document a recipient would not be sent, so every one of them is sent now.
+        return handoffs.provider_view(row, len(row["document_ids"]))
 
     @router.get("/service-provider/document-handoffs", dependencies=_handoff)
     async def list_own_handoffs(request: Request, user=Depends(get_current_user)):
         from core import provider_document_handoffs as handoffs
-        await _gate(user, request)
+        # A provider account, not the document uploads capability: recipients keep reading a handoff after the
+        # provider's plan stops granting uploads, so the provider must still see it to withdraw it (the withdrawal
+        # below asks for the same). Making one, above, still needs the capability.
+        _require_provider(user)
         return {"items": await handoffs.list_for_provider(db, user), "purposes": list(handoffs.PURPOSES)}
 
     @router.post("/service-provider/document-handoffs/{handoff_id}/withdraw", dependencies=_handoff)
@@ -259,11 +265,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def download_handed_off(handoff_id: str, document_id: str, request: Request,
                                   user=Depends(get_current_user)):
         from core import provider_document_handoffs as handoffs
-        result = await handoffs.recipient_download(db, user, handoff_id, document_id)
+        # Who may read is checked first (404 otherwise). A file in object storage is answered with a signed link,
+        # made before the read is recorded, as before: no bytes are read here. A file in protected recovery storage
+        # is answered with its bytes, and those are read only after the read is recorded.
+        row = await handoffs.recipient_download(db, user, handoff_id, document_id)
+        protected = row.get("storage_provider") == "protected_recovery"
+        link = None if protected else pdocs.read_url(row)
         await audit.record(action="provider.document.read", user=user, request=request,
                            resource_type="provider_document", resource_id=document_id,
                            metadata={"viewer": "handoff_recipient", "handoff_id": handoff_id})
-        return result
+        return await _protected_file(row) if protected else link
 
     from core.provider_editor_commands import register_documents
     register_documents(router,db,get_current_user)

@@ -209,31 +209,31 @@ def test_registration_withholds_session_when_enforced():
     assert "token" not in body and "refresh_token" not in body
 
 
-@pytest.mark.skipif(not _ENFORCEMENT_ON, reason="ENFORCE_EMAIL_VERIFICATION is off in this environment")
-def test_unverified_token_blocked_then_verified_succeeds():
+def test_unverified_token_blocked_then_verified_succeeds(client, recovery_inbox, monkeypatch):
+    monkeypatch.setenv("ENFORCE_EMAIL_VERIFICATION", "true")
     # Issue a token while we can, then prove an unverified holder is blocked
     # from a protected route until they verify.
     email = f"sec2e_enf_{time.time_ns()}@example.com"
-    r = requests.post(f"{API}/auth/register", json={
+    r = client.post("/api/auth/register", json={
         "email": email, "password": "origPass123", "full_name": "Enf",
-    }, timeout=30)
+    })
     assert r.status_code == 200, r.text
     body = r.json()
     # Under enforcement, register returns no token — so this path proves the
     # blocking. (A pre-issued token scenario is proven manually in the patch.)
     assert body.get("pending_verification") is True
-    vtok = body.get("dev_verification_token")
+    vtok = recovery_inbox(email, "/verify-email")
     assert vtok
     # Login is blocked until verified.
-    login = requests.post(f"{API}/auth/login", json={"email": email, "password": "origPass123"}, timeout=30)
+    login = client.post("/api/auth/login", json={"email": email, "password": "origPass123"})
     assert login.status_code == 403
     # Verify, then login succeeds and /auth/me works.
-    v = requests.post(f"{API}/auth/verify-email", json={"token": vtok}, timeout=30)
+    v = client.post("/api/auth/verify-email", json={"token": vtok})
     assert v.status_code == 200
-    login2 = requests.post(f"{API}/auth/login", json={"email": email, "password": "origPass123"}, timeout=30)
+    login2 = client.post("/api/auth/login", json={"email": email, "password": "origPass123"})
     assert login2.status_code == 200
     token = login2.json()["token"]
-    me = requests.get(f"{API}/auth/me", headers={"Authorization": f"Bearer {token}"}, timeout=30)
+    me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
     assert me.status_code == 200
 
 

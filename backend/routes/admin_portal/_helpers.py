@@ -98,6 +98,13 @@ _ACTIVITY_PREFIXES = (
 # its own dashboard reads back to itself. Read prefixes for every
 # Admin-N surface that adds operator-only reads land here so the
 # curated Admin-2 dashboard feed does not self-flood.
+#
+# Since the feed-refusals follow-up to G1a-2 the feed's query does not
+# read this list: it leaves out served reads with
+# core/audit.not_a_served_read(), the clause the recent lists use, so a
+# refused read stays visible. The list is still returned with the feed as
+# `exclude_prefixes`, and every entry must be a read action under that
+# clause (tests/test_admin_feed_keeps_refusals.py holds it).
 _ACTIVITY_EXCLUDE_PREFIXES = (
     # Base Admin-1/2 reads.
     "admin.portal.read.",
@@ -127,6 +134,10 @@ _ACTIVITY_EXCLUDE_PREFIXES = (
     # FD-31 assist reads (core/platform_assist.py): audited in full, kept
     # out of the curated feed so support work does not flood it.
     "admin.assist.read.",
+    # D-08a access rows (core/audit_route.ACCESS_ACTION): one per fail-closed
+    # read, the feed's own read included. They match the "admin." allowlist
+    # prefix, so without this line every page view would land in the feed.
+    "admin.read.access",
 )
 
 
@@ -146,12 +157,13 @@ _METADATA_SCRUB_KEYS = {
 # ----------------------------------------------------------------------
 # Codex round-1 fix:
 #   * adds `pi_` (payment_intent) and `ch_` (charge) prefixes
+#     (`acct_`, a connected payout account, since its id is in the KYC audit details)
 #   * scrubs EMBEDDED Stripe IDs inside longer strings, not just
 #     whole-string matches
 # Real Stripe IDs are `<prefix>_<14-32 base62 chars>` (no underscores
 # inside the body). The 14-char minimum keeps the regex from matching
 # legitimate snake_case words like `in_progress`, `branch_alpha`, etc.
-_STRIPE_VALUE_PATTERNS = ("sub", "evt", "in", "cus", "price", "pi", "ch")
+_STRIPE_VALUE_PATTERNS = ("sub", "evt", "in", "cus", "price", "pi", "ch", "acct")
 _STRIPE_EMBEDDED_RE = _re_module.compile(
     r"\b(?:" + "|".join(_STRIPE_VALUE_PATTERNS) + r")_[A-Za-z0-9]{14,}\b"
 )
@@ -242,14 +254,22 @@ def _admin_ref(prefix: str, mongo_id) -> str:
 
 def _resolve_admin_ref(prefix: str, ref: str) -> ObjectId:
     """Parse a `<prefix>_<hex24>` admin_ref back to its Mongo ObjectId.
-    Any malformed input → 404 (we never reveal which prefix was used)."""
+    Any malformed input → 404 (we never reveal which prefix was used).
+
+    A record has one reference: only the exact text `_admin_ref` gives for the id resolves.
+    `ObjectId` accepts upper-case hex, so `as_507F…` would otherwise open the same record as
+    `as_507f…` and be stored under a second spelling wherever the reference is recorded (an
+    access row's resource, G1a), where a search by reference would miss it."""
     expected = f"{prefix}_"
     if not ref or not ref.startswith(expected):
         raise HTTPException(404, "Not found.")
     try:
-        return ObjectId(ref[len(expected):])
+        oid = ObjectId(ref[len(expected):])
     except (InvalidId, TypeError, ValueError):
         raise HTTPException(404, "Not found.")
+    if ref != _admin_ref(prefix, oid):
+        raise HTTPException(404, "Not found.")
+    return oid
 
 
 def _attach_admin_ref(prefix: str, row: Dict[str, Any]) -> Dict[str, Any]:

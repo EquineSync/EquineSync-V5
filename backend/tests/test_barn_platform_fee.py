@@ -27,6 +27,7 @@ from typing import Any, Dict, List
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from idempotency_test_support import auto_keyed  # noqa: E402
 from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
@@ -39,6 +40,7 @@ if str(BACKEND) not in sys.path:
 if str(Path(__file__).resolve().parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from core import admin_action_claims  # noqa: E402
 from core import audit  # noqa: E402
 from core import barn_platform_fee as bf  # noqa: E402
 from core import provider_payments as pp  # noqa: E402
@@ -61,9 +63,20 @@ from test_barn_invoice_payments import (  # noqa: E402
 # Harness additions
 # ---------------------------------------------------------------------------
 
+class _Barns(_Collection):
+    """The fee write is fenced by the action runner on its own internal field. No action here is
+    sent twice or overlaps another, so this stand-in leaves those clauses out of the match; they are
+    proved on a real MongoDB in test_admin_fee_routes_runner_g3.py."""
+
+    async def update_one(self, query, update, upsert=False, **kwargs):
+        plain = {k: v for k, v in query.items() if not k.startswith(admin_action_claims.PROOF_FIELD + ".")}
+        return await super().update_one(plain, update, upsert, **kwargs)
+
+
 class _DB(_FakeDB):
     def __init__(self):
         super().__init__()
+        self.barns = _Barns([])
         self.billing_actions = _Collection([])
 
 
@@ -80,7 +93,7 @@ def _admin_client(user: Dict[str, Any], db: _DB):
 
     app = FastAPI()
     app.include_router(build_admin_router(db=db, get_current_user=get_current_user), prefix="/api")
-    return TestClient(app)
+    return auto_keyed(TestClient(app))
 
 
 def _memory_audit_store(monkeypatch):
@@ -100,13 +113,28 @@ def _capture_audit(monkeypatch) -> List[Dict[str, Any]]:
     captured: List[Dict[str, Any]] = []
 
     class RouterAudit:
+        fault = None  # what test_original_router_assertions_reject_audit_faults does to an outcome row
+
         async def record(self, **kwargs):
             captured.append(kwargs)
+
+        def required_action(self, **kwargs):
+            """The real contract, on a store that keeps each outcome row in ``captured``, where the
+            router's own record call used to land, and acknowledges the intent row before it."""
+            return audit.required_action(**kwargs, _db=SimpleNamespace(audit_log=self))
+
+        async def insert_one(self, row):
+            if row["metadata"]["phase"] == "outcome":
+                captured.extend({None: [row], "missing": [], "duplicate": [row, row],
+                                 "unexpected": [row, {"action": "unexpected.router.action"}]}[self.fault])
+            return SimpleNamespace(acknowledged=True, inserted_id="captured")
 
         def __getattr__(self, name):
             return getattr(audit, name)
 
-    monkeypatch.setattr(admin_billing_actions, "audit", RouterAudit())
+    proxy = RouterAudit()
+    monkeypatch.setattr(admin_billing_actions, "audit", proxy)
+    monkeypatch.setattr(admin_action_claims, "audit", proxy)  # the fee write's rows are the action runner's
     return captured
 
 
@@ -136,7 +164,7 @@ def test_router_audit_capture_keeps_job_writes_separate(monkeypatch, _audit_stor
     assert [row["metadata"]["new_mode"] for row in captured] == ["override", "waived", "default"]
     assert [row["action"] for row in _audit_store.audit_log.rows] == ["job.synthetic_isolation"] * 4
     assert audit.record is real_record
-    for name in ("job_pass", "health", "record_required", "required_action", "outcome_status", "ActionHandle"):
+    for name in ("job_pass", "health", "record_required", "outcome_status", "ActionHandle"):
         assert getattr(admin_billing_actions.audit, name) is getattr(audit, name)
     # Unexpected router actions must remain visible; no action-prefix filter.
     asyncio.run(admin_billing_actions.audit.record(action="unexpected.router.action"))
@@ -167,18 +195,7 @@ def test_original_router_assertions_reject_audit_faults(monkeypatch, fault):
 
     def faulty_capture(patch):
         captured = real_capture(patch)
-        real_record = admin_billing_actions.audit.record
-
-        async def faulty_record(**kwargs):
-            if fault == "missing":
-                return
-            await real_record(**kwargs)
-            if fault == "duplicate":
-                await real_record(**kwargs)
-            else:
-                await real_record(action="unexpected.router.action")
-
-        patch.setattr(admin_billing_actions.audit, "record", faulty_record)
+        patch.setattr(admin_billing_actions.audit, "fault", fault)
         return captured
 
     monkeypatch.setattr(sys.modules[__name__], "_capture_audit", faulty_capture)
@@ -198,7 +215,10 @@ def test_refund_audit_uses_memory_without_entering_router_capture(monkeypatch, _
 
     monkeypatch.setattr(sys.modules[__name__], "_capture_audit", capture)
     test_test_mode_collection_and_refund_land_in_the_test_bucket_end_to_end(monkeypatch)
-    assert [row["action"] for row in _audit_store.audit_log.rows] == ["invoice.checkout_created", "invoice.refunded"]
+    # the revenue report the end-to-end test reads last is a fail-closed read (G1c): its access row is
+    # acknowledged by the same in-memory store
+    assert [row["action"] for row in _audit_store.audit_log.rows] == [
+        "invoice.checkout_created", "invoice.refunded", "admin.read.access"]
     assert captures == [[]]
     assert audit.record is real_record
 
