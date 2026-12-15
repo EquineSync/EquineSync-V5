@@ -1,5 +1,6 @@
 // FF-27-R008: words and rules for dispute cases on provider invoices, shared by the
-// payer's card (OwnerProviderInvoicesCard) and the provider's page (ProviderInvoices).
+// payer's card (OwnerProviderInvoicesCard), the owner's visits (OwnerProviderVisitsPanel)
+// and the provider's page (ProviderInvoices).
 // Every rule here mirrors backend/core/dispute_cases.py; the server decides, and
 // these only keep the screens from offering a step the server would refuse.
 

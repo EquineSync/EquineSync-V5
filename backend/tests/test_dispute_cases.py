@@ -242,6 +242,27 @@ def test_a_draft_is_the_payers_own_until_submitted(client, isolated_app_database
     assert step(client, OWNER, case["id"], "submit").status_code == 409
 
 
+def test_a_draft_withdrawn_before_it_was_sent_is_never_shown_to_the_provider(client, isolated_app_database, enabled):
+    visit_seed(seed(isolated_app_database))
+    mine = []
+    for case in (open_case(client, draft=True), complaint(client, draft=True)):
+        assert case.status_code == 201, case.text
+        cid = case.json()["id"]
+        assert step(client, OWNER, cid, "withdraw").json()["status"] == "withdrawn"
+        assert client.get(f"/api/disputes/{cid}", headers=h(VET)).status_code == 404
+        assert step(client, VET, cid, "evidence", {"note": "x"}).status_code == 404
+        assert client.get(f"/api/disputes/{cid}", headers=h(OWNER)).status_code == 200      # its author keeps it
+        mine.append(cid)
+    assert client.get("/api/disputes", headers=h(VET)).json()["items"] == []
+    assert sorted(c["id"] for c in client.get("/api/disputes", headers=h(OWNER)).json()["items"]) == sorted(mine)
+    # One that was sent before it was withdrawn stays in the provider's list, whether it began as a draft or not.
+    sent = [complaint(client).json()["id"], complaint(client, draft=True).json()["id"]]
+    assert step(client, OWNER, sent[1], "submit").status_code == 200
+    for cid in sent:
+        assert step(client, OWNER, cid, "withdraw").status_code == 200
+    assert sorted(c["id"] for c in client.get("/api/disputes", headers=h(VET)).json()["items"]) == sorted(sent)
+
+
 def test_a_withdrawn_case_is_closed_to_every_step(client, isolated_app_database, enabled):
     seed(isolated_app_database)
     cid = open_case(client).json()["id"]

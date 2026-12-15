@@ -39,7 +39,7 @@ from fastapi import HTTPException
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
-from core import barn_scope
+from core import barn_scope, emergency_vet_record
 from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, is_owner_of, stands_for_owner
 
 log = logging.getLogger(__name__)
@@ -149,7 +149,10 @@ async def preview(db, transfer: Dict[str, Any], horse: Dict[str, Any], *, labels
 
 def _horse_guard(horse: Dict[str, Any]) -> Dict[str, Any]:
     query: Dict[str, Any] = {"id": horse["id"]}
-    for field in _HORSE_GUARD:
+    # The previous owner's instruction is never part of what the buyer previews.
+    # Its actual value and the ownership period are guarded at the write.
+    for field in (*_HORSE_GUARD, emergency_vet_record.RECORD, emergency_vet_record.CHANGE,
+                  "ownership_transfer_last_id", "ownership_transfer_last_at"):
         query[field] = horse[field] if field in horse else {"$exists": False}
     return query
 
@@ -212,6 +215,7 @@ async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, r
                  "ownership_transfer_last_id": tid, "ownership_transfer_last_at": now}
 
     async def apply(session):
+        care = await emergency_vet_record.transfer_updates_for(db, horse, ownership, tid, now, session=session)
         claimed = await db[REQUESTS].update_one(
             {"id": tid, "to_owner_user_id": new_owner, "status": transfer.get("status"),
              "updated_at": transfer.get("updated_at"), "continuity": {"$exists": False}},
@@ -225,7 +229,7 @@ async def accept(db, user, transfer: Dict[str, Any], horse: Dict[str, Any], *, r
         await db[ARCHIVES].insert_one({"_id": archive_id, "id": archive_id, "transfer_id": tid,
                                        "horse_id": horse["id"], "policy_version": policy_version,
                                        "created_at": now, "snapshot": snapshot}, session=session)
-        moved = await db.horses.update_one(_horse_guard(horse), {"$set": ownership}, session=session)
+        moved = await db.horses.update_one(_horse_guard(horse), {"$set": {**ownership, **care}}, session=session)
         if moved.matched_count != 1:
             raise _changed("The horse's record changed while you were accepting. Review it again.")
         from core.horse_scope import take_off_the_list
