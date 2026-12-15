@@ -315,7 +315,11 @@ async def save_new_account(collection, row_id: str, account_id: str,
     account the row names. The write names the row by ``_id``, so if two rows share
     an ``id`` the account cannot land on the one that is not read. Returns that
     row's account and eligibility, and the id of the account left unused at Stripe,
-    if this was the later one."""
+    if this was the later one.
+
+    ``fields`` replaces the whole ``payout_eligibility``. That loses no payout hold
+    only because the override route refuses a hold while the row has no account. If
+    holds are ever allowed before that, this write must keep ``admin_hold``."""
     found = await collection.find_one({"id": row_id}, {"_id": 1})
     if found is not None:
         await collection.update_one({"_id": found.get("_id"), "id": row_id, "stripe_connect_account_id": {"$in": [None, ""]}},
