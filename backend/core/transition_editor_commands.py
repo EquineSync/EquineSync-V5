@@ -87,9 +87,11 @@ def register_barn(router,db,get_current_user,namespace):
             # left pending for a facility an owner with no paid plan in force cannot make.
             # The same for a horse owner while the gate covers barn owners (lead, 15 Nov 2026): refused here, before a receipt.
             if name=='barn_create' and action=='create' and paywall_gate.barn_creation_refusal(actual):raise HTTPException(403,paywall_gate.barn_creation_refusal(actual))
-            if action=='create' and await paywall_gate.payment_required(db,actual):raise HTTPException(paywall_gate.STATUS_CODE,paywall_gate.DETAIL)
-            # Slice 1b: the same for a workspace read-only after a free period that ended unpaid (FINANCE_FEATURES=free_period).
-            if action=='create' and await paywall_gate.free_period_read_only(db,actual):raise paywall_gate.free_period_read_only_refusal()
+            if action=='create':
+                # Slice 1b: the same for a workspace read-only after a free period that ended unpaid (FINANCE_FEATURES=free_period).
+                required,read_only=await paywall_gate.payment_required_and_free_period_read_only(db,actual)
+                if required:raise HTTPException(paywall_gate.STATUS_CODE,paywall_gate.DETAIL)
+                if read_only:raise paywall_gate.free_period_read_only_refusal()
             payload={k:v for k,v in body.items() if k not in {'request_id','confirmed'}}
             if model:
                 try:model(**payload)

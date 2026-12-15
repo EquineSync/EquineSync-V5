@@ -258,18 +258,33 @@ READ_ONLY_DETAIL = ("This barn is read-only until the subscription payment is ma
                     "Viewing and exporting records still work.")
 
 
-async def read_only_for(db, user: Dict[str, Any]) -> bool:
-    """The read-only gate's answer for this person, for a route the gate lets through but whose handler must narrow it:
-    the switch is on, their barn is past due, and they're neither a horse owner nor a platform admin in session."""
+async def read_only_refusal(db, user: Dict[str, Any]):
+    """The refusal a handler raises for a write the gate lets through but the handler must narrow (FF-07-R007), or
+    None. Slice 1b: a workspace read-only after its free period ended unpaid (core.paywall_gate.free_period_read_only,
+    FINANCE_FEATURES=free_period) gets the free period's 403, words and code. Otherwise dunning's, as before: its
+    switch is on, their barn is past due, and they're neither a horse owner nor a platform admin in session. With the
+    free-period switch off nothing more is read."""
+    from core import paywall_gate
+    if await paywall_gate.free_period_read_only(db, user):
+        return paywall_gate.free_period_read_only_refusal()
+    from fastapi import HTTPException
     from core.dunning import read_only_enabled
     from core.permissions import PLATFORM_ROLES, platform_role
     if not read_only_enabled() or (user.get("role") or "").strip().lower() == "horse_owner":
-        return False
+        return None
     if platform_role(user) in PLATFORM_ROLES and _privileged_ok(user):
-        return False
+        return None
     barn_id = user.get("barn_id") or resolve_barn_id(user)
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "dunning_read_only": 1, "dunning_restricted": 1}) if barn_id else None
-    return bool(barn and (barn.get("dunning_read_only") or barn.get("dunning_restricted")))
+    if barn and (barn.get("dunning_read_only") or barn.get("dunning_restricted")):
+        return HTTPException(403, READ_ONLY_DETAIL)
+    return None
+
+
+async def read_only_for(db, user: Dict[str, Any]) -> bool:
+    """Whether the person's workspace is read-only (``read_only_refusal``), for the screens' own probes: a medication
+    order's ``can_order``, a calendar's ``can_connect``."""
+    return await read_only_refusal(db, user) is not None
 
 
 # Sharing a horse stays open to an owner who has not paid, so access they gave can always be revoked (review,

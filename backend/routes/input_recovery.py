@@ -64,9 +64,11 @@ def build_router(*, db, get_current_user):
 
     async def _only_a_transfer_draft(user, adapter) -> None:
         """FF-07-R007: the gate lets these through on a read-only barn for the transfer editor's drafts, and nothing else."""
-        from core.tenancy import READ_ONLY_DETAIL, read_only_for
-        if adapter != TRANSFER_EDITOR and await read_only_for(db, user):
-            raise HTTPException(403, READ_ONLY_DETAIL)
+        from core.tenancy import read_only_refusal
+        # Dunning's refusal, or a workspace read-only after its free period ended (slice 1b).
+        refusal = None if adapter == TRANSFER_EDITOR else await read_only_refusal(db, user)
+        if refusal is not None:
+            raise refusal
 
     async def _adapter_of(draft_id: str, user) -> Optional[str]:
         row = await db[RECOVERY_COLLECTION].find_one({"draft_id": draft_id, "user_id": user.get("id")}, {"_id": 0, "adapter": 1})

@@ -1107,7 +1107,7 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             code = detail.get("code") if isinstance(detail, dict) and detail.get("code") in KEPT_REFUSAL_CODES else "editor_command_rejected"
             headers = {"Retry-After": str(wait)} if extra else {}
             # A refusal whose code rides in its own header keeps it (core/paywall_gate.REFUSAL_CODE_HEADER: a workspace
-            # read-only after its free period ended), so the screen reads it here as it does on any other write.
+            # read-only after its free period ended), so the code arrives with the editor's refusal as with any other.
             refusal_code = (getattr(error, "headers", None) or {}).get("X-Refusal-Code")
             if refusal_code:
                 headers["X-Refusal-Code"] = refusal_code

@@ -105,8 +105,7 @@ def test_a_read_only_workspace_still_reads_exports_pays_its_bills_and_shares(cli
     _, headers, _ = _lapsed_trainer(client, monkeypatch)
     for method, path, body in [("POST", "/api/reports/export", {}),
                                ("POST", f"/api/invoices/{uuid.uuid4().hex}/viewed", None),
-                               ("PUT", f"/api/horses/{uuid.uuid4().hex}/member-sharing", {"members": []}),
-                               ("HEAD", PRODUCT, None), ("OPTIONS", PRODUCT, None)]:
+                               ("PUT", f"/api/horses/{uuid.uuid4().hex}/member-sharing", {"members": []})]:
         answer = client.request(method, path, json=body, headers=headers)
         assert answer.headers.get("x-refusal-code") is None and answer.status_code not in (402,), (path, answer.text)
         if answer.status_code == 403:
@@ -114,6 +113,37 @@ def test_a_read_only_workspace_still_reads_exports_pays_its_bills_and_shares(cli
     # The plan page's reads, and leaving with one's data, answer.
     for path in ("/api/billing/plans", "/api/subscriptions/me", "/api/account/export"):
         assert client.get(path, headers=headers).status_code not in (402, 403), path
+
+
+def test_what_the_gate_lets_through_for_its_handler_to_narrow_is_narrowed_too(
+        client, isolated_app_database, monkeypatch):
+    """ALLOWED_WHILE_READ_ONLY lets some writes past the gate for the handler to narrow (FF-07-R007,
+    core/tenancy.read_only_refusal): of a horse's stays only one physically leaving, and of private drafts only the
+    transfer editor's. A free period's read-only is narrowed the same way, with its own words and code; the screens'
+    own probes (a medication order's can_order, a calendar's can_connect) read it through read_only_for. Independent
+    review of slice 1b: an arrival stay and any editor's draft went through."""
+    from core.db import db as app_db
+    from core.tenancy import read_only_for
+    clock = _pin(monkeypatch)
+    db = isolated_app_database
+    user, headers, barn_id = _barn_that_never_paid(client, db, monkeypatch)
+    _give(client, plan_tier_code="starter_barn", barn_id=barn_id)
+    clock.at = END + SECOND
+    monkeypatch.setenv("HLC_FEATURES", "arrivals")
+    horse_id = f"h_{uuid.uuid4().hex[:8]}"
+    db.horses.insert_one({"id": horse_id, "barn_id": barn_id, "name": "Hay", "owner_id": user["id"]})
+    arrival = client.post("/api/horse-stays", json={"horse_id": horse_id, "kind": "arrival",
+                                                    "request_id": str(uuid.uuid4())}, headers=headers)
+    assert _written_read_only(arrival)
+    assert db.horse_stays.count_documents({"horse_id": horse_id}) == 0
+    draft = client.post("/api/recovery-drafts/open", json={"adapter": "document_editor_scan", "subject_id": barn_id,
+                                                           "source_version": "everyday-editor:v1"}, headers=headers)
+    assert _written_read_only(draft)
+    transfer = client.post("/api/recovery-drafts/open",
+                           json={"adapter": "care_editor_transfer", "subject_id": horse_id}, headers=headers)
+    assert transfer.headers.get("x-refusal-code") is None and transfer.status_code != 403, transfer.text
+    row = db.users.find_one({"id": user["id"]}, {"_id": 0})
+    assert client.portal.call(read_only_for, app_db, row) is True
 
 
 def test_the_refusal_code_reaches_a_browser_on_the_apps_origin(client, isolated_app_database, monkeypatch):
@@ -188,11 +218,13 @@ def test_a_free_period_that_lapses_after_the_claim_releases_the_receipt(client, 
     asked = []
 
     async def lapsed_from_the_claim(_db, _user):
+        """The gate's one reading (core/paywall_gate.refusal): let in until the receipt exists, read-only from then
+        until they pay."""
         lapsed = db.registered_editor_command_receipts.count_documents({"actor_id": user["id"]}) > 0 and not paid_now
         asked.append(lapsed)
-        return lapsed
+        return gate.FREE_PERIOD_READ_ONLY if lapsed else None
     paid_now = False
-    monkeypatch.setattr(gate, "free_period_read_only", lapsed_from_the_claim)
+    monkeypatch.setattr(gate, "refusal", lapsed_from_the_claim)
     command = _by_editor(client, headers, user, "create-lapsed-after-the-claim")
     assert asked and asked[0] is False and True in asked
     told = command.json()

@@ -3365,7 +3365,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         it does not cover is not made read-only when its free period ends, so the admin is told nothing will change."""
         from core import paywall_gate
         view = _free_period_view(row, at)
-        covers = await paywall_gate.workspace_covered(db, row.get("barn_id"))
+        covers = await paywall_gate.workspace_covered(db, row.get("barn_id"), row.get("owner_user_id"))
         view.update({"payment_gate_covers": covers,
                      "payment_gate_note": None if covers else paywall_gate.NOT_COVERED_NOTE})
         return view

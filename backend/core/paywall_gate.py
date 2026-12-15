@@ -529,6 +529,17 @@ async def free_period_read_only(db, user: Optional[Dict[str, Any]]) -> bool:
     return await refusal(db, user) == FREE_PERIOD_READ_ONLY
 
 
+async def payment_required_and_free_period_read_only(db, user: Optional[Dict[str, Any]]):
+    """Both answers from one reading of ``refusal`` (independent review of slice 1b: asking each on its own read the
+    refusal twice). With FINANCE_FEATURES lacking free_period: ``payment_required`` as today, and False, nothing more
+    read."""
+    from core import finance_features
+    if not finance_features.enabled(finance_features.FREE_PERIOD):
+        return await payment_required(db, user), False
+    refused = await refusal(db, user)
+    return refused == PAYMENT_REQUIRED, refused == FREE_PERIOD_READ_ONLY
+
+
 def free_period_read_only_refusal():
     """The refusal of a write in a read-only workspace: 403, the words as a string, the code in its own header."""
     from fastapi import HTTPException
@@ -536,18 +547,19 @@ def free_period_read_only_refusal():
                          headers={REFUSAL_CODE_HEADER: FREE_PERIOD_READ_ONLY})
 
 
-async def workspace_covered(db, workspace_id: str) -> bool:
-    """Whether this gate covers the workspace, so that it refuses it once it has no paid plan: a person's own
-    workspace that ``applies_to`` covers, or a barn the barn rule covers (made by sign-up, by a creator it covers,
-    while it names barn owners). For the free-period admin answer: when the gate does not cover a workspace, nothing
-    changes for it when its free period ends."""
+async def workspace_covered(db, workspace_id: str, owner_user_id: Optional[str] = None) -> bool:
+    """Whether this gate covers the workspace, so that it refuses it once it has no paid plan: a barn the barn rule
+    covers (made by sign-up, by a creator it covers, while it names barn owners), or the own workspace of the plan's
+    holder (``owner_user_id`` on the free period's row) when ``applies_to`` covers them. For the free-period admin
+    answer: when the gate does not cover a workspace, nothing changes for it when its free period ends. At most three
+    reads: the barn, its creator, the holder."""
     barn = await db.barns.find_one({"id": workspace_id}, {"_id": 0, "id": 1, "source": 1, "created_by": 1})
     if barn_rule_on() and (barn or {}).get("source") == BARN_SOURCE and isinstance((barn or {}).get("created_by"), str):
         creator = await db.users.find_one({"id": barn["created_by"]},
                                           {"_id": 0, "id": 1, "role": 1, "signup_source": 1, "created_barn_as_role": 1})
         if _covered_creator(creator):
             return True
-    async for person in db.users.find({"barn_id": workspace_id}, {"_id": 0}).limit(_SCAN):
-        if personal_workspace_id(person) == workspace_id and applies_to(person):
-            return True
-    return False
+    if not isinstance(owner_user_id, str) or not owner_user_id:
+        return False
+    holder = await db.users.find_one({"id": owner_user_id}, {"_id": 0, "password_hash": 0})
+    return bool(holder) and personal_workspace_id(holder) == workspace_id and applies_to(holder)

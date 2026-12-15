@@ -127,17 +127,26 @@ READ_ONLY_CODE = "free_period_read_only"
 
 
 def _written_read_only(response):
-    """A write refused because the free period ended: 403, the words as a string, the code in its own header."""
-    return (response.status_code == 403 and response.json() == {"detail": READ_ONLY_WORDS}
-            and response.headers.get("x-refusal-code") == READ_ONLY_CODE)
+    """A write refused because the free period ended: 403, the words as a string, the code in its own header. Each
+    check fails with what it found, so a failure says which part is wrong."""
+    assert response.status_code == 403, ("a write not refused 403", response.request.url.path, response.status_code,
+                                         response.text[:200])
+    assert response.json() == {"detail": READ_ONLY_WORDS}, ("not the free period's words", response.text[:200])
+    assert response.headers.get("x-refusal-code") == READ_ONLY_CODE, (
+        "no free_period_read_only code", response.headers.get("x-refusal-code"))
+    return True
 
 
 def _commanded_read_only(response):
     """The same refusal through an editor command, which answers its refusals in its own shape (core/editor_commands:
     ``editor_command_rejected`` with the words as the message) and keeps the code's header."""
-    return (response.status_code == 403
-            and response.json() == {"detail": {"code": "editor_command_rejected", "message": READ_ONLY_WORDS}}
-            and response.headers.get("x-refusal-code") == READ_ONLY_CODE)
+    assert response.status_code == 403, ("an editor command not refused 403", response.status_code,
+                                         response.text[:200])
+    assert response.json() == {"detail": {"code": "editor_command_rejected", "message": READ_ONLY_WORDS}}, (
+        "not the free period's words in the editor's shape", response.text[:200])
+    assert response.headers.get("x-refusal-code") == READ_ONLY_CODE, (
+        "the editor's refusal lost the code", response.headers.get("x-refusal-code"))
+    return True
 
 
 def _read_only(client, headers):
@@ -146,14 +155,16 @@ def _read_only(client, headers):
     a trainer package, on a router behind the paid-owner gate alone (test_paywall_read_gate.WRITES); and the horses
     router's own write, which both answer. The app is told the workspace is read-only, and not that payment is
     required, so it does not send the person to the paywall."""
+    for path in (PRODUCT, READ_WITHOUT_THE_FACILITY_GATE):
+        read = client.get(path, headers=headers)
+        assert read.status_code not in (402, 403), ("a read refused", path, read.status_code, read.text[:200])
+    _written_read_only(client.post(PRODUCT, json={}, headers=headers))
+    _written_read_only(client.post("/api/trainer-packages/tp_probe/purchase", json={}, headers=headers))
+    _written_read_only(client.post("/api/horses", json={"name": "Hay"}, headers=headers))
     me = client.get("/api/auth/me", headers=headers).json()
-    return (client.get(PRODUCT, headers=headers).status_code not in (402, 403)
-            and client.get(READ_WITHOUT_THE_FACILITY_GATE, headers=headers).status_code not in (402, 403)
-            and _written_read_only(client.post(PRODUCT, json={}, headers=headers))
-            and _written_read_only(client.post("/api/trainer-packages/tp_probe/purchase", json={}, headers=headers))
-            and _written_read_only(client.post("/api/horses", json={"name": "Hay"}, headers=headers))
-            and (me["payment_required"], me["barn_plan_required"], me.get("free_period_read_only")) == (
-                False, False, True))
+    told = (me["payment_required"], me["barn_plan_required"], me.get("free_period_read_only"))
+    assert told == (False, False, True), ("/auth/me: required, barn plan required, read-only", told)
+    return True
 
 
 def _by_editor(client, headers, user, request_id):

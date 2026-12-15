@@ -54,6 +54,9 @@ test.each(["barn_owner", "barn_manager", "trainer"])(
     expect(banner).not.toHaveTextContent("Ask the account owner");
   });
 
+// Today the server sets the flag only for accounts that can open the plan page (a trainer or barn owner on their own
+// workspace, or a barn's management), so no one is shown this branch yet. It is kept so that no one who cannot open
+// the page is ever sent to it, whoever the server flags later.
 test.each(["groom", "working_student"])(
   "a %s who cannot open the plan page is asked to have the account owner choose one, with no link", (role) => {
     expect(ROLE_GROUPS.subscriptionBilling).not.toContain(role);
