@@ -8,6 +8,7 @@ import { RecurringOrdersCard } from "../components/RecurringSuppliesCard";
 import { Link, Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { activeBarn } from "../lib/api";
+import OwnerTemporaryRequestHistory from "./OwnerTemporaryRequestHistory";
 import useCareRead from "../hooks/useCareRead";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { ownerHorsePurpose } from "../lib/ownerHorsePurposes";
@@ -51,6 +52,7 @@ function OwnerHorseList({ care, purpose }) {
     {!care && !purpose && <OwnerTackCard />}
     {!care && !purpose && <MyTackRecommendations />}
     {!care && !purpose && <RecurringOrdersCard horses={(items || []).filter(horse => !horse.guarded || horse.owned)} />}
+    {!care && !purpose && items && <OwnerTemporaryRequestHistory horses={items} />}
     {error ? <div><p role="alert">{error}</p><button type="button" className="btn-secondary mt-3" onClick={refresh}>Try again</button></div> : items === null ? <p role="status">Loading your horses…</p> : items.length === 0 ? <p>No horses are linked in this facility. Use your profile menu to check the active facility, or ask the barn to review your horse connection.</p> :
       <ul className="grid gap-4 sm:grid-cols-2">{items.map(horse => <li key={horse.id} className="rounded-xl border border-equine-hairline bg-equine-card p-5">
         <h2 className="font-display text-2xl"><Link to={target(horse)} className="underline underline-offset-4">{horse.name || "Horse"}</Link></h2>
