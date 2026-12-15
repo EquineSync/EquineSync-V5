@@ -88,6 +88,11 @@ def _check_terms(terms: Dict[str, Any]) -> Optional[str]:
     effects = terms.get("effects")
     if not isinstance(effects, str) or not effects.strip() or len(effects) > EFFECTS_MAX:
         return f"Say what changes for the signer, in 1 to {EFFECTS_MAX} characters."
+    # The envelope's cover page prints it (docusign_envelopes.amendment_cover), and send refuses the marker DocuSign
+    # anchors its tabs on: refused here, before the signer approves a change that could never be sent.
+    from core.docusign_envelopes import ANCHOR_PREFIX
+    if ANCHOR_PREFIX in effects.lower():
+        return f"What changes can't contain '{ANCHOR_PREFIX}', which signing reserves."
     return None
 
 
@@ -588,7 +593,14 @@ def _draft(request: Dict[str, Any], record: Dict[str, Any], version: Dict[str, A
                           or request["id"],
                           "text_version_id": version["terms"]["text_version_id"],
                           "text_version": version["terms"]["text_version"],
-                          "effective_from": version["effective_from"]}}
+                          "effective_from": version["effective_from"],
+                          # For the envelope's cover page (docusign_envelopes.amendment_cover): what it amends, and
+                          # what changes, as approved.
+                          "amends": {"request_id": request["id"], "display_name": request.get("display_name"),
+                                     "text_version": (signed_text(request) or {}).get("version"),
+                                     "signed_on": _utc_day(request.get("provider_event_at")
+                                                           or request.get("provider_status_changed_at") or "")},
+                          "effects": (version.get("terms") or {}).get("effects")}}
 
 
 async def _put_draft(db, draft: Dict[str, Any]) -> None:
