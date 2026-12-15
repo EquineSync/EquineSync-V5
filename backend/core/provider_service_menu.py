@@ -28,10 +28,11 @@ available, and a request never books or charges by itself."
   the server. It stays the guardian's only while they stand for a minor it was
   made for who still owns the horse, or own the horse themselves: after that
   they no longer list, withdraw or replay it, and the provider's next read or
-  answer finds it ``closed`` (audited). Closing is final: a guardian standing
-  again asks again. A guardian's visit request lapses in a similar way, by its
-  own rules (core/provider_visit_requests.py): it also closes when the horse
-  changes barn, for one, and this doesn't.
+  answer ends it (stored as ``closed``, audited, served as ``withdrawn``).
+  Closing is final: a guardian standing again asks again. A guardian's visit
+  request lapses in a similar way, by its own rules
+  (core/provider_visit_requests.py): it also closes when the horse changes
+  barn, for one, and this doesn't.
 * **Never a booking or a charge.** Nothing here creates a visit, an invoice or
   a payment; an accepted request is the provider's agreement to arrange the
   work through its normal flows.
@@ -62,8 +63,8 @@ PRICED = ("fixed", "estimate")
 MAX_SERVICES = 100
 MAX_TERMS_VERSIONS = 50
 MAX_OPEN_REQUESTS = 20   # waiting requests one client holds with one provider
-OPEN = "submitted"
-CLOSED = "closed"   # a guardian's waiting request whose asker no longer stands for the horse's minor owner
+OPEN, WITHDRAWN = "submitted", "withdrawn"
+CLOSED = "closed"   # how _close_if_lapsed stores it; served as WITHDRAWN (_served_status)
 THROUGH_GUARDIAN = "guardian"   # requested_through
 SYSTEM_ACTOR = {"id": None, "full_name": "EquineSync", "role": "system"}   # as core/provider_visit_requests.py
 _URL = re.compile(r"^https?://[^\s/$.?#][^\s]*$", re.I)
@@ -409,7 +410,12 @@ def _owns(user, horse: Dict[str, Any]) -> bool:
 
 
 # The last three say that the owner is a minor, and who: neither the provider nor the requester's page needs them.
-_NEVER_SHOWN = ("_id", "operation_id", "requested_through", "on_behalf_of_user_ids", "closed_reason")
+_NEVER_SHOWN = ("_id", "operation_id", "requested_through", "on_behalf_of_user_ids", "closed_reason", "closed_at")
+
+
+def _served_status(row: Dict[str, Any]) -> Any:
+    """Every reader is served one status for a request that ended without an answer. The stored row keeps its own."""
+    return WITHDRAWN if row.get("status") == CLOSED else row.get("status")
 
 
 def provider_view(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -418,21 +424,21 @@ def provider_view(row: Dict[str, Any]) -> Dict[str, Any]:
 
 def _request_view(row: Dict[str, Any], *, for_provider: bool = False) -> Dict[str, Any]:
     hidden = _NEVER_SHOWN + (("barn_id",) if for_provider else ())
-    return {k: v for k, v in row.items() if k not in hidden}
+    return {**{k: v for k, v in row.items() if k not in hidden}, "status": _served_status(row)}
 
 
 async def provider_requests(db, user, *, status: Optional[str] = None) -> List[Dict[str, Any]]:
     _require_provider(user)
     query: Dict[str, Any] = {"provider_user_id": user.get("id")}
     if status:
-        query["status"] = status
+        query["status"] = {"$in": [WITHDRAWN, CLOSED]} if status == WITHDRAWN else status
     out = []
     for row in await db[REQUESTS].find(query, {"_id": 0}).sort("created_at", -1).to_list(500):
         try:
             row = await _close_if_lapsed(db, row)
         except Exception:   # shown as it is; answering it checks again and fails closed
             logging.getLogger(__name__).exception("Could not check a guardian's request %s", row.get("id"))
-        if not status or row.get("status") == status:
+        if not status or _served_status(row) == status:
             out.append(_request_view(row, for_provider=True))
     return out
 
@@ -464,8 +470,7 @@ async def decide(db, user, request_id: str, *, decision: str, note: Any) -> Dict
     row = await db[REQUESTS].find_one({"id": request_id, "provider_user_id": user.get("id")}, {"_id": 0})
     if not row:
         raise HTTPException(404, "Request not found")
-    if (await _close_if_lapsed(db, row)).get("status") == CLOSED:
-        raise HTTPException(409, "This request has closed, so it can't be answered.")
+    await _close_if_lapsed(db, row)   # then the update below finds nothing waiting, and refuses in its own words
     status = "accepted" if decision == "accept" else "declined"
     result = await db[REQUESTS].update_one(
         {"id": request_id, "status": OPEN},
@@ -482,7 +487,7 @@ async def withdraw(db, user, request_id: str) -> Dict[str, Any]:
         raise HTTPException(409, "Only your own waiting request can be withdrawn.")
     result = await db[REQUESTS].update_one(
         {"id": request_id, "requester_user_id": user.get("id"), "status": OPEN},
-        {"$set": {"status": "withdrawn", "updated_at": _now()}, "$inc": {"revision": 1}})
+        {"$set": {"status": WITHDRAWN, "updated_at": _now()}, "$inc": {"revision": 1}})
     if result.matched_count != 1:
         raise HTTPException(409, "Only your own waiting request can be withdrawn.")
     return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}))

@@ -121,7 +121,7 @@ test("a withdrawal that could not be confirmed, tried again and saved: the notic
   api.post.mockResolvedValueOnce({ data: withdrawn });
   mine = [withdrawn];
   fireEvent.click(screen.getByTestId("owner-provider-request-withdraw-psr_1"));
-  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Withdrawn"));
+  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("No longer open"));
   expect(screen.queryByTestId("owner-provider-request-row-notice")).toBeNull();
   expect(screen.queryByTestId("owner-provider-request-withdraw-psr_1")).toBeNull();
 });

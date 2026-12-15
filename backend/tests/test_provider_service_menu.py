@@ -509,13 +509,18 @@ def test_a_guardians_request_is_theirs_only_while_they_stand_for_the_owner(clien
         assert (again.status_code, again.json()["detail"]) == (404, "Horse not found")
     assert db.provider_service_requests.find_one({"id": rid})["status"] == "submitted"   # nothing has closed it yet
     refused = decide(client, rid)
-    assert (refused.status_code, refused.json()["detail"]) == (409, "This request has closed, so it can't be answered.")
+    assert (refused.status_code, refused.json()["detail"]) \
+        == (409, "This request has already been decided or withdrawn.")
     waiting = client.get(PROVIDER_LIST, headers=h(VET), params={"status": "submitted"}).json()["items"]
     assert [r["id"] for r in waiting] == [own]                       # reading the list closes the other one
     items = client.get(PROVIDER_LIST, headers=h(VET)).json()["items"]
-    assert {r["id"]: r["status"] for r in items} == {answered: "accepted", rid: "closed", listed_only: "closed",
-                                                     own: "submitted"}
-    assert "closed_reason" not in str(items)
+    assert {r["id"]: r["status"] for r in items} == {answered: "accepted", rid: "withdrawn",
+                                                     listed_only: "withdrawn", own: "submitted"}
+    assert "closed" not in str(items)
+    for status, found in (("withdrawn", {rid, listed_only}), ("closed", set())):
+        filtered = client.get(PROVIDER_LIST, headers=h(VET), params={"status": status}).json()["items"]
+        assert {r["id"] for r in filtered} == found, status
+    assert {r["status"] for r in db.provider_service_requests.find({"id": {"$in": [rid, listed_only]}})} == {"closed"}
     closes = list(db.audit_log.find({"action": "provider_service_menu.request_closed"}, {"_id": 0}))
     assert sorted(e["resource_id"] for e in closes) == sorted([rid, listed_only])   # each once
     assert {e["actor_role"] for e in closes} == {"system"} and {e["barn_id"] for e in closes} == {BARN}
@@ -537,13 +542,13 @@ def test_a_closed_request_stays_closed_and_the_guardian_asks_again(client, isola
     db = seed_people(seed(isolated_app_database))
     rid = ask_for_kid(client).json()["id"]
     db.guardian_links.update_one(LINK, {"$set": {"status": "suspended"}})
-    assert client.get(PROVIDER_LIST, headers=h(VET)).json()["items"][0]["status"] == "closed"
+    assert client.get(PROVIDER_LIST, headers=h(VET)).json()["items"][0]["status"] == "withdrawn"
     db.guardian_links.update_one(LINK, {"$set": {"status": "active"}})
     assert decide(client, rid).status_code == 409
     assert client.post(f"{MINE}/{rid}/withdraw", headers=h(PARENT)).status_code == 409
     fresh = ask_for_kid(client).json()["id"]
     assert {r["id"]: r["status"] for r in client.get(MINE, headers=h(PARENT)).json()["items"]} \
-        == {rid: "closed", fresh: "submitted"}
+        == {rid: "withdrawn", fresh: "submitted"}
     assert decide(client, fresh).status_code == 200
 
 
@@ -636,15 +641,25 @@ def test_the_provider_still_reads_the_list_when_a_guardian_cannot_be_checked(cli
     assert db.provider_service_requests.count_documents({"status": "submitted"}) == 2
 
 
-def test_the_barns_log_says_a_request_closed_but_not_why_or_whose_it_was(client, isolated_app_database, enabled):
-    # A known limit (core/audit_barn_view.py): only a guardian's request closes, so the action itself says that much.
+def test_a_closed_request_reads_to_the_provider_exactly_as_a_withdrawn_one(client, isolated_app_database, enabled):
+    """The same fields, and the same values apart from ids and dates; the same refusal when it is answered."""
     db = seed_people(seed(isolated_app_database))
-    rid = ask_for_kid(client).json()["id"]
+    closed, withdrawn = [ask_for_kid(client).json()["id"] for _ in range(2)]
+    owners = ask(client, custom_title="An owner's own").json()["id"]
+    assert client.post(f"{MINE}/{withdrawn}/withdraw", headers=h(PARENT)).status_code == 200
+    assert client.post(f"{MINE}/{owners}/withdraw", headers=h(OWNER)).status_code == 200
     db.guardian_links.update_one(LINK, {"$set": {"status": "suspended"}})
-    assert decide(client, rid).status_code == 409
-    log = client.get("/api/audit-logs", headers=h(MANAGER), params={"limit": 200})
-    assert log.status_code == 200, log.text
-    closed = [r for r in log.json()["items"] if r["action"] == "provider_service_menu.request_closed"]
-    assert [(r["resource_id"], set(r["metadata"])) for r in closed] == [(rid, {"provider_user_id"})]
-    assert KID not in log.text and "asker_no_longer_speaks" not in log.text
-    assert db.provider_service_requests.find_one({"id": rid})["closed_reason"] == "asker_no_longer_speaks"
+    rows = {r["id"]: r for r in client.get(PROVIDER_LIST, headers=h(VET)).json()["items"]}
+    stored = db.provider_service_requests.find_one({"id": closed})
+    assert (stored["status"], stored["closed_reason"]) == ("closed", "asker_no_longer_speaks") and stored["closed_at"]
+
+    def same(row):
+        return {k: v for k, v in row.items() if k not in ("id", "created_at", "updated_at")}
+    assert same(rows[closed]) == same(rows[withdrawn]) and rows[closed]["status"] == "withdrawn"
+    assert set(rows[closed]) == set(rows[withdrawn]) == set(rows[owners])
+    for decision in ("accept", "decline"):
+        body = {"decision": decision, "note": "No"}
+        refused = [client.post(f"{PROVIDER_LIST}/{rid}/decision", headers=h(VET), json=body)
+                   for rid in (closed, withdrawn, owners)]
+        assert [(r.status_code, r.json()["detail"]) for r in refused] \
+            == [(409, "This request has already been decided or withdrawn.")] * 3, decision

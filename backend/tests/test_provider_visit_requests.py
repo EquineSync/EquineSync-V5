@@ -640,7 +640,7 @@ def test_a_guardian_asks_only_for_a_ward_known_to_be_a_minor(client, isolated_ap
 def test_a_guardians_request_is_theirs_only_while_their_link_still_stands(client, isolated_app_database, enabled,
                                                                         monkeypatch, lapse):
     # Fails closed (lead, 2 Nov 2026): once the link stops standing, or the switch goes off, the guardian no longer
-    # reads, lists, withdraws or hears about it, and the provider finds it closed rather than open to accept.
+    # reads, lists, withdraws or hears about it, and the provider finds it no longer open to accept.
     ON = "visit_requests,provider_visits,guardian_visit_requests"
     db = seed(isolated_app_database)
     kid, guard = _minor_and_guardian(db)
@@ -670,9 +670,11 @@ def test_a_guardians_request_is_theirs_only_while_their_link_still_stands(client
         assert client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(guard)).status_code == 409
         assert accept(client, rid).status_code == 409                            # answering finds it closed
         listed = {r["id"]: r["status"] for r in client.get("/api/service-provider/visit-requests", headers=h(VET)).json()["items"]}
-        assert listed[rid] == "closed" and listed[answered] == "accepted"       # and the list says so
-        assert listed[listed_only] == "closed"                                   # reading the list closes it too
-        assert listed[crashed] == "closed"
+        assert listed[rid] == "withdrawn" and listed[answered] == "accepted"    # and the list says so
+        assert listed[listed_only] == "withdrawn"                                # reading the list closes it too
+        assert listed[crashed] == "withdrawn"
+        stored = db.provider_visit_requests.find({"id": {"$in": [rid, listed_only, crashed]}})
+        assert {(r["status"], r["closed_reason"]) for r in stored} == {("closed", "asker_no_longer_speaks")}
         assert db.provider_visits.find_one({"operation_id": f"visit-request-{crashed}"})["status"] == "cancelled"
         closes = list(db.audit_log.find({"action": "provider_visit_request.closed"}, {"_id": 0}))
         assert {e["resource_id"] for e in closes} == {rid, listed_only, crashed}  # each close audited, once
@@ -681,6 +683,38 @@ def test_a_guardians_request_is_theirs_only_while_their_link_still_stands(client
         client.get("/api/service-provider/visit-requests", headers=h(VET))
         assert db.audit_log.count_documents({"action": "provider_visit_request.closed"}) == 3
         assert db.notifications.count_documents(told) == told_before             # nothing more to the guardian
+    finally:
+        for uid in (kid, guard):
+            ROLES.pop(uid, None)
+
+
+def test_a_closed_request_reads_to_the_provider_exactly_as_a_withdrawn_one(client, isolated_app_database, monkeypatch):
+    """The same fields, and the same values apart from ids and dates; the same refusal when it is answered."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,guardian_visit_requests")
+    db = seed(isolated_app_database)
+    kid, guard = _minor_and_guardian(db)
+    try:
+        db.guardian_links.update_one({"id": "gl_vq2"}, {"$set": {"authority_scopes": ["RELATIONSHIP_ADMINISTRATION"]}})
+        owners = ask(client, OWNER1).json()["id"]
+        assert client.post(f"/api/me/provider-visit-requests/{owners}/withdraw", headers=h(OWNER1)).status_code == 200
+        db.horses.update_one({"id": "vq-h1"}, {"$set": {"owner_id": kid}})
+        closed, withdrawn = [ask(client, guard).json()["id"] for _ in range(2)]
+        assert client.post(f"/api/me/provider-visit-requests/{withdrawn}/withdraw", headers=h(guard)).status_code == 200
+        db.guardian_links.update_one({"id": "gl_vq2"}, {"$set": {"status": "suspended"}})
+        listed = client.get("/api/service-provider/visit-requests", headers=h(VET)).json()["items"]
+        rows = {r["id"]: r for r in listed}
+        assert db.provider_visit_requests.find_one({"id": closed})["status"] == "closed"
+        dates = ("created_at", "decided_at", "respond_by", "preferred_timing")
+
+        def same(row):
+            return {k: bool(v) if k in dates else v for k, v in row.items() if k != "id"}
+        assert same(rows[closed]) == same(rows[withdrawn]) and rows[closed]["status"] == "withdrawn"
+        assert set(rows[closed]) == set(rows[withdrawn]) == set(rows[owners])
+        for answer, body in (("accept", None), ("decline", {"reason": "Away that week"})):
+            refused = [client.post(f"/api/service-provider/visit-requests/{rid}/{answer}", headers=h(VET), json=body)
+                       for rid in (closed, withdrawn, owners)]
+            assert [(r.status_code, r.json()["detail"]) for r in refused] \
+                == [(409, "This request is no longer open.")] * 3, answer
     finally:
         for uid in (kid, guard):
             ROLES.pop(uid, None)

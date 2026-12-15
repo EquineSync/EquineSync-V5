@@ -27,12 +27,10 @@ For a barn reader:
 
 For the guardian flows, that is the whole claim: the minor's id. A barn's own
 managers may still learn from other fields that a horse's owner is a minor and that a guardian acted (the actor fields
-on a guardian's rows, ``acting_for_minor`` on ``provider_visit.words_shared``, the ``asker_no_longer_speaks`` reason
-on a guardian's closed visit request, and the ``provider_service_menu.request_closed`` action, which only a guardian's
-service request can reach and which carries no reason). The barn already holds that: its staff set riders' minor
-status, and its shared-words views show ``acting_for_minor`` by design (the lead, 12 Nov 2026).
+on a guardian's rows and ``acting_for_minor`` on ``provider_visit.words_shared``). The barn already holds that: its
+staff set riders' minor status, and its shared-words views show ``acting_for_minor`` by design (the lead, 12 Nov 2026).
 tests/test_audit_barn_view.py drives the guardian flows and pins exactly what a barn reader is served, those known
-limits included; tests/test_provider_service_menu.py does so for the closed service request.
+limits included.
 """
 from __future__ import annotations
 
@@ -52,6 +50,9 @@ HIDDEN_BY_ACTION = {"provider_client_request.created": frozenset({"owner_user_id
 # platform; these are the ones already written (audit rows are never rewritten).
 ROWS_HIDDEN_FROM_BARN = (
     {"action": "minor_communication.delivery_resolved", "resource_type": "provider_client_request"},
+    # A request the server closed: for platform readers (the lead, 15 Dec 2026). Covers the rows already written.
+    {"action": "provider_visit_request.closed"},
+    {"action": "provider_service_menu.request_closed"},
 )
 
 

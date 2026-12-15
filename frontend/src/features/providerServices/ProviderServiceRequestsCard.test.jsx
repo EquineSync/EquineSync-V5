@@ -80,8 +80,9 @@ test("shows waiting requests first, in words, with the service as it was offered
   expect(rows[2]).toHaveTextContent("Declined");
   expect(rows[2]).toHaveTextContent("Your note: Booked out until January.");
   expect(within(rows[2]).queryByTestId("provider-service-request-accept-psr_3")).toBeNull();
-  expect(rows[3]).toHaveTextContent("Withdrawn");
+  expect(rows[3]).toHaveTextContent("No longer open");
   expect(within(rows[3]).queryByTestId("provider-service-request-answer-psr_4")).toBeNull();
+  expect(screen.getByTestId("provider-service-requests")).toHaveTextContent("Requests from horse owners, or a minor owner's guardian, for a service on your menu, or a custom request.");
   expect(screen.getByTestId("provider-service-requests")).toHaveTextContent("Accepting doesn't book a visit or charge anything.");
 });
 
@@ -118,18 +119,7 @@ test("a request decided or withdrawn meanwhile shows the server's words and what
   serve([request({ status: "withdrawn", revision: 2 })]);
   fireEvent.click(accept);
   expect(await screen.findByTestId("provider-service-request-notice-psr_1")).toHaveTextContent("This request has already been decided or withdrawn.");
-  await waitFor(() => expect(screen.getByTestId("provider-service-request-psr_1")).toHaveTextContent("Withdrawn"));
-});
-
-test("a request that closed before the provider answered says so, and can't be answered", async () => {
-  serve([request()]);
-  api.post.mockRejectedValue(refused(409, "This request has closed, so it can't be answered."));
-  render(<ProviderServiceRequestsCard />);
-  expect(await screen.findByTestId("provider-service-requests")).toHaveTextContent("Requests from horse owners, or a minor owner's guardian, for a service on your menu, or a custom request.");
-  serve([request({ status: "closed", revision: 2 })]);
-  fireEvent.click(screen.getByTestId("provider-service-request-accept-psr_1"));
-  expect(await screen.findByTestId("provider-service-request-notice-psr_1")).toHaveTextContent("This request has closed, so it can't be answered.");
-  await waitFor(() => expect(screen.getByTestId("provider-service-request-psr_1")).toHaveTextContent("Closed without an answer"));
+  await waitFor(() => expect(screen.getByTestId("provider-service-request-psr_1")).toHaveTextContent("No longer open"));
   expect(screen.queryByTestId("provider-service-request-answer-psr_1")).toBeNull();
 });
 

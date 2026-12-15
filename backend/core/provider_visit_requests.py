@@ -25,8 +25,8 @@ speaks for its horses (``closed``, below); nothing cancels it on expiry alone.
 asks as the owner side through a standing link granting ``GUARDIAN_VISIT_REQUEST_SCOPE``, for a ward known to be
 a minor. The row records ``requested_through`` ``guardian``. It stays theirs only while they still speak for every
 horse on it; once they don't (a link suspended, disputed, expired or restricted since, a horse moved, or the
-switch off), the provider finds it ``closed`` the next time they list or answer it (audited, and any unfinished
-planned visit cancelled). Closing is final: a guardian standing again asks again.
+switch off), it ends the next time the provider lists or answers it (stored as ``closed``, served as ``withdrawn``;
+audited, and any unfinished planned visit cancelled). Closing is final: a guardian standing again asks again.
 
 **A barn's request** (Care's grouped provider visits, FF-10; contract agreed by
 Providers, Care and the lead, 1 Nov 2026). A request made by the barn's
@@ -140,7 +140,8 @@ def _view(row: Dict[str, Any]) -> Dict[str, Any]:
     keys = ("id", "provider_user_id", "provider_name", "barn_id", "horse_ids", "horse_names", "category",
             "service", "preferred_timing", "respond_by", "note", "requested_by_name", "visit_id",
             "decision_reason", "decided_at", "created_at", "source")
-    return {**{k: row.get(k) for k in keys}, "status": status_of(row)}
+    status = status_of(row)   # one served status for a request that ended without an answer; the row keeps its own
+    return {**{k: row.get(k) for k in keys}, "status": WITHDRAWN if status == CLOSED else status}
 
 
 def _is_management(user: Dict[str, Any], barn_id: Any) -> bool:

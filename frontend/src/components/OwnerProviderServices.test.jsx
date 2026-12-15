@@ -93,11 +93,11 @@ test("says who can send one: an adult owner or co-owner, or a minor owner's guar
   expect(await screen.findByTestId("owner-provider-services")).toHaveTextContent("The horse's adult owner or co-owner can send one, and so can a minor owner's guardian.");
 });
 
-test("a request the server closed reads in words, with nothing left to withdraw", async () => {
-  mine = [request({ status: "closed", revision: 2 })];
+test("a request that ended without an answer says it is no longer open, with nothing left to withdraw", async () => {
+  mine = [request({ status: "withdrawn", revision: 2 })];
   show();
   const row = await screen.findByTestId("owner-provider-request-psr_1");
-  expect(row).toHaveTextContent("Closed without an answer");
+  expect(row).toHaveTextContent("No longer open");
   expect(within(row).queryByRole("button", { name: "Withdraw" })).toBeNull();
 });
 
@@ -304,7 +304,7 @@ test("a retry answered with the earlier request, withdrawn since from the list, 
   api.post.mockResolvedValueOnce({ data: withdrawn });
   fireEvent.click(screen.getByTestId("owner-provider-request-send"));
   await waitFor(() => expect(screen.getByTestId("owner-provider-request-notice")).toHaveTextContent(
-    "That request was already sent, and it is now withdrawn. Send it again to make a new request."));
+    "That request was already sent, and it is no longer open. Send it again to make a new request."));
   expect(toast.success).not.toHaveBeenCalledWith("Request sent. It doesn't book a visit or charge anything.");
   const first = api.post.mock.calls[0][1].operation_id;
   expect(api.post.mock.calls[2][1].operation_id).toBe(first);
@@ -387,7 +387,7 @@ test("lists this horse's requests in words; only a waiting one can be withdrawn,
   const withdraw = screen.getByTestId("owner-provider-request-withdraw-psr_1");
   mine = [request({ status: "withdrawn", revision: 2 })];
   act(() => { fireEvent.click(withdraw); expect(withdraw).toBeEnabled(); fireEvent.click(withdraw); });
-  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Withdrawn"));
+  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("No longer open"));
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post).toHaveBeenCalledWith(`${MINE}/psr_1/withdraw`, {}, mockConfig);
 });
