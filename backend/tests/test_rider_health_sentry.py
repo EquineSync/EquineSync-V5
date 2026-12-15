@@ -71,12 +71,12 @@ def test_a_failed_samples_request_sends_sentry_no_reading(monkeypatch):
 
     errors = [payload for kind, payload, _ in capture.items if kind == "event"]
     assert errors, "the failure must reach Sentry, or this test proves nothing"
-    event = next(e for e in errors if "database down" in repr(e.get("exception")))
+    event = next(e for e in errors if (e.get("exception") or {}).get("values", [{}])[-1].get("type") == "RuntimeError")
     frames = [f for v in event["exception"]["values"] for f in (v.get("stacktrace") or {}).get("frames") or []]
     assert any(f.get("module") == "core.rider_health" for f in frames), "the stack reaches add_samples"
     assert not [f.get("module") for f in frames if "vars" in f], "no frame of a rider-health request keeps variables"
     assert "/api/rider-health/sessions/" in event["request"]["url"]
-    assert event["request"]["data"] == "[Filtered]", "the body was attached, and filtered"
+    assert event["request"].get("data") in (None, "[Filtered]"), "no body: the SDK is told not to attach one"
     assert any(kind == "transaction" for kind, _, _ in capture.items), "the trace was sent too, and checked below"
     sent = "\n".join(text for _, _, text in capture.items)
     for value in (str(HEART), str(ENERGY)):
@@ -105,15 +105,16 @@ def test_a_rider_health_transaction_carries_no_body():
     assert monitoring._before_send_transaction(event, {})["request"]["data"] == "[Filtered]"
 
 
-def test_rider_health_frames_lose_variables_anywhere_and_other_requests_are_unchanged():
+def test_no_request_keeps_frame_variables_or_a_body():
     # Account deletion runs the purge outside any rider-health request.
     event = {"request": {"url": "https://api.example/api/account/delete", "data": {"reason": "moving"}},
              "exception": _frames("core.rider_health", "routes.rider_health", "core.other")}
     out = monitoring._before_send(event, {})
     kept = [f["module"] for f in out["exception"]["values"][0]["stacktrace"]["frames"] if "vars" in f]
-    assert kept == ["core.other"] and out["request"]["data"] == {"reason": "moving"}
-    # A path that only starts with the same letters is not a rider-health request.
+    assert kept == [] and out["request"]["data"] == "[Filtered]"
+    # A path on no list is held to the same rule.
     near = {"request": {"url": "https://api.example/api/rider-healthy", "data": {"x": 1}}, "exception": _frames("core.other")}
     out = monitoring._before_send(near, {})
-    assert out["request"]["data"] == {"x": 1} and "vars" in out["exception"]["values"][0]["stacktrace"]["frames"][0]
+    assert out["request"]["data"] == "[Filtered]"
+    assert out["exception"]["values"][0]["stacktrace"]["frames"] == [{"module": "core.other"}]
     assert {"core.rider_health", "routes.rider_health"} <= set(monitoring._NO_LOCALS_MODULES)

@@ -22,7 +22,8 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from core import audit
 from core.audit_route import AuditedRoute, remember_user
 
 from core.recurring_revenue import (  # P01-F
@@ -31,6 +32,7 @@ from core.recurring_revenue import (  # P01-F
 )
 from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 from core import platform_authority
+from core.admin_action_claims import PROOF_FIELD as _ACTION_PROOFS  # internal; on no answer
 from core.permissions import require_platform_role
 
 # Statuses that imply revenue-committed subscriptions (committed MRR).
@@ -173,7 +175,7 @@ _PLATFORM_BILLING_READ = ("super_admin", "platform_admin", "billing_admin", "sup
 
 
 def build_router(*, db, get_current_user):
-    # G1e: the route class writes the access row of the reads core/audit_policy classifies (six
+    # G1e: the route class writes the access row of the reads core/audit_policy classifies (the
     # fail-closed reads and the routine overview); it needs the user on request.state.
     get_current_user = remember_user(get_current_user)
     # FF-42-R001 H1: the barn-role gate stands in front of these routes only while
@@ -396,7 +398,7 @@ def build_router(*, db, get_current_user):
             ]
         }
         events = await db.billing_events.find(
-            events_filter, {"_id": 0},
+            events_filter, {"_id": 0, _ACTION_PROOFS: 0},
         ).sort([("created_at", -1)]).limit(10).to_list(length=10)
 
         # Last 10 email log rows.
@@ -425,7 +427,7 @@ def build_router(*, db, get_current_user):
         rows = await db.billing_events.find(
             {"processing_status": {"$in": list(RETRY_STATUSES)},
              "updated_at": {"$lt": threshold_iso}},
-            {"_id": 0},
+            {"_id": 0, _ACTION_PROOFS: 0},
         ).sort([("updated_at", 1)]).limit(100).to_list(length=100)
         return {"threshold_minutes": threshold, "items": rows}
 
@@ -444,10 +446,15 @@ def build_router(*, db, get_current_user):
     # F. Barn list (id and name only)
     # =====================================================================
     @router.get("/admin/barns")
-    async def list_barns(q: Optional[str] = Query(None, max_length=SEARCH_MAX_LEN),
+    async def list_barns(request: Request, q: Optional[str] = Query(None, max_length=SEARCH_MAX_LEN),
                          user=Depends(get_current_user)):
         """Tiny admin-only barn list (it fed the retired 'Grant facility access'
-        picker). Read-only; returns up to 200 barns with id+name only. No PII.
+        picker). Read-only; returns up to 200 barns with id+name only.
+
+        A fail-closed read (G1f): the route class stores the access row before the
+        names leave, or answers 503. The row written here adds how many were
+        returned and whether a search was used, never a name, an id or the search
+        text; it is fail-open, and filed with the platform as the access row is.
         """
         require_platform_role(user, *platform_authority.roles("GET /api/admin/barns", _PLATFORM_BILLING_READ))  # FF-42-R001 H1
         flt: Dict[str, Any] = {}
@@ -460,6 +467,13 @@ def build_router(*, db, get_current_user):
         rows = await db.barns.find(
             flt, {"_id": 0, "id": 1, "name": 1},
         ).sort([("name", 1)]).limit(200).to_list(length=200)
+        await audit.record(
+            action="admin.portal.read.barns", user=user, request=request,
+            barn_id=audit.PLATFORM_AUDIT_BARN_ID,
+            resource_type="admin_portal", resource_id="barns",
+            outcome="success", status_code=200,
+            metadata={"count": len(rows), "searched": safe_q is not None},
+        )
         return {"items": rows}
 
     return router

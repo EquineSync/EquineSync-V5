@@ -202,6 +202,9 @@ test("a change whose date has passed can't be approved, but can be declined", as
   expect(screen.getByText("This change can no longer be approved: its date has passed. You can decline it; your signed "
     + "agreement stands.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Approve the change" })).not.toBeInTheDocument();
+  // Only the note and Decline: nothing says when it would take effect, or what approving does.
+  expect(screen.queryByText(/It would take effect/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Approving doesn't change your agreement yet/)).not.toBeInTheDocument();
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Decline the change" })); });
   expect(api.post).toHaveBeenCalledWith(`${URL}/2/decision`, { accept: false, terms_hash: "h".repeat(64) });
   expect(screen.getByText("You declined this change. Your signed agreement stays as it is.")).toBeInTheDocument();
@@ -303,4 +306,28 @@ test("when the list names another change while the first read is pending, the ne
   await act(async () => { first({ data: PROPOSAL }); });
   expect(screen.getByText("The newer change.")).toBeInTheDocument();
   expect(screen.queryByText("Board moves from the 1st to the 5th of each month.")).not.toBeInTheDocument();
+});
+
+test("an approval refused because the date passed meanwhile says so in its own words", async () => {
+  api.get.mockResolvedValueOnce({ data: PROPOSAL }).mockResolvedValue({ data: { ...PROPOSAL, approvable: false } });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "This proposal's effective date has passed; propose it again with a new date." } } });
+  render(<AmendmentDecision doc={doc} onDecided={jest.fn()} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve the change" })); });
+  expect(screen.getByRole("alert")).toHaveTextContent("This change can no longer be approved: its date has passed.");
+  expect(screen.getByRole("alert")).not.toHaveTextContent(/propose it again/);
+  expect(screen.queryByRole("button", { name: "Approve the change" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Decline the change" })).toBeInTheDocument();
+});
+
+test("when a kept outcome gives way, focus moves to the card's review", async () => {
+  api.post.mockResolvedValue({ data: { accepted: false } });
+  api.get.mockResolvedValue({ data: PROPOSAL });
+  const { rerender } = render(<AmendmentDecision doc={doc} onDecided={jest.fn()} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  screen.getByRole("button", { name: "Decline the change" }).focus();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Decline the change" })); });
+  expect(screen.getByText(/You declined this change/)).toHaveFocus();
+  await act(async () => { rerender(<AmendmentDecision doc={{ ...doc, amendment_waiting: { number: 3 } }} onDecided={jest.fn()} />); });
+  expect(screen.getByRole("button", { name: OPEN })).toHaveFocus();
 });

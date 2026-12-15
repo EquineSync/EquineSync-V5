@@ -9,11 +9,14 @@ behaviours and requires every classification to be explicit:
   FAIL_CLOSED_READ: the portal reads that return per-customer rows or the
   audit trail, the admin editor sources, billing and retention reads, and the
   admin editor-command receipts. The G1e ruling (14 Dec 2026) adds six admin
-  billing reads main added after that table. ``core/audit_route.AuditedRoute``
+  billing reads main added after that table, and the G1f ruling (15 Dec 2026)
+  the barn list by name. ``core/audit_route.AuditedRoute``
   writes their acknowledged access row (``GENERIC_ACCESS_ROWS`` below).
 * **FAIL_CLOSED_ACTIONS** — explicitly identified money, messaging and
   critical actions: an intent row must be acknowledged before the action
   starts; an outcome row is linked by ``action_id`` (``audit.required_action``).
+  The D-08a actions (``_D08A_ACTION_SUBTYPE``) join it one change at a time, each
+  also under a durable identity (``core/admin_action_claims.py``).
 * **ROUTINE_READS** — the only routes allowed to fail open. Each one was
   checked against its real payload: aggregates, platform configuration, the
   operator's own identity, or the platform staff list; no per-customer record
@@ -126,7 +129,13 @@ _G1E_FAIL_CLOSED_READS = frozenset({
     ("GET", "/api/admin/billing/free-periods"),
     ("GET", "/api/admin/billing/free-periods/{subscription_id}"),
 })
-GENERIC_ACCESS_ROWS = _D08A_FAIL_CLOSED_READS | _G1E_FAIL_CLOSED_READS
+# G1f (approved 15 Dec 2026): the barn list by name returns the ids and names of customers' barns, so
+# it is a fail-closed read as the portal's facilities list is. It names no record; its handler writes a
+# second, fail-open row with the number returned, as that list's does.
+_G1F_FAIL_CLOSED_READS = frozenset({
+    ("GET", "/api/admin/barns"),
+})
+GENERIC_ACCESS_ROWS = _D08A_FAIL_CLOSED_READS | _G1E_FAIL_CLOSED_READS | _G1F_FAIL_CLOSED_READS
 
 # D-08a routine reads: static or default configuration with no customer record.
 # AuditedRoute writes the same access row for them fail-open (G1c): a lost row is
@@ -186,9 +195,20 @@ _CRITICAL = {
     ("POST", "/api/admin/billing/free-periods/{subscription_id}/end-date"),
     ("POST", "/api/admin/billing/free-periods/{subscription_id}/end"),
 }
-FAIL_CLOSED_ACTIONS = frozenset(_MONEY | _MESSAGING | _CRITICAL)
-ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in _MESSAGING},
-                **{p: "critical" for p in _CRITICAL}}
+_P01E_FAIL_CLOSED_ACTIONS = frozenset(_MONEY | _MESSAGING | _CRITICAL)
+_P01E_ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in _MESSAGING},
+                      **{p: "critical" for p in _CRITICAL}}
+
+# D-08a fail-closed actions, by the approved table's action subtype: an intent row is
+# acknowledged before the mutation, the outcome is linked by action_id, and a retry under
+# the same key never repeats the effect (core/admin_action_claims.py). A route joins this
+# table in the change that puts its handler behind the runner; until then it stays in
+# UNRESOLVED below.
+_D08A_ACTION_SUBTYPE = {
+    ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"): "administrative_mutation",
+}
+FAIL_CLOSED_ACTIONS = _P01E_FAIL_CLOSED_ACTIONS | frozenset(_D08A_ACTION_SUBTYPE)
+ACTION_CLASS = {**_P01E_ACTION_CLASS, **_D08A_ACTION_SUBTYPE}
 
 ROUTINE_READS = frozenset({
     ("GET", "/api/admin/portal/me"),
@@ -223,7 +243,6 @@ UNRESOLVED = frozenset({
     # outside the portal: reads F-06-5 names, and mutations that are neither money, messaging nor critical
     ("POST", "/api/admin/billing/payouts/backfill"),
     ("POST", "/api/admin/billing/resync"),
-    ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"),
     ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"),
     ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"),
     ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"),

@@ -610,7 +610,7 @@ def test_monitoring_drops_frame_variables_for_inbox_and_http_client_frames():
     out = _before_send(event, {})
     for section in ("exception", "threads"):
         kept = [f["module"] for f in out[section]["values"][0]["stacktrace"]["frames"] if "vars" in f]
-        assert kept == ["core.other"]
+        assert kept == []          # core.other too: no frame keeps its variables
     assert "rt-1" not in repr(inbox.config({**ENV}))
 
 
@@ -687,7 +687,7 @@ def test_monitoring_strips_google_queries_from_breadcrumbs_spans_and_events():
     assert crumb["data"] == {"url": url.split("?")[0], "http.query": "[Filtered]"}
     txn = _before_send_transaction({"spans": [{"data": {"url": url, "http.query": "q=x"}},
                                               {"data": {"url": "https://api.stripe.com/v1/x?a=1", "http.query": "a=1"}}]}, {})
-    assert txn["spans"][0]["data"]["http.query"] == "[Filtered]" and txn["spans"][1]["data"]["http.query"] == "a=1"
+    assert txn["spans"][0]["data"]["http.query"] == "[Filtered]" and txn["spans"][1]["data"]["http.query"] == "[Filtered]"
     event = _before_send({"breadcrumbs": {"values": [{"data": {"url": url, "http.query": "q=x"}}]}}, {})
     assert "vet" not in json.dumps(event)
 

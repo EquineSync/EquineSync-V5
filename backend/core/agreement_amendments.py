@@ -21,18 +21,22 @@ agreed version 1, and each proposal is a later version, so the founder's QR-103 
 
 PR A covers an adult's agreement. A minor's is refused: making its new request passes the guardian checks of the
 request create route, which this module does not repeat. A fixed-term boarding or lease agreement is refused too (its
-draft would not carry the term), and so is a proposal by the agreement's own signer: another manager proposes. The routes answer 404 unless both this switch and signature
-sending are on (routes/agreement_amendments.py), since an amendment takes effect only through a signed request; then
-nothing is sent or written.
+draft would not carry the term), and so is a proposal by the agreement's own signer: another manager proposes. So is
+one the signer couldn't approve: My Documents opens only for an owner, parent or rider of the request's barn with a
+current account (signer_can_open; the lead's review of #2002). The routes answer 404 unless both this switch and
+signature sending are on (routes/agreement_amendments.py), since an amendment takes effect only through a signed
+request; then nothing is sent or written.
 """
 from __future__ import annotations
 
 import asyncio
 import difflib
+import hashlib
 import os
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 import logging
 
@@ -150,9 +154,42 @@ def utc_today() -> str:
     return al._today(None)
 
 
+SIGNER_CANT_OPEN = ("The signer can't open My Documents in this barn, so they couldn't approve a change there. "
+                    "Send a new agreement instead.")
+SIGNER_NOT_CHECKED = ("Whether the signer can open My Documents in this barn can't be checked just now, so a change "
+                      "can't be proposed. Try again shortly.")
+
+
+async def signer_can_open(db, request: Dict[str, Any]) -> bool:
+    """Whether the signer can open My Documents in the request's barn now, where a change waits for them: a current
+    account whose role there (home or an active membership, as the barn switcher reads it) is one My Documents opens
+    for (the lead's review of #2002). A read that fails raises, never answering "not a member"."""
+    from core.acknowledgement_receipts import _role_here   # the reader check acknowledgement offers use
+    from routes.document_signatures import OWNER_DOCUMENT_ROLES   # the roles My Documents opens for
+    return await _role_here(db, request) in OWNER_DOCUMENT_ROLES
+
+
+async def signer_can_still_open(db, request: Dict[str, Any]) -> Optional[bool]:
+    """For the staff read of a change waiting for the signer: signer_can_open, or None when that read failed."""
+    try:
+        return await signer_can_open(db, request)
+    except PyMongoError as error:
+        logger.warning("agreement amendment: whether the signer of request %s can still open My Documents wasn't read "
+                       "(%s)", request.get("id"), type(error).__name__)
+        return None
+
+
 async def _may_propose(db, request: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
     """What refuses a proposal before its text, date and the record's own state are looked at; the signed text."""
     signed = _require_amendable(request)
+    try:
+        can_open = await signer_can_open(db, request)
+    except PyMongoError as error:
+        logger.warning("agreement amendment: whether the signer of request %s can open My Documents wasn't read "
+                       "(%s); no change is proposed", request.get("id"), type(error).__name__)
+        raise HTTPException(503, SIGNER_NOT_CHECKED)
+    if not can_open:
+        raise HTTPException(422, SIGNER_CANT_OPEN)
     if user.get("id") == request.get("subject_user_id"):
         raise HTTPException(409, "You signed this agreement, so another manager proposes its changes.")
     if await _needs_guardian_today(db, request):
@@ -167,7 +204,9 @@ async def proposal_refusal(db, request: Dict[str, Any], user: Dict[str, Any]) ->
         await _may_propose(db, request, user)
     except HTTPException as refused:
         return str(refused.detail)
-    except PyMongoError:   # the signer's age couldn't be read: no Propose, said plainly, rather than a failed read
+    except PyMongoError as error:   # the signer's age couldn't be read: no Propose, said plainly, not a failed read
+        logger.warning("agreement amendment: the minor lookup for request %s failed (%s); Propose is withheld",
+                       request.get("id"), type(error).__name__)
         return ("Whether the signer is a minor can't be checked just now, so a change can't be proposed. "
                 "Try again shortly.")
     return None
@@ -359,24 +398,78 @@ async def _settle_after_void(db, request: Dict[str, Any]) -> Dict[str, Any]:
     return await record_for(db, request)
 
 
+NOTICE_EVENT = "document_request.amendment_proposed"
+
+
+def _notice_id(request: Dict[str, Any], number: int) -> str:
+    """One notice per request, change and signer: a retry or a second save never tells them twice."""
+    key = f"{request['id']}|amendment_proposed|{number}|{request.get('subject_user_id') or ''}"
+    return "ntf_" + hashlib.sha256(key.encode()).hexdigest()[:32]
+
+
+async def tell_signer(db, *, request: Dict[str, Any], number: int) -> bool:
+    """The signer hears of a proposed change in the app (the bell only; never email, SMS or push), naming the agreement
+    and the barn (lead's condition on #2000). The link opens that document on My Documents; the bell switches to the
+    row's barn first (NotificationsBell). Minors' routing is core/in_app_notices' own. False when it couldn't be written
+    or reached nobody (in_app_notices.outcome): the proposal stands either way, and the staff read says so."""
+    from core import in_app_notices
+    now = _now()
+    try:
+        from core.tenancy import find_barn_doc   # the barn's one record, also before its profile is migrated
+        barn = await find_barn_doc(db, request["barn_id"], {"_id": 0, "name": 1}) or {}
+        agreement = str(request.get("display_name") or "Your agreement")
+        where = str(barn.get("name") or "").strip()
+        title = f"{agreement} at {where}: a change is proposed" if where else f"{agreement}: a change is proposed"
+        notice_id = _notice_id(request, number)
+        written = await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
+            "id": notice_id, "user_id": str(request["subject_user_id"]), "event_id": request["id"],
+            "event_type": NOTICE_EVENT, "category": "account", "title": title[:200],
+            "summary": ("Read what changes in My Documents, then approve or decline it there. Nothing changes until "
+                        "you sign the updated agreement."),
+            "link": f"/owner-documents?document={quote(str(request['id']), safe='')}", "barn_id": request["barn_id"],
+            "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}},
+            upsert=True)
+    except Exception as failure:  # noqa: BLE001 - the proposal stands; the staff read says the signer wasn't told
+        logger.warning("agreement amendment: the notice for request %s change %s wasn't written (%s)",
+                       request.get("id"), number, type(failure).__name__)
+        return False
+    return in_app_notices.outcome(written) is None
+
+
+async def signer_told(db, *, request: Dict[str, Any], number: int) -> bool:
+    """Whether the signer's notice of this change is on record (written by tell_signer under its fixed id)."""
+    return bool(await db.notifications.find_one({"id": _notice_id(request, number)}, {"_id": 1}))
+
+
+TEXT_NOT_CURRENT = "text_not_current"
+
+
+def _text_refused(status: int, message: str) -> HTTPException:
+    """A refusal about the stored text proposed: its code tells the staff screen to read the stored texts again."""
+    return HTTPException(status, {"code": TEXT_NOT_CURRENT, "message": message})
+
+
 async def propose(db, *, request: Dict[str, Any], user: Dict[str, Any], text_version_id: str, text_sha256: str,
                   effective_from: Any, effects: Any, today: Optional[str] = None) -> Dict[str, Any]:
     signed = await _may_propose(db, request, user)
-    row = await _text(db, request["barn_id"], str(text_version_id or ""))
+    try:
+        row = await texts.get(db, barn_id=request["barn_id"], version_id=str(text_version_id or ""))
+    except texts.AgreementTextError as error:   # a stored text failing its own check is about the text too
+        raise _text_refused(409, error.message)
     if not row or row.get("template_id") != request.get("template_id"):
-        raise HTTPException(404, "That stored text of this agreement was not found.")
+        raise _text_refused(404, "That stored text of this agreement was not found.")
     if row.get("sha256") != text_sha256:
-        raise HTTPException(409, "That is not the text you reviewed. Reload it and propose again.")
+        raise _text_refused(409, "That is not the text you reviewed. Reload it and propose again.")
     if row["version"] <= signed["version"]:
-        raise HTTPException(409, f"This agreement was signed on version {signed['version']}. Propose a newer text.")
+        raise _text_refused(409, f"This agreement was signed on version {signed['version']}. Propose a newer text.")
     # Send takes only the newest stored text (routes/docusign_sending.py), so a proposal names it: an older one's draft
     # could never be sent.
     try:
         newest = await texts.latest(db, barn_id=request["barn_id"], template_id=request["template_id"])
     except texts.AgreementTextError as error:
-        raise HTTPException(409, error.message)
+        raise _text_refused(409, error.message)
     if not newest or newest["id"] != row["id"]:
-        raise HTTPException(409, f"The newest stored text of this agreement is version "
+        raise _text_refused(409, f"The newest stored text of this agreement is version "
                                  f"{(newest or {}).get('version')}. Propose that one.")
     await _ensure_indexes(db)
     record = await record_for(db, request)

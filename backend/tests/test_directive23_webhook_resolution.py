@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from routes.admin_billing_actions import build_router as build_admin_billing_actions_router
 from routes.subscriptions_webhook_handlers import process_event
 from tests.test_stripe_test_mode_activation_proof import _Collection, _FakeDB
+from audit_test_support import fake_audit_store  # noqa: E402
 from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 
@@ -237,19 +238,25 @@ def test_generic_resync_needs_platform_billing_authority(monkeypatch):
     assert client.post("/api/admin/billing/resync", json={"kind": "invoice", "stripe_id": "in_x"}).status_code == 403
 
 
-def test_operator_note_on_a_webhook_event_row_is_stored_and_audited():
+def test_operator_note_on_a_webhook_event_row_is_stored_and_audited(monkeypatch):
+    store = fake_audit_store(monkeypatch)
     db = _FakeDB()
     oid = ObjectId()
     db.billing_events.rows.append({"_id": oid, "id": "evt_aug", "stripe_event_id": "evt_aug", "event_type": "invoice.voided",
                                    "processing_status": "unknown_event", "retry_count": 0})
     client = _admin_client(db, {"id": "founder-1", "role": "admin", "platform_role": "super_admin", "_privileged_session": proven_verdict(), "email": "f@x"})
     ref = f"ae_{oid}"
-    r = client.post(f"/api/admin/billing/webhook-events/{ref}/note", json={"note": "19 Aug: unknown event type at the time; no action."})
+    r = client.post(f"/api/admin/billing/webhook-events/{ref}/note", json={"note": "19 Aug: unknown event type at the time; no action."},
+                    headers={"Idempotency-Key": "note-19-aug"})
     assert r.status_code == 200, r.text
+    assert [a["action"] for a in store.rows] == ["admin.billing.webhook_event_note.intent", "admin.billing.webhook_event_note"]
     row = db.billing_events.rows[0]
     assert row["operator_note"].startswith("19 Aug") and row["operator_note_at"] and row["operator_note_by"] == "founder-1"
     assert row["processing_status"] == "unknown_event"  # annotated, never cleared
     assert client.post(f"/api/admin/billing/webhook-events/{ref}/note", json={"note": ""}).status_code == 422
     assert client.post("/api/admin/billing/webhook-events/ae_nothex/note", json={"note": "x"}).status_code == 404
+    gone = client.post(f"/api/admin/billing/webhook-events/ae_{ObjectId()}/note", json={"note": "x"},
+                       headers={"Idempotency-Key": "note-no-event"})
+    assert gone.status_code == 404, gone.text
     denied = _admin_client(db, {"id": "mgr-1", "role": "barn_manager", "email": "m@x"})
     assert denied.post(f"/api/admin/billing/webhook-events/{ref}/note", json={"note": "x"}).status_code == 403

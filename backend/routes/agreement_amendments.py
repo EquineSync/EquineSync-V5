@@ -68,10 +68,17 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
         # form compares the newest stored text with it.
         signed = amendments.signed_text(doc) or {}
         # Whether the checks that don't depend on the text would refuse a proposal, and why: Propose is offered only
-        # where those pass (the text, newest-version and version-count checks still run when one is made). The
+        # where those pass. A proposal still runs the rest: the text, newest-version and version-count checks, its
+        # date, one proposal pending at a time, none while an approval waits to be signed, and the stale check. The
         # form's earliest date is the server's day, which the date is checked against.
         refusal = await amendments.proposal_refusal(database, doc, user)
-        return {"request_id": doc["id"], **amendments.view(record), "signed_text_version": signed.get("version"),
+        shown = amendments.view(record)
+        if shown["pending"]:   # whether the signer was told of the change waiting for them (tell_signer)
+            number = shown["pending"]["number"]
+            shown["pending"]["signer_told"] = await amendments.signer_told(database, request=doc, number=number)
+            # and whether they can still open it in My Documents (None when that read failed: the panel says nothing)
+            shown["pending"]["signer_can_open"] = await amendments.signer_can_still_open(database, doc)
+        return {"request_id": doc["id"], **shown, "signed_text_version": signed.get("version"),
                 "may_propose": refusal is None, "cannot_propose_because": refusal, "today": amendments.utc_today()}
 
     @router.post("/document-signatures/requests/{request_id}/amendments")
@@ -85,6 +92,8 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
         # what the record shows next.
         await note("agreement_amendment.proposed", user, request, doc, agreement_id=record["id"],
                    number=committed["number"], effective_from=committed["effective_from"])
+        # The signer hears of it in the app; the proposal stands whether or not the notice could be written.
+        await amendments.tell_signer(database, request=doc, number=committed["number"])
         return {"request_id": doc["id"], **amendments.view(record),
                 "proposed": {"number": committed["number"], "effective_from": committed["effective_from"],
                              "terms_hash": committed["terms_hash"]}}
