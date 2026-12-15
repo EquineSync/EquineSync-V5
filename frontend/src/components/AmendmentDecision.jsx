@@ -14,6 +14,7 @@ const OUTCOME = {
   gone: "This change is no longer waiting for your decision.",
 };
 const REPLACED = "The change you were deciding on was replaced. The newest proposed change is shown below.";
+const PAST_DATE = "This change can no longer be approved: its date has passed.";
 
 export default function AmendmentDecision({ doc, onDecided }) {
   const [open, setOpen] = useState(false);
@@ -26,6 +27,8 @@ export default function AmendmentDecision({ doc, onDecided }) {
   const [outcome, setOutcome] = useState(null);
   const root = useRef(null);
   const outcomeRef = useRef(null);
+  const review = useRef(null);
+  const [focusReview, setFocusReview] = useState(false);
   const latestRead = useRef(0);
   const regionId = useId();
   const url = `/owner-portal/documents/${encodeURIComponent(doc?.id)}/amendment`;
@@ -63,6 +66,8 @@ export default function AmendmentDecision({ doc, onDecided }) {
     const { open: isOpen, number, outcomeNumber } = shown.current;
     if (!waitingNumber) return;
     if (outcomeNumber && waitingNumber !== outcomeNumber) {
+      // Focus on the outcome moves to the card's review once it gives way.
+      if (document.activeElement && document.activeElement === outcomeRef.current) setFocusReview(true);
       setOutcome(null);
       setOpen(false);
       setChange(null);
@@ -77,6 +82,12 @@ export default function AmendmentDecision({ doc, onDecided }) {
     if (outcome && (!active || active === document.body || root.current?.contains(active))) outcomeRef.current?.focus();
   }, [outcome]);
 
+  useEffect(() => {
+    if (focusReview && !outcome && review.current) {
+      review.current.focus();
+      setFocusReview(false);
+    }
+  }, [focusReview, outcome]);
   if (!doc?.amendment_waiting && !outcome) return null;
 
   const toggle = async () => {
@@ -103,6 +114,8 @@ export default function AmendmentDecision({ doc, onDecided }) {
       const got = await read();
       if (got?.failed?.response?.status === 404) setOutcome({ kind: "gone", number: deciding.number });
       else if (got?.data && got.data.number !== deciding.number) setError(REPLACED);
+      // Its date passed meanwhile: said in the signer's words, not the server's "propose it again".
+      else if (accept && got?.data?.approvable === false) setError(PAST_DATE);
       else setError(message);
       setBusy(false);
       await onDecided?.();
@@ -128,7 +141,7 @@ export default function AmendmentDecision({ doc, onDecided }) {
 
   return (
     <div ref={root} className="mt-3 space-y-2">
-      <button type="button" onClick={toggle} aria-expanded={open} aria-controls={regionId}
+      <button type="button" ref={review} data-amendment-review onClick={toggle} aria-expanded={open} aria-controls={regionId}
         aria-label={`${open ? "Hide the proposed change" : "Review the proposed change"}: ${doc.display_name || "Document"}`}
         className="btn-secondary text-[12px] py-2 px-4 min-h-11">
         {open ? "Hide the proposed change" : "Review the proposed change"}
@@ -141,9 +154,11 @@ export default function AmendmentDecision({ doc, onDecided }) {
             <>
               <p className="font-medium text-equine-ink">A change to this agreement is proposed</p>
               <p className="text-[13px] text-equine-ink break-words">{change.effects}</p>
-              <p className="text-[12.5px] text-equine-ink">
-                {`It would take effect ${fmtDate(change.effective_from)}, or the day you sign the updated agreement if that's later.`}
-              </p>
+              {change.approvable !== false && (
+                <p className="text-[12.5px] text-equine-ink">
+                  {`It would take effect ${fmtDate(change.effective_from)}, or the day you sign the updated agreement if that's later.`}
+                </p>
+              )}
               {Array.isArray(change.changed_lines) ? (
                 <ul aria-label="Lines that change" className="space-y-1">
                   {change.changed_lines.map((line, index) => (
@@ -164,12 +179,12 @@ export default function AmendmentDecision({ doc, onDecided }) {
                 <summary className="cursor-pointer text-[12.5px] text-equine-ink min-h-11">The proposed text (version {change.after?.version})</summary>
                 <pre className="whitespace-pre-wrap text-[12.5px] text-equine-ink">{change.after?.text}</pre>
               </details>
-              <p className="text-[12.5px] text-equine-ink">
+              {change.approvable !== false && <p className="text-[12.5px] text-equine-ink">
                 {"Approving doesn't change your agreement yet. Nothing changes until you sign the updated agreement. "}
                 {change.signing_live
                   ? "The barn will send you the updated agreement to sign by email."
                   : "Signing isn't set up here yet: the barn will tell you how it will be signed."}
-              </p>
+              </p>}
               {change.approvable === false && (
                 // An approval is refused once its date has passed (the read's approvable); a decline is still taken.
                 <p className="text-[12.5px] text-equine-ink">

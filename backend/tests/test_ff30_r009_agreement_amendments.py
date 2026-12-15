@@ -937,13 +937,30 @@ def test_the_sandbox_route_never_sends_an_amendments_draft(amend, monkeypatch):
     amend(scenario)
 
 
-def test_a_manager_who_signed_the_agreement_does_not_propose_its_amendment(amend):
+def test_a_signer_now_managing_the_barn_cant_open_my_documents_so_no_change_is_proposed(amend):
+    # The lead's review of #2002 (7725388228): My Documents opens only for an owner, parent or rider, so a signer who
+    # now manages the barn couldn't approve a change there. Refused before "another manager proposes", by anyone.
     async def scenario(db, as_):
         await db.users.update_one({"id": "owner"}, {"$set": {"role": "barn_manager"}})
-        r = await propose(as_, db, who="owner")
-        assert r.status_code == 409 and "another manager" in r.text, r.text
+        for who in ("owner", "mgr"):
+            r = await propose(as_, db, who=who)
+            assert r.status_code == 422 and r.json()["detail"] == SIGNER_CANT_OPEN, r.text
         assert await db["agreement_amendments"].count_documents({}) == 0
-        assert (await propose(as_, db)).status_code == 200   # another manager does
+        assert await db.notifications.count_documents({}) == 0
+    amend(scenario)
+
+
+def test_the_signer_never_proposes_their_own_change(amend):
+    # Behind the routes, the signer's own role decides first (above); the check that the signer doesn't propose their
+    # own change still stands for one who can open My Documents.
+    from core import agreement_amendments as amendments
+
+    async def scenario(db, as_):
+        doc = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        signer = await db.users.find_one({"id": "owner"}, {"_id": 0})
+        assert await amendments.proposal_refusal(db, doc, signer) == (
+            "You signed this agreement, so another manager proposes its changes.")
+        assert await amendments.proposal_refusal(db, doc, MANAGER) is None
     amend(scenario)
 
 
@@ -1058,7 +1075,7 @@ STAFF = "/api/document-signatures/requests/req-1/amendments"
     ("lease", "fixed boarding term or a lease"),
     ("no-recorded-text", "no record of the text it was signed with"),
     ("signer-now-a-minor", "A minor's agreement can't be amended"),
-    ("the-signer-as-manager", "another manager proposes"),
+    ("the-signer-as-manager", "can't open My Documents in this barn"),   # before "another manager proposes" (#2002)
 ])
 def test_the_staff_read_says_whether_a_change_may_be_proposed_and_why_not(amend, case, said):
     # The screen offers Propose only where the server would take it, and says why not in the server's own words.
@@ -1132,4 +1149,289 @@ def test_the_staff_read_says_plainly_when_the_minor_check_cant_run(amend, monkey
         assert shown.json()["may_propose"] is False
         assert shown.json()["cannot_propose_because"] == ("Whether the signer is a minor can't be checked just now, "
                                                           "so a change can't be proposed. Try again shortly.")
+    amend(scenario)
+
+
+
+# --- PR C1: the lead's list after #2001 (comment 7722590379) -------------------------------------------------------------
+
+def test_a_proposal_past_its_date_can_still_be_declined(amend):
+    # agreement_lifecycle.decide refuses only an approval past the date; the card's Decline rests on that.
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
+        await db["agreement_amendments"].update_one({"versions.number": 2}, {"$set": {"versions.$.effective_from": yesterday}})
+        owner = await as_("owner")
+        shown = (await owner.get(SIGNER)).json()
+        declined = await owner.post(f"{SIGNER}/2/decision", json={"accept": False, "terms_hash": shown["terms_hash"]})
+        assert declined.status_code == 200, declined.text
+        rows = (await (await as_("mgr")).get(STAFF)).json()["versions"]
+        assert rows[1]["status"] == "declined"
+    amend(scenario)
+
+
+@pytest.mark.parametrize("case", ["older-text", "changed-text", "unknown-text"])
+def test_a_refusal_about_the_text_says_so_by_its_code(amend, case):
+    # The screen reads the stored texts again only for these (frontend AgreementAmendments).
+    async def scenario(db, as_):
+        v1 = await db[texts.COLLECTION].find_one({"template_id": "tpl-1", "version": 1}, {"_id": 0})
+        over = {"older-text": {"text_version_id": v1["id"], "text_sha256": v1["sha256"]},
+                "changed-text": {"text_sha256": "0" * 64},
+                "unknown-text": {"text_version_id": "txt-missing"}}[case]
+        refused = await propose(as_, db, **over)
+        assert refused.status_code in (404, 409), refused.text
+        assert refused.json()["detail"]["code"] == "text_not_current"
+        assert refused.json()["detail"]["message"]
+    amend(scenario)
+
+
+def test_a_refusal_not_about_the_text_carries_no_text_code(amend):
+    async def scenario(db, as_):
+        yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
+        refused = await propose(as_, db, effective_from=yesterday)
+        assert refused.status_code in (409, 422), refused.text
+        detail = refused.json()["detail"]
+        assert not (isinstance(detail, dict) and detail.get("code") == "text_not_current")
+    amend(scenario)
+
+
+def test_a_minor_lookup_error_is_logged_and_a_proposal_still_fails_closed(amend, monkeypatch, caplog):
+    import logging
+    import core.minor_communication as minors
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    async def unreachable(*args, **kwargs):
+        raise ServerSelectionTimeoutError("no server")
+
+    async def scenario(db, as_):
+        monkeypatch.setattr(minors, "account_minor_status", unreachable)
+        with caplog.at_level(logging.WARNING, logger="core.agreement_amendments"):
+            assert (await (await as_("mgr")).get(STAFF)).status_code == 200
+        assert any(r.levelno == logging.WARNING and "minor" in r.getMessage() for r in caplog.records)
+        with pytest.raises(ServerSelectionTimeoutError):
+            await propose(as_, db)
+        assert await db["agreement_amendments"].count_documents({}) == 0
+    amend(scenario)
+
+
+
+# --- PR C1: the signer is told in the app (lead's condition on #2000, comment 7721030088) -------------------------------
+
+def test_a_proposal_tells_the_signer_in_the_app_once_with_the_barn_and_the_agreement(amend):
+    async def scenario(db, as_):
+        await db.barns.update_one({"id": BARN}, {"$set": {"id": BARN, "name": "Willow Creek"}}, upsert=True)
+        assert (await propose(as_, db)).status_code == 200
+        rows = await db.notifications.find({"user_id": "owner"}, {"_id": 0}).to_list(None)
+        assert len(rows) == 1
+        notice = rows[0]
+        assert notice["event_type"] == "document_request.amendment_proposed"
+        assert notice["barn_id"] == BARN and notice["event_id"] == "req-1" and notice["read_at"] is None
+        assert notice["link"] == "/owner-documents?document=req-1"
+        assert "Willow Creek" in notice["title"] and "Boarding agreement" in notice["title"]
+        assert (await (await as_("mgr")).get(STAFF)).json()["pending"]["signer_told"] is True
+        # A second change is its own notice; the same change is never told twice.
+        assert (await (await as_("mgr")).post(f"{STAFF}/2/withdraw")).status_code == 200
+        assert (await propose(as_, db)).status_code == 200
+        assert await db.notifications.count_documents({"user_id": "owner"}) == 2
+    amend(scenario)
+
+
+def test_a_notice_that_cant_be_written_leaves_the_proposal_standing_and_says_so(amend, monkeypatch):
+    from core import in_app_notices
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("notifications unavailable")
+
+    async def scenario(db, as_):
+        monkeypatch.setattr(in_app_notices, "update_one", broken)
+        assert (await propose(as_, db)).status_code == 200
+        shown = (await (await as_("mgr")).get(STAFF)).json()
+        assert shown["pending"]["number"] == 2 and shown["pending"]["signer_told"] is False
+        assert await db.notifications.count_documents({}) == 0
+    amend(scenario)
+
+
+
+
+# --- PR C2: CodeRabbit's five minors on #2002 -----------------------------------------------------------------------------
+
+def test_the_notice_names_the_barn_from_its_profile_also_before_migration(amend):
+    # An un-migrated barn keeps its name in the wizard's record (core/tenancy.find_barn_doc), not in barns.
+    async def scenario(db, as_):
+        await db.barns.update_one({"id": BARN}, {"$set": {"id": BARN, "name": "Seed Name"}}, upsert=True)
+        await db.barn.insert_one({"id": BARN, "name": "Willow Creek"})
+        assert (await propose(as_, db)).status_code == 200
+        notice = await db.notifications.find_one({"user_id": "owner"}, {"_id": 0})
+        assert "Willow Creek" in notice["title"] and "Seed Name" not in notice["title"]
+    amend(scenario)
+
+
+def test_a_stored_text_failing_its_own_check_is_a_text_refusal(amend, monkeypatch):
+    async def failing(*args, **kwargs):
+        raise texts.AgreementTextError("text_check_failed", "This stored text doesn't match its recorded hash.")
+
+    async def scenario(db, as_):
+        monkeypatch.setattr(texts, "get", failing)
+        refused = await propose(as_, db)
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"] == {"code": "text_not_current",
+                                            "message": "This stored text doesn't match its recorded hash."}
+    amend(scenario)
+
+
+def test_my_documents_includes_a_linked_document_beyond_the_newest_hundred(amend):
+    async def scenario(db, as_):
+        newer = [request_row(f"req-n{i}", local_status="completed", status="completed",
+                             updated_at=f"2099-01-01T00:00:{i % 60:02d}+00:00") for i in range(100)]
+        await db[REQUESTS].insert_many(newer)
+        owner = await as_("owner")
+        ids = {d["id"] for d in (await owner.get("/api/owner-portal/documents")).json()["documents"]}
+        assert "req-1" not in ids and len([i for i in ids if i.startswith("req-")]) == 100
+        linked = (await owner.get("/api/owner-portal/documents", params={"document": "req-1"})).json()["documents"]
+        assert "req-1" in {d["id"] for d in linked}
+        # Only through the same checks: another person's request is never added by naming it.
+        await db[REQUESTS].insert_one(request_row("req-other", subject_user_id="other", required_signer_user_ids=["other"]))
+        named = (await owner.get("/api/owner-portal/documents", params={"document": "req-other"})).json()["documents"]
+        assert "req-other" not in {d["id"] for d in named}
+        # A name is a request id: one longer than any is refused before anything is read.
+        assert (await owner.get("/api/owner-portal/documents", params={"document": "r" * 201})).status_code == 422
+        assert (await owner.get("/api/owner-portal/documents", params={"document": "r" * 200})).status_code == 200
+    amend(scenario)
+
+
+# --- #2002, the lead's review (7725388228) ---------------------------------------------------------------------------
+
+SIGNER_CANT_OPEN = ("The signer can't open My Documents in this barn, so they couldn't approve a change there. "
+                    "Send a new agreement instead.")
+SIGNER_NOT_CHECKED = ("Whether the signer can open My Documents in this barn can't be checked just now, so a change "
+                      "can't be proposed. Try again shortly.")
+
+
+@pytest.mark.parametrize("change", [
+    {"role": "trainer"},
+    {"role": "service_provider"},
+    {"barn_id": "barn-b"},                 # left the barn: no membership there
+    {"account_status": "suspended"},       # can't sign in
+], ids=["trainer", "service-provider", "left-the-barn", "suspended"])
+def test_a_signer_who_cant_open_my_documents_here_is_not_proposed_a_change(amend, change):
+    async def scenario(db, as_):
+        await db.users.update_one({"id": "owner"}, {"$set": change})
+        r = await propose(as_, db)
+        assert r.status_code == 422 and r.json()["detail"] == SIGNER_CANT_OPEN, r.text
+        shown = (await (await as_("mgr")).get(STAFF)).json()
+        assert shown["may_propose"] is False and shown["cannot_propose_because"] == SIGNER_CANT_OPEN
+        assert await db["agreement_amendments"].count_documents({}) == 0
+        assert await db.notifications.count_documents({}) == 0
+    amend(scenario)
+
+
+@pytest.mark.parametrize("setup", ["parent", "adult-rider", "member-here"])
+def test_an_owner_parent_or_adult_rider_here_is_proposed_a_change(amend, setup):
+    async def scenario(db, as_):
+        if setup == "parent":   # an owner or parent with no age on file reads as an adult
+            await db.users.update_one({"id": "owner"}, {"$set": {"role": "parent"}})
+        elif setup == "adult-rider":
+            await db.users.update_one({"id": "owner"}, {"$set": {"role": "rider", "birthdate": years_ago(30)}})
+        else:   # home in another barn, and an owner in this one through an active membership
+            await db.users.update_one({"id": "owner"}, {"$set": {"barn_id": "barn-b", "role": "barn_manager"}})
+            await db.account_memberships.insert_one({"id": "m-1", "user_id": "owner", "barn_id": BARN,
+                                                     "account_type": "facility", "membership_status": "active",
+                                                     "role": "horse_owner"})
+        assert (await (await as_("mgr")).get(STAFF)).json()["may_propose"] is True
+        r = await propose(as_, db)
+        assert r.status_code == 200, r.text
+        assert await db.notifications.count_documents({"user_id": "owner"}) == 1
+    amend(scenario)
+
+
+def test_a_membership_read_that_fails_says_try_again_never_not_a_member(amend, monkeypatch):
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    from core import active_barn
+
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        assert (await (await as_("mgr")).post(f"{STAFF}/2/withdraw")).status_code == 200
+        before = await db["agreement_amendments"].find_one({}, {"_id": 0})
+
+        async def down(*args, **kwargs):
+            raise ServerSelectionTimeoutError("memberships unavailable")
+        monkeypatch.setattr(active_barn, "_other_memberships", down)
+        r = await propose(as_, db)
+        assert r.status_code == 503 and r.json()["detail"] == SIGNER_NOT_CHECKED, r.text
+        shown = await (await as_("mgr")).get(STAFF)
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["may_propose"] is False and shown.json()["cannot_propose_because"] == SIGNER_NOT_CHECKED
+        assert await db["agreement_amendments"].find_one({}, {"_id": 0}) == before
+        assert await db.notifications.count_documents({}) == 1   # the first change's notice only
+    amend(scenario)
+
+
+def test_the_staff_read_says_when_the_signer_can_no_longer_open_a_waiting_change(amend, monkeypatch):
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    from core import active_barn
+
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        staff = await as_("mgr")
+        assert (await staff.get(STAFF)).json()["pending"]["signer_can_open"] is True
+        await db.users.update_one({"id": "owner"}, {"$set": {"role": "trainer"}})
+        assert (await staff.get(STAFF)).json()["pending"]["signer_can_open"] is False
+        # A read that fails is neither: the screen says nothing it doesn't know.
+        await db.users.update_one({"id": "owner"}, {"$set": {"role": "horse_owner"}})
+
+        async def down(*args, **kwargs):
+            raise ServerSelectionTimeoutError("memberships unavailable")
+        monkeypatch.setattr(active_barn, "_other_memberships", down)
+        shown = await staff.get(STAFF)
+        assert shown.status_code == 200 and shown.json()["pending"]["signer_can_open"] is None, shown.text
+    amend(scenario)
+
+
+def test_telling_the_signer_twice_of_the_same_change_leaves_one_notice(amend):
+    from core import agreement_amendments as amendments
+
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        first = await db.notifications.find_one({"user_id": "owner"}, {"_id": 0})
+        doc = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert await amendments.tell_signer(db, request=doc, number=2) is True
+        assert await db.notifications.find({"user_id": "owner"}, {"_id": 0}).to_list(None) == [first]
+    amend(scenario)
+
+
+def test_the_newest_stored_text_refusal_is_a_text_refusal(amend):
+    async def scenario(db, as_):
+        template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER + "3. Farrier on Fridays.\n", created_by="mgr",
+                                expected_latest_version=2)
+        refused = await propose(as_, db)   # version 2, no longer the newest
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"] == {"code": "text_not_current",
+                                            "message": "The newest stored text of this agreement is version 3. "
+                                                       "Propose that one."}
+    amend(scenario)
+
+
+def test_with_the_minor_rules_on_an_owner_with_no_age_on_file_is_told(amend, monkeypatch):
+    # This file runs with minor_sender_policy off, where in_app_notices skips the routing; here it runs on the notice.
+    from core import in_app_notices
+
+    routed = []
+    decide = in_app_notices._decide
+
+    async def counted(db, doc, *args, **kwargs):
+        routed.append((doc.get("event_type"), doc.get("user_id")))
+        return await decide(db, doc, *args, **kwargs)
+
+    async def scenario(db, as_):
+        monkeypatch.setenv("COMMS_FEATURES", ON + ",minor_sender_policy")
+        monkeypatch.setattr(in_app_notices, "_decide", counted)
+        owner = await db.users.find_one({"id": "owner"}, {"_id": 0})
+        assert not owner.get("birthdate") and not owner.get("date_of_birth")
+        assert (await propose(as_, db)).status_code == 200
+        assert routed == [("document_request.amendment_proposed", "owner")]
+        assert await db.notifications.count_documents({"user_id": "owner"}) == 1
+        assert (await (await as_("mgr")).get(STAFF)).json()["pending"]["signer_told"] is True
     amend(scenario)

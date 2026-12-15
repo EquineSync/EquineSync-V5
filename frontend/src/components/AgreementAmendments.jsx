@@ -123,6 +123,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
     const next = !open;
     setOpen(next);
     setError(null);
+    setReadError(null);
     setNotice(null);
     if (next) await read();
   };
@@ -159,6 +160,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
   const unsigned = versions.find(approvedUnsigned);
   const amended = versions.find(signedChange);
 
+  // Reads the stored texts; answers why they couldn't be read, or null.
   const readTexts = async () => {
     try {
       const { data } = await api.get(`/document-signatures/templates/${encodeURIComponent(request.template_id)}/texts`);
@@ -166,15 +168,16 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
       const newest = all.find(v => v.version === data.latest_version) || all[0] || null;
       setProposing({ newest });
       setStartsOn(previous => previous || today || "");
+      return null;
     } catch (err) {
-      setError(amendmentRefusal(err, "The stored texts couldn't be loaded. Try again.", TEXTS_UNREADABLE));
+      return amendmentRefusal(err, "The stored texts couldn't be loaded. Try again.", TEXTS_UNREADABLE);
     }
   };
 
   const startProposing = async () => {
     setError(null);
     setNotice(null);
-    await readTexts();
+    setError(await readTexts());
   };
 
   const propose = async event => {
@@ -189,11 +192,13 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
       await api.post(base, { text_version_id: proposing.newest.id, text_sha256: proposing.newest.sha256,
         effective_from: startsOn, effects });
     } catch (err) {
-      // What's on record is read again, and the stored texts too (another may be newest now); what was typed stays.
+      // What's on record is read again; the stored texts only when the refusal is about the text (another may be
+      // newest now). What was typed stays, and a failed re-read is said beside the refusal.
       const message = amendmentRefusal(err, "The change couldn't be proposed. Try again.");
+      const aboutText = err?.response?.data?.detail?.code === "text_not_current";
       await read();
-      await readTexts();
-      setError(message);
+      const textsFailure = aboutText ? await readTexts() : null;
+      setError([message, textsFailure].filter(Boolean).join(" "));
       setBusy(false);
       return;
     }
@@ -284,6 +289,17 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
                   </p>
                   <p className="text-[12px] text-equine-inkMuted">Stored text version {v.text_version}</p>
                   {v.number > 1 && v.effects && <p className="text-[12.5px] text-equine-ink break-words">What changes: {v.effects}</p>}
+                  {v.status === "proposed" && record.pending?.number === v.number && record.pending.signer_told === false && (
+                    <p className="text-[12.5px] text-equine-ink">
+                      The signer wasn't told in the app. Tell them another way, or withdraw it and propose again.
+                    </p>
+                  )}
+                  {v.status === "proposed" && record.pending?.number === v.number && record.pending.signer_can_open === false && (
+                    <p className="text-[12.5px] text-equine-ink">
+                      The signer can no longer open My Documents in this barn, so they can't approve this change.
+                      Withdraw it, and send a new agreement instead.
+                    </p>
+                  )}
                   {v.status === "proposed" && (
                     <button type="button" onClick={() => act(`${v.number}/withdraw`, `Change ${v.number} was withdrawn.`, "It couldn't be withdrawn. Try again.")}
                       aria-disabled={busy || undefined} aria-label={`Withdraw change ${v.number}`}
