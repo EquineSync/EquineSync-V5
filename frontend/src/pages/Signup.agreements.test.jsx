@@ -37,6 +37,7 @@ const toTheBoxes = async () => {
   fireEvent.change(screen.getByTestId("signup-phone"), { target: { value: "5555550100" } });
   fireEvent.change(screen.getByTestId("signup-state"), { target: { value: "Missouri" } });
   fireEvent.change(screen.getByTestId("signup-password"), { target: { value: "securepass1" } });
+  fireEvent.change(screen.getByTestId("signup-password-confirm"), { target: { value: "securepass1" } });
   fireEvent.click(screen.getByTestId("signup-step-next"));
   const step = await screen.findByTestId("signup-step-profile");
   step.querySelectorAll('[data-testid^="signup-profile-"]').forEach((el) => {
