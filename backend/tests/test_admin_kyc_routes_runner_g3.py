@@ -1,6 +1,6 @@
 """G3: the payout-account review and the hold or lift, under the durable action runner, on a real MongoDB.
 
-A hold stops a payee from being paid, so what must hold is: an answer is never "applied" when it was not, a later
+A hold stops new checkouts for a payee, so what must be true is: an answer is never "applied" when it was not, a later
 decision is never undone by an earlier one that arrives late, and a Stripe update and a hold never erase one another.
 Every case runs for an individual's account and for a practice's, through the assembled app; the overlapping ones stop
 a request at an exact store call, as the G2 suite does.
@@ -227,12 +227,13 @@ def test_an_account_with_no_eligibility_yet_can_be_reviewed_and_held(pay, body, 
                         else {"$unset": {"payout_eligibility": ""}})
     r = _send(pay, _key("first"), body)
     assert r.status_code == 200, r.text
-    elig = _elig(pay)
-    assert elig["last_admin_action_id"] == r.json()["action"]["id"] == _ledger(pay)[0]["id"]
+    assert r.json()["action"]["id"] == _ledger(pay)[0]["id"]
     if body is REVIEW:
-        assert elig == {"last_admin_action_id": r.json()["action"]["id"]} and len(_reviews(pay)) == 1
-        assert _send(pay, _key("then"), HOLD).status_code == 200  # and a hold on what the review left
-        elig = _elig(pay)
+        assert _elig(pay) is None and len(_reviews(pay)) == 1  # still has no eligibility
+        r = _send(pay, _key("then"), HOLD)
+        assert r.status_code == 200, r.text
+    elig = _elig(pay)
+    assert elig["last_admin_action_id"] == r.json()["action"]["id"]
     assert elig["status"] == kyc.ADMIN_HOLD and elig["admin_hold"]["active"] is True and len(elig["history"]) == 1
     assert pay.client.get(pay.url, headers=pay.headers).json()["status"] == kyc.ADMIN_HOLD
 

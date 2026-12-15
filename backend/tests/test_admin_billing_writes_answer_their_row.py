@@ -33,6 +33,7 @@ for p in (BACKEND, BACKEND / "tests"):
 
 from audit_test_support import fake_audit_store  # noqa: E402
 from core import audit  # noqa: E402
+from core import provider_kyc as kyc  # noqa: E402
 from privileged_session_support import proven_verdict  # noqa: E402
 from test_onboarding_recovery_commands import run_db  # noqa: E402
 
@@ -239,13 +240,14 @@ def test_a_repeated_kyc_review_records_a_second_review_and_answers_200_for_each(
     it again recorded a second review of the same look. Now the first answers 200 with its review. The route
     takes an idempotency key, so a resend under the same key answers the first review again
     (test_admin_kyc_routes_runner_g3). Here each request has a key of its own, so each is a review of its own. Each
-    answer carries its own review and ledger row, the account names the second as its last admin action, and the account's detail lists both reviews and
-    both ledger rows."""
+    answer carries its own review and ledger row, the account (which has an eligibility) names the second as its last
+    admin action, and the account's detail lists both reviews and both ledger rows."""
     method, path, body, ledger, audit_action = WRITES["KYC review"]
     audits, _stripe = _setup(monkeypatch)
 
     async def check(db):
         await _seed(db)
+        await db.users.update_one({"id": TRAINER}, {"$set": {"payout_eligibility": kyc.initial_eligibility()}})
         async with _client(db) as c:
             first = await c.request(method, path, json=body)
             again = await c.request(method, path, json=body)
