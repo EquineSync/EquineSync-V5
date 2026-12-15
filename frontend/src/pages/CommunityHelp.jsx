@@ -1,7 +1,7 @@
 import useCareRead from "../hooks/useCareRead";
 import useCareEditor from "../hooks/useCareEditor";
 import CareEditorStatus from "../components/CareEditorStatus";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle, BellRing, Check, ClipboardCheck, HandHelping, RefreshCw, ShieldCheck, Users, X,
 } from "lucide-react";
@@ -51,6 +51,18 @@ const errorText = (err, fallback) => {
   return detail.message || fallback;
 };
 
+// Each editor on this page sends the version it last read, and the server refuses it if the record has changed since.
+// So a version is always read before the rows it stands for, never after: a change made in between is refused, not
+// overwritten. Refresh does that for every editor here (page.follow), an editor's own action for itself (versionFirst).
+const usePageEditor = (page, options) => {
+  const editor = useCareEditor({ ...options, versionFirst: true });
+  const latest = useRef(editor); latest.current = editor;
+  const { follow } = page;
+  useEffect(() => follow(() => latest.current.refreshSource()), [follow]);
+  // The current saved information is this page's own rows, so reviewing it brings them up to date. Typed input stays.
+  return { ...editor, reviewSource: async () => { if (await editor.refreshSource() && await page.loadRows()) editor.setError(""); } };
+};
+
 export default function CommunityHelp() {
   const { user } = useAuth();
   const role = String(user?.role || "").toLowerCase();
@@ -66,32 +78,51 @@ export default function CommunityHelp() {
   const [caps, setCaps] = useState({ v2: false, unavailable: {} });
 
   const read=useCareRead(()=>{setSettings(null);setBoard(null);setQueue(null);});
-  const load = useCallback(async () => {
+  const editors = useRef(new Set());
+  const follow = useCallback((readVersion) => { editors.current.add(readVersion); return () => { editors.current.delete(readVersion); }; }, []);
+  // Loads are numbered, so an older one that answers last changes nothing.
+  const loads = useRef(0);
+  const load = useCallback(async (readVersions) => {
+    const mine = ++loads.current;
+    const newest = () => loads.current === mine;
     setRefreshing(true);
     setError(null);
     try {
+      if (readVersions) await Promise.all([...editors.current].map((readVersion) => readVersion()));
       const s = await read("/community-help/settings");
+      if (!newest()) return false;
       setSettings(s.data);
-      try { setCaps((await read("/community-help/capabilities")).data || { v2: false, unavailable: {} }); }
+      let c;
+      try { c = (await read("/community-help/capabilities")).data || { v2: false, unavailable: {} }; }
       // Unknown is not "off": the time field stays, since a server with the
       // switch on refuses a report without it (and one without ignores it).
-      catch { setCaps({ v2: false, unknown: true, unavailable: {} }); }
+      catch { c = { v2: false, unknown: true, unavailable: {} }; }
+      if (!newest()) return false;
+      setCaps(c);
       if (isMember) {
         const b = await read("/community-help/board");
+        if (!newest()) return false;
         setBoard(b.data);
       }
       if (isReviewer) {
         const q = await read("/community-help/review-queue");
+        if (!newest()) return false;
         setQueue(q.data);
       }
+      return true;
     } catch (err) {
-      setError(errorText(err, "Could not load community help."));
+      if (newest()) setError(errorText(err, "Could not load community help."));
+      return false;
     } finally {
-      setRefreshing(false);
+      if (newest()) setRefreshing(false);
     }
   }, [isMember, isReviewer,read]);
+  const loadRows = useCallback(() => load(false), [load]);
+  const refresh = useCallback(() => load(true), [load]);
+  // Rows being read again, or that could not be, are not what a version just read stands for: nothing is decided on them.
+  const page = { follow, loadRows, current: !refreshing && !error };
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { loadRows(); }, [loadRows]);
 
   return (
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="community-help-page">
@@ -100,7 +131,7 @@ export default function CommunityHelp() {
         title="Routine care, together"
         subtitle="Opted-in riders, owners, and guardians can help with routine husbandry across the horses their program covers. Every report waits for staff review before it counts, and alerts go straight to the horse's trainer or the barn office."
         action={
-          <button onClick={load} disabled={refreshing} className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" data-testid="community-help-refresh">
+          <button onClick={refresh} disabled={refreshing} className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" data-testid="community-help-refresh">
             <RefreshCw className="w-4 h-4" /> Refresh
           </button>
         }
@@ -122,10 +153,10 @@ export default function CommunityHelp() {
 
       {settings && (
         <>
-          <ProgramPanel settings={settings} onChange={load} isMember={isMember} />
+          <ProgramPanel settings={settings} onChange={refresh} isMember={isMember} />
           <CommunityHelpProgramsCard userId={user?.id} />
-          {isMember && board && <MemberBoard board={board} settings={settings} onChange={load} caps={caps} />}
-          {isReviewer && queue && <ReviewQueue queue={queue} onChange={load} />}
+          {isMember && board && <MemberBoard board={board} settings={settings} onChange={refresh} page={page} caps={caps} />}
+          {isReviewer && queue && <ReviewQueue queue={queue} page={page} />}
           {caps.v2 && Object.keys(caps.unavailable || {}).length > 0 && (
             <Card hover={false} className="mb-6" data-testid="community-help-unavailable">
               <div className="label-eyebrow-muted mb-2">Not available yet</div>
@@ -302,10 +333,11 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
 
 const VIEW_LABELS = { available: "Available work", mine: "My reports", helped: "I helped" };
 
-const MemberBoard = ({ board, settings, onChange, caps = {} }) => {
+const MemberBoard = ({ board, settings, onChange, page, caps = {} }) => {
   const scope = board.scope || {};
   const active = scope.mode === "facility" || scope.mode === "trainer";
   const horseName = (id) => board.horses?.[id] || "Horse";
+  const myPending = new Set(board.my_pending_task_ids || []);
   const location = useLocation();
   const navigate = useNavigate();
   const asked = new URLSearchParams(location.search).get("view");
@@ -321,10 +353,10 @@ const MemberBoard = ({ board, settings, onChange, caps = {} }) => {
           {reports.length === 0 ? <EmptyState>{view === "helped" ? "Nothing approved yet." : "You have not reported anything yet."}</EmptyState> : (
             <div className="space-y-2">
               {reports.map((r) => (
-                <div key={r.id} className="flex items-center justify-between gap-3 text-[12.5px]">
+                <div key={r.id}><div className="flex items-center justify-between gap-3 text-[12.5px]">
                   <span className="text-equine-ink truncate">{r.task_title}{r.performed_at ? ` · done ${fmtDate(r.performed_at)} ${fmtTime(r.performed_at)}` : ""}{r.accepted_as === "factual_report" ? " · accepted as a report; staff record the task" : ""}</span>
                   <ReportPill status={r.status} acceptedAs={r.accepted_as} />
-                </div>
+                </div><WhyNotApproved report={r} /></div>
               ))}
             </div>
           )}
@@ -353,7 +385,7 @@ const MemberBoard = ({ board, settings, onChange, caps = {} }) => {
             ) : (
               <div className="space-y-3">
                 {board.tasks.map((task) => (
-                  <TaskRow key={task.id} task={task} horseName={horseName} onChange={onChange} askWhen={Boolean(caps.v2 || caps.unknown)}
+                  <TaskRow key={task.id} task={task} horseName={horseName} page={page} mine={myPending.has(task.id)} askWhen={Boolean(caps.v2 || caps.unknown)}
                     canReport={board.report_task_ids?.includes(task.id) ?? true} />
                 ))}
               </div>
@@ -362,7 +394,7 @@ const MemberBoard = ({ board, settings, onChange, caps = {} }) => {
         </div>
         <div className="space-y-6">
           {/* B31: an opted-in member may alert before a program admits them (the server says so). */}
-          <AlertComposer board={board} active={board.can_alert ?? active} onChange={onChange} />
+          <AlertComposer board={board} active={board.can_alert ?? active} page={page} />
           <MyActivity board={board} horseName={horseName} onChange={onChange} />
         </div>
       </div>
@@ -385,21 +417,23 @@ const localNow = () => {
   return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 };
 
-const TaskRow = ({ task, horseName, onChange, askWhen = false, canReport = true }) => {
+const TaskRow = ({ task, horseName, page, mine = false, askWhen = false, canReport = true }) => {
   const [notes, setNotes] = useState("");
   // FF-23-R004: when the member actually did the work (their local time).
   // It starts empty so a page left open never records its load time.
   const [doneAt, setDoneAt] = useState("");
   const [busy, setBusy] = useState(false);
-  const editor = useCareEditor({ name: "community_task", subjectId: task.id, form: { notes }, enabled: canReport,
-    setForm: saved => setNotes(saved.notes || ""), onSuccess: () => onChange(), label: "Community task report" });
   const pending = task.community_review_state === "pending";
+  const editor = usePageEditor(page, { name: "community_task", subjectId: task.id, form: { notes }, enabled: canReport,
+    holdsInput: saved => !pending && Boolean(saved.notes?.trim()),
+    setForm: saved => setNotes(saved.notes || ""), onSuccess: () => { setNotes(""); return page.loadRows(); }, label: "Community task report" });
+  const off = editor.disabled || !page.current;
   // FF-23-R010: the same report sent again after a lost answer keeps its id,
   // so the server records it once; a changed report gets a new id.
   const attempt = React.useRef({ key: null, id: null });
 
   const report = async (outcome) => {
-    if (editor.disabled) return;
+    if (off) return;
     setBusy(true);
     try {
       const values = { outcome, notes: notes.trim() || null };
@@ -414,8 +448,6 @@ const TaskRow = ({ task, horseName, onChange, askWhen = false, canReport = true 
       if (!result) return;
       attempt.current = { key: null, id: null };
       toast.success("Reported. A trainer or barn manager will review it.");
-      setNotes("");
-      onChange();
     } catch (err) {
       toast.error(errorText(err, "Could not send this report."));
     } finally {
@@ -445,7 +477,7 @@ const TaskRow = ({ task, horseName, onChange, askWhen = false, canReport = true 
         </div>
       ) : pending ? (
         <div className="text-[12.5px] text-equine-inkMuted mt-3">
-          Your report is waiting for a trainer or barn manager. It is not on the official record until they approve it.
+          {mine ? "Your report is waiting" : "A report on this task is already waiting"} for a trainer or barn manager. It is not on the official record until they approve it.
         </div>
       ) : (
         <div className="mt-3 flex flex-col sm:flex-row gap-2">
@@ -466,26 +498,27 @@ const TaskRow = ({ task, horseName, onChange, askWhen = false, canReport = true 
             onChange={(e) => setNotes(e.target.value)}
             maxLength={2000}
           />
-          <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busy || editor.disabled} onClick={() => report("done")} data-testid={`community-help-report-${task.id}`}>
+          <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busy || off} onClick={() => report("done")} data-testid={`community-help-report-${task.id}`}>
             <Check className="w-4 h-4" /> I did this
           </button>
-          <button className="btn-secondary disabled:opacity-50" disabled={busy || editor.disabled} onClick={() => report("partial")}>Partly done</button>
+          <button className="btn-secondary disabled:opacity-50" disabled={busy || off} onClick={() => report("partial")}>Partly done</button>
         </div>
       )}
     </div>
   );
 };
 
-const AlertComposer = ({ board, active, onChange }) => {
+const AlertComposer = ({ board, active, page }) => {
   const horses = useMemo(() => board.alertable_horses || [], [board.alertable_horses]);
   const [horseId, setHorseId] = useState("");
   const [kind, setKind] = useState("issue");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
-  const editor = useCareEditor({ name: "community_alert", subjectId: null,
+  // The horse is filled in for the person, so only a message counts as something typed.
+  const editor = usePageEditor(page, { name: "community_alert", subjectId: null, holdsInput: saved => Boolean(saved.message?.trim()),
     form: { horseId, kind, message }, setForm: saved => { setHorseId(saved.horseId || ""); setKind(saved.kind || "issue"); setMessage(saved.message || ""); },
-    enabled: active, onSuccess: () => onChange(), label: "Community care alert" });
+    enabled: active, onSuccess: () => { setMessage(""); return page.loadRows(); }, label: "Community care alert" });
   useEffect(() => {
     if (!horseId && horses.length) setHorseId(horses[0].id);
   }, [horses, horseId]);
@@ -502,8 +535,6 @@ const AlertComposer = ({ board, active, onChange }) => {
       if (!r) return;
       const route = r.data?.route === "trainer" ? "the horse's trainer" : "the barn admin and manager";
       toast.success(`Alert sent to ${route}. They must acknowledge it; it escalates after 24 hours if not.`);
-      setMessage("");
-      onChange();
     } catch (err) {
       toast.error(errorText(err, "Could not send this alert."));
     } finally {
@@ -560,13 +591,13 @@ const MyActivity = ({ board, horseName, onChange }) => {
       </div>
       <div className="space-y-2">
         {reports.slice(0, 8).map((r) => (
-          <div key={r.id} className="flex items-center justify-between gap-3 text-[12.5px]">
+          <div key={r.id}><div className="flex items-center justify-between gap-3 text-[12.5px]">
             <span className="text-equine-ink truncate">{r.task_title}{r.appeal ? " · appealed" : ""}</span>
             <span className="flex items-center gap-2">
               {r.status === "rejected" && !r.appeal && <button type="button" onClick={() => appeal(r)} data-testid={`community-help-appeal-${r.id}`} className="text-[11.5px] underline text-equine-ink">Appeal</button>}
               <ReportPill status={r.status} acceptedAs={r.accepted_as} />
             </span>
-          </div>
+          </div><WhyNotApproved report={r} /></div>
         ))}
         {alerts.slice(0, 8).map((a) => (
           <div key={a.id} className="flex items-center justify-between gap-3 text-[12.5px]">
@@ -583,15 +614,18 @@ const MyActivity = ({ board, horseName, onChange }) => {
 // Staff review queue
 // ---------------------------------------------------------------------------
 
-const ReviewQueue = ({ queue, onChange }) => {
+const ReviewQueue = ({ queue, page }) => {
   const [busyId, setBusyId] = useState(null);
   const [notes, setNotes] = useState({});
-  const editor = useCareEditor({ name: "community_review", subjectId: null, form: { notes },
-    setForm: saved => setNotes(saved.notes || {}), onSuccess: () => onChange(), label: "Community review notes" });
+  // Only a note in a box on this screen counts as typed: a report someone else has decided has none.
+  const editor = usePageEditor(page, { name: "community_review", subjectId: null, form: { notes },
+    holdsInput: saved => queue.reports.some((r) => r.can_review !== false && saved.notes?.[r.id]?.trim()),
+    setForm: saved => setNotes(saved.notes || {}), onSuccess: page.loadRows, label: "Community review notes" });
+  const off = editor.disabled || !page.current;
   const horseName = (id) => queue.horses?.[id] || "Horse";
 
   const act = async (id, url, okMessage, body) => {
-    if (editor.disabled) return;
+    if (off) return;
     setBusyId(id);
     try {
       const action = url.split("/").pop();
@@ -600,8 +634,7 @@ const ReviewQueue = ({ queue, onChange }) => {
       // FF-23-R006: an approval the QR-081 gate kept as a factual report recorded nothing.
       const factual = [done?.data?.accepted_as, done?.data?.result?.accepted_as].includes("factual_report");
       toast.success(factual ? "Accepted as a report. The task was not recorded; record it from the task list." : okMessage);
-      setNotes((n) => ({ ...n, [id]: "" }));
-      onChange();
+      setNotes(({ [id]: _decided, ...others }) => others);
     } catch (err) {
       toast.error(errorText(err, "Could not complete that action."));
     } finally {
@@ -646,13 +679,13 @@ const ReviewQueue = ({ queue, onChange }) => {
                   ) : (
                   <div className="mt-3 flex flex-col sm:flex-row gap-2">
                     <input disabled={editor.busy || editor.pending || editor.locked} className="input-field flex-1" placeholder="Reviewer note (needed to not approve)" value={notes[r.id] || ""} onChange={(e) => setNotes((n) => ({ ...n, [r.id]: e.target.value }))} maxLength={2000} />
-                    <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id || editor.disabled} onClick={() => act(r.id, `/community-help/reports/${r.id}/approve`, "Approved and written to the official record.", { note: notes[r.id] || null })}>
+                    <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id || off} onClick={() => act(r.id, `/community-help/reports/${r.id}/approve`, "Approved and written to the official record.", { note: notes[r.id] || null })}>
                       <Check className="w-4 h-4" /> Approve
                     </button>
-                    <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id || editor.disabled || !(notes[r.id] || "").trim()} title="Say why, so the member knows" onClick={() => act(r.id, `/community-help/reports/${r.id}/reject`, "Not approved. The task is back on the board.", { note: notes[r.id] || null })}>
+                    <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id || off || !(notes[r.id] || "").trim()} title="Say why, so the member knows" onClick={() => act(r.id, `/community-help/reports/${r.id}/reject`, "Not approved. The task is back on the board.", { note: notes[r.id] || null })}>
                       <X className="w-4 h-4" /> Not approved
                     </button>
-                    <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id || editor.disabled} data-testid={`community-help-recuse-${r.id}`} onClick={() => { const why = window.prompt("Why are you recusing yourself?"); if (why && why.trim()) act(r.id, `/community-help/reports/${r.id}/recuse`, "Recused. Another reviewer will decide.", { note: why.trim() }); }}>
+                    <button className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === r.id || off} data-testid={`community-help-recuse-${r.id}`} onClick={() => { const why = window.prompt("Why are you recusing yourself?"); if (why && why.trim()) act(r.id, `/community-help/reports/${r.id}/recuse`, "Recused. Another reviewer will decide.", { note: why.trim() }); }}>
                       Recuse
                     </button>
                   </div>
@@ -709,7 +742,7 @@ const ReviewQueue = ({ queue, onChange }) => {
                   </div>
                   {a.status === "open" && (
                     <div className="mt-3">
-                      <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === a.id || editor.disabled} onClick={() => act(a.id, `/community-help/alerts/${a.id}/acknowledge`, "Acknowledged. The member has been told.")}>
+                      <button className="btn-primary inline-flex items-center gap-2 disabled:opacity-50" disabled={busyId === a.id || off} onClick={() => act(a.id, `/community-help/alerts/${a.id}/acknowledge`, "Acknowledged. The member has been told.")}>
                         <Check className="w-4 h-4" /> Acknowledge
                       </button>
                     </div>
@@ -737,6 +770,20 @@ const ReportPill = ({ status, acceptedAs }) => {
   if (status === "rejected") return <StatusPill tone="neutral">Not approved</StatusPill>;
   if (status === "superseded_by_staff") return <StatusPill tone="neutral" data-testid="community-help-superseded">Recorded by staff</StatusPill>;
   return <StatusPill tone="warning" data-testid="community-help-pending">Pending staff review</StatusPill>;
+};
+
+// The reviewer is told that the member sees why a report was not approved, so the member's own lists show it. After an
+// appeal the report waits again, and the first decision's note is kept with the appeal. An approval's note is not shown:
+// it belongs to the task's record, and its writer is not told that the member reads it.
+const WhyNotApproved = ({ report }) => {
+  const rejected = report.status === "rejected";
+  const note = rejected ? report.review_note : report.status === "pending_community_review" ? report.appeal?.previous_note : null;
+  if (!note) return null;
+  return (
+    <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words" data-testid={`community-help-why-${report.id}`}>
+      {rejected ? `Not approved by ${report.reviewed_by_name || "a reviewer"}` : "First decision, not approved"}: “{note}”
+    </div>
+  );
 };
 
 const AlertPill = ({ alert }) => {

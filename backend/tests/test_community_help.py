@@ -1097,7 +1097,14 @@ def test_a_co_owner_is_covered_by_a_horse_they_own_and_a_name_on_another_field_i
     assert _opt_in(db, stranger)["scope"]["mode"] == "off"    # named on a roster horse as its trainer, not as an owner
 
 
-def test_a_minor_owner_reads_the_board_and_does_not_report_alone():
+NOT_YOURS = "This one isn't yours to report. Ask your guardian or the barn."
+
+
+def _alert(db: _DB, member, horse_id: str):
+    return _client(member, db).post("/api/community-help/alerts", json={"horse_id": horse_id, "kind": "injury", "message": "She is lame"})
+
+
+def test_a_minor_owner_reads_the_board_and_does_not_report_alone(monkeypatch):
     # Founder C103: a minor reads as an owner; reporting or raising isn't theirs to do alone.
     db = _seeded_db()
     teen = _user("co-1", "horse_owner", minor_status="minor_13_to_17")
@@ -1110,8 +1117,72 @@ def test_a_minor_owner_reads_the_board_and_does_not_report_alone():
     board = _client(teen, db).get("/api/community-help/board").json()
     assert "task-ivy" in [t["id"] for t in board["tasks"]]                         # the read stands
     assert board["report_task_ids"] == [] and board["can_alert"] is False and board["alertable_horses"] == []
-    assert _report(db, teen, "task-ivy").status_code == 403
-    assert _client(teen, db).post("/api/community-help/alerts", json={"horse_id": "horse-4", "kind": "injury", "message": "She is lame"}).status_code == 403
+    denied = _capture_audit(monkeypatch)
+    report, alert = _report(db, teen, "task-ivy"), _alert(db, teen, "horse-4")
+    # The program is on for them, so the refusal says what is true: the same words as the screen's own check.
+    assert (report.status_code, report.json()["detail"]) == (403, NOT_YOURS)
+    assert (alert.status_code, alert.json()["detail"]) == (403, NOT_YOURS)
+    assert [e["outcome"] for e in denied] == ["denied", "denied"]
+    assert not db[ch.REPORTS_COLLECTION].rows and not db[ch.ALERTS_COLLECTION].rows
+
+
+def test_a_minor_covered_to_report_on_one_horse_is_told_why_not_on_another_they_only_own(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    teen = _user("co-1", "rider", minor_status="minor_13_to_17")
+    db.seed("users", [teen])
+    db.seed("horses", [{"id": "horse-4", "barn_id": BARN, "name": "Ivy", "owner_id": "owner-1", "rider_id": "co-1"},
+                       {"id": "horse-5", "barn_id": BARN, "name": "Ash", "owner_id": "co-1"},
+                       {"id": "horse-6", "barn_id": BARN, "name": "Elm", "owner_id": "owner-1"}])
+    db.seed("tasks", [_task("task-ivy", "feed", ["horse-4"]), _task("task-ash", "feed", ["horse-5"]), _task("task-elm", "feed", ["horse-6"])])
+    db.seed("lessons", [{"id": f"lesson-{n}", "barn_id": BARN, "trainer_id": trainer, "horse_id": f"horse-{n}", "rider_id": "rider-9"}
+                        for n, trainer in ((4, "trainer-1"), (5, "trainer-2"))])
+    for trainer in (TRAINER, TRAINER_2):
+        assert _client(trainer, db).put("/api/community-help/settings/trainer", json={"enabled": True}).status_code == 200
+    _opt_in(db, teen)
+    board = _client(teen, db).get("/api/community-help/board").json()
+    shown = {t["id"] for t in board["tasks"]}
+    assert {"task-ash", "task-ivy"} <= shown and "task-elm" not in shown
+    assert "task-ivy" in board["report_task_ids"] and "task-ash" not in board["report_task_ids"]
+    for refused in (_report(db, teen, "task-ash"), _alert(db, teen, "horse-5")):
+        assert (refused.status_code, refused.json()["detail"]) == (403, NOT_YOURS)
+    # What they cannot read at all stays unknown to them.
+    assert (_report(db, teen, "task-elm").status_code, _report(db, teen, "no-such-task").status_code) == (404, 404)
+    assert (_alert(db, teen, "horse-6").status_code, _alert(db, teen, "no-such-horse").status_code) == (404, 404)
+    assert _report(db, teen, "task-ivy").status_code == 200 and _alert(db, teen, "horse-4").status_code == 200
+
+
+def test_members_no_program_covers_or_who_have_not_opted_in_keep_their_own_refusals(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    for refused in (_report(db, OWNER, "task-water"), _alert(db, OWNER, "horse-1")):
+        assert (refused.status_code, refused.json()["detail"]) == (403, "Community help is not enabled for you at this facility")
+    _enable_facility(db)
+    for refused in (_report(db, OWNER, "task-water"), _alert(db, OWNER, "horse-1")):
+        assert (refused.status_code, refused.json()["detail"]) == (403, "Opt in to community help before reporting")
+
+
+def test_the_board_names_the_tasks_where_the_waiting_report_is_the_members_own(monkeypatch):
+    # The task's own fields say a report waits, not whose; an appealed report's task no longer names its report.
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER), _opt_in(db, RIDER)
+    mine = _report(db, OWNER, "task-water").json()["report"]
+    assert _report(db, RIDER, "task-feed").status_code == 200
+
+    def own(member):
+        return _client(member, db).get("/api/community-help/board").json()["my_pending_task_ids"]
+
+    assert own(OWNER) == ["task-water"] and own(RIDER) == ["task-feed"]
+    assert _client(MANAGER, db).post(f"/api/community-help/reports/{mine['id']}/reject", json={"note": "Still empty"}).status_code == 200
+    assert own(OWNER) == []
+    assert _client(OWNER, db).post(f"/api/community-help/reports/{mine['id']}/appeal", json={"note": "I filled it"}).status_code == 200
+    assert own(OWNER) == ["task-water"]
+    # Older than the history the board carries, and still theirs.
+    db[ch.REPORTS_COLLECTION].rows += [{"id": f"rep-{n}", "barn_id": BARN, "task_id": f"past-{n}", "status": ch.REPORT_APPROVED,
+        "reported_by_user_id": OWNER["id"], "created_at": f"2099-01-01T00:00:{n:02d}+00:00"} for n in range(55)]
+    assert own(OWNER) == ["task-water"]
 
 
 def test_a_minor_who_rides_the_horse_still_reports():

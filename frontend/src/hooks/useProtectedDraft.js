@@ -8,7 +8,9 @@ import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 
 // value contains only the adapter's registered raw fields. onSubmit must
 // return true only after its own validation/confirmation and known outcome.
-export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, draftId, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, canSubmit = true, label = "This form", dirty: dirtyOverride, onDiscard, onLock }) {
+// isEmptyCopy(saved), optional: whether a kept copy holds nothing to bring back. Such a copy is not restored or
+// announced, and the kept copy then follows the form back to empty, so cleared or sent words do not return.
+export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, draftId, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, canSubmit = true, label = "This form", dirty: dirtyOverride, isEmptyCopy, onDiscard, onLock }) {
   const auth = useAuth();
   const user = auth?.user;
   const { register, requestLeave, leaveDialogOpen, registerLeaveDialogContainer } = useInputRecovery() || {};
@@ -16,8 +18,8 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   if (!registrationId.current) registrationId.current = `draft-hook-${Math.random().toString(36).slice(2)}`;
   const session = useRef(null);
   const opened = useRef(null);
-  const callbacks = useRef({ value, onRestore, onSubmit, canSubmit, onDiscard, dirtyOverride, onLock });
-  callbacks.current = { value, onRestore, onSubmit, canSubmit, onDiscard, dirtyOverride, onLock };
+  const callbacks = useRef({ value, onRestore, onSubmit, canSubmit, onDiscard, dirtyOverride, isEmptyCopy, onLock });
+  callbacks.current = { value, onRestore, onSubmit, canSubmit, onDiscard, dirtyOverride, isEmptyCopy, onLock };
   const baseline = useRef(JSON.stringify(value));
   const lastWritten = useRef(null);
   const participantHandoff = useRef(null);
@@ -38,7 +40,8 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     }
     dirty.current = callbacks.current.dirtyOverride === undefined ? serialized !== baseline.current : Boolean(callbacks.current.dirtyOverride);
     const current = session.current;
-    if (!dirty.current || serialized === lastWritten.current || opened.current !== current || !current?.key || current.locked || current.conflicted) return Promise.resolve(false);
+    const outdated = Boolean(callbacks.current.isEmptyCopy) && lastWritten.current !== null;
+    if (!(dirty.current || outdated) || serialized === lastWritten.current || opened.current !== current || !current?.key || current.locked || current.conflicted) return Promise.resolve(false);
     lastWritten.current = serialized;
     return current.write(next).catch((error) => { lastWritten.current = null; throw error; });
   }, []);
@@ -72,7 +75,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       ...(draftId ? { draft_id: draftId } : {}) }, userId, barnId, { reviewCompletion }).then((result) => {
       if (!alive || current.locked || current.sealing || !result || result.conflict || result.completed) return;
       setState((old) => ({ ...old, retainedCopies: Boolean(result.retainedCopies), ...(reviewCompletion ? { completionReviewed: result.completionReviewed === true } : {}) }));
-      if (result.restored) {
+      if (result.restored && !callbacks.current.isEmptyCopy?.(result.value)) {
         if (callbacks.current.dirtyOverride === true || (callbacks.current.dirtyOverride === undefined && JSON.stringify(callbacks.current.value) !== baseline.current)) {
           current.conflicted = true; current.state("conflict", "New input and an existing private draft both exist. Keep this page open while resolving them."); return;
         }
@@ -86,6 +89,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
         // Key import precedes the existing-copy scan. Do not write during
         // that scan: it could mistake this mount's new input for an old copy.
         opened.current = current;
+        if (result.restored) { current.state("ready"); current.mirror(); }  // an empty copy: nothing to bring back
         setState((old) => ({ ...old, ready: true }));
         update(callbacks.current.value).catch(() => {});
       }
