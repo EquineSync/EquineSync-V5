@@ -461,16 +461,24 @@ def _submitted(row: Dict[str, Any], uid: Optional[str]) -> Dict[str, Any]:
     return out
 
 
+def _unsent(row: Dict[str, Any]) -> bool:
+    """Never submitted: a draft, or one its author withdrew. Submitting a case records a ``classify`` event
+    (_submitted), so a withdrawn case without one was only ever a draft."""
+    return row.get("status") == "draft" or (row.get("status") == "withdrawn" and not any(
+        isinstance(event, dict) and event.get("step") == "classify" for event in _list(row, "events")))
+
+
 def _party(row: Dict[str, Any], uid: Optional[str]) -> Optional[str]:
-    """A draft is the payer's own until submitted; the provider does not see it. The horse
-    owner of an invoice a designated payer disputes reads it ("owner") and acts on nothing."""
+    """A draft is the payer's own until submitted, and stays theirs if it is withdrawn unsent (_unsent); the
+    provider does not see it. The horse owner of an invoice a designated payer disputes reads it ("owner") and
+    acts on nothing."""
     if not uid:
         return None
     if uid == row.get("opened_by"):
         return "opener"
-    if uid == row.get("respondent_user_id") and row.get("status") != "draft":
+    if uid == row.get("respondent_user_id") and not _unsent(row):
         return "respondent"
-    if uid == row.get("invoice_owner_id") and row.get("status") != "draft":
+    if uid == row.get("invoice_owner_id") and not _unsent(row):
         return "owner"
     return None
 
@@ -505,10 +513,10 @@ def _party_given(row: Dict[str, Any], uid: Optional[str], access: Optional[str],
         owner = row.get("invoice_owner_id")
         if not owner:      # the owner opened it: today's rule
             return base
-        if row.get("status") == "draft":
+        if _unsent(row):
             return None
         return "opener" if uid == owner else None
-    if row.get("status") == "draft":
+    if _unsent(row):
         return "opener" if base == "opener" and access == "payer" else None
     return {"payer": "opener", "owner_view": "owner"}.get(access)
 

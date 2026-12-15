@@ -157,6 +157,38 @@ test("a draft is said to be the reader's alone, and is sent from the visit", asy
   fireEvent.click(screen.getByTestId("dispute-submit-dsp-1"));
   await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/disputes/dsp-1/submit", undefined, mockConfig));
   expect(await screen.findByTestId("dispute-notice-dsp-1")).toHaveTextContent("Sent. The provider sees it when they open their disputes.");
+  // it is no longer a draft only they see, so nothing under it says so
+  expect(screen.queryByTestId("owner-visit-complaint-done-pv-1")).toBeNull();
+});
+
+test("a complaint withdrawn after it was sent is not still said to be with the provider", async () => {
+  await show();
+  press(raise());
+  write("The shoe came loose");
+  api.post.mockResolvedValueOnce({ data: complaint() });
+  press(field("send"));
+  expect(await screen.findByTestId("owner-visit-complaint-done-pv-1")).toHaveTextContent("Sent.");
+  fireEvent.click(screen.getByTestId("payer-dispute-toggle-dsp-1"));
+  fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-1"));
+  api.post.mockResolvedValueOnce({ data: complaint({ status: "withdrawn", version: 2, closed_at: "2026-12-03T10:00:00Z" }) });
+  fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-1-confirm"));
+  await waitFor(() => expect(screen.getByTestId("payer-dispute-dsp-1")).toHaveTextContent("Withdrawn"));
+  expect(screen.queryByTestId("owner-visit-complaint-done-pv-1")).toBeNull();
+});
+
+test("a double press sends one complaint", async () => {
+  const answer = deferred();
+  await show();
+  press(raise());
+  write("The shoe came loose");
+  api.post.mockReturnValueOnce(answer.promise);
+  const send = field("send");
+  fireEvent.click(send);
+  fireEvent.click(send);
+  fireEvent.submit(field("form"));
+  await act(async () => { answer.resolve({ data: complaint() }); });
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(screen.getAllByTestId("payer-dispute-dsp-1")).toHaveLength(1);
 });
 
 test("a lost answer: the complaints are read again, and the words say where a saved one is shown", async () => {
