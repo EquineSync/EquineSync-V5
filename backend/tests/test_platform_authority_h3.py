@@ -308,7 +308,7 @@ async def _call(c, key: str, ids: Optional[Dict[str, str]] = None, body: Any = "
     method = key.split(" ", 1)[0]
     if body == "default":
         body = BODIES.get(key)
-    # a key of its own for each call: the fee assignments need one (core/admin_action_claims.py); the rest ignore it
+    # a key of its own for each call: the fee and KYC writes need one (core/admin_action_claims.py); the rest ignore it
     return await c.request(method, _path(key, ids), json=body, headers={"Idempotency-Key": f"h3-{uuid.uuid4().hex}"})
 
 

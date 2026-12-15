@@ -1906,7 +1906,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             entry, rows = answer["action"], getattr(db, _KYC_COLLECTIONS[kind])
             await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
             previous = attempt.plan["previous_action_id"]
-            # A practice starts with a null eligibility, and MongoDB sets no field inside null.
+            # An older row can hold a null eligibility, and MongoDB sets no field inside null.
             pointed = previous is None and claims.matched(await rows.update_one(
                 {"id": account_id, "payout_eligibility": None},
                 {"$set": {"payout_eligibility": {"last_admin_action_id": entry["id"]}}}))

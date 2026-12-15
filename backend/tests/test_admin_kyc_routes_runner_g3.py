@@ -53,7 +53,8 @@ def pay(request, client, isolated_app_database, monkeypatch):
     row = {"id": target, "stripe_connect_account_id": acct, "stripe_connect_status": "active",
            "payout_eligibility": kyc.build_eligibility(_account(acct))}
     row.update({"email": f"{target}@fixtures.equinesync.invalid", "role": "farrier", "full_name": "G3 Payee",
-                "account_status": "active"} if kind == "individual" else {"name": "G3 Practice", "category": "veterinary"})
+                "account_status": "active"} if kind == "individual" else {"name": "G3 Practice", "category": "veterinary",
+               "authorized_representative": {"user_id": f"{target}-rep"}})  # without one a practice is restricted
     db[COLLECTIONS[kind]].insert_one(row)
     return SimpleNamespace(db=db, client=client, uid=uid, headers=headers, kind=kind, target=target, acct=acct,
                            rows=db[COLLECTIONS[kind]], name=COLLECTIONS[kind],
@@ -178,6 +179,7 @@ def test_the_audit_rows_name_our_own_payout_account_and_keep_the_stripe_id_in_th
     listed = pay.client.get(f"/api/admin/portal/audit-logs?resource_type={pay.kind}_payout_account", headers=pay.headers)
     assert listed.status_code == 200 and len(listed.json()["items"]) == 4, listed.text[:300]
     assert {i["resource"]["kind"] for i in listed.json()["items"]} == {f"{pay.kind} payout account"}
+    assert pay.acct not in listed.text and "[stripe_id_redacted]" in listed.text  # stored, never shown on the screen
 
 
 def test_asking_for_the_state_it_is_already_in_is_a_no_op_with_no_audit_row(pay):
@@ -277,6 +279,33 @@ def test_a_lift_is_refused_when_stripes_status_moved_and_its_key_is_not_held(pay
     _assert_not_held(pay, lift)
     again = _send(pay, _key("again"), LIFT)
     assert again.status_code == 200 and again.json()["status"] == status == _elig(pay)["status"], again.text
+
+
+def test_a_refused_lift_is_applied_once_by_its_own_key_when_stripes_status_has_gone_back(pay, monkeypatch):
+    """The key is let go, not closed: it can still do only what was first asked, under the same conditions."""
+    assert _send(pay, _key("hold"), HOLD).status_code == 200
+    key = _key("lift")
+
+    async def scenario(send):
+        stop = _writes(pay, LIFT["reason"])
+        _install(monkeypatch, [stop])
+        lift = send(key, LIFT)
+        await _entered(stop, lift)
+        _stripe_says(pay, payouts_enabled=False, requirements={"disabled_reason": "requirements.past_due"})
+        stop.go.set()
+        return await lift
+
+    refused = _overlap(pay, scenario)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "admin_action_target_changed", refused.text
+    assert _elig(pay)["status"] == kyc.ADMIN_HOLD
+    assert _stripe_says(pay) == kyc.ELIGIBLE
+    lifted = _send(pay, key, LIFT)
+    assert lifted.status_code == 200 and lifted.json()["status"] == kyc.ELIGIBLE == _elig(pay)["status"], lifted.text
+    assert _send(pay, key, LIFT).json()["replayed"] is True
+    action_id = refused.json()["detail"]["action_id"]
+    assert lifted.json()["audit_action_id"] == action_id
+    assert sorted(r["outcome"] for r in _audit(pay, action_id, "outcome")) == ["refused", "success"]
+    assert [h["source"] for h in _elig(pay)["history"]].count("admin.override.lift") == 1 and len(_ledger(pay)) == 2
 
 
 # ---------------------------------------------------------------------------

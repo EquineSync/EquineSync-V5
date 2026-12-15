@@ -288,6 +288,7 @@ def test_an_assignment_planned_over_terms_that_have_since_changed_is_refused(fee
     older, newer = _overlap(fee, scenario)
     assert older.status_code == 200, older.text
     assert newer.status_code == 409 and newer.json()["detail"]["code"] == "admin_action_target_changed", newer.text
+    assert "new Idempotency-Key" in newer.json()["detail"]["message"]
     assert _reason(fee) == FIRST and [e["reason"] for e in _ledger(fee)] == [FIRST]
     [outcome] = _audit(fee, newer.json()["detail"]["action_id"], "outcome")
     assert outcome["outcome"] == "refused"

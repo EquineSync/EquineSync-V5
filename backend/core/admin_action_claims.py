@@ -925,7 +925,7 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
                     raise HTTPException(409, _detail(
                         "admin_action_target_changed",
                         "The record changed before this action could be saved; nothing was applied. "
-                        "Review the current record and try again.", claim, key))
+                        "Read the record again, then send the action with a new Idempotency-Key.", claim, key))
                 act.note(applied_by_earlier_attempt=True)
             result = await complete(attempt)
     except Exception as exc:
