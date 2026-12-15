@@ -405,47 +405,51 @@ def test_an_unpaid_owner_plan_on_a_private_workspace_without_a_scope_blocks_a_co
     on_mongo(scenario)
 
 
-def test_dated_comp_expires_at_its_utc_end_but_open_ended_comp_stays_in_force(
-    on_mongo, monkeypatch
-):
+def test_a_dated_comp_is_over_at_its_utc_end_and_an_open_ended_comp_given_after_it_is_not(on_mongo, monkeypatch):
+    """#1670: a comp that ends on a date (a free period, core/free_periods.py) and an open-ended comp given later on the
+    same record, each written by its own route. The clock is pinned, so the instants are the same whatever day this
+    runs: the gate reads the dated comp as a paid plan one second before its end, and not at it or one second after.
+    The workspace never paid, so once the end has passed nothing counts as money collected. The open-ended comp given
+    after the free period was ended carries no end, and is a paid plan at all three instants."""
     from datetime import datetime, timedelta, timezone
 
+    from core import free_periods
     from core import paywall_gate as gate
 
-    end = datetime(2026, 12, 15, 18, 30, tzinfo=timezone.utc)
-    second = timedelta(seconds=1)
+    given = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+    end = datetime(2027, 3, 1, 17, 0, tzinfo=timezone.utc)
+    instants = (end - timedelta(seconds=1), end, end + timedelta(seconds=1))
+    clock = {"at": given}
+    monkeypatch.setattr(free_periods, "now", lambda: clock["at"])
+    monkeypatch.setenv("FINANCE_FEATURES", "free_period")
+
+    async def paid_at(db):
+        answers = []
+        for at in instants:
+            clock["at"] = at
+            answers.append(await gate.workspace_has_paid(db, "facility"))
+        clock["at"] = given
+        return answers
 
     async def scenario(db, api):
-        response = await grant(api, plan_tier_code="starter_barn", barn_id="facility")
-        assert response.status_code == 200, response.text
-
-        key = {"id": "comp_facility"}
-        open_ended = await db.subscriptions.find_one(key)
-        assert open_ended["billing_provider"] == "comped"
-        assert "free_period_ends_at" not in open_ended
-        assert await gate._ever_paid(db, "facility") is True
-
-        # Model the persisted result of a dated grant in this disposable workspace.
-        await db.subscriptions.update_one(
-            key,
-            {"$set": {
-                "free_period_ends_at": end.isoformat(),
-                "current_period_end": end.isoformat(),
-            }},
-        )
-        dated = await db.subscriptions.find_one(key)
-        assert dated["status"] == "active"
-        monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+        r = await api.post("/api/admin/billing/free-periods", json={
+            "plan_tier_code": "starter_barn", "barn_id": "facility", "ends_at": "2027-03-01T17:00:00Z", "reason": WHY})
+        assert r.status_code == 200, r.text
+        dated = await db.subscriptions.find_one({"id": "comp_facility"}, {"_id": 0})
+        assert (dated["billing_provider"], dated["status"]) == ("comped", "active")
+        assert dated[free_periods.FIELD] == free_periods.stored(end)
+        assert [free_periods.in_force(dated, at) for at in instants] == [True, False, False]
+        assert await paid_at(db) == [True, False, False]
         assert await gate._ever_paid(db, "facility") is False
 
-        from core.free_periods import in_force
-
-        for now, expected in (
-            (end - second, True),
-            (end, False),
-            (end + second, False),
-        ):
-            assert in_force(dated, now) is expected, now.isoformat()
-            assert in_force(open_ended, now) is True, now.isoformat()
+        r = await api.post("/api/admin/billing/free-periods/comp_facility/end", json={"reason": WHY})
+        assert r.status_code == 200, r.text
+        r = await grant(api, plan_tier_code="starter_barn", barn_id="facility")
+        assert r.status_code == 200, r.text
+        open_ended = await db.subscriptions.find_one({"id": "comp_facility"}, {"_id": 0})
+        assert open_ended["status"] == "active" and free_periods.FIELD not in open_ended
+        assert [free_periods.in_force(open_ended, at) for at in instants] == [True, True, True]
+        assert await paid_at(db) == [True, True, True]
+        assert await gate._ever_paid(db, "facility") is True
 
     on_mongo(scenario)
