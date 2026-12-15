@@ -711,7 +711,8 @@ async def moved_from(db, collection: str, row_ids: Iterable[Any], *, barn_id: Op
     each way a row was asked, so a row asked for the other way is never read as unmoved, and a row whose ``_id`` is
     its own ``id`` is answered once; a profile is named once per key, at its oldest place. Pass an ``_id`` as it is
     stored (an ObjectId, not its string); a key that can't be hashed (a list, a dict) names no row and is left out. For a collection whose rows carry no barn (horse_merge_registry's no-barn
-    collections), pass ``barn_id=None``, which matches rows with no ``barn_id``.
+    collections), pass ``barn_id=None``, which matches rows with no ``barn_id``. A medication request's record
+    (medication_order_requests) names a barn the horse may have left; nothing asks about it here.
 
     Run rows are never deleted (horse_merge_registry.STAYS; no code removes them), so a journal row whose run is
     missing should not happen; it is logged and left out. Reads only; the index (collection, row_id, state) is made in

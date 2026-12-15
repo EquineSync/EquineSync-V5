@@ -564,7 +564,7 @@ def test_a_requests_record_keeps_a_keyed_fingerprint_that_cannot_be_checked_by_h
     assert record["fingerprint"] != orders._fingerprint(stored)   # the plain hash of what the order says
     assert record["fingerprint"] == orders._record_fingerprint(stored)
     assert record["fingerprint_version"] == orders._record_fingerprint_version()
-    # The key's id is derived apart from the key, so the stored version can't be used to test guesses of the secret.
+    # The key's id is derived for its own purpose, apart from the fingerprint key (it says which key, nothing more).
     import hashlib
     assert hashlib.sha256(orders._record_key()).hexdigest()[:12] not in record["fingerprint_version"]
 

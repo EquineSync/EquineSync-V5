@@ -55,7 +55,8 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
         "horse_equipment", "horse_equipment_links", "tack_setups", "tack_recommendations", "consumable_recommendations",
         "recurring_orders")},
 }
-# What narrows a move. "only": finished work is evidence and stays (founder C93). "no_barn": the row holds no barn.
+# What narrows a move. "only": finished work is evidence and stays (founder C93). "no_barn": the row moves whichever barn
+# it names: it holds none, or (a medication request's record) names the barn the horse left. The preview counts it too.
 MOVE_SCOPES: Dict[str, Dict] = {
     "tasks": {"only": {"status": {"$nin": ["completed", "skipped", "cancelled"]}}},
     "lessons": {"only": {"completed": {"$ne": True}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}}},

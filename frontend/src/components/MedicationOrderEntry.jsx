@@ -26,7 +26,7 @@ const SETTLED = {
 const OTHER_BARN = "medication_request_other_barn";
 const STOP_WARNING = "This save may already have been made. If you stop waiting, nothing more is sent for it.";
 const STOPPED = "Stopped waiting for that save. It may already have been made: check the medication list before entering it again.";
-const CANT_STOP = "Stopping didn't go through, so this save is still kept. Try Stop waiting again in a moment.";
+const CANT_STOP = "Stopping didn't go through. Don't save this order again; try Stop waiting again in a moment.";
 // The barn the horse is in now may be the one the order was made in, if it has come back since.
 const MOVED = "This save had already made an order before the horse moved.";
 const SECOND_THERE = "The barn it is in now already has the copy the move carried, so saving it again makes a second order there.";
@@ -48,6 +48,10 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
   const [refused, setRefused] = useState(null);
   const [touched, setTouched] = useState(false);   // what is missing is said once the person has started, not on open
   const [submission, setSubmission] = useState(null);   // the save sent whose outcome isn't known yet (operations on)
+  // The request the form holds now, read when an answer lands: another copy of the draft chosen meanwhile is its own
+  // save, and an answer to the one sent before is not applied to it.
+  const held = useRef(null);
+  const hold = (value) => { held.current = value?.request_id || null; setSubmission(value); };
   const [moved, setMoved] = useState(null);   // { copy, requestId }: that save was made before the horse moved barns
   const [stopping, setStopping] = useState(false);   // the person asked to stop waiting and is asked to confirm
   const gate = useRef(false);   // one save at a time, from the first press: keeping the draft is awaited before sending
@@ -58,7 +62,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
       const kept = value?.form || {};
       setName(kept.name || ""); setDosage(kept.dosage || ""); setFrequency(kept.frequency || ""); setRoute(kept.route || "");
       setTimes(Array.isArray(kept.times) ? kept.times : []);
-      setSubmission(value?.submission || null);
+      hold(value?.submission || null);
       setMoved(null);   // another copy of the draft: its own save, sent again before anything is offered for it
       setStopping(false);
       setRefused(null);
@@ -66,7 +70,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
     },
     onSubmit: () => send(),
     onDiscard: () => {
-      setName(""); setDosage(""); setFrequency(""); setRoute(""); setTimes([]); setSubmission(null); setMoved(null);
+      setName(""); setDosage(""); setFrequency(""); setRoute(""); setTimes([]); hold(null); setMoved(null);
       setStopping(false);
     } });
   const matcher = amountMatcher(answer.dosage_pattern);
@@ -100,23 +104,25 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
           setRefused("This order couldn't be kept in your private draft first. Nothing was sent; keep this page open and try again.");
           return false;
         }
-        setSubmission(pending);
+        hold(pending);
       }
       sent = true;
       const made = await api.post("/medications", pending ? { horse_id: horseId, ...pending.body, request_id: pending.request_id }
         : { horse_id: horseId, ...order() }, requestConfig);
+      if (pending && held.current !== pending.request_id) return false;   // another copy of the draft is the form's now
       if (operations) {
         await recovery.complete();
-        setSubmission(null);
+        hold(null);
       }
       onCreated(made.data);
       return true;
     } catch (e) {
+      if (pending && sent && held.current !== pending.request_id) return false;   // that answer isn't the copy's now
       const status = e?.response?.status;
       const detail = e?.response?.data?.detail;
       if (pending && status === 409 && SETTLED[detail?.code]) {   // this request made an order: nothing is left to send
         await recovery.complete();
-        setSubmission(null);
+        hold(null);
         onSettled(SETTLED[detail.code]);
         return true;   // nothing is left to save: the leave dialog may go on
       }
@@ -127,7 +133,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
       const said = typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : null;
       const refusedOutright = status >= 400 && status < 500 && ![408, 409, 429].includes(status);
       // A first save the server refused outright was never made; a refused retry may have been made before, so it stays.
-      if (pending && fresh && sent && refusedOutright) setSubmission(null);
+      if (pending && fresh && sent && refusedOutright) hold(null);
       setRefused(said || (pending && !(refusedOutright && fresh) ? UNCONFIRMED
         : "This order was not saved. Check your connection and try again."));
       return false;
@@ -156,7 +162,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
       setRefused(CANT_STOP);
       return;
     }
-    setSubmission(null);
+    hold(null);
     setMoved(null);
     setStopping(false);
     onSettled(notice);
