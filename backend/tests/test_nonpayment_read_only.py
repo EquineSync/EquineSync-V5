@@ -330,6 +330,8 @@ def _client(user: Dict[str, Any], barn: Dict[str, Any]):
                  "/api/student-profiles/{student_id}/guardian-links/{link_id}/restrict/lift",
                  "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict",
                  "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict/withdraw",
+                 "/api/student-profiles/editor-commands/care_editor_access_guardian/lift",
+                 "/api/student-profiles/editor-commands/care_editor_access_guardian/lift/withdraw",
                  "/api/staff-portal/time-clock/clock-in", "/api/staff-portal/time-clock/{record_id}/clock-out"):
         app.add_api_route(path, _ok, methods=["POST"], dependencies=[Depends(gate)])
 
@@ -387,6 +389,9 @@ def test_payments_and_safety_actions_stay_open_while_read_only(monkeypatch):
         assert client.post(path).status_code == 200, path
     # Lifting a guardian restriction is not a safety action; another method on an allowed path is not allowed.
     assert client.post("/api/student-profiles/s1/guardian-links/l1/restrict/lift").status_code == 403
+    for tail in ("lift", "lift/withdraw"):
+        path = "/api/student-profiles/editor-commands/care_editor_access_guardian/" + tail
+        assert client.post(path).status_code == 403, path
     assert client.delete("/api/invoices/i1/checkout").status_code == 403
 
 

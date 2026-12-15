@@ -31,7 +31,8 @@ class Input(BaseModel):
     name: str
 
 
-def app_for(db, user, *, before_claim=None, after_claim=None, refusal=None, fail_after_effect=False, **options):
+def app_for(db, user, *, before_claim=None, after_claim=None, refusal=None, fail_after_effect=False,
+            adapter="synthetic_editor", **options):
     """One registered editor. ``before_claim`` runs after the server looked for an earlier claim and before it takes
     its own; ``after_claim`` runs once the claim is taken and before anything is written."""
     router = APIRouter()
@@ -64,7 +65,7 @@ def app_for(db, user, *, before_claim=None, after_claim=None, refusal=None, fail
     if options.pop("reconciles", False):
         options["reconcile"] = reconcile
     commands.register_editor_command(
-        router, db=db, get_current_user=actor, adapter="synthetic_editor", action="save",
+        router, db=db, get_current_user=actor, adapter=adapter, action="save",
         model=Input, authorize=authorize, execute=execute, preflight=preflight, **options)
     app = FastAPI()
     app.include_router(router)
@@ -499,7 +500,8 @@ def test_a_refusal_keeps_its_headers_and_its_wait(_require_mongo, made_by):
     """The admin screens open the authenticator prompt from this header and nothing else in the answer."""
     from core.privileged_session import HEADER
     step_up = HTTPException(403, "Confirm your authenticator code.", headers={HEADER: "step_up_required"})
-    wait = HTTPException(429, {"code": "slow_down", "message": "Try again shortly.", "retry_after_seconds": 30})
+    wait = HTTPException(429, {"code": "slow_down", "message": "Try again shortly.", "retry_after_seconds": 30},
+                         headers={"Retry-After": "5"})  # the wait the body names is the one that is sent
 
     async def check(db):
         for refusal in (step_up, wait):
@@ -539,6 +541,34 @@ def test_the_checks_never_say_it_about_an_action_another_copy_claimed_meanwhile(
             reply = await asyncio.wait_for(second, 10)
             assert reply.status_code == 409 and reply.json()["detail"]["code"] == "editor_receipt_pending"
             assert await db.effects.count_documents({}) == 1
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("claimed_meanwhile", [False, True])
+def test_an_invoices_evidence_never_says_a_claimed_action_was_refused_before_it_ran(_require_mongo, monkeypatch, claimed_meanwhile):
+    from core import financial_evidence
+    recorded, body = [], original(context={**CONTEXT, "record_id": "invoice-1"})
+    path = PATH.replace("synthetic_editor", "financial_disclosure")
+
+    async def record(_db, invoice, *, action, **_details):
+        recorded.append((invoice["id"], action))
+    monkeypatch.setattr(financial_evidence, "record_audit", record)
+
+    async def check(db):
+        copies = []
+
+        async def before_claim():
+            copies.append(1)
+            if len(copies) == 1:
+                if claimed_meanwhile:
+                    assert (await client.post(path, json=body)).json()["state"] == "completed"
+                raise HTTPException(409, "Changed source")
+        async with client_for(app_for(db, person(), before_claim=before_claim, adapter="financial_disclosure")) as client:
+            reply = await client.post(path, json=body)
+        assert reply.status_code == 409
+        refused = ("invoice-1", "invoice.editor_rejected_before_effect")
+        assert (refused in recorded) is not claimed_meanwhile
     run_db(check)
 
 

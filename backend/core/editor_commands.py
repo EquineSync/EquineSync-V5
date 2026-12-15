@@ -1195,9 +1195,9 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             if preflight:
                 await preflight(parsed, user, context, body.base_version)
         except (HTTPException, ValidationError, ValueError) as error:
-            await financial_attempt(user, context, body.request_id, 'rejected_before_effect')
             if await db[COLLECTION].find_one(key):  # another copy of this same request claimed it during these checks
                 raise _held() from error
+            await financial_attempt(user, context, body.request_id, 'rejected_before_effect')
             raise _refused_before_claim(error) from error
         row = {**key, **({"execution_actor": {"id": user["id"], "role": user.get("role")}} if adapter in {"financial_reconciliation", "financial_disclosure"} else {}), "context": context, "fingerprint": fingerprint, "base_version": body.base_version, "state": "pending", "started_at": datetime.now(timezone.utc).isoformat()}
         if claim_record is not None:
