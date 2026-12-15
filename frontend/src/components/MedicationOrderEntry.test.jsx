@@ -495,6 +495,7 @@ test("a retry whose horse moved, with a copy in its new barn, offers the copy or
   expect(screen.getByRole("button", { name: "Save it again in its new barn" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Stop waiting for this save" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Save order" })).toBeDisabled();   // sending the same save again changes nothing
+  expect(screen.queryByText(/wasn't confirmed/)).toBeNull();   // its outcome is known: it was made, before the move
   expect(draft.complete).not.toHaveBeenCalled();
   await click("Use the copy in its new barn");
   expect(draft.complete).toHaveBeenCalledTimes(1);
@@ -548,5 +549,20 @@ test("the leave dialog's save of a moved horse's order waits for the person's ch
   expect(settled).toBe(false);
   expect(draft.complete).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Use the copy in its new barn" })).toBeInTheDocument();
+});
+
+test("a new save in the new barn that the server refuses outright was never made: nothing is left waiting", async () => {
+  answer(OPS);
+  pendingDraft();
+  ids("second-request-0002");
+  api.post.mockRejectedValueOnce(moved(true))
+    .mockRejectedValueOnce({ response: { status: 403, data: { detail: "Facility unavailable" } } });
+  mount();
+  await openForm();
+  await press();
+  await click("Save it again in its new barn");
+  expect(screen.getByRole("alert")).toHaveTextContent("Facility unavailable");
+  expect(screen.getByLabelText("Medicine")).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Stop waiting for this save" })).toBeNull();
 });
 

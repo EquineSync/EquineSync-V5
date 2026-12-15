@@ -538,3 +538,15 @@ def test_saving_it_again_after_a_move_makes_a_new_order_in_the_new_barn(client, 
     again = _post(client, "adult", "horse_owner", request_id="order-retry-0002")   # the form's "Save it again": a new id
     assert again.status_code == 200, again.text
     assert ops.medications.count_documents({"barn_id": DEST}) == 2 and _audits(ops) == 2
+
+
+def test_a_record_from_an_earlier_fingerprint_version_is_matched_on_its_horse(client, ops):
+    assert _post(client, "adult", "horse_owner").status_code == 200
+    _move(ops)
+    _delete_retained(ops)
+    ops[orders.REQUEST_RECORDS].update_one({}, {"$set": {"fingerprint_version": "medication-order-request:v0",
+                                                         "fingerprint": "computed another way"}})
+    again = _post(client, "adult", "horse_owner")
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "medication_request_other_barn", again.text
+    assert _audits(ops) == 1
+
