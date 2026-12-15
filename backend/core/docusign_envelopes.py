@@ -257,7 +257,8 @@ def amendment_cover(amendment: Optional[Dict[str, Any]]) -> Optional[List[str]]:
 MAX_PAGES = 300   # an envelope's pages, a cover page's included
 _BREAK_AFTER = 30   # a run of this many characters with no space may break: the renderer otherwise cuts it off
 _MARGIN = 54   # points, on each side of the letter page
-_OVERFLOW_SLACK = 1   # points a glyph may reach past the margin before it counts as cut off
+_CONTEXT = 3   # characters a mark or invisible character is checked after: its own letter and marks before it
+_CLIP_SLACK = 0.5   # points a glyph's box may reach past the margin: the renderer clips the text at the margin
 
 
 def _breakable(line: str) -> str:
@@ -303,8 +304,9 @@ def _invisible(ch: str) -> bool:
 
 
 def _not_printable_as_typed(ch: str) -> bool:
-    """A control character prints nothing (a NUL drops the rest of its line with no error), and a surrogate or a
-    noncharacter isn't a character: it prints as the replacement mark. Line breaks and tabs are kept."""
+    """A control character prints nothing or the wrong glyph (a NUL drops the rest of its line with no error), and a
+    surrogate or a noncharacter isn't a character: it prints as the replacement mark. Line breaks and tabs are kept;
+    a form feed is a line break by the time this is asked (render_pdf)."""
     import unicodedata
     cp = ord(ch)
     return ((unicodedata.category(ch) in ("Cc", "Cs") and ch not in "\n\r\t")
@@ -314,7 +316,9 @@ def _not_printable_as_typed(ch: str) -> bool:
 def _printed_chars(document):
     """Each glyph drawn: (its character, its glyph id, how far it reaches past either margin), page by page. A glyph
     shaped from several characters (a Devanagari conjunct, an Arabic ligature) has a real glyph id and U+FFFD as its
-    character; only glyph id 0 is a character no font could draw."""
+    character; only glyph id 0 is a character no font could draw. The text is clipped to the box it is placed in, so a
+    glyph past the margin is drawn but not printed, though the page goes on: at pymupdf 1.28.2 a 90-character run's
+    ink stops at the margin and the page reads it back cut short (#2028)."""
     for page in document:
         right = page.rect.width - _MARGIN
         for span in page.get_texttrace():
@@ -322,12 +326,12 @@ def _printed_chars(document):
                 yield unicode, glyph, max(_MARGIN - bbox[0], bbox[2] - right)
 
 
-def _probe_lost(candidates: List[str], style: str) -> List[str]:
-    """Which of these characters no font draws (glyph id 0), each drawn alone on a line of its own after an "x", with
-    the envelope's fonts. A glyph's line, read from its baseline, says which character it is: a mark may merge with
-    the "x", so the "x" can't be counted on to mark where a character starts."""
+def _probe_lines(lines: List[str], style: str) -> Optional[List[int]]:
+    """How many glyphs no font draws (glyph id 0) on each of these lines, each printed after an "x" and a space with the
+    envelope's fonts. A line starts where an "x" is drawn at the left edge (none wraps: each is a few characters), and
+    the space keeps the "x" from joining what follows. None when the lines can't be told apart."""
     import pymupdf
-    content = "<html><body>" + "".join(f"<p>x{html.escape(ch)}</p>" for ch in candidates) + "</body></html>"
+    content = "<html><body>" + "".join(f"<p>x {html.escape(line)}</p>" for line in lines) + "</body></html>"
     story = pymupdf.Story(html=content, user_css=style)
     output = io.BytesIO()
     writer = pymupdf.DocumentWriter(output)
@@ -341,15 +345,66 @@ def _probe_lost(candidates: List[str], style: str) -> List[str]:
             writer.end_page()
     finally:
         writer.close()
-    lost, first = set(), 0
+    counts, start = [], None
     with pymupdf.open(stream=output.getvalue(), filetype="pdf") as probe:
         for drawn in probe:
-            glyphs = [(round(origin[1], 1), glyph) for span in drawn.get_texttrace()
-                      for _unicode, glyph, origin, _bbox in span["chars"]]
-            lines = sorted({line for line, _ in glyphs})
-            lost.update(first + lines.index(line) for line, glyph in glyphs if glyph == 0)
-            first += len(lines)
-    return [ch for i, ch in enumerate(candidates) if i in lost]
+            for span in drawn.get_texttrace():
+                for unicode, glyph, origin, _bbox in span["chars"]:
+                    start = origin[0] if start is None else start
+                    if unicode == ord("x") and glyph and abs(origin[0] - start) < 0.5:
+                        counts.append(0)
+                    elif counts:
+                        counts[-1] += glyph == 0
+    return counts if len(counts) == len(lines) else None
+
+
+def _joins_on(ch: str) -> bool:
+    """A mark or an invisible character: what it draws depends on the letter it follows."""
+    import unicodedata
+    return _invisible(ch) or unicodedata.category(ch).startswith("M")
+
+
+def _with_its_letter(value: str, i: int) -> str:
+    """The character at i, after the letter it stands on and any marks between (at most _CONTEXT before it)."""
+    start = i
+    while start > 0 and i - start < _CONTEXT and not value[start - 1].isspace():
+        start -= 1
+        if not _joins_on(value[start]):
+            break
+    return value[start:i + 1]
+
+
+def _glyphs_in_context(sources: List[tuple], style: str):
+    """(the characters that draw no glyph where they stand, how many glyph 0s the invisible ones account for).
+
+    A letter is drawn alone. A mark, an invisible character, or a letter that draws nothing alone is drawn after the
+    letter it stands on, then without it: it draws nothing when it adds a glyph 0. Alone, an Arabic mark draws nothing
+    that prints on its own letter (the lead's review of #2028)."""
+    from collections import Counter
+    windows = Counter()
+    for _, values in sources:
+        for value in values:
+            for i, ch in enumerate(value):
+                if ord(ch) > 127:
+                    windows[(ch, _with_its_letter(value, i))] += 1
+    letters = sorted({ch for ch, _ in windows if not _joins_on(ch)})
+    drawn = _probe_lines(letters, style) if letters else []
+    if drawn is None:
+        return set(), 0
+    alone_lost = {ch for ch, zeros in zip(letters, drawn) if zeros}
+    near = [(ch, window, times) for (ch, window), times in windows.items() if _joins_on(ch) or ch in alone_lost]
+    with_it = _probe_lines([window for _, window, _ in near], style) if near else []
+    without = _probe_lines([window[:-1] for _, window, _ in near], style) if near else []
+    if with_it is None or without is None:
+        return set(), 0
+    lost, harmless = set(), 0
+    for (ch, _window, times), zeros, before in zip(near, with_it, without):
+        if zeros > before:
+            if _invisible(ch):
+                harmless += (zeros - before) * times
+            else:
+                lost.add(ch)
+    return lost, harmless
 
 
 def check_printed(pdf: bytes, *, signers: List[Dict[str, Any]], cover: Optional[List[str]] = None,
@@ -368,23 +423,21 @@ def check_printed(pdf: bytes, *, signers: List[Dict[str, Any]], cover: Optional[
             raise _marker_refusal(cover)
         lost, cut_off = 0, False
         for _unicode, glyph, reach in _printed_chars(printed_doc):
-            cut_off = cut_off or reach > _OVERFLOW_SLACK
+            cut_off = cut_off or reach > _CLIP_SLACK
             lost += glyph == 0
     if cut_off:
         raise SendRefused(422, "line_overflow", "Part of a line is too wide for the page and would be cut off. Break "
                                                 "up a very long word or web address, then try again.")
     if not lost:
         return
-    candidates = sorted({ch for _, values in sources for value in values for ch in value
-                         if ord(ch) > 127 and not _invisible(ch)})
-    missing = _probe_lost(candidates, style) if candidates else []
+    missing, harmless = _glyphs_in_context(sources, style)
     for where, values in sources:
         here = [ch for ch in missing if any(ch in value for value in values)]
         if here:
             raise _unprintable(where, here)
-    # Only what prints as nothing by design draws no glyph and loses nothing; more glyphs missing than that is a loss
-    # not traced to one character, and it is refused all the same.
-    if lost > sum(_invisible(ch) for _, values in sources for value in values for ch in value):
+    # Only an invisible character whose own place draws no glyph loses nothing; any glyph 0 more than those is a loss
+    # not traced to one character, and it is refused all the same (the lead's review of #2028).
+    if lost > harmless:
         raise SendRefused(422, "unprintable_character", "This agreement has a character that can't be printed. Remove "
                                                         "any unusual symbols, then try again.")
 
@@ -398,6 +451,11 @@ def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: Lis
     refused too, never sent missing (check_printed)."""
     if len(text.encode("utf-8", "surrogatepass")) > MAX_TEXT_BYTES:
         raise SendRefused(409, "agreement_text_too_large", "This agreement text is too large to send.")
+    # A form feed (in text copied from a PDF, say) prints as a line break; stored text keeps it (the lead's review of
+    # #2028). The offer's appearance check reads it as the whitespace it is.
+    text, title = text.replace("\f", "\n"), title.replace("\f", "\n")
+    cover = [line.replace("\f", "\n") for line in cover] if cover else cover
+    signers = [{**s, "name": str(s["name"]).replace("\f", " ")} for s in signers]
     terms = []
     if boarding_term is not None:
         from core.boarding_agreement_terms import term_lines
