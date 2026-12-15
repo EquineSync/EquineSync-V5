@@ -334,10 +334,12 @@ def app_base_url(env: Optional[Mapping[str, str]] = None) -> str:
 
 
 # Canonical web builds and their issuing APIs, from V5_PRODUCTION_CUTOVER_PLAN
-# sections 1 and 4.7 and CUTOVER_DAY_RECORD step 10. Render injects the service ID.
+# section 1 and CUTOVER_DAY_RECORD step 10. Render injects the service ID. One origin
+# pairs one service: the main-branch web origin is keyed to the Gate D API (the pair
+# core/google_calendar_sync.py uses for its callback) and to no other.
 _RECOVERY_FRONTENDS = {
     "srv-d8uc4eraml3c73dd2mng": "https://www.equine-sync.com",
-    "srv-d9ls2fe417fc73dgpri0": "https://equine-sync-v5-git-main-equine-sync.vercel.app",
+    "srv-dac5ttp5efls73flnsgg": "https://equine-sync-v5-git-main-equine-sync.vercel.app",
 }
 # Use the canonical web host for production, including when an operator supplies a custom pair.
 _RECOVERY_ALIASES = {"equine-sync.com", "app.equine-sync.com", "app.equinesync.com", "equine-sync-v5.vercel.app"}
