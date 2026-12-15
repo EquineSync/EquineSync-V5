@@ -231,6 +231,8 @@ test("a case with none of those fields carries nothing", () => {
 
 // A step these screens or the server can't take is not named as the next one (Remedies.jsx says the same inside).
 test.each([
+  ["a credit offered on a voided invoice", [{ id: "r1", kind: "financial_correction", method: "credit", state: "offered" }], "void", "Next: the payer, to decline the remedy offered, which can't be accepted now."],
+  ["that credit and an apology, both offered", [{ id: "r1", kind: "financial_correction", method: "credit", state: "offered" }, { id: "r2", kind: "apology", state: "offered" }], "void", "Next: the payer, to accept or decline each remedy offered."],
   ["an accepted refund", [{ id: "r1", kind: "financial_correction", method: "refund", state: "accepted" }], "paid", "Next: the payer, to release the accepted remedy, which can't be recorded on these screens."],
   ["an accepted credit on a voided invoice", [{ id: "r1", kind: "financial_correction", method: "credit", state: "accepted" }], "void", "Next: the payer, to release the accepted remedy, which can't be recorded on these screens."],
   ["an accepted credit on an open invoice", [{ id: "r1", kind: "financial_correction", method: "credit", state: "accepted" }], "open", "Next: you, to do what was accepted and record it."],

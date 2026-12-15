@@ -1390,6 +1390,14 @@ def test_a_release_names_the_record_it_read_and_one_made_since_is_not_released(c
     assert released.status_code == 200 and released.json()["remedies"][0]["state"] == "released"
 
 
+def test_a_release_that_does_not_say_which_record_it_read_is_not_held_to_one(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid, rid = accepted_remedy(client, db)
+    client.post(f"/api/disputes/{cid}/remedies/{rid}/fulfil", headers=h(VET), json={"note": "Credit applied"})
+    released = decide_r(client, cid, rid, decision="release", reason="Never given")   # not sent, which is not null
+    assert released.status_code == 200 and released.json()["remedies"][0]["state"] == "released"
+
+
 def test_a_release_read_before_any_record_goes_through_while_there_is_none(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     cid, rid = accepted_remedy(client, db)

@@ -840,7 +840,7 @@ describe("remedies, as whoever raised the complaint", () => {
   // core decide_remedy and _refuse_void_credit: accepting or confirming a credit on a voided invoice is refused;
   // declining, "not done" and releasing are not.
   test.each([
-    ["offered", CREDIT, "You can decline it.", ["decline-open"], ["accept", "release-open"], "Next: you, to accept or decline each remedy offered."],
+    ["offered", CREDIT, "You can decline it.", ["decline-open"], ["accept", "release-open"], "Next: you, to decline the remedy offered, which can't be accepted now."],
     ["accepted", accepted(CREDIT), "You can release it.", ["release-open"], ["confirm", "undone-open"], "Next: you, to release the accepted remedy, which can't be recorded on these screens."],
     ["recorded", recorded(CREDIT), "You can release it, or say it was not done.", ["undone-open", "release-open"], ["confirm"], "Next: you, to release the remedy, which can't be confirmed now, or say it was not done."],
   ])("a credit %s on an invoice voided since: only the steps the server takes are offered, and the case says why", async (_, remedy, words, offered, withheld, next) => {

@@ -105,13 +105,14 @@ const list = (value) => (Array.isArray(value) ? value : []);
 export const carries = (row, id) => Boolean(id) && (
   [...list(row?.evidence), ...list(row?.responses), ...remediesOf(row)].some((item) => item?.request_id === id)
   || remediesOf(row).some((remedy) => [remedy, ...list(remedy.history)].some((round) => round?.fulfil_request_id === id)));
-// What came of recording a remedy. The same record sent again writes nothing and answers the case as it stands (core
-// fulfil_remedy), so the client may have answered the first copy by then.
-export function recordedWords(row, remedy) {
+// What came of recording a remedy, by the request id it was sent with. The same record sent again writes nothing and
+// answers the case as it stands (core fulfil_remedy): the client may have answered the first copy by then, and a later
+// record may have been made from another device.
+export function recordedWords(row, remedy, id) {
   const client = openerOf(row);
-  if (!remedy || remedy.state === "awaiting_confirmation") return { ok: true, text: `Recorded. ${capital(client)} confirms it next.` };
+  if (!remedy || (remedy.state === "awaiting_confirmation" && remedy.fulfil_request_id === id)) return { ok: true, text: `Recorded. ${capital(client)} confirms it next.` };
   if (remedy.state === "accepted") {
-    const reason = list(remedy.history).at(-1)?.reason;
+    const reason = list(remedy.history).find((round) => round?.fulfil_request_id === id)?.reason;
     return { ok: false, text: `Nothing new was recorded. You had already recorded this, and ${client} said it was not done${reason ? `: "${reason}"` : ""}. Record it again only if it has been done since.` };
   }
   return { ok: true, text: `You had already recorded this. Where it stands now: ${remedyState(remedy)}.` };
@@ -139,18 +140,20 @@ export function stageOf(row) {
   return null;
 }
 
-// Under review, who acts next on a service complaint. Both sides may have something to do at once: whoever raised it
-// is named first, and stageOf says the rest. A shared view carries no remedies (core for_reader), so it cannot say.
-// Whether the invoice can take this refund or credit no longer, so the server refuses accepting it, recording it and
-// confirming it (core decide_remedy, _refuse_void_credit). Declining, "not done" and releasing still go through.
+// Whether the invoice can no longer take this refund or credit: the server then refuses accepting either, and recording
+// or confirming a credit (core decide_remedy, _refuse_void_credit). Declining, "not done" and releasing still go through.
 export const remedyBlocked = (remedy, invoiceStatus) => remedy?.kind === "financial_correction"
   && (invoiceStatus === "void" || treatmentBlocked(remedy.method, invoiceStatus));
 
+// Under review, who acts next on a service complaint. Both sides may have something to do at once: whoever raised it
+// is named first, and stageOf says the rest. A shared view carries no remedies (core for_reader), so it cannot say.
 function nextOnComplaint(row, invoiceStatus) {
   if (row.details_withheld) return { actor: null, task: "Remedies are withheld from this view, so it can't say who acts next." };
   const remedies = remediesOf(row);
   const states = remedies.map((item) => item.state);
-  if (states.includes("offered")) return { actor: "payer", task: "accept or decline each remedy offered" };
+  const offered = remedies.filter((item) => item.state === "offered");
+  if (offered.some((item) => !remedyBlocked(item, invoiceStatus))) return { actor: "payer", task: "accept or decline each remedy offered" };
+  if (offered.length) return { actor: "payer", task: "decline the remedy offered, which can't be accepted now" };
   const waiting = remedies.filter((item) => item.state === "awaiting_confirmation");
   if (waiting.some((item) => !remedyBlocked(item, invoiceStatus))) return { actor: "payer", task: "confirm the remedy was done, or say it was not" };
   if (waiting.length) return { actor: "payer", task: "release the remedy, which can't be confirmed now, or say it was not done" };

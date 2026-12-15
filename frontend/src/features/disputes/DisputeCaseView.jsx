@@ -6,8 +6,8 @@ import {
 } from "./DisputeFields";
 import { ClientRemedies, ProviderRemedies, RemedyList } from "./Remedies";
 import {
-  GONE, KIND_LABEL, OPEN, OUTCOME_STATE, RESOLUTION, ROUTE, TREATMENT, TREATMENT_STATE, capital, dollars, liveRemedies, nextWords,
-  UNRECORDED, errorInPlaceOfAnswer, newOperationId, openerOf, refusal, sentence, stageOf, statusOf, stepWords,
+  GONE, KIND_LABEL, OPEN, OUTCOME_STATE, RESOLUTION, ROUTE, TREATMENT, TREATMENT_STATE, dollars, liveRemedies, nextWords,
+  UNRECORDED, errorInPlaceOfAnswer, newOperationId, refusal, sentence, stageOf, statusOf, stepWords,
   carries, offeredWords, recordedWords, remediesOf, treatmentBlocked, when,
 } from "./disputeWords";
 
@@ -413,7 +413,7 @@ const DONE = {
   correction: (row) => (row.closed_at ? "Correction recorded and checked. The case is closed." : "Correction recorded. The payer confirms it next."),
   remedies: (row, sent) => offeredWords(row, sent.request_id),
   "remedy/decision": (row, sent) => ({ accept: "Accepted.", decline: "Declined.", release: "Released. The provider no longer owes it." }[sent.decision]),
-  "remedy/fulfil": (row, sent, path) => recordedWords(row, remediesOf(row).find((remedy) => path === `remedies/${remedy.id}/fulfil`)),
+  "remedy/fulfil": (row, sent, path) => recordedWords(row, remediesOf(row).find((remedy) => path === `remedies/${remedy.id}/fulfil`), sent.request_id),
   "remedy/confirm": (row, sent) => (sent.confirmed ? "Confirmed." : "Recorded. The remedy goes back to the provider."),
   close: () => "Closed. The complaint is resolved.",
 };

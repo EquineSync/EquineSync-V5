@@ -1039,6 +1039,8 @@ async def offer_remedy(db, user, case_id: str, body: Dict[str, Any]) -> Dict[str
     def sent(r):
         return _sent_before(_list(r, "remedies"), rid, user.get("id"), sender="offered_by")
     current = await get(db, user, case_id)
+    if await _party_now(db, current, user) != "respondent":   # before anything about the invoice is said
+        raise HTTPException(403, "Only the invoice's provider can do that.")
     if sent(current):   # before the invoice is checked: it may have changed since the first copy landed
         return await _act(db, user, case_id, who="respondent", statuses=(), change=None, replay=sent)
     remedy: Dict[str, Any] = {"id": f"rmd_{uuid.uuid4().hex[:16]}", "kind": kind, "detail": detail,

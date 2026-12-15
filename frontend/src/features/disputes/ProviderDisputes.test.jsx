@@ -538,7 +538,8 @@ describe("remedies, as the provider", () => {
     expect(options.map((o) => o.textContent)).toEqual(["Choose a visit", "Re-shoeing, Dec 10, 2026", "Farrier, Dec 10, 2026"]);
     expect(at("record-rmd_w-send")).toBeDisabled();
     fireEvent.change(at("record-rmd_w-visit"), { target: { value: "pvis_new" } });
-    disputePost.mockReturnValueOnce(Promise.resolve({ data: complaintRow([recorded(REWORK, { links: [{ type: "provider_visit", id: "pvis_new", verified: true }] })], { version: 6 }) }));
+    disputePost.mockImplementationOnce((_, body) => Promise.resolve({ data: complaintRow([recorded(REWORK, {
+      links: [{ type: "provider_visit", id: "pvis_new", verified: true }], fulfil_request_id: body.request_id })], { version: 6 }) }));
     fireEvent.click(at("record-rmd_w-send"));
     await sends("remedies/rmd_w/fulfil", { note: null, links: [{ type: "provider_visit", id: "pvis_new" }], request_id: expect.any(String) });
     await waitFor(() => expect(notice()).toHaveTextContent("Recorded. The payer confirms it next."));
@@ -618,8 +619,15 @@ describe("remedies, as the provider", () => {
       await lose();
       disputePost.mockImplementationOnce((_, body) => Promise.resolve({ data: complaintRow([landed(body.request_id, { state: "fulfilled" })], { version: 7 }) }));
       fireEvent.click(at("record-rmd_c-send"));
-      await waitFor(() => expect(notice()).toHaveTextContent("You had already recorded this. Where it stands now:"));
-      expect(notice()).not.toHaveTextContent("confirms it next");
+      await waitFor(() => expect(notice().textContent).toBe("You had already recorded this. Where it stands now: Confirmed as done."));
+    });
+
+    test("sent again after a later record was made from another device: it is not said to be recorded now", async () => {
+      await lose();
+      disputePost.mockImplementationOnce((_, body) => Promise.resolve({ data: complaintRow([{ ...refusedRound(body.request_id),
+        state: "awaiting_confirmation", fulfilled_at: "2026-12-06T10:00:00Z", fulfil_request_id: "from-the-phone" }], { version: 8 }) }));
+      fireEvent.click(at("record-rmd_c-send"));
+      await waitFor(() => expect(notice().textContent).toBe("You had already recorded this. Where it stands now: Recorded as done, not confirmed yet."));
     });
   });
 
@@ -658,6 +666,26 @@ describe("remedies, as the provider", () => {
     await waitFor(() => expect(visitReads()).toBe(1));
     openOffer();
     expect(kinds()).toEqual(["apology", "rework", "credit"]);
+  });
+
+  test.each(["/service-provider/invoices", "/service-provider/payee-options"])("the center says the plan has no visits while %s fails: the list is still not asked for", async (failing) => {
+    centerAnswer = () => Promise.resolve(center({ entitlements: { capabilities: { client_notes: "locked" } } }));
+    serve({ items: [complaintRow([])] });
+    const answer = api.get.getMockImplementation();
+    api.get.mockImplementation((url, config) => (url === failing ? Promise.reject(new Error("Network Error")) : answer(url, config)));
+    renderPage();
+    fireEvent.click(await screen.findByTestId("provider-dispute-toggle-dsp-1"));
+    await flush();
+    openOffer();
+    expect(kinds()).not.toContain("rework");
+    expect(visitReads()).toBe(0);
+  });
+
+  test("a center list that is full may leave a horse out, so it does not say the horse is not shared", async () => {
+    centerAnswer = () => Promise.resolve(center({ shared_horses: Array.from({ length: 500 }, (_, index) => ({ id: `other_${index}`, name: `Horse ${index}` })) }));
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([]));
+    openOffer();
+    expect(kinds()).toContain("rework");
   });
 
   test("a center that could not be read says nothing about the plan or the horses: the server is asked", async () => {
