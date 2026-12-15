@@ -174,12 +174,18 @@ def test_a_person_who_has_a_company_keeps_it_and_no_company_is_looked_up_by_name
     world(scenario)
 
 
-def test_a_contact_attio_already_has_keeps_their_name_and_their_other_addresses(world):
+def test_a_contact_attio_already_has_keeps_their_name_addresses_and_company(world):
+    """Anyone can type a known contact's address, so the form only fills what is blank."""
     async def scenario(db, api, attio):
         attio.emails, attio.name = ["dana@rivers.example", "dana@example.com"], "Dana Rivers-Holt"
+        attio.person_company = "co-theirs"
         await api.post("/api/public/leads", json={**LEAD, "name": "Someone Else", "form_token": aged_token()})
         assert attio.emails == ["dana@rivers.example", "dana@example.com"] and attio.name == "Dana Rivers-Holt"
-        assert "Name: Someone Else" in attio.notes[0]["content"]       # what was typed is still there to read
+        assert attio.person_company == "co-theirs" and attio.companies == {} and attio.entries == ["co-theirs"]
+        assert not any(method == "PATCH" for method, *_ in attio.calls)
+        content = attio.notes[0]["content"]        # what was typed is still there to read, and says what it is
+        assert content.startswith("These details were typed on the website and have not been verified.")
+        assert "Name: Someone Else" in content
     world(scenario)
 
 
@@ -572,6 +578,7 @@ def test_a_blank_name_is_refused_and_a_one_word_name_goes_as_text(world):
         assert (await api.post("/api/public/leads", json={**LEAD, "name": "   ", "form_token": aged_token()})).status_code == 422
         await api.post("/api/public/leads", json={**LEAD, "name": "Cher", "form_token": aged_token()})
         assert attio.name == "Cher"      # the object form needs a last name; text is read as a first name
+        assert [attio_leads._name(n) for n in ("Dana,Rivers", "Cher,", ",")] == ["Dana Rivers", "Cher", None]
     world(scenario)
 
 

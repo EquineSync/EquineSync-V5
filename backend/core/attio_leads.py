@@ -79,7 +79,8 @@ def _reference_line(ref: str) -> str:
 
 
 def _note(lead: Dict[str, Any], ref: str) -> str:
-    lines = [f"Name: {lead.get('name')}", f"Role: {lead.get('role') or 'not given'}"]
+    lines = ["These details were typed on the website and have not been verified.", "",
+             f"Name: {lead.get('name')}", f"Role: {lead.get('role') or 'not given'}"]
     for label, key in (("Barn or business", "barn_name"), ("Horses", "horse_count"), ("Phone", "phone")):
         if lead.get(key) not in (None, ""):
             lines.append(f"{label}: {lead[key]}")
@@ -91,10 +92,10 @@ def _note(lead: Dict[str, Any], ref: str) -> str:
 
 def _name(full: str) -> Any:
     """Attio's object form needs all three properties, so a one-word name goes as text, which it reads as a
-    first name."""
+    first name. It reads a comma in text as "last, first", so commas go; nothing left means no name to set."""
     first, _, last = full.partition(" ")
     if not last.strip():
-        return full
+        return " ".join(full.replace(",", " ").split()) or None
     return [{"first_name": first, "last_name": last.strip(), "full_name": full}]
 
 
@@ -187,10 +188,11 @@ async def post_lead(lead: Dict[str, Any], *, client: Optional[httpx.AsyncClient]
         if not progress.get("name_settled") or (lead.get("barn_name") and not company_id):
             # Read after the person step, because Attio can link a company itself from the address's domain.
             person = await _person_now(http, headers, person_id)
+            name = _name(lead["name"])
             try:
-                if not any(v.get("full_name") or v.get("first_name") for v in person["name"]):
+                if name and not any(v.get("full_name") or v.get("first_name") for v in person["name"]):
                     await _call(http, "PATCH", "name", f"{API_BASE}/objects/people/records/{person_id}",
-                                headers=headers, json={"data": {"values": {"name": _name(lead["name"])}}})
+                                headers=headers, json={"data": {"values": {"name": name}}})
                 progress["name_settled"] = True
             except AttioError as exc:
                 name_error = exc      # tried again later; it does not keep the lead off the list
