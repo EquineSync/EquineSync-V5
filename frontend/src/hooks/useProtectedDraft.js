@@ -6,9 +6,6 @@ import { ProtectedDraftSession, recoveryError } from "../lib/protectedDraftJourn
 import { createParticipantPreparation, inspectParticipantPreparation, admitParticipantDispatch, bindParticipantCompletion } from "../lib/participantReplyDispatch";
 import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 
-// The same input, whichever version of the record it was typed against.
-const sameInput = (one, other) => JSON.stringify({ ...one, baseVersion: null }) === JSON.stringify({ ...other, baseVersion: null });
-
 // value contains only the adapter's registered raw fields. onSubmit must
 // return true only after its own validation/confirmation and known outcome.
 // isEmptyCopy(saved), optional: whether a kept copy holds nothing to bring back. Such a copy is not restored or
@@ -26,7 +23,6 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const baseline = useRef(JSON.stringify(value));
   const lastWritten = useRef(null);
   const participantHandoff = useRef(null);
-  const preserving = useRef(null);
   const dirty = useRef(false);
   const [state, setState] = useState({ status: "inactive", error: null, restored: false, ready: false });
   const [conflicts, setConflicts] = useState(null);
@@ -42,16 +38,14 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       if (serialized === participantHandoff.current) { lastWritten.current = serialized; participantHandoff.current = null; }
       return Promise.resolve(false);
     }
-    const current = session.current;
-    const followsEmpty = Boolean(callbacks.current.isEmptyCopy);
-    // While an action's own copy is being saved, the page still renders what came before it. Queued behind that copy, it
-    // would replace it, and the next visit would not know of the action. Nor does it make the form clean: leaving now is
-    // asked about. The render that follows the save is written.
-    if (followsEmpty && preserving.current?.session === current) return Promise.resolve(false);
     dirty.current = callbacks.current.dirtyOverride === undefined ? serialized !== baseline.current : Boolean(callbacks.current.dirtyOverride);
-    // A form that is empty again is written over the words kept before. A newer version alone is not: another tab may be
-    // typing into the same copy. The copies are compared, since what counts as empty can change with the rows on screen.
-    const outdated = followsEmpty && lastWritten.current !== null && !sameInput(JSON.parse(lastWritten.current), next);
+    const current = session.current;
+    // A form that is empty again is written over the words kept before. Nothing else is, with nothing typed: not a newer
+    // version of the record (another tab may be typing into the same copy), and not the render between an action's copy
+    // and the action being held, which would take the held action out of that copy. The forms themselves are compared,
+    // since what counts as empty can change with the rows on screen.
+    const outdated = Boolean(callbacks.current.isEmptyCopy) && lastWritten.current !== null
+      && JSON.stringify(JSON.parse(lastWritten.current).form) !== JSON.stringify(next.form);
     if (!(dirty.current || outdated) || serialized === lastWritten.current || opened.current !== current || !current?.key || current.locked || current.conflicted) return Promise.resolve(false);
     lastWritten.current = serialized;
     return current.write(next).catch((error) => { lastWritten.current = null; throw error; });
@@ -131,16 +125,12 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       participantHandoff.current = JSON.stringify(next);
       await current.synchronize();
     }
-    const hold = { session: current };
-    preserving.current = hold;
-    try {
-      await current.write(next);
-      if (participantPreparation) {
-        lastWritten.current = JSON.stringify(next);
-        await createParticipantPreparation(current,next);
-      }
-      await current.flush();
-    } finally { if (preserving.current === hold) preserving.current = null; }
+    await current.write(next);
+    if (participantPreparation) {
+      lastWritten.current = JSON.stringify(next);
+      await createParticipantPreparation(current,next);
+    }
+    await current.flush();
     if (accountAcknowledgement) {
       // Consequential online callers may require the exact private reference
       // acknowledged before their domain command can change its source.

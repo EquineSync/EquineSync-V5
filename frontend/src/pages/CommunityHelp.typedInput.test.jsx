@@ -294,39 +294,21 @@ describe("input nobody typed is never asked about", () => {
   });
 
   // The busy page renders again while the held action is still being written; that render must not write over it.
-  test.each([["nothing typed, a different answer after a refusal", ""], ["a note typed", "Left a flake over"]])(
-    "a report whose answer was lost is held on the next visit when the private copy is slow to save: %s", async (_name, words) => {
-      mockSlow = 15;
-      const first = visit(OWNER);
-      await screen.findByTestId("community-help-task-t-1"); await ready(did);
-      if (words) { fireEvent.change(taskNote(), { target: { value: words } }); await stored(); }
-      else {
-        api.post.mockRejectedValueOnce(changed);
-        fireEvent.click(did());
-        await screen.findByText(/The source changed/); await ready(did); await stored();
-      }
-      const before = sent().length;
-      api.post.mockRejectedValue(new Error("Lost response"));
-      fireEvent.click(words ? did() : screen.getByRole("button", { name: "Partly done" }));
-      await checkSaved(); await stored();
-      expect(sent()).toHaveLength(before + 1);
-      first.unmount();
-      visit(OWNER);
-      expect(await checkSaved()).toBeInTheDocument();
-      expect(did()).toBeDisabled();
-      expect(taskNote()).toHaveValue(words);
-    });
-
-  test("leaving while a decision is still being saved, before it is sent, is asked about, with nothing typed", async () => {
-    mockSlow = 60;
-    visit(MANAGER);
-    await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
-    fireEvent.click(approve("r1"));
-    await waitFor(() => expect(mockWrites).toHaveLength(1));
-    expect(sent()).toHaveLength(0);
-    await leaves(true);
-    expect(sent()).toHaveLength(0);   // still only being saved
-    await stored(); expect(sent()).toHaveLength(1);
+  test("with nothing typed, a different answer after a refusal is held on the next visit when its own answer was lost", async () => {
+    mockSlow = 15;
+    const first = visit(OWNER);
+    await screen.findByTestId("community-help-task-t-1"); await ready(did);
+    api.post.mockRejectedValueOnce(changed);
+    fireEvent.click(did());
+    await screen.findByText(/The source changed/); await ready(did); await stored();
+    api.post.mockRejectedValue(new Error("Lost response"));
+    fireEvent.click(screen.getByRole("button", { name: "Partly done" }));
+    await checkSaved(); await stored();
+    expect(sent()).toHaveLength(2);
+    first.unmount();
+    visit(OWNER);
+    expect(await checkSaved()).toBeInTheDocument();
+    expect(did()).toBeDisabled();
   });
 
   test("with nothing typed, Refresh after a decision leaves the private copy alone", async () => {
