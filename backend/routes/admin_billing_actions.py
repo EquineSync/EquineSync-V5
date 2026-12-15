@@ -1968,7 +1968,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            "new_status": kyc.effective_status(updated, now_dt),
                            "stripe_status": elig.get("stripe_status"), "expires_at": expires_at,
                            "reason": body.reason, "stripe_account_id": row.get("stripe_connect_account_id")},
-                "now": kyc.iso(now_dt), "ledger": target["ledger"],
+                "now": kyc.iso(now_dt), "ledger": target["ledger"], "verb": body.action,
                 "found": {"action_id": hold.get("action_id"), "lift_action_id": hold.get("lift_action_id")},
                 "change": kyc.override_change(updated),
                 # The whole object, only for an account that has none yet.
@@ -1993,14 +1993,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         async def receipt(attempt) -> Dict[str, Any]:
             plan, intent = attempt.plan, attempt.plan["intent"]
-            # ``eligibility`` is the account as it stands; the rest is what this action did.
+            # ``eligibility`` is the account as it stands; the rest is what this action did, from its own plan: a
+            # lift can settle a hold whose answer was lost, and a hold a lift.
             row = await getattr(db, _KYC_COLLECTIONS[kind]).find_one({"id": account_id}, {"_id": 0}) or {}
             view = kyc.eligibility_view if kind == "individual" else practices.eligibility_view
             return {
                 "ok": True, "previous_status": intent["previous_status"], "status": intent["new_status"],
                 "action": {
                     "id": plan["change"]["last_admin_action_id"],
-                    "action": f"kyc.override.{body.action}", "tier": "platform",
+                    "action": f"kyc.override.{plan['verb']}", "tier": "platform",
                     **plan["ledger"],
                     **{k: intent[k] for k in ("previous_status", "new_status", "stripe_status", "expires_at", "reason")},
                     "performed_by": attempt.actor.get("id"),
@@ -2022,6 +2023,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             db, request=request, user=user, action=f"admin.billing.kyc.override.{body.action}",
             resource_type=f"{kind}_payout_account", resource_id=account_id, payload=body.model_dump(),
             prepare=prepare, effect=effect, complete=complete, receipt=receipt, order_group="payout_hold",
+            settles=tuple(f"admin.billing.kyc.override.{verb}" for verb in (kyc.OVERRIDE_HOLD, kyc.OVERRIDE_LIFT)),
             landed=lambda attempt: claims.landed_on(
                 getattr(db, _KYC_COLLECTIONS[kind]), {"id": account_id}, attempt))
 

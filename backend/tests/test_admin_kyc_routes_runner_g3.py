@@ -444,6 +444,133 @@ def test_a_review_whose_answer_was_lost_is_filed_once_with_its_own_note_and_revi
         e["id"] for e in ledger if want == 1 or e["outcome"] == "cleared")
 
 
+OVERRIDE = "admin.billing.kyc.override"
+BOTH_WAYS = pytest.mark.parametrize("lost, following", [(HOLD, LIFT), (LIFT, HOLD)], ids=["hold-then-lift", "lift-then-hold"])
+
+
+def _held_first(pay, lost):
+    """A lift needs a hold to lift. Returns how many actions are on the account before the lost one."""
+    if lost is HOLD:
+        return 0
+    assert _send(pay, _key("before"), {**HOLD, "reason": "Before"}).status_code == 200
+    return 1
+
+
+def _never_lands(monkeypatch, pay, reason):
+    """The write fails before it reaches the store, so the runner cannot tell whether it landed."""
+    original, state = AsyncIOMotorCollection.update_one, {"armed": True}
+    match = _writes(pay, reason).match
+
+    async def fail(self, *args, **kwargs):
+        if state["armed"] and self.name == pay.name and match(*args):
+            state["armed"] = False
+            raise AutoReconnect("synthetic: the write never left")
+        return await original(self, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", fail)
+    return state
+
+
+def _uncertain(pay, monkeypatch, body, *, landed):
+    """Sends ``body`` and loses its answer. Returns its key and its claim."""
+    key = _key("uncertain")
+    with monkeypatch.context() as once:
+        state = (_lose(once, pay.name, "update_one", _writes(pay, body["reason"]).match) if landed
+                 else _never_lands(once, pay, body["reason"]))
+        r = _send(pay, key, body)
+    assert state["armed"] is False and r.status_code == 503, r.text
+    claim = _claim(pay, r.json()["detail"]["action_id"])
+    assert claim["state"] == claims.UNCERTAIN and _audit(pay, claim["action_id"], "resolution") == []
+    return key, claim
+
+
+@BOTH_WAYS
+def test_a_lost_hold_is_settled_by_another_operators_lift_and_a_lost_lift_by_a_hold(pay, monkeypatch, lost, following):
+    before = _held_first(pay, lost)
+    key, claim = _uncertain(pay, monkeypatch, lost, landed=True)
+    assert len(_ledger(pay)) == before
+    other, _barn, headers = _super_admin(pay.db)
+    r = _send(pay, _key("following"), following, headers)
+    assert r.status_code == 200, r.text
+    first, second = _ledger(pay)[before:]
+    assert [(e["action"], e["reason"], e["performed_by"]) for e in (first, second)] == [
+        (f"kyc.override.{lost['action']}", lost["reason"], pay.uid),
+        (f"kyc.override.{following['action']}", following["reason"], other)]
+    [row] = _audit(pay, claim["action_id"], "resolution")
+    assert (row["action"], row["outcome"]) == (f"{OVERRIDE}.{lost['action']}", "success")
+    assert (row["metadata"]["initiated_by"], row["metadata"]["resolved_by"]) == (pay.uid, other)
+    assert _audit(pay, r.json()["audit_action_id"], "resolution") == []
+    assert _claim(pay, claim["action_id"])["state"] == claims.COMPLETED
+
+    def everything():
+        return (pay.rows.find_one({"id": pay.target}), _ledger(pay), _admin_rows(pay),
+                list(pay.db[claims.COLLECTION].find({"resource_id": pay.target}).sort("_id", 1)))
+    settled = everything()
+    again = _send(pay, key, lost)
+    assert again.status_code == 200 and again.json()["replayed"] is True, again.text
+    assert again.json()["action"] == first and everything() == settled
+
+
+@BOTH_WAYS
+def test_an_earlier_hold_or_lift_that_never_landed_is_not_settled_by_the_other(pay, monkeypatch, lost, following):
+    before = _held_first(pay, lost)
+    _key_, claim = _uncertain(pay, monkeypatch, lost, landed=False)
+    _other, _barn, headers = _super_admin(pay.db)
+    assert _send(pay, _key("following"), following, headers).status_code == 200  # already so: a no-op
+    after = _claim(pay, claim["action_id"])
+    assert (after["state"], after["attempts"]) == (claims.UNCERTAIN, 2)  # it was looked at, and left as it was
+    assert _audit(pay, claim["action_id"], "resolution") == [] and len(_ledger(pay)) == before
+
+
+@BOTH_WAYS
+def test_while_the_others_proof_cannot_be_read_the_second_action_writes_nothing(pay, monkeypatch, lost, following):
+    _held_first(pay, lost)
+    _key_, claim = _uncertain(pay, monkeypatch, lost, landed=True)
+    before, ledger, find_one = pay.rows.find_one({"id": pay.target}), _ledger(pay), AsyncIOMotorCollection.find_one
+
+    async def unreadable(self, *args, **kwargs):
+        if self.name == pay.name and args[1:2] == ({"_id": 1, claims.PROOF_FIELD: 1},):
+            raise AutoReconnect("synthetic: the proof could not be read")
+        return await find_one(self, *args, **kwargs)
+    _other, _barn, headers = _super_admin(pay.db)
+    with monkeypatch.context() as down:
+        down.setattr(AsyncIOMotorCollection, "find_one", unreadable)
+        r = _send(pay, _key("following"), following, headers)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "admin_action_unresolved", r.text
+    assert pay.rows.find_one({"id": pay.target}) == before and _ledger(pay) == ledger
+    assert _claim(pay, claim["action_id"])["state"] == claims.UNCERTAIN
+
+
+@BOTH_WAYS
+def test_an_overtaken_hold_or_lift_is_closed_under_its_own_name_by_the_other(pay, monkeypatch, lost, following):
+    _held_first(pay, lost)
+    _key_, claim = _uncertain(pay, monkeypatch, lost, landed=False)
+    assert _send(pay, _key("later"), {**lost, "reason": "Later"}).status_code == 200  # the same action again, saved
+    assert _claim(pay, claim["action_id"])["state"] == claims.UNCERTAIN
+    other, _barn, headers = _super_admin(pay.db)
+    assert _send(pay, _key("following"), following, headers).status_code == 200
+    assert _claim(pay, claim["action_id"])["state"] == claims.SUPERSEDED
+    [row] = _audit(pay, claim["action_id"], "resolution")
+    assert (row["action"], row["outcome"]) == (f"{OVERRIDE}.{lost['action']}", "refused")
+    assert (row["metadata"]["initiated_by"], row["metadata"]["resolved_by"]) == (pay.uid, other)
+    assert lost["reason"] not in [e["reason"] for e in _ledger(pay)]
+
+
+def test_a_review_settles_no_hold_and_a_hold_no_review(pay, monkeypatch):
+    """The review route names no other action, and the override names only its own two."""
+    _other, _barn, headers = _super_admin(pay.db)
+    _key_, hold = _uncertain(pay, monkeypatch, HOLD, landed=True)
+    assert _send(pay, _key("review"), {**REVIEW, "outcome": "cleared"}, headers).status_code == 200
+    assert (_claim(pay, hold["action_id"])["state"], _claim(pay, hold["action_id"])["attempts"]) == (claims.UNCERTAIN, 1)
+    with monkeypatch.context() as once:
+        _lose(once, "provider_kyc_reviews", "insert_one", lambda *a: True)
+        lost = _send(pay, _key("lost-review"), REVIEW)
+    assert lost.status_code == 503, lost.text
+    assert _send(pay, _key("lift"), LIFT, headers).status_code == 200
+    review = _claim(pay, lost.json()["detail"]["action_id"])
+    assert (review["state"], review["attempts"]) == (claims.UNCERTAIN, 1)
+    assert _claim(pay, hold["action_id"])["state"] == claims.COMPLETED
+
+
 # ---------------------------------------------------------------------------
 # What is answered
 
