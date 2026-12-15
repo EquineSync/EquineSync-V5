@@ -142,11 +142,13 @@ export function ClientRemedies({ row, invoiceStatus, ...steps }) {
 // and need the plan's visit capability (routes/provider_visits), so a refusal means a rework could be accepted here and
 // never recorded: it is offered only once this read has answered (ready). The page's operating-center read already
 // says whether the plan has visits (access.capability), and without it the list is not asked for: each refusal writes a
-// denied audit row. Where the center could not say, the server is asked.
+// denied audit row. Where the center could not say, the server is asked. `caseId` is the open case that needs the list
+// (null: none), and each one opened reads it again. Held by the list of cases (ProviderDisputes), so a case's headline
+// and its remedies go by one answer. `horseIds`: the horses shared with the provider now (null: not known).
 const REFUSED = [401, 402, 403, 404];
-function useOwnVisits({ capture, requestConfig }, needed, access) {
+export function useOwnVisits({ capture, requestConfig }, caseId, access) {
   const locked = Boolean(access.capability) && access.capability !== "granted";
-  const wanted = needed && !access.reading && !locked;
+  const wanted = !access.reading && !locked ? caseId : null;
   const [visits, setVisits] = useState({ status: "loading", ready: false, items: [] });
   const latest = useRef(0);
   const read = useCallback(async () => {
@@ -166,8 +168,10 @@ function useOwnVisits({ capture, requestConfig }, needed, access) {
     }
   }, [capture, requestConfig]);
   useEffect(() => { if (wanted) read(); }, [wanted, read]);
-  return locked ? { status: "refused", ready: false, items: [], read } : { ...visits, read };
+  return { ...(locked ? { status: "refused", ready: false, items: [] } : visits), read, horseIds: access.horseIds || null };
 }
+// Whether a case has remedies whose steps may need the list: an open complaint about a horse.
+export const needsVisits = (row) => row.kind === "service_complaint" && Boolean(row.horse_id) && ["received", "under_review"].includes(row.status);
 
 // The visits that can settle this rework (core fulfil_remedy): for the complaint's horse, planned after it was
 // accepted, not cancelled, and not already recorded for another remedy on this case. One used on another case is
@@ -300,12 +304,11 @@ function ProviderRemedy({ row, remedy, client, visits, sharedHorse, invoiceStatu
 }
 
 // For the provider who answers the complaint.
-export function ProviderRemedies({ row, disputes, invoiceStatus, visitAccess = {}, ...steps }) {
+export function ProviderRemedies({ row, invoiceStatus, visits, ...steps }) {
   const { busy, held, form, setForm, run, typed } = steps;
   const open = ["received", "under_review"].includes(row.status);
-  const visits = useOwnVisits(disputes, open && Boolean(row.horse_id), visitAccess);
   // A visit is planned only for a horse shared with the provider now (core provider_visits.plan); null: not known.
-  const sharedHorse = !visitAccess.horseIds || visitAccess.horseIds.includes(row.horse_id);
+  const sharedHorse = !visits.horseIds || visits.horseIds.includes(row.horse_id);
   const live = liveRemedies(row);
   const client = openerOf(row);
   const t = (name) => `dispute-${name}-${row.id}`;

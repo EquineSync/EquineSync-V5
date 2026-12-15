@@ -329,7 +329,7 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed, invoiceStatus 
   );
 }
 
-function ProviderSteps({ row, busy, held, form, setForm, run, typed, invoiceStatus, disputes, visitAccess }) {
+function ProviderSteps({ row, busy, held, form, setForm, run, typed, invoiceStatus, visits }) {
   const id = row.id;
   const status = row.status;
   const outcome = row.outcome?.state;
@@ -364,7 +364,7 @@ function ProviderSteps({ row, busy, held, form, setForm, run, typed, invoiceStat
         <p className="text-[12.5px] text-equine-inkMuted" data-testid={t("needs-response")}>Record a response before proposing an outcome.</p>
       )}
       {complaint && (
-        <ProviderRemedies row={row} disputes={disputes} invoiceStatus={invoiceStatus} visitAccess={visitAccess} busy={busy} held={held} form={form} setForm={setForm} run={run} typed={typed} />
+        <ProviderRemedies row={row} invoiceStatus={invoiceStatus} visits={visits} busy={busy} held={held} form={form} setForm={setForm} run={run} typed={typed} />
       )}
       {discussing && form === "outcome" && !complaint && (
         <OutcomeForm busy={busy} held={held} onTyped={typed} testid={t("outcome")} onSubmit={(body) => run("outcome", body)} onCancel={() => setForm(null)} />
@@ -437,7 +437,7 @@ const closedWords = ({ name, unanswered }) => (unanswered
   ? `This case changed while your ${formName(name)} was open, so it was closed. What you sent from it may have been recorded: check the case before writing it again.`
   : `This case changed while your ${formName(name)} was open, so it was closed and what was typed in it was not recorded. Check the case before writing it again.`);
 
-export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatus, visitAccess }) {
+export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatus, visits }) {
   // The step form that is open, with the case's version when it was opened. Every write raises the version
   // (core/dispute_cases._act), so once a read brings the case at a higher version it has moved since the form was
   // opened: the form is closed, and what was typed into it with it. Versions shown never go down (useDisputes keeps
@@ -586,7 +586,7 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
         <div className="mt-3" data-testid={`dispute-steps-${row.id}`}>
           {viewpoint === "payer"
             ? <PayerSteps row={row} busy={busy} held={held} form={form} setForm={setForm} run={run} typed={typed} invoiceStatus={invoiceStatus} />
-            : <ProviderSteps row={row} busy={busy} held={held} form={form} setForm={setForm} run={run} typed={typed} invoiceStatus={invoiceStatus} disputes={disputes} visitAccess={visitAccess} />}
+            : <ProviderSteps row={row} busy={busy} held={held} form={form} setForm={setForm} run={run} typed={typed} invoiceStatus={invoiceStatus} visits={visits} />}
         </div>
       )}
       {(notice || step.formClosed) && (
@@ -604,7 +604,7 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
 }
 
 // One line per case for a list: kind, status in words, what it waits on, who acts next.
-export function CaseHeadline({ row, viewpoint, subject, invoiceStatus }) {
+export function CaseHeadline({ row, viewpoint, subject, invoiceStatus, noVisits }) {
   const [tone, words] = statusOf(row);
   const stage = stageOf(row);
   return (
@@ -615,7 +615,7 @@ export function CaseHeadline({ row, viewpoint, subject, invoiceStatus }) {
         <StatusPill tone={tone}>{words}</StatusPill>
       </div>
       <div className="text-[12.5px] text-equine-inkMuted mt-0.5" data-testid={`dispute-next-${row.id}`}>
-        {stage ? `${stage}. ` : ""}{nextWords(row, viewpoint, invoiceStatus)}
+        {stage ? `${stage}. ` : ""}{nextWords(row, viewpoint, invoiceStatus, noVisits)}
       </div>
       <div className="text-[12px] text-equine-inkMuted">
         Opened {when(row.created_at)}{Number(row.disputed_amount) > 0 ? ` · ${dollars(row.disputed_amount)} disputed` : ""}{row.closed_at ? ` · closed ${when(row.closed_at)}` : ""}

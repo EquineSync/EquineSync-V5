@@ -562,6 +562,7 @@ describe("remedies, as the provider", () => {
   test("an accepted rework whose visits are not available can't be recorded here, and the form says who can release it", async () => {
     await openCaseWith(() => Promise.reject(refused(404, "Not found")), complaintRow([accepted(REWORK)], { source: "provider_visit", invoice_id: null, visit_id: "pvis_1" }));
     expect(at("unrecorded-rmd_w")).toHaveTextContent("it can't be recorded here now. The horse's owner can release it.");
+    expect(screen.getByTestId("dispute-next-dsp-1").textContent).toBe("An accepted remedy is still owed. Next: you, to tell the horse's owner in a response that the accepted rework can't be recorded here now, so they can release it.");
     expect(screen.queryByTestId("dispute-remedy-record-open-rmd_w")).toBeNull();
   });
 
@@ -654,7 +655,34 @@ describe("remedies, as the provider", () => {
     openOffer();
     expect(kinds()).toEqual(["apology", "credit"]);
     expect(at("unrecorded-rmd_w")).toHaveTextContent("your visit list is not available");
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("tell the payer in a response that the accepted rework can't be recorded here now");
+    expect(screen.getByTestId("dispute-next-dsp-1")).not.toHaveTextContent("do what was accepted and record it");
+    expect(screen.getByTestId("dispute-response-open-dsp-1")).toBeInTheDocument();   // the step the headline names
     expect(visitReads()).toBe(0);
+  });
+
+  test("the plan's visits are locked: the headline says so before the case is opened", async () => {
+    centerAnswer = () => Promise.resolve(center({ entitlements: { capabilities: { client_notes: "locked" } } }));
+    serve({ items: [complaintRow([accepted(REWORK)])] });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("can't be recorded here now"));
+    expect(visitReads()).toBe(0);
+  });
+
+  test("another case opened reads the visits again", async () => {
+    centerAnswer = () => Promise.resolve(center({ entitlements: { capabilities: { client_notes: "granted" } } }));
+    serve({ items: [complaintRow([accepted(REWORK)]), { ...complaintRow([accepted(REWORK)]), id: "dsp-2" }] });
+    renderPage();
+    const next = await screen.findByTestId("dispute-next-dsp-1");
+    await flush();
+    expect(visitReads()).toBe(0);   // nothing is open
+    expect(next).toHaveTextContent("Next: you, to do what was accepted and record it.");
+    fireEvent.click(screen.getByTestId("provider-dispute-toggle-dsp-1"));
+    await waitFor(() => expect(visitReads()).toBe(1));
+    fireEvent.click(screen.getByTestId("provider-dispute-toggle-dsp-2"));
+    await waitFor(() => expect(visitReads()).toBe(2));
+    await flush();
+    expect(visitReads()).toBe(2);
   });
 
   test("the list waits for the center's answer, and is asked for once the plan has visits", async () => {
