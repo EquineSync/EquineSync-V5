@@ -202,6 +202,20 @@ def test_an_eligible_rider_joins_a_date_and_one_lesson_is_booked_for_them(client
         "opening_id": group["id"], "date": DAY3.isoformat(), "rider_id": "r_a", "lesson_id": row["id"]}
 
 
+def test_a_familys_join_is_not_asked_for_a_delegators_reach(client, db, group, monkeypatch):
+    # #1780: a delegate's reach is asked of the writer's own booking (POST /lessons), not of a family's join, which
+    # books through the same checks as the family. With the switch on and the delegation store unable to answer, the
+    # join is as before.
+    from core import delegation
+
+    async def unanswering(*args, **kwargs):
+        raise RuntimeError("the store cannot answer")
+    monkeypatch.setenv("IDENTITY_FEATURES", "delegated_reach")
+    monkeypatch.setattr(delegation, "holds_for_horse", unanswering)
+    done = ok(join(client, group, rid="gj-a-reach"))
+    assert db.lessons.find_one({"id": done["lesson_id"]})["rider_id"] == "r_a"
+
+
 def test_two_riders_share_the_trainer_on_the_same_group_date(client, db, group):
     ok(join(client, group))
     ok(join(client, group, rider="r_b", user="rider_b"))

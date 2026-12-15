@@ -13,6 +13,7 @@
 import React, { useEffect, useState } from "react";
 import { X, CreditCard, Building2, History, Mail, ListChecks } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
 import { isStoreManaged, sourceLabel, storeManagedAdminNote } from "../../lib/subscriptionSource";
 
@@ -57,7 +58,7 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
     let cancelled = false;
     api.get(`/admin/portal/subscriptions/${adminRef}`)
       .then((r) => { if (!cancelled) { setData(r.data); setErr(null); } })
-      .catch((e) => { if (!cancelled) setErr(e?.response?.data?.detail || "Could not load subscription."); })
+      .catch((e) => { if (!cancelled) setErr(adminReadError(e, "Could not load subscription.")); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
   }, [open, adminRef]);

@@ -307,8 +307,13 @@ async def account_view(db, user_id: str) -> Optional[Dict[str, Any]]:
     removals = await db[hlg.REMOVAL_COLLECTION].find(
         {"$or": [{"target_user_id": user_id}, {"initiated_by_user_id": user_id}, {"owner_user_id": user_id}]},
         {"_id": 0}).to_list(200)
+    # The portal's served reads are left out, inside the query, so that views of this account
+    # in the portal do not fill the fifty. Assist's own read rows stay: who opened this account
+    # through Assist is this view's own record.
     recent_audit = await db.audit_log.find(
-        {"$or": [{"actor_user_id": user_id}, {"resource_id": user_id}]}, {"_id": 0}).sort("ts", -1).to_list(50)
+        {"$and": [{"$or": [{"actor_user_id": user_id}, {"resource_id": user_id}]},
+                  audit.not_a_served_read(keep_assist_reads=True)]},
+        {"_id": 0}).sort("ts", -1).to_list(50)
     notifications = await db.notifications.count_documents({"user_id": user_id})
     barn = await db.barns.find_one({"id": user.get("barn_id")}, BARN_PROJECTION) if user.get("barn_id") else None
     return scrub({

@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { api } from "../lib/api";
 import useProtectedDraft from "./useProtectedDraft";
 import { operationError, useOperationalContext } from "./useOperationalRecovery";
+import { RECEIPT_NOT_RETURNED, isAuditUnavailable } from "../lib/adminErrorText";
 
 export const REVIEW_REQUIRED = "review-required-after-rejected-payment";
 
@@ -26,13 +27,18 @@ const usableBaseline = value => typeof value === "string" && value.length > 0 &&
 const scopeHeld = "This action's original context is unavailable. Keep the saved input and check its original receipt; do not submit it again.";
 
 // Only explicit, server-registered commands may mutate domain records. Recovery
-// reads receipts; it never repeats a write whose outcome is uncertain.
+// reads receipts; it never runs a write whose outcome is uncertain a second time.
+// resendOnRecovery (#1888, Question 1, approved 9 Dec 2026): the held attempt keeps
+// its exact input in the private draft, and once the receipt read finds the claim
+// the identical command is sent once. The server never runs a claimed command again:
+// it authorizes, repairs (a lost link, an email that failed to queue) and records it.
 export default function useRegisteredEditor({ adapter, subjectId, recordId = null, recoveryDraftId,
   sourceVersion = "everyday-editor:v1", routePrefix = "", form, setForm, emptyForm = {},
   baseVersion = "new", setBaseVersion, enabled = true, label,
   onSuccess, onRestore, onLock, onDiscard, onRejected, retainOnSuccess, recoveryMetadata = {}, retainedSnapshot, dirty: dirtyOverride,
-  retainOriginalScope = false, validateDomainResult }) {
+  retainOriginalScope = false, validateDomainResult, resendOnRecovery = false }) {
   const domainProtocol = retainOriginalScope === true;
+  const resend = resendOnRecovery === true && !domainProtocol;
   const [pendingCreate, setPending] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -113,6 +119,13 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     onSubmit: async () => { setError("Review this form and use its action button before leaving."); return false; },
   });
   const prefix = action => `${routePrefix}/editor-commands/${encodeURIComponent(adapter)}/${encodeURIComponent(action)}`;
+  const commandBody = (attempt, version, data) => ({ request_id: attempt.request_id, base_version: version,
+    context: { subject_id: subjectId || scope.barnId, record_id: recordId, source_version: sourceVersion }, data,
+    ...(domainProtocol ? { original_scope: attempt.original_scope } : {}) });
+  // The receipt read found this attempt's own claim, settled or not.
+  const foundClaim = (receipt, attempt) => receipt !== null && typeof receipt === "object" && !Array.isArray(receipt)
+    && receipt.request_id === attempt.request_id && receipt.adapter === adapter && receipt.action === attempt.action
+    && (receipt.state === "completed" || receipt.state === "pending");
   // A released attempt's page reload is waited for, so the action stays busy (and its controls off) until the page
   // shows what the base now describes. A failed reload cannot undo the receipt: the release stands either way.
   const rejected = async () => { try { await onRejected?.(); } catch { /* the page reports its own failed read */ } };
@@ -190,8 +203,11 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     // workspace_invite (R1, 13 Nov 2026): a create refused by the invitation mail limit before anything was written.
     // provider_client_editor: a client request refused before anything was written, by the mail limit, by its re-run
     // checks or its own (own address, plan, changed records), or by a duplicate key on its insert.
+    // provider_document_editor: a dashboard document attach refused before the document was written, by a 4xx from
+    // its re-run check (the file discarded, the plan's document uploads or the grant gone, the source changed) or by
+    // a write that found the file discarded after that check.
     if (receipt.state === "rejected" && (adapter === "workspace_module" || adapter === "workspace_invite" || adapter === "workspace_invite_action"
-        || adapter === "provider_client_editor" || adapter === "paperwork_renewal")
+        || adapter === "provider_client_editor" || adapter === "provider_document_editor" || adapter === "paperwork_renewal")
         && receipt.rejection_code === "module_action_not_applied" && receipt.requires_source_review === true) {
       // The base stays the version the person last read: a stale one is refused before any claim, never written over.
       // The page's onRejected reads the version and then its rows again, so the two stay together. A review-required
@@ -270,9 +286,32 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       } } : scope.requestConfig;
       const response = await api.get(`${prefix(attempt.action)}/${encodeURIComponent(attempt.request_id)}`, config);
       if (!current()) return null;
+      if (resend && attempt.data !== undefined && foundClaim(response.data, attempt)) {
+        // The identical command, once: its answer, not the read, settles the attempt.
+        let again;
+        try { again = await api.post(prefix(attempt.action), commandBody(attempt, pendingVersion(attempt), attempt.data), scope.requestConfig); }
+        catch (failure) {
+          if (!current()) return null;
+          const recorded = response.data.state === "completed";
+          // Input that is not this claim's can never be sent identically: the recorded receipt settles it, as without
+          // the opt-in. Anything else keeps the attempt held, saying whether the action itself was recorded.
+          if (recorded && failure?.response?.status === 409 && failure?.response?.data?.detail?.code === "editor_command_mismatch") {
+            return await finish(response.data, attempt, current, generation);
+          }
+          if (recorded) throw new Error(`This action was recorded, but finishing it did not succeed: ${operationError(failure).replace(/[.\s]+$/, "")}. Check it again later; do not submit it again.`);
+          throw failure;
+        }
+        if (!current()) return null;
+        return await finish(again.data, attempt, current, generation);
+      }
       return await finish(response.data, attempt, current, generation);
     } catch (failure) {
-      if (current() && (!domainProtocol || pendingRef.current === attempt)) setError(operationError(failure));
+      // A receipt check refused because its own record could not be saved (audit_unavailable) says
+      // nothing about the change. The server's sentence for that code is about actions ("so it was
+      // not performed"), which would read as the change having failed; the attempt stays held.
+      if (current() && (!domainProtocol || pendingRef.current === attempt)) {
+        setError(isAuditUnavailable(failure) ? RECEIPT_NOT_RETURNED : operationError(failure));
+      }
       return null;
     }
     finally { if (current()) { gate.current = false; setBusy(false); } }
@@ -289,11 +328,18 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
         || typeof action !== "string" || action.length > 128)) {
       setError(scopeHeld); return null;
     }
+    // The copy the held attempt keeps, taken before anything is held or sent; the first send carries the same copy.
+    let kept;
+    if (resend) {
+      try { kept = JSON.parse(JSON.stringify(data)); }
+      catch { setError("This input could not be kept for recovery. Keep it open and try again."); return null; }
+    }
     gate.current = true; setBusy(true); setError(""); const current = capture();
     const generation = attemptGeneration.current;
     let assigned = false;
     let attempt = { request_id: globalThis.crypto?.randomUUID?.() || `editor-${Date.now()}-${Math.random().toString(36).slice(2)}`, action, state: "unknown",
-      ...(domainProtocol ? { original_scope: Object.freeze(originalScope) } : {}) };
+      ...(domainProtocol ? { original_scope: Object.freeze(originalScope) } : {}),
+      ...(resend ? { data: kept } : {}) };
     if (domainProtocol) attempt = immutableAttempt(attempt);
     try {
       await recovery.preserve(value(attempt, version));
@@ -301,9 +347,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       attempt = assignPending(attempt, version);
       const assignedGeneration = attemptGeneration.current;
       assigned = true;
-      const response = await api.post(prefix(action), { request_id: attempt.request_id, base_version: version,
-        context: { subject_id: subjectId || scope.barnId, record_id: recordId, source_version: sourceVersion }, data,
-        ...(domainProtocol ? { original_scope: attempt.original_scope } : {}) }, scope.requestConfig);
+      const response = await api.post(prefix(action), commandBody(attempt, version, resend ? attempt.data : data), scope.requestConfig);
       if (!current()) return null;
       const result = await finish(response.data, attempt, current, assignedGeneration);
       if(result && current())accepted.current.set(acceptedKey,result.data);
@@ -326,7 +370,11 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       return null;
     } finally { if (current()) { gate.current = false; setBusy(false); } }
   };
-  return { ...scope, capture, locked, recovery, requestConfig: scope.requestConfig,
+  // #1888, the lead's ruling on 4015cd75 (item 2): the protected draft's own context, for an exit asked by it (the care
+  // plan's held-save exit), and a way to open the draft again once that exit has cleared it.
+  const recoveryContext = { adapter, subject_id: subjectId || scope.barnId, record_id: recordId, source_version: sourceVersion };
+  const reopen = () => setEpoch(n => n + 1);
+  return { ...scope, capture, locked, recovery, recoveryContext, reopen, requestConfig: scope.requestConfig,
     pending: hasPending(pendingCreate), pendingAttempt: pendingCreate, busy, error, execute, check, setError, auditNotice,
     guardLeave: recovery.guardLeave, disabled: locked || busy || hasPending(pendingCreate) || !recovery.ready || baseVersion === REVIEW_REQUIRED };
 }

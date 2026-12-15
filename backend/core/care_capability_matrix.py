@@ -110,8 +110,9 @@ ACTIONS: Tuple[Action, ...] = (
     # ---------------- FF-08 care plans and instructions ----------------
     Action("care_plan_change", "FF-08", ("FF-08-R002", "FF-08-R003"), "Record a care plan change", CURRENT,
            _r("POST /api/horse-ledger/{horse_id}/care-plan-changes",
-              "POST /api/editor-commands/care_editor_plan_change/save"),
-           "horse_ledger._require_profile_writer: admin or barn_manager, horse in the barn; with FACILITY_FEATURES=turnout_plans, core.care_plan_authority (turnout_plans authority) may change only the turnout group and turnout location (FF-08-R002, QR-094 of 7 Oct 2026)",
+              "POST /api/editor-commands/care_editor_plan_change/save",
+              "POST /api/horse-ledger/{horse_id}/care-plan-changes/owner-preview"),
+           "horse_ledger._require_profile_writer: admin or barn_manager, horse in the barn; with FACILITY_FEATURES=turnout_plans, core.care_plan_authority (turnout_plans authority) may change only the turnout group and turnout location (FF-08-R002, QR-094 of 7 Oct 2026); telling the owner (FF-11-R005) needs the owner preview's copy, version and readers, unchanged, and only a full writer may (the owner preview writes nothing and refuses a plan-only writer)",
            ("care_plan_changes", "horse_care_profiles", "owner_updates", "horse_ledger_audit")),
     Action("care_profile_edit", "FF-08", ("FF-08-R001", "FF-08-R002"), "Edit the horse care profile", CURRENT,
            _r("PATCH /api/horse-ledger/{horse_id}/care-profile",
@@ -132,8 +133,13 @@ ACTIONS: Tuple[Action, ...] = (
     Action("stall_rest", "FF-08", ("FF-08-R004",), "Start or end a temporary stall rest", CURRENT,
            _r("POST /api/horses/{horse_id}/stall-rest", "POST /api/horses/{horse_id}/stall-rest/end",
               "POST /api/editor-commands/care_editor_stall_start/start",
-              "POST /api/editor-commands/care_editor_stall_end/end"),
-           "require_capability('stall_rest:manage')", ("stall_rest_orders", "horses")),
+              "POST /api/editor-commands/care_editor_stall_end/end",
+              "GET /api/editor-commands/care_editor_stall_start/start/{request_id}",
+              "GET /api/editor-commands/care_editor_stall_end/end/{request_id}"),
+           "require_capability('stall_rest:manage'); with IDENTITY_FEATURES=delegated_reach, for that horse "
+           "(core.delegation.require_for_horse: by role, or from a delegator who holds it for the horse now), "
+           "the same for the care editor's source, receipts and private recovery drafts",
+           ("stall_rest_orders", "horses")),
     Action("ai_checklist_draft", "FF-08", ("FF-08-R007",), "Prepare and review a private AI care checklist draft",
            CURRENT,
            _r("POST /api/ai/care-checklists/{horse_id}/prepare",
@@ -209,8 +215,15 @@ ACTIONS: Tuple[Action, ...] = (
            ("horse_daily_check_logs", "horse_ledger_alerts", "horse_ledger_alert_events", "horse_ledger_audit")),
     Action("missed_care", "FF-09", ("FF-09-R007",), "Sweep and acknowledge missed care", CURRENT,
            _r("POST /api/care/missed/sweep", "POST /api/care/missed/{miss_id}/acknowledge",
-              "POST /api/editor-commands/care_editor_miss/acknowledge"),
-           "require_capability('care:acknowledge_miss')", ("care_misses", "tasks", "notifications")),
+              "POST /api/editor-commands/care_editor_miss/acknowledge",
+              "GET /api/editor-commands/care_editor_miss/acknowledge/{request_id}"),
+           "require_capability('care:acknowledge_miss'); with IDENTITY_FEATURES=delegated_reach, acknowledging needs "
+           "it for every horse the miss names, or for a miss naming none from a source that holds it now "
+           "(core.delegation.require_for_horse_ids: by role, or from a delegator who holds it for that horse now), "
+           "the same for the care editor's source, receipt and private recovery drafts; the sweep, which names no "
+           "horse and which the task loop also runs every fifteen minutes (unless DISABLE_TASK_MATERIALIZER is set), "
+           "is unchanged",
+           ("care_misses", "tasks", "notifications")),
     Action("community_help", "FF-09", ("FF-09-R008",), "Community help reports, review and alerts", CURRENT,
            _r("PUT /api/community-help/settings/facility", "PUT /api/community-help/settings/trainer",
               "PUT /api/community-help/membership", "POST /api/community-help/tasks/{task_id}/report",
@@ -363,8 +376,9 @@ ACTIONS: Tuple[Action, ...] = (
            switched_routes=_r("PATCH /api/horses/{horse_id}/stall-rest/restrictions",
                               "GET /api/care/rehab-flags", "POST /api/care/rehab-flags/{flag_id}/resolve"),
            switched_authority="restrictions: require_capability('stall_rest:manage'), horse in the barn, never a "
-                              "horse whose owner removed the caller; review items: barn management or a trainer "
-                              "(barn_scope.require_barn_lead), fenced the same way",
+                              "horse whose owner removed the caller, and with IDENTITY_FEATURES=delegated_reach for "
+                              "that horse (core.delegation.require_for_horse); review items: barn management or a "
+                              "trainer (barn_scope.require_barn_lead), fenced the same way",
            switched_writers=("stall_rest_orders", "horses", "care_rehab_flags", "task_completions", "notifications",
                              "audit_log"),
            on_note="A revision is a new version of the order's restrictions, written only over the version read, "

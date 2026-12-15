@@ -18,6 +18,7 @@ They also pin what a second identical request does, since a 500 invited one."""
 from __future__ import annotations
 
 import sys
+import uuid
 from pathlib import Path
 from typing import Dict
 
@@ -30,6 +31,9 @@ for p in (BACKEND, BACKEND / "tests"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
+from audit_test_support import fake_audit_store  # noqa: E402
+from core import audit  # noqa: E402
+from core import provider_kyc as kyc  # noqa: E402
 from privileged_session_support import proven_verdict  # noqa: E402
 from test_onboarding_recovery_commands import run_db  # noqa: E402
 
@@ -106,7 +110,16 @@ def _setup(monkeypatch):
     async def record_denial_awaited(*args, **kwargs):
         audits.append("denied")
 
+    async def record_required(**kwargs):  # a fee, hold or review's rows: counted by the outcome, not the intent
+        kwargs.pop("_db", None)
+        kwargs.pop("entry_id", None)
+        if not kwargs["action"].endswith(".intent"):
+            audits.append(kwargs["action"])
+        return audit.build_entry(**kwargs)
+
+    fake_audit_store(monkeypatch)
     monkeypatch.setattr("core.audit.record", record)
+    monkeypatch.setattr("core.audit.record_required", record_required)
     monkeypatch.setattr("core.audit.record_denial_awaited", record_denial_awaited)
     return audits, stripe
 
@@ -130,7 +143,11 @@ def _client(db):
     app.include_router(admin_billing_actions.build_router(db=db, get_current_user=current), prefix="/api")
     # A handler that raises after its write is answered 500 here, as in production, rather than raised into the test.
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-    return httpx.AsyncClient(transport=transport, base_url="http://test")
+
+    async def keyed(request):  # each request here is an action of its own; the fee and KYC writes need a key
+        request.headers["Idempotency-Key"] = f"w1734-{uuid.uuid4().hex}"
+
+    return httpx.AsyncClient(transport=transport, base_url="http://test", event_hooks={"request": [keyed]})
 
 
 def _keys(value):
@@ -220,16 +237,17 @@ def test_a_repeat_of_each_write_answers_200_and_writes_what_it_says(_require_mon
 @pytest.mark.requires_mongo
 def test_a_repeated_kyc_review_records_a_second_review_and_answers_200_for_each(_require_mongo, monkeypatch):
     """The retry the 500 invited. Before the fix the first review was saved and answered 500, so an operator who sent
-    it again recorded a second review of the same look. Now the first answers 200 with its review. Nothing dedupes a
-    repeat: the route takes no idempotency key, so a resend records a second review and ledger row. This pins today's
-    behaviour; it is not a decision that a resend should record a second review. Each answer carries its own review and
-    ledger row, the account names the second as its last admin action, and the account's detail lists both reviews and
-    both ledger rows."""
+    it again recorded a second review of the same look. Now the first answers 200 with its review. The route
+    takes an idempotency key, so a resend under the same key answers the first review again
+    (test_admin_kyc_routes_runner_g3). Here each request has a key of its own, so each is a review of its own. Each
+    answer carries its own review and ledger row, the account (which has an eligibility) names the second as its last
+    admin action, and the account's detail lists both reviews and both ledger rows."""
     method, path, body, ledger, audit_action = WRITES["KYC review"]
     audits, _stripe = _setup(monkeypatch)
 
     async def check(db):
         await _seed(db)
+        await db.users.update_one({"id": TRAINER}, {"$set": {"payout_eligibility": kyc.initial_eligibility()}})
         async with _client(db) as c:
             first = await c.request(method, path, json=body)
             again = await c.request(method, path, json=body)

@@ -106,5 +106,77 @@
  {
   "file": "gate/stead-end-card-1080x1080.svg",
   "background": "#2E3550"
+ },
+ {
+  "file": "gate/circuit-pulse-loop-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/circuit-pulse-loop-1080x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/circuit-pulse-loop-1920x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/circuit-pulse-loop-1920x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/circuit-pulse-loop-1080x1920.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/circuit-pulse-loop-1080x1920.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/signature-pulse-loop-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/signature-pulse-loop-1080x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/signature-pulse-loop-1080x1920.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/signature-pulse-loop-1080x1920.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/signature-pulse-loop-1920x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/signature-pulse-loop-1920x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/stead-sync-run-1080x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/stead-sync-run-1080x1080.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/stead-sync-run-1080x1920.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/stead-sync-run-1080x1920.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "gate/stead-sync-run-1920x1080.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "gate/stead-sync-run-1920x1080.svg",
+  "background": "#2E3550"
  }
 ]

@@ -1,0 +1,232 @@
+{
+ "conversation_acknowledged": {
+  "capabilities": {
+   "acknowledge": true,
+   "download_attachments": false,
+   "reply": true
+  },
+  "context": {
+   "barn_id": "barn-a",
+   "label": "Cedar Barn"
+  },
+  "context_version": "efb3c8f8b2e60d4765e464365b5e1d541b0d39138d73ef1f55709ed6da0434a8",
+  "conversation_id": "12bad75d3b384ad89ead636235822edd",
+  "lineage_kind": "legacy_message_root",
+  "messages": [
+   {
+    "acknowledgment": {
+     "acknowledged": true,
+     "requested": true
+    },
+    "attachments": [],
+    "author": {
+     "is_self": false,
+     "name": "Trainer-1"
+    },
+    "body": "Please read before Friday.",
+    "created_at": "2026-12-12T13:13:27.983246+00:00",
+    "id": "12bad75d3b384ad89ead636235822edd",
+    "state": "stored",
+    "subject": "Farrier Friday"
+   }
+  ],
+  "participants": [
+   {
+    "is_self": true,
+    "name": "Owner-1"
+   },
+   {
+    "is_self": false,
+    "name": "Owner-2"
+   },
+   {
+    "is_self": false,
+    "name": "Trainer-1"
+   }
+  ],
+  "root_message_id": "12bad75d3b384ad89ead636235822edd"
+ },
+ "conversation_asked": {
+  "capabilities": {
+   "acknowledge": true,
+   "download_attachments": false,
+   "reply": true
+  },
+  "context": {
+   "barn_id": "barn-a",
+   "label": "Cedar Barn"
+  },
+  "context_version": "efb3c8f8b2e60d4765e464365b5e1d541b0d39138d73ef1f55709ed6da0434a8",
+  "conversation_id": "12bad75d3b384ad89ead636235822edd",
+  "lineage_kind": "legacy_message_root",
+  "messages": [
+   {
+    "acknowledgment": {
+     "acknowledged": false,
+     "requested": true
+    },
+    "attachments": [],
+    "author": {
+     "is_self": false,
+     "name": "Trainer-1"
+    },
+    "body": "Please read before Friday.",
+    "created_at": "2026-12-12T13:13:27.983246+00:00",
+    "id": "12bad75d3b384ad89ead636235822edd",
+    "state": "stored",
+    "subject": "Farrier Friday"
+   }
+  ],
+  "participants": [
+   {
+    "is_self": true,
+    "name": "Owner-1"
+   },
+   {
+    "is_self": false,
+    "name": "Owner-2"
+   },
+   {
+    "is_self": false,
+    "name": "Trainer-1"
+   }
+  ],
+  "root_message_id": "12bad75d3b384ad89ead636235822edd"
+ },
+ "outcomes_outstanding": {
+  "acknowledgment": {
+   "acknowledged": 0,
+   "outstanding": 2,
+   "requested": 2
+  },
+  "channels_note": "Email and text are not sent for messages; people read them in EquineSync.",
+  "counts": {
+   "acknowledged": 0,
+   "available": 2,
+   "guardian_instead": 0,
+   "not_available": 0,
+   "not_notified": 0,
+   "notified": 2,
+   "recipients": 2
+  },
+  "message_id": "12bad75d3b384ad89ead636235822edd",
+  "recipients": [
+   {
+    "acknowledged_at": null,
+    "acknowledgment": "outstanding",
+    "actions": [],
+    "in_app": "available",
+    "key": "0",
+    "name": "Owner-1",
+    "notice": "notified"
+   },
+   {
+    "acknowledged_at": null,
+    "acknowledgment": "outstanding",
+    "actions": [],
+    "in_app": "available",
+    "key": "1",
+    "name": "Owner-2",
+    "notice": "notified"
+   }
+  ],
+  "recorded": true,
+  "scope": "addressed",
+  "scope_note": null
+ },
+ "outcomes_partly": {
+  "acknowledgment": {
+   "acknowledged": 1,
+   "outstanding": 1,
+   "requested": 2
+  },
+  "channels_note": "Email and text are not sent for messages; people read them in EquineSync.",
+  "counts": {
+   "acknowledged": 1,
+   "available": 2,
+   "guardian_instead": 0,
+   "not_available": 0,
+   "not_notified": 0,
+   "notified": 2,
+   "recipients": 2
+  },
+  "message_id": "12bad75d3b384ad89ead636235822edd",
+  "recipients": [
+   {
+    "acknowledged_at": "2026-12-12T13:13:28.632188+00:00",
+    "acknowledgment": "acknowledged",
+    "actions": [],
+    "in_app": "available",
+    "key": "0",
+    "name": "Owner-1",
+    "notice": "notified"
+   },
+   {
+    "acknowledged_at": null,
+    "acknowledgment": "outstanding",
+    "actions": [],
+    "in_app": "available",
+    "key": "1",
+    "name": "Owner-2",
+    "notice": "notified"
+   }
+  ],
+  "recorded": true,
+  "scope": "addressed",
+  "scope_note": null
+ },
+ "recipients": {
+  "can_require_acknowledgment": true,
+  "contacts": [
+   {
+    "horse": {
+     "id": "h-1",
+     "name": "Halo"
+    },
+    "name": "Mgr",
+    "relation": "barn_management",
+    "required_guardians": [],
+    "role": "barn_manager",
+    "routing_rule": "direct",
+    "through_guardian": false,
+    "user_id": "mgr"
+   },
+   {
+    "horse": {
+     "id": "h-1",
+     "name": "Halo"
+    },
+    "name": "Owner-1",
+    "relation": "owner",
+    "required_guardians": [],
+    "role": "horse_owner",
+    "routing_rule": "direct",
+    "through_guardian": false,
+    "user_id": "owner-1"
+   }
+  ],
+  "context_version": "ce0171b875a0dc34db1f8541abbbc1a6f46366081103ddfc25dcea59749678ae",
+  "horse": {
+   "barn_id": "barn-a",
+   "id": "h-1",
+   "name": "Halo"
+  }
+ },
+ "staff_row": {
+  "acknowledgment_required": true,
+  "attachments": [],
+  "barn_id": "barn-a",
+  "body": "Please read before Friday.",
+  "can_correct": true,
+  "created_at": "2026-12-12T13:13:27.983246+00:00",
+  "from_name": "Trainer-1",
+  "from_user_id": "trainer-1",
+  "id": "12bad75d3b384ad89ead636235822edd",
+  "read": false,
+  "read_by": [],
+  "subject": "Farrier Friday",
+  "to_role": null,
+  "to_user_id": "owner-1",
+  "visibility": "staff_only"
+ }
+}

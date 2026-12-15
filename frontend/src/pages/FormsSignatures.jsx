@@ -6,6 +6,8 @@ import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import AgreementTextCard from "../components/AgreementTextCard";
 import DocuSignSendAction, { SENDABLE_MODES, sendActions, copiesNotSent } from "../components/DocuSignSendAction";
+import AcknowledgementOffer from "../components/AcknowledgementOffer";
+import AgreementAmendments from "../components/AgreementAmendments";
 import SignedCopyStatus from "../components/SignedCopyStatus";
 import SignedCopyFooting from "../components/SignedCopyFooting";
 import PaperworkReviewCard from "../components/PaperworkReviewCard";
@@ -43,6 +45,9 @@ export default function FormsSignatures() {
   // FF-30-R004 (COMMS_FEATURES=owner_document_contexts): a request can say why it's asked for and when it's due.
   const [contextsOn, setContextsOn] = useState(false);
   const [boardingTermsOn, setBoardingTermsOn] = useState(false);
+  const [acknowledgementsOn, setAcknowledgementsOn] = useState(false);
+  // FF-30-R009 PR B (COMMS_FEATURES=agreement_amendments, with signature sending): a signed request can be amended.
+  const [amendmentsOn, setAmendmentsOn] = useState(false);
   const [documentSetup, setDocumentSetup] = useState({ pending: true, failure: null });
   const requestExplanationId = useId();
   const listsFailed = Boolean(documentSetup.failure);
@@ -71,6 +76,10 @@ export default function FormsSignatures() {
   const [listVersion, setListVersion] = useState(0);
   const sendMode = modeRead?.version === listVersion ? modeRead.data : null;
   const sendingOn = SENDABLE_MODES.includes(sendMode?.mode);
+  // FF-30-R005 PR A: the last load whose mode read found sending on (0 until one does, so always while it is off).
+  // Each new one reads the stored text versions again, so the version a send names is the one shown to review. It
+  // never drops back: a reload, or a mode read that fails, leaves the card and any draft in it as they were.
+  const [textsKey, setTextsKey] = useState(0);
   // A pending command belongs to its request even if a refresh temporarily removes the row.
   const [sendingRequests, setSendingRequests] = useState(() => new Set());
   const setRequestSending = (id, pending) => setSendingRequests(previous => {
@@ -107,11 +116,15 @@ export default function FormsSignatures() {
       setRequests(requestsRes.data.requests || []);
       setContextsOn(requestsRes.data.owner_contexts_enabled === true);
       setBoardingTermsOn(requestsRes.data.boarding_agreement_terms_enabled === true);
+      setAcknowledgementsOn(requestsRes.data.acknowledgement_receipts_enabled === true);
+      setAmendmentsOn(requestsRes.data.agreement_amendments_enabled === true);
       setListVersion(mine);
       setDocumentSetup({ pending: false, failure: null });
       // Forms and document setup can finish while the optional mode read is pending.
       modeRequest.then(reply => {
-        if (mine === latestLoad.current) setModeRead({ version: mine, data: reply?.data || null });
+        if (mine !== latestLoad.current) return;
+        setModeRead({ version: mine, data: reply?.data || null });
+        if (SENDABLE_MODES.includes(reply?.data?.mode)) setTextsKey(mine);
       });
     } catch {
       if (mine === latestLoad.current) {
@@ -267,7 +280,9 @@ export default function FormsSignatures() {
                     </div>
                     <StatusPill tone="neutral">{template.status}</StatusPill>
                   </div>
-                  <AgreementTextCard template={template} />
+                  {/* FF-30-R001 PR A: whether it may be issued, in words (only with approved_template_issuance on). */}
+                  {template.approval?.message && <p className="mt-2 text-[12.5px] text-equine-ink">{template.approval.message}</p>}
+                  <AgreementTextCard template={template} refreshKey={textsKey} />
                 </div>
               ))}
               {listedTemplates.length < templates.length && (
@@ -328,7 +343,11 @@ export default function FormsSignatures() {
                   <SignedCopyFooting doc={request} />
                   <DocuSignSendAction request={request} actions={actions} mode={sendMode?.mode} boardingTermsOn={boardingTermsOn}
                     sending={sendingRequests.has(request.id)} onSendingChange={setRequestSending} onSent={afterSend}
-                    listVersion={listVersion} onUnconfirmed={loadDocumentWorkflow} listsCurrent={listsCurrent} />
+                    listVersion={listVersion} onUnconfirmed={loadDocumentWorkflow} listsCurrent={listsCurrent}
+                    choicesSettled={!documentSetup.pending && (Boolean(documentSetup.failure) || modeRead?.version === listVersion)} />
+                  <AcknowledgementOffer request={request} enabled={acknowledgementsOn} onOffered={loadDocumentWorkflow} />
+                  <AgreementAmendments request={request} enabled={amendmentsOn} onChanged={loadDocumentWorkflow}
+                    refreshKey={listVersion} />
                   {copiesNotSent(request) > 0 && (
                     <div role="status" className="mt-2 text-[12.5px] text-equine-clay">
                       {`Sent to ${request.guardian_copies.sent} guardian${request.guardian_copies.sent === 1 ? "" : "s"}. `

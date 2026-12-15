@@ -15,8 +15,9 @@ const refusalText = (err, fallback) => {
 };
 const newId = () => `explain-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 const short = (hash) => String(hash || "").slice(0, 12);
+const NOT_REFRESHED = "The stored versions could not be refreshed. Try again shortly.";
 
-export default function AgreementTextCard({ template }) {
+export default function AgreementTextCard({ template, refreshKey = 0 }) {
   const [history, setHistory] = useState(null);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
@@ -27,14 +28,71 @@ export default function AgreementTextCard({ template }) {
   // Each version asked again after a lost answer keeps its own request id.
   const attempts = useRef({});
 
-  const load = useCallback(() => api.get(`/document-signatures/templates/${encodeURIComponent(template.id)}/texts`)
-    .then(({ data }) => setHistory(data))
-    .catch((err) => {
-      // Off (404) or not a manager (403) hides the panel; a passing failure keeps what is shown.
-      if ([403, 404].includes(err?.response?.status)) setHistory(null);
-      else setMessage("The stored versions could not be refreshed. Try again shortly.");
-    }), [template.id]);
-  useEffect(() => { load(); }, [load]);
+  // FF-30-R005 PR A: while sending is on, FormsSignatures refreshes this card on each list load (refreshKey), so the
+  // version a send names can be reviewed here. A refresh never changes the versions shown while a draft is being
+  // written: the draft is saved against the versions its author saw (add_version refuses it if they are no longer the
+  // latest), and the card says it may be out of date until the draft is saved or cleared, when the refresh is made.
+  // A refresh that hides the card (switched off, 403/404) drops the draft, and says so if the card comes back. Only a
+  // read newer than the one shown is applied. With refreshKey 0 (sending off) the card reads as it always has.
+  const reads = useRef(0);
+  const shownRead = useRef(0);    // the newest read whose result is shown (its versions, or the card hidden)
+  const missedRead = useRef(0);   // the newest refresh not shown because a draft was being written
+  const failedRead = useRef(0);   // the newest read that failed (its words stay until a newer read is shown)
+  const drafting = useRef(false);
+  drafting.current = history !== null && draft.trim() !== "";   // a hidden card holds nothing to keep still
+  const draftingNow = drafting.current;
+  const [missed, setMissed] = useState(false);
+  // Set only when a hide drops a draft; it stays until its author writes or saves again. A hide while a save is in
+  // flight waits for the save: stored, nothing was lost; refused, the draft was.
+  const [draftDropped, setDraftDropped] = useState(false);
+  const saving = useRef(false);
+  const droppedWhileSaving = useRef(false);
+
+  const load = useCallback((refresh = false) => {
+    const mine = ++reads.current;
+    const missedNow = () => {
+      missedRead.current = Math.max(missedRead.current, mine);
+      setMissed(true);
+    };
+    const shown = () => {
+      shownRead.current = mine;
+      if (mine >= missedRead.current) setMissed(false);
+    };
+    return api.get(`/document-signatures/templates/${encodeURIComponent(template.id)}/texts`)
+      .then(({ data }) => {
+        if (mine < shownRead.current) return;
+        if (refresh && drafting.current) return missedNow();
+        shown();
+        if (mine > failedRead.current) setMessage(previous => (previous === NOT_REFRESHED ? "" : previous));
+        setHistory(data);
+      })
+      .catch((err) => {
+        if (mine < shownRead.current) return;
+        const hides = [403, 404].includes(err?.response?.status);
+        // A hide older than a refresh already missed under this draft is not the card's state now.
+        if (hides && refresh && drafting.current && mine < missedRead.current) return;
+        if (!hides && refresh && drafting.current) return missedNow();
+        // Off (404) or not a manager (403) hides the panel; a passing failure keeps what is shown.
+        if (hides) {
+          // A draft is written against versions the card can no longer show (on main a hidden card never came back).
+          const hadDraft = drafting.current;
+          shown();
+          setHistory(null);
+          setDraft("");
+          drafting.current = false;   // dropped: a refusal landing before the next render finds no draft being written
+          setMessage("");
+          if (hadDraft && saving.current) droppedWhileSaving.current = true;
+          else if (hadDraft) setDraftDropped(true);
+        } else {
+          failedRead.current = Math.max(failedRead.current, mine);
+          if (mine >= missedRead.current) setMissed(false);
+          setMessage(NOT_REFRESHED);
+        }
+      });
+  }, [template.id]);
+  useEffect(() => { load(refreshKey !== 0); }, [load, refreshKey]);
+  // A refresh missed while drafting is made once the draft is saved or cleared.
+  useEffect(() => { if (!draftingNow && missed) load(true); }, [draftingNow, missed, load]);
   if (!history) return null;
 
   const versions = history.versions || [];
@@ -42,16 +100,24 @@ export default function AgreementTextCard({ template }) {
 
   const save = async () => {
     setBusy(true); setMessage("");
+    saving.current = true;
+    droppedWhileSaving.current = false;
     try {
       const body = { text: draft, expected_latest_version: history.latest_version };
       if (failing.length) body.supersede_failed_version_id = failing[0];
       await api.post(`/document-signatures/templates/${encodeURIComponent(template.id)}/texts`, body);
-      setDraft(""); setShown(null); setExplanation(null);
+      saving.current = false;   // settled: a hide from here on is reported as any other
+      // Stored, so not lost, even if a refresh hid the card while this was in flight.
+      setDraft(""); setDraftDropped(false); setShown(null); setExplanation(null);
+      drafting.current = false;   // stored: a hide landing before the next render finds no draft to drop
       await load();
     } catch (err) {
+      saving.current = false;
       setMessage(refusalText(err, "The text was not saved."));
+      // Refused after a hide dropped the draft: said, unless a new draft has been begun since.
+      if (droppedWhileSaving.current && !drafting.current) setDraftDropped(true);
       await load();
-    } finally { setBusy(false); }
+    } finally { saving.current = false; setBusy(false); }
   };
 
   const read = async (version) => {
@@ -89,6 +155,17 @@ export default function AgreementTextCard({ template }) {
         data-testid="agreement-text-toggle">
         Agreement text · {versions.length ? `version ${history.latest_version}` : "none stored"}
       </button>
+      {draftDropped && (
+        <div role="status" className="text-[12.5px] text-equine-ink" data-testid="agreement-text-draft-dropped">
+          This card was hidden while you were writing, so your unsaved draft was not kept.
+        </div>
+      )}
+      {missed && (
+        <div role="status" className="text-[12.5px] text-equine-ink" data-testid="agreement-text-missed">
+          These versions may be out of date: a newer one may have been stored while you were writing. Save or clear your
+          draft to see the latest.
+        </div>
+      )}
       {open && (
         <div className="mt-2 space-y-2 text-[12.5px]">
           {failing.length > 0 && (
@@ -142,7 +219,8 @@ export default function AgreementTextCard({ template }) {
             </div>
           )}
           <textarea aria-label={`New agreement text for ${template.display_name || "this template"}`} className="w-full rounded-lg border border-equine-hairline p-2" rows={4} value={draft}
-            onChange={(e) => setDraft(e.target.value)} placeholder="The exact agreement text this template sends for signature"
+            onChange={(e) => { setDraft(e.target.value); setDraftDropped(false); }}
+            placeholder="The exact agreement text this template sends for signature"
             data-testid="agreement-text-draft" />
           <button type="button" className="btn-secondary" disabled={busy || !draft.trim()} onClick={save} data-testid="agreement-text-save">
             {failing.length ? "Add a version superseding the failed one" : `Add as version ${history.latest_version + 1}`}

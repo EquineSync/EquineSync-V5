@@ -127,10 +127,48 @@ def test_a_lessee_whose_lease_grants_it_sends_a_care_change_and_the_owner_is_tol
     assert len(db.notifications.rows) == len(told)  # one notice per person
 
 
+def test_a_rider_role_lessees_receipt_opens_their_leased_horse_on_the_rider_dashboard(on):
+    # The owner horse page admits a rider only for a horse they own or guard; the rider dashboard lists each leased horse.
+    # An adult rider: rider sign-up records the age (a rider with none is of unknown age, and stopped as a minor).
+    db = _leased(_db())
+    next(u for u in db.users.rows if u["id"] == LESSEE["id"]).update(role="rider", minor_status="adult")
+    r = _care_change(db, user={**LESSEE, "role": "rider", "minor_status": "adult"})
+    assert r.status_code == 200, r.text
+    told = {n["user_id"]: n for n in db.notifications.rows}
+    assert told[LESSEE["id"]]["link"] == "/dashboard/rider#leased-horse-horse-2"
+    assert told[OWNER["id"]]["link"] == "/owner/horses/horse-2"   # the owner it is relayed to: unchanged
+    assert told[MANAGER["id"]]["link"] == "/horses/horse-2"       # the barn: unchanged
+
+
+def test_a_lessee_with_an_owner_role_keeps_the_owner_horse_page(on):
+    db = _leased(_db())   # LESSEE holds horse_owner, which the owner horse page admits for an active lessee
+    assert _care_change(db).status_code == 200
+    told = {n["user_id"]: n for n in db.notifications.rows}
+    assert told[LESSEE["id"]]["link"] == "/owner/horses/horse-2"
+
+
+def test_a_rider_who_owns_the_horse_asks_as_its_owner_and_keeps_the_owner_horse_page(on):
+    # The owner horse page admits a rider for a horse they own in their own right; only a lessee's link moves.
+    db = _db()
+    next(u for u in db.users.rows if u["id"] == OWNER["id"]).update(role="rider", minor_status="adult")
+    r = _post(db, {**OWNER, "role": "rider", "minor_status": "adult"}, category="care_change", details="Half ration please.")
+    assert r.status_code == 200, r.text
+    assert db[cor.COLLECTION].rows[0].get("requested_as") != "lessee"   # only a lessee's request is marked
+    told = {n["user_id"]: n for n in db.notifications.rows}
+    assert told[OWNER["id"]]["link"] == "/owner/horses/horse-2"
+
+
 def test_a_lessee_may_ask_for_a_service(on):
     r = _post(_leased(_db()), LESSEE, category="service", details="Clip before the show.",
               service={"catalog_item_id": "svc-clip"})
     assert r.status_code == 200, r.text
+
+
+def test_the_services_read_says_a_lessee_asks_as_one(on):
+    db = _leased(_db())
+    r = _client(db, LESSEE).get("/api/horses/horse-2/care-requests/services")
+    assert r.status_code == 200 and r.json()["asking_as"] == "lessee"
+    assert [i["catalog_item_id"] for i in r.json()["items"]] == ["svc-clip"]
 
 
 def test_a_lessee_never_asks_to_change_who_sees_the_horse(on):

@@ -7,6 +7,7 @@
 import React, { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
@@ -41,7 +42,7 @@ export default function AdminIntegrationDrawer({ slug, onClose }) {
       })
       .catch((e) => {
         if (cancelled) return;
-        setErr(e?.response?.data?.detail || "Failed to load integration detail.");
+        setErr(adminReadError(e, "Failed to load integration detail."));
         setLoading(false);
       });
     return () => { cancelled = true; };

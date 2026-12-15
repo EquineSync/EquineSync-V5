@@ -15,8 +15,7 @@ Behind ``TRAINING_FEATURES=practice``.
   is refused, and trainer text to a minor honours the guardian's contact
   restrictions. A report is labelled self-reported: it is a progress or
   intention report, never professional attainment or lesson completion.
-  Reports carry text only; photos and files wait for the media-release
-  consent path, so no evidence is collected yet.
+  A separate practice_media gate admits one privately consented file.
 * **Trainer response (R006).** The trainer responds to a report and chooses,
   each time, whether the family sees the response. The rider's timeline keeps
   assigned items, self-reports, trainer responses and lessons the trainer
@@ -204,11 +203,20 @@ def _report_view(row: Dict[str, Any], items: Dict[str, Dict[str, Any]], *, staff
     item = items.get(row["item_id"]) or {}
     response = row.get("response")
     shown = response if staff or (response and response.get("shared") is True) else None
+    changed = bool(item) and item.get("text_version") != row["item_version"]
     view = {"id": row["id"], "item_id": row["item_id"], "item_version": row["item_version"],
-            "item_changed_since": bool(item) and item.get("text_version") != row["item_version"],
+            "item_changed_since": changed,
             "practiced_on": row["practiced_on"], "note": row.get("note"), "kind": "self_report",
             "label": "Self-reported practice. Not a lesson or an assessment.", "reported_at": row["reported_at"],
             "response": {k: shown.get(k) for k in ("text", "shared", "responded_at")} if shown else None}
+    # The words the report was made against, where the item was reworded since or is not active.
+    # A reworded item is listed with its new words, and the family's list shows no text for an
+    # archived one. (The trainer's page still lists an archived item's text, so there the row
+    # repeats it.) A report's photo stays open after such a change, so its reader needs the words
+    # it belongs to. Sent only on a report this reader is already given.
+    reported = row.get("item_text_at_report")
+    if reported and (changed or item.get("status") != "active"):
+        view["item_text_at_report"] = reported
     if staff:
         view["reported_by_user_id"] = row.get("reported_by_user_id")
     return view
@@ -301,7 +309,7 @@ async def change_item(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str,
     if "text" in sets:
         await _guard_minor_contact(db, user, rider)
     if sets.get("status", row.get("status")) == "active" and ("text" in sets or row.get("status") != "active"):
-        # new words on a listed item, or an archived item put back (the family never sees archived items)
+        # new words on a listed item, or an archived item put back (an archived item is off the family's list)
         await _guard_contact_block(db, user, rider)
     result = await db[ITEMS].update_one({"id": row["id"], "barn_id": row["barn_id"], "version": row["version"]}, update)
     if result.modified_count != 1:
@@ -333,6 +341,18 @@ async def reorder(db, user, rider_id: str, body: Dict[str, Any]) -> Dict[str, An
 # ---------------------------------------------------------------- family: self-reports
 
 async def report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        return await _report(db, user, item_id, body)
+    except HTTPException as error:
+        # After a refusal the form starts a new attempt, so this request's own unbound
+        # upload has no further use. No reply or a 5xx keeps it for the retry.
+        if 400 <= error.status_code < 500 and body.get("evidence") is not None:
+            from core import practice_media
+            await practice_media.release_unbound(db, user, item_id, body.get("request_id"), body["evidence"])
+        raise
+
+
+async def _report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     te = _te()
     row = await _item(db, user, item_id)
     await _family_rider(db, user, row["rider_id"])
@@ -344,9 +364,16 @@ async def report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]
         prior = await db[REPORTS].find_one({"barn_id": row["barn_id"], "request_id": request_id}, {"_id": 0})
         if prior and (prior.get("body_hash") != body_hash or prior.get("reported_by_user_id") != user.get("id")):
             raise te._changed("request_id_reused", "This request id was already used for a different report.")
+        if prior and evidence is not None:
+            await practice_media.report_consent(db, user, prior["id"])
         return _report_view(prior, {row["id"]: row}, staff=False) if prior else None
 
-    stored = await replay()  # an exact retry returns the stored report, whatever changed since
+    evidence = body.get("evidence")
+    private_ref = {}
+    if evidence is not None:
+        from core import practice_media
+        private_ref["private_consent_id"] = await practice_media.for_report(db, user, row, evidence, request_id)
+    stored = await replay()
     if stored:
         return stored
     if row["status"] != "active":
@@ -364,13 +391,13 @@ async def report(db, user, item_id: str, body: Dict[str, Any]) -> Dict[str, Any]
     if practiced_on.isoformat() < await _barn_day(db, row["barn_id"], row.get("created_at")):
         raise HTTPException(422, "The date you practised can't be before this item was added.")
     note = te._text(body.get("note"), "note", TEXT_LIMIT)
-    if body.get("evidence") is not None:
-        raise HTTPException(422, "Photos and files cannot be attached yet; describe the practice in the note.")
     doc = {"id": te._new("prr"), "barn_id": row["barn_id"], "rider_id": row["rider_id"], "item_id": row["id"],
            "item_version": row["text_version"], "item_text_at_report": row["text"], "practiced_on": practiced_on.isoformat(),
            "note": note, "reported_by_user_id": user.get("id"), "reported_at": _now(), "response": None,
-           "request_id": request_id, "body_hash": body_hash}
+           "request_id": request_id, "body_hash": body_hash, **private_ref}
     from pymongo.errors import DuplicateKeyError
+    if evidence is not None:
+        await practice_media.bind_report(db, user, row, private_ref["private_consent_id"], request_id, body_hash)
     try:
         await db[REPORTS].insert_one(dict(doc))
     except DuplicateKeyError:  # a concurrent identical retry won: return it
@@ -454,7 +481,9 @@ async def _timeline(db, rider: Dict[str, Any], *, staff: bool) -> Dict[str, Any]
     # Only lessons this rider actually rode: a substitute rider takes the rider's place.
     lessons = [l for l in lessons if (l.get("substitute_rider_id") or l.get("rider_id")) == rider["id"]]
     zone = await barn_clock.barn_zone(db, rider["barn_id"])  # a start with no offset is the barn's wall clock
-    return {"rider_id": rider["id"], "barn_timezone": getattr(zone, "key", None),
+    from core import training_features
+    media = {"private_media_enabled": True} if training_features.enabled(training_features.PRACTICE_MEDIA) else {}
+    return {**media, "rider_id": rider["id"], "barn_timezone": getattr(zone, "key", None),
             "items": [_item_view(i, staff=staff) for i in items],
             "self_reports": [_report_view(r, by_id, staff=staff) for r in reports],
             # Observed evidence: lessons the trainer recorded as completed, kept apart from self-reports.

@@ -141,6 +141,7 @@ class _FakeDB:
         self.refresh_tokens = _Collection([])
         self.subscriptions = _Collection([])
         self.barns = _Collection([])   # the personal workspace's Stripe customer (routes/account.py reads it)
+        self.barn = _Collection([])    # the older barn record: a deletion blanks the person's address in both
         self.store_billing_events = _Collection([])
         self.account_memberships = _Collection([])
         self.owner_tack_items = _Collection([])
@@ -148,6 +149,7 @@ class _FakeDB:
         self.report_settings = _Collection([])   # FF-37-R002: exported and deleted with the account
         self.provider_credentials = _Collection([])   # board #1708: a provider's licence checks are exported
         self.safeguarding_reports = _Collection([])   # C48: the export hides a case's rows from its parties
+        self.service_opening_interests = _Collection([])   # a deletion clears the person from these
         self.legal_holds = _Collection([])   # 21f: every deletion reads the active holds first
 
     def __getitem__(self, name):

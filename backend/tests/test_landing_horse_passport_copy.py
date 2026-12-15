@@ -4,13 +4,11 @@ Rewritten 11 Nov 2026 with the page itself. The founder's direction that day:
 the landing page leads with the product and its features, states what the
 company stands for (the horse first, owners and barns reading the same record,
 the horse's story kept intact, built for real barn life), shows the product
-working, and tells the founder's story on its own page (held since 14 Nov; see
-below). Marketing copy is written against the build plan, on the assumption
+working, and tells the founder's story on its own page. Marketing copy is written against the build plan, on the assumption
 that everything in it is available.
 
-The founder's story is held (founder, 14 Nov 2026: "place founder story on hold
-until I can fully draft"). The page ships without it, and a test below keeps
-the page from linking to a story page that is not there.
+The founder's story was approved on 14 Dec 2026 and has its own page; a test
+below checks that the page exists and is linked.
 
 What stays guarded, as before: the horse ledger and horse passport are named;
 the sign-up boundary is stated exactly; no line claims a gated capability "is
@@ -25,6 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "frontend" / "src"
 LANDING = SRC / "pages" / "Landing.jsx"
+SITE_PAGES = SRC / "pages" / "SitePages.jsx"
+OUR_STORY = SRC / "pages" / "OurStory.jsx"
 SECTIONS = SRC / "components" / "landing" / "LandingSections.jsx"
 CONTENT = SRC / "lib" / "landingContent.js"
 APP = SRC / "App.js"
@@ -51,7 +51,7 @@ def _rendered(path: Path) -> str:
     return " ".join(re.sub(r"<[^>]*>", " ", raw.replace('{" "}', " ")).split())
 
 
-PUBLIC_PAGES = (LANDING, SECTIONS, CONTENT, ROLE_CONTENT, ROLE_SHOWCASE, ROLE_PAGE, ROLE_CAPTURES)
+PUBLIC_PAGES = (LANDING, SITE_PAGES, OUR_STORY, SECTIONS, CONTENT, ROLE_CONTENT, ROLE_SHOWCASE, ROLE_PAGE, ROLE_CAPTURES)
 
 
 def _public_copy() -> str:
@@ -98,20 +98,35 @@ def test_product_captures_say_their_data_is_a_sample():
     assert "SHOWCASE_NOTE" in SECTIONS.read_text(encoding="utf-8")
 
 
-def test_founder_story_is_held_until_the_founder_has_written_it():
-    # Founder, 14 Nov 2026: the story waits until they have drafted it
-    # themselves. Until then there is no story page, so nothing on the public
-    # pages may link to one or carry story text. Remove this test in the change
-    # that brings the story back.
-    assert "/our-story" not in APP.read_text(encoding="utf-8")
-    assert not (SRC / "pages" / "OurStory.jsx").exists()
-    public = _public_copy()
-    for held in ["Our story", "FOUNDER_STORY", "FOUNDER_TEASER", "sight unseen", "Coggins"]:
-        assert held not in public
-    # A link's target sits inside its tag, which _rendered strips, so the path
-    # is looked for in the source as written.
-    for path in PUBLIC_PAGES:
-        assert "our-story" not in path.read_text(encoding="utf-8"), path.name
+def test_founder_story_has_its_own_page_and_the_site_links_to_it():
+    # Founder, 14 Dec 2026: the story text was approved ("Yes, approve it"),
+    # which lifts the 14 Nov hold. It lives on its own page, and the public
+    # site's header, footer and home page link to that page rather than to a
+    # section of the home page (founder, the same day: "links open to separate
+    # pages even if the information is repeated").
+    app = APP.read_text(encoding="utf-8")
+    assert '<Route path="/our-story" element={isNativeShell() ? <Navigate to="/login" replace /> : <OurStory />} />' in app
+    story_page = SRC / "pages" / "OurStory.jsx"
+    assert story_page.exists()
+    assert "FOUNDER_STORY.paragraphs.map" in story_page.read_text(encoding="utf-8")
+    landing = LANDING.read_text(encoding="utf-8")
+    assert '{ to: "/our-story", label: "Our story", testId: "nav-our-story" }' in landing
+    assert 'to="/our-story"' in landing
+    content = CONTENT.read_text(encoding="utf-8")
+    # The approved text opens and closes as the founder approved it.
+    assert "It started with me standing in the barn aisle, looking at Valencia" in content
+    assert "should be on the same page as the people who love them." in content
+
+
+def test_public_site_links_open_pages_not_sections_of_the_home_page():
+    # Founder, 14 Dec 2026: a click should open a fresh page, not scroll the
+    # home page down. The header's page links and the hero's buttons are routes.
+    landing = LANDING.read_text(encoding="utf-8")
+    for route in ["/how-it-works", "/our-story", "/pricing", "/join"]:
+        assert f'path="{route}"' in APP.read_text(encoding="utf-8"), route
+        assert f'"{route}"' in landing, route
+    assert 'href="#see-it-work"' not in landing and 'href="#pricing"' not in landing
+    assert 'to="/#pricing"' not in ROLE_PAGE.read_text(encoding="utf-8")
 
 
 def test_role_pages_say_their_data_is_a_sample_and_stay_out_of_the_native_shell():

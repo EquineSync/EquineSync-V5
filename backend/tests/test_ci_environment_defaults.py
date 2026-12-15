@@ -65,6 +65,7 @@ def test_configuration_validation_can_override_test_defaults():
     env.update(
         {
             "APP_ENV": "production",
+            "RATE_LIMIT_ENABLED": "true",
             "JWT_SECRET": "strong-production-secret-for-validation",
             "CORS_ORIGINS": "https://app.equinesync.com",
         }

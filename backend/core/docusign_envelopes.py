@@ -229,8 +229,73 @@ def _anchor(kind: str, order: int) -> str:
 ANCHOR_PREFIX = "/es_"
 
 
+def amendment_cover(amendment: Optional[Dict[str, Any]]) -> Optional[List[str]]:
+    """An amendment's draft opens with a page saying what it amends, its dates and what changes (lead, #1999); None for
+    any other request. Read from the draft's own `amendment` block (core/agreement_amendments._draft).
+
+    The lead's review of #2009: no change number (the first change ever would read "Change 2", and declined ones use
+    numbers up); the signing day only when DocuSign gave the completion's own time, and every day said to be UTC; and
+    a change to a changed agreement also names the first agreement of its chain."""
+    if not isinstance(amendment, dict) or not amendment.get("number"):
+        return None
+    amends = amendment.get("amends") if isinstance(amendment.get("amends"), dict) else {}
+    what = str(amends.get("display_name") or "the signed agreement")
+    direct = amends.get("request_id") or amendment.get("original_request_id")
+    first = amendment.get("original_request_id")
+    signed = (f", signed on stored text version {amends['text_version']}" if amends.get("text_version") else "")
+    signed += f" on {amends['signed_on']} (UTC)" if amends.get("signed_on") else ""
+    lines = ["A change to a signed agreement", f"It amends {what} (request {direct}){signed}."]
+    if first and direct and first != direct:
+        lines.append(f"That agreement itself changed the one first signed as request {first}.")
+    return lines + [f"Proposed to take effect {amendment.get('effective_from')}; it takes effect on that day or the "
+                    "day this is signed (UTC), whichever is later.",
+                    f"What changes: {amendment.get('effects') or ''}"]
+
+
+MAX_PAGES = 300   # an envelope's pages, a cover page's included
+_BREAK_AFTER = 30   # a run of this many characters with no space may break: the renderer otherwise cuts it off
+
+
+def _breakable(line: str) -> str:
+    """A long unbroken run (a URL, say) gets a zero-width space every _BREAK_AFTER characters, where the renderer may
+    wrap it; otherwise it would cut the run at the margin with no error (the lead's review of #2009, point 2)."""
+    import re
+    return re.sub(r"\S{%d,}" % (_BREAK_AFTER + 1),
+                  lambda run: "\u200b".join(run.group(0)[i:i + _BREAK_AFTER]
+                                            for i in range(0, len(run.group(0)), _BREAK_AFTER)), line)
+
+
+def _plain_printed(text: str) -> str:
+    """Printed text as it reads: ligatures and compatibility forms folded, invisible formatting (soft hyphens,
+    zero-width characters) dropped, lower case."""
+    import unicodedata
+    folded = unicodedata.normalize("NFKC", text)
+    return "".join(ch for ch in folded if unicodedata.category(ch) != "Cf").lower()
+
+
+def _marker_refusal(cover: Optional[List[str]]) -> "SendRefused":
+    where = ("The agreement text, its title, a signer's name or the cover page" if cover
+             else "The agreement text, its title or a signer's name")
+    return SendRefused(409, "reserved_marker_in_text", f"{where} contains '{ANCHOR_PREFIX}', which signing reserves.")
+
+
+def check_printed(pdf: bytes, *, signers: List[Dict[str, Any]], cover: Optional[List[str]] = None) -> None:
+    """What prints, not only what was typed (the lead's review of #2009): the signing marker appears only in the
+    signature blocks, twice for each signer, and every line of a cover page prints in full."""
+    import pymupdf
+    with pymupdf.open(stream=pdf, filetype="pdf") as printed_doc:
+        printed = _plain_printed("".join(page.get_text() for page in printed_doc))
+    if printed.count(ANCHOR_PREFIX) != 2 * len(signers):
+        raise _marker_refusal(cover)
+    whole = "".join(printed.split())
+    for line in cover or []:
+        if "".join(_plain_printed(line).split()) not in whole:
+            raise SendRefused(422, "cover_not_printed", "The cover page can't print what changes in full. Say it "
+                                                        "more briefly.")
+
+
 def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: List[Dict[str, Any]],
-               boarding_term: Optional[dict] = None) -> bytes:
+               boarding_term: Optional[dict] = None, cover: Optional[List[str]] = None) -> bytes:
     """The stored agreement text, as written, with one signature block per
     signer. DocuSign places its tabs on the hidden anchors in each block, and
     on every other match, so text or a name carrying the anchor prefix is
@@ -238,9 +303,8 @@ def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: Lis
     import pymupdf
     if len(text.encode()) > MAX_TEXT_BYTES:
         raise SendRefused(409, "agreement_text_too_large", "This agreement text is too large to send.")
-    if any(ANCHOR_PREFIX in value.lower() for value in [text, title, *(s["name"] for s in signers)]):
-        raise SendRefused(409, "reserved_marker_in_text",
-                          f"The agreement text, its title or a signer's name contains '{ANCHOR_PREFIX}', which signing reserves.")
+    if any(ANCHOR_PREFIX in value.lower() for value in [text, title, *(s["name"] for s in signers), *(cover or [])]):
+        raise _marker_refusal(cover)
     blocks = "".join(
         f'<div class="sign"><p>{html.escape(s["role"].replace("_", " ").capitalize())}: {html.escape(s["name"])}</p>'
         f'<p>Signature: <span class="anchor">{_anchor("sig", s["routing_order"])}</span></p>'
@@ -265,8 +329,23 @@ def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: Lis
     output = io.BytesIO()
     writer = pymupdf.DocumentWriter(output)
     page = pymupdf.paper_rect("letter")
+    pages = MAX_PAGES
     try:
-        for _ in range(300):
+        if cover:   # a page of its own, before the agreement; its line breaks kept, as the agreement text's are
+            first, rest = cover[0], cover[1:]
+            cover_html = (f'<html><body><h1>{html.escape(first)}</h1>'
+                          + "".join(f'<p style="white-space: pre-wrap">{html.escape(_breakable(line))}</p>'
+                                    for line in rest) + "</body></html>")
+            cover_story = pymupdf.Story(html=cover_html, user_css=style)
+            while pages:
+                pages -= 1
+                device = writer.begin_page(page)
+                more, _ = cover_story.place(page + (54, 54, -54, -54))
+                cover_story.draw(device)
+                writer.end_page()
+                if not more:
+                    break
+        for _ in range(pages):
             device = writer.begin_page(page)
             more, _ = story.place(page + (54, 54, -54, -54))
             story.draw(device)
@@ -277,7 +356,9 @@ def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: Lis
             raise SendRefused(409, "agreement_text_too_large", "This agreement text is too long to send.")
     finally:
         writer.close()
-    return output.getvalue()
+    pdf = output.getvalue()
+    check_printed(pdf, signers=signers, cover=cover)   # every envelope, the agreement's own text included
+    return pdf
 
 
 # ------------------------------------------------------------ DocuSign REST
@@ -511,9 +592,12 @@ def void_envelope(env: Mapping[str, str], envelope_id: str, *, reason: str, time
     Raises RuntimeError when DocuSign cannot be asked."""
     import requests
     s = _session(env)
-    response = requests.put(f"{s['base']}/envelopes/{envelope_id}", timeout=timeout,
-                            json={"status": "voided", "voidedReason": reason[:200]},
-                            headers={"Authorization": s["auth"], "Content-Type": "application/json"})
+    try:
+        response = requests.put(f"{s['base']}/envelopes/{envelope_id}", timeout=timeout,
+                                json={"status": "voided", "voidedReason": reason[:200]},
+                                headers={"Authorization": s["auth"], "Content-Type": "application/json"})
+    except requests.RequestException:   # a dropped connection or a timeout: DocuSign could not be asked
+        raise RuntimeError("docusign_void_failed") from None
     if response.status_code in (200, 201):
         return "voided"
     try:
@@ -529,6 +613,27 @@ def void_envelope(env: Mapping[str, str], envelope_id: str, *, reason: str, time
     if response.status_code == 404 or code == "ENVELOPE_DOES_NOT_EXIST":
         return "not_voidable"   # no such envelope: nothing left to void
     raise RuntimeError("docusign_void_failed")
+
+
+def envelope_status(env: Mapping[str, str], envelope_id: str, *, timeout: int = 15) -> str:
+    """The envelope's status at DocuSign, in lower case (for example "voided" or "completed"). Raises RuntimeError
+    when DocuSign cannot be asked or does not answer with one."""
+    import requests
+    s = _session(env)
+    try:
+        response = requests.get(f"{s['base']}/envelopes/{envelope_id}", headers={"Authorization": s["auth"]},
+                                timeout=timeout)
+    except requests.RequestException:
+        raise RuntimeError("docusign_envelope_lookup_failed") from None
+    if response.status_code != 200:
+        raise RuntimeError("docusign_envelope_lookup_failed")
+    try:
+        status = (response.json() or {}).get("status")
+    except ValueError:
+        raise RuntimeError("docusign_envelope_lookup_failed") from None
+    if not isinstance(status, str) or not status.strip():
+        raise RuntimeError("docusign_envelope_lookup_failed")
+    return status.strip().lower()
 
 
 class EnvelopeRejected(RuntimeError):
@@ -596,8 +701,15 @@ def _prepare_envelope(doc, title, text_row, signers, send_mode, e, sandbox_inbox
                              or doc.get("minor_status") != "adult" or doc.get("guardian_envelope_of")
                              or [s["role"] for s in signers] != ["subject", "facility_countersigner"]):
         raise SendRefused(422, "invalid_boarding_offer", "This fixed boarding offer cannot be sent for signature.")
+    amendment = doc.get("amendment")
+    if isinstance(amendment, dict) and amendment.get("number") and not (
+            isinstance(amendment.get("amends"), dict) and amendment.get("effects")):
+        # Made before its cover page could be printed (the lead's review of #2009, point 6): nothing to print on it.
+        raise SendRefused(409, "amendment_draft_outdated", "This change's draft was made before its cover page could "
+                                                           "be printed. Void it and propose the change again.")
     reference = texts.reference(text_row)
-    pdf = render_pdf(title=title, text=text_row["text"], reference=reference, signers=signers, boarding_term=term)
+    pdf = render_pdf(title=title, text=text_row["text"], reference=reference, signers=signers, boarding_term=term,
+                     cover=amendment_cover(amendment))
     body = envelope_body(title=title, pdf=pdf, signers=signers, request_id=doc["id"], attempt_id=attempt_id,
                          sandbox_inbox=sandbox_inbox)
     contents = {"text": reference, "pdf_sha256": hashlib.sha256(pdf).hexdigest(),
@@ -619,7 +731,8 @@ def _prepare_envelope(doc, title, text_row, signers, send_mode, e, sandbox_inbox
 
 async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row=None, signers=None,
                send_mode: str, extra_update: Dict[str, Any], prepare_boarding_issue=None, boarding_recovery_only=False,
-               env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
+               env: Optional[Mapping[str, str]] = None,
+               new_envelope_refused: Optional["SendRefused"] = None) -> Dict[str, Any]:
     """Claim the request, find or create its one envelope, and record it.
     Returns the fields written. Raises SendRefused.
 
@@ -628,7 +741,11 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     lookup shows there is none; claims never overwrite it. A later attempt
     looks up every envelope carrying the request id since the first
     uncertain attempt and adopts the oldest, recorded with what the attempt
-    that created it sent."""
+    that created it sent.
+
+    ``new_envelope_refused`` (FF-30-R001 PR A: the template isn't approved for issuing) lets an earlier attempt's
+    envelope still be found and recorded, but creates none: when the lookup finds nothing, the request is put back as
+    it was before this attempt (which made no provider POST) and the refusal is raised."""
     import asyncio
     from core import agreement_text_receipts as receipts
     from core import boarding_agreement_terms as boarding
@@ -650,9 +767,13 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     claim = {"$set": {f"{SEND_FIELD}.state": CLAIMED, f"{SEND_FIELD}.attempt_id": attempt_id,
                       f"{SEND_FIELD}.claimed_at": now.isoformat()}, "$inc": {f"{SEND_FIELD}.attempts": 1}}
     attempt = {"attempt_id": attempt_id, "claimed_at": now.isoformat()}
-    if contents is not None:
+    if contents is not None and new_envelope_refused is None:
+        # Written ahead of the provider POST. An attempt that may only look (new envelopes refused) never posts, so it
+        # leaves nothing here: only attempts that may have sent stay on record for a later lookup.
         claim["$push"] = {f"{SEND_FIELD}.uncertain": {**attempt, "contents": contents}}
-    key = {"id": doc["id"], "barn_id": doc["barn_id"], "provider_envelope_id": None}
+    # A voided request is never claimed: a draft voided where it was made (an amendment's, FF-30-R009) has no envelope
+    # id, so the envelope id alone would not stop it.
+    key = {"id": doc["id"], "barn_id": doc["barn_id"], "provider_envelope_id": None, "local_status": {"$ne": "voided"}}
     mine = {**key, f"{SEND_FIELD}.attempt_id": attempt_id}
     before = await db[collection].find_one_and_update(
         {**key, "$or": [{f"{SEND_FIELD}.state": {"$nin": [CLAIMED, SENT]}},
@@ -661,9 +782,11 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
         projection={"_id": 0, SEND_FIELD: 1}, return_document=ReturnDocument.BEFORE)
     if before is None:
         current = await db[collection].find_one({"id": doc["id"], "barn_id": doc["barn_id"]},
-                                                {"_id": 0, SEND_FIELD: 1, "provider_envelope_id": 1})
+                                                {"_id": 0, SEND_FIELD: 1, "provider_envelope_id": 1, "local_status": 1})
         if (current or {}).get("provider_envelope_id") or ((current or {}).get(SEND_FIELD) or {}).get("state") == SENT:
             raise SendRefused(409, "already_sent", "This agreement has already been sent for signature.")
+        if (current or {}).get("local_status") == "voided":
+            raise SendRefused(409, "request_voided", "This agreement was voided, so it can't be sent.")
         raise SendRefused(409, "send_in_progress", "This agreement is being sent. Check again in a few minutes.")
     earlier_send = before.get(SEND_FIELD) or {}
     uncertain = list(earlier_send.get("uncertain") or [])     # earlier attempts only (BEFORE this claim)
@@ -718,6 +841,17 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
             if not released.matched_count:
                 raise SendRefused(409, "send_superseded", "Another attempt is checking this boarding agreement.")
             raise SendRefused(409, "boarding_reconfirm_required", "No recoverable envelope was found.")
+        if new_envelope_refused is not None:
+            # This attempt wrote nothing ahead (no entry in ``uncertain``), so only its claim is put back.
+            put_back = {"$inc": {f"{SEND_FIELD}.attempts": -1}}
+            kept = {f"{SEND_FIELD}.{k}": earlier_send[k] for k in ("state", "claimed_at", "attempt_id") if k in earlier_send}
+            gone = {f"{SEND_FIELD}.{k}": "" for k in ("state", "claimed_at", "attempt_id") if k not in earlier_send}
+            if kept:
+                put_back["$set"] = kept
+            if gone:
+                put_back["$unset"] = gone
+            await db[collection].update_one(mine, put_back)
+            raise new_envelope_refused
         if prepare_boarding_issue is not None:
             # Lookup was empty. Only now read current eligibility and wording.
             # A claim with no journal entry has made no provider POST.

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import { getPlatformRole } from "../../lib/permissions";
 import { useAuth } from "../../context/AuthContext";
 import AdminKpiCards from "./AdminKpiCards";
@@ -19,6 +20,9 @@ import ContextualAssistantAvailability from "../../components/ContextualAssistan
  * Stripe-customer link and other safe affordances land in Admin-5 (and
  * only after a separate gated plan).
  */
+// The feed is a read that is refused when its access row cannot be saved; the refusal is drawn as text.
+const ACTIVITY_FALLBACK = "Could not load activity feed.";
+
 export default function AdminDashboard() {
   const { user } = useAuth();
   const [me, setMe] = useState(null);
@@ -40,7 +44,7 @@ export default function AdminDashboard() {
     let cancelled = false;
     api.get("/admin/portal/me")
       .then((r) => { if (!cancelled) setMe(r.data); })
-      .catch((e) => { if (!cancelled) setMeErr(e?.response?.data?.detail || "Failed to load admin context."); });
+      .catch((e) => { if (!cancelled) setMeErr(adminReadError(e, "Failed to load admin context.")); });
     api.get("/admin/portal/kpis")
       .then((r) => { if (!cancelled) setKpis(r.data); })
       .catch(() => { if (!cancelled) setKpiErr(true); })
@@ -51,7 +55,7 @@ export default function AdminDashboard() {
       .finally(() => { if (!cancelled) setSubLoading(false); });
     api.get("/admin/portal/activity?limit=25")
       .then((r) => { if (!cancelled) setActivity(r.data); })
-      .catch(() => { if (!cancelled) setActErr(true); })
+      .catch((e) => { if (!cancelled) setActErr(adminReadError(e, ACTIVITY_FALLBACK)); })
       .finally(() => { if (!cancelled) setActLoading(false); });
     return () => { cancelled = true; };
   }, []);

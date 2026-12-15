@@ -1143,8 +1143,12 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         return {"csv_batch_id": csv_receipts.batch_identity(user, normalize_import_kind(body.kind), body.rows, body.retry_batch_id, body.retry_indexes, indexes),
                 **({"csv_selected_indexes": indexes} if indexes is not None else {})}
 
+    # #1780: a delegate's reach the store couldn't check is raised while csv_commit builds its context, before any row
+    # is written, so it releases the claim rather than holding the request (core/lesson_reach.out_of_reach).
+    from core.delegation import ReachUnchecked
     for kind in RF3_ACTIVE_IMPORT_KINDS:
         commands.register_command(router, db=db, get_current_user=get_current_user, action="csv-" + kind, model=CsvCommitBody,
-                                  execute=commands.legacy_execute(csv_commit, with_request=True), preflight=csv_preflight(kind), reconcile=csv_reconcile, claim_metadata=csv_claim)
+                                  execute=commands.legacy_execute(csv_commit, with_request=True), preflight=csv_preflight(kind), reconcile=csv_reconcile, claim_metadata=csv_claim,
+                                  refused_before_write=(ReachUnchecked,))
 
     return router

@@ -161,7 +161,7 @@ def test_sentry_logs_and_transaction_names_are_masked_too():
     log = monitoring._before_send_log(
         {"body": f"reading {SHARE_PATH}", "attributes": {"sentry.message.parameter.0": SHARE_PATH, "path": SHARE_PATH,
                                                          "status_code": 200}}, {})
-    assert TOKEN not in str(log) and log["body"] == f"reading {MASKED}" and log["attributes"]["status_code"] == 200
+    assert TOKEN not in str(log) and log["body"] == "[Filtered]" and log["attributes"] == {}    # no template, no text
     tx = monitoring._before_send_transaction(
         {"transaction": SHARE_PATH, "request": {"url": f"https://api.example.test{SHARE_PATH}"}}, {})
     assert tx["transaction"] == MASKED and TOKEN not in str(tx)
@@ -180,4 +180,4 @@ def test_each_breadcrumb_site_masks_on_its_own():
     assert TOKEN not in str(crumb) and crumb["data"]["status_code"] == 200
     event = monitoring._before_send(
         {"breadcrumbs": {"values": [{"message": f"reading {SHARE_PATH}", "data": {"path": SHARE_PATH}}]}}, {})
-    assert TOKEN not in str(event) and MASKED in str(event)
+    assert TOKEN not in str(event) and event["breadcrumbs"]["values"] == [{"data": {}}]
