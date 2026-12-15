@@ -1308,8 +1308,7 @@ def test_my_documents_includes_a_linked_document_beyond_the_newest_hundred(amend
 
 # --- #2002, the lead's review (7725388228) ---------------------------------------------------------------------------
 
-SIGNER_CANT_OPEN = ("The signer can't open My Documents in this barn, so they couldn't approve a change there. "
-                    "Send a new agreement instead.")
+SIGNER_CANT_OPEN = "The signer can't open My Documents in this barn, so a change can't be proposed to them here."
 SIGNER_NOT_CHECKED = ("Whether the signer can open My Documents in this barn can't be checked just now, so a change "
                       "can't be proposed. Try again shortly.")
 
@@ -1319,8 +1318,12 @@ SIGNER_NOT_CHECKED = ("Whether the signer can open My Documents in this barn can
     {"role": "service_provider"},
     {"barn_id": "barn-b"},                 # left the barn: no membership there
     {"account_status": "suspended"},       # can't sign in
-], ids=["trainer", "service-provider", "left-the-barn", "suspended"])
-def test_a_signer_who_cant_open_my_documents_here_is_not_proposed_a_change(amend, change):
+    {"email_verified": False},             # can't sign in where verification is enforced (#2002, point 6)
+], ids=["trainer", "service-provider", "left-the-barn", "suspended", "email-unverified"])
+def test_a_signer_who_cant_open_my_documents_here_is_not_proposed_a_change(amend, change, monkeypatch):
+    # The refusal is true for each case, and never says why (a suspended account isn't named; #2002, point 5).
+    monkeypatch.setenv("ENFORCE_EMAIL_VERIFICATION", "true")
+
     async def scenario(db, as_):
         await db.users.update_one({"id": "owner"}, {"$set": change})
         r = await propose(as_, db)

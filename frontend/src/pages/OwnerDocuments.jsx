@@ -106,34 +106,52 @@ export default function OwnerDocuments() {
 
   useEffect(() => { load(); }, [load]);
 
-  const documentsNow = useRef(documents);
-  documentsNow.current = documents;
+  // The read a link waits for: the list as it stood may not have the change yet (the signed agreement was listed
+  // before the change was proposed), so every link reads it again, and its target waits for that read to land
+  // (the lead's review of #2002, point 1). The page's own first read counts for a link it was opened with.
+  const waitFor = useRef(linked.current ? 1 : 0);
+  // A list is on screen (not "Loading", not a failure): only then may a link's read be quiet (point 3), so a failed
+  // first load is never cleared into "No documents shared yet".
+  const listOnScreen = useRef(false);
+  listOnScreen.current = !loading && !error;
   const onLink = useCallback((id) => {
-    const pending = linked.current === id;   // the page's own first read already asks for it
+    const pending = linked.current === id && shown.current < waitFor.current;   // a read for it is under way already
     linked.current = id;
     setLinkTick((tick) => tick + 1);
-    if (!pending && !documentsNow.current.some((doc) => doc.id === id)) load({ quiet: true });
+    if (pending) return;
+    waitFor.current = started.current + 1;   // the read about to start
+    load({ quiet: listOnScreen.current });
   }, [load]);
+  // The page's own Refresh is the page: a link's target isn't dropped because Refresh holds focus (point 7).
+  const refreshButton = useRef(null);
+  const reviewWaits = useRef(0);
 
   useEffect(() => {
     const id = linked.current;
-    if (!id || loading) return;
+    if (!id || loading || shown.current < waitFor.current) return;
     const card = document.getElementById(`owner-document-${id}`);
     if (!card) return;   // not on screen yet: it stays the target
+    const review = card.querySelector("[data-amendment-review]");
+    if (!review && documents.some((doc) => doc.id === id && doc.amendment_waiting) && reviewWaits.current < 3) {
+      // Its change's review isn't drawn yet (an earlier decision's outcome gives way first): look again then.
+      reviewWaits.current += 1;
+      setLinkTick((tick) => tick + 1);
+      return;
+    }
+    reviewWaits.current = 0;
     linked.current = null;
     setLinkedShown(id);
     // Only from the page itself: if the person has put focus somewhere meanwhile, nothing comes into view and the
     // target is dropped (the lead's review of #2002).
     const here = document.activeElement;
-    if (here && here !== document.body && here !== document.documentElement) return;
+    if (here && here !== document.body && here !== document.documentElement && here !== refreshButton.current) return;
     card.scrollIntoView?.({ block: "center" });
-    const review = card.querySelector("[data-amendment-review]");
     if (review) { review.focus(); return; }
     // A card takes focus only here, and only while it holds it: a click in a card never puts focus on the card.
     card.setAttribute("tabindex", "-1");
     card.addEventListener("blur", () => card.removeAttribute("tabindex"), { once: true });
     card.focus();
-  }, [documents, loading, linkTick]);
+  }, [documents, loading, linkTick, refreshFailed, error]);
 
   // Each barn's documents under that barn, in the order the server listed the barns; a barn with none is left out.
   const groups = useMemo(() => {
@@ -162,7 +180,7 @@ export default function OwnerDocuments() {
         title="My Documents"
         subtitle="Review document requests, acknowledgements, and completed status shared with your account."
         action={
-          <button type="button" onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="owner-documents-refresh">
+          <button type="button" ref={refreshButton} onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="owner-documents-refresh">
             <RefreshCw className="w-4 h-4" /> Refresh
           </button>
         }

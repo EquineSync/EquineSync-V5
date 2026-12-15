@@ -93,7 +93,7 @@ test("a change waiting for the signer can be withdrawn, and the list is read aga
   const { onChanged } = await open();
   expect(screen.getByText(/Waiting for the signer's decision/)).toBeInTheDocument();
   expect(screen.getByText(/Would take effect Dec 24, 2026/)).toBeInTheDocument();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Withdraw change 2" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Withdraw change 1" })); });
   expect(api.post).toHaveBeenCalledWith("/document-signatures/requests/req-1/amendments/2/withdraw");
   expect(screen.getByText("Withdrawn")).toBeInTheDocument();
   expect(onChanged).toHaveBeenCalled();
@@ -104,7 +104,7 @@ test("an approved change's unsent draft can be voided, and a refusal is said in 
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail:
     "This amendment's draft has been sent for signature, or a send of it may have reached DocuSign, so it isn't voided here. It ends through its envelope." } } });
   await open();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Void the unsent draft of change 2" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Void the unsent draft of change 1" })); });
   expect(api.post).toHaveBeenCalledWith("/document-signatures/requests/req-1/amendments/2/void-draft");
   expect(screen.getByRole("alert")).toHaveTextContent("It ends through its envelope.");
 });
@@ -158,7 +158,7 @@ test("with no stored text newer than the one signed, it says to store one first"
 test("an amendment's own draft says what it is", () => {
   render(<AgreementAmendments enabled request={{ id: "doc_req_2", display_name: "Boarding agreement", local_status: "draft",
     amends_request_id: "req-1", amendment: { number: 2, effective_from: "2026-12-24" } }} />);
-  expect(screen.getByText("Change 2 to a signed agreement, approved by its signer. Once signed, it takes effect Dec 24, 2026, or the day it's signed if that's later."))
+  expect(screen.getByText("Change 1 to a signed agreement, approved by its signer. Once signed, it takes effect Dec 24, 2026, or the day it's signed if that's later."))
     .toBeInTheDocument();
 });
 
@@ -217,7 +217,7 @@ test("an open panel reads its versions again when the list is read again; a clos
   current = record(v1, signedChange);
   await act(async () => { rerender(<AgreementAmendments request={signed} enabled onChanged={onChanged} refreshKey={2} />); });
   expect(screen.getByText(/Signed\. Takes effect Dec 28, 2026/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Void the unsent draft of change 2" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Void the unsent draft of change 1" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Hide amendments: Boarding agreement" }));
   const reads = api.get.mock.calls.filter(([url]) => url === RECORD_URL).length;
   await act(async () => { rerender(<AgreementAmendments request={signed} enabled onChanged={onChanged} refreshKey={3} />); });
@@ -241,9 +241,9 @@ test("the form's earliest and first date is the server's day", async () => {
 });
 
 test.each([
-  ["voided", "Change 2 to a signed agreement. Lapsed: its draft was voided before it was signed. The signed agreement stands."],
-  ["declined", "Change 2 to a signed agreement. Lapsed: the signer declined its draft. The signed agreement stands."],
-  ["expired", "Change 2 to a signed agreement. Lapsed: its draft expired unsigned. The signed agreement stands."],
+  ["voided", "Change 1 to a signed agreement. Lapsed: its draft was voided before it was signed. The signed agreement stands."],
+  ["declined", "Change 1 to a signed agreement. Lapsed: the signer declined its draft. The signed agreement stands."],
+  ["expired", "Change 1 to a signed agreement. Lapsed: its draft expired unsigned. The signed agreement stands."],
 ])("an amendment's %s draft says it lapsed, and why", (status, said) => {
   render(<AgreementAmendments enabled request={{ id: "doc_req_2", display_name: "Boarding agreement", local_status: status,
     amends_request_id: "req-1", amendment: { number: 2, effective_from: "2026-12-24" } }} />);
@@ -267,10 +267,10 @@ test("a refused withdrawal reads the versions again and still says why", async (
     return Promise.reject({ response: { status: 409, data: { detail: "This version can't be withdrawn now." } } });
   });
   await open();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Withdraw change 2" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Withdraw change 1" })); });
   expect(screen.getByRole("alert")).toHaveTextContent("This version can't be withdrawn now.");
   expect(screen.getByText("Withdrawn")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Withdraw change 2" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Withdraw change 1" })).not.toBeInTheDocument();
 });
 
 test("an older read landing late never replaces a newer one", async () => {
@@ -292,9 +292,9 @@ test("after a withdrawal, focus moves to what was done", async () => {
   routeGets(() => current);
   api.post.mockImplementation(() => { current = record(v1, { ...proposed, status: "withdrawn" }); return Promise.resolve({ data: {} }); });
   await open();
-  screen.getByRole("button", { name: "Withdraw change 2" }).focus();
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Withdraw change 2" })); });
-  expect(screen.getByText("Change 2 was withdrawn.")).toHaveFocus();
+  screen.getByRole("button", { name: "Withdraw change 1" }).focus();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Withdraw change 1" })); });
+  expect(screen.getByText("Change 1 was withdrawn.")).toHaveFocus();
 });
 
 test("after a proposal, focus moves to what was done", async () => {
@@ -438,14 +438,14 @@ test("a change the signer was told of says nothing more", async () => {
 
 // #2002, the lead's review (7725388228): the staff read says whether the signer can still open a waiting change.
 const CANT_OPEN = "The signer can no longer open My Documents in this barn, so they can't approve this change. "
-  + "Withdraw it, and send a new agreement instead.";
+  + "Withdraw it.";
 
 test("a waiting change the signer can no longer open says to withdraw it", async () => {
   const waiting = { ...proposed };
   routeGets({ data: { ...record(v1, waiting).data, pending: { ...waiting, signer_told: true, signer_can_open: false } } });
   await open();
   expect(screen.getByText(CANT_OPEN)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Withdraw change 2" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Withdraw change 1" })).toBeInTheDocument();
 });
 
 test.each([[true], [null], [undefined]])("a waiting change whose signer reads as %s says nothing of it", async (can) => {
@@ -453,4 +453,28 @@ test.each([[true], [null], [undefined]])("a waiting change whose signer reads as
   routeGets({ data: { ...record(v1, waiting).data, pending: { ...waiting, signer_told: true, signer_can_open: can } } });
   await open();
   expect(screen.queryByText(/can no longer open My Documents/)).not.toBeInTheDocument();
+});
+
+// #2002's point 4: when the signer can no longer open it, the panel gives only the answer that works.
+test("a waiting change its signer can't open offers only withdrawing it", async () => {
+  const waiting = { ...proposed };
+  routeGets({ data: { ...record(v1, waiting).data, today: "2026-12-25",
+    pending: { ...waiting, signer_told: false, signer_can_open: false } } });
+  await open();
+  expect(screen.getByText(CANT_OPEN)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Withdraw change 1" })).toBeInTheDocument();
+  expect(screen.queryByText(/propose it again/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/to propose another/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/wasn't told in the app/)).not.toBeInTheDocument();
+  expect(screen.getByText(/It would have taken effect Dec 24, 2026; it can't be approved now\./)).toBeInTheDocument();
+});
+
+// The lead's review of #2009: the first change is change 1 on screen; paths keep the number stored.
+test("the screens number changes from 1, and keep the stored number in paths", async () => {
+  routeGets(record(v1, approved));
+  api.post.mockResolvedValue({ data: {} });
+  await open();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Void the unsent draft of change 1" })); });
+  expect(api.post).toHaveBeenCalledWith("/document-signatures/requests/req-1/amendments/2/void-draft");
+  expect(screen.getByText("The unsent draft of change 1 was voided.")).toBeInTheDocument();
 });

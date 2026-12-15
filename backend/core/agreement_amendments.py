@@ -177,8 +177,9 @@ def utc_today() -> str:
     return al._today(None)
 
 
-SIGNER_CANT_OPEN = ("The signer can't open My Documents in this barn, so they couldn't approve a change there. "
-                    "Send a new agreement instead.")
+# True whatever the reason (a role My Documents doesn't open for, no membership here, or an account that can't sign in),
+# and never says which: "send a new agreement" can't be followed for an account that can't sign in either (#2002).
+SIGNER_CANT_OPEN = "The signer can't open My Documents in this barn, so a change can't be proposed to them here."
 SIGNER_NOT_CHECKED = ("Whether the signer can open My Documents in this barn can't be checked just now, so a change "
                       "can't be proposed. Try again shortly.")
 
