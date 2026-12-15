@@ -261,7 +261,8 @@ def test_only_a_live_adult_accounts_address_is_sent(world, user, sent):
     async def scenario(db, attio, sync):
         await seed(db, user=user)
         stats = await sync()
-        assert attio.companies["co-1"][ab.CONTACT] == (["Dana@Example.com"] if sent else [])
+        # A new company is made without the fields we have no value for.
+        assert attio.companies["co-1"].get(ab.CONTACT, []) == (["Dana@Example.com"] if sent else [])
         assert stats["contacts_held_back"] == (not sent)
     world(scenario)
 

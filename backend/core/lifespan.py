@@ -1435,8 +1435,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             await asyncio.sleep(17 * 60)
             while True:
                 try:
-                    from core.attio_barns import run_pass
-                    stats = await audit.job_pass("attio_barn_sync", run_pass(db, started_by="schedule"))
+                    from core import attio_barns as barns
+                    stats = await audit.job_pass("attio_barn_sync", barns.run_pass(db, started_by="schedule"))
                     if stats["failed"] or stats["include_problems"]:
                         runtime_state.mark_job_failure("attio_barn_sync")
                 except Exception:
