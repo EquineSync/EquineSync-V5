@@ -142,13 +142,15 @@ def _commanded_read_only(response):
 
 def _read_only(client, headers):
     """Reads pass at both of the gate's places in core.tenancy (a router behind the facility gate; a read on a router
-    mounted without it). A write is refused at both places: a POST on the facility-gated router and one on the
-    horses router. The app is told the workspace is read-only, and not that payment is required, so it does not send
-    the person to the paywall."""
+    mounted without it). A write is refused at each place on its own: a POST on the facility-gated router, and buying
+    a trainer package, on a router behind the paid-owner gate alone (test_paywall_read_gate.WRITES); and the horses
+    router's own write, which both answer. The app is told the workspace is read-only, and not that payment is
+    required, so it does not send the person to the paywall."""
     me = client.get("/api/auth/me", headers=headers).json()
     return (client.get(PRODUCT, headers=headers).status_code not in (402, 403)
             and client.get(READ_WITHOUT_THE_FACILITY_GATE, headers=headers).status_code not in (402, 403)
             and _written_read_only(client.post(PRODUCT, json={}, headers=headers))
+            and _written_read_only(client.post("/api/trainer-packages/tp_probe/purchase", json={}, headers=headers))
             and _written_read_only(client.post("/api/horses", json={"name": "Hay"}, headers=headers))
             and (me["payment_required"], me["barn_plan_required"], me.get("free_period_read_only")) == (
                 False, False, True))
