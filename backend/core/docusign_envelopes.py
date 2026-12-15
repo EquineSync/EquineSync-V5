@@ -229,8 +229,24 @@ def _anchor(kind: str, order: int) -> str:
 ANCHOR_PREFIX = "/es_"
 
 
+def amendment_cover(amendment: Optional[Dict[str, Any]]) -> Optional[List[str]]:
+    """An amendment's draft opens with a page saying what it amends, its dates and what changes (lead, #1999); None for
+    any other request. Read from the draft's own `amendment` block (core/agreement_amendments._draft)."""
+    if not isinstance(amendment, dict) or not amendment.get("number"):
+        return None
+    amends = amendment.get("amends") if isinstance(amendment.get("amends"), dict) else {}
+    what = str(amends.get("display_name") or "the signed agreement")
+    signed = (f", signed on stored text version {amends['text_version']}" if amends.get("text_version") else "")
+    signed += f" on {amends['signed_on']}" if amends.get("signed_on") else ""
+    return [f"Change {amendment['number']} to a signed agreement",
+            f"It amends {what} (request {amends.get('request_id') or amendment.get('original_request_id')}){signed}.",
+            f"Proposed to take effect {amendment.get('effective_from')}; it takes effect on that day or the day this "
+            "is signed, whichever is later.",
+            f"What changes: {amendment.get('effects') or ''}"]
+
+
 def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: List[Dict[str, Any]],
-               boarding_term: Optional[dict] = None) -> bytes:
+               boarding_term: Optional[dict] = None, cover: Optional[List[str]] = None) -> bytes:
     """The stored agreement text, as written, with one signature block per
     signer. DocuSign places its tabs on the hidden anchors in each block, and
     on every other match, so text or a name carrying the anchor prefix is
@@ -238,9 +254,10 @@ def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: Lis
     import pymupdf
     if len(text.encode()) > MAX_TEXT_BYTES:
         raise SendRefused(409, "agreement_text_too_large", "This agreement text is too large to send.")
-    if any(ANCHOR_PREFIX in value.lower() for value in [text, title, *(s["name"] for s in signers)]):
+    if any(ANCHOR_PREFIX in value.lower() for value in [text, title, *(s["name"] for s in signers), *(cover or [])]):
         raise SendRefused(409, "reserved_marker_in_text",
-                          f"The agreement text, its title or a signer's name contains '{ANCHOR_PREFIX}', which signing reserves.")
+                          f"The agreement text, its title, a signer's name or the cover page contains '{ANCHOR_PREFIX}', "
+                          "which signing reserves.")
     blocks = "".join(
         f'<div class="sign"><p>{html.escape(s["role"].replace("_", " ").capitalize())}: {html.escape(s["name"])}</p>'
         f'<p>Signature: <span class="anchor">{_anchor("sig", s["routing_order"])}</span></p>'
@@ -265,8 +282,22 @@ def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: Lis
     output = io.BytesIO()
     writer = pymupdf.DocumentWriter(output)
     page = pymupdf.paper_rect("letter")
+    pages = 300
     try:
-        for _ in range(300):
+        if cover:   # a page of its own, before the agreement
+            first, rest = cover[0], cover[1:]
+            cover_html = (f'<html><body><h1>{html.escape(first)}</h1>'
+                          + "".join(f"<p>{html.escape(line)}</p>" for line in rest) + "</body></html>")
+            cover_story = pymupdf.Story(html=cover_html, user_css=style)
+            while pages:
+                pages -= 1
+                device = writer.begin_page(page)
+                more, _ = cover_story.place(page + (54, 54, -54, -54))
+                cover_story.draw(device)
+                writer.end_page()
+                if not more:
+                    break
+        for _ in range(pages):
             device = writer.begin_page(page)
             more, _ = story.place(page + (54, 54, -54, -54))
             story.draw(device)
@@ -621,7 +652,8 @@ def _prepare_envelope(doc, title, text_row, signers, send_mode, e, sandbox_inbox
                              or [s["role"] for s in signers] != ["subject", "facility_countersigner"]):
         raise SendRefused(422, "invalid_boarding_offer", "This fixed boarding offer cannot be sent for signature.")
     reference = texts.reference(text_row)
-    pdf = render_pdf(title=title, text=text_row["text"], reference=reference, signers=signers, boarding_term=term)
+    pdf = render_pdf(title=title, text=text_row["text"], reference=reference, signers=signers, boarding_term=term,
+                     cover=amendment_cover(doc.get("amendment")))
     body = envelope_body(title=title, pdf=pdf, signers=signers, request_id=doc["id"], attempt_id=attempt_id,
                          sandbox_inbox=sandbox_inbox)
     contents = {"text": reference, "pdf_sha256": hashlib.sha256(pdf).hexdigest(),
