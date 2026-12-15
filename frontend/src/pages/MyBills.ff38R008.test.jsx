@@ -18,10 +18,11 @@ jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () =
 // #1820, staging a42952fc. All identifiers here are synthetic test aliases.
 // The payer's own invoice has a payment attempt that is not confirmed yet. The
 // card shows only what the payer projection says: the issued amount and the
-// hold. Keeping the issuer's evidence (an attachment on another draft) out of
-// the payer's read is the server's boundary, financial_evidence.payer_invoice,
-// tested in backend/tests/test_invoice_evidence_access.py; this test does not
-// repeat it.
+// hold. Keeping the issuer's private draft and its files out of the payer's
+// read is the server's boundary (financial_evidence.payer_invoice), tested in
+// backend/tests/test_invoice_attachments.py
+// (test_ready_private_bytes_save_draft_explicit_review_send_and_current_payer_read);
+// this test does not repeat it.
 const payer = { id: "qa-payer", role: "horse_owner", barn_id: "qa-barn", minor_status: "adult" };
 // Every key core/billing_projection.project_invoice returns for a facility invoice, as it starts them.
 const projection = (id, fields) => ({
@@ -32,8 +33,10 @@ const projection = (id, fields) => ({
   recorded_credit_cents: null, recorded_discount_cents: null, recorded_return_cents: null,
   returned_payment_fee_due_cents: null, ...fields,
 });
-// The hold project_invoice gives an open invoice with a checkout session on it (pending_confirmation).
-const attemptHold = "A payment attempt needs confirmation before another payment.";
+// A checkout keeps its claim on the invoice until Stripe's final webhook for its session
+// (routes/billing.py: financial_commands.finish(..., release=False)). project_invoice reads that claim before the
+// session, so the hold is core/invoice_financial_commands.BUSY, in state pending_confirmation.
+const claimHold = "Another payment or adjustment needs confirmation. Refresh this bill; do not submit another payment.";
 const invoice = {
   id: "qa-24",
   invoice_number: "QA-24",
@@ -52,7 +55,7 @@ const invoice = {
   amount_charged_cents: 2600,
   discount_cents: 0,
   financial_projection: projection("qa-24", {
-    issued_amount_cents: 2400, state: "pending_confirmation", collection_hold: attemptHold,
+    issued_amount_cents: 2400, state: "pending_confirmation", collection_hold: claimHold,
   }),
 };
 // A different, confirmed example on the same page: $120 paid by card, $126 with its $6 service fee.
@@ -106,7 +109,7 @@ test("the payer can review the issued amount and unconfirmed attempt from their 
   expect(summary).toHaveTextContent("Invoice QA-24");
   expect(within(summary).getByText("$24 issued")).toBeInTheDocument();
   expect(within(summary).getByText("Confirmation pending")).toBeInTheDocument();
-  expect(within(row).getByTestId("owner-invoice-hold-qa-24")).toHaveTextContent(attemptHold);
+  expect(within(row).getByTestId("owner-invoice-hold-qa-24")).toHaveTextContent(claimHold);
   expect(within(row).queryByTestId("owner-invoice-pay-qa-24")).toBeNull();
   expect(api.get).toHaveBeenCalledWith(personalInvoices, expect.objectContaining({
     _expectedUser: payer.id, _expectedBarn: payer.barn_id,
