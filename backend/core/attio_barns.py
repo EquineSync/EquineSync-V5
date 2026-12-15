@@ -23,11 +23,13 @@ Matching is by the text field ``equinesync_barn_id``. Nothing is sent to two com
 has to merge them. Taking back clears both. When a person moves the id to another company, the next send first empties
 our fields on the company the row names, then names the new one, then writes to it. So a send never writes to a known
 company before the row names it, and the row does not drop one until Attio shows it empty or answers 404. If the old
-company now carries another barn's id, that id is left, that barn is sent again, and this one never writes there.
+company now carries another barn's id, that id is left, our other fields on it are emptied, and that barn is sent
+again if it may be. Moving an id starts nothing by itself: all this waits for the barn's next send.
 
 Known limit. Attio merges two companies into a new one with a new id, and the old ids stop working. A merged company
 that keeps the barn's id is found by it. One merged after a person took the id off cannot be found, so what it holds
-has to be cleared in Attio by hand.
+has to be cleared in Attio by hand. One merged into another barn's company can keep this barn's contact until that
+barn is next sent or taken back.
 
 One pass runs at a time, under a lease (``attio_barn_pass``).
 
