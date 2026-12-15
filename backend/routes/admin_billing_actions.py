@@ -66,7 +66,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional, Sequence
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 import logging
 
@@ -74,6 +74,7 @@ import stripe
 from pydantic import BaseModel, Field, field_validator
 from pymongo.errors import DuplicateKeyError
 
+from core import admin_action_claims as claims
 from core import audit
 from core import finance_features
 from core import platform_authority
@@ -82,6 +83,7 @@ from core import operations as ops
 from core.audit_route import AuditedRoute, remember_user
 from core import barn_platform_fee as barn_fee
 from core import comped_plans
+from core import free_periods
 from core import provider_kyc as kyc
 from core import provider_payouts as payouts
 
@@ -153,7 +155,7 @@ def _require_billing_action(user: Dict[str, Any], key: str) -> None:
     ``execute`` set while it is on. That is the founder alone on the money
     actions, the financial repairs, the policy changes and the batches, and SA BA
     on the KYC review and reminders. A role the row records only as eligible for
-    a later D-04 delegation (BA on the money actions, PA BA on eight repairs)
+    a later D-04 delegation (BA on the money actions, PA BA on ten repairs)
     runs nothing."""
     _require_platform_billing_authority(user, platform_authority.roles(key, _BILLING_PLATFORM_ROLES))
 
@@ -167,6 +169,22 @@ async def _held_state(collection, invoice_id: str, projection: Dict[str, int], s
         logger.exception("checkout settle %s: the invoice could not be read for its held answer", action_id)
         return {"status": "not_read", "settlement_status": "not_read"} if "settlement_status" in projection else {
             "status": "not_read", "command_state": "not_read"}
+
+
+async def _hold_now(collection, invoice_id: str, state, action_id: str, receipts=None,
+                    claim_id: Optional[str] = None) -> Dict[str, Any]:
+    """A checkout release or lookup refused because the invoice changed while Stripe was read: the invoice's hold as it
+    is now, with its claim's receipt (from `receipts`, by `claim_id`) where it has one, for its audit note (`state`),
+    each field `not_read` when either cannot be read. The refusal stands either way, and this call wrote nothing
+    (CodeRabbit round 2 on #1928, and its review; the lookups in its follow-up)."""
+    try:
+        invoice = await collection.find_one({"id": invoice_id}, {"_id": 0}) or {}
+        receipt = await receipts.find_one({"_id": claim_id}) if receipts is not None and claim_id else None
+        return state(invoice, receipt)
+    except Exception:
+        logger.exception("checkout release or lookup %s: the invoice could not be read for its refused outcome",
+                         action_id)
+        return dict.fromkeys(state({}, None), "not_read")
 
 
 def _require_comp_authority(user: Dict[str, Any]) -> None:
@@ -311,6 +329,22 @@ class CompGrantBody(BaseModel):
 
 
 class CompEndBody(BaseModel):
+    reason: str = Field(..., min_length=10, max_length=500)
+
+
+class FreePeriodGrantBody(BaseModel):
+    """A barn plan or a trainer plan given free of charge until ``ends_at`` (core/free_periods.py). A barn plan names
+    ``barn_id``, or ``user_id`` for a barn owner with no barn yet; a trainer plan names ``user_id``. ``ends_at`` is a
+    UTC instant: a date, a time and a zone."""
+    plan_tier_code: str = Field(..., min_length=1, max_length=40)
+    user_id: Optional[str] = Field(None, min_length=1, max_length=120)
+    barn_id: Optional[str] = Field(None, min_length=1, max_length=120)
+    ends_at: str = Field(..., min_length=1, max_length=64)
+    reason: str = Field(..., min_length=10, max_length=500)
+
+
+class FreePeriodEndDateBody(BaseModel):
+    ends_at: str = Field(..., min_length=1, max_length=64)
     reason: str = Field(..., min_length=10, max_length=500)
 
 
@@ -961,19 +995,42 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not note or len(note) > 500:
             raise HTTPException(422, "A note is 1 to 500 characters.")
         oid = _resolve_admin_ref("ae", admin_ref)
-        now = _now_iso()
-        res = await db.billing_events.update_one(
-            {"_id": oid},
-            {"$set": {"operator_note": note, "operator_note_at": now, "operator_note_by": user.get("id")}},
-        )
-        if not getattr(res, "matched_count", 0):
-            raise HTTPException(404, "Not found.")
-        await audit.record(
-            action="admin.billing.webhook_event_note", user=user, request=request,
-            resource_type="billing_event", resource_id=admin_ref, outcome="success", status_code=200,
-            metadata={"note": note},
-        )
-        return {"ok": True, "admin_ref": admin_ref, "operator_note": note, "operator_note_at": now}
+        # D-08a: an administrative mutation, fail-closed, under a durable identity
+        # (core/admin_action_claims.py). The note's text stays out of the audit row and
+        # off the action record; every note saved here is kept on the event itself, in
+        # operator_notes, when a later one replaces operator_note. (A note saved before
+        # operator_notes existed is only in its own audit row once it is replaced.)
+
+        async def prepare() -> Dict[str, Any]:
+            row = await db.billing_events.find_one({"_id": oid}, {"_id": 1, "operator_note": 1})
+            if row is None:
+                raise HTTPException(404, "Not found.")
+            return {"intent": {"note_present": True, "note_length": len(note),
+                               "replaces_note": bool(row.get("operator_note"))}, "at": _now_iso()}
+
+        async def effect(attempt) -> Optional[bool]:
+            at, by = attempt.plan["at"], attempt.actor.get("id")
+            return claims.matched(await db.billing_events.update_one(
+                {"_id": oid, **attempt.absent()},
+                attempt.stamp({
+                    "$set": {"operator_note": note, "operator_note_at": at, "operator_note_by": by},
+                    "$push": {"operator_notes": {"note": note, "at": at, "by": by, "action_id": attempt.action_id}},
+                })))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            # The note is this request's own input (the claim pins it); it is not stored on the claim.
+            return {"ok": True, "admin_ref": admin_ref, "operator_note": note if attempt.same_input else None,
+                    "operator_note_at": attempt.plan["at"]}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            attempt.note(**(attempt.plan.get("intent") or {}))
+            return await receipt(attempt)
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.webhook_event_note",
+            resource_type="billing_event", resource_id=admin_ref, payload={"admin_ref": admin_ref, "note": note},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+            landed=lambda attempt: claims.landed_on(db.billing_events, {"_id": oid}, attempt))
 
     @router.post("/admin/billing/subscriptions/{subscription_id}/resync")
     async def resync_subscription(subscription_id: str, request: Request,
@@ -2054,8 +2111,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                   "Open it again to see the latest.")
                 entry = await lookup.insert_row(db, {**row, "verdict": lookup.CHANGED_DURING_READ, "session_id": None})
                 act.outcome_override, act.status_override = "refused", 409
+                # `after` is the hold as it is now, with its claim's receipt, as the release records it (CodeRabbit
+                # round 2 on #1928).
+                from core import checkout_release as release
                 act.note(verdict=lookup.CHANGED_DURING_READ, session_id=None, billing_action_id=entry["id"],
-                         before=before, after=before)
+                         before=before,
+                         after=await _hold_now(db.invoices, invoice_id, release.barn_hold, act.action_id,
+                                               receipts=db[lookup.commands.COLLECTION], claim_id=command["id"]))
             elif record is None:
                 act.note(verdict=verdict, session_id=None, billing_action_id=entry["id"], before=before, after=before)
             else:
@@ -2138,7 +2200,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         own_expiry = receipt_state == "expired" and expired_session
         if (expired_session or invoice.get("settlement_status") == "returned") and not (
                 matching_receipt and (own_expiry or (active_session and receipt_state == "returned"))):
-            raise HTTPException(409, settle.RELEASING + lookup.RESEND_LIMIT + lookup.STAYS_HELD)
+            raise HTTPException(409, settle.RELEASING + lookup.RESEND_LIMIT + lookup.RELEASING_PAST_LIMIT)
         if not matching_receipt or not (active_session or own_expiry):
             raise HTTPException(409, settle.NOT_BOUND)
         if ended or (receipt_state == "settled" and not finishing):
@@ -2162,7 +2224,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if (latest.get("financial_command") or {}).get("id") != command["id"]:
                 claim = " The original checkout claim is no longer held."
             elif ended:
-                claim = " " + settle.RELEASING + lookup.RESEND_LIMIT + lookup.STAYS_HELD
+                claim = " " + settle.RELEASING + lookup.RESEND_LIMIT + lookup.RELEASING_PAST_LIMIT
             else:
                 claim = " The original checkout claim is still held." + settle.RETRY_PAYMENT_CONDITION
             raise HTTPException(409, receipt_note + observed + claim)
@@ -2366,10 +2428,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def look_up_lost_provider_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
                                                      user=Depends(get_current_user)):
         """FF-33-R001 PR 3: the checkout lookup for a provider invoice whose Stripe reply was lost (rules in
-        core/provider_checkout_lookup.py): bind the one session that matches the attempt, so its own payment
-        webhooks finish it (an expiry does not release a provider invoice yet, FF-33-R001 PR 4). Reads Stripe,
-        never writes to it; no money moves. Every answer but a bind leaves the invoice held. Behind its own switch,
-        FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714); the barn lookup's checkout_lookup does not open it.
+        core/provider_checkout_lookup.py): bind the one session that matches the attempt, so its own webhooks
+        finish it (a payment, or an expiry, which releases a provider invoice behind the same switch, FF-33-R001
+        PR 4). Reads Stripe, never writes to it; no money moves. Every answer but a bind leaves the invoice held.
+        Behind its own switch, FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714); the barn lookup's
+        checkout_lookup does not open it.
         Its gate is H3's, born matching its matrix row: the billing set while IDENTITY_FEATURES=platform_role_matrix
         is off, the founder alone while it is on (PA BA eligible only under a D-04 delegation, so they run nothing)."""
         _require_billing_action(user, "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup")  # FF-42-R001 H3
@@ -2390,13 +2453,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(409, refused)
             # An earlier lookup bound this checkout and its answer may have been lost: answer again from
             # its row, with the deliveries to resend. Stripe is not read and nothing is written.
-            try:
-                resend = await lookup.events_to_resend(db, earlier["session_id"], before=lookup.now_iso(),
-                                                       collection=plookup.EVENTS)
+            try:  # with whether its expiry is recorded as ignored (the first review of FF-33-R001 PR 4)
+                resend, ignored = await plookup.deliveries(db, earlier["session_id"])
             except Exception:
                 logger.exception("provider checkout lookup: the webhook record could not be read for %s", invoice_id)
-                resend = None
-            raise HTTPException(409, plookup.already_bound(earlier, resend))
+                resend = ignored = None
+            raise HTTPException(409, plookup.already_bound(earlier, resend, ignored=ignored))
         effect = invoice["financial_effect"]
         young = lookup.too_recent(effect["started_at"], datetime.now(timezone.utc))
         if young:
@@ -2424,6 +2486,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(502, lookup.UNREADABLE_EXPIRY)
         if too_old:
             verdict, session = lookup.EXPIRED_PAST_RESEND, None  # Q32: left held, for the release
+        if verdict == lookup.BOUND and session.get("status") == "expired":
+            # Q32's reason holds for an expiry recorded as ignored, whose resend is a duplicate: not bound, and left
+            # held for the release (the second review of FF-33-R001 PR 4). Unread, nothing is bound or written.
+            try:
+                ignored_before = await plookup.expiry_ignored(db, session["id"])
+            except Exception:
+                logger.exception("provider checkout lookup: the webhook record could not be read for %s", invoice_id)
+                raise HTTPException(503, plookup.RECORD_UNREADABLE)
+            if ignored_before:
+                verdict, session = plookup.EXPIRY_IGNORED, None
         record, projection, basis = None, None, None
         if verdict == lookup.BOUND:
             projection = project_provider_invoice({**invoice, "financial_effect": None})
@@ -2464,7 +2536,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         candidate = session["id"] if record is not None else None
         before = {"claim_state": effect.get("state"), "session_id": None}
         sessions_seen = [s["id"] for s in listed]
-        bound, resend, entry, refused_detail = False, [], None, None
+        bound, resend, ignored, entry, refused_detail = False, [], False, None, None
         # Stripe has been read; from here the lookup is audited fail-closed: a durable intent row before
         # anything is written, and an outcome row after ("uncertain" if its transaction cannot be confirmed).
         async with audit.required_action(
@@ -2503,19 +2575,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                   "Open it again to see the latest.")
                 entry = await lookup.insert_row(db, {**row, "verdict": lookup.CHANGED_DURING_READ, "session_id": None})
                 act.outcome_override, act.status_override = "refused", 409
+                # `after` is the hold as it is now, as the release records it (CodeRabbit round 2 on #1928).
+                from core import checkout_release as release
                 act.note(verdict=lookup.CHANGED_DURING_READ, session_id=None, billing_action_id=entry["id"],
-                         before=before, after=before)
+                         before=before,
+                         after=await _hold_now(db.provider_invoices, invoice_id, release.provider_hold, act.action_id))
             elif record is None:
                 act.note(verdict=verdict, session_id=None, billing_action_id=entry["id"], before=before, after=before)
             else:
                 bound = True
-                try:
-                    resend = await lookup.events_to_resend(db, candidate, before=lookup.now_iso(),
-                                                           collection=plookup.EVENTS)
+                try:  # with whether its expiry is recorded as ignored (the first review of FF-33-R001 PR 4)
+                    resend, ignored = await plookup.deliveries(db, candidate)
                 except Exception:
                     logger.exception("provider checkout lookup %s: the webhook record could not be read",
                                      act.action_id)
-                    resend = None
+                    resend = ignored = None
                 act.note(verdict=verdict, session_id=candidate, billing_action_id=entry["id"], before=before,
                          after={"claim_state": "completed", "session_id": candidate})
         if refused_detail is not None:
@@ -2534,7 +2608,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "sessions": listed,
             "bound_session": plookup.shown(session, []) if bound else None,
             "events_to_resend": resend,
-            "next_step": (plookup.bound_next_step(session, resend, now=datetime.now(timezone.utc), basis=basis) if bound
+            "next_step": (plookup.bound_next_step(session, resend, now=datetime.now(timezone.utc), basis=basis,
+                                                  ignored=ignored) if bound
                           else plookup.next_step(verdict, projection)),
             "action": entry,
         }
@@ -2561,13 +2636,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if invoice.get("status") in settle_paid:
             raise HTTPException(409, settle.already(invoice.get("stripe_payment_intent_id")))
         bind, session_id = invoice.get("checkout_lookup_bind") or {}, invoice.get("stripe_checkout_session_id")
+        not_here = (f"This invoice is {invoice.get('status')}, so it is not settled here; nothing was read or "
+                    "changed.")
+        if bind.get("session_id") and bind["session_id"] != session_id:
+            # Bound once, then released by its own expiry, the only write that clears a provider invoice's session
+            # (FF-33-R001 PR 4), perhaps with a later checkout's session recorded since: as the barn answers it (the
+            # second review of PR 4), an invoice no longer open or overdue by its status first (the fourth). A later
+            # checkout whose reply was lost holds its claim with no session, and its own events cannot settle it, so
+            # it is answered as the claim it is (the third review of PR 4).
+            if invoice.get("status") not in {"open", "overdue"}:
+                raise HTTPException(409, not_here)
+            if invoice.get("financial_effect"):
+                raise HTTPException(409, settle.other_claim((invoice.get("financial_effect") or {}).get("kind")))
+            raise HTTPException(409, settle.RELEASED_BY_EXPIRY)
         if not bind or not session_id or bind.get("session_id") != session_id:
             raise HTTPException(409, settle.NOT_BOUND)
         if invoice.get("financial_effect"):  # bound, and another claim holds it now (the eleventh review)
             raise HTTPException(409, settle.other_claim((invoice.get("financial_effect") or {}).get("kind")))
         if invoice.get("status") not in {"open", "overdue"}:
-            raise HTTPException(409, f"This invoice is {invoice.get('status')}, so it is not settled here; nothing was "
-                                     "read or changed.")
+            raise HTTPException(409, not_here)
         try:
             client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         except ValueError:  # no key configured: answered, never an unhandled error
@@ -2710,6 +2797,222 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "invoice_id": invoice_id, "session_id": session_id, "payment_intent_id": intent_ref, "differs": [],
                 "next_step": settle.SETTLED_STEP + (settle.row_unrecorded(act.action_id) if entry is None else ""),
                 "action": entry, "row_recorded": entry is not None}
+
+    async def _released(release, *, audit_action: str, ledger_action: str, resource_type: str,
+                        invoice: Dict[str, Any], hold: str, claim_key: str, claim_id: Optional[str],
+                        session_id: Optional[str], listed: list, window: Optional[Dict[str, int]], reason: str,
+                        user: Dict[str, Any], request: Request, write, before: Dict[str, Any],
+                        after: Dict[str, Any], collection, hold_now, receipts=None,
+                        extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """The checkout release step's audited write and answer, once Stripe's negative answer is in (FF-33-R001 PR 5):
+        a durable intent row before anything is written, the release and its row in one transaction (`write`), and an
+        outcome row after ("uncertain" if the transaction cannot be confirmed; "refused" if the invoice moved while
+        Stripe was read, when nothing is written, with the invoice's hold as it is now, read from `collection` and its
+        claim's receipt from `receipts` by `hold_now`, CodeRabbit round 2 on #1928)."""
+        sessions_seen = [s["id"] for s in listed]
+        refused_detail = None
+        async with audit.required_action(
+            action=audit_action, user=user, request=request, resource_type=resource_type, resource_id=invoice["id"],
+            metadata={"hold": hold, claim_key: claim_id, "session_id": session_id, "sessions_seen": sessions_seen,
+                      "window": window, "reason": reason, "before": before},
+        ) as act:
+            row = release.ledger_entry(
+                action=ledger_action, release_id=act.action_id, invoice=invoice, hold=hold, claim_key=claim_key,
+                claim_id=claim_id, session_id=session_id, sessions_seen=sessions_seen, window=window, reason=reason,
+                user=user, now=lookup.now_iso(), extra=extra)
+            act.effect_started()
+            try:
+                entry = await write(row)
+            except Exception:
+                logger.exception("checkout release %s: its transaction could not be confirmed", act.action_id)
+                raise HTTPException(500, release.unconfirmed(act.action_id))
+            if entry is None:
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(verdict=release.CHANGED_DURING_READ, billing_action_id=None, before=before,
+                         after=await _hold_now(collection, invoice["id"], hold_now, act.action_id,
+                                               receipts=receipts, claim_id=claim_id))
+                refused_detail = release.held(release.CHANGED_DURING_READ, hold=hold, sessions=listed,
+                                              text=release.CHANGED)
+            else:
+                act.note(verdict=release.RELEASED, billing_action_id=entry["id"], before=before, after=after)
+        if refused_detail is not None:
+            raise HTTPException(409, refused_detail)
+        summary = act.summary()
+        try:
+            await release.note_audit(db, act.action_id, summary["audit_outcome_recorded"], action=ledger_action)
+            entry, status_stored = {**entry, "audit_outcome_recorded": summary["audit_outcome_recorded"]}, True
+        except Exception:
+            logger.exception("checkout release %s: the audit outcome status was not stored on its row", act.action_id)
+            status_stored = False
+        return {"audit": summary, "audit_status_stored": status_stored, "verdict": release.RELEASED, "released": True,
+                "hold": hold, "invoice_id": invoice["id"], "session_id": session_id, "sessions": listed,
+                "next_step": release.RELEASED_STEP[hold], "action": entry}
+
+    async def _read_session(release, client, session_id: str) -> Dict[str, Any]:
+        """The recorded session, read fresh from Stripe; 502 when Stripe cannot be read, before anything is written."""
+        try:
+            return lookup.plain(await asyncio.to_thread(client.v1.checkout.sessions.retrieve, session_id))
+        except stripe.StripeError as exc:
+            logger.warning("checkout release: Stripe could not be read (%s)", type(exc).__name__)
+            raise HTTPException(502, release.STRIPE_UNREADABLE)
+
+    async def _list_window(release, client, started_at: str):
+        """Every session Stripe created in the attempt's window and whether the list was read to its end; 502 when
+        Stripe cannot be read, before anything is written."""
+        gte, lte = lookup.window(started_at)
+        try:
+            sessions, complete = await asyncio.to_thread(lookup.list_sessions, client, gte=gte, lte=lte)
+        except stripe.StripeError as exc:
+            logger.warning("checkout release: Stripe could not be read (%s)", type(exc).__name__)
+            raise HTTPException(502, release.STRIPE_UNREADABLE)
+        return sessions, complete, {"gte": gte, "lte": lte}
+
+    async def _deliveries_settled(release, collection: str, session_id: str, hold: str, listed: list) -> None:
+        """409 when a delivery of the session's events is still being processed (an unknown state, D-04); 503 when the
+        webhook record cannot be read. Nothing is written either way."""
+        try:
+            busy = await release.delivery_processing(db, collection, session_id)
+        except Exception:
+            logger.exception("checkout release: the webhook record could not be read for %s", session_id)
+            raise HTTPException(503, release.RECORD_UNREADABLE)
+        if busy:
+            raise HTTPException(409, release.held(release.DELIVERY_PROCESSING, hold=hold, sessions=listed))
+
+    def _stripe_client_or_503():
+        try:
+            return stripe_client(os.environ.get("STRIPE_API_KEY"))
+        except ValueError:  # no key configured: answered, never an unhandled error
+            raise HTTPException(503, lookup.STRIPE_NOT_CONFIGURED)
+
+    @router.post("/admin/billing/invoices/{invoice_id}/checkout-release")
+    async def release_held_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
+                                            user=Depends(get_current_user)):
+        """FF-33-R001 PR 5 (Q4 on #1670): release a barn invoice's checkout hold on a complete negative answer from
+        Stripe (rules in core/checkout_release.py): a lost reply's claim when every session Stripe holds for the
+        attempt's window was expired unpaid, or a recorded session Stripe reports expired unpaid, as its expiry
+        releases it. Reads Stripe, never writes to it; no money moves. Anything else leaves the invoice held.
+        Behind FINANCE_FEATURES=checkout_lookup; the gate is the lookup's (H3, a financial repair)."""
+        _require_billing_action(user, "POST /api/admin/billing/invoices/{invoice_id}/checkout-release")  # FF-42-R001 H3
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the lookup
+        if not finance_features.enabled(finance_features.CHECKOUT_LOOKUP):
+            raise HTTPException(404, "Not found")
+        from core import checkout_release as release
+        from routes import barn_invoice_payments as barn_hooks
+        invoice = await db.invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if not invoice:
+            raise HTTPException(404, "Invoice not found")
+        refused = release.barn_refusal(invoice)
+        if refused:
+            raise HTTPException(409, refused)
+        command = invoice.get("financial_command")
+        details = {}
+        if command:  # a session recorded with no claim has no receipt (CodeRabbit on #1928)
+            receipt = await db[lookup.commands.COLLECTION].find_one({"_id": command["id"]})
+            if not release.barn_receipt_matches(receipt, invoice):
+                raise HTTPException(409, release.RECEIPT_MOVED)
+            details = receipt.get("details") or {}
+        common = dict(audit_action=release.BARN_AUDIT_ACTION, ledger_action=release.BARN_LEDGER_ACTION,
+                      resource_type="invoice", invoice=invoice, claim_key="command_id",
+                      claim_id=(command or {}).get("id"), reason=body.reason, user=user, request=request,
+                      collection=db.invoices, hold_now=release.barn_hold,
+                      receipts=db[lookup.commands.COLLECTION], extra={"barn_id": invoice.get("barn_id")})
+        if command and not command.get("session_id"):  # a lost reply's claim
+            early = release.window_open(command["started_at"], release.now())
+            if early:
+                raise HTTPException(409, early)
+            elsewhere = await lookup.recorded_elsewhere(db, invoice_id, command["id"])
+            half = lookup.half_written(invoice, elsewhere, step="The checkout release step")
+            if half:
+                raise HTTPException(409, release.held(release.HALF_WRITTEN, hold=release.CLAIM,
+                                                      text=half + release.NOTHING_RELEASED))
+            sessions, complete, window = await _list_window(release, _stripe_client_or_503(), command["started_at"])
+            _, _, listed = lookup.classify(sessions, invoice_id=invoice_id, details=details, gte=window["gte"],
+                                           lte=window["lte"], recorded_elsewhere=elsewhere)
+            reason = release.LIST_INCOMPLETE if not complete else release.answer(listed)
+            if reason:
+                raise HTTPException(409, release.held(reason, hold=release.CLAIM, sessions=listed))
+            return await _released(
+                release, **common, hold=release.CLAIM, session_id=None, listed=listed, window=window,
+                write=lambda row: release.release_barn_claim(db, invoice, row, now=row["created_at"]),
+                before={"command_state": "processing", "session_id": None},
+                after={"command_state": None, "receipt_state": "released"})
+        session_id = command["session_id"] if command else invoice["stripe_checkout_session_id"]  # a recorded session
+        session = await _read_session(release, _stripe_client_or_503(), session_id)
+        listed = [{**lookup.shown(session, details),
+                   **({} if command else {"differs": []})}]  # with no claim, no attempt was frozen to compare
+        reason = release.answer([session])
+        if reason:
+            raise HTTPException(409, release.held(reason, hold=release.SESSION, sessions=listed))
+        await _deliveries_settled(release, lookup.EVENTS, session_id, release.SESSION, listed)
+        if not barn_hooks.expiry_applies(invoice, session):  # the webhook's own rule for this expiry
+            raise HTTPException(409, release.held(release.NOT_RELEASABLE, hold=release.SESSION, sessions=listed))
+        fields = barn_hooks.expiry_fields(session)
+        return await _released(
+            release, **common, hold=release.SESSION, session_id=session_id, listed=listed, window=None,
+            write=lambda row: release.release_barn_session(db, invoice, row, fields=fields, now=row["created_at"]),
+            before={"command_state": (command or {}).get("state"), "session_id": session_id},
+            after={"command_state": None, "session_id": None, "receipt_state": "expired" if command else None})
+
+    @router.post("/admin/billing/provider-invoices/{invoice_id}/checkout-release")
+    async def release_held_provider_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,
+                                                     user=Depends(get_current_user)):
+        """FF-33-R001 PR 5 (Q4 on #1670): the checkout release step for a provider invoice (rules in
+        core/checkout_release.py): a lost reply's pending claim, or a recorded session Stripe reports expired unpaid,
+        as its expiry releases it. Reads Stripe, never writes to it; no money moves. Anything else leaves the invoice
+        held. Behind its lookup's switch, FINANCE_FEATURES=provider_checkout_lookup (Q36 on #1714); the gate is the
+        lookup's (H3, a financial repair)."""
+        _require_billing_action(user, "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-release")  # FF-42-R001 H3
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the lookup
+        if not finance_features.enabled(finance_features.PROVIDER_CHECKOUT_LOOKUP):
+            raise HTTPException(404, "Not found")
+        from core import checkout_release as release
+        from core import provider_checkout_lookup as plookup
+        from routes import service_provider_payments as provider_hooks
+        invoice = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if not invoice:
+            raise HTTPException(404, "Invoice not found")
+        refused = release.provider_refusal(invoice)
+        if refused:
+            raise HTTPException(409, refused)
+        effect = invoice.get("financial_effect")
+        common = dict(audit_action=release.PROVIDER_AUDIT_ACTION, ledger_action=release.PROVIDER_LEDGER_ACTION,
+                      resource_type="provider_invoice", invoice=invoice, claim_key="effect_id",
+                      claim_id=(effect or {}).get("id"), reason=body.reason, user=user, request=request,
+                      collection=db.provider_invoices, hold_now=release.provider_hold)
+        if effect:  # a lost reply's pending claim
+            if invoice.get("stripe_checkout_session_id"):
+                raise HTTPException(409, release.held(release.HALF_WRITTEN, hold=release.CLAIM, text=(
+                    "This invoice records a Stripe session beside its held checkout, so its state is not known; it "
+                    "needs manual reconciliation." + release.NOTHING_RELEASED)))
+            early = release.window_open(effect["started_at"], release.now())
+            if early:
+                raise HTTPException(409, early)
+            sessions, complete, window = await _list_window(release, _stripe_client_or_503(), effect["started_at"])
+            listed = [plookup.shown(s, None) for s in plookup.candidates(
+                sessions, invoice_id=invoice_id, gte=window["gte"], lte=window["lte"],
+                elsewhere=plookup.recorded_elsewhere(invoice))]
+            reason = release.LIST_INCOMPLETE if not complete else release.answer(listed)
+            if reason:
+                raise HTTPException(409, release.held(reason, hold=release.CLAIM, sessions=listed))
+            return await _released(
+                release, **common, hold=release.CLAIM, session_id=None, listed=listed, window=window,
+                write=lambda row: release.release_provider_claim(db, invoice, row, now=row["created_at"]),
+                before={"claim_state": "pending", "session_id": None}, after={"claim_state": release.RELEASED})
+        session_id = invoice["stripe_checkout_session_id"]  # a recorded session
+        session = await _read_session(release, _stripe_client_or_503(), session_id)
+        listed = [plookup.shown(session, None)]
+        reason = release.answer([session])
+        if reason:
+            raise HTTPException(409, release.held(reason, hold=release.SESSION, sessions=listed))
+        await _deliveries_settled(release, plookup.EVENTS, session_id, release.SESSION, listed)
+        if not provider_hooks.provider_expiry_applies(invoice, session):  # the webhook's own rule for this expiry
+            raise HTTPException(409, release.held(release.NOT_RELEASABLE, hold=release.SESSION, sessions=listed))
+        update = provider_hooks.provider_expiry_update(session)
+        return await _released(
+            release, **common, hold=release.SESSION, session_id=session_id, listed=listed, window=None,
+            write=lambda row: release.release_provider_session(db, invoice, row, update=update),
+            before={"session_id": session_id, "settlement_status": invoice.get("settlement_status")},
+            after={"session_id": None, "settlement_status": None})
 
     @router.post("/admin/billing/barn-credit/applications/{entry_id}/give-back")
     async def give_back_abandoned_barn_credit(entry_id: str, body: BarnCreditGiveBackBody, request: Request,
@@ -2961,6 +3264,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            "The record has to be repaired before a comp can be granted here: report this to "
                            "engineering with the workspace's id.",
             })
+        if current and current.get("status") == "active" and free_periods.is_free_period(current):
+            # A free period not ended is the workspace's plan until its end: a comp written over it would drop the end
+            # and make it open-ended (core/free_periods.py). End it first; one that has ended may be comped over.
+            # Switched off, the free-period routes answer 404, and this comp route's /end ends any comp row.
+            ends_by = ("free-periods" if finance_features.enabled(finance_features.FREE_PERIOD) else "comps")
+            raise HTTPException(409, {
+                "code": "comp_would_replace_free_period",
+                "message": f"This workspace has a free period ({current.get('plan_tier_code')}, ending "
+                           f"{current.get(free_periods.FIELD)}). End it first, with "
+                           f"POST /api/admin/billing/{ends_by}/{current['id']}/end, then comp the plan.",
+            })
         if (current and current.get("status") == "active" and current.get("plan_tier_code") == tier
                 and (target["barn"] or {}).get("subscription_id") == current["id"]):
             return {"ok": True, "noop": True, "comp": _comp_view(current)}
@@ -3022,5 +3336,325 @@ def build_router(*, db, get_current_user) -> APIRouter:
             }
             await db.billing_actions.insert_one(dict(entry))
         return {"ok": True, "comp": _comp_view(ended), "action": entry, **act.summary()}
+
+    # ---- a free period: a comp with an end (core/free_periods.py), behind FINANCE_FEATURES=free_period -------------
+    # Each route checks its authority, then (a write) the step-up, then the switch, as the other switched routes do.
+    # The switch decides only whether the routes exist; the gate reads a row's end whatever it says.
+
+    _FREE_PERIOD_ACTIONS = ("free_period.grant", "free_period.extend", "free_period.shorten", "free_period.reopen",
+                            "free_period.end")
+    # POST /comps/{id}/end ends any comp row, a free period's included, and records comp.end: its history shows it.
+    _FREE_PERIOD_HISTORY = _FREE_PERIOD_ACTIONS + ("comp.end",)
+
+    def _free_period_switch() -> None:
+        if not finance_features.enabled(finance_features.FREE_PERIOD):
+            raise HTTPException(404, "Not found")
+
+    def _refuse(status: int, code: str, message: str) -> None:
+        raise HTTPException(status, {"code": code, "message": message})
+
+    def _free_period_view(row: Dict[str, Any], at: datetime) -> Dict[str, Any]:
+        view = {k: row.get(k) for k in ("id", "barn_id", "owner_user_id", "plan_tier_code", "status")}
+        view.update({"ends_at": row.get(free_periods.FIELD), "state": free_periods.state(row, at)})
+        view.update({k: row.get(k) for k in ("comped_by", "comped_at", "comp_reason", "canceled_at", "comp_ended_by",
+                                             "comp_end_reason")})
+        return view
+
+    def _checked_end(text: str, at: datetime) -> datetime:
+        """The end a request asks for: an instant after ``at``, and at most 36 months after it."""
+        end = free_periods.parse_end(text)
+        if end is None:
+            _refuse(422, "free_period_ends_at",
+                    "The end is an instant: a date, a time and a zone, such as 2027-03-01T17:00:00Z.")
+        if end <= at:
+            _refuse(422, "free_period_end_not_future", "The end must be after now.")
+        latest = free_periods.latest_end(at)
+        if end > latest:
+            _refuse(422, "free_period_end_too_far",
+                    f"The end can be at most 36 months from now: {free_periods.stored(latest)} at the latest. "
+                    "Check the year.")
+        return end
+
+    async def _free_period_target(tier: str, user_id: Optional[str], barn_id: Optional[str]) -> Dict[str, Any]:
+        """Where the plan goes, read only (as comped_plans.workspace_for answers it). A trainer plan goes on the
+        trainer's own workspace; a barn plan on the named barn, or, given ``user_id``, on the workspace of a barn owner
+        with no barn yet, where their own checkout would bill it and from where core/barn_plan.py moves it to the barn
+        they create."""
+        if tier not in free_periods.BARN_PLANS or not user_id:
+            target = await comped_plans.workspace_for(db, tier=tier, user_id=user_id, barn_id=barn_id)
+            from core.billing_workspace import is_personal_row
+            if tier in free_periods.BARN_PLANS and is_personal_row({"id": target["barn_id"], **(target["barn"] or {})}):
+                # A person's own account takes a barn plan only by user_id, under the rules below.
+                _refuse(422, "free_period_target",
+                        "barn_id names a person's own account, not a barn. A barn plan goes to a person only by "
+                        "user_id, while they are a barn owner with no barn yet.")
+            from core.paywall_gate import checkout_refuses_tier
+            if target.get("person") and checkout_refuses_tier(target["person"], tier):
+                # As Checkout refuses it: an account the paywall gate covers is sold only its own family's plans, and
+                # any paid plan in force counts as paid there.
+                _refuse(422, "free_period_target",
+                        "A trainer plan goes to an account whose own Checkout would sell it. The paywall gate covers "
+                        "this account on its own family's plans, so a trainer plan would count as paid for it.")
+            return target
+        from core.billing_access import is_minor_account
+        from core.billing_workspace import personal_workspace_id
+        if barn_id:
+            _refuse(422, "comp_target", "A barn plan names barn_id, or user_id for a barn owner with no barn yet; "
+                                        "not both.")
+        person = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
+        if not person:
+            _refuse(404, "comp_target_missing", "User not found.")
+        if is_minor_account(person):
+            _refuse(422, "comp_target_minor", "A plan is never comped to a minor's account.")
+        workspace = personal_workspace_id(person)
+        if ((person.get("role") or "").strip().lower() != "barn_owner" or person.get("workspace") != "private"
+                or person.get("barn_id") != workspace):
+            _refuse(422, "free_period_target",
+                    "A barn plan goes to a person only while they are a barn owner with no barn yet, in their own "
+                    "workspace. For a barn, give its barn_id.")
+        barn = await db.barns.find_one({"id": workspace}, {"_id": 0})
+        return {"barn_id": workspace, "barn": barn, "person": person, "owner_user_id": person["id"]}
+
+    async def _free_period_row(subscription_id: str) -> Dict[str, Any]:
+        row = await db.subscriptions.find_one(
+            {"id": subscription_id, "billing_provider": comped_plans.PROVIDER, free_periods.FIELD: {"$ne": None}},
+            {"_id": 0})
+        if not row:
+            _refuse(404, "free_period_not_found", "Free period not found.")
+        return row
+
+    def _paid_refusal(paid: Dict[str, Any]) -> None:
+        _refuse(409, "comp_would_replace_paid_plan",
+                f"This workspace pays for {paid.get('plan_tier_code')} through {manage_through_for(paid)} "
+                f"(status {paid.get('status')}); a free period never replaces a plan someone pays for.")
+
+    def _ledger(action: str, row: Dict[str, Any], *, previous: Optional[str], ends_at: Optional[str], reason: str,
+                act, user: Dict[str, Any], now: str) -> Dict[str, Any]:
+        return {
+            "id": f"billing_action_{uuid.uuid4().hex[:12]}", "action": action, "tier": "platform",
+            "subscription_id": row["id"], "barn_id": row.get("barn_id"), "owner_user_id": row.get("owner_user_id"),
+            "plan_tier_code": row.get("plan_tier_code"), "previous_ends_at": previous, "ends_at": ends_at,
+            "reason": reason, "audit_action_id": act.action_id,
+            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"), "created_at": now,
+        }
+
+    @router.post("/admin/billing/free-periods")
+    async def grant_free_period(body: FreePeriodGrantBody, request: Request, user=Depends(get_current_user)):
+        """Give a workspace a barn plan or a trainer plan free of charge until an instant (core/free_periods.py).
+        Never over a plan someone pays for, an open-ended comp, or a free period not ended. Behind
+        FINANCE_FEATURES=free_period."""
+        _require_comp_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+        _free_period_switch()
+        at = free_periods.now()
+        tier = body.plan_tier_code.strip().lower()
+        if tier not in free_periods.PLANS:
+            _refuse(422, "free_period_plan",
+                    "A free period is a barn plan (" + ", ".join(sorted(free_periods.BARN_PLANS)) + ") or a trainer "
+                    "plan (" + ", ".join(sorted(free_periods.TRAINER_PLANS)) + ").")
+        end = _checked_end(body.ends_at, at)
+        target = await _free_period_target(tier, body.user_id, body.barn_id)
+        paid = await comped_plans.current_paid_source(db, target["barn_id"], target["barn"], tier=tier)
+        if paid:
+            _paid_refusal(paid)
+        current = await db.subscriptions.find_one({"id": comped_plans.comp_id(target["barn_id"])}, {"_id": 0})
+        if current and current.get("barn_id") != target["barn_id"]:
+            # As grant_comp: a row under this account's id filed on another account is never written back here.
+            _refuse(409, "comp_record_on_another_account",
+                    "The comp record under this workspace's id is filed on another account, so a free period cannot "
+                    "be given here without taking that account's plan. Nothing was changed. Report this to "
+                    "engineering with the workspace's id.")
+        if current and current.get("status") == "active":
+            if free_periods.is_free_period(current):
+                _refuse(409, "free_period_exists",
+                        f"This workspace already has a free period, ending {current.get(free_periods.FIELD)}. Move "
+                        f"its end with POST /api/admin/billing/free-periods/{current['id']}/end-date, or end it with "
+                        f"POST /api/admin/billing/free-periods/{current['id']}/end and give a new one.")
+            _refuse(409, "free_period_would_replace_comp",
+                    f"This workspace has an open-ended comp ({current.get('plan_tier_code')}). End the comp first, "
+                    f"with POST /api/admin/billing/comps/{current['id']}/end, then give the free period.")
+        now = _now_iso()
+        ends_at = free_periods.stored(end)
+        row = comped_plans.comp_row(barn_id=target["barn_id"], owner_user_id=target["owner_user_id"], tier=tier,
+                                    snapshot=await comped_plans._plan_snapshot(db, tier), admin=user,
+                                    reason=body.reason, now=now)
+        row.update({free_periods.FIELD: ends_at, "current_period_end": ends_at})
+        if current and not free_periods.is_free_period(current):
+            # An open-ended comp on this record, ended: it counts as money once collected (R6), and this free period
+            # keeps that for this account (core/free_periods.OPEN_ENDED_COMP). A later free period keeps it too:
+            # nothing unsets it.
+            row[free_periods.OPEN_ENDED_COMP] = free_periods.open_ended_comp(
+                target["barn_id"], current.get("comped_at") or current.get("created_at") or now)
+        async with audit.required_action(
+            action="admin.billing.free_period.grant", user=user, request=request, resource_type="subscription",
+            resource_id=row["id"],
+            metadata={"plan_tier_code": tier, "barn_id": target["barn_id"], "owner_user_id": target["owner_user_id"],
+                      "ends_at": ends_at, "reason": body.reason},
+        ) as act:
+            act.effect_started()  # R-420-02: the writes below are the effect
+            if not await comped_plans.apply_grant(db, target=target, row=row):
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(reason_code="comp_pointer_moved")
+                return JSONResponse(status_code=409, content={"detail": {
+                    "code": "comp_pointer_moved",
+                    "message": "This workspace's plan changed while the free period was being given; check it and "
+                               "try again."}})
+            entry = _ledger("free_period.grant", row, previous=None, ends_at=ends_at, reason=body.reason, act=act,
+                            user=user, now=now)
+            await db.billing_actions.insert_one(dict(entry))
+            act.note(plan_tier_code=tier, barn_id=target["barn_id"], ends_at=ends_at)
+        return {"ok": True, "free_period": _free_period_view(row, at), "action": entry, **act.summary()}
+
+    @router.post("/admin/billing/free-periods/{subscription_id}/end-date")
+    async def move_free_period_end(subscription_id: str, body: FreePeriodEndDateBody, request: Request,
+                                   user=Depends(get_current_user)):
+        """Move a free period's end: later (extend), sooner (shorten), or, once its end has passed, to a new end
+        (reopen). One ended with /end is not reopened. Behind FINANCE_FEATURES=free_period."""
+        _require_comp_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+        _free_period_switch()
+        at = free_periods.now()
+        row = await _free_period_row(subscription_id)
+        if row.get("status") != "active":
+            _refuse(409, "free_period_ended",
+                    f"This free period was ended ({row.get('canceled_at')}) and is not reopened. Give a new one with "
+                    "POST /api/admin/billing/free-periods.")
+        end = _checked_end(body.ends_at, at)
+        previous, ends_at = row[free_periods.FIELD], free_periods.stored(end)
+        if ends_at == previous:
+            return {"ok": True, "noop": True, "free_period": _free_period_view(row, at)}
+        old_end = free_periods.parse_end(previous)
+        change = "reopen" if old_end is None or old_end <= at else "extend" if end > old_end else "shorten"
+        if change != "shorten":
+            barn = await db.barns.find_one({"id": row.get("barn_id")}, {"_id": 0})
+            paid = await comped_plans.current_paid_source(db, row.get("barn_id"), barn,
+                                                          tier=row.get("plan_tier_code"))
+            if paid:
+                _paid_refusal(paid)
+            if (barn or {}).get("subscription_id") != row["id"]:
+                _refuse(409, "free_period_not_the_workspaces_plan",
+                        "This workspace's plan is no longer this free period, so its end is not moved. End it with "
+                        f"POST /api/admin/billing/free-periods/{row['id']}/end and give a new one.")
+        now = _now_iso()
+        async with audit.required_action(
+            action=f"admin.billing.free_period.{change}", user=user, request=request, resource_type="subscription",
+            resource_id=subscription_id,
+            metadata={"plan_tier_code": row.get("plan_tier_code"), "barn_id": row.get("barn_id"),
+                      "previous_ends_at": previous, "ends_at": ends_at, "reason": body.reason},
+        ) as act:
+            act.effect_started()
+            moved = await db.subscriptions.update_one(
+                {"id": row["id"], "billing_provider": comped_plans.PROVIDER, "status": "active",
+                 "comped_at": row.get("comped_at"), free_periods.FIELD: previous},
+                {"$set": {free_periods.FIELD: ends_at, "current_period_end": ends_at, "updated_at": now,
+                          "last_event_at": now}})
+            if not moved.matched_count:
+                # Ended, its end moved, or ended and followed by another free period on the same record, between
+                # the read and the write: nothing was written.
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(reason_code="free_period_changed")
+                return JSONResponse(status_code=409, content={"detail": {
+                    "code": "free_period_changed",
+                    "message": "This free period changed while its end was being moved; read it again and retry."}})
+            updated = {**row, free_periods.FIELD: ends_at, "current_period_end": ends_at, "updated_at": now,
+                       "last_event_at": now}
+            from core.subscription_records import sync_account_subscription_records
+            await sync_account_subscription_records(db, updated)
+            entry = _ledger(f"free_period.{change}", row, previous=previous, ends_at=ends_at, reason=body.reason,
+                            act=act, user=user, now=now)
+            await db.billing_actions.insert_one(dict(entry))
+            act.note(change=change, ends_at=ends_at)
+        return {"ok": True, "change": change, "free_period": _free_period_view(updated, at), "action": entry,
+                **act.summary()}
+
+    @router.post("/admin/billing/free-periods/{subscription_id}/end")
+    async def end_free_period(subscription_id: str, body: CompEndBody, request: Request,
+                              user=Depends(get_current_user)):
+        """End a free period now, as a comp is ended: the row is cancelled and the workspace drops to free if it still
+        points at it. Behind FINANCE_FEATURES=free_period."""
+        _require_comp_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+        _free_period_switch()
+        at = free_periods.now()
+        row = await _free_period_row(subscription_id)
+        if row.get("status") != "active":
+            return {"ok": True, "noop": True, "free_period": _free_period_view(row, at)}
+        now = _now_iso()
+        async with audit.required_action(
+            action="admin.billing.free_period.end", user=user, request=request, resource_type="subscription",
+            resource_id=subscription_id,
+            metadata={"plan_tier_code": row.get("plan_tier_code"), "barn_id": row.get("barn_id"),
+                      "ends_at": row.get(free_periods.FIELD), "reason": body.reason},
+        ) as act:
+            act.effect_started()
+            ended = await comped_plans.apply_end(db, row=row, admin=user, reason=body.reason, now=now,
+                                                 only_if_unchanged=True)
+            if ended is None:
+                # Ended, moved to its holder's new barn under a new id, or ended and followed by another plan on
+                # the same record, between the read and the write.
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(reason_code="free_period_changed")
+                return JSONResponse(status_code=409, content={"detail": {
+                    "code": "free_period_changed",
+                    "message": "This free period changed while it was being ended; read it again and retry."}})
+            entry = _ledger("free_period.end", row, previous=row.get(free_periods.FIELD),
+                            ends_at=row.get(free_periods.FIELD), reason=body.reason, act=act, user=user, now=now)
+            await db.billing_actions.insert_one(dict(entry))
+        return {"ok": True, "free_period": _free_period_view(ended, at), "action": entry, **act.summary()}
+
+    @router.get("/admin/billing/free-periods/{subscription_id}")
+    async def read_free_period(subscription_id: str, user=Depends(get_current_user)):
+        """One free period and its history, oldest first: what was given, each move of its end, and its end. A free
+        period that moved to the barn its holder created keeps the history it had under its old id. The history starts
+        at its own grant: an earlier comp's or free period's on the same record is not in it."""
+        _require_billing_read(user, "GET /api/admin/billing/free-periods/{subscription_id}")  # FF-42-R001 H1
+        _free_period_switch()
+        at = free_periods.now()
+        row = await _free_period_row(subscription_id)
+        mine = [{"subscription_id": row["id"]}]
+        if row.get("moved_from_row_id") and row.get("moved_at"):
+            # Its old id may be given to another comp on that account after the move: only what came before it.
+            mine.append({"subscription_id": row["moved_from_row_id"], "created_at": {"$lte": row["moved_at"]}})
+        query: Dict[str, Any] = {"action": {"$in": list(_FREE_PERIOD_HISTORY)}, "$or": mine}
+        if row.get("comped_at"):
+            query["created_at"] = {"$gte": row["comped_at"]}   # its grant's own row is written at comped_at
+        history = await db.billing_actions.find(query, {"_id": 0}).sort(
+            [("created_at", 1), ("_id", 1)]).to_list(500)
+        return {"free_period": _free_period_view(row, at), "history": history}
+
+    @router.get("/admin/billing/free-periods")
+    async def list_free_periods(state: Optional[str] = None, cursor: Optional[str] = None,
+                                limit: int = Query(50, ge=1, le=200), user=Depends(get_current_user)):
+        """Free periods, newest end first, ``limit`` at a time; ``next_cursor`` names where the next page starts (an
+        end and an id). ``state`` keeps those in force (active, end still ahead) or those ended (ended with /end, or
+        the end reached)."""
+        _require_billing_read(user, "GET /api/admin/billing/free-periods")  # FF-42-R001 H1
+        _free_period_switch()
+        if state not in (None, free_periods.IN_FORCE, free_periods.ENDED):
+            _refuse(422, "free_period_state", "state is in_force or ended.")
+        instant = free_periods.now()
+        at = free_periods.stored(instant)
+        clauses: list = [{"billing_provider": comped_plans.PROVIDER, free_periods.FIELD: {"$type": "string"}}]
+        if state == free_periods.IN_FORCE:
+            clauses.append({"status": "active", free_periods.FIELD: {"$gt": at}})
+        elif state == free_periods.ENDED:
+            clauses.append({"$or": [{"status": {"$ne": "active"}}, {free_periods.FIELD: {"$lte": at}}]})
+        if cursor is not None:
+            cursor_end, _, after_id = cursor.partition("|")
+            after = free_periods.parse_end(cursor_end)
+            if not after_id or after is None:
+                _refuse(422, "free_period_cursor", "cursor is the next_cursor of the page before.")
+            after_end = free_periods.stored(after)   # compared as stored ends compare: as text, in time order
+            clauses.append({"$or": [{free_periods.FIELD: {"$lt": after_end}},
+                                    {free_periods.FIELD: after_end, "id": {"$lt": after_id}}]})
+        rows = await db.subscriptions.find({"$and": clauses}, {"_id": 0}).sort(
+            [(free_periods.FIELD, -1), ("id", -1)]).limit(limit + 1).to_list(limit + 1)
+        page = rows[:limit]
+        more = len(rows) > limit
+        # The end in the cursor is written with Z, not +00:00: a "+" in a query string not encoded reads as a space.
+        last = page[-1][free_periods.FIELD] if more else ""
+        last = last[:-len("+00:00")] + "Z" if last.endswith("+00:00") else last
+        return {"items": [_free_period_view(r, instant) for r in page],
+                "next_cursor": f"{last}|{page[-1]['id']}" if more else None}
 
     return router

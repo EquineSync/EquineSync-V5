@@ -12,6 +12,9 @@ management or a trainer move a task to another person or role. With
 - the move is a compare-and-set on the assignment that was read, so two leads
   moving the same task at once cannot both land, and the previous assignee's
   responsibility is released only by the move that replaced it;
+- a caller may say what the task had when it was read (``expected_assignee_user_id``,
+  ``expected_assignee_role``, either or both); if the task's person or role is
+  no longer that, the move is refused as stale;
 - ``client_reassign_id`` makes a resend a replay; the same id reused for a
   different move is refused.
 
@@ -36,6 +39,8 @@ from pymongo.errors import DuplicateKeyError
 ENV = "CARE_REASSIGNMENT_ENABLED"
 COLLECTION = "task_reassignments"
 _FIELDS = ("assignee_user_id", "assignee_role")
+# What the caller says the task had when it was read, and the field each is compared with.
+_EXPECTED = (("expected_assignee_user_id", "assignee_user_id"), ("expected_assignee_role", "assignee_role"))
 
 
 async def ensure_indexes(db) -> None:
@@ -177,7 +182,8 @@ async def reassign(db, engine, *, user: Dict[str, Any], barn_id: str, scope: Dic
         if task.get("status") in terminal_statuses:
             raise _refuse(409, "care_task_closed", f"This task is {task.get('status')}; it can no longer be moved.")
         before = _assignment(task)
-        if "expected_assignee_user_id" in data and (data["expected_assignee_user_id"] or None) != before["assignee_user_id"]:
+        # A task held by a role has no person, so the person alone cannot show that its role changed.
+        if any(name in data and (data[name] or None) != before[field] for name, field in _EXPECTED):
             raise _refuse(409, "care_reassign_stale", "This task was moved since you opened it; reload it.",
                           current=before)
         after = {**before, **changes}

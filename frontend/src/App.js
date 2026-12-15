@@ -17,6 +17,8 @@ import Login from "./pages/Login";
 import LoginRedirect from "./components/LoginRedirect";
 import Landing from "./pages/Landing";
 import RolePage from "./pages/RolePage";
+import OurStory from "./pages/OurStory";
+import { HowItWorksPage, JoinPage, PricingPage } from "./pages/SitePages";
 import Signup from "./pages/Signup";
 import LegalPage from "./pages/LegalPage";
 import Enrollment from "./pages/Enrollment";
@@ -39,6 +41,8 @@ import Feed from "./pages/Feed";
 import Billing from "./pages/Billing";
 import BillingDrafts from "./pages/BillingDrafts";
 import MessagingEntry from "./pages/MessagingEntry";
+import MessageDrafts from "./pages/MessageDrafts";
+import MessagesUnread from "./pages/MessagesUnread";
 import { BroadcastReceived, BroadcastsReceived, BroadcastThread } from "./pages/Broadcasts";
 import BroadcastSender from "./pages/BroadcastSender";
 import OwnerPortal from "./pages/OwnerPortal";
@@ -64,6 +68,8 @@ import Reports from "./pages/Reports";
 import ReviewQueue from "./pages/ReviewQueue";
 import Today from "./pages/Today";
 import Care from "./pages/Care";
+import CareNotices from "./pages/CareNotices";
+import { BARN_LEAD_ROLES } from "./lib/barnLeads";
 import CommunityHelp from "./pages/CommunityHelp";
 import MyWork from "./pages/MyWork";
 import MyRequests from "./pages/MyRequests";
@@ -131,6 +137,7 @@ import ProviderInvoices from "./pages/ProviderInvoices";
 import ProviderVisits from "./pages/ProviderVisits";
 import ProviderHorses from "./pages/ProviderHorses";
 import ProviderRecommendations from "./pages/ProviderRecommendations";
+import ProviderDirectory from "./features/directory/ProviderDirectory";
 
 // Admin Portal (Admin-1)
 import AdminLayout from "./pages/admin/AdminLayout";
@@ -157,6 +164,7 @@ import AdminIntegrations from "./pages/admin/AdminIntegrations";
 import AdminSettings from "./pages/admin/AdminSettings";
 import AdminLogin from "./pages/admin/AdminLogin";
 import AdminMonitoringProof from "./pages/admin/AdminMonitoringProof";
+import AdminTestimonialConsents from "./pages/admin/AdminTestimonialConsents";
 import BarnAccess from "./pages/BarnAccess";
 import HorseMoves from "./pages/HorseMoves";
 import { HorseStaysList, HorseStayDetail } from "./pages/HorseStays";
@@ -164,6 +172,8 @@ import { GroupVisitsList, GroupVisitDetail, OwnerGroupVisit } from "./pages/Care
 import { GROUP_VISIT_MANAGEMENT_ROLES, GROUP_VISIT_OWNER_SIDE_ROLES } from "./lib/groupVisitsCapability";
 import { InstructionReviewsPage, InstructionReviewStatus } from "./pages/CareInstructionReviews";
 import { INSTRUCTION_REVIEW_LEAD_ROLES, INSTRUCTION_REVIEW_STAFF_ROLES } from "./lib/instructionReviews";
+import { STAFF_ROLES as CARE_HELP_STAFF_ROLES } from "./lib/careHelp";
+import CareNeedHelp from "./pages/CareNeedHelp";
 import InboxGmail, { InboxGmailCallback } from "./pages/InboxGmail";
 import NativeGmailReturn from "./components/NativeGmailReturn";
 import TrainingEventDutiesResults from "./pages/TrainingEventDutiesResults";
@@ -334,6 +344,10 @@ function App() {
             <Route path="/" element={isNativeShell() ? <Navigate to="/login" replace /> : <Landing />} />
             {/* The public role pages are marketing, like the landing page, so the native shell opens sign-in instead. */}
             <Route path="/for/:role" element={isNativeShell() ? <Navigate to="/login" replace /> : <RolePage />} />
+            <Route path="/how-it-works" element={isNativeShell() ? <Navigate to="/login" replace /> : <HowItWorksPage />} />
+            <Route path="/our-story" element={isNativeShell() ? <Navigate to="/login" replace /> : <OurStory />} />
+            <Route path="/pricing" element={isNativeShell() ? <Navigate to="/login" replace /> : <PricingPage />} />
+            <Route path="/join" element={isNativeShell() ? <Navigate to="/login" replace /> : <JoinPage />} />
             <Route path="/enroll" element={<Enrollment />} />
             <Route path="/signup" element={<Signup />} />
             <Route path="/signup/success" element={<Navigate to="/billing/success" replace />} />
@@ -347,6 +361,8 @@ function App() {
             <Route path="/verify-email" element={<VerifyEmail />} />
             <Route path="/docusign/callback" element={<DocusignCallback />} />
             <Route path="/monitoring-proof" element={<MonitoringProof />} />
+            {/* FF-45-R005: the guardian's bell notice (core/testimonial_consents.py) links here; the consents are on Settings. */}
+            <Route path="/me/testimonial-consents" element={<Navigate to="/settings#testimonial-consents" replace />} />
             <Route
               path="/owner/horses/:horseId"
               element={
@@ -403,6 +419,8 @@ function App() {
               <Route path="assist" element={<AdminAssist />} />
               <Route path="features" element={<AdminFeatures />} />
               <Route path="monitoring-proof" element={<AdminMonitoringProof />} />
+              {/* FF-45-R005: reached from Reports once the list answers (404 while PROVIDER_FEATURES omits testimonial_consents). */}
+              <Route path="testimonial-consents" element={<AdminTestimonialConsents />} />
             </Route>
             {/* Admin-7B — dedicated admin login route. Uses existing
                 /api/auth/login under the hood; no separate admin auth
@@ -426,6 +444,9 @@ function App() {
               <Route path="/service-provider/visit-requests" element={permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/horses" element={permit(<ProviderHorses />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/recommendations" element={permit(<ProviderRecommendations />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              {/* FF-27-R004/R005: the provider directory. GET /directory/providers takes any signed-in person, so the
+                  route is not role-gated; the page shows nothing until that route answers (404 while it is switched off). */}
+              <Route path="/directory" element={<ProviderDirectory />} />
               <Route path="/role-intake/:profile" element={<RoleIntake />} />
               <Route path="/role-home/:profile" element={<RoleHome />} />
               <Route path="/intake/facility-founder" element={<Navigate to="/role-intake/barn-owner" replace />} />
@@ -438,6 +459,8 @@ function App() {
               <Route path="/today" element={permit(<Today />, BN17D_DIRECT_ROUTE_ROLES.barnOperations)} />
               {/* FF-09-R009: the Care home (care views by horse, location or person). */}
               <Route path="/care" element={permit(<Care />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
+              {/* FF-21-R007: the barn's care notice set-up, read-only, for the leads the server answers. */}
+              <Route path="/care/notices" element={permit(<CareNotices />, BARN_LEAD_ROLES)} />
               <Route path="/my-work" element={permit(<MyWork />, ROLE_GROUPS.staff)} />
               {/* Founder 14b: the receipts of identity changes this person asked for (identity_authority). Any signed-in
                   person: someone who asked as a trainer keeps a limited receipt after their role changes, and the server
@@ -533,6 +556,10 @@ function App() {
               <Route path="/handoff-reports" element={permit(<HandoffReports />, ROLE_GROUPS.admin)} />
               <Route path="/time-clock" element={permit(<TimeClock />, ROLE_GROUPS.admin)} />
               <Route path="/messaging" element={<MessagingEntry />} />
+              {/* FF-28-R001 PR 1: Messages' Drafts view, dormant (COMMS_FEATURES=messages_navigation); off, it goes to /messaging. */}
+              <Route path="/messaging/drafts" element={<MessageDrafts />} />
+              {/* FF-28-R001 Unread: the inbox read as Unread, where offered (with opened_state on too); otherwise it goes to /messaging. */}
+              <Route path="/messaging/unread" element={<MessagesUnread />} />
               {/* FF-28-R006, R007: the backend decides who may read; bell notices link here. */}
               <Route path="/broadcasts" element={<BroadcastSender />} />
               <Route path="/broadcasts/received" element={<BroadcastsReceived />} />
@@ -579,6 +606,7 @@ function App() {
               <Route path="/owner/group-visits" element={permit(<GroupVisitsList />, GROUP_VISIT_OWNER_ROLES)} />
               <Route path="/owner/group-visits/:gid" element={permit(<OwnerGroupVisit />, GROUP_VISIT_OWNER_ROLES)} />
               <Route path="/care/instruction-reviews" element={permit(<InstructionReviewsPage />, INSTRUCTION_REVIEW_STAFF_ROLES)} />
+              <Route path="/care/help" element={permit(<CareNeedHelp />, CARE_HELP_STAFF_ROLES)} />
               <Route path="/care/instruction-reviews/horses/:horseId" element={permit(<InstructionReviewStatus />, INSTRUCTION_REVIEW_LEAD_ROLES)} />
               <Route path="/training-events/:eventId/duties" element={permit(<TrainingEventDutiesResults section="duties" />, TRAINING_EVENT_ROLES)} />
               <Route path="/training-events/:eventId/results" element={permit(<TrainingEventDutiesResults section="results" />, TRAINING_EVENT_ROLES)} />

@@ -221,6 +221,12 @@ def _history(event: str, actor_id: Optional[str], now: datetime, **extra) -> Dic
 FENCE_FIELDS = {REMOVED_FIELD: 1, **{field: 1 for field in (*fd08.OWNER_FIELDS, *fd08.OWNER_LIST_FIELDS)}}
 
 
+def fences_nobody(horse: Dict[str, Any]) -> bool:
+    """Nobody is on the horse's removed list, so ``is_removed_custodian`` is False for everyone on it: a check asked of
+    several horses may give every such horse one answer (``core.delegation.require_for_horse_ids``)."""
+    return not horse.get(REMOVED_FIELD)
+
+
 def is_removed_custodian(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     """On the horse's removed list and not one of its owners: the fence never reaches an owner (FD-27). A row read without
     the owner fields answers as if the person owned nothing, so a projection takes ``FENCE_FIELDS``."""

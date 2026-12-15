@@ -38,8 +38,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/horses/{horse_id}/care-requests/services")
     async def services(horse_id: str, user=Depends(get_current_user)):
-        return {"items": await requests_.offered_services(db, user=user, barn_id=resolve_barn_id(user),
-                                                          horse_id=horse_id)}
+        return await requests_.offered_services(db, user=user, barn_id=resolve_barn_id(user), horse_id=horse_id)
 
     @router.get("/horses/{horse_id}/care-requests/receipts/{request_id}")
     async def receipt(horse_id: str, request_id: str, user=Depends(get_current_user)):

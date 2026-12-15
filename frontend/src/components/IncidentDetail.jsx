@@ -12,6 +12,7 @@ import { useAuth } from "../context/AuthContext";
 import { StatusPill } from "./Primitives";
 import { can } from "../lib/permissions";
 import { authorizationSummary } from "./EmergencyVetAuthorizationCard";
+import SpecialistReportsPanel from "./SpecialistReportsPanel";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[13.5px]";
 const when = (iso) => (iso ? `${fmtDate(iso)} ${fmtTime(iso)}` : "");
@@ -195,6 +196,8 @@ export default function IncidentDetail({ incidentId, onChanged }) {
           </div>
         )}
       </section>
+      {/* FF-41-R005: only where the server mounts specialist reports; the panel itself shows nothing elsewhere. */}
+      <SpecialistReportsPanel incidentId={incidentId} horseId={data.horse_id} />
     </div>
   );
 }

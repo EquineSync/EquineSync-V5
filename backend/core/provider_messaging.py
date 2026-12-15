@@ -130,7 +130,14 @@ async def may_write_back(db, user: Dict[str, Any], to_user_id: Optional[str], na
         {"_id": 0, "from_user_id": 1, "to_user_id": 1, "participant_user_ids": 1, "guardian_user_ids": 1}).to_list(200)
     allowed = {str(uid) for row in rows
                for uid in [row.get("from_user_id"), row.get("to_user_id"), *(row.get("participant_user_ids") or []), *(row.get("guardian_user_ids") or [])]}
-    return bool(rows) and set(named) <= allowed
+    if not (bool(rows) and set(named) <= allowed):
+        return False
+    # FF-28-R008 PR 3 (COMMS_FEATURES=current_contact_replies; lead, #1701 comment 7666995650): and everyone on it still
+    # has a current tie to the sender. Off, nothing more is read.
+    from core import current_contact_replies
+    if not current_contact_replies.enabled():
+        return True
+    return not await current_contact_replies.untied(db, user, {to_user_id, *named}, barn_id)
 
 
 async def manages_barn(db, user: Dict[str, Any], barn_id: Optional[str]) -> bool:
@@ -629,6 +636,15 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         # barn (a withheld guardian included). Safeguarding leads see the
         # refused attempt (ids only).
         await refuse_no_eligible(db, user, request, doc, message_submitted_to)
+    # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): a message that would reach someone who has blocked the
+    # sender in this barn is refused with the same words as above, before this writes anything for it, so no reason
+    # is stored and no audit row or notice says why. (A send command the caller recorded stays, marked rejected, as
+    # for the refusal above.)
+    from core import contact_blocks
+    from core.message_notices import addressees
+    from core.tenancy import resolve_barn_id
+    await contact_blocks.refuse_if_blocked(db, barn_id=barn_id or resolve_barn_id(user), sender_id=user.get("id"),
+                                           recipient_ids=addressees({**doc, "from_user_id": user.get("id")}))
     if recipient_policy:
         await audit.record(
             action="minor_communication.recipients_adjusted", user=user, request=request,
@@ -641,6 +657,11 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         raise HTTPException(status_code=403, detail=dict(BARN_NOTICE_MANAGEMENT_ONLY))
     doc.update({"id": new_id(), "from_user_id": user["id"], "from_name": user.get("full_name") or user.get("email"),
                 "created_at": _now_iso(), "read": False, "read_by": []})
+    # FF-28-R001 Unread (the lead, #1978 comment 7689191370): stamped before the waits below and the insert, so no mark
+    # covers it until it is stored and marked visible (core/message_unread.mark_visible).
+    from core import message_unread
+    visibility = message_unread.pending_visibility()
+    doc.update(visibility)
     # G1 WS-E (ES-FEAT-COMMUNICATIONS-010): attachments are the sender's own
     # confirmed uploads, bound to this message once and never re-usable.
     attachment_ids = [str(a) for a in (doc.pop("attachment_ids", None) or []) if a]
@@ -678,14 +699,18 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         await _store_with_attachments(db, user, doc, attachment_ids)
     else:
         await db.messages.insert_one(doc)
+    await message_unread.mark_visible(db, {"id": doc["id"], "barn_id": doc.get("barn_id")}, visibility)
     # FF-28-R001 / FF-28-R009: who can read it, what happened for each person
     # it names, and its readers' bell notice. The message is sent either way.
     audience = None
     try:
         from core import message_notices
-        audience = await message_notices.readers(db, doc)
+        from core.message_ack_required import FIELD
+        # FF-28-R009 PR 2: a message that asks also learns, in the same pass, who reads it where Acknowledge is offered.
+        seen = await message_notices.admissions(db, doc, acknowledging=doc.get(FIELD) is True)
+        audience = sorted(seen)
         from core import message_outcomes
-        await message_outcomes.record_send(db, doc, audience)
+        await message_outcomes.record_send(db, doc, seen)
     except Exception:
         logger.exception("message outcomes not recorded for %s", doc["id"])
     try:
@@ -710,13 +735,10 @@ def acknowledged_current(row: Dict[str, Any], user_id: Any) -> bool:
     return any(r.get("user_id") == user_id and (r.get("version") or 1) >= version for r in (row.get("read_by") or []))
 
 
-async def acknowledge_message(db, user: Dict[str, Any], message_id: str, expected_version: Optional[int] = None) -> Dict[str, Any]:
-    """ES-FEAT-COMMUNICATIONS-009: a reader acknowledges a message once; the
-    sender sees who read it and when. The sender's own message is not
-    acknowledged by the sender. ``expected_version`` is the wording the reader's
-    screen shows: an acknowledgment is of what they read, so a newer correction
-    refuses it. A participant answers to the inbox's own access rule, not the
-    wider message rule, so nobody can write to a record their inbox denies."""
+async def readable_message(db, user: Dict[str, Any], message_id: str) -> Dict[str, Any]:
+    """The stored message ``user`` may act on as a reader: acknowledging it, or (FF-28-R009) opening it. It must be in
+    their barn and visible to them. A participant answers to the inbox's own access rule, not the wider message rule,
+    so nobody can write to a record their inbox denies."""
     row = await db.messages.find_one({"id": message_id, "barn_id": user.get("barn_id")}, {"_id": 0})
     from core.barn_scope import message_visible_to
     from core.minor_communication import with_minor_reader
@@ -728,8 +750,24 @@ async def acknowledge_message(db, user: Dict[str, Any], message_id: str, expecte
         if context is None:
             inbox.deny()
         await inbox.authorize_row(db, user, context, row)
+    return row
+
+
+async def acknowledge_message(db, user: Dict[str, Any], message_id: str, expected_version: Optional[int] = None) -> Dict[str, Any]:
+    """ES-FEAT-COMMUNICATIONS-009: a reader acknowledges a message once; the
+    sender sees who read it and when. The sender's own message is not
+    acknowledged by the sender. ``expected_version`` is the wording the reader's
+    screen shows: an acknowledgment is of what they read, so a newer correction
+    refuses it. Who may acknowledge is ``readable_message``."""
+    row = await readable_message(db, user, message_id)
     if row.get("from_user_id") == user.get("id"):
         raise HTTPException(409, "You sent this message")
+    # FF-29-R012 PR 3 (COMMS_FEATURES=preference_version_check): while messages can be corrected, an acknowledgment
+    # says which wording it is of, so one that names none can't count for a correction its reader never saw.
+    from core import comms_features
+    if expected_version is None and comms_features.enabled(comms_features.PREFERENCE_VERSION_CHECK) \
+            and comms_features.enabled(comms_features.MESSAGE_CORRECTIONS):
+        raise HTTPException(422, "Say which wording of this message you read, then acknowledge again.")
     if expected_version is not None and expected_version != current_wording(row):
         raise HTTPException(409, "This message was just corrected. Read the current wording and acknowledge again.")
     version = current_wording(row)

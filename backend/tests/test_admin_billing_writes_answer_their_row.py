@@ -227,6 +227,10 @@ def test_a_repeated_kyc_review_records_a_second_review_and_answers_200_for_each(
     both ledger rows."""
     method, path, body, ledger, audit_action = WRITES["KYC review"]
     audits, _stripe = _setup(monkeypatch)
+    # D-08a (G1c): the account detail read last is a fail-closed read; its access row must be
+    # acknowledged before the answer leaves, so it gets an in-memory acknowledging audit store.
+    from audit_test_support import fake_audit_store
+    fake_audit_store(monkeypatch)
 
     async def check(db):
         await _seed(db)

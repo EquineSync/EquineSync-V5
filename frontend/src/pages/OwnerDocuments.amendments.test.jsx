@@ -1,0 +1,184 @@
+// FF-30-R009 PR B: My Documents offers a waiting change for the person's decision on its card, and reads the list
+// again once they've decided.
+import React from "react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter, useNavigate } from "react-router-dom";
+
+jest.mock("sonner", () => ({ toast: { success: jest.fn() } }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: value => `date(${value})` }));
+import { api } from "../lib/api";
+import OwnerDocuments from "./OwnerDocuments";
+
+const doc = (id, extra = {}) => ({ id, kind: "document_request", display_name: `Agreement ${id}`,
+  document_type: "boarding_facility_services_agreement", status: "completed", required_signer_count: 1, ...extra });
+const PROPOSAL = { number: 2, signing_live: false, effective_from: "2026-12-24", effects: "Board moves.",
+  terms_hash: "h".repeat(64), before: { version: 1, text: "old" }, after: { version: 2, text: "new" },
+  changed_lines: [{ removed: "old", added: "new" }] };
+const card = id => screen.getByTestId(`owner-document-card-${id}`);
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  api.get.mockImplementation(async url => {
+    if (url === "/owner-portal/documents") {
+      return { data: { documents: [doc("waiting", { amendment_waiting: { number: 2 } }), doc("plain")], live_signing_enabled: false } };
+    }
+    if (url === "/owner-portal/documents/waiting/amendment") return { data: PROPOSAL };
+    throw new Error(`unexpected ${url}`);
+  });
+});
+
+test("only the card with a change waiting offers it, and deciding reads the list again", async () => {
+  api.post.mockResolvedValue({ data: { accepted: true } });
+  await act(async () => { render(<OwnerDocuments />); });
+  expect(within(card("plain")).queryByRole("button", { name: /Review the proposed change/ })).not.toBeInTheDocument();
+  await act(async () => {
+    fireEvent.click(within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" }));
+  });
+  const reads = () => api.get.mock.calls.filter(([url]) => url === "/owner-portal/documents").length;
+  const before = reads();
+  await act(async () => { fireEvent.click(within(card("waiting")).getByRole("button", { name: "Approve the change" })); });
+  expect(api.post).toHaveBeenCalledWith("/owner-portal/documents/waiting/amendment/2/decision", { accept: true, terms_hash: "h".repeat(64) });
+  expect(reads()).toBe(before + 1);
+});
+
+test.each([
+  ["waiting", () => within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" })],
+  ["plain", () => card("plain")],
+])("a notice's link to %s brings its card into view and moves focus there", async (id, target) => {
+  window.history.pushState({}, "", `/owner-documents?document=${id}`);
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    expect(target()).toHaveFocus();
+  } finally {
+    window.history.pushState({}, "", "/");
+  }
+});
+
+test("a notice opened while My Documents is showing brings its card into view", async () => {
+  let go;
+  function Grab() { go = useNavigate(); return null; }
+  await act(async () => {
+    render(<MemoryRouter initialEntries={["/owner-documents"]}><Grab /><OwnerDocuments /></MemoryRouter>);
+  });
+  await act(async () => { go("/owner-documents?document=waiting"); });
+  expect(within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" })).toHaveFocus();
+});
+
+test("a notice opened while My Documents is showing asks for a document beyond the list by name", async () => {
+  api.get.mockImplementation(async (url, options) => {
+    if (url === "/owner-portal/documents") {
+      const extra = options?.params?.document === "far" ? [doc("far")] : [];
+      return { data: { documents: [doc("plain"), ...extra], live_signing_enabled: false } };
+    }
+    throw new Error(`unexpected ${url}`);
+  });
+  let go;
+  function Grab() { go = useNavigate(); return null; }
+  await act(async () => {
+    render(<MemoryRouter initialEntries={["/owner-documents"]}><Grab /><OwnerDocuments /></MemoryRouter>);
+  });
+  expect(screen.queryByTestId("owner-document-card-far")).not.toBeInTheDocument();
+  await act(async () => { go("/owner-documents?document=far"); });
+  expect(api.get).toHaveBeenLastCalledWith("/owner-portal/documents", { params: { document: "far" } });
+  expect(card("far")).toHaveFocus();
+});
+
+test("a linked document beyond the list is asked for by name, and its card takes focus", async () => {
+  api.get.mockImplementation(async (url, options) => {
+    if (url === "/owner-portal/documents") {
+      const extra = options?.params?.document === "far" ? [doc("far")] : [];
+      return { data: { documents: [doc("plain"), ...extra], live_signing_enabled: false } };
+    }
+    throw new Error(`unexpected ${url}`);
+  });
+  window.history.pushState({}, "", "/owner-documents?document=far");
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    expect(api.get).toHaveBeenCalledWith("/owner-portal/documents", { params: { document: "far" } });
+    expect(card("far")).toHaveFocus();
+  } finally {
+    window.history.pushState({}, "", "/");
+  }
+});
+
+test("a link's target waits for its card while the page still says it's loading", async () => {
+  const answers = [];
+  api.get.mockImplementation(url => (url === "/owner-portal/documents"
+    ? new Promise(resolve => answers.push(resolve)) : Promise.reject(new Error(`unexpected ${url}`))));
+  const list = { data: { documents: [doc("plain")], live_signing_enabled: false } };
+  window.history.pushState({}, "", "/owner-documents?document=plain");
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /Refresh/ })); });
+    await act(async () => { answers[0](list); });   // the older read lands first, while the newer one still loads
+    await act(async () => { answers[1](list); });
+    expect(card("plain")).toHaveFocus();
+  } finally {
+    window.history.pushState({}, "", "/");
+  }
+});
+
+// #2002, the lead's review (7725388228): only the linked card takes focus, and only from the page itself.
+test("no card can take focus of its own", async () => {
+  await act(async () => { render(<OwnerDocuments />); });
+  expect(card("plain")).not.toHaveAttribute("tabindex");
+  expect(card("waiting")).not.toHaveAttribute("tabindex");
+});
+
+test("a linked card with no review takes focus only while it holds it", async () => {
+  const scrolled = jest.fn();
+  Element.prototype.scrollIntoView = scrolled;
+  window.history.pushState({}, "", "/owner-documents?document=plain");
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    expect(card("plain")).toHaveFocus();
+    expect(card("plain")).toHaveAttribute("tabindex", "-1");
+    expect(scrolled).toHaveBeenCalledWith({ block: "center" });
+    expect(card("waiting")).not.toHaveAttribute("tabindex");
+    act(() => { card("plain").blur(); });
+    expect(card("plain")).not.toHaveAttribute("tabindex");
+  } finally {
+    delete Element.prototype.scrollIntoView;
+    window.history.pushState({}, "", "/");
+  }
+});
+
+test("a linked card with a review moves focus to the review, and the card stays unfocusable", async () => {
+  window.history.pushState({}, "", "/owner-documents?document=waiting");
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    expect(within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" })).toHaveFocus();
+    expect(card("waiting")).not.toHaveAttribute("tabindex");
+  } finally {
+    window.history.pushState({}, "", "/");
+  }
+});
+
+test("a link's target never takes focus from where the person moved it, and is dropped", async () => {
+  const answers = [];
+  api.get.mockImplementation(url => (url === "/owner-portal/documents"
+    ? new Promise(resolve => answers.push(resolve)) : Promise.reject(new Error(`unexpected ${url}`))));
+  const list = { data: { documents: [doc("plain")], live_signing_enabled: false } };
+  const scrolled = jest.fn();
+  Element.prototype.scrollIntoView = scrolled;
+  window.history.pushState({}, "", "/owner-documents?document=plain");
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    const refresh = screen.getByRole("button", { name: /Refresh/ });
+    act(() => { refresh.focus(); });   // the person moved on while the list loaded
+    await act(async () => { answers[0](list); });
+    expect(refresh).toHaveFocus();
+    expect(scrolled).not.toHaveBeenCalled();
+    expect(card("plain")).not.toHaveAttribute("tabindex");
+    // Dropped: back on the page, a later read neither asks for it by name nor takes focus.
+    act(() => { refresh.blur(); });
+    await act(async () => { fireEvent.click(refresh); });
+    await act(async () => { answers[1](list); });
+    expect(api.get).toHaveBeenLastCalledWith("/owner-portal/documents");
+    expect(card("plain")).not.toHaveFocus();
+    expect(scrolled).not.toHaveBeenCalled();
+  } finally {
+    delete Element.prototype.scrollIntoView;
+    window.history.pushState({}, "", "/");
+  }
+});

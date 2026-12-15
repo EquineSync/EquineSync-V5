@@ -224,3 +224,60 @@ test("a client request refused by the mail limit at its check is released, with 
   expect(screen.getByText("clear")).toBeInTheDocument();
   expect(screen.getByTestId("raw")).toHaveTextContent("late@example.com");
 });
+
+// The refusal in the shape core/audit.py sends it when the record of a request cannot be saved (code, message,
+// action, action_id); the message is the server's own. The action name stands for a read's access row.
+const auditRefusal = { response: { status: 503, data: { detail: {
+  code: "audit_unavailable",
+  message: "The audit store did not confirm this action's record, so it was not performed. Nothing was disclosed, charged or sent. Try again once audit is healthy.",
+  action: "admin.read.access", action_id: "0123456789abcdef0123456789abcdef",
+} } } };
+function AdminHarness() {
+  const [form, setForm] = useState({ note: "called the barn" });
+  const editor = useRegisteredEditor({ adapter: "admin_support_editor", subjectId: "ticket-1", recordId: "note", form, setForm, emptyForm: {}, label: "Support note", onSuccess: done });
+  return <><output data-testid="raw">{JSON.stringify(form)}</output><p data-testid="line">{editor.error}</p><p>{editor.pending ? "pending" : "clear"}</p><button onClick={() => editor.execute("note", form)}>Submit</button><button onClick={editor.check}>Check</button></>;
+}
+
+test("a receipt check refused by audit says the receipt was not returned, holds the change, and the next press reads again without a second submit", async () => {
+  api.post.mockRejectedValue(new Error("Lost response")); render(<AdminHarness />);
+  fireEvent.click(screen.getByText("Submit")); await screen.findByText("pending");
+  const id = api.post.mock.calls[0][1].request_id;
+  api.get.mockRejectedValue(auditRefusal);
+  fireEvent.click(screen.getByText("Check"));
+  await screen.findByText("The receipt was not returned: the record of this check could not be saved. Your change stays held. Check again in a moment.");
+  expect(screen.getByTestId("line")).not.toHaveTextContent(/not performed/);
+  expect(screen.queryByText(/\[object Object\]/)).not.toBeInTheDocument();
+  expect(screen.getByText("pending")).toBeInTheDocument();
+  expect(screen.getByTestId("raw")).toHaveTextContent("called the barn");
+  expect(recovery.complete).not.toHaveBeenCalled(); expect(done).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByText("Submit"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await screen.findByText(/The receipt was not returned/);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.get.mock.calls.map(call => call[0])).toEqual(Array(2).fill(`/editor-commands/admin_support_editor/note/${id}`));
+  expect(screen.getByText("pending")).toBeInTheDocument();
+
+  api.get.mockResolvedValue({ data: { state: "completed", request_id: id, adapter: "admin_support_editor", action: "note", result: { id: "ticket-1" } } });
+  fireEvent.click(screen.getByText("Check")); await waitFor(() => expect(done).toHaveBeenCalledTimes(1));
+  expect(api.post).toHaveBeenCalledTimes(1); expect(api.get).toHaveBeenCalledTimes(3);
+  expect(screen.getByText("clear")).toBeInTheDocument();
+});
+
+test("the same refusal on the submit itself keeps the server's sentence: for an action it is the right one", async () => {
+  api.post.mockRejectedValue(auditRefusal); render(<AdminHarness />);
+  fireEvent.click(screen.getByText("Submit"));
+  await screen.findByText(/so it was not performed\. Nothing was disclosed, charged or sent/);
+  expect(screen.getByTestId("line")).not.toHaveTextContent(/receipt was not returned/);
+  expect(api.get).not.toHaveBeenCalled();
+});
+
+test("any other refused receipt check keeps the line it had", async () => {
+  api.post.mockRejectedValue(new Error("Lost response")); render(<AdminHarness />);
+  fireEvent.click(screen.getByText("Submit")); await screen.findByText("pending");
+  api.get.mockRejectedValue({ response: { status: 503, data: { detail: { code: "service_unavailable", message: "The receipt store is busy." } } } });
+  fireEvent.click(screen.getByText("Check")); await screen.findByText("The receipt store is busy.");
+  api.get.mockRejectedValue(new Error("Network Error"));
+  fireEvent.click(screen.getByText("Check")); await screen.findByText("Network Error");
+  expect(screen.getByText("pending")).toBeInTheDocument(); expect(api.post).toHaveBeenCalledTimes(1);
+});

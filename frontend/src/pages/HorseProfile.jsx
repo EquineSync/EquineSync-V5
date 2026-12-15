@@ -23,8 +23,10 @@ import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
 import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
 import StallRestPanel from "../components/StallRestPanel";
 import HorseFeedPanel from "../components/HorseFeedPanel";
+import CarePreparationsPanel from "../components/CarePreparationsPanel";
 import HorseIdentityPanel from "../components/HorseIdentityPanel";
 import HorseIdentityEdit from "../components/HorseIdentityEdit";
+import HorsePhotoControl from "../components/HorsePhotoControl";
 import CareLedgerTab from "./CareLedgerTab";
 import { useAuth } from "../context/AuthContext";
 import { ownerNeeded, seesOwnerNeeded } from "../lib/ownerNeeded";
@@ -34,6 +36,7 @@ import LifeEventsPanel from "../components/LifeEventsPanel";
 import HorseHelp from "../components/HorseHelp";
 import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
+import HorseVisitPrepPanel, { mayAnswerVisitPrep } from "../components/HorseVisitPrepPanel";
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
 import TrainingWeekPanel from "../components/TrainingWeekPanel";
 import RiderRideEntriesPanel from "../components/RiderRideEntriesPanel";
@@ -179,9 +182,8 @@ function HorseProfileBody({id,user}) {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
         <Card className="lg:col-span-1 !p-0 overflow-hidden">
-          <div className="aspect-[4/3]">
-            <img src={horse.photo_url} alt={horse.name} className="w-full h-full object-cover" />
-          </div>
+          {/* FU-HLC-01: the photo, and its control for someone who may edit the profile. */}
+          <HorsePhotoControl horse={horse} onChanged={reloadHorse} />
           <div className="p-6">
             <div className="label-eyebrow">{horse.discipline}</div>
             <h1 className="font-display text-4xl text-equine-ivory mt-2"><FeatureHomeTitle>{horse.name}</FeatureHomeTitle></h1>
@@ -276,6 +278,8 @@ function HorseProfileBody({id,user}) {
           side here too (their role doesn't open the owner's page). Each panel hides itself for anyone not on that side. */}
       {tab === "Overview" && <ProviderRecommendationsPanel key={`${id}:management`} horseId={horse.id || id} side="management" className="mb-4" />}
       {tab === "Overview" && <ProviderRecommendationsPanel key={`${id}:owner`} horseId={horse.id || id} side="owner" className="mb-4" />}
+      {/* FF-26-R004: a provider's visit prep for this horse (hidden while there is none, or the feature is off). */}
+      {tab === "Overview" && <HorseVisitPrepPanel key={`${id}:visit-prep`} horseId={horse.id || id} answerable={mayAnswerVisitPrep(user, horse)} />}
       {tab === "Overview" && <TackSetupsCard horseId={horse.id || id} />}
       {tab === "Overview" && <EquipmentComparisonCard horseId={horse.id || id} />}
       {tab === "Overview" && <TrainerTackCard horseId={horse.id || id} />}
@@ -325,7 +329,8 @@ function HorseProfileBody({id,user}) {
         {user?.id && <TrainingProgramOwnerUpdates horseId={id} refreshVersion={publicationRevision} silentInitialRefusal />}
         <List items={training} failed={failedLists.training} onRetry={retry} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />
       </>}
-      {tab === "Feed" && <HorseFeedPanel key={id} horseId={id} canManage={canManage} />}
+      {tab === "Feed" && <><HorseFeedPanel key={id} horseId={id} canManage={canManage} />
+        <CarePreparationsPanel key={`prep-${id}`} horseId={id} role={user?.role} merged={horse.lifecycle_state === "merged" || Boolean(horse.merged)} /></>}
       {tab === "Billing" && <Card hover={false}><p className="text-equine-inkMuted">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
       {tab === "Owner" && <><Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p>
         {["admin", "barn_manager"].includes(user?.role) && (

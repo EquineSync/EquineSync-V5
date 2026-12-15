@@ -8,6 +8,10 @@ from core.auth import create_token
 BARN = "psm-barn"
 VET, VET2, OWNER, OUTSIDER, KID = "psm-vet", "psm-vet2", "psm-owner", "psm-outsider", "psm-kid"
 ROLES = {VET: "veterinarian", VET2: "farrier", OWNER: "horse_owner", OUTSIDER: "horse_owner", KID: "horse_owner"}
+# The other people an owner horse page admits or shows (seed_people): the kid's guardian, a lessee of Bella, and staff.
+PARENT, LESSEE, MANAGER = "psm-parent", "psm-lessee", "psm-manager"
+MORE = {PARENT: "parent", LESSEE: "horse_owner", MANAGER: "barn_manager"}
+ELIGIBILITY = "/api/me/provider-service-requests/eligibility"
 
 
 @pytest.fixture
@@ -16,7 +20,8 @@ def enabled(monkeypatch):
 
 
 def h(uid):
-    return {"Authorization": "Bearer " + create_token(uid, ROLES[uid], BARN), "X-Active-Barn": BARN}
+    role = ROLES.get(uid) or MORE[uid]
+    return {"Authorization": "Bearer " + create_token(uid, role, BARN), "X-Active-Barn": BARN}
 
 
 def seed(db):
@@ -31,6 +36,32 @@ def seed(db):
                                            "membership_status": "active"})
     db.horses.insert_many([{"id": "psm-h1", "barn_id": BARN, "name": "Bella", "owner_id": OWNER},
                            {"id": "psm-h-kid", "barn_id": BARN, "name": "Pony", "owner_id": KID}])
+    return db
+
+
+def seed_people(db):
+    """As the server records them: the kid's profile (linked_user_id, as issue-login writes it) with an active
+    guardian link, and an active lease of Bella (core/leasee_grants.py's grant row)."""
+    for uid, role in MORE.items():
+        db.users.insert_one({"id": uid, "barn_id": BARN, "role": role, "full_name": uid.title(),
+                             "email": uid + "@example.invalid", "email_verified": True,
+                             "account_status": "active", "role_status": "active"})
+        db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": BARN, "barn_id": BARN,
+                                           "account_type": "facility", "role": role, "role_status": "active",
+                                           "membership_status": "active"})
+    db.student_profiles.insert_one({"id": "psm-sp-kid", "barn_id": BARN, "full_name": "Kid", "linked_user_id": KID,
+                                    "minor_status": "minor_13_to_17"})
+    db.guardian_links.insert_one({"id": "psm-gl-kid", "barn_id": BARN, "student_profile_id": "psm-sp-kid",
+                                  "guardian_user_id": PARENT, "relationship": "parent", "is_primary": True,
+                                  "status": "active", "consent_status": "granted", "authority_scopes": ["CONTACT"],
+                                  "restricted_scopes": [], "restricted_workflows": [],
+                                  "created_at": "2026-12-01T00:00:00+00:00"})
+    ts = "2026-12-01T00:00:00+00:00"
+    db.horse_access_grants.insert_one({"id": "psm-lease", "barn_id": BARN, "horse_id": "psm-h1", "grant_type": "lessee",
+                                       "grantee_user_id": LESSEE, "grantee_email": None, "granted_by_user_id": OWNER,
+                                       "granted_by_role": "owner", "status": "active", "scope": ["read", "request"],
+                                       "starts_at": ts, "ends_at": None, "note": None, "history": [],
+                                       "created_at": ts, "updated_at": ts, "activated_at": ts, "revoked_at": None})
     return db
 
 
@@ -55,6 +86,7 @@ def test_every_route_is_404_while_the_switch_is_off(client, isolated_app_databas
     assert client.post("/api/service-provider/service-menu", headers=h(VET), json={"x": 1}).status_code == 404
     assert client.get(f"/api/provider-menus/{VET}", headers=h(OWNER)).status_code == 404
     assert client.get("/api/me/provider-service-requests", headers=h(OWNER)).status_code == 404
+    assert client.get(ELIGIBILITY, headers=h(OWNER), params={"horse_id": "psm-h1"}).status_code == 404
 
 
 def test_a_service_records_what_the_founder_listed(client, isolated_app_database, enabled):
@@ -324,3 +356,32 @@ def test_the_providers_own_menu_lists_active_then_newest_first(client, isolated_
     client.post(f"/api/service-provider/service-menu/{mid}/retire", headers=h(VET))
     items = client.get("/api/service-provider/service-menu", headers=h(VET)).json()["items"]
     assert [i["id"] for i in items] == [new, old, mid]
+
+
+@pytest.mark.parametrize("uid,horse,status", [
+    (OWNER, "psm-h1", 201),        # the horse's direct owner: the only person who may ask
+    (PARENT, "psm-h-kid", 404),    # the minor owner's guardian: a guardian's request is not built
+    (LESSEE, "psm-h1", 404),       # an active lessee of the horse
+    (MANAGER, "psm-h1", 404),      # barn staff
+    (KID, "psm-h-kid", 403),       # the minor owner
+    (VET2, "psm-h1", 403),         # a provider
+    (OWNER, "psm-none", 404),      # a horse that does not exist
+])
+def test_the_eligibility_read_answers_exactly_as_a_request_would(client, isolated_app_database, enabled,
+                                                                 uid, horse, status):
+    db = seed_people(seed(isolated_app_database))
+    read = client.get(ELIGIBILITY, headers=h(uid), params={"horse_id": horse})
+    assert db.provider_service_requests.count_documents({}) == 0          # the read writes nothing
+    sent = ask(client, uid=uid, horse_id=horse, custom_title="Teeth check")
+    if status == 201:
+        assert read.status_code == 200 and read.json() == {"horse_id": horse, "may_request": True}
+        assert sent.status_code == 201
+        return
+    assert (read.status_code, read.json()["detail"]) == (sent.status_code, sent.json()["detail"])
+    assert read.status_code == status
+    assert db.provider_service_requests.count_documents({}) == 0
+
+
+def test_the_eligibility_read_needs_a_horse(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    assert client.get(ELIGIBILITY, headers=h(OWNER)).status_code == 422

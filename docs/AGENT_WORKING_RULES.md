@@ -8,10 +8,30 @@ GitHub (`EquineSync/EquineSync-V5`: issues, PRs, CI) is the only thing both Macs
 
 - **The founder** makes decisions and approves production deploys (the GitHub "Production" environment), 1Password reads and Stripe actions.
 - **The lead** (a Claude session) runs the merge queue, makes rulings, posts founder questions and reads every head before it merges, whoever wrote it.
-- **One path to main.** Only the lead merges to `main`, pinned to the exact head it read (`--match-head-commit`), after the gate passes on that head.
+- **One path to main.** Only the lead accepts a head for `main`. A PR lands pinned to the exact head the lead accepted (`--match-head-commit`). The gate must have passed on that head, and whoever lands it first reads every comment posted on the PR since that head. The lead lands it, or ChatGPT's Release Operations does once the lead has posted `Accepted at <full sha>`.
 - **One path to production.** Nothing goes onto `release/production` except a promotion PR, which the lead merges with the founder's OK. Workflow and rollback changes go to `main` first.
-- **Stand-in lead.** While Claude is out of credits, ChatGPT may act as lead under these same rules. It records every merge and ruling on the pinned issue **"Stand-in lead log"**, and Claude re-reads them when it returns. Production still needs the founder's approval.
+- **Stand-in lead.** While Claude is out of credits, ChatGPT may act as lead under these same rules. It records every merge and ruling on the pinned issue **"Stand-in lead log"**. Production still needs the founder's approval.
+  - **Hand-back.** When Claude returns, it reads that log first, then posts `Lead returned at <UTC time>` there.
+  - From that comment on, ChatGPT stops making rulings, answering lead questions and accepting heads. It posts holds and findings as comments for the lead.
 - **No production access** from the other Mac: no production database URLs, Render keys or live Stripe keys there.
+
+### Working together (14 Dec 2026)
+
+- **Roles.**
+  - **Claude builds and decides.** Builder sessions write code, one builder per branch. The lead reviews, accepts heads and makes rulings.
+  - **ChatGPT verifies and ships.** Reliability runs slot kits, mutants and staging walks. Release Operations lands heads the lead accepted and confirms the deploy. ChatGPT also owns documentation and policy PRs.
+- **One writer per branch.** Only the branch's writer pushes to it, merges of `main` included. Everyone else comments.
+- **Headings.** Every hand-off comment starts a line with its lane in brackets, then one heading.
+  - Lanes: `[Claude lead]`, `[Claude builder]`, `[ChatGPT desk]`, `[ChatGPT reliability]`, `[ChatGPT release]`.
+  - Headings: `Head for the lead`, `Question for the lead`, `HOLD`, `Receipt:`, `Accepted at <full sha>`, `Landed`.
+  - Both lanes post as the same GitHub account, so the bracket is the only way to tell who wrote a comment.
+  - A `Question for the lead` is answered by the lead only.
+- **Receipts by commit.**
+  - A check (a slot kit, a mutant run, an independent review, a staging walk) posts `Receipt:` with what ran, the full SHA and the result.
+  - Both lanes accept a receipt for that exact SHA instead of running the check again.
+  - A later push makes a receipt stale only for what the push changed.
+- **One independent review per head,** from either lane. The other lane reads it instead of starting its own.
+- **`HOLD`** stops landing on that head until the lead answers it.
 
 ## 2. The board (GitHub issues)
 
@@ -104,7 +124,7 @@ GitHub (`EquineSync/EquineSync-V5`: issues, PRs, CI) is the only thing both Macs
 - **Disk and memory:**
   - Tell the founder if free disk is under 20 GB.
   - No wide test runs or mutation batches under 6 GB free.
-  - Start nothing new while macOS reports memory pressure as raised. The check is Activity Monitor's Memory Pressure graph: green is normal; yellow or red means wait. On the main Mac, `sysctl -n kern.memorystatus_vm_pressure_level` printed `1` at rest (macOS 27.3, 21 Nov 2026), so there a reading of `1` is normal and **any other value means wait and check Activity Monitor**. Only the normal value has been confirmed on this build; on any other Mac, use Activity Monitor. `memory_pressure` prints only the free-memory percentage, not the level. macOS grows swap as needed, so the swap figures on their own are not the signal; free disk (above) and the pressure level are.
+  - Check memory pressure before starting new work. Prefer the Memory Pressure graph in Activity Monitor when available. When the graph is unavailable, use a fresh reading from the Air’s verified pressure check or an equivalent check Ops has validated for that specific Mac. On other Macs, use Activity Monitor. Green and yellow permit new starts when the applicable disk, concurrency, power, swap and runner-integrity checks pass. Record yellow for observation. Hold new starts if pressure is red or cannot be reliably determined.
 - **Processes:**
   - Never use the standalone MongoDB on 27017.
   - Stop every `mongod` you start.

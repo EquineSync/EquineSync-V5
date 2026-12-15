@@ -400,15 +400,19 @@ def _one_off(item: Dict[str, Any]) -> bool:
     return (item.get("billing_kind") or "per_occurrence") == "per_occurrence"
 
 
-async def offered_services(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> List[Dict[str, Any]]:
-    """The barn's offered services an owner can ask for: name and listed price only (not a quote)."""
+async def offered_services(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> Dict[str, Any]:
+    """The barn's offered services an owner can ask for: name and listed price only (not a quote). The read runs the
+    same check as making a request, so it also says who this reader asks as (``asking_as``: "owner" or "lessee"),
+    which the owner's screen needs before a lessee sends: a lessee never asks to change who sees the horse, and their
+    request is marked as a lessee's and relayed to the owner side."""
     from routes.billing import CATALOG_COLLECTION, catalog_view
     horse = await horse_for(db, user, barn_id, horse_id)
-    await _owner_side(db, user, horse, barn_id)
+    basis = await _owner_side(db, user, horse, barn_id)
     rows = await db[CATALOG_COLLECTION].find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
     items = [catalog_view(r) for r in rows]
-    return sorted(({"catalog_item_id": i["id"], "description": i["description"], "listed_amount": i["unit_amount"]}
-                   for i in items if i.get("active") and _one_off(i)), key=lambda i: str(i["description"] or "").lower())
+    return {"items": sorted(({"catalog_item_id": i["id"], "description": i["description"], "listed_amount": i["unit_amount"]}
+                             for i in items if i.get("active") and _one_off(i)), key=lambda i: str(i["description"] or "").lower()),
+            "asking_as": basis}
 
 
 # ---------------- request state changes (FF-11-R008) ----------------
@@ -594,6 +598,14 @@ async def _owners_to_tell(db, horse: Dict[str, Any], exclude: List[Any]) -> List
                                                                    exclude=exclude)]
 
 
+def _requester_link(person: Dict[str, Any], basis: str, horse_id: str) -> str:
+    """A page the requester can open. The owner horse page admits a rider only for a horse they own or guard, so a
+    rider who asks as a lessee opens the horse's entry on the rider dashboard, which lists each horse they lease."""
+    if basis == LESSEE and str(person.get("role") or "").strip().lower() == "rider":
+        return f"/dashboard/rider#leased-horse-{horse_id}"
+    return f"/owner/horses/{horse_id}"
+
+
 async def notify(db, row: Dict[str, Any], horse: Dict[str, Any], event: str, actor: Dict[str, Any]) -> int:
     """One in-app notice per current recipient and event: the requester's receipt while they still
     speak for the horse (a lessee, while their lease still grants care requests), barn management (not
@@ -616,8 +628,9 @@ async def notify(db, row: Dict[str, Any], horse: Dict[str, Any], event: str, act
         if row.get("requested_as") == LESSEE:   # the barn is told it is a lessee's request
             words["lessee"] = (row.get("requested_by") or {}).get("name") or "The lessee"
             b_title, b_summary = _BARN_LESSEE_EVENTS[event]
-        if requester in people and await standing(db, people[requester], horse, row["barn_id"]) is not None:
-            sends.append((requester, r_title, r_summary, f"/owner/horses/{row['horse_id']}"))
+        basis = await standing(db, people[requester], horse, row["barn_id"]) if requester in people else None
+        if basis is not None:
+            sends.append((requester, r_title, r_summary, _requester_link(people[requester], basis, row["horse_id"])))
         if row.get("requested_as") == LESSEE:
             o_title, o_summary = _OWNER_EVENTS[event]
             # The people it was relayed to, while they still are the horse's owner side.

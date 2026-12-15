@@ -23,7 +23,7 @@ from core import limited_trial
 from core.permissions import require, require_capability
 from core.provider_access import grant_horse_filter, is_provider_user, provider_grants, provider_horse_view
 from core.horse_scope import NOT_MERGED, account_horse_read_filter, horse_read_filter
-from core import audit, barn_scope, hlc_features, horse_sharing
+from core import audit, barn_scope, hlc_features, horse_photo, horse_sharing
 from core.horse_ledger_grants import decides_as_owner
 from core.leasee_grants import is_owner_of, may_write_as_owner, refuse_a_minor, refuse_naming_a_minor, require_owner_write
 from core.tenancy import barn_filter, stamp_barn
@@ -139,7 +139,6 @@ class HorseTransferIn(BaseModel):
     transfer_status: Optional[str] = "pending"
 
 
-_HORSE_MANAGER_ROLES = frozenset({"admin", "barn_owner", "barn_manager"})
 TURNOUT_SCHEDULES = ("day", "night")
 _HORSE_EDIT_FIELDS = frozenset({
     "name", "barn_name", "breed", "age", "color", "height_hands", "discipline", "stall", "photo_url",
@@ -236,9 +235,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
 
     def _refuse_merged(horse: Dict[str, Any]) -> None:
         """FF-06-R005: a profile merged into another keeps its record as it was; nothing edits it afterwards."""
-        if horse.get("lifecycle_state") == "merged":
-            raise HTTPException(409, {"code": "horse_merged",
-                                      "message": "This profile was merged into another horse. Edit that horse instead."})
+        from core import horse_profile_writes   # the same refusal require_profile_edit gives, kept in one place
+        horse_profile_writes.refuse_merged_profile(horse)
 
     async def _refuse_unwritten(scope: Dict[str, Any], session=None) -> None:
         """A write that matched no horse: the real reason, read again (lead, 3 Nov, from #1034)."""
@@ -340,11 +338,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if is_provider_user(user):
             grants = await provider_grants(db, user)
             rows = await list_collection("horses", {**grant_horse_filter(grants), **live})
-            return [provider_horse_view(h, grants) for h in rows]  # FD-27 redactions, no barn access lists
+            return [provider_horse_view(h, grants) for h in await horse_photo.apply_list(db, user, rows)]  # FD-27 redactions, no barn access lists
         # Read scope is the request's active barn (core.account_route_context.active_read_account: a named account
         # that is not it answers 404); writes remain legacy-scoped.
         rows = await list_collection("horses", await account_horse_read_filter(db, user, account_id=account_id, extra=dict(live)))
-        return await _for_reader(user, rows)
+        return await _for_reader(user, await horse_photo.apply_list(db, user, rows))
 
     def _identity_stays_out(existing: Dict[str, Any], updates: Dict[str, Any]) -> Dict[str, Any]:
         """Founder C83, C84: with the switch on, a changed identity value goes through the owner's edit or a change
@@ -445,12 +443,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             h = await db.horses.find_one(grant_horse_filter(grants, horse_id), {"_id": 0})
             if not h:
                 raise HTTPException(404, "Horse not found")
-            return provider_horse_view(h, grants)  # FD-27 redactions, no barn access lists
+            return provider_horse_view(await horse_photo.apply_single(db, user, h), grants)  # FD-27 redactions, no barn access lists
         # Scope is the request's active barn (core.account_route_context.active_read_account: a named account that is not it answers 404).
         h = await db.horses.find_one(await account_horse_read_filter(db, user, account_id=account_id, extra={"id": horse_id}), {"_id": 0})
         if not h:
             raise HTTPException(404, "Horse not found")
-        return (await _for_reader(user, [h]))[0]
+        return (await _for_reader(user, [await horse_photo.apply_single(db, user, h)]))[0]
 
     @router.patch("/horses/{horse_id}")
     async def update_horse(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user), _active=Depends(enforce_active_facility)):
@@ -464,14 +462,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # themselves a horse's owner. Now: the barn's managers, a trainer, or the
         # horse's own owner; a named set of descriptive fields; assignments for
         # managers only; ownership only through the transfer flow.
-        role = user.get("role")
-        is_manager = role in _HORSE_MANAGER_ROLES
-        if not (is_manager or role == "trainer"):   # a co-owner stands as an owner (founder C91); a minor's guardian for them (C104)
-            await require_owner_write(db, user, existing, "Only barn management, a trainer or the horse's owner can edit this horse")
-        _refuse_merged(existing)
-        allowed = _HORSE_EDIT_FIELDS | (_HORSE_MANAGER_FIELDS if is_manager else frozenset())
-        # FF-06-R010: request_id and base travel with the edit; they are not fields of the horse.
+        # Who may edit, and never a merged profile: one function, so another write to the profile can ask it (FU-HLC-01).
         from core import horse_profile_writes
+        await horse_profile_writes.require_profile_edit(db, user, existing)
+        allowed = _HORSE_EDIT_FIELDS | (_HORSE_MANAGER_FIELDS if horse_profile_writes.edits_as_manager(user) else frozenset())
+        # FF-06-R010: request_id and base travel with the edit; they are not fields of the horse.
         fields, request_id, base = horse_profile_writes.split_body(body)
         # Phase 4B-1 behaviour kept: barn_id and id are dropped silently, never written.
         updates = {k: v for k, v in fields.items() if k not in ("barn_id", "id")}
