@@ -3,7 +3,7 @@
 // PRIVACY_VERSION); a test pins the two files to the same values, so a new
 // version of either document is one change here and one there.
 export const TERMS_VERSION = "2026-09-14";
-export const PRIVACY_VERSION = "2026-09-14";
+export const PRIVACY_VERSION = "2026-12-15";
 
 // Draft status: the text is engineering's draft pending legal review. Both
 // pages say so on screen until the founder records legal approval and
