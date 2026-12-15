@@ -122,3 +122,11 @@ test("a custom plan is asked for at the support address", async () => {
   fireEvent.click(await screen.findByTestId("signup-tier-enterprise"));
   await waitFor(() => expect(screen.getByTestId("signup-contact-sales").getAttribute("href")).toMatch(/^mailto:support@equine-sync\.com\?/));
 });
+
+test("the path someone chose is named once, with one way to change it", () => {
+  open("/signup?profile_type=farrier&role=service_provider");
+  expect(screen.getByTestId("signup-enrollment-context")).toHaveTextContent("You're signing up as");
+  expect(screen.getByTestId("signup-enrollment-context")).toHaveTextContent("Farrier");
+  expect(screen.getByTestId("signup-change-enrollment")).toHaveAttribute("href", "/enroll");
+  expect(screen.queryByTestId("signup-role-grid")).toBeNull();
+});

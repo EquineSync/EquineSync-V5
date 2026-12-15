@@ -52,6 +52,11 @@ export default function ProviderInvoices() {
   // #1618: the plan links show only once the center has said which capabilities are locked (a failed read keeps the
   // locked wording, but sends no one who may hold the plan to choose it).
   const [centerRead, setCenterRead] = useState(false);
+  // FF-46-R010: what the center says about visits, which a rework remedy is recorded with: whether the plan has them
+  // (client_notes) and which horses are shared now (null: not known; the center lists at most 500). Taken from the
+  // center's own answer, whatever the other reads do: without the capability the visit list is never asked for, since
+  // each refusal writes a denied audit row.
+  const [visitAccess, setVisitAccess] = useState({ reading: true });
   const [brandingForm, setBrandingForm] = useState({ business_name: "", tagline: "", footer: "" });
   const [logoUrl, setLogoUrl] = useState(null);
   const [logoBusy, setLogoBusy] = useState(false);
@@ -66,7 +71,7 @@ export default function ProviderInvoices() {
     emptyForm: { invoice: { horse_id: "", due_date: "", notes: "", discount: "", tax_rate: "" }, lines: [emptyLine()], payee: "", branding: { business_name: "", tagline: "", footer: "" }, recurring: { horse_id: "", description: "", amount: "", cadence: "monthly", day_of_month: "1", weekday: "monday", start_date: "", due_days: "14" }, actionFor: null, actionReason: "", refundCents: "", logoAttachment: null },
     setForm: value => { setForm(value.invoice); setLines(value.lines); setPayee(value.payee); setBrandingForm(value.branding); setRecForm(value.recurring); setActionFor(value.actionFor); setActionReason(value.actionReason); setRefundCents(value.refundCents); setLogoAttachment(value.logoAttachment); },
     label: "Provider invoicing", retainOnSuccess: () => true, onRestore: () => { restored.current = true; setChoiceRequired(false); },
-    onLock: () => { setHorses([]); setInvoices([]); setPayeeOptions(null); setLogoUrl(null); setRecurring([]); setCenterRead(false); }, onSuccess: (result,action) => {if(action==="confirm_logo")setLogoAttachment(null);return load(false);} });
+    onLock: () => { setHorses([]); setInvoices([]); setPayeeOptions(null); setLogoUrl(null); setRecurring([]); setCenterRead(false); setVisitAccess((was) => ({ ...was, horseIds: null })); }, onSuccess: (result,action) => {if(action==="confirm_logo")setLogoAttachment(null);return load(false);} });
   const { capture, requestConfig, setError: setRecoveryError } = editor;
   const privateFiles = usePrivateAttachments({ adapter: "provider_finance", subjectId: "provider-invoices", sourceVersion: "everyday-editor:v1" });
 
@@ -76,7 +81,15 @@ export default function ProviderInvoices() {
     setError(null);
     try {
       const [center, list, options] = await Promise.all([
-        api.get("/service-provider/operating-center", requestConfig),
+        api.get("/service-provider/operating-center", requestConfig).then((answer) => {
+          const listed = answer.data?.shared_horses || [];
+          if (current()) setVisitAccess({ reading: false, capability: answer.data?.entitlements?.capabilities?.client_notes,
+            horseIds: listed.length < 500 ? listed.map((horse) => horse.id) : null });
+          return answer;
+        }, (err) => {
+          if (current()) setVisitAccess((was) => ({ ...was, reading: false }));
+          throw err;
+        }),
         api.get("/service-provider/invoices", requestConfig),
         api.get("/service-provider/payee-options", requestConfig),
       ]);
@@ -528,7 +541,7 @@ export default function ProviderInvoices() {
         </div>
       )}
       </fieldset>
-      <ProviderDisputesSection disputes={disputes} invoices={invoices} />
+      <ProviderDisputesSection disputes={disputes} invoices={invoices} visitAccess={visitAccess} />
     </div>
     </ProviderCheckoutScope>
   );

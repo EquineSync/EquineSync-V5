@@ -8,19 +8,22 @@
  * Historical fee-tier authoring was retired by FD-2026-09-28-39.
  *
  * Strict guardrails:
- *   - READ-ONLY; legacy fee-tier assignments remain historical records.
+ *   - Read-only, except on KYC & payouts: "Read again from Stripe" and the hold on
+ *     new payments (KycPayoutHold), each shown only when the server says the reader
+ *     may use it. Legacy fee-tier assignments remain historical records.
  *   - support_admin gets 403 on both tabs (enforced at the API layer);
  *     this page also defensively hides itself for them via
  *     canSeeAdminSection("billing").
  *   - Approved palette only (Graphite / Slate / Frost / Lilac).
  *   - NO Phase 9 invoices. NO Stripe IDs.
  */
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Receipt, Activity, AlertTriangle, Landmark } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
 import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
+import KycPayoutHold from "./KycPayoutHold";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
@@ -509,13 +512,15 @@ function DunningTab() {
 }
 
 // ---------------------------------------------------------------------------
-// KYC & payouts (FD-2026-09-19-01). Read-only: the payout-eligibility roster
+// KYC & payouts (FD-2026-09-19-01): the payout-eligibility roster
 // from /admin/billing/kyc/accounts with each account's payout summary, and
 // the payouts Stripe reported for one account. The first-payout outcome is
 // the tripwire the decision names: a failed first payout, or an account
 // restricted for more than three business days after onboarding, means the
 // founder unsets STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED pending review.
 // ---------------------------------------------------------------------------
+const keyOf = (account) => (account ? `${account.kind}/${account.id}` : null);
+
 function money(cents, currency) {
   if (cents === null || cents === undefined) return "";
   return `${(cents / 100).toFixed(2)} ${(currency || "").toUpperCase()}`.trim();
@@ -526,29 +531,24 @@ function money(cents, currency) {
 // so: FINANCE_FEATURES=connect_resync is on and the reader may run the resync
 // (with IDENTITY_FEATURES=platform_role_matrix on, the founder alone; FF-42-R001
 // H3). Reads Stripe, never writes to it.
-function KycResync({ account, onStart, onDone }) {
-  const [reason, setReason] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState(null);
+// What it keeps ({reason, busy, notice, result}) is the page's: the form goes while the account is re-read, and a refusal that
+// arrives then must still be shown.
+function KycResync({ account, kept, onKept, onDone }) {
+  const { reason = "", busy = false, notice = null } = kept;
 
   const submit = async (event) => {
     event.preventDefault();
     if (busy || reason.trim().length < 3) return;
-    setBusy(true); setNotice(null); onStart();
+    onKept(account, { busy: true, notice: null, result: null });
     try {
       const r = await api.post(`/admin/billing/kyc/accounts/${account.kind}/${account.id}/resync`, { reason: reason.trim() });
-      setReason("");
       onDone(account, r.data.changed
         ? `Read from Stripe: ${r.data.previous_status} is now ${r.data.status}.`
         : `Read from Stripe: still ${r.data.status}. Nothing had changed.`);
     } catch (error) {
-      if (privilegedSessionCode(error) === "step_up_required") {
-        setNotice("Enter your authenticator code in the box that opened, then press Read again. Nothing was read yet.");
-      } else {
-        setNotice(adminErrorText(error, "Stripe could not be read. Nothing was changed."));
-      }
-    } finally {
-      setBusy(false);
+      onKept(account, { busy: false, notice: privilegedSessionCode(error) === "step_up_required"
+        ? "Enter your authenticator code in the box that opened, then press Read again. Nothing was read yet."
+        : adminErrorText(error, "Stripe could not be read. Nothing was changed.") });
     }
   };
 
@@ -561,7 +561,7 @@ function KycResync({ account, onStart, onDone }) {
         For an account whose Stripe update never arrived. It rewrites payout eligibility from what Stripe says now.
       </div>
       <div className="flex gap-2">
-        <input id="kyc-resync-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={2000}
+        <input id="kyc-resync-reason" value={reason} onChange={(e) => onKept(account, { reason: e.target.value })} maxLength={2000}
                placeholder="Why (kept in the billing log)" data-testid="admin-billing-kyc-resync-reason"
                className="flex-1 border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[13px]" />
         <button type="submit" disabled={busy || reason.trim().length < 3} data-testid="admin-billing-kyc-resync-submit"
@@ -574,16 +574,15 @@ function KycResync({ account, onStart, onDone }) {
   );
 }
 
-function KycPayoutsTab() {
+// `changes` counts, per account, the answers after which it has to be read again. The page keeps it with the holds, so
+// an answer to something sent before the tab was left and reopened still reaches the tab that is open now.
+function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, resyncs, onResync, changes, onChanged }) {
   const [roster, setRoster] = useState(null);
   const [err, setErr] = useState(null);
-  const [selected, setSelected] = useState(null);
-  const [detail, setDetail] = useState(null);
-  // One account's failed read is its own: it is shown in the account's place and the roster stays.
-  const [detailErr, setDetailErr] = useState(null);
-  // The open account's last "Read again from Stripe" result. It is the tab's, so it stays when the
-  // account's re-read fails, and it goes when another account is opened.
-  const [resyncResult, setResyncResult] = useState(null);
+  // The open account's last read, or its failure, each with the count of changes it was read at. One account's failed
+  // read is its own: it is shown in the account's place and the roster stays.
+  const [read, setRead] = useState(null);
+  const resync = resyncs[keyOf(selected)] || {};
   const [reloads, setReloads] = useState(0);
   const [detailReloads, setDetailReloads] = useState(0);
 
@@ -593,36 +592,32 @@ function KycPayoutsTab() {
       .then((r) => { if (current) { setRoster(r.data); setErr(null); } })
       .catch((e) => { if (current) setErr(adminReadError(e, "Could not load the KYC roster.")); });
     return () => { current = false; };
-  }, [reloads]);
+  }, [reloads, changes]);
 
+  const at = (selected && changes[keyOf(selected)]) || 0;
   useEffect(() => {
     if (!selected) return undefined;
-    let current = true;  // an answer for an account no longer open is dropped
+    let current = true;  // so is an account's
     api.get(`/admin/billing/kyc/accounts/${selected.kind}/${selected.id}`)
-      .then((r) => { if (current) { setDetail(r.data); setDetailErr(null); } })
-      // no older copy is showing here: open, Try again and a resync each drop it before the read.
-      // Any new path that re-reads the account must drop `detail` first too, or the old copy shows beside the error.
-      .catch((e) => { if (current) setDetailErr(adminReadError(e, "Could not load the account.")); });
+      .then((r) => { if (current) setRead({ at, detail: r.data }); })
+      .catch((e) => { if (current) setRead({ at, error: adminReadError(e, "Could not load the account.") }); });
     return () => { current = false; };
-  }, [selected, detailReloads]);
+  }, [selected, detailReloads, at]);
+  // A copy read before the latest change is not shown, not even until the next read answers.
+  const shown = read && read.at === at ? read : null;
+  const detail = shown?.detail || null;
+  const detailErr = shown?.error || null;
 
-  // never show one account, its failure or its result while the next one loads
-  // The account open now, for answers that arrive after the click that opened another one.
-  const openKey = useRef(null);
-  const keyOf = (account) => (account ? `${account.kind}/${account.id}` : null);
-  const open = (account) => {
-    openKey.current = keyOf(account);
-    setDetail(null); setDetailErr(null); setResyncResult(null); setSelected(account);
-  };
+  // never show one account, or its failure, while the next one loads
+  const open = (account) => { setRead(null); onSelect(account); };
   const readRosterAgain = () => { setErr(null); setReloads((n) => n + 1); };
-  const readAccountAgain = () => { setDetailErr(null); setDetailReloads((n) => n + 1); };
-  // A resync answer re-reads the roster. It is shown, and its account re-read, only while that account
-  // is still the one open; the old copy goes while it is read, so the result never sits beside it.
-  const resynced = (account, text) => {
-    setReloads((n) => n + 1);
-    if (keyOf(account) !== openKey.current) return;
-    setResyncResult(text); setDetail(null); setDetailReloads((n) => n + 1);
+  const readAccountAgain = () => { setRead(null); setDetailReloads((n) => n + 1); };
+  const resynced = (account, result) => {
+    onResync(account, { reason: "", busy: false, result });
+    onChanged(account);
   };
+  // a result already showing when a hold or lift is sent is about the account before it
+  const holdChanged = (account, patch) => { if (patch.busy) onResync(account, { result: null }); onHold(account, patch); };
 
   const rosterFailed = err && (
     <div className="text-[13px] mb-3">
@@ -683,8 +678,13 @@ function KycPayoutsTab() {
           </table>
         </div>
       </div>
-      {selected && resyncResult && (
-        <div className="mb-3 text-[12.5px] text-equinesync-graphite/85" role="status" data-testid="admin-billing-kyc-resync-result">{resyncResult}</div>
+      {selected && resync.result && (
+        <div className="mb-3 text-[12.5px] text-equinesync-graphite/85" role="status" data-testid="admin-billing-kyc-resync-result">{resync.result}</div>
+      )}
+      {selected && (
+        <KycPayoutHold key={keyOf(selected)} account={selected} name={openName} detail={detail}
+                       failed={Boolean(detailErr)}
+                       entry={holds[keyOf(selected)]} onEntry={holdChanged} onAnswer={onHoldAnswer} />
       )}
       {selected && !detail && !detailErr && (
         <div className="text-[13px] text-equinesync-graphite/60" data-testid="admin-billing-kyc-detail-loading">Loading {openName}…</div>
@@ -712,8 +712,7 @@ function KycPayoutsTab() {
             </div>
             <button type="button" className="text-[12px] underline" onClick={() => open(null)}>Close</button>
           </div>
-          {detail.resync_enabled && <KycResync key={`${selected.kind}-${selected.id}`} account={selected}
-                                               onStart={() => setResyncResult(null)} onDone={resynced} />}
+          {detail.resync_enabled && <KycResync account={selected} kept={resync} onKept={onResync} onDone={resynced} />}
           <table className="w-full">
             <thead><tr><th className={th}>Payout</th><th className={th}>Status</th><th className={th}>Amount</th><th className={th}>Arrives</th><th className={th}>Destination</th><th className={th}>Failure</th></tr></thead>
             <tbody>
@@ -740,6 +739,33 @@ function KycPayoutsTab() {
 // Historical fee assignments remain evidence; active authoring is retired.
 export default function AdminBilling() {
   const [active, setActive] = useState("payments");
+  // What each account's hold panel keeps (KycPayoutHold). It is the page's, so an action whose answer was lost keeps
+  // its key while another account or tab is open.
+  const [holds, setHolds] = useState({});
+  // Each account's "Read again from Stripe": its form and its last result. It stays while the account is re-read or
+  // when that fails. It goes when the account or the tab is left, unless it is still running: that one's answer is kept
+  // for when the account is next opened, and no second one can be started over it.
+  const [resyncs, setResyncs] = useState({});
+  const onResync = useCallback((account, patch) => setResyncs((all) => (
+    { ...all, [keyOf(account)]: { ...all[keyOf(account)], ...patch } })), []);
+  const [changes, setChanges] = useState({});
+  const [selected, setSelected] = useState(null);
+  const onHold = useCallback((account, patch) => setHolds((all) => (
+    { ...all, [keyOf(account)]: { ...all[keyOf(account)], ...patch } })), []);
+  const onChanged = useCallback((account) => setChanges((all) => (
+    { ...all, [keyOf(account)]: (all[keyOf(account)] || 0) + 1 })), []);
+  const onHoldAnswer = useCallback((account, patch) => { onHold(account, patch); onChanged(account); }, [onHold, onChanged]);
+  // Leaving an account drops what was said about an action that is over; one still open keeps its words and its key.
+  const select = (account) => {
+    setResyncs((all) => (all[keyOf(selected)]?.busy ? all : { ...all, [keyOf(selected)]: undefined }));
+    setHolds((all) => {
+      const { [keyOf(selected)]: left, ...others } = all;
+      if (!left || left.busy || left.unknown) return all;
+      return left.key || left.reason || left.until
+        ? { ...others, [keyOf(selected)]: { ...left, said: null, standing: false, tied: false, badEnd: false } } : others;
+    });
+    setSelected(account);
+  };
   return (
     <div className="max-w-6xl mx-auto" data-testid="admin-billing-page">
       <div className="mb-6">
@@ -748,13 +774,14 @@ export default function AdminBilling() {
         </div>
         <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Billing control center</h1>
         <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
-          Read-only payments, webhook health, nonpayment notices and payout readiness. Historical provider fee tiers are retired; current payment quotes use the approved fee schedule.
+          Payments, webhook health, nonpayment notices and payout readiness, and holds on new payments to a payee. Historical provider fee tiers are retired; current payment quotes use the approved fee schedule.
         </p>
       </div>
-      <TabHeader active={active} onChange={setActive} />
+      <TabHeader active={active} onChange={(tab) => { if (tab !== active) { select(null); setActive(tab); } }} />
       {active === "payments" ? <PaymentsTab />
         : active === "events" ? <EventsTab />
-        : active === "kyc" ? <KycPayoutsTab />
+        : active === "kyc" ? <KycPayoutsTab selected={selected} onSelect={select} holds={holds} onHold={onHold}
+                                             onHoldAnswer={onHoldAnswer} resyncs={resyncs} onResync={onResync} changes={changes} onChanged={onChanged} />
         : <DunningTab />}
     </div>
   );

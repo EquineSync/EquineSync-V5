@@ -1004,7 +1004,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             asyncio.create_task(_docusign_signed_copy_retry_loop())
 
         # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders, saved report settings or a Gmail
-        # connection that a deletion could not remove is finished on the next hourly pass.
+        # connection that a deletion could not remove is finished on the next hourly pass, and so is an interest in a
+        # barn's opening linked to the person meanwhile.
         async def _deletion_removal_retry_loop():
             await asyncio.sleep(11 * 60)
             while True:
@@ -1012,7 +1013,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     from core.account_lifecycle import finish_removals_of_deleted_accounts
                     removal_counts = await finish_removals_of_deleted_accounts(db)
                     if (removal_counts.get("removed") or removal_counts.get("gmail_revoked")
-                            or removal_counts.get("credentials_closed")):
+                            or removal_counts.get("credentials_closed") or removal_counts.get("interests_cleared")):
                         logger.info("Deletion removal retry sweep: %s", removal_counts)
                     if removal_counts.get("failed"):
                         runtime_state.mark_job_failure("deletion_removal_retry")

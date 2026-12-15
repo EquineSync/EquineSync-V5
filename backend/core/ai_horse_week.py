@@ -139,6 +139,9 @@ async def sources(db, reader, horse_id):
                                                               barn_id=horse.get("barn_id"))
     from core import ownership_period   # FF-31-R009 (F5a-1, founder 3e-3): not the previous owner's billing or incident notes
     updates = await ownership_period.owner_updates_readable(db, updates, reader_ids=[reader["id"]])
+    from core import owner_update_publication as publication   # FF-11-R005, FF11-1: only updates published to them
+    proof: dict = {}
+    updates = [row for row in updates if await publication.reaches(db, row, [reader["id"]], proof)]
     for row in take(updates):
         rows.append({"id": "update:" + row["id"], "kind": "owner_update", "label": clean(f"Update {day(row.get('published_at'))}", 120),
                      "values": {"kind": clean(row.get("kind"), 50), "body": clean(row.get("body"), 1500), "published_at": row.get("published_at")},
@@ -188,6 +191,9 @@ async def sources(db, reader, horse_id):
 SPEC = Spec(
     kind="horse-week", feature=FEATURE, label="Your horse's week", actor=actor, sources=sources, subject=True,
     notice=NOTICE, sensitive_kinds=HEALTH_KINDS, reader_filtered=_minor_filter,
+    # FF-11-R005, FF11-1: a week built before updates were limited to the readers they were published to may hold
+    # another reader's update, so it is stale and the next ask rebuilds it.
+    source_rule="ff11-r005-published-audience",
     prompt=("Write a short, plain-language summary for the owner of how the horse's week went, from the separately "
             "identified records: shared training, published updates, vet visits, medications, injuries, wellness "
             "checks and documents. For any vet, provider, medication, injury or wellness record, restate only what "

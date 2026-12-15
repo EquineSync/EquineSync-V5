@@ -150,6 +150,10 @@ LEGAL_RECORD_COLLECTIONS: Dict[str, str] = {
     # core/provider_credentials.close_for_deleted_account stamps retention_from at deletion. A living account's rows
     # have no retention_from, so the $lte window never selects them.
     "provider_credentials": "retention_from",
+    # A platform reviewer's record of a payee's payout account (the register's legal class; the lead, 15 Dec 2026): a
+    # dated record of a check, like the licence checks above. billing_actions holds the same note as ``reason``,
+    # measured from created_at too, so both copies end together.
+    "provider_kyc_reviews": "created_at",
 }
 
 # Clinical records inside a soft-delete collection: collection -> (timestamp
