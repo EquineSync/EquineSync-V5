@@ -225,6 +225,12 @@
      logo's own "Sync" colour on light, #6E5A99 - 3.97:1 on lavender and more on
      the lighter grounds, which clears 3:1 for the large headline text it is used on. */
   .es-light .es-hero-accent { color: #6E5A99; }
+  /* The Logo's own tagline grey is 3.38:1 on lavender and its lavender focus ring
+     1.28:1, so on these pages both take Rich Charcoal. The tagline colour is an
+     inline style, hence !important. */
+  .es-light .es-tagline { color: #1E2128 !important; }
+  .es-light .es-logo:focus-visible,
+  .es-light .group\/logo:focus-visible { --tw-ring-color: #1E2128; }
 
   /* ============ Hero logo (components/landing/HeroLogo.jsx) ============
      One wave of light every 6s, as in the approved circuit pulse. The base

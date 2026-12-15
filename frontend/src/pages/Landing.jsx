@@ -528,7 +528,7 @@ export function PricingSection({ showHeading = true }) {
           <div
             className="inline-flex bg-white border border-equine-field rounded-full p-0.5"
             data-testid="landing-cycle-toggle"
-            role="tablist"
+            role="group"
             aria-label="Billing cycle"
           >
             {toggleCycles.map((c) => (
@@ -536,6 +536,7 @@ export function PricingSection({ showHeading = true }) {
                 key={c}
                 type="button"
                 onClick={() => setBillingCycle(c)}
+                aria-pressed={billingCycle === c}
                 data-testid={`landing-cycle-${c}`}
                 className={`px-4 py-2 text-sm font-medium rounded-full transition-colors ${
                   billingCycle === c

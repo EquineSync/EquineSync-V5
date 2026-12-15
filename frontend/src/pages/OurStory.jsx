@@ -38,7 +38,7 @@ export default function OurStory() {
                 <Photo jpg={winterJpg} webp={winterWebp} alt="Zoe with Valencia in winter, Valencia's bridle hung with show ribbons" />
               </div>
               <div className="aspect-square">
-                <Photo jpg={fenceJpg} webp={fenceWebp} alt="Zoe at a pasture fence beside a horse in a fly sheet" />
+                <Photo jpg={fenceJpg} webp={fenceWebp} alt="Zoe at a pasture fence with Rita, who is wearing a fly sheet" />
               </div>
             </div>
             <figcaption className="mt-3 text-sm">Zoe with Valencia, and at the pasture fence.</figcaption>
