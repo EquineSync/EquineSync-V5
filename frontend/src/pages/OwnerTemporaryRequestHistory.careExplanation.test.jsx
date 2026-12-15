@@ -32,7 +32,10 @@ beforeEach(() => {
   activeBarn.set("b1");
   mockUser = { id: "owner1", role: "horse_owner", barn_id: "b1", minor_status: "adult" };
   read = jest.fn().mockResolvedValue(response([care]));
-  api.get.mockImplementation((url, config) => url === "/owner/horses" ? Promise.resolve(response(horses)) : read(url, config));
+  api.get.mockImplementation((url, config) => {
+    if (url === "/owner/horses") return Promise.resolve(response(horses));
+    return url === "/temporary-requests/capabilities" ? Promise.resolve({ data: { available: true } }) : read(url, config);
+  });
 });
 afterEach(() => {
   for (const verb of ["post", "put", "patch", "delete"]) expect(api[verb]).not.toHaveBeenCalled();

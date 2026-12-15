@@ -74,6 +74,15 @@ def test_every_route_is_404_while_the_switch_is_off(client, isolated_app_databas
     assert client.get("/api/service-openings", headers=MGR()).status_code == 404
 
 
+def test_the_capabilities_read_answers_everyone_and_follows_the_switch(client, isolated_app_database, monkeypatch):
+    seed(isolated_app_database)
+    for names, on in (("", False), ("temporary_requests", False), ("temporary_requests,service_openings", True)):
+        monkeypatch.setenv("PROVIDER_FEATURES", names)
+        for who, role in ((MANAGER, "barn_manager"), (TRAINER, "trainer"), (OWNER, "horse_owner")):
+            r = client.get("/api/service-openings/capabilities", headers=headers(who, role))
+            assert (r.status_code, r.json()) == (200, {"available": on}), (names, role)
+
+
 @pytest.mark.parametrize("who,role,service,status", [
     (MANAGER, "barn_manager", "board", 201), (MANAGER, "barn_manager", "rehab", 201),
     (TRAINER, "trainer", "training", 201), (TRAINER, "trainer", "lesson", 201),

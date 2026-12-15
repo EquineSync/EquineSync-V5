@@ -37,7 +37,10 @@ beforeEach(() => {
   activeBarn.set("b1");
   sessionIdentity.set(mockUser);
   read = jest.fn().mockResolvedValue(reply([mine, other]));
-  api.get.mockImplementation((url, config) => url === "/owner/horses" ? Promise.resolve(reply(horses)) : read(url, config));
+  api.get.mockImplementation((url, config) => {
+    if (url === "/owner/horses") return Promise.resolve(reply(horses));
+    return url === "/temporary-requests/capabilities" ? Promise.resolve({ data: { available: true } }) : read(url, config);
+  });
   api.post.mockResolvedValue({ status: 200, data: withdrawn });
 });
 afterEach(() => { sessionIdentity.set(null); activeBarn.clear(); });

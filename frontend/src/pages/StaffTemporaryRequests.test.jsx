@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Horses from "./Horses";
 import { activeBarn, api } from "../lib/api";
+import { resetServiceRequestCapabilities } from "../lib/serviceRequestCapabilities";
 
 let mockUser;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
@@ -27,14 +28,19 @@ const page = () => <MemoryRouter><Horses /></MemoryRouter>;
 const panel = () => screen.findByRole("region", { name: "Temporary service requests" });
 const select = (region, id) => fireEvent.change(within(region).getByLabelText("Horse"), { target: { value: id } });
 const open = region => fireEvent.click(within(region).getByRole("button", { name: "View pending requests" }));
+const switchPath = "/temporary-requests/capabilities";
 let read;
+let switchRead;
 beforeEach(() => {
   jest.resetAllMocks();
+  resetServiceRequestCapabilities();
+  switchRead = jest.fn().mockResolvedValue({ data: { available: true } });
   activeBarn.set("b1");
   mockUser = { id: "staff1", role: "barn_manager", barn_id: "b1" };
   read = jest.fn().mockResolvedValue(reply([row]));
   api.get.mockImplementation((url, config) => {
     if (url === "/horses") return Promise.resolve({ data: horses.map(horse => ({ ...horse, barn_id: activeBarn.get() })) });
+    if (url === switchPath) return switchRead();
     if (url.endsWith("/temporary-requests")) return read(url, config);
     return Promise.resolve({ data: [] });
   });
@@ -42,6 +48,22 @@ beforeEach(() => {
 afterEach(() => {
   for (const verb of ["post", "put", "patch", "delete"]) expect(api[verb]).not.toHaveBeenCalled();
   activeBarn.clear();
+});
+
+test.each(["barn_manager", "trainer", "groom"].flatMap(role => [
+  [role, "switched off", () => Promise.resolve({ data: { available: false } })],
+  [role, "not there", () => Promise.reject({ response: { status: 404 } })],
+  [role, "not answering", () => Promise.reject(new Error("offline"))],
+]))("the horse directory shows %s nothing about temporary requests while the switch is %s", async (role, _state, answer) => {
+  mockUser.role = role;
+  switchRead.mockImplementation(answer);
+  render(page());
+  expect(await screen.findByText("Synthetic Fern")).toBeInTheDocument();
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(switchRead).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("region", { name: "Temporary service requests" })).toBeNull();
+  expect(screen.queryByText(/temporary (service )?requests?/i)).toBeNull();
+  expect(read).not.toHaveBeenCalled();
 });
 
 test.each(["barn_manager", "groom"])("%s explicitly reads one horse's pending service requests without decision controls", async role => {

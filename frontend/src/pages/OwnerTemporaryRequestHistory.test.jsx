@@ -2,6 +2,7 @@ import React from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { api } from "../lib/api";
+import { resetServiceRequestCapabilities } from "../lib/serviceRequestCapabilities";
 import OwnerHorses from "./OwnerHorses";
 
 let mockUser;
@@ -33,7 +34,9 @@ const row = {
 };
 const reply = items => ({ data: { items } });
 const history = id => "/horses/" + id + "/temporary-requests";
+const switchPath = "/temporary-requests/capabilities";
 let read;
+let switchRead;
 const page = () => <MemoryRouter><OwnerHorses /></MemoryRouter>;
 const region = () => screen.findByRole("region", { name: "Temporary request history" });
 const select = (panel, id) => fireEvent.change(within(panel).getByRole("combobox"), { target: { value: id } });
@@ -42,12 +45,41 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockBarn = "b1";
   mockUser = { id: "o1", role: "horse_owner", barn_id: mockBarn };
+  resetServiceRequestCapabilities();
+  switchRead = jest.fn().mockResolvedValue({ data: { available: true } });
   read = jest.fn().mockResolvedValue(reply([row]));
-  api.get.mockImplementation((url, config) => url === "/owner/horses"
-    ? Promise.resolve(reply(horses)) : read(url, config));
+  api.get.mockImplementation((url, config) => {
+    if (url === "/owner/horses") return Promise.resolve(reply(horses));
+    return url === switchPath ? switchRead() : read(url, config);
+  });
 });
 afterEach(() => {
   for (const method of ["post", "put", "patch", "delete"]) expect(api[method]).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["switched off", () => Promise.resolve({ data: { available: false } })],
+  ["not there", () => Promise.reject({ response: { status: 404 } })],
+  ["not answering", () => Promise.reject(new Error("offline"))],
+])("My Horses shows nothing about temporary requests while the switch is %s", async (_state, answer) => {
+  switchRead.mockImplementation(answer);
+  render(page());
+  expect(await screen.findByRole("link", { name: "Synthetic Fern" })).toBeInTheDocument();
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(switchRead).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("region", { name: "Temporary request history" })).toBeNull();
+  expect(screen.queryByText(/temporary requests?/i)).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+});
+
+test("a person who owns no horse on the list sees no history, and the switch is not asked about", async () => {
+  api.get.mockImplementation(url => (url === switchPath ? switchRead()
+    : Promise.resolve(reply([{ id: "ward", name: "Synthetic Ward", guarded: true }]))));
+  render(page());
+  expect(await screen.findByRole("link", { name: "Synthetic Ward" })).toBeInTheDocument();
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(switchRead).not.toHaveBeenCalled();
+  expect(screen.queryByText(/temporary requests?/i)).toBeNull();
 });
 
 test("choosing one owned horse reads it once and renders just its returned status and date ranges", async () => {

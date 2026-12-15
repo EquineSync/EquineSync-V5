@@ -29,6 +29,7 @@ import HorseDocumentsSection from "../../components/HorseDocumentsSection";
 import DocumentRemovalConfirm from "../../components/DocumentRemovalConfirm";
 import { removedToast } from "../../lib/documentRemoval";
 import { readFailure } from "../../lib/readFailure";
+import { useTemporaryRequestsAvailable } from "../../lib/serviceRequestCapabilities";
 import ReadProblem, { ReadRows } from "../../components/ReadProblem";
 import SignInAgain from "../../components/SignInAgain";
 import { CorrectionLabel } from "../../components/ClinicalCorrection";
@@ -42,6 +43,7 @@ function ProviderWorkspace() {
   const [error, setError] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
+  const temporaryRequests = useTemporaryRequestsAvailable();
 
   const scope=useOperationalContext(()=>{setData(null);setLastSyncedAt(null);setError(null);});
   const {capture,requestConfig}=scope;
@@ -151,7 +153,8 @@ function ProviderWorkspace() {
           <ProviderVisitsPointer />
           {/* FF-26-R001: every horse shared with this provider, by where it is now (nothing shows where the switch is off). */}
           <ProviderLocationRoster />
-          <ProviderTemporaryRequests key={lastSyncedAt?.getTime()} />
+          {/* FF-46-R005: approved requests naming this provider (nothing shows where the switch is off). */}
+          {temporaryRequests && <ProviderTemporaryRequests key={lastSyncedAt?.getTime()} />}
 
           <SectionEyebrow>Shared Context</SectionEyebrow>
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-10">

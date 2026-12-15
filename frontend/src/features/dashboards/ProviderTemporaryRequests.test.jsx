@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import ServiceProviderDashboard from "./ServiceProviderDashboard";
 import routes from "../../pages/__fixtures__/provider_visit_routes.json";
 import { activeBarn, api } from "../../lib/api";
+import { resetServiceRequestCapabilities } from "../../lib/serviceRequestCapabilities";
 
 jest.mock("../../lib/api", () => ({
   ...jest.requireActual("../../lib/api"), api: { get: jest.fn(), post: jest.fn(), delete: jest.fn() },
@@ -15,6 +16,7 @@ jest.mock("../../hooks/usePrivateAttachments", () => ({
 }));
 
 const path = "/service-provider/temporary-requests";
+const switchPath = "/temporary-requests/capabilities";
 const title = "Approved temporary requests";
 const request = {
   id: "synthetic-request", horse_id: "horse-1", horse_name: "Synthetic Juniper", kind: "service",
@@ -24,6 +26,7 @@ const request = {
 };
 let mockProvider;
 let read;
+let switchRead;
 const response = items => ({ data: { items } });
 const dashboard = () => <MemoryRouter><ServiceProviderDashboard /></MemoryRouter>;
 const panel = () => screen.findByRole("region", { name: title });
@@ -34,9 +37,12 @@ beforeEach(() => {
   jest.clearAllMocks();
   mockProvider = { id: "provider-1", role: "veterinarian", barn_id: "barn-1" };
   activeBarn.set("barn-1");
+  resetServiceRequestCapabilities();
+  switchRead = jest.fn().mockResolvedValue({ data: { available: true } });
   read = jest.fn().mockResolvedValue(response([request]));
   api.get.mockImplementation(async (url, config) => {
     if (url === path) return read(config);
+    if (url === switchPath) return switchRead();
     if (url === "/service-provider/operating-center") return {
       data: { ...routes.successor_center, provider: mockProvider, handovers_enabled: false,
         counts: {}, entitlements: { capabilities: {} }, shared_horses: [] },
@@ -45,6 +51,31 @@ beforeEach(() => {
   });
 });
 afterEach(() => activeBarn.clear());
+
+test.each([
+  ["switched off", () => Promise.resolve({ data: { available: false } })],
+  ["not there", () => refusal(404)],
+  ["not answering", () => Promise.reject(new Error("Disconnected"))],
+])("the dashboard shows nothing about temporary requests while the switch is %s", async (_state, answer) => {
+  switchRead.mockImplementation(answer);
+  render(dashboard());
+  expect(await screen.findByText("Shared Context")).toBeInTheDocument();
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(switchRead).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("region", { name: title })).toBeNull();
+  expect(screen.queryByText(/temporary requests?/i)).toBeNull();
+  expect(read).not.toHaveBeenCalled();
+});
+
+test("a feature switched off after the page loaded takes its panel away on the next read", async () => {
+  render(dashboard());
+  const region = await panel();
+  await within(region).findByText(request.approved_arrangement);
+  read.mockImplementationOnce(() => refusal(404));
+  await act(async () => refresh(region));
+  expect(screen.queryByRole("region", { name: title })).toBeNull();
+  expect(screen.queryByText(/temporary requests?/i)).toBeNull();
+});
 
 test("the dashboard reads the provider projection and shows approved terms", async () => {
   read.mockResolvedValue(response([{ ...request, documents: [{ title: "Synthetic private document" }],

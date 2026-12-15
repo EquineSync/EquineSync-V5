@@ -8,6 +8,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import Sidebar, { NAV_START_OPEN, NAV_ONE_AT_A_TIME, NAV_SUBMENU_TONE, navStorageKey, toggleSection } from "./Sidebar";
 import { getRoleNavigation } from "../lib/roleNavigation";
+import { resetServiceRequestCapabilities } from "../lib/serviceRequestCapabilities";
 import { api } from "../lib/api";
 
 let mockActor;
@@ -16,7 +17,7 @@ jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get
 jest.mock("./ProfileMenu", () => () => <button>Profile</button>);
 jest.mock("./Logo", () => ({ Logo: () => <span>EquineSync</span> }));
 
-beforeEach(() => { api.get.mockResolvedValue({ data: [] }); window.localStorage.clear(); });
+beforeEach(() => { api.get.mockReset(); api.get.mockResolvedValue({ data: [] }); resetServiceRequestCapabilities(); window.localStorage.clear(); });
 
 const ACTORS = {
   admin: { role: "admin" }, barn_owner: { role: "barn_owner" }, barn_manager: { role: "barn_manager" },
@@ -55,6 +56,54 @@ test.each(Object.keys(ACTORS))("%s keeps exactly its menu: every link is there, 
     expect(hrefs(within(panel).getAllByRole("link"))).toEqual(section.items.map((item) => item.to).sort());
   }
 });
+
+// FF-46-R003/R004: Service openings is in four menus, and only where the server says it is switched on.
+const OPENINGS = "/operations/service-openings";
+const OPENINGS_SWITCH = "/service-openings/capabilities";
+const openingsAsked = () => api.get.mock.calls.filter(([url]) => url === OPENINGS_SWITCH).length;
+const answerOpenings = (answer) => api.get.mockImplementation((url) => (url === OPENINGS_SWITCH ? answer() : Promise.resolve({ data: [] })));
+const settled = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+const MENUS_WITH_OPENINGS = ["admin", "barn_manager", "trainer", "barn_owner"];
+
+test.each(MENUS_WITH_OPENINGS.flatMap((name) => [
+  [name, "switched off", () => Promise.resolve({ data: { available: false } })],
+  [name, "not there", () => Promise.reject({ response: { status: 404 } })],
+  [name, "not answering", () => Promise.reject(new Error("offline"))],
+]))("%s is not offered Service openings while the switch is %s", async (name, _state, answer) => {
+  mockActor = actor(name);
+  answerOpenings(answer);
+  draw();
+  await waitFor(() => expect(openingsAsked()).toBe(1));
+  await settled();
+  for (const header of screen.queryAllByRole("button", { expanded: false })) await userEvent.click(header);
+  expect(screen.getAllByRole("link").length).toBeGreaterThan(5);
+  expect(screen.queryByRole("link", { name: "Service openings" })).not.toBeInTheDocument();
+  expect(hrefs(screen.getAllByRole("link", { hidden: true }))).not.toContain(OPENINGS);
+  // The search box reads this list as it stands (AppShell.jsx), so the item may not be in it.
+  expect(getRoleNavigation(mockActor).flatMap((section) => section.items.map((item) => item.to))).not.toContain(OPENINGS);
+});
+
+test.each([["admin", "Inventory"], ["barn_manager", "Inventory"], ["trainer", "Facility"], ["barn_owner", "Inventory"]])(
+  "with the switch on, %s is offered Service openings once, after %s", async (name, before) => {
+    mockActor = actor(name);
+    answerOpenings(() => Promise.resolve({ data: { available: true } }));
+    draw();
+    await waitFor(() => expect(hrefs(screen.getAllByRole("link", { hidden: true }))).toContain(OPENINGS));
+    for (const header of screen.queryAllByRole("button", { expanded: false })) await userEvent.click(header);
+    const names = screen.getAllByRole("link").map((link) => link.textContent.trim());
+    expect(names.filter((label) => label === "Service openings")).toHaveLength(1);
+    expect(names[names.indexOf("Service openings") - 1]).toBe(before);
+  });
+
+test.each(["groom", "horse_owner", "rider", "parent", "veterinarian"])(
+  "with the switch on, %s is not offered Service openings, and it is not asked about", async (name) => {
+    mockActor = actor(name);
+    answerOpenings(() => Promise.resolve({ data: { available: true } }));
+    draw();
+    await settled();
+    expect(openingsAsked()).toBe(0);
+    expect(hrefs(screen.getAllByRole("link", { hidden: true }))).not.toContain(OPENINGS);
+  });
 
 test("a header shows and hides its options together with aria-expanded", async () => {
   mockActor = actor("barn_manager");

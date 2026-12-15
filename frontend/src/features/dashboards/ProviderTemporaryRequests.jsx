@@ -32,14 +32,16 @@ export default function ProviderTemporaryRequests() {
         }
         setResult({ state: "ready", rows: data.items });
       } catch (error) {
-        if (pending && current()) setResult({ state: readFailure(error) });
+        if (!pending || !current()) return;
+        // This read names no horse, so a 404 has one meaning: the feature is off, and then nothing shows.
+        setResult({ state: error?.response?.status === 404 ? "off" : readFailure(error) });
       }
     }
     read();
     return () => { pending = false; };
   }, [capture, requestConfig, refreshCount]);
 
-  if (locked) return null;
+  if (locked || result.state === "off") return null;
   return (
     <section aria-labelledby="provider-temporary-requests-title" className="mb-8">
       <Card hover={false}>
