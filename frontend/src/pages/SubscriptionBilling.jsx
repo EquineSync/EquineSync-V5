@@ -58,7 +58,7 @@ import {
   STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, PLAN_BUYER_GONE_NOTE, SUPPORT_EMAIL, NO_PLAN_NAME, FREE_PLAN_NAME, NO_PLAN_YET,
   SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
   isPlanCheckoutable, checkoutableCycles, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
-  CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
+  CONTACT_SALES_MAILTO, CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
 } from "../lib/subscriptionBilling";
 
 // Gate 7: manual/free access tiers never go through Stripe. Mirrors the
@@ -1241,7 +1241,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
 
   const handleClick = () => {
     if (contactSales) {
-      window.location.assign("mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry");
+      window.location.assign(CONTACT_SALES_MAILTO);
       return;
     }
     if (!checkoutable) return; // safety — CTA is disabled in this state
