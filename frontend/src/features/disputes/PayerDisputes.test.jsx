@@ -653,3 +653,183 @@ test("two presses before the screen updates send the step once", async () => {
   expect(api.post).toHaveBeenCalledTimes(1);
   await act(async () => { pending.resolve(answered({ status: "submitted" })); });
 });
+
+// ---- remedies on a service complaint (FF-46-R010), as whoever raised it ----
+
+describe("remedies, as whoever raised the complaint", () => {
+  // As core/dispute_cases stores them: offer_remedy, decide_remedy, fulfil_remedy, confirm_remedy.
+  const APOLOGY = { id: "rmd_a", kind: "apology", detail: "I am sorry about the nail", state: "offered", offered_by: "prov-1", offered_at: "2026-12-02T10:00:00Z" };
+  const REWORK = { ...APOLOGY, id: "rmd_w", kind: "rework", detail: "I will come back to re-shoe" };
+  const CREDIT = { ...APOLOGY, id: "rmd_c", kind: "financial_correction", method: "credit", amount: 10, detail: "For the lost shoe" };
+  const accepted = (remedy) => ({ ...remedy, state: "accepted", decided_at: "2026-12-03T10:00:00Z" });
+  const recorded = (remedy, at = "2026-12-04T10:00:00Z", over = {}) => ({ ...accepted(remedy), state: "awaiting_confirmation",
+    fulfilled_by: "prov-1", fulfilled_at: at, note: "Credit on the next invoice", links: [], ...over });
+  const complaintRow = (remedies, over = {}) => caseRow({ kind: "service_complaint", status: "under_review", version: 5, lines: [],
+    disputed_amount: 0, protective_hold: false, horse_id: "h1", summary: "The shoe came loose", remedies, ...over });
+  const at = (name) => screen.getByTestId(`dispute-remedy-${name}`);
+  const gone = (name) => expect(screen.queryByTestId(`dispute-remedy-${name}`)).toBeNull();
+  const notice = () => screen.getByTestId("dispute-notice-dsp-1");
+  const sends = (path, body) => waitFor(() => expect(api.post).toHaveBeenLastCalledWith(`/disputes/dsp-1/${path}`, body, mockConfig));
+
+  test("each remedy shows what it is, where it stands and what was said", async () => {
+    const round = { fulfilled_by: "prov-1", fulfilled_at: "2026-12-04T10:00:00Z", note: "Credit on the next invoice", rejected_at: "2026-12-05T10:00:00Z", reason: "No credit shows" };
+    await openCase(complaintRow([
+      { ...APOLOGY, state: "done", decided_at: "2026-12-03T10:00:00Z" },
+      { ...REWORK, state: "declined", decided_at: "2026-12-03T10:00:00Z", reason: "I found another farrier" },
+      { ...recorded(CREDIT), state: "accepted", history: [round] },
+    ]));
+    expect(at("rmd_a")).toHaveTextContent("Apology: Accepted");
+    expect(at("rmd_a")).toHaveTextContent("I am sorry about the nail");
+    expect(at("rmd_w")).toHaveTextContent("Rework: Declined");
+    expect(at("rmd_w")).toHaveTextContent("Why it was declined: I found another farrier");
+    expect(at("rmd_c")).toHaveTextContent("Credit · $10.00: Accepted, not recorded as done yet");
+    expect(at("rmd_c")).toHaveTextContent("An earlier record (Credit on the next invoice) was said not done: No credit shows");
+    expect(at("rmd_c")).not.toHaveTextContent("What was done");   // the note still on it belongs to the round they refused
+  });
+
+  test("accept asks once more, then sends the decision; nothing is sent by the first press", async () => {
+    api.post.mockResolvedValueOnce({ data: complaintRow([accepted(REWORK)], { version: 6 }) });
+    await openCase(complaintRow([REWORK]));
+    fireEvent.click(at("accept-rmd_w"));
+    expect(at("accept-rmd_w-ask")).toHaveTextContent("Accept this remedy? The provider then owes it to you.");
+    expect(api.post).not.toHaveBeenCalled();
+    fireEvent.click(at("accept-rmd_w-confirm"));
+    await sends("remedies/rmd_w/decision", { decision: "accept" });
+    await waitFor(() => expect(notice()).toHaveTextContent("Accepted."));
+    expect(at("rmd_w")).toHaveTextContent("Rework: Accepted, not recorded as done yet");
+    gone("accept-rmd_w");
+  });
+
+  test("an apology is settled by accepting it, and the question says so", async () => {
+    await openCase(complaintRow([APOLOGY]));
+    fireEvent.click(at("accept-rmd_a"));
+    expect(at("accept-rmd_a-ask")).toHaveTextContent("Accept this apology? That settles this remedy.");
+  });
+
+  test.each([["blank", "", null], ["with a reason", "Not sincere", "Not sincere"]])("decline, %s", async (_, typed, reason) => {
+    api.post.mockResolvedValueOnce({ data: complaintRow([{ ...APOLOGY, state: "declined", reason }], { version: 6 }) });
+    await openCase(complaintRow([APOLOGY]));
+    fireEvent.click(at("decline-open-rmd_a"));
+    fireEvent.change(at("decline-rmd_a-text"), { target: { value: typed } });
+    fireEvent.click(at("decline-rmd_a-send"));
+    await sends("remedies/rmd_a/decision", { decision: "decline", reason });
+    await waitFor(() => expect(notice()).toHaveTextContent("Declined."));
+  });
+
+  test("confirm names the record shown, so the server can refuse one replaced since", async () => {
+    const REPLACED = "A newer record of this remedy replaced the one you read; nothing was confirmed.";
+    const newer = recorded(CREDIT, "2026-12-06T10:00:00Z", { note: "Credit applied today" });
+    api.post.mockRejectedValueOnce(refused(409, REPLACED));
+    caseAnswer = () => Promise.resolve({ data: complaintRow([newer], { version: 7 }) });
+    await openCase(complaintRow([recorded(CREDIT)]));
+    expect(at("rmd_c")).toHaveTextContent("What was done: Credit on the next invoice");
+    fireEvent.click(at("confirm-rmd_c"));
+    fireEvent.click(at("confirm-rmd_c-confirm"));
+    await sends("remedies/rmd_c/confirm", { confirmed: true, fulfilled_at: "2026-12-04T10:00:00Z" });
+    await waitFor(() => expect(notice().textContent).toBe(`${REPLACED} The case was read again; this is where it stands now.`));
+    expect(at("rmd_c")).toHaveTextContent("What was done: Credit applied today");
+    api.post.mockResolvedValueOnce({ data: complaintRow([{ ...newer, state: "fulfilled" }], { version: 8 }) });
+    fireEvent.click(at("confirm-rmd_c"));
+    fireEvent.click(at("confirm-rmd_c-confirm"));
+    await sends("remedies/rmd_c/confirm", { confirmed: true, fulfilled_at: "2026-12-06T10:00:00Z" });
+    await waitFor(() => expect(notice()).toHaveTextContent("Confirmed."));
+  });
+
+  test("it was not done: the reason and the record read are sent, and it goes back to the provider", async () => {
+    api.post.mockResolvedValueOnce({ data: complaintRow([accepted(CREDIT)], { version: 6 }) });
+    await openCase(complaintRow([recorded(CREDIT)]));
+    fireEvent.click(at("undone-open-rmd_c"));
+    expect(at("undone-rmd_c-send")).toBeDisabled();   // the server needs to know what was not done
+    fireEvent.change(at("undone-rmd_c-text"), { target: { value: "No credit shows" } });
+    fireEvent.click(at("undone-rmd_c-send"));
+    await sends("remedies/rmd_c/confirm", { confirmed: false, reason: "No credit shows", fulfilled_at: "2026-12-04T10:00:00Z" });
+    await waitFor(() => expect(notice()).toHaveTextContent("Recorded. The remedy goes back to the provider."));
+  });
+
+  test.each([["accepted", accepted(REWORK)], ["awaiting_confirmation", recorded(REWORK)]])(
+    "release an owed remedy read as %s: a reason is needed, and the state read is sent", async (state, remedy) => {
+      api.post.mockResolvedValueOnce({ data: complaintRow([{ ...remedy, state: "released", reason: "The farrier retired" }], { version: 6 }) });
+      await openCase(complaintRow([remedy]));
+      fireEvent.click(at("release-open-rmd_w"));
+      expect(at("release-rmd_w-send")).toBeDisabled();
+      fireEvent.change(at("release-rmd_w-text"), { target: { value: "The farrier retired" } });
+      fireEvent.click(at("release-rmd_w-send"));
+      await sends("remedies/rmd_w/decision", { decision: "release", reason: "The farrier retired", state });
+      await waitFor(() => expect(notice()).toHaveTextContent("Released. The provider no longer owes it."));
+      expect(at("rmd_w")).toHaveTextContent("Why it was released: The farrier retired");
+    });
+
+  test("a step is offered only for the state it applies to", async () => {
+    await openCase(complaintRow([APOLOGY, accepted(REWORK), recorded(CREDIT)]));
+    for (const name of ["accept-rmd_a", "decline-open-rmd_a", "release-open-rmd_w", "confirm-rmd_c", "undone-open-rmd_c", "release-open-rmd_c"]) expect(at(name)).toBeEnabled();
+    for (const name of ["release-open-rmd_a", "confirm-rmd_a", "accept-rmd_w", "confirm-rmd_w", "undone-open-rmd_w", "accept-rmd_c"]) gone(name);
+    expect(within(at("steps-rmd_w")).getByRole("button", { name: "Release it" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Credit · $10.00" })).toBe(at("steps-rmd_c"));
+  });
+
+  test("close is not offered while a remedy is open, and the case says what it waits for", async () => {
+    await openCase(complaintRow([APOLOGY]));
+    expect(screen.getByTestId("dispute-close-wait-dsp-1")).toHaveTextContent("once every offered remedy is accepted or declined and nothing accepted is still owed");
+    expect(screen.queryByTestId("dispute-close-dsp-1")).toBeNull();
+  });
+
+  test.each([
+    ["once every remedy is settled", "under_review", [{ ...APOLOGY, state: "done" }], "Close this complaint? It closes the case as resolved."],
+    ["before any remedy was offered", "received", undefined, "No remedy has been offered yet. Close this complaint as resolved?"],
+  ])("close, %s", async (_, status, remedies, question) => {
+    api.post.mockResolvedValueOnce({ data: complaintRow(remedies, { status: "resolved", version: 6, closed_at: "2026-12-06T10:00:00Z" }) });
+    await openCase(complaintRow(remedies, { status }));
+    fireEvent.click(screen.getByTestId("dispute-close-dsp-1"));
+    expect(screen.getByTestId("dispute-close-dsp-1-ask")).toHaveTextContent(question);
+    fireEvent.click(screen.getByTestId("dispute-close-dsp-1-confirm"));
+    await sends("close", undefined);
+    await waitFor(() => expect(notice()).toHaveTextContent("Closed. The complaint is resolved."));
+    expect(screen.queryByTestId("dispute-close-dsp-1")).toBeNull();
+  });
+
+  test("while the provider's question is unanswered no remedy step or close is offered, and the case says why", async () => {
+    await openCase(complaintRow([APOLOGY], { status: "awaiting_information", information_requests: [{ question: "Which hoof?", answer: null }] }));
+    expect(screen.getByTestId("dispute-remedies-wait-dsp-1")).toHaveTextContent("Answer the provider's question first.");
+    gone("accept-rmd_a");
+    expect(screen.queryByTestId("dispute-close-dsp-1")).toBeNull();
+  });
+
+  test("a refund remedy can't be recorded on these screens: whoever raised it is told before accepting, and can release it", async () => {
+    const refund = { ...CREDIT, id: "rmd_r", method: "refund", amount: 20 };
+    await openCase(complaintRow([refund, accepted({ ...refund, id: "rmd_s" })]));
+    expect(at("unrecorded-rmd_r")).toHaveTextContent("A refund can't be recorded on these screens yet");
+    expect(at("unrecorded-rmd_r")).toHaveTextContent("If you accept it, you can only release it here.");
+    expect(at("unrecorded-rmd_s")).toHaveTextContent("You can release it.");
+    expect(at("release-open-rmd_s")).toBeEnabled();
+  });
+
+  test("withdrawing says the open remedies end", async () => {
+    await openCase(complaintRow([accepted(REWORK)]));
+    fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-1"));
+    expect(screen.getByTestId("dispute-withdraw-dsp-1-ask")).toHaveTextContent("Withdraw this case? It closes the case, and the remedies still open on it end.");
+  });
+
+  test("an owner who reads a shared view is told the remedies are withheld, and is offered no step", async () => {
+    const shared = caseRow({ kind: "service_complaint", status: "under_review", lines: [], details_withheld: true, opened_by: undefined, summary: undefined });
+    await openCase(shared, [{ ...INV, payer_access: { access: "owner_view" } }]);
+    expect(screen.getByTestId("dispute-withheld-dsp-1")).toHaveTextContent("what was said, the evidence and the notes, and the remedies.");
+    expect(screen.queryByTestId("dispute-steps-dsp-1")).toBeNull();
+    expect(screen.queryByTestId("dispute-close-dsp-1")).toBeNull();
+  });
+
+  test("the steps of a remedy do not show on a case that is not a complaint", async () => {
+    await openCase(caseRow({ status: "under_review" }));
+    expect(screen.queryByTestId("dispute-close-dsp-1")).toBeNull();
+    expect(screen.queryByTestId("dispute-remedies-dsp-1")).toBeNull();
+  });
+
+  test("accepting one remedy while typing about another: the case moved, so that form closes and the case says what went with it", async () => {
+    api.post.mockResolvedValueOnce({ data: complaintRow([accepted(REWORK), { ...APOLOGY, state: "done" }], { version: 6 }) });
+    await openCase(complaintRow([accepted(REWORK), APOLOGY]));
+    fireEvent.click(at("release-open-rmd_w"));
+    fireEvent.change(at("release-rmd_w-text"), { target: { value: "The farrier retired" } });
+    fireEvent.click(at("accept-rmd_a"));
+    fireEvent.click(at("accept-rmd_a-confirm"));
+    await waitFor(() => expect(notice()).toHaveTextContent("Accepted. This case changed while your reason for releasing it was open, so it was closed and what was typed in it was not recorded."));
+  });
+});

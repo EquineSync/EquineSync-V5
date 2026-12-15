@@ -25,7 +25,7 @@ export default function ProviderDisputesSection({ disputes, invoices = [] }) {
       <div className="label-eyebrow mb-2">Disputes</div>
       <h2 className="font-display text-3xl text-equine-ink mb-2">Disputes about your invoices and visits</h2>
       <p className="text-[13px] text-equine-inkMuted mb-2">
-        Each was raised by whoever pays one of your invoices, or by a horse&apos;s owner about a visit. You acknowledge it, review it and respond. On an invoice dispute you may propose an outcome; they accept it or appeal, and an appeal comes back to you. EquineSync records every step and does not decide. You are not notified of new cases or steps: they appear here when you open this page or read the list again.
+        Each was raised by whoever pays one of your invoices, or by a horse&apos;s owner about a visit. You acknowledge it, review it and respond. On an invoice dispute you may propose an outcome; they accept it or appeal, and an appeal comes back to you. On a service complaint you may offer remedies, and they accept or decline each one. EquineSync records every step and does not decide. You are not notified of new cases or steps: they appear here when you open this page or read the list again.
       </p>
       <button type="button" className="text-[12.5px] underline text-equine-inkMuted mb-4" onClick={disputes.load} data-testid="provider-disputes-reload">
         Read the list again

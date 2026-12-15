@@ -1,7 +1,39 @@
 import React, { useEffect, useState } from "react";
-import { LINK_TYPES, MAX_LINKS } from "./disputeWords";
+import { LINK_TYPES, MAX_LINKS, linkLabel } from "./disputeWords";
 
 export const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-white px-3 py-2 text-[13px] text-equine-ink";
+
+export const AMOUNT = /^\d+(?:\.\d{1,2})?$/;
+
+// What Accept and Confirm name: the proposal, correction or remedy record this reader is shown, by its own time. The server
+// refuses the step 409 when what is pending is another (core/dispute_cases _named), before anything is written.
+export const named = (key, at) => (at ? { [key]: at } : undefined);
+
+export function Block({ title, children, testid }) {
+  return (
+    <div className="mt-3" data-testid={testid}>
+      <div className="label-eyebrow-muted mb-1">{title}</div>
+      {children}
+    </div>
+  );
+}
+
+export function Links({ links }) {
+  if (!Array.isArray(links) || !links.length) return null;
+  return (
+    <ul className="text-[12.5px] text-equine-inkMuted space-y-0.5">
+      {links.map((link) => (
+        <li key={`${link.type}:${link.id}`} className="break-words">
+          {linkLabel(link.type)}: {link.id} {link.verified ? "(verified)" : "(stated by a party, not verified)"}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export const Opener = ({ label, onClick, busy, testid }) => (
+  <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={onClick} data-testid={testid}>{label}</button>
+);
 
 // Links a party asserts ({type, id}); the server keeps them as not verified.
 // Rows with a blank id are left out of what is sent.
@@ -37,12 +69,12 @@ export function LinksEditor({ value, onChange, disabled, testid }) {
 
 // One text box and one button, for the steps whose body is {text}. held: nothing on this case may be sent until it
 // has been read again (DisputeCaseView); the text and Cancel stay available. onTyped: told whether anything is typed,
-// so a read that closes the form can say what went with it.
-export function TextStep({ label, hint, maxLength, button, busy, held = false, onSubmit, onCancel, onTyped, testid }) {
+// so a read that closes the form can say what went with it. optional: it may be sent blank.
+export function TextStep({ label, hint, maxLength, button, busy, held = false, optional = false, onSubmit, onCancel, onTyped, testid }) {
   const [text, setText] = useState("");
   const typed = text.trim().length > 0;
   useEffect(() => { if (onTyped) onTyped(typed); }, [typed, onTyped]);
-  const ready = text.trim().length > 0 && !busy && !held;
+  const ready = (optional || typed) && !busy && !held;
   return (
     <form className="grid gap-2 mt-2" data-testid={testid}
       onSubmit={(event) => { event.preventDefault(); if (ready) onSubmit(text.trim()); }}>

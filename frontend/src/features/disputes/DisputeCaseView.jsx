@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { StatusPill } from "../../components/Primitives";
-import { ConfirmStep, FIELD, LinksEditor, TextStep, cleanLinks } from "./DisputeFields";
 import {
-  GONE, KIND_LABEL, OPEN, OUTCOME_STATE, RESOLUTION, ROUTE, TREATMENT, TREATMENT_STATE, dollars, linkLabel, nextWords,
-  UNRECORDED, errorInPlaceOfAnswer, newOperationId, refusal, sentence, stageOf, statusOf, stepWords, treatmentBlocked,
-  when,
+  AMOUNT, Block, ConfirmStep, FIELD, Links, LinksEditor, Opener, TextStep, cleanLinks, named,
+} from "./DisputeFields";
+import { ClientRemedies, ProviderRemedies, RemedyList } from "./Remedies";
+import {
+  GONE, KIND_LABEL, OPEN, OUTCOME_STATE, RESOLUTION, ROUTE, TREATMENT, TREATMENT_STATE, capital, dollars, liveRemedies, nextWords,
+  UNRECORDED, errorInPlaceOfAnswer, newOperationId, openerOf, refusal, sentence, stageOf, statusOf, stepWords,
+  treatmentBlocked, when,
 } from "./disputeWords";
 
 // FF-27-R008: one dispute case, with the steps this reader may take at its status.
@@ -17,8 +20,9 @@ import {
 // errorInPlaceOfAnswer), is read again and shown as it is. Any other refusal is
 // shown in the server's words. What is said after that read depends on its
 // answer: only a read that put the case in place is called "read again".
-// Accept and Confirm name what they confirm, and evidence and a response carry a
-// request id (run, below), so the server answers each for what was read and sent.
+// Accept and Confirm name what they confirm, and evidence, a response and an offered
+// remedy carry a request id (run, below), so the server answers each for what was read
+// and sent. A service complaint's remedies (FF-46-R010) are in Remedies.jsx.
 
 const UNKNOWN = "The answer did not arrive, so it is not known whether this step was recorded.";
 // The app server's own failure (500, plain text) or a gateway's page (502, 504): neither says whether the step was
@@ -28,37 +32,14 @@ const NOT_READ_AGAIN = "The case could not be read again, so what is shown may b
 // core/dispute_cases.withdraw clears the case's hold; only an invoice case holds anything (a visit complaint has no invoice).
 const WITHDRAW = "Withdraw this case? It closes the case.";
 const WITHDRAW_INVOICE = "Withdraw this case? It closes the case and releases any hold on the invoice.";
-const AMOUNT = /^\d+(?:\.\d{1,2})?$/;
+const WITHDRAW_REMEDIES = "Withdraw this case? It closes the case, and the remedies still open on it end.";
+const withdrawWords = (row) => (liveRemedies(row).length ? WITHDRAW_REMEDIES : row.invoice_id ? WITHDRAW_INVOICE : WITHDRAW);
 // Steps whose send repeats once: the same text sent again from the same form carries the same request id until it is
 // answered, so a send whose answer was lost and which is sent again adds one item (core/dispute_cases add_evidence,
-// respond: a repeat answers the case and writes nothing). The id lives in this view (attempt, in run): once the case
-// is closed and opened again, text typed again after a lost answer is a new send, and the server adds it.
-const REPEAT_ONCE = new Set(["evidence", "response"]);
-// What Accept and Confirm name: the proposal or the correction this reader is shown, by its own time. The server
-// refuses the step 409 when what is pending is another (core/dispute_cases _named), before anything is written.
-const named = (key, at) => (at ? { [key]: at } : undefined);
-
-function Block({ title, children, testid }) {
-  return (
-    <div className="mt-3" data-testid={testid}>
-      <div className="label-eyebrow-muted mb-1">{title}</div>
-      {children}
-    </div>
-  );
-}
-
-function Links({ links }) {
-  if (!Array.isArray(links) || !links.length) return null;
-  return (
-    <ul className="text-[12.5px] text-equine-inkMuted space-y-0.5">
-      {links.map((link) => (
-        <li key={`${link.type}:${link.id}`} className="break-words">
-          {linkLabel(link.type)}: {link.id} {link.verified ? "(verified)" : "(stated by a party, not verified)"}
-        </li>
-      ))}
-    </ul>
-  );
-}
+// respond, offer_remedy: a repeat answers the case and writes nothing). Each step keeps its own id, so sending one
+// does not forget another's. The ids live in this view (attempts, in run): once the case is closed and opened again,
+// text typed again after a lost answer is a new send, and the server adds it.
+const REPEAT_ONCE = new Set(["evidence", "response", "remedies"]);
 
 const outcomeLine = (outcome) => [RESOLUTION[outcome.resolution] || outcome.resolution,
   TREATMENT[outcome.obligation_treatment] || outcome.obligation_treatment,
@@ -76,7 +57,7 @@ export function CaseDetails({ row }) {
     <div data-testid={`dispute-details-${row.id}`}>
       {row.details_withheld && (
         <p className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`dispute-withheld-${row.id}`}>
-          Some details are withheld from this view: what was said, the evidence and the notes.
+          Some details are withheld from this view: what was said, the evidence and the notes{row.kind === "service_complaint" ? ", and the remedies" : ""}.
         </p>
       )}
       {row.summary && <Block title="What is disputed"><p className="text-[13px] text-equine-ink whitespace-pre-wrap break-words">{row.summary}</p></Block>}
@@ -119,7 +100,7 @@ export function CaseDetails({ row }) {
           <ul className="space-y-1 text-[12.5px] text-equine-ink">
             {evidence.map((item, index) => (
               <li key={index} className="break-words">
-                <span className="text-equine-inkMuted">{item.party === "respondent" ? "Provider" : "Payer"}, {when(item.at)}: </span>
+                <span className="text-equine-inkMuted">{item.party === "respondent" ? "Provider" : row.source === "provider_visit" ? "Horse's owner" : "Payer"}, {when(item.at)}: </span>
                 {item.note || ""}
                 <Links links={item.links} />
               </li>
@@ -146,6 +127,7 @@ export function CaseDetails({ row }) {
           </ul>
         </Block>
       )}
+      <RemedyList row={row} />
       {treatment && (
         <Block title="Correction" testid={`dispute-treatment-${row.id}`}>
           <p className="text-[12.5px] text-equine-ink">{TREATMENT[treatment.kind] || treatment.kind}: {TREATMENT_STATE[treatment.state] || treatment.state}</p>
@@ -275,10 +257,6 @@ function CorrectionForm({ busy, held, onSubmit, onCancel, onTyped, testid }) {
   );
 }
 
-const Opener = ({ label, onClick, busy, testid }) => (
-  <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={onClick} data-testid={testid}>{label}</button>
-);
-
 function PayerSteps({ row, busy, held, form, setForm, run, typed }) {
   const id = row.id;
   const status = row.status;
@@ -333,12 +311,15 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed }) {
         ? <TextStep label="Why the accepted outcome cannot be carried out" maxLength={2000} button="Reopen it" busy={busy} held={held} onTyped={typed} testid={t("reopen")}
             hint="Reopening puts the accepted outcome back under review; any hold stays on." onSubmit={(text) => run("outcome/reopen", { text })} onCancel={() => setForm(null)} />
         : <div><Opener label="Reopen the accepted outcome" busy={busy} onClick={() => setForm("reopen")} testid={t("reopen-open")} /></div>)}
+      {row.kind === "service_complaint" && (
+        <ClientRemedies row={row} busy={busy} held={held} form={form} setForm={setForm} run={run} typed={typed} />
+      )}
       {open && (form === "evidence"
         ? <EvidenceForm busy={busy} held={held} onTyped={typed} testid={t("evidence")} onSubmit={(body) => run("evidence", body)} onCancel={() => setForm(null)} />
         : <div><Opener label="Add evidence" busy={busy} onClick={() => setForm("evidence")} testid={t("evidence-open")} /></div>)}
       {(status === "draft" || open) && (
         <div>
-          <ConfirmStep label="Withdraw" question={row.invoice_id ? WITHDRAW_INVOICE : WITHDRAW} confirm="Yes, withdraw"
+          <ConfirmStep label="Withdraw" question={withdrawWords(row)} confirm="Yes, withdraw"
             busy={busy} held={held} version={row.version} onConfirm={() => run("withdraw", undefined)} testid={t("withdraw")} />
         </div>
       )}
@@ -346,7 +327,7 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed }) {
   );
 }
 
-function ProviderSteps({ row, busy, held, form, setForm, run, typed, invoiceStatus }) {
+function ProviderSteps({ row, busy, held, form, setForm, run, typed, invoiceStatus, disputes }) {
   const id = row.id;
   const status = row.status;
   const outcome = row.outcome?.state;
@@ -380,8 +361,8 @@ function ProviderSteps({ row, busy, held, form, setForm, run, typed, invoiceStat
       {discussing && status === "under_review" && !complaint && !responded && (
         <p className="text-[12.5px] text-equine-inkMuted" data-testid={t("needs-response")}>Record a response before proposing an outcome.</p>
       )}
-      {discussing && complaint && (
-        <p className="text-[12.5px] text-equine-inkMuted" data-testid={t("complaint")}>A service complaint is settled by remedies, each accepted separately. Remedies are not on this screen yet.</p>
+      {complaint && (
+        <ProviderRemedies row={row} disputes={disputes} invoiceStatus={invoiceStatus} busy={busy} held={held} form={form} setForm={setForm} run={run} typed={typed} />
       )}
       {discussing && form === "outcome" && !complaint && (
         <OutcomeForm busy={busy} held={held} onTyped={typed} testid={t("outcome")} onSubmit={(body) => run("outcome", body)} onCancel={() => setForm(null)} />
@@ -428,21 +409,31 @@ const DONE = {
   response: () => "Response recorded.",
   outcome: () => "Outcome proposed. The payer sees it when they open their disputes.",
   correction: (row) => (row.closed_at ? "Correction recorded and checked. The case is closed." : "Correction recorded. The payer confirms it next."),
+  remedies: (row) => `Remedy offered. ${capital(openerOf(row))} sees it when they open their disputes.`,
+  "remedy/decision": (row, sent) => ({ accept: "Accepted.", decline: "Declined.", release: "Released. The provider no longer owes it." }[sent.decision]),
+  "remedy/fulfil": (row) => `Recorded. ${capital(openerOf(row))} confirms it next.`,
+  "remedy/confirm": (row, sent) => (sent.confirmed ? "Confirmed." : "Recorded. The remedy goes back to the provider."),
+  close: () => "Closed. The complaint is resolved.",
 };
+// A remedy's steps name the remedy in their path (remedies/<id>/decision); their words do not depend on which one.
+const stepOf = (path) => path.replace(/^remedies\/[^/]+\//, "remedy/");
 
 // What each step form is called when the case moving (a read, or a step that is not the form's own) closes it with
 // typed text in it.
 const FORM_NAME = {
   information: "answer", appeal: "appeal", reject: "note on what was not done", reopen: "reason for reopening",
   evidence: "evidence", response: "response", request: "request for information", outcome: "proposed outcome",
-  correction: "correction",
+  correction: "correction", offer: "remedy offer", decline: "reason for declining", release: "reason for releasing it",
+  undone: "note on what was not done", record: "record of the remedy",
 };
+// A form about one remedy is named <form>:<remedy id>.
+const formName = (name) => FORM_NAME[name.split(":")[0]];
 // unanswered: a send from the form got no answer that says whether it was recorded (it was lost, or an error came
 // back in its place), so what was sent may have been. Otherwise nothing typed in it was recorded: it was never sent,
 // or the server refused it, and a refused step writes nothing.
 const closedWords = ({ name, unanswered }) => (unanswered
-  ? `This case changed while your ${FORM_NAME[name]} was open, so it was closed. What you sent from it may have been recorded: check the case before writing it again.`
-  : `This case changed while your ${FORM_NAME[name]} was open, so it was closed and what was typed in it was not recorded. Check the case before writing it again.`);
+  ? `This case changed while your ${formName(name)} was open, so it was closed. What you sent from it may have been recorded: check the case before writing it again.`
+  : `This case changed while your ${formName(name)} was open, so it was closed and what was typed in it was not recorded. Check the case before writing it again.`);
 
 export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatus }) {
   // The step form that is open, with the case's version when it was opened. Every write raises the version
@@ -503,9 +494,9 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
     }
   };
 
-  // The request id of the evidence or response being sent (REPEAT_ONCE): kept for the same step and text, renewed when
-  // either changes, cleared once a send is answered with the case.
-  const attempt = useRef({ key: null, id: null });
+  // The request id of each step being sent that repeats once (REPEAT_ONCE), by step: kept for the same text, renewed
+  // when it changes, cleared once a send of that step is answered with the case.
+  const attempts = useRef({});
   const run = async (path, body, names) => {
     if (held || !disputes.claim(row.id)) return false;
     const current = disputes.capture();
@@ -515,18 +506,18 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
     const fromForm = body !== undefined;
     let sent = fromForm || names ? { ...body, ...names } : undefined;
     if (REPEAT_ONCE.has(path)) {
-      const key = `${path} ${JSON.stringify(body)}`;
-      if (attempt.current.key !== key) attempt.current = { key, id: newOperationId() };
-      sent = { ...sent, request_id: attempt.current.id };
+      const key = JSON.stringify(body);
+      if (attempts.current[path]?.key !== key) attempts.current[path] = { key, id: newOperationId() };
+      sent = { ...sent, request_id: attempts.current[path].id };
     }
     let said = null;
     try {
       const { data } = await api.post(`${ROUTE}/${row.id}/${path}`, sent, disputes.requestConfig);
       if (!current()) return false;
-      if (REPEAT_ONCE.has(path)) attempt.current = { key: null, id: null };
+      delete attempts.current[path];
       disputes.replace(data);
       if (fromForm) setForm(null);
-      said = { ok: true, text: (DONE[path] || (() => "Recorded."))(data || {}) };
+      said = { ok: true, text: (DONE[stepOf(path)] || (() => "Recorded."))(data || {}, sent || {}) };
       return true;
     } catch (error) {
       if (!current()) return false;
@@ -591,7 +582,7 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
         <div className="mt-3" data-testid={`dispute-steps-${row.id}`}>
           {viewpoint === "payer"
             ? <PayerSteps row={row} busy={busy} held={held} form={form} setForm={setForm} run={run} typed={typed} />
-            : <ProviderSteps row={row} busy={busy} held={held} form={form} setForm={setForm} run={run} typed={typed} invoiceStatus={invoiceStatus} />}
+            : <ProviderSteps row={row} busy={busy} held={held} form={form} setForm={setForm} run={run} typed={typed} invoiceStatus={invoiceStatus} disputes={disputes} />}
         </div>
       )}
       {(notice || step.formClosed) && (

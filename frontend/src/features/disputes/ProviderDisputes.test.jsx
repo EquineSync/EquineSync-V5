@@ -32,6 +32,7 @@ const flush = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
 let disputesAnswer;
 let caseAnswer;
+let visitsAnswer;
 let invoices;
 let disputePost;
 function serve({ rows = [INV], items = [] } = {}) {
@@ -43,6 +44,7 @@ function serve({ rows = [INV], items = [] } = {}) {
     if (url === "/service-provider/invoices") return Promise.resolve({ data: invoices });
     if (url === "/service-provider/payee-options") return Promise.resolve({ data: { default: { kind: "individual" }, individual: { name: "Dr. Vet", status: "eligible" } } });
     if (url === "/disputes") return disputesAnswer();
+    if (url === "/service-provider/visits") return visitsAnswer();
     if (url.startsWith("/disputes/")) return caseAnswer(url);
     return Promise.resolve({ data: [] });
   });
@@ -51,6 +53,7 @@ function serve({ rows = [INV], items = [] } = {}) {
 beforeEach(() => {
   jest.clearAllMocks();
   caseAnswer = () => Promise.reject(refused(404, "Case not found"));
+  visitsAnswer = () => Promise.reject(refused(404, "Not found"));   // provider_visits is switched off
   disputePost = jest.fn();
   api.post.mockReset();
   api.post.mockImplementation((url, body, config) => (url.startsWith("/disputes") ? disputePost(url, body, config) : Promise.reject(new Error(`unexpected ${url}`))));
@@ -204,6 +207,7 @@ test.each([
 test("a service complaint has no proposed outcome here, in the server's words", async () => {
   await openCase(caseRow({ ...RESPONDED, kind: "service_complaint", lines: [], protective_hold: false }));
   expect(screen.getByTestId("dispute-complaint-dsp-1")).toHaveTextContent("A service complaint is settled by remedies, each accepted separately.");
+  expect(screen.getByTestId("dispute-complaint-dsp-1")).not.toHaveTextContent("not on this screen");
   expect(screen.queryByTestId("dispute-outcome-open-dsp-1")).toBeNull();
 });
 
@@ -345,4 +349,234 @@ test("closing and reopening a case mid-step keeps the step in flight: no second 
   await act(async () => { finish({ data: caseRow({ status: "received" }) }); });
   expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveTextContent("Acknowledged.");
   expect(screen.getByTestId("dispute-review-dsp-1")).toBeEnabled();
+});
+
+// ---- remedies on a service complaint (FF-46-R010), as the provider who answers it ----
+
+describe("remedies, as the provider", () => {
+  // As core/dispute_cases stores them: offer_remedy, decide_remedy, fulfil_remedy, confirm_remedy.
+  const APOLOGY = { id: "rmd_a", kind: "apology", detail: "I am sorry about the nail", state: "offered", offered_by: "prov-1", offered_at: "2026-12-02T10:00:00Z" };
+  const REWORK = { ...APOLOGY, id: "rmd_w", kind: "rework", detail: "I will come back to re-shoe" };
+  const CREDIT = { ...APOLOGY, id: "rmd_c", kind: "financial_correction", method: "credit", amount: 10, detail: "For the lost shoe" };
+  const accepted = (remedy) => ({ ...remedy, state: "accepted", decided_at: "2026-12-03T10:00:00Z" });
+  const complaintRow = (remedies, over = {}) => caseRow({ kind: "service_complaint", status: "under_review", version: 5, lines: [],
+    disputed_amount: 0, protective_hold: false, horse_id: "h1", summary: "The shoe came loose", remedies, ...over });
+  // core/provider_visits.view: the fields the list read answers with.
+  const visit = (over = {}) => ({ id: "pvis_new", provider_user_id: "prov-1", horse_ids: ["h1"], category: "farrier", service: "Re-shoeing",
+    timing: { mode: "day", day: "2026-12-10" }, status: "planned", state: "planned", created_at: "2026-12-04T10:00:00Z", ...over });
+  const visitsAre = (...items) => { visitsAnswer = () => Promise.resolve({ data: { items } }); };
+  const at = (name) => screen.getByTestId(`dispute-remedy-${name}`);
+  const offer = (name) => screen.getByTestId(`dispute-offer-dsp-1${name ? `-${name}` : ""}`);
+  const kinds = () => within(offer("kind")).getAllByRole("option").map((o) => o.value);
+  const openOffer = () => fireEvent.click(screen.getByTestId("dispute-offer-open-dsp-1"));
+  const notice = () => screen.getByTestId("dispute-notice-dsp-1");
+  const sends = (path, body) => waitFor(() => expect(disputePost).toHaveBeenLastCalledWith(`/disputes/dsp-1/${path}`, body, CONFIG));
+  const visitReads = () => api.get.mock.calls.filter(([url]) => url === "/service-provider/visits").length;
+
+  // A rework is recorded with a visit the provider planned (core fulfil_remedy). Where their visit list is not
+  // available, one could be accepted here and never recorded, so it is not offered.
+  test.each([
+    ["404, visits are switched off", () => Promise.reject(refused(404, "Not found"))],
+    ["403, no visit capability on the plan", () => Promise.reject(refused(403, "Your plan does not include this"))],
+    ["402", () => Promise.reject(refused(402, { code: "payment_required", message: "Add a payment method to start using EquineSync." }))],
+  ])("visits answer %s: rework is not offered, the form says why, and the rest is", async (_, answer) => {
+    await openCaseWith(answer, complaintRow([]));
+    openOffer();
+    expect(kinds()).toEqual(["apology", "credit"]);
+    expect(screen.getByTestId("dispute-offer-no-rework-dsp-1")).toHaveTextContent("Rework is not offered here: it is recorded with a visit you planned, and your visit list is not available.");
+  });
+
+  async function openCaseWith(answer, row, rows) {
+    serve({ rows, items: [row] });
+    visitsAnswer = answer;
+    renderPage();
+    fireEvent.click(await screen.findByTestId("provider-dispute-toggle-dsp-1"));
+    await flush();
+  }
+
+  test("visits that could not be read: rework waits, and reading them again offers it", async () => {
+    await openCaseWith(() => Promise.reject(new Error("Network Error")), complaintRow([]));
+    openOffer();
+    expect(kinds()).toEqual(["apology", "credit"]);
+    visitsAre();
+    fireEvent.click(screen.getByTestId("dispute-offer-read-visits-dsp-1"));
+    await waitFor(() => expect(kinds()).toEqual(["apology", "rework", "credit"]));
+    expect(screen.queryByTestId("dispute-offer-no-rework-dsp-1")).toBeNull();
+  });
+
+  test("an answer that is not the visit list counts as not read", async () => {
+    await openCaseWith(() => Promise.resolve({ data: [] }), complaintRow([]));
+    openOffer();
+    expect(kinds()).toEqual(["apology", "credit"]);
+  });
+
+  test.each([
+    ["apology", "I am sorry", {}, { kind: "apology", detail: "I am sorry" }],
+    ["rework", "I will re-shoe", {}, { kind: "rework", detail: "I will re-shoe" }],
+    ["credit", "For the lost shoe", { amount: "10.50" }, { kind: "financial_correction", method: "credit", amount: 10.5, detail: "For the lost shoe" }],
+  ])("offer %s: the body its route takes, with a request id", async (kind, detail, extra, body) => {
+    disputePost.mockReturnValueOnce(Promise.resolve({ data: complaintRow([APOLOGY], { version: 6 }) }));
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([]));
+    openOffer();
+    fireEvent.change(offer("kind"), { target: { value: kind } });
+    expect(offer("send")).toBeDisabled();
+    fireEvent.change(offer("detail"), { target: { value: detail } });
+    if (kind === "credit") {
+      for (const bad of ["", "0", "1.234", "-5"]) {
+        fireEvent.change(offer("amount"), { target: { value: bad } });
+        expect(offer("send")).toBeDisabled();
+      }
+      fireEvent.change(offer("amount"), { target: { value: extra.amount } });
+    }
+    fireEvent.click(offer("send"));
+    await sends("remedies", { ...body, request_id: expect.any(String) });
+    await waitFor(() => expect(notice()).toHaveTextContent("Remedy offered. The payer sees it when they open their disputes."));
+    expect(screen.queryByTestId("dispute-offer-dsp-1")).toBeNull();
+  });
+
+  test("a refund is not offered, and the form says why", async () => {
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([]));
+    openOffer();
+    expect(kinds()).not.toContain("refund");
+    expect(offer()).toHaveTextContent("A refund is not offered here: recording it needs its billing-action id, which no screen shows yet.");
+  });
+
+  test.each([
+    ["a visit complaint has no invoice to credit", complaintRow([], { source: "provider_visit", invoice_id: null, visit_id: "pvis_1" }), [INV], ["apology", "rework"]],
+    ["a voided invoice can take no credit", complaintRow([]), [{ ...INV, status: "void" }], ["apology", "rework"]],
+    ["a complaint that names no horse can have no rework", complaintRow([], { horse_id: null }), [INV], ["apology", "credit"]],
+  ])("%s", async (_, row, rows, expected) => {
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), row, rows);
+    openOffer();
+    expect(kinds()).toEqual(expected);
+  });
+
+  test("an offer whose answer was lost, sent again: one request id, so the server adds it once", async () => {
+    disputePost.mockImplementationOnce(() => Promise.reject(new Error("Network Error"))).mockReturnValueOnce(Promise.resolve({ data: complaintRow([APOLOGY], { version: 6 }) }));
+    await openCaseWith(visitsAnswer, complaintRow([]));
+    caseAnswer = () => Promise.resolve({ data: complaintRow([]) });
+    openOffer();
+    fireEvent.change(offer("detail"), { target: { value: "I am sorry" } });
+    fireEvent.click(offer("send"));
+    await waitFor(() => expect(notice()).toHaveTextContent("The case was read again; check it before trying again."));
+    fireEvent.click(offer("send"));
+    await waitFor(() => expect(disputePost).toHaveBeenCalledTimes(2));
+    const [first, second] = disputePost.mock.calls.map(([, body]) => body);
+    expect(first).toEqual({ kind: "apology", detail: "I am sorry", request_id: expect.any(String) });
+    expect(second).toEqual(first);
+  });
+
+  test("each step keeps its own request id: a response sent between two sends of the same evidence does not renew the evidence's", async () => {
+    const row = complaintRow([]);
+    await openCaseWith(visitsAnswer, row);
+    caseAnswer = () => Promise.resolve({ data: row });
+    const addEvidence = () => {
+      fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-1"));
+      fireEvent.change(screen.getByTestId("dispute-evidence-dsp-1-note"), { target: { value: "Photo of the hoof" } });
+      fireEvent.click(screen.getByTestId("dispute-evidence-dsp-1-send"));
+    };
+    disputePost.mockImplementationOnce(() => Promise.reject(new Error("Network Error")));
+    addEvidence();
+    await waitFor(() => expect(notice()).toHaveTextContent("check it before trying again."));
+    const answeredRow = { ...row, version: 6, responses: [{ by: "prov-1", text: "I will look at it", at: "2026-12-05T10:00:00Z" }] };
+    disputePost.mockReturnValueOnce(Promise.resolve({ data: answeredRow }));
+    fireEvent.click(screen.getByTestId("dispute-response-open-dsp-1"));
+    type("dispute-response-dsp-1-text", "I will look at it");
+    fireEvent.click(screen.getByTestId("dispute-response-dsp-1-send"));
+    await waitFor(() => expect(notice()).toHaveTextContent("Response recorded."));
+    disputePost.mockReturnValueOnce(Promise.resolve({ data: { ...answeredRow, version: 7 } }));
+    addEvidence();
+    await waitFor(() => expect(disputePost).toHaveBeenCalledTimes(3));
+    const [lost, response, again] = disputePost.mock.calls.map(([, body]) => body.request_id);
+    expect(again).toBe(lost);
+    expect(response).not.toBe(lost);
+  });
+
+  test("record a rework: only visits that can settle it are listed, and the chosen one is sent", async () => {
+    const other = { ...accepted(REWORK), id: "rmd_x", state: "awaiting_confirmation", links: [{ type: "provider_visit", id: "pvis_used", verified: true }] };
+    await openCaseWith(() => Promise.resolve({ data: { items: [
+      visit(), visit({ id: "pvis_same_instant", service: null, created_at: "2026-12-03T10:00:00Z" }),
+      visit({ id: "pvis_before", created_at: "2026-12-03T09:59:59Z" }), visit({ id: "pvis_other_horse", horse_ids: ["h2"] }),
+      visit({ id: "pvis_cancelled", status: "cancelled" }), visit({ id: "pvis_used" }),
+    ] } }), complaintRow([accepted(REWORK), other]));
+    fireEvent.click(at("record-open-rmd_w"));
+    const options = within(at("record-rmd_w-visit")).getAllByRole("option");
+    expect(options.map((o) => o.value)).toEqual(["", "pvis_new", "pvis_same_instant"]);
+    expect(options.map((o) => o.textContent)).toEqual(["Choose a visit", "Re-shoeing, Dec 10, 2026", "Farrier, Dec 10, 2026"]);
+    expect(at("record-rmd_w-send")).toBeDisabled();
+    fireEvent.change(at("record-rmd_w-visit"), { target: { value: "pvis_new" } });
+    disputePost.mockReturnValueOnce(Promise.resolve({ data: complaintRow([{ ...accepted(REWORK), state: "awaiting_confirmation" }], { version: 6 }) }));
+    fireEvent.click(at("record-rmd_w-send"));
+    await sends("remedies/rmd_w/fulfil", { note: null, links: [{ type: "provider_visit", id: "pvis_new" }] });
+    await waitFor(() => expect(notice()).toHaveTextContent("Recorded. The payer confirms it next."));
+    expect(at("steps-rmd_w")).toHaveTextContent("You recorded this as done. The payer confirms it, or says it was not done and it comes back to you.");
+  });
+
+  test("no visit planned since the rework was accepted: the form says so, links to Visits, and reads again", async () => {
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(REWORK)]));
+    fireEvent.click(at("record-open-rmd_w"));
+    expect(at("record-rmd_w-visits")).toHaveTextContent("No visit planned for this horse since the rework was accepted.");
+    expect(within(at("record-rmd_w-visits")).getByRole("link", { name: "Plan a visit" })).toHaveAttribute("href", "/service-provider/visits");
+    expect(at("record-rmd_w-send")).toBeDisabled();
+    visitsAre(visit());
+    fireEvent.click(at("record-rmd_w-read"));
+    expect(await screen.findByTestId("dispute-remedy-record-rmd_w-visit")).toBeInTheDocument();
+  });
+
+  test("an accepted rework whose visits are not available can't be recorded here, and the form says who can release it", async () => {
+    await openCaseWith(() => Promise.reject(refused(404, "Not found")), complaintRow([accepted(REWORK)], { source: "provider_visit", invoice_id: null, visit_id: "pvis_1" }));
+    expect(at("unrecorded-rmd_w")).toHaveTextContent("it can't be recorded here now. The horse's owner can release it.");
+    expect(screen.queryByTestId("dispute-remedy-record-open-rmd_w")).toBeNull();
+  });
+
+  test("record a credit: say how it was given", async () => {
+    disputePost.mockReturnValueOnce(Promise.resolve({ data: complaintRow([{ ...accepted(CREDIT), state: "awaiting_confirmation" }], { version: 6 }) }));
+    await openCaseWith(visitsAnswer, complaintRow([accepted(CREDIT)]));
+    fireEvent.click(at("record-open-rmd_c"));
+    expect(at("record-rmd_c-send")).toBeDisabled();
+    type("dispute-remedy-record-rmd_c-text", "Taken off invoice 77");
+    fireEvent.click(at("record-rmd_c-send"));
+    await sends("remedies/rmd_c/fulfil", { note: "Taken off invoice 77", links: [] });
+  });
+
+  test.each([
+    ["a refund", { ...CREDIT, method: "refund" }, INV, "A refund can't be recorded on these screens yet: it needs a billing-action id that no screen shows. The payer can release it."],
+    ["a credit on an invoice voided since", CREDIT, { ...INV, status: "void" }, "This invoice was voided, so a credit on it can't be given. The payer can release it."],
+  ])("%s that was accepted can't be recorded here, and the case says so", async (_, remedy, invoice, words) => {
+    await openCaseWith(visitsAnswer, complaintRow([accepted(remedy)]), [invoice]);
+    expect(at("unrecorded-rmd_c")).toHaveTextContent(words);
+    expect(screen.queryByTestId("dispute-remedy-record-open-rmd_c")).toBeNull();
+  });
+
+  test("while an offer is undecided the provider waits for it, and may offer another", async () => {
+    await openCaseWith(visitsAnswer, complaintRow([APOLOGY]));
+    expect(at("steps-rmd_a")).toHaveTextContent("Waiting for the payer to accept or decline it.");
+    expect(screen.getByTestId("dispute-offer-open-dsp-1")).toBeEnabled();
+  });
+
+  test("while the provider's question is unanswered no remedy can be offered or recorded, and the case says why", async () => {
+    await openCaseWith(visitsAnswer, complaintRow([accepted(CREDIT)], { status: "awaiting_information", information_requests: [{ question: "Which hoof?", answer: null }] }));
+    expect(screen.getByTestId("dispute-remedies-wait-dsp-1")).toHaveTextContent("Remedies wait until the payer answers your question.");
+    expect(screen.queryByTestId("dispute-offer-open-dsp-1")).toBeNull();
+    expect(screen.queryByTestId("dispute-remedy-record-open-rmd_c")).toBeNull();
+  });
+
+  test.each([["submitted", "submitted"], ["resolved", "resolved"], ["withdrawn", "withdrawn"]])("a %s complaint offers no remedy and reads no visits", async (_, status) => {
+    await openCaseWith(visitsAnswer, complaintRow([], { status }));
+    expect(screen.queryByTestId("dispute-offer-open-dsp-1")).toBeNull();
+    expect(visitReads()).toBe(0);
+  });
+
+  test("a case that is not a complaint reads no visits and offers no remedy", async () => {
+    await openCaseWith(visitsAnswer, caseRow({ ...RESPONDED, horse_id: "h1" }));
+    expect(visitReads()).toBe(0);
+    expect(screen.queryByTestId("dispute-offer-open-dsp-1")).toBeNull();
+  });
+
+  test("evidence on a visit complaint names the horse's owner, not a payer", async () => {
+    await openCaseWith(visitsAnswer, complaintRow([], { source: "provider_visit", invoice_id: null, visit_id: "pvis_1",
+      evidence: [{ by: "owner-1", party: "opener", note: "Photo of the hoof", links: [], at: "2026-12-02T10:00:00Z" }] }));
+    expect(screen.getByTestId("dispute-details-dsp-1")).toHaveTextContent("Horse's owner, Dec 2, 2026: Photo of the hoof");
+    expect(screen.getByTestId("dispute-details-dsp-1")).not.toHaveTextContent("Payer");
+  });
 });

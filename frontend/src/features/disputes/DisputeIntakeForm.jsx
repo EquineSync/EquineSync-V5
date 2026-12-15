@@ -109,7 +109,9 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
     <form className="mt-3 rounded-lg border border-equine-hairline bg-equine-soft/45 p-4 grid gap-3" data-testid={t("form")}
       onSubmit={(event) => { event.preventDefault(); send(false); }}>
       <p className="text-[12.5px] text-equine-inkMuted">
-        EquineSync records the dispute and each step; it does not decide it. The provider answers and may propose an outcome; you accept it or appeal, and an appeal goes back to the same provider. No one is notified: the provider sees it when they open their disputes.
+        EquineSync records the dispute and each step; it does not decide it. {kind === "service_complaint"
+          ? "The provider answers and may offer remedies; you accept or decline each one, and close the complaint when it is settled."
+          : "The provider answers and may propose an outcome; you accept it or appeal, and an appeal goes back to the same provider."} No one is notified: the provider sees it when they open their disputes.
       </p>
       <fieldset className="grid gap-1.5" disabled={busy}>
         <legend className="label-eyebrow-muted mb-1">What kind of dispute</legend>
