@@ -406,3 +406,23 @@ def test_with_the_switch_off_a_plan_sent_again_with_another_body_is_the_first_vi
     first = plan(client, operation_id="op-visit-0001")
     again = plan(client, operation_id="op-visit-0001", service="Dental float")
     assert (again.status_code, again.json()["id"]) == (201, first.json()["id"])
+
+
+def test_a_repair_that_fails_still_answers_the_same_404(client, isolated_app_database, monkeypatch):
+    from core import provider_service_closure
+    from test_provider_visit_ledger import VET as LEDGER_VET, h, plan as plan_one, seed as seed_ledger
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure")
+    monkeypatch.setenv(OPERATIONS_ENV, "1")
+    db = seed_ledger(isolated_app_database)
+    visit = plan_one(client)
+    route = f"/api/service-provider/visits/{visit['id']}/results"
+    body = {"horse_id": "vl-h1", "outcome": "completed", "expected_revision": visit["revision"],
+            "operation_id": "vl-op-fail-0001"}
+    assert client.post(route, headers=h(LEDGER_VET), json=body).status_code == 200
+    db.horse_provider_assignments.update_one({"id": "vl-hpa"}, {"$set": {"status": "revoked"}})
+
+    async def unreachable(*args, **kwargs):
+        raise RuntimeError("database unreachable")
+    monkeypatch.setattr(provider_service_closure, "sync_ledger", unreachable)
+    again = client.post(route, headers=h(LEDGER_VET), json=body)
+    assert (again.status_code, again.json()) == (404, {"detail": "Horse not found"}), again.text
