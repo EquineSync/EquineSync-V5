@@ -31,6 +31,7 @@ from core.recurring_revenue import (  # P01-F
 )
 from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 from core import platform_authority
+from core.admin_action_claims import PROOF_FIELD as _ACTION_PROOFS  # internal; on no answer
 from core.permissions import require_platform_role
 
 # Statuses that imply revenue-committed subscriptions (committed MRR).
@@ -396,7 +397,7 @@ def build_router(*, db, get_current_user):
             ]
         }
         events = await db.billing_events.find(
-            events_filter, {"_id": 0},
+            events_filter, {"_id": 0, _ACTION_PROOFS: 0},
         ).sort([("created_at", -1)]).limit(10).to_list(length=10)
 
         # Last 10 email log rows.
@@ -425,7 +426,7 @@ def build_router(*, db, get_current_user):
         rows = await db.billing_events.find(
             {"processing_status": {"$in": list(RETRY_STATUSES)},
              "updated_at": {"$lt": threshold_iso}},
-            {"_id": 0},
+            {"_id": 0, _ACTION_PROOFS: 0},
         ).sort([("updated_at", 1)]).limit(100).to_list(length=100)
         return {"threshold_minutes": threshold, "items": rows}
 

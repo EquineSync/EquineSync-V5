@@ -14,6 +14,8 @@ behaviours and requires every classification to be explicit:
 * **FAIL_CLOSED_ACTIONS** — explicitly identified money, messaging and
   critical actions: an intent row must be acknowledged before the action
   starts; an outcome row is linked by ``action_id`` (``audit.required_action``).
+  The D-08a actions (``_D08A_ACTION_SUBTYPE``) join it one change at a time, each
+  also under a durable identity (``core/admin_action_claims.py``).
 * **ROUTINE_READS** — the only routes allowed to fail open. Each one was
   checked against its real payload: aggregates, platform configuration, the
   operator's own identity, or the platform staff list; no per-customer record

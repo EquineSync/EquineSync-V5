@@ -68,7 +68,7 @@ def _table():
 # ---------------------------------------------------------------------------
 # AE-1: the policy module against the approved table.
 
-def test_ae1_the_portal_reads_are_fail_closed_as_approved_and_no_other_approved_route_has_changed_class():
+def test_ae1_the_approved_reads_and_the_webhook_note_have_their_class_and_no_other_approved_route_has_changed():
     table = _table()
     assert len(table) == 77
     reads = {k for k, r in table.items() if r["approved_audit_class"] == "FAIL_CLOSED_READ"}
@@ -98,9 +98,13 @@ def test_ae1_the_portal_reads_are_fail_closed_as_approved_and_no_other_approved_
     assert ap._G1E_ROUTINE_READS == G1E_ROUTINE and ap.ROUTINE_ACCESS_ROWS == routine | G1E_ROUTINE
     for k in routine | G1E_ROUTINE:
         assert ap.classify(*k) == "routine_read", k
-    # Not implemented yet: the 29 approved fail-closed actions keep P01-E's class and behaviour.
-    waiting = actions
-    assert len(waiting) == 29 and waiting <= ap.UNRESOLVED
+    # Implemented (G2): the first approved action, with the table's own subtype.
+    note = ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note")
+    assert ap._D08A_ACTION_SUBTYPE == {note: table[note]["action_subtype"]}
+    assert ap.classify(*note) == "fail_closed_action:administrative_mutation"
+    # Not implemented yet: the other 28 approved fail-closed actions keep P01-E's class and behaviour.
+    waiting = actions - {note}
+    assert len(waiting) == 28 and waiting <= ap.UNRESOLVED
     for k in waiting:
         assert ap.classify(*k) == "unresolved", k
     # P01-E's own classes are untouched and the sets stay disjoint.

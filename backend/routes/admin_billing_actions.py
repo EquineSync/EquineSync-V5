@@ -74,6 +74,7 @@ import stripe
 from pydantic import BaseModel, Field, field_validator
 from pymongo.errors import DuplicateKeyError
 
+from core import admin_action_claims as claims
 from core import audit
 from core import finance_features
 from core import platform_authority
@@ -994,19 +995,41 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not note or len(note) > 500:
             raise HTTPException(422, "A note is 1 to 500 characters.")
         oid = _resolve_admin_ref("ae", admin_ref)
-        now = _now_iso()
-        res = await db.billing_events.update_one(
-            {"_id": oid},
-            {"$set": {"operator_note": note, "operator_note_at": now, "operator_note_by": user.get("id")}},
-        )
-        if not getattr(res, "matched_count", 0):
-            raise HTTPException(404, "Not found.")
-        await audit.record(
-            action="admin.billing.webhook_event_note", user=user, request=request,
-            resource_type="billing_event", resource_id=admin_ref, outcome="success", status_code=200,
-            metadata={"note": note},
-        )
-        return {"ok": True, "admin_ref": admin_ref, "operator_note": note, "operator_note_at": now}
+        # D-08a: an administrative mutation, fail-closed, under a durable identity
+        # (core/admin_action_claims.py). The note's text stays out of the audit row and
+        # off the action record; every note is kept on the event itself, in operator_notes,
+        # so a later note replaces what the screen shows and loses nothing.
+
+        async def prepare() -> Dict[str, Any]:
+            row = await db.billing_events.find_one({"_id": oid}, {"_id": 1, "operator_note": 1})
+            if row is None:
+                raise HTTPException(404, "Not found.")
+            return {"intent": {"note_present": True, "note_length": len(note),
+                               "replaces_note": bool(row.get("operator_note"))}, "at": _now_iso()}
+
+        async def effect(attempt) -> Optional[bool]:
+            at, by = attempt.plan["at"], attempt.actor.get("id")
+            return claims.matched(await db.billing_events.update_one(
+                {"_id": oid, **attempt.absent()},
+                attempt.stamp({
+                    "$set": {"operator_note": note, "operator_note_at": at, "operator_note_by": by},
+                    "$push": {"operator_notes": {"note": note, "at": at, "by": by, "action_id": attempt.action_id}},
+                })))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            # The note is this request's own input (the claim pins it); it is not stored on the claim.
+            return {"ok": True, "admin_ref": admin_ref, "operator_note": note if attempt.same_input else None,
+                    "operator_note_at": attempt.plan["at"]}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            attempt.note(**(attempt.plan.get("intent") or {}))
+            return await receipt(attempt)
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.webhook_event_note",
+            resource_type="billing_event", resource_id=admin_ref, payload={"admin_ref": admin_ref, "note": note},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+            landed=lambda attempt: claims.landed_on(db.billing_events, {"_id": oid}, attempt))
 
     @router.post("/admin/billing/subscriptions/{subscription_id}/resync")
     async def resync_subscription(subscription_id: str, request: Request,

@@ -40,7 +40,8 @@ class _One:
 
 
 def _attempt(action_id="act-1", proof_key="admin_action:claim-1"):
-    return SimpleNamespace(proof_path=f"{claims.PROOF_FIELD}.{proof_key}", action_id=action_id, claim_id="claim-1")
+    return SimpleNamespace(proof_key=proof_key, action_id=action_id, claim_id="claim-1",
+                           order_key="order_g", order="2026-12-15T00:00:00.000000+00:00|claim-1")
 
 
 @pytest.mark.parametrize("row,expected", [
@@ -58,6 +59,25 @@ def _attempt(action_id="act-1", proof_key="admin_action:claim-1"):
         "canonical_stamp", "alias_proof"])
 def test_a_proof_is_landed_only_when_it_names_this_action(row, expected):
     assert go(claims.landed_on(_One(row), {"id": "t"}, _attempt())) is expected
+
+
+@pytest.mark.parametrize("saved,own_proof,expected", [
+    ("2026-12-14T23:59:59.999999+00:00|zzz", False, False),
+    ("2026-12-15T00:00:00.000000+00:00|claim-0", False, False),
+    ("2026-12-15T00:00:00.000000+00:00|claim-2", False, "superseded"),
+    ("2026-12-15T00:00:00.000001+00:00|aaa", False, "superseded"),
+    (None, False, None),
+    ("2026-12-15T00:00:00.000001+00:00|aaa", True, True),
+], ids=["earlier", "same_time_lower_id", "same_time_higher_id", "later", "malformed", "later_but_this_one_landed"])
+def test_a_later_order_with_no_proof_means_this_action_can_never_land(saved, own_proof, expected):
+    """G2. The proof is read first: an action that landed and was then replaced did land."""
+    row = {"_id": 1, claims.PROOF_FIELD: {"order_g": saved, "order_other": "9999",
+                                          **({"admin_action:claim-1": {"action_id": "act-1"}} if own_proof else {})}}
+    if expected == "superseded":
+        with pytest.raises(claims.Superseded):
+            go(claims.landed_on(_One(row), {"id": "t"}, _attempt()))
+    else:
+        assert go(claims.landed_on(_One(row), {"id": "t"}, _attempt())) is expected
 
 
 @pytest.mark.requires_mongo

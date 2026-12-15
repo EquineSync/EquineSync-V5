@@ -63,6 +63,9 @@ class _Records:
         if isinstance(v, dict) and "$exists" in v:
             present = k.startswith(claims.PROOF_FIELD + ".") and k[len(claims.PROOF_FIELD) + 1:] in row.get(claims.PROOF_FIELD, {})
             return present == bool(v["$exists"])
+        if isinstance(v, dict) and "$not" in v:  # the order clause: a missing field is not at or above the bound
+            saved = row.get(claims.PROOF_FIELD, {}).get(k[len(claims.PROOF_FIELD) + 1:])
+            return saved is None or not saved >= v["$not"]["$gte"]
         return row.get(k) == v
 
 
