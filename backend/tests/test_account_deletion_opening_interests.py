@@ -240,4 +240,5 @@ def test_a_deleted_account_cannot_be_linked_and_reads_as_an_unknown_one(
 def test_the_preview_says_so():
     removed = next(s for s in al.DELETION_PREVIEW if s["kind"] == "removed")["items"]
     assert ("Your name, your email address and the needs written on the entry, where a barn has you down as interested "
-            "in one of its openings. Its dates and the barn's own notes stay with the barn.") in removed
+            "in one of its openings and the entry is linked to your account or gives your email address. Its dates and "
+            "the barn's own notes stay with the barn.") in removed

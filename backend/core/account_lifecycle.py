@@ -1099,7 +1099,8 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "sign in.",
         "Your email address wherever a barn lists it as its contact email. That barn's contact email is left blank.",
         "Your name, your email address and the needs written on the entry, where a barn has you down as interested in "
-        "one of its openings. Its dates and the barn's own notes stay with the barn.",
+        "one of its openings and the entry is linked to your account or gives your email address. Its dates and the "
+        "barn's own notes stay with the barn.",
         "Your rider health records, your tack list, your recurring orders and the report settings you saved.",
         "Your Gmail connection, if you connected one.",
         "If you are a provider, the record of how owners and barns brought you in.",
