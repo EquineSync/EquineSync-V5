@@ -42,6 +42,7 @@ BACKEND = ROOT / "backend"
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
+from idempotency_test_support import auto_keyed  # noqa: E402
 from core import audit as audit_mod  # noqa: E402
 from core import provider_kyc as kyc  # noqa: E402
 from core import provider_payments as pp  # noqa: E402
@@ -171,7 +172,10 @@ class _Coll:
                     row.pop(k, None)
                 for k, v in (update.get("$push") or {}).items():
                     values = _get(row, k) or []
-                    _set_path(row, k, values + [copy.deepcopy(v)])
+                    if isinstance(v, dict) and "$each" in v:  # only ever with a negative $slice: the newest are kept
+                        _set_path(row, k, (values + copy.deepcopy(v["$each"]))[v["$slice"]:])
+                    else:
+                        _set_path(row, k, values + [copy.deepcopy(v)])
                 return type("R", (), {"matched_count": 1})()
         if upsert:
             row = dict(query or {})
@@ -564,7 +568,7 @@ def test_admin_hold_blocks_checkout_and_lift_restores_the_stripe_state(monkeypat
     captured = _capture_audit(monkeypatch)
     db = _DB()
     _seed_vet(db, _account())
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
 
     r = admin.post(HOLD, json={"action": "hold", "reason": "Identity mismatch reported by a barn"})
     assert r.status_code == 200, r.text
@@ -611,7 +615,7 @@ def test_override_can_only_hold_or_lift_and_never_widens(monkeypatch):
     _capture_audit(monkeypatch)
     db = _DB()
     _seed_vet(db, _account(payouts_enabled=False, requirements={"past_due": ["external_account"]}))
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
     for verb in ("eligible", "clear", "approve", "widen", ""):
         assert admin.post(HOLD, json={"action": verb, "reason": "please"}).status_code == 422, verb
     assert db.billing_actions.rows == []
@@ -635,7 +639,7 @@ def test_hold_expiry_lifts_automatically_and_bad_expiry_is_refused(monkeypatch):
     _capture_audit(monkeypatch)
     db = _DB()
     _seed_vet(db, _account())
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
     assert admin.post(HOLD, json={"action": "hold", "reason": "48h check", "expires_at": "not-a-date"}).status_code == 422
     past = {"action": "hold", "reason": "48h check", "expires_at": "2020-01-01T00:00:00Z"}
     assert admin.post(HOLD, json=past).status_code == 422
@@ -664,7 +668,7 @@ def test_admin_roster_and_detail_give_onboarding_visibility_and_reviews_are_reco
                         requirements={"disabled_reason": "rejected.fraud"}))
     db.users.rows.append({**OWNER})  # never on the roster
     db.users.rows.append({**VET, "id": "farrier-1", "role": "farrier", "full_name": "Fay"})  # no account yet
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
 
     roster = admin.get("/api/admin/billing/kyc/accounts").json()
     assert roster["count"] == 3 and {i["user_id"] for i in roster["items"]} == {"vet-1", "trainer-1", "farrier-1"}
@@ -739,7 +743,7 @@ def test_status_endpoints_expose_eligibility_and_the_next_action(monkeypatch):
     assert pe["admin_hold"] is None
     assert "history" not in pe and "placed_by" not in json.dumps(pe)
 
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
     admin.post(HOLD, json={"action": "hold", "reason": "Identity mismatch reported by a barn"})
     held = _client(build_provider_router, _vet_row(db), db).get("/api/service-provider/connect/status").json()
     assert held["payout_eligibility"]["status"] == kyc.ADMIN_HOLD
@@ -1143,7 +1147,7 @@ def test_a_resync_keeps_an_admin_hold_and_logs_a_hold_placed_during_the_read(mon
     _capture_audit(monkeypatch)
     db = _DB()
     _seed_vet(db, _account(requirements={"currently_due": ["individual.id_number"]}))
-    admin = _resync_client(monkeypatch, db, _RetrieveStripe(_account()))
+    admin = auto_keyed(_resync_client(monkeypatch, db, _RetrieveStripe(_account())))
     assert admin.post(HOLD, json={"action": "hold", "reason": "Identity mismatch reported by a barn"}).status_code == 200
     r = admin.post(RESYNC, json={"reason": "Read it"})
     assert r.status_code == 200 and (r.json()["previous_status"], r.json()["status"]) == (kyc.ADMIN_HOLD, kyc.ADMIN_HOLD)

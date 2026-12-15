@@ -340,7 +340,7 @@ def test_an_ineligible_practice_never_becomes_the_payee(monkeypatch):
     assert r.status_code == 409 and "payout eligibility: restricted" in r.json()["detail"]
     _attest(db, pid, user=VET2, full_name="Dr. Locum", title="Partner")
     assert _payee_of(_invoice(db, VET2))["payee_kind"] == "practice"
-    hold = _client(build_admin_router, BILLING_ADMIN, db).post(
+    hold = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db)).post(
         f"/api/admin/billing/kyc/accounts/practice/{pid}/override", json={"action": "hold", "reason": "Dispute", "operation_id": "op-test-00001"})
     assert hold.status_code == 200, hold.text
     assert _payee_of(_invoice(db, VET2))["payee_kind"] == "individual"

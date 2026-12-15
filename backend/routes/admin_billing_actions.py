@@ -1722,6 +1722,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         "stripe_connect_account_id": 1, "stripe_connect_status": 1, "stripe_connect_business_type": 1,
         "stripe_connect_created_at": 1, "stripe_connect_updated_at": 1, "payout_eligibility": 1,
     }
+    _KYC_COLLECTIONS = {"individual": "users", "practice": "provider_practices"}
     _KYC_LEDGER_ACTIONS = ["kyc.review", "kyc.override.hold", "kyc.override.lift", "kyc.resync"]
 
     async def _load_kyc_individual(user_id: str) -> Dict[str, Any]:
@@ -1855,93 +1856,174 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def review_kyc_account(kind: str, account_id: str, body: KycReviewBody, request: Request,
                                  user=Depends(get_current_user)):
         _require_billing_action(user, "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/review")  # FF-42-R001 H3
-        target = await _load_kyc_target(kind, account_id)
-        row = target["row"]
-        now = _now_iso()
-        status = target["view"]["status"]
-        review = {
-            "id": f"kyc_review_{uuid.uuid4().hex[:12]}",
-            **target["review_ident"],
-            "outcome": body.outcome, "note": body.note,
-            "status_at_review": status,
-            "reviewed_by": user.get("id"), "reviewed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.provider_kyc_reviews.insert_one(dict(review))  # #1734: a copy, as the ledger row below
-        entry = {
-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
-            "action": "kyc.review", "tier": "platform",
-            **target["ledger"],
-            "outcome": body.outcome, "status_at_review": status, "review_id": review["id"],
-            "reason": body.note,
-            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
-        await db[target["collection"]].update_one(
-            {"id": account_id}, {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
-        await audit.record(
-            action="admin.billing.kyc.review", user=user, request=request,
-            resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id") or account_id,
-            outcome="success", status_code=200,
-            metadata={**target["audit_ident"], "kind": kind, "outcome": body.outcome, "status_at_review": status,
-                      "review_id": review["id"]},
-        )
-        return {"ok": True, "review": review, "action": entry}
+        _require_kind(kind)
+
+        # D-08a: an administrative mutation, fail-closed, under a durable identity
+        # (core/admin_action_claims.py). The review row is the record of what was filed and its id
+        # is the action's, so a retry finds it instead of filing a second one. The note is kept
+        # there and in the ledger, never on the claim.
+        async def prepare() -> Dict[str, Any]:
+            target = await _load_kyc_target(kind, account_id)
+            row = target["row"]
+            return {
+                "intent": {**target["audit_ident"], "kind": kind, "outcome": body.outcome,
+                           "status_at_review": target["view"]["status"],
+                           "stripe_account_id": row.get("stripe_connect_account_id")},
+                "now": _now_iso(), "ledger": target["ledger"], "review_ident": target["review_ident"],
+                # The account names its last admin action. It moves only from the one it named when this
+                # review was planned, so a hold, lift or review since then stays named.
+                "previous_action_id": (row.get("payout_eligibility") or {}).get("last_admin_action_id"),
+            }
+
+        async def effect(attempt) -> Optional[bool]:
+            plan, review_id = attempt.plan, attempt.entry_id("kyc_review")
+            return await claims.insert_once(db.provider_kyc_reviews, {
+                "_id": review_id, "id": review_id, **plan["review_ident"],
+                "outcome": body.outcome, "note": body.note,
+                "status_at_review": plan["intent"]["status_at_review"],
+                "reviewed_by": attempt.actor.get("id"),
+                "reviewed_by_platform_role": attempt.actor.get("platform_role"),
+                "created_at": plan["now"],
+            })
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            plan = attempt.plan
+            review = await db.provider_kyc_reviews.find_one({"id": attempt.entry_id("kyc_review")}, {"_id": 0})
+            return {"ok": True, "review": review, "action": {
+                "id": attempt.entry_id("billing_action"),
+                "action": "kyc.review", "tier": "platform",
+                **plan["ledger"],
+                "outcome": review["outcome"], "status_at_review": review["status_at_review"],
+                "review_id": review["id"], "reason": review["note"],
+                "performed_by": attempt.actor.get("id"),
+                "performed_by_platform_role": attempt.actor.get("platform_role"),
+                "audit_action_id": attempt.action_id,
+                "created_at": plan["now"],
+            }}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            answer = await receipt(attempt)
+            entry, rows = answer["action"], getattr(db, _KYC_COLLECTIONS[kind])
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            previous = attempt.plan["previous_action_id"]
+            # A practice starts with a null eligibility, and MongoDB sets no field inside null.
+            pointed = previous is None and claims.matched(await rows.update_one(
+                {"id": account_id, "payout_eligibility": None},
+                {"$set": {"payout_eligibility": {"last_admin_action_id": entry["id"]}}}))
+            if not pointed:
+                await rows.update_one(
+                    {"id": account_id, "payout_eligibility": {"$ne": None},
+                     "payout_eligibility.last_admin_action_id": previous},
+                    {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
+            attempt.note(**attempt.plan["intent"], review_id=entry["review_id"], billing_action_id=entry["id"])
+            return answer
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.kyc.review",
+            resource_type=f"{kind}_payout_account", resource_id=account_id, payload=body.model_dump(),
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+            landed=lambda attempt: claims.exists(db.provider_kyc_reviews, {"_id": attempt.entry_id("kyc_review")}))
 
     @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/override")
     async def override_kyc_account(kind: str, account_id: str, body: KycOverrideBody, request: Request,
                                    user=Depends(get_current_user)):
         _require_billing_action(user, "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        target = await _load_kyc_target(kind, account_id)
-        row = target["row"]
-        if not row.get("stripe_connect_account_id"):
-            raise HTTPException(409, "This account has not started Connect onboarding; there is nothing to hold.")
+        _require_kind(kind)
         expires_at = None
         if body.expires_at:
             parsed = kyc.parse_iso(body.expires_at)
             if not parsed:
                 raise HTTPException(422, "expires_at must be an ISO-8601 timestamp")
-            if parsed <= datetime.now(timezone.utc):
-                raise HTTPException(422, "expires_at must be in the future")
             expires_at = kyc.iso(parsed)
-        now_dt = datetime.now(timezone.utc)
-        elig = row.get("payout_eligibility") or kyc.build_eligibility(
-            {"id": row.get("stripe_connect_account_id"), "details_submitted": False}, now=now_dt)
-        before = kyc.effective_status(elig, now_dt)
-        action_id = f"billing_action_{uuid.uuid4().hex[:12]}"
-        if body.action == kyc.OVERRIDE_HOLD:
-            if before == kyc.ADMIN_HOLD:
-                return {"ok": True, "noop": True, "status": before}
-            updated = kyc.place_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id,
-                                     expires_at=expires_at, now=now_dt)
-        else:
-            if before != kyc.ADMIN_HOLD:
-                return {"ok": True, "noop": True, "status": before}
-            updated = kyc.lift_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id, now=now_dt)
-        await db[target["collection"]].update_one({"id": account_id}, {"$set": {"payout_eligibility": updated}})
-        after = kyc.effective_status(updated, now_dt)
-        entry = {
-            "id": action_id,
-            "action": f"kyc.override.{body.action}", "tier": "platform",
-            **target["ledger"],
-            "previous_status": before, "new_status": after, "stripe_status": updated.get("stripe_status"),
-            "expires_at": expires_at, "reason": body.reason,
-            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
-            "created_at": kyc.iso(now_dt),
-        }
-        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
-        await audit.record(
-            action=f"admin.billing.kyc.override.{body.action}", user=user, request=request,
-            resource_type="stripe_connect_account", resource_id=row.get("stripe_connect_account_id"),
-            outcome="success", status_code=200,
-            metadata={**target["audit_ident"], "kind": kind, "previous_status": before, "new_status": after,
-                      "stripe_status": updated.get("stripe_status"), "expires_at": expires_at,
-                      "reason": body.reason},
-        )
-        return {"ok": True, "previous_status": before, "status": after, "action": entry,
-                "eligibility": target["eligibility_view"]({**row, "payout_eligibility": updated}, now=now_dt)}
+
+        # D-08a: an eligibility override, fail-closed, under a durable identity. Only the fields an
+        # override owns are written, so a Stripe update since the read keeps what it wrote. Either
+        # verb lands only while the hold it found is still the account's latest; a lift also only
+        # while Stripe's own status is the one it would restore. Both share one order on the account.
+        async def prepare() -> Dict[str, Any]:
+            # Asked here, so an action that landed is still confirmed after its hold has expired.
+            if expires_at and kyc.parse_iso(expires_at) <= datetime.now(timezone.utc):
+                raise HTTPException(422, "expires_at must be in the future")
+            target = await _load_kyc_target(kind, account_id)
+            row = target["row"]
+            if not row.get("stripe_connect_account_id"):
+                raise HTTPException(409, "This account has not started Connect onboarding; there is nothing to hold.")
+            now_dt = datetime.now(timezone.utc)
+            elig = row.get("payout_eligibility") or kyc.build_eligibility(
+                {"id": row.get("stripe_connect_account_id"), "details_submitted": False}, now=now_dt)
+            before = kyc.effective_status(elig, now_dt)
+            if (before == kyc.ADMIN_HOLD) == (body.action == kyc.OVERRIDE_HOLD):
+                raise claims.NoEffect({"ok": True, "noop": True, "status": before})
+            action_id = f"billing_action_{uuid.uuid4().hex[:12]}"
+            if body.action == kyc.OVERRIDE_HOLD:
+                updated = kyc.place_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id,
+                                         expires_at=expires_at, now=now_dt)
+            else:
+                updated = kyc.lift_hold(elig, reason=body.reason, actor_id=user.get("id"), action_id=action_id,
+                                        now=now_dt)
+            hold = elig.get("admin_hold") or {}
+            return {
+                "intent": {**target["audit_ident"], "kind": kind, "previous_status": before,
+                           "new_status": kyc.effective_status(updated, now_dt),
+                           "stripe_status": elig.get("stripe_status"), "expires_at": expires_at,
+                           "reason": body.reason, "stripe_account_id": row.get("stripe_connect_account_id")},
+                "now": kyc.iso(now_dt), "ledger": target["ledger"],
+                "found": {"action_id": hold.get("action_id"), "lift_action_id": hold.get("lift_action_id")},
+                "change": kyc.override_change(updated),
+                # The whole object, only for an account that has none yet.
+                "first": None if row.get("payout_eligibility") else updated,
+            }
+
+        async def effect(attempt) -> Optional[bool]:
+            rows, plan = getattr(db, _KYC_COLLECTIONS[kind]), attempt.plan
+            if plan["first"]:
+                landed = claims.matched(await rows.update_one(
+                    {"id": account_id, "payout_eligibility": None, **attempt.absent()},
+                    attempt.stamp({"$set": {"payout_eligibility": plan["first"]}})))
+                if landed is not False:
+                    return landed
+            still = {"payout_eligibility": {"$ne": None},
+                     **{f"payout_eligibility.admin_hold.{k}": v for k, v in plan["found"].items()}}
+            if body.action == kyc.OVERRIDE_LIFT:
+                still["payout_eligibility.stripe_status"] = plan["intent"]["stripe_status"]
+            return claims.matched(await rows.update_one(
+                {"id": account_id, **still, **attempt.absent()},
+                attempt.stamp(kyc.override_update(plan["change"]))))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            plan, intent = attempt.plan, attempt.plan["intent"]
+            # ``eligibility`` is the account as it stands; the rest is what this action did.
+            row = await getattr(db, _KYC_COLLECTIONS[kind]).find_one({"id": account_id}, {"_id": 0}) or {}
+            view = kyc.eligibility_view if kind == "individual" else practices.eligibility_view
+            return {
+                "ok": True, "previous_status": intent["previous_status"], "status": intent["new_status"],
+                "action": {
+                    "id": plan["change"]["last_admin_action_id"],
+                    "action": f"kyc.override.{body.action}", "tier": "platform",
+                    **plan["ledger"],
+                    **{k: intent[k] for k in ("previous_status", "new_status", "stripe_status", "expires_at", "reason")},
+                    "performed_by": attempt.actor.get("id"),
+                    "performed_by_platform_role": attempt.actor.get("platform_role"),
+                    "audit_action_id": attempt.action_id,
+                    "created_at": plan["now"],
+                },
+                "eligibility": view(row),
+            }
+
+        async def complete(attempt) -> Dict[str, Any]:
+            answer = await receipt(attempt)
+            entry = answer["action"]
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            attempt.note(**attempt.plan["intent"], billing_action_id=entry["id"])
+            return answer
+
+        return await claims.run(
+            db, request=request, user=user, action=f"admin.billing.kyc.override.{body.action}",
+            resource_type=f"{kind}_payout_account", resource_id=account_id, payload=body.model_dump(),
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, order_group="payout_hold",
+            landed=lambda attempt: claims.landed_on(
+                getattr(db, _KYC_COLLECTIONS[kind]), {"id": account_id}, attempt))
 
     @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/resync")
     async def resync_kyc_account(kind: str, account_id: str, body: KycResyncBody, request: Request,
