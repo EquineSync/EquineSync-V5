@@ -70,7 +70,10 @@ _NO_LOCALS_MODULES = ("core.inbox_gmail", "routes.inbox_gmail", "core.attio_lead
 # sent for them, from any module. The account export carries the person's readings in its working data.
 # A share link's token is a working bearer token (FF-31-R006): the route's frames hold it as a variable, so they
 # send none, like the paths above.
-_NO_DATA_PATHS = ("/api/rider-health", "/api/account/export", "/api/shared-horse-document")
+# The website's lead form (FF-45-R004) carries a visitor's name, contact details and message, and loading the form
+# retries held leads, so both of its routes are here.
+_NO_DATA_PATHS = ("/api/rider-health", "/api/account/export", "/api/shared-horse-document",
+                  "/api/public/leads", "/api/public/lead-form")
 
 
 _PRIVATE_OAUTH_PATHS = ("/api/calendar-import/", "/api/calendar-sync/google/", "/api/auth/google/")
