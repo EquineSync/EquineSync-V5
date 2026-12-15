@@ -55,6 +55,7 @@ def _aged(filed, name, *, over: bool, **fields):
 def test_the_route_dates_both_copies_alike_in_the_form_the_job_compares(filed):
     review, entry = filed
     assert review["note"] == entry["reason"] == "Asked for a clearer copy"
+    assert review["user_id"] == "vet-1"   # what a hold naming the person finds it by
     assert review["created_at"] == entry["created_at"] and isinstance(review["created_at"], str)
     stamp = datetime.fromisoformat(review["created_at"])
     assert stamp.utcoffset() == timedelta(0) and retention.iso(stamp) == review["created_at"]

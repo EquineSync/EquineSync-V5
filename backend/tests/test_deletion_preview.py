@@ -117,7 +117,7 @@ def test_removed_is_what_deletion_removes(client, deleted):
     row = db.users.find_one({"id": uid}, {"_id": 0})
     # "Your name, email address, phone number and photo on your account, and your password: you can no longer sign in."
     assert "name, email address, phone number and photo on your account, and your password" in \
-        _line("removed", "Your name")
+        _line("removed", "Your name, email address, phone number")
     assert row["full_name"] == "Deleted User" and row["email"] != email and row["email"].startswith("deleted-")
     assert row["phone"] is None and row["photo_url"] is None and row["password_hash"].startswith("!")
     assert client.post("/api/auth/login", json={"email": email, "password": "securepass1"}).status_code in (401, 403)

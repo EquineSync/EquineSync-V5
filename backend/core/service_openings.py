@@ -224,7 +224,7 @@ async def add_interest(db, user, opening_id: str, *, contact_name: str, contact_
     ts = _iso(_now())
     row = {"id": f"sint_{uuid.uuid4().hex[:24]}", "opening_id": opening_id, "barn_id": barn,
            "contact_name": name[:120], "contact_email": (contact_email or "").strip().lower()[:200] or None,
-           "user_id": user_id, "horse_id": horse_id, "rider_id": rider_id,
+           "user_id": user_id or None, "horse_id": horse_id, "rider_id": rider_id,
            "desired_start": start, "desired_end": end, "needs": (needs or "").strip()[:2000] or None,
            "priority": priority, "status": "waiting", "offer": None, "acceptance": None, "created_at": ts,
            "history": [{"at": ts, "event": "recorded", "by": user.get("id")}]}
@@ -241,7 +241,7 @@ def own_interests(uid: str, address: Optional[Dict[str, Any]]) -> Dict[str, Any]
     """The interests that are this person's: linked to their account, or linked to nobody and giving their address
     (``address``: a filter on it, or None when the account has none)."""
     linked = {"user_id": uid}
-    return {"$or": [linked, {"user_id": None, "contact_email": address}]} if address else linked
+    return {"$or": [linked, {"user_id": {"$in": [None, ""]}, "contact_email": address}]} if address else linked
 
 
 async def forget_person(db, uid: str, address: Optional[Dict[str, Any]]) -> None:
