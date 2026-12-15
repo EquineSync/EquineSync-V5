@@ -189,8 +189,8 @@ const sharedNow = (row, visits) => !visits.horseIds || visits.horseIds.includes(
 // none can be planned.
 const noVisitFor = (row, remedy, visits) => visits.ready && !sharedNow(row, visits) && !visitsFor(row, remedy, visits.items).length;
 // Whether none of a case's accepted reworks can be.
-export const reworkStuck = (row, visits) => visits.status === "refused" || (visits.ready
-  && remediesOf(row).filter((remedy) => remedy.kind === "rework" && remedy.state === "accepted").every((remedy) => noVisitFor(row, remedy, visits)));
+export const reworkStuck = (row, visits) => visits.status === "refused"
+  || remediesOf(row).filter((remedy) => remedy.kind === "rework" && remedy.state === "accepted").every((remedy) => noVisitFor(row, remedy, visits));
 const visitLabel = (visit) => `${visit.service || CATEGORY_LABEL[visit.category] || "Visit"}, ${timingLabel(visit.timing)}`;
 
 const OFFER = {
@@ -251,6 +251,7 @@ const ReadVisits = ({ visits, label, testid }) => {
   );
 };
 
+const notRead = (visits) => (visits.status === "failed" ? `Your visits could not be read${visits.ready ? " again" : ""}. ` : "");
 const NoVisit = ({ shared, client }) => (
   <>
     No visit can be used yet: it must be one you planned for this horse after the rework was accepted, not cancelled, and not used for another remedy.{" "}
@@ -277,10 +278,10 @@ function ReworkForm({ fit, visits, shared, client, busy, held, onSubmit, onCance
           </select>
         </label>
       )}
-      <Muted testid={`${testid}-visits`} lands={!fit.length}>
-        {visits.status === "failed" && "Your visits could not be read. "}
+      <Muted testid={`${testid}-visits`} lands>
+        {notRead(visits)}
         {fit.length > 0 && "Only visits you planned for this horse after the rework was accepted are listed. Record it once the work is done, not when the visit is planned. "}
-        {visits.status === "read" && !fit.length && <NoVisit shared={shared} client={client} />}
+        {visits.ready && !fit.length && <NoVisit shared={shared} client={client} />}
         <ReadVisits visits={visits} label="Read your visits again" testid={`${testid}-read`} />
       </Muted>
       {(fit.length > 0 || note) && (
@@ -314,7 +315,7 @@ function ProviderRemedy({ row, remedy, client, visits, sharedHorse, invoiceStatu
   else if (form !== name && rework && noVisitFor(row, remedy, visits)) {
     step = (
       <Muted testid={t("unrecorded")} lands>
-        {visits.status === "failed" && "Your visits could not be read again. "}
+        {notRead(visits)}
         <NoVisit client={client} />
         <ReadVisits visits={visits} label="Read your visits again" testid={t("read")} />
       </Muted>

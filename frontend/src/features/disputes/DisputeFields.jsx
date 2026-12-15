@@ -102,7 +102,11 @@ export function ConfirmStep({ label, question, confirm, busy, held = false, onCo
   const [askedAt, setAskedAt] = useState(null);
   const asking = askedAt !== null && askedAt >= version;
   const { root, move } = useFocusMoves();   // root: the button, or the question in its place
-  const ask = (at) => { move((shown) => shown); setAskedAt(at); };
+  // "Not now" on a case that is held: the button is off, so focus goes to the case's notice, which says why.
+  const ask = (at) => {
+    move((shown) => (shown.matches(":disabled") ? shown.closest("[data-case]")?.querySelector("[role='status']") : shown));
+    setAskedAt(at);
+  };
   if (!asking) {
     return (
       <button ref={root} type="button" className={primary ? "btn-primary text-[12px]" : "btn-secondary text-[12px]"} disabled={busy || held}

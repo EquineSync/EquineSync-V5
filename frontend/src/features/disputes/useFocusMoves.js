@@ -13,19 +13,25 @@ const unmoved = (from) => {
 
 // The first thing to fill in, or to read ([tabindex="-1"]: words that take its place), or to press.
 const FIRST = "input:enabled, select:enabled, textarea:enabled, [tabindex='-1'], button:enabled";
-export const into = (place) => place?.querySelector(FIRST);
+export const into = (place) => (place?.isConnected ? place.querySelector(FIRST) : null);
 
-// out: what may still be on its way, by name. move(find, after): `find` is given the element `root` is on, and answers
-// the one to focus, at the first drawing in which `after` is not out.
-export default function useFocusMoves(out = {}) {
+// out: what may still be on its way, by name. move(find, after, from): `find` is given the element `root` is on, and
+// answers the one to focus, at the first drawing in which `after` is not out. `from` is what had focus at the press: a
+// move made later than that (an answer) passes null.
+// instead: answers where focus goes when there is nothing to find, or when what had it inside `root` goes away with no
+// press (a read that shows the case has moved takes away a notice, a question or a form), once "instead" is not out.
+export default function useFocusMoves(out = {}, instead = () => null) {
   const root = useRef(null);
   const next = useRef(null);
+  const active = document.activeElement;
+  const had = root.current?.contains(active) ? active : null;   // before this drawing
   useLayoutEffect(() => {
+    if (had && !had.isConnected && !next.current) next.current = { find: instead, after: "instead", from: null };
     const to = next.current;
     if (!to || out[to.after]) return;
     next.current = null;
-    if (unmoved(to.from)) to.find(root.current)?.focus();
+    if (unmoved(to.from)) (to.find(root.current) || instead())?.focus();
   });
-  const move = useCallback((find, after) => { next.current = { find, after, from: document.activeElement }; }, []);
+  const move = useCallback((find, after, from = document.activeElement) => { next.current = { find, after, from }; }, []);
   return { root, move };
 }

@@ -39,7 +39,7 @@ export function InvoiceDisputeControl({ invoice, disputes }) {
       )}
       {raise && raising && (
         <DisputeIntakeForm invoice={invoice} disputes={disputes} onCancel={() => { move(() => button.current); setRaising(false); }}
-          onDone={(row) => { move(() => said.current); setRaising(false); setDone(row?.status === "draft"
+          onDone={(row) => { move(() => said.current, undefined, null); setRaising(false); setDone(row?.status === "draft"
             ? "Saved as a draft. Only you see it; send it from Disputes below."
             : "Sent. The provider sees it when they open their disputes."); }} />
       )}
