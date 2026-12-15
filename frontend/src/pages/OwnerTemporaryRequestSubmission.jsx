@@ -1,18 +1,62 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { activeBarn, api, sessionIdentity } from "../lib/api";
-import { isMinorAccount } from "../lib/billingAccess";
+import { readFailure } from "../lib/readFailure";
+import { refusalWords } from "../lib/refusalWords";
+import useCareRead from "../hooks/useCareRead";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import SignInAgain from "../components/SignInAgain";
 
+const WHY_NOT = {
+  minor: "A temporary request can't be made from an account for someone under 18. Ask the barn about what your horse needs.",
+  age_unknown: "A temporary request can't be made here, because your age isn't on record. Ask the barn about adding it.",
+};
+const choices = (items, label) => Array.isArray(items)
+  && items.every(item => typeof item?.id === "string" && item.id && typeof item[label] === "string");
+
 export default function OwnerTemporaryRequestSubmission(props) {
   const { user } = useAuth() || {};
-  const adult = user?.minor_status?.toString().trim().toLowerCase() === "adult" || Boolean(user?.birthdate?.trim?.());
-  if (!user?.id || !adult || isMinorAccount(user)) return null;
-  return <RequestForm key={JSON.stringify([user.id, activeBarn.get(), props.horseId])} {...props} />;
+  if (!user?.id) return null;
+  return <RequestOptions key={JSON.stringify([user.id, activeBarn.get(), props.horseId])} {...props} />;
 }
 
-function RequestForm({ horseId, path, refreshHistory }) {
+// The server says whether a request would be taken from this person, and which providers and documents it could name,
+// by the tests the request itself meets. So the form shows exactly where it can be used, and says why where it can't.
+function RequestOptions({ horseId, path, refreshHistory }) {
+  const [options, setOptions] = useState({ state: "loading" });
+  const sequence = useRef(0);
+  const read = useCareRead(() => { sequence.current += 1; setOptions({ state: "refused" }); }, horseId);
+  const load = useCallback(async () => {
+    const attempt = ++sequence.current;
+    let next;
+    try {
+      const { data } = await read(`${path}/options`);
+      next = data?.horse_id === horseId && typeof data.may_ask === "boolean"
+        && choices(data.providers, "name") && choices(data.documents, "title")
+        ? { state: "ready", ...data } : { state: "failed" };
+    } catch (error) {
+      next = { state: readFailure(error) };
+    }
+    if (attempt !== sequence.current) return;
+    // A failed re-read keeps the choices already shown, and what is typed beside them.
+    setOptions(last => (next.state === "failed" && last.state === "ready" ? last : next));
+  }, [read, path, horseId]);
+  useEffect(() => {
+    load();
+    return () => { sequence.current += 1; };
+  }, [load]);
+  if (options.state === "loading") return <p role="status">Loading the request form…</p>;
+  if (options.state === "signedOut") return <SignInAgain testid="owner-service-options" />;
+  if (options.state === "refused") return <p role="status">Request submission is unavailable.</p>;
+  if (options.state === "failed") {
+    return <div><p role="alert">The request form could not be loaded.</p>
+      <button type="button" className="btn-secondary" onClick={() => { setOptions({ state: "loading" }); load(); }}>Load the form again</button></div>;
+  }
+  if (!options.may_ask) return <p role="status">{WHY_NOT[options.why_not] || "Request submission is unavailable."}</p>;
+  return <RequestForm horseId={horseId} path={path} refreshHistory={refreshHistory} options={options} refreshOptions={load} />;
+}
+
+function RequestForm({ horseId, path, refreshHistory, options, refreshOptions }) {
   const { capture, requestConfig, locked } = useOperationalContext();
   const [version] = useState(() => sessionIdentity.version());
   const [phase, setPhase] = useState("draft");
@@ -21,6 +65,8 @@ function RequestForm({ horseId, path, refreshHistory }) {
   const [kind, setKind] = useState("service");
   const isCareChange = kind === "care_change";
   const [requestId, setRequestId] = useState(null);
+  const [sent, setSent] = useState(null);   // what the last request said, to compare with the list if its answer is lost
+  const [compare, setCompare] = useState(false);
   const busy = useRef(false);
   const issued = useRef(false);
   const alive = useRef(true);
@@ -38,6 +84,7 @@ function RequestForm({ horseId, path, refreshHistory }) {
     setPhase("checking");
     const rows = await refreshHistory();
     if (!stillCurrent() || !current()) return;
+    setCompare(!id && Array.isArray(rows));
     const row = id && rows?.find(item => item.id === id);
     if (row && isCareChange && row.status === "pending") setPhase("carePending");
     else setPhase(row ? "confirmed" : "uncertain");
@@ -53,17 +100,27 @@ function RequestForm({ horseId, path, refreshHistory }) {
     const end = values.get("end_date");
     const instructions = values.get("instructions")?.trim();
     const arrangement = values.get("arrangement")?.trim();
+    const provider = isCareChange ? null : values.get("provider_user_id");
+    const documents = values.getAll("document_ids");
     if (!requested || !start || !end || end < start || !["arrangement", "staff_review"].includes(mode)
         || (mode === "arrangement" && !arrangement)) {
       setMessage("Describe the request, enter a valid date range and choose what should happen afterward.");
       return;
     }
+    if (documents.length > options.max_documents) {
+      setMessage(`Attach at most ${options.max_documents} documents.`);
+      return;
+    }
     busy.current = true;
     issued.current = true;
+    setSent({ requested, start, end, instructions, arrangement, provider, documents });
+    setCompare(false);
     setPhase("sending");
     setMessage("");
     const body = { kind, requested, start_date: start, end_date: end,
-      ...(instructions ? { instructions } : {}), afterward: mode === "arrangement" ? { mode, arrangement } : { mode } };
+      ...(instructions ? { instructions } : {}), ...(provider ? { provider_user_id: provider } : {}),
+      ...(documents.length ? { document_ids: documents } : {}),
+      afterward: mode === "arrangement" ? { mode, arrangement } : { mode } };
     try {
       // This write has no command key. Suppress the client's automatic replay after a 401.
       const { status, data } = await api.post(path, body, { ...requestConfig, _expectedSessionVersion: version, _retried: true });
@@ -83,7 +140,8 @@ function RequestForm({ horseId, path, refreshHistory }) {
       else if (status === 422) {
         issued.current = false;
         setPhase("draft");
-        setMessage("Check the request description, dates and afterward choice.");
+        setMessage(refusalWords(error, "Check the request description, dates and afterward choice."));
+        refreshOptions();   // a provider or document that has since gone is the usual reason
       } else setPhase("uncertain");
     } finally {
       busy.current = false;
@@ -95,21 +153,33 @@ function RequestForm({ horseId, path, refreshHistory }) {
     try { await checkHistory(requestId, capture()); }
     finally { busy.current = false; }
   }
+  function startAgain(keep) {
+    issued.current = false;
+    setRequestId(null);
+    setCompare(false);
+    setMessage("");
+    if (!keep) { setSent(null); setKind("service"); setMode(""); }
+    setPhase("draft");
+  }
   if (locked || phase === "refused") return <p role="status">Request submission is unavailable.</p>;
   if (phase === "signedOut") return <SignInAgain testid="owner-service-submission" />;
   if (phase === "confirmed" || phase === "carePending") {
     return <div><p role="status">{phase === "carePending"
       ? "Care-change request recorded. It awaits review. Submitting this request did not change care instructions, tasks or medication."
       : "Request confirmed in history."}</p>
-      <button type="button" className="btn-secondary" onClick={() => {
-        issued.current = false; setRequestId(null); setKind("service"); setMode(""); setPhase("draft");
-      }}>Start another request</button></div>;
+      <button type="button" className="btn-secondary" onClick={() => startAgain(false)}>Start another request</button></div>;
   }
   if (phase === "uncertain" || phase === "checking") {
-    return <div><p role="status">{phase === "checking" ? "Checking request history…" : requestId
+    return <div className="space-y-2"><p role="status">{phase === "checking" ? "Checking request history…" : requestId
       ? "The submitted request could not be confirmed in history."
       : "We could not confirm whether the request was recorded."}</p>
-      {phase === "uncertain" && <button type="button" className="btn-secondary" onClick={refresh}>Refresh request history</button>}
+      {phase === "uncertain" && compare && sent && <p className="whitespace-pre-line break-words">
+        Look for it in the list above: {sent.requested}, {sent.start} to {sent.end}.</p>}
+      {phase === "uncertain" && <div className="flex flex-wrap gap-3">
+        <button type="button" className="btn-secondary" onClick={refresh}>Refresh request history</button>
+        {compare && <button type="button" className="btn-secondary" onClick={() => startAgain(false)}>It's in the list</button>}
+        {compare && <button type="button" className="btn-secondary" onClick={() => startAgain(true)}>It isn't in the list</button>}
+      </div>}
     </div>;
   }
   return (
@@ -117,7 +187,7 @@ function RequestForm({ horseId, path, refreshHistory }) {
       <h3 id="owner-service-form-title" className="font-display text-xl">{isCareChange ? "Request a temporary care change" : "Request a temporary service"}</h3>
       <label className="grid gap-1">Request type
         <select className="input" value={kind} disabled={phase === "sending"} onChange={event => {
-          setKind(event.target.value); setMode(""); setMessage("");
+          setKind(event.target.value); setMode(""); setMessage(""); setSent(null);
         }}>
           <option value="service">Temporary service</option>
           <option value="care_change">Care change</option>
@@ -125,12 +195,26 @@ function RequestForm({ horseId, path, refreshHistory }) {
       </label>
       <fieldset key={kind} className="grid gap-3" disabled={phase === "sending"}>
         {isCareChange && <p>Staff will review your request. Your horse’s care instructions, tasks and medication stay as they are when you submit.</p>}
-        <label className="grid gap-1">{isCareChange ? "Requested care change" : "Requested service"}<input className="input" name="requested" required maxLength={300} /></label>
+        <label className="grid gap-1">{isCareChange ? "Requested care change" : "Requested service"}<input className="input" name="requested" required maxLength={300} defaultValue={sent?.requested} /></label>
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className="grid gap-1">Start date<input className="input" type="date" name="start_date" required /></label>
-          <label className="grid gap-1">End date<input className="input" type="date" name="end_date" required /></label>
+          <label className="grid gap-1">Start date<input className="input" type="date" name="start_date" required defaultValue={sent?.start} /></label>
+          <label className="grid gap-1">End date<input className="input" type="date" name="end_date" required defaultValue={sent?.end} /></label>
         </div>
-        <label className="grid gap-1">Instructions (optional)<textarea className="input" name="instructions" maxLength={2000} /></label>
+        <label className="grid gap-1">Instructions (optional)<textarea className="input" name="instructions" maxLength={2000} defaultValue={sent?.instructions} /></label>
+        {!isCareChange && (options.providers.length ? <label className="grid gap-1">Provider (optional)
+          <select className="input" name="provider_user_id" defaultValue={sent?.provider || ""} aria-describedby="owner-service-provider-note">
+            <option value="">No one in particular</option>
+            {options.providers.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+          <span id="owner-service-provider-note" className="text-sm text-equine-inkMuted">If the request is approved, they can read it, its instructions and the approved arrangement while they have access to this horse.{options.documents.length > 0 && " Attaching a document here doesn't share it with them."}</span>
+        </label> : <p className="text-sm text-equine-inkMuted">No provider has access to this horse, so a request can't name one.</p>)}
+        {options.documents.length > 0 && <fieldset className="grid gap-1">
+          <legend>Documents to attach (optional, at most {options.max_documents})</legend>
+          {options.documents.map(item => <label key={item.id} className="flex min-h-[44px] items-center gap-2">
+            <input type="checkbox" name="document_ids" value={item.id} defaultChecked={sent?.documents.includes(item.id)} />
+            <span className="break-words">{item.title}</span>
+          </label>)}
+        </fieldset>}
         <label className="grid gap-1">Afterward
           <select className="input" value={mode} required onChange={event => setMode(event.target.value)}>
             <option value="">Choose what happens afterward</option>
@@ -139,7 +223,7 @@ function RequestForm({ horseId, path, refreshHistory }) {
           </select>
         </label>
         {mode === "arrangement" && <label className="grid gap-1">Arrangement afterward
-          <textarea className="input" name="arrangement" required maxLength={1000} /></label>}
+          <textarea className="input" name="arrangement" required maxLength={1000} defaultValue={sent?.arrangement} /></label>}
         <button type="submit" className="btn-primary justify-self-start">{phase === "sending" ? "Submitting…" : "Submit request"}</button>
       </fieldset>
       {message && <p role="alert">{message}</p>}

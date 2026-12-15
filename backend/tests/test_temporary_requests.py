@@ -321,11 +321,11 @@ def options(client, uid=OWNER, horse="tr-h1"):
 
 def person(db, uid, role, **extra):
     db.users.insert_one({"id": uid, "barn_id": BARN, "role": role, "full_name": uid.title(), "email_verified": True,
-                         "email": uid + "@example.invalid", "account_status": "active", "role_status": "active", **extra})
+                         "email": uid + "@example.invalid", "account_status": "active", "role_status": "active",
+                         **extra})
 
 
-def test_the_form_is_offered_only_while_the_feature_is_on_and_only_to_the_owner(client, isolated_app_database,
-                                                                              monkeypatch):
+def test_the_form_is_offered_only_while_on_and_only_to_the_owner(client, isolated_app_database, monkeypatch):
     seed(isolated_app_database)
     monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
     assert options(client).status_code == 404
@@ -343,8 +343,8 @@ def test_every_provider_the_form_offers_is_one_a_request_may_name_and_no_other(c
     db.users.update_one({"id": "tr-suspended"}, {"$set": {"account_status": "suspended"}})
     db.horses.update_one({"id": "tr-h1"}, {"$set": {"removed_custodian_user_ids": ["tr-removed"]}})
     db.service_providers.insert_many([
-        {"id": "sp-1", "barn_id": BARN, "name": "By Email", "email": "tr-directory@example.invalid", "status": "active"},
-        {"id": "sp-2", "barn_id": BARN, "name": "Unproven", "email": "tr-unproven@example.invalid", "status": "active"}])
+        {"id": sp, "barn_id": BARN, "name": sp, "email": uid + "@example.invalid", "status": "active"}
+        for sp, uid in (("sp-1", "tr-directory"), ("sp-2", "tr-unproven"))])
     on_horse = {"horse_id": "tr-h1", "barn_id": BARN, "category": "vet", "status": "active"}
     db.horse_provider_assignments.insert_many([
         {**on_horse, "id": "a1", "provider_user_ids": ["tr-practice", GROOM]},       # a groom is no provider
@@ -364,8 +364,9 @@ def test_every_provider_the_form_offers_is_one_a_request_may_name_and_no_other(c
 def test_the_form_offers_the_horses_own_uploaded_documents(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     db.horse_documents.insert_many([
-        {"id": "tr-doc-waiting", "horse_id": "tr-h1", "barn_id": BARN, "status": "pending", "title": "Not uploaded"},
-        {"id": "tr-doc-old-barn", "horse_id": "tr-h1", "barn_id": "elsewhere", "status": "uploaded", "title": "Before"}])
+        {"id": "tr-doc-waiting", "horse_id": "tr-h1", "barn_id": BARN, "status": "pending", "title": "Waiting"},
+        {"id": "tr-doc-old-barn", "horse_id": "tr-h1", "barn_id": "elsewhere", "status": "uploaded",
+         "title": "Before"}])
     out = options(client).json()
     assert out["documents"] == [{"id": "tr-doc", "title": "Rehab plan"}] and out["max_documents"] == 10
     assert create(client, document_ids=["tr-doc"]).status_code == 201
@@ -373,8 +374,8 @@ def test_the_form_offers_the_horses_own_uploaded_documents(client, isolated_app_
         assert create(client, document_ids=[doc]).status_code == 422, doc
 
 
-def test_someone_a_request_would_be_refused_is_told_why_and_offered_nothing(client, isolated_app_database, enabled,
-                                                                           monkeypatch):
+def test_someone_who_would_be_refused_is_told_why_and_offered_nothing(client, isolated_app_database, enabled,
+                                                                      monkeypatch):
     db = seed(isolated_app_database)
     person(db, "tr-rider", "rider")                                        # no age on record anywhere
     person(db, "tr-unsaid", "horse_owner", minor_status="unknown")
@@ -391,8 +392,7 @@ def test_someone_a_request_would_be_refused_is_told_why_and_offered_nothing(clie
     assert options(client).json()["may_ask"] is True
 
 
-def test_where_only_known_minors_are_stopped_a_person_with_no_age_may_ask(client, isolated_app_database, enabled,
-                                                                          monkeypatch):
+def test_where_only_known_minors_are_stopped_no_age_may_ask(client, isolated_app_database, enabled, monkeypatch):
     from core import hlc_features
     db = seed(isolated_app_database)
     person(db, "tr-rider", "rider")
@@ -406,8 +406,7 @@ def test_where_only_known_minors_are_stopped_a_person_with_no_age_may_ask(client
     assert create(client, KID, "tr-h-kid").status_code == 403
 
 
-def test_the_owner_and_staff_read_who_was_asked_for_while_that_account_is_current(client, isolated_app_database,
-                                                                                 enabled):
+def test_the_named_providers_name_is_read_while_that_account_is_current(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     assert create(client, provider_user_id=VET).json()["provider_name"] == "Tr-Vet"
     assert "provider_name" not in create(client).json()
