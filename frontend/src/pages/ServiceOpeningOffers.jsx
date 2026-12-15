@@ -14,7 +14,13 @@ const offerLabels = new Map([
   ["accepted_pending_steps", "Accepted, pending steps"], ["declined", "Declined"],
 ]);
 
-function canRecordAnswer(row) {
+const writeCopy = {
+  offer: { pending: "Recording offer…", success: "Offer recorded.", noun: "offer" },
+  answer: { pending: "Recording answer…", success: "Answer recorded.", noun: "answer" },
+  "withdraw-offer": { pending: "Withdrawing offer…", success: "Offer withdrawn.", noun: "withdrawal" },
+};
+
+function isLiveOffer(row) {
   return row.state === "offered" && (!row.deadline || Date.parse(row.deadline) > Date.now());
 }
 
@@ -29,6 +35,8 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   const [detail, setDetail] = useState(null);
   const [phase, setPhase] = useState("loading");
   const [message, setMessage] = useState("");
+  const [withdrawalId, setWithdrawalId] = useState(null);
+  const [writeStatus, setWriteStatus] = useState("");
   const [deadline, setDeadline] = useState("");
   const deadlineInput = useRef(null);
   const writing = useRef(false);
@@ -39,6 +47,8 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     if (!current() || writing.current) return;
     const attempt = ++generation.current;
     const accepts = () => current() && generation.current === attempt;
+    setWithdrawalId(null);
+    setWriteStatus("");
     setDeadline("");
     setPhase("loading");
     setMessage("");
@@ -54,7 +64,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
       }
       setDetail({
         open: data.status === "open", held: data.places_held, free: data.places_free,
-        next: data.queue.length ? contact(data.queue[0], id, "waiting") : null,
+        waiting: data.queue.map(row => contact(row, id, "waiting")),
         offers: data.others
           .filter(row => offerLabels.has(row.state))
           .map(row => ({
@@ -75,7 +85,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   }, [barnId, capture, id, onAvailability, path, requestConfig, service]);
   useEffect(() => { load(); }, [load]);
 
-  const next = detail?.open && detail.free > 0 ? detail.next : null;
+  const next = detail?.open && detail.free > 0 ? detail.waiting[0] : null;
   function offer() {
     if (!next) return;
     const body = {};
@@ -100,11 +110,21 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   }
 
   function answer(row, accepted) {
-    if (!canRecordAnswer(row) || (accepted && !detail?.open)) {
+    if (!isLiveOffer(row) || (accepted && !detail?.open)) {
       setMessage("Refresh offers to check whether this offer can still be answered.");
       return;
     }
     return record(row.id, "answer", { accepted }, accepted ? "accepted_pending_steps" : "declined");
+  }
+
+  function withdraw(row) {
+    if (withdrawalId !== row.id) return;
+    if (!isLiveOffer(row)) {
+      setWithdrawalId(null);
+      setMessage("Refresh offers to check whether this offer is still live.");
+      return;
+    }
+    return record(row.id, "withdraw-offer", {}, "waiting");
   }
 
   async function record(interestId, action, body, expectedState) {
@@ -113,7 +133,10 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     setMessage("");
     writing.current = true;
     onWritingChange(true);
-    setPhase(action === "answer" ? "savingAnswer" : "saving");
+    const copy = writeCopy[action];
+    setWithdrawalId(null);
+    setPhase("saving");
+    setWriteStatus(copy.pending);
     setDetail(null);
     onAvailability(id, null);
     try {
@@ -122,16 +145,16 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
       if (data?.id !== interestId || data.opening_id !== id || data.state !== expectedState) {
         throw new Error("Unconfirmed response");
       }
-      setPhase(action === "answer" ? "answered" : "recorded");
+      setWriteStatus(copy.success);
+      setPhase("recorded");
     } catch (error) {
       if (!current()) return;
       const status = error?.response?.status;
       setPhase("error");
+      setWriteStatus("");
       if ([401, 403, 404].includes(status)) setMessage("This opening is unavailable.");
-      else if ([409, 422].includes(status)) setMessage(action === "answer"
-        ? "The answer could not be recorded. Refresh offers to check its current state."
-        : "The offer was declined. Refresh offers to check the queue and availability.");
-      else setMessage(`We could not confirm the ${action}. Refresh offers before trying again.`);
+      else if ([409, 422].includes(status)) setMessage(`The ${copy.noun} could not be recorded. Refresh offers to check its current state.`);
+      else setMessage(`We could not confirm the ${copy.noun}. Refresh offers before trying again.`);
     } finally {
       writing.current = false;
       if (current()) onWritingChange(false);
@@ -143,10 +166,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     <section aria-label={"Offers for " + label} className="mt-4 grid gap-3 border-t border-equine-hairline pt-4">
       <h3 className="font-serif text-lg text-equine-ink">Place offers</h3>
       {phase === "loading" && <p role="status">Loading offers…</p>}
-      {phase === "saving" && <p role="status">Recording offer…</p>}
-      {phase === "savingAnswer" && <p role="status">Recording answer…</p>}
-      {phase === "answered" && <p role="status">Answer recorded.</p>}
-      {phase === "recorded" && <p role="status">Offer recorded.</p>}
+      {writeStatus && <p role="status">{writeStatus}</p>}
       {message && <p role="alert">{message}</p>}
       {detail && (
         <>
@@ -170,7 +190,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
                       </ul>
                     </>
                   )}
-                  {canRecordAnswer(row) && (
+                  {isLiveOffer(row) && (
                     <div className="flex flex-wrap gap-2">
                       {detail.open && (
                         <button type="button" className="btn-secondary" onClick={() => answer(row, true)}
@@ -178,13 +198,27 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
                       )}
                       <button type="button" className="btn-secondary" onClick={() => answer(row, false)}
                         aria-label={`Record decline for ${row.name}`}>Record decline</button>
+                      {withdrawalId === row.id ? (
+                        <>
+                          <p>Withdraw the offer for {row.name} and return this contact to the waiting queue?</p>
+                          <button type="button" className="btn-primary" onClick={() => withdraw(row)}>Confirm withdrawal</button>
+                          <button type="button" className="btn-secondary" onClick={() => setWithdrawalId(null)}>Cancel</button>
+                        </>
+                      ) : (
+                        <button type="button" className="btn-secondary" onClick={() => setWithdrawalId(row.id)}
+                          aria-label={`Withdraw offer for ${row.name}`}>Withdraw offer</button>
+                      )}
                     </div>
                   )}
                 </li>
               ))}
             </ul>
           )}
-          {!detail.next && <p>No waiting inquiries.</p>}
+          {detail.waiting.length ? (
+            <ol aria-label="Waiting contacts" className="list-inside list-decimal">
+              {detail.waiting.map(row => <li key={row.id}>{row.name} · Waiting</li>)}
+            </ol>
+          ) : <p>No waiting inquiries.</p>}
           {next && (
             <>
               <label className="grid gap-1">
@@ -197,7 +231,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
           )}
         </>
       )}
-      <button type="button" className="btn-secondary" disabled={phase === "loading" || phase === "saving" || phase === "savingAnswer"} onClick={load}>
+      <button type="button" className="btn-secondary" disabled={phase === "loading" || phase === "saving"} onClick={load}>
         Refresh offers
       </button>
     </section>
