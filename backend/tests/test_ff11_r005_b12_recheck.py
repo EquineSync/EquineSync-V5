@@ -707,7 +707,7 @@ def test_a_told_save_cannot_be_held_without_its_request_id_so_the_form_and_the_e
 
 
 def _older_mask(event, _hint):
-    """The module and path lists on their own (core/monitoring._scrub_sensitive_data), before #2008's rule that no
+    """The module and path lists on their own (core/monitoring._scrub_sensitive_data), apart from #2008's rule that no
     request sends any frame's variables. Kept apart so these lists stay proven if that rule ever changes."""
     from core import monitoring
     monitoring._scrub_sensitive_data(event)
@@ -717,12 +717,13 @@ def _older_mask(event, _hint):
 def test_a_failing_recovery_frame_sends_sentry_none_of_its_variables():
     """The fresh reviews of 21ec116f (finding 2) and of 4cb684ee (finding 2). Private input recovery's frames hold
     decrypted drafts (a held save's owner copy, reviewed version and readers) and the recovery keys. An error there (a
-    database failure becomes a 503; a malformed draft once answered 500) is reported to Sentry, which sends frame
-    variables by default. From these modules it sends none, wherever they run; and on a recovery request (the drafts,
-    the account's private export and closure export) no frame sends any, FastAPI's own (which hold the parsed body and
-    an open's key) included. These lists are checked on their own (``_scrub_sensitive_data``), where another module's
-    frame on another request keeps its variables (the control). Since #2008 the whole hook sends no frame's variables
-    on any request (test_sentry_no_record_content.py), and that is checked too."""
+    database failure becomes a 503; a malformed draft once answered 500) is reported to Sentry, whose SDK would send
+    frame variables by default (the app now turns that off too). From these modules it sends none, wherever they run;
+    and on a recovery request (the drafts, the account's private export and closure export) no frame sends any,
+    FastAPI's own (which hold the parsed body and an open's key) included. These lists are checked on their own
+    (``_scrub_sensitive_data``), where another module's frame on another request keeps its variables (the control).
+    Since #2008 the whole hook sends no frame's variables on any request (test_sentry_no_record_content.py), and that is
+    checked too."""
     from core import monitoring
     copy, key = "Synthetic owner copy 7f3e", "c3ludGhldGljLWtleQ=="
     secret = {"held": {"data": {"owner_copy": copy}}, "keys": {"k1": key}}
@@ -790,7 +791,8 @@ def test_a_recovery_file_request_sends_sentry_neither_its_body_nor_any_frames_va
     for args, extra in (((f"https://api.example/api/recovery-files/{ids}/task_evidence/t1", "fastapi.routing"), {}),
                         ((None, "fastapi.routing"), {"transaction": "/api/recovery-files/{draft_id}/{attachment_id}"
                                                                     "/document_scan/{scan_id}"}),
-                        (("https://api.example/api/horses/h1", "routes.recovery_custody_operations", "fastapi.routing"), {})):
+                        (("https://api.example/api/horses/h1", "routes.recovery_custody_operations",
+                          "fastapi.routing"), {})):
         names, data, text = kept(*args, hook=monitoring._before_send, **extra)
         assert names == [] and data == "[Filtered]" and content not in text and name not in text, (args, names, data)
 
