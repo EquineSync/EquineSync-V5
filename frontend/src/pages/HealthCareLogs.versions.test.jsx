@@ -426,9 +426,12 @@ test("an archive answered 404 is not tied to an archive held on another row", as
   fireEvent.click(within(farrierCard()).getByRole("button", { name: "Archive" }));
   await within(farrierCard()).findByRole("status");
   api.delete.mockRejectedValueOnce(notFound());
+  lists = { "farrier-history": [shoeing], "medication-logs": [] };
   fireEvent.click(within(screen.getByText("Bute").closest("div.rounded-xl")).getByRole("button", { name: "Archive" }));
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith(GONE));
   expect(toast.error).not.toHaveBeenCalledWith(GONE_HELD);
+  await waitFor(() => expect(screen.queryByText("Bute")).toBeNull());
+  expect(within(farrierCard()).getByRole("status")).toHaveTextContent("Not confirmed."); // that row's hold is its own
 });
 
 test("a Check again the app stopped before sending keeps the write held, under the same id", async () => {
