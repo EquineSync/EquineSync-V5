@@ -15,6 +15,7 @@ import ProviderVisitsPointer from "./ProviderVisitsPointer";
 import { ProviderCheckoutScope, ProviderPlanLink, showsPlanLink } from "../../components/ProviderPlanOffer";
 import ProviderVisitPrepCard from "./ProviderVisitPrepCard";
 import ProviderDocumentHandoffsCard from "./ProviderDocumentHandoffsCard";
+import ProviderTemporaryRequests from "./ProviderTemporaryRequests";
 import ProviderLocationRoster from "../../components/ProviderLocationRoster";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
 import {useInputRecovery} from "../../context/InputRecoveryContext";
@@ -150,6 +151,7 @@ function ProviderWorkspace() {
           <ProviderVisitsPointer />
           {/* FF-26-R001: every horse shared with this provider, by where it is now (nothing shows where the switch is off). */}
           <ProviderLocationRoster />
+          <ProviderTemporaryRequests key={lastSyncedAt?.getTime()} />
 
           <SectionEyebrow>Shared Context</SectionEyebrow>
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-10">
