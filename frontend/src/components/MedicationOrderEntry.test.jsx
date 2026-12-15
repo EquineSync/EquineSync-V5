@@ -479,7 +479,7 @@ test("a save that can't be given up on just now stays, and says so", async () =>
   await click("Stop waiting for this save");
   await click("Stop waiting");
   expect(screen.getByTestId("med-order-form")).toBeInTheDocument();
-  expect(screen.getByRole("alert")).toHaveTextContent("This save couldn't be given up on just now. Try again.");
+  expect(screen.getByRole("alert")).toHaveTextContent("Stopping didn't go through, so this save is still kept. Try Stop waiting again in a moment.");
   expect(screen.getByLabelText("Medicine")).toBeDisabled();
 });
 
@@ -622,5 +622,40 @@ test("a moved answer that doesn't say whether a copy is there offers the copy, w
   await press();
   expect(screen.getByRole("button", { name: "Use the copy in its current barn" })).toBeInTheDocument();
   expect(screen.getByText(SECOND_THERE)).toBeInTheDocument();
+});
+
+// The independent review of ba0ab9b4.
+test("a move's answer that lands after another copy of the draft was chosen offers nothing for that copy", async () => {
+  answer(OPS);
+  pendingDraft();
+  let land;
+  api.post.mockImplementation(() => new Promise((_resolve, reject) => { land = reject; }));
+  mount();
+  await openForm();
+  await press();
+  const { onRestore } = useProtectedDraft.mock.calls[useProtectedDraft.mock.calls.length - 1][0];
+  await act(async () => { onRestore({ form: { name: "Bute", dosage: "1 g", frequency: "daily", route: "", times: [] },
+    submission: { ...PENDING, request_id: "other-device-0002" } }); });
+  await act(async () => { land(moved(true)); });
+  expect(screen.queryByRole("button", { name: "Use the copy in its current barn" })).toBeNull();
+  expect(screen.queryByText(MOVED)).toBeNull();
+  expect(screen.getByRole("alert")).toHaveTextContent("wasn't confirmed");
+});
+
+test("another copy of the draft chosen clears a refusal and a question about stopping that were the old save's", async () => {
+  answer(OPS);
+  pendingDraft();
+  api.post.mockRejectedValue({ response: { status: 404, data: { detail: "Horse not found" } } });
+  mount();
+  await openForm();
+  await press();
+  await click("Stop waiting for this save");
+  expect(screen.getByText(STOP_WARNING)).toBeInTheDocument();
+  const { onRestore } = useProtectedDraft.mock.calls[useProtectedDraft.mock.calls.length - 1][0];
+  await act(async () => { onRestore({ form: { name: "Bute", dosage: "1 g", frequency: "daily", route: "", times: [] },
+    submission: { ...PENDING, request_id: "other-device-0002" } }); });
+  expect(screen.queryByText(STOP_WARNING)).toBeNull();
+  expect(screen.queryByText("Horse not found")).toBeNull();
+  expect(screen.getByRole("alert")).toHaveTextContent("wasn't confirmed");
 });
 

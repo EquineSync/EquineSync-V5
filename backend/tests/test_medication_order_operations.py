@@ -564,6 +564,9 @@ def test_a_requests_record_keeps_a_keyed_fingerprint_that_cannot_be_checked_by_h
     assert record["fingerprint"] != orders._fingerprint(stored)   # the plain hash of what the order says
     assert record["fingerprint"] == orders._record_fingerprint(stored)
     assert record["fingerprint_version"] == orders._record_fingerprint_version()
+    # The key's id is derived apart from the key, so the stored version can't be used to test guesses of the secret.
+    import hashlib
+    assert hashlib.sha256(orders._record_key()).hexdigest()[:12] not in record["fingerprint_version"]
 
 
 def test_a_record_kept_under_another_server_key_is_matched_on_its_horse(client, ops, monkeypatch):
@@ -575,4 +578,22 @@ def test_a_record_kept_under_another_server_key_is_matched_on_its_horse(client, 
     again = _post(client, "adult", "horse_owner")
     assert again.status_code == 409 and again.json()["detail"]["code"] == "medication_request_other_barn", again.text
     assert _audits(ops) == 1
+
+
+# The independent review of ba0ab9b4.
+def test_a_duplicate_merge_moves_a_requests_record_whichever_barn_it_names(client, isolated_app_database, monkeypatch):
+    from core import hlc_features
+    from test_c81_merge_run import _finish, _merge, _seed as seed_merge
+    monkeypatch.setenv(hlc_features.ENV_VAR, "merge_moves_records")
+    db = isolated_app_database
+    seed_merge(db)
+    # A record whose order the barn the horse left has deleted: it names that barn, not the barn the merge is in.
+    db[orders.REQUEST_RECORDS].insert_one({"_id": f"c81r_owner/{RID}", "created_by_user_id": "c81r_owner", "request_id": RID,
+                                           "order_id": "med_gone", "horse_id": "h_dup", "barn_id": "barn_the_horse_left",
+                                           "fingerprint": "f", "fingerprint_version": "v", "created_at": NOW})
+    started = _merge(client)
+    assert started.status_code == 200, started.text
+    run = _finish(client, started.json()["run"]["id"])
+    assert run["state"] == "completed", run
+    assert db[orders.REQUEST_RECORDS].find_one({"_id": f"c81r_owner/{RID}"})["horse_id"] == "h_main"
 
