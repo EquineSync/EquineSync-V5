@@ -531,7 +531,7 @@ function money(cents, currency) {
 // so: FINANCE_FEATURES=connect_resync is on and the reader may run the resync
 // (with IDENTITY_FEATURES=platform_role_matrix on, the founder alone; FF-42-R001
 // H3). Reads Stripe, never writes to it.
-// What it keeps ({reason, busy, notice}) is the tab's: the form goes while the account is re-read, and a refusal that
+// What it keeps ({reason, busy, notice, result}) is the page's: the form goes while the account is re-read, and a refusal that
 // arrives then must still be shown.
 function KycResync({ account, kept, onKept, onDone }) {
   const { reason = "", busy = false, notice = null } = kept;
@@ -576,16 +576,12 @@ function KycResync({ account, kept, onKept, onDone }) {
 
 // `changes` counts, per account, the answers after which it has to be read again. The page keeps it with the holds, so
 // an answer to something sent before the tab was left and reopened still reaches the tab that is open now.
-function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, changes, onChanged }) {
+function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, resyncs, onResync, changes, onChanged }) {
   const [roster, setRoster] = useState(null);
   const [err, setErr] = useState(null);
   // The open account's last read, or its failure, each with the count of changes it was read at. One account's failed
   // read is its own: it is shown in the account's place and the roster stays.
   const [read, setRead] = useState(null);
-  // Each account's "Read again from Stripe": its form and its last result. It is the tab's, so it stays while the
-  // account is re-read or when that fails. It goes when the account is left, unless it is still running: that one's
-  // answer is kept for when the account is next opened, and no second one can be started over it.
-  const [resyncs, setResyncs] = useState({});
   const resync = resyncs[keyOf(selected)] || {};
   const [reloads, setReloads] = useState(0);
   const [detailReloads, setDetailReloads] = useState(0);
@@ -612,22 +608,16 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, change
   const detail = shown?.detail || null;
   const detailErr = shown?.error || null;
 
-  // never show one account, its failure or its result while the next one loads
-  const open = (account) => {
-    const left = keyOf(selected);
-    setResyncs((all) => (all[left]?.busy ? all : { ...all, [left]: undefined }));
-    setRead(null); onSelect(account);
-  };
+  // never show one account, or its failure, while the next one loads
+  const open = (account) => { setRead(null); onSelect(account); };
   const readRosterAgain = () => { setErr(null); setReloads((n) => n + 1); };
   const readAccountAgain = () => { setRead(null); setDetailReloads((n) => n + 1); };
-  const keepResync = (account, patch) => setResyncs((all) => (
-    { ...all, [keyOf(account)]: { ...all[keyOf(account)], ...patch } }));
   const resynced = (account, result) => {
-    keepResync(account, { reason: "", busy: false, result });
+    onResync(account, { reason: "", busy: false, result });
     onChanged(account);
   };
-  // a result already showing is about the account before this hold or lift
-  const holdAnswered = (account, patch) => { keepResync(account, { result: null }); onHoldAnswer(account, patch); };
+  // a result already showing when a hold or lift is sent is about the account before it
+  const holdChanged = (account, patch) => { if (patch.busy) onResync(account, { result: null }); onHold(account, patch); };
 
   const rosterFailed = err && (
     <div className="text-[13px] mb-3">
@@ -694,7 +684,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, change
       {selected && (
         <KycPayoutHold key={keyOf(selected)} account={selected} name={openName} detail={detail}
                        failed={Boolean(detailErr)}
-                       entry={holds[keyOf(selected)]} onEntry={onHold} onAnswer={holdAnswered} />
+                       entry={holds[keyOf(selected)]} onEntry={holdChanged} onAnswer={onHoldAnswer} />
       )}
       {selected && !detail && !detailErr && (
         <div className="text-[13px] text-equinesync-graphite/60" data-testid="admin-billing-kyc-detail-loading">Loading {openName}…</div>
@@ -722,7 +712,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, change
             </div>
             <button type="button" className="text-[12px] underline" onClick={() => open(null)}>Close</button>
           </div>
-          {detail.resync_enabled && <KycResync account={selected} kept={resync} onKept={keepResync} onDone={resynced} />}
+          {detail.resync_enabled && <KycResync account={selected} kept={resync} onKept={onResync} onDone={resynced} />}
           <table className="w-full">
             <thead><tr><th className={th}>Payout</th><th className={th}>Status</th><th className={th}>Amount</th><th className={th}>Arrives</th><th className={th}>Destination</th><th className={th}>Failure</th></tr></thead>
             <tbody>
@@ -752,6 +742,12 @@ export default function AdminBilling() {
   // What each account's hold panel keeps (KycPayoutHold). It is the page's, so an action whose answer was lost keeps
   // its key while another account or tab is open.
   const [holds, setHolds] = useState({});
+  // Each account's "Read again from Stripe": its form and its last result. It stays while the account is re-read or
+  // when that fails. It goes when the account or the tab is left, unless it is still running: that one's answer is kept
+  // for when the account is next opened, and no second one can be started over it.
+  const [resyncs, setResyncs] = useState({});
+  const onResync = useCallback((account, patch) => setResyncs((all) => (
+    { ...all, [keyOf(account)]: { ...all[keyOf(account)], ...patch } })), []);
   const [changes, setChanges] = useState({});
   const [selected, setSelected] = useState(null);
   const onHold = useCallback((account, patch) => setHolds((all) => (
@@ -761,6 +757,7 @@ export default function AdminBilling() {
   const onHoldAnswer = useCallback((account, patch) => { onHold(account, patch); onChanged(account); }, [onHold, onChanged]);
   // Leaving an account drops what was said about an action that is over; one still open keeps its words and its key.
   const select = (account) => {
+    setResyncs((all) => (all[keyOf(selected)]?.busy ? all : { ...all, [keyOf(selected)]: undefined }));
     setHolds((all) => {
       const { [keyOf(selected)]: left, ...others } = all;
       if (!left || left.busy || left.unknown) return all;
@@ -784,7 +781,7 @@ export default function AdminBilling() {
       {active === "payments" ? <PaymentsTab />
         : active === "events" ? <EventsTab />
         : active === "kyc" ? <KycPayoutsTab selected={selected} onSelect={select} holds={holds} onHold={onHold}
-                                             onHoldAnswer={onHoldAnswer} changes={changes} onChanged={onChanged} />
+                                             onHoldAnswer={onHoldAnswer} resyncs={resyncs} onResync={onResync} changes={changes} onChanged={onChanged} />
         : <DunningTab />}
     </div>
   );

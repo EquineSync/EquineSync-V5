@@ -9,7 +9,7 @@
 // Leaving the page does lose it. A new action is then safe to send: the server settles the earlier one first, or
 // answers that the hold is already as asked. Whether a hold is in place is never kept: it is always said from the
 // account as it was last read, so it cannot go on being said after it stops being true.
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api, parseDate } from "../../lib/api";
 import { adminErrorText } from "../../lib/adminErrorText";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
@@ -62,6 +62,9 @@ function unconfirmedText(error, wasUnknown) {
   if (needsCode(error)) return "Your action is not confirmed yet. Enter your authenticator code in the box that opened.";
   if (wasUnknown && refusedOutright(error)) {
     return `This check was refused: ${refusal(error)} Your earlier action is not confirmed yet.`;
+  }
+  if (OPEN_CODES.has(error?.response?.data?.detail?.code)) {
+    return "Your action is not confirmed yet: the server is still working out this action or an earlier one on this account.";
   }
   return "Your action is not confirmed yet: its answer was lost or is still being worked out.";
 }
@@ -124,10 +127,21 @@ export default function KycPayoutHold({ account, name, detail, failed, entry, on
   const here = useRef(false);  // the keyboard was last put in this panel
 
   useEffect(() => {
+    // a press on plain text moves no focus, so it is listened for as well
     const moved = (event) => { here.current = Boolean(section.current?.contains(event.target)); };
     document.addEventListener("focusin", moved);
-    return () => document.removeEventListener("focusin", moved);
+    document.addEventListener("pointerdown", moved);
+    return () => { document.removeEventListener("focusin", moved); document.removeEventListener("pointerdown", moved); };
   }, []);
+  // When the hold's end date comes while the account is open, draw the panel again so it is not still called in place.
+  const [, redraw] = useState(0);
+  const ends = held ? detail.eligibility?.admin_hold?.expires_at : null;
+  useEffect(() => {
+    const wait = ends ? parseDate(ends).getTime() - Date.now() : 0;
+    if (!(wait > 0) || wait > 2 ** 31 - 1) return undefined;  // a browser's timer holds about 24 days
+    const timer = setTimeout(() => redraw((n) => n + 1), wait + 50);
+    return () => clearTimeout(timer);
+  }, [ends]);
   useEffect(() => {
     if (confirming && reviewed.current) heading.current?.focus();
     // the button that was pressed has gone with the confirmation: do not leave the keyboard nowhere, and do not take
@@ -143,6 +157,7 @@ export default function KycPayoutHold({ account, name, detail, failed, entry, on
 
   const review = (event) => {
     event.preventDefault();
+    if (!detail) return;
     const ends = verb === "hold" && until ? new Date(until) : null;
     if (ends && !(ends.getTime() > Date.now())) {
       edit({ badEnd: true, tied: true, said: "Choose an end date that is still to come, or leave it empty." });
@@ -177,7 +192,7 @@ export default function KycPayoutHold({ account, name, detail, failed, entry, on
         onAnswer(account, { busy: false, unknown: true, said: unconfirmedText(error, wasUnknown), standing: true });
       } else {
         const changed = error?.response?.status === 409;  // the account is not as it was shown: read it again
-        (changed ? onAnswer : onEntry)(account, { busy: false, said: refusedText(error, verb), standing: changed, tied: needsCode(error) });
+        (changed ? onAnswer : onEntry)(account, { busy: false, said: refusedText(error, verb), standing: changed, tied: needsCode(error) || error?.response?.status === 422 });
       }
     } finally {
       sending.current = false;
@@ -225,7 +240,7 @@ export default function KycPayoutHold({ account, name, detail, failed, entry, on
             {verb === "hold" ? "Why place a hold (required, kept in the billing log)" : "Why lift the hold (required, kept in the billing log)"}
           </label>
           <input id="kyc-hold-reason" value={reason} onChange={(e) => edit({ reason: e.target.value })} maxLength={2000}
-                 required disabled={!detail} data-testid="admin-billing-kyc-hold-reason"
+                 required data-testid="admin-billing-kyc-hold-reason"
                  className="w-full border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[13px] mb-2" />
           {verb === "hold" && (
             <>

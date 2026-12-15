@@ -601,9 +601,12 @@ def test_what_the_kyc_detail_offers_is_what_the_override_route_does(_require_mon
                     continue
                 r = await _call(c, KYC_OVERRIDE, ids)
                 held = await _state(db, KYC_OVERRIDE, ids)
-                offered[role, barn_admin], did[role, barn_admin] = read.json().get("override_enabled"), (r.status_code, bool(held))
+                offered[role, barn_admin] = read.json().get("override_enabled")
+                did[role, barn_admin] = (r.status_code, bool(held))
 
     run_db(check)
+    readers = _pa().AUTHORITY[detail].execute if on else frozenset(BILLING_GATE)
+    assert {role for role, _ in offered} == set(readers), "a role that reads the detail was not compared"
     assert True in offered.values(), "no reader is offered a hold, so this compares nothing"
     assert did == {who_: (200, True) if offer is True else (403, False) for who_, offer in offered.items()}
     assert not on or False in offered.values(), "with the switch on, some readers may not place a hold"
