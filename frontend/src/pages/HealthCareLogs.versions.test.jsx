@@ -276,12 +276,15 @@ test("a reload that shows the entry changed since the held write ends the hold; 
   api.patch.mockRejectedValueOnce(lostAnswer());
   fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
   await within(farrierCard()).findByRole("status");
+  const loaded = () => waitFor(() => expect(screen.queryByText("Loading health care logs...")).toBeNull());
   fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(6));
+  await loaded();
   expect(within(farrierCard()).getByRole("status")).toHaveTextContent("Not confirmed.");
   lists = { "farrier-history": [{ ...shoeing, record_version: "v2", data: { ...shoeing.data, status: "complete" } }] };
   fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(9));
+  await loaded();
   await waitFor(() => expect(within(farrierCard()).queryByRole("status")).toBeNull());
 });
 
