@@ -17,8 +17,10 @@ cannot choose its own bucket; without the header, the socket address.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
+import logging
 import time
 from typing import Any, Dict, Optional
 
@@ -35,7 +37,11 @@ from core.config import JWT_SECRET, rate_limit_enabled
 ROLES = ("barn_owner_or_manager", "trainer", "horse_owner", "rider_or_parent", "service_provider", "other")
 TOKEN_MIN_AGE_SECONDS = 3
 TOKEN_MAX_AGE_SECONDS = 2 * 60 * 60
+POST_DEADLINE_SECONDS = 20    # a lead takes several calls to Attio; past this it is held and the visitor answered
 RECEIVED = {"received": True}
+
+logger = logging.getLogger(__name__)
+
 
 def visitor_address(request: Request) -> str:
     """The shared trusted-address rule (core/client_ip.py), the same key the
@@ -136,13 +142,17 @@ def build_router(db) -> APIRouter:
                 "horse_count": body.horse_count, "message": (body.message or "").strip() or None}
         progress: Dict[str, Any] = {}
         try:
-            await attio_leads.post_lead(lead, progress=progress)
-        except attio_leads.AttioError as exc:
+            async with asyncio.timeout(POST_DEADLINE_SECONDS):
+                await attio_leads.post_lead(lead, progress=progress)
+        except (attio_leads.AttioError, TimeoutError) as exc:
             try:
-                held = await attio_leads.hold(db, lead, str(exc), progress)
+                held = await attio_leads.hold(db, lead, str(exc) or "deadline", progress)
             except Exception:  # noqa: BLE001
                 held = False
-            if not held:
+            if not held and progress.get("note_posted"):
+                # What the visitor wrote is in Attio: asking them to send it again would only post it twice.
+                logger.warning("a website lead's note was posted but its remaining steps could not be held")
+            elif not held:
                 raise HTTPException(503, "We couldn't send that just now. Please try again later.") from None
         background.add_task(attio_leads.flush, db)
         return RECEIVED

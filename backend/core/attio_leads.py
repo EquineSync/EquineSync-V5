@@ -4,17 +4,23 @@ EquineSync keeps no lead records: a lead is posted to Attio as a person
 (matched on email) and given a note with what the visitor wrote. A lead that
 names a barn also gets a company, and that company is entered in the leads
 list. The note comes before the company and the list, so neither can lose it.
-Only a post that failed is held, in ``lead_outbox``, until a retry succeeds or
-the row expires (a TTL index removes it after OUTBOX_KEEP_DAYS even if no retry
-ever runs). The API key is read from the environment and never logged; this
-module's frames are excluded from Sentry's local variables (core/monitoring.py).
+Only a post that failed is held, in ``lead_outbox``, until a retry succeeds,
+MAX_ATTEMPTS are used (a little over two days of growing waits), or the row
+expires (a TTL index removes it after OUTBOX_KEEP_DAYS even if no retry ever
+runs). The API key is read from the environment and never logged. Sentry gets
+no request body and no local variables from these routes (core/monitoring.py).
+
+The form proves nothing about who filled it in, so it only adds to a contact
+Attio already has: their other email addresses stay, and their name is set only
+when they have none. The name the visitor typed is always in the note.
 
 A retry repeats nothing that landed. The steps that finished are kept on the
 held row. Attio has no idempotency key, so a note also carries a short
 reference, and a retry looks for it among the person's notes before it posts.
 The company is created already linked to the person, so a retry whose first
 answer was lost finds it through them. A person who already has a company keeps
-it: a company is never looked up by its name, which two barns can share.
+it: a company is never looked up by its name, which two barns can share. Two
+leads from one new person at the same moment can still make two companies.
 
 The list entry is created without a stage, so the list's default status
 applies to a new lead (set it to "Lead" in Attio; the pipeline is Lead, Demo,
@@ -83,12 +89,13 @@ def _note(lead: Dict[str, Any], ref: str) -> str:
     return "\n".join(lines)
 
 
-def _name(full: str) -> Dict[str, str]:
+def _name(full: str) -> Any:
+    """Attio's object form needs all three properties, so a one-word name goes as text, which it reads as a
+    first name."""
     first, _, last = full.partition(" ")
-    value = {"first_name": first, "full_name": full}
-    if last.strip():
-        value["last_name"] = last.strip()
-    return value
+    if not last.strip():
+        return full
+    return [{"first_name": first, "last_name": last.strip(), "full_name": full}]
 
 
 async def _call(http: httpx.AsyncClient, method: str, step: str, url: str, **kwargs) -> Dict[str, Any]:
@@ -133,17 +140,14 @@ async def _note_is_there(http: httpx.AsyncClient, headers: Dict[str, str], perso
     raise AttioError("note_lookup:too_many")
 
 
-async def _company_of(http: httpx.AsyncClient, headers: Dict[str, str], person_id: str) -> Optional[str]:
-    """The company the person is linked to now, or None."""
+async def _person_now(http: httpx.AsyncClient, headers: Dict[str, str], person_id: str) -> Dict[str, Any]:
+    """The person's current values, without the ended ones Attio also returns."""
     body = await _call(http, "GET", "person_read", f"{API_BASE}/objects/people/records/{person_id}", headers=headers)
     data = body.get("data")
     values = data.get("values") if isinstance(data, dict) else None
     if not isinstance(values, dict):
         raise AttioError("person_read:bad_body")
-    for value in values.get("company") or []:
-        if value.get("active_until") is None and value.get("target_record_id"):
-            return value["target_record_id"]
-    return None
+    return {key: [v for v in values.get(key) or [] if v.get("active_until") is None] for key in ("name", "company")}
 
 
 async def post_lead(lead: Dict[str, Any], *, client: Optional[httpx.AsyncClient] = None,
@@ -169,9 +173,9 @@ async def post_lead(lead: Dict[str, Any], *, client: Optional[httpx.AsyncClient]
         if not person_id:
             person_id = progress["person_id"] = _record_id(await _call(
                 http, "PUT", "person", f"{API_BASE}/objects/people/records",
-                params={"matching_attribute": "email_addresses"}, headers=headers,
-                json={"data": {"values": {"name": [_name(lead["name"])],
-                                          "email_addresses": [{"email_address": lead["email"]}]}}}), "person")
+                # "add": Attio's default, "replace", deletes the person's other addresses.
+                params={"matching_attribute": "email_addresses", "multiselect_values": "add"}, headers=headers,
+                json={"data": {"values": {"email_addresses": [{"email_address": lead["email"]}]}}}), "person")
         if not progress.get("note_posted"):
             if not (retry and await _note_is_there(http, headers, person_id, ref)):
                 await _call(http, "POST", "note", f"{API_BASE}/notes", headers=headers,
@@ -179,20 +183,39 @@ async def post_lead(lead: Dict[str, Any], *, client: Optional[httpx.AsyncClient]
                                            "title": "Website lead", "format": "plaintext",
                                            "content": _note(lead, ref)}})
             progress["note_posted"] = True
-        if not lead.get("barn_name"):
-            return person_id      # the list holds companies: a lead with no barn is a person and a note
-        company_id = progress.get("company_id") or await _company_of(http, headers, person_id)
-        if not company_id:
-            company_id = _record_id(await _call(
-                http, "POST", "company", f"{API_BASE}/objects/companies/records", headers=headers,
-                json={"data": {"values": {"name": [{"value": lead["barn_name"]}],
-                                          "team": [{"target_object": "people", "target_record_id": person_id}]}}}),
-                "company")
-        progress["company_id"] = company_id
-        await _call(http, "PUT", "list_entry", f"{API_BASE}/lists/{c['list']}/entries", headers=headers,
-                    json={"data": {"parent_record_id": company_id, "parent_object": "companies", "entry_values": {}}})
+        company_id, name_error = progress.get("company_id"), None
+        if not progress.get("name_settled") or (lead.get("barn_name") and not company_id):
+            # Read after the person step, because Attio can link a company itself from the address's domain.
+            person = await _person_now(http, headers, person_id)
+            try:
+                if not any(v.get("full_name") or v.get("first_name") for v in person["name"]):
+                    await _call(http, "PATCH", "name", f"{API_BASE}/objects/people/records/{person_id}",
+                                headers=headers, json={"data": {"values": {"name": _name(lead["name"])}}})
+                progress["name_settled"] = True
+            except AttioError as exc:
+                name_error = exc      # tried again later; it does not keep the lead off the list
+            company_id = company_id or next(
+                (v["target_record_id"] for v in person["company"] if v.get("target_record_id")), None)
+        if lead.get("barn_name"):      # the list holds companies: a lead with no barn is a person and a note
+            if not company_id:
+                company_id = _record_id(await _call(
+                    http, "POST", "company", f"{API_BASE}/objects/companies/records", headers=headers,
+                    json={"data": {"values": {"name": [{"value": lead["barn_name"]}],
+                                              "team": [{"target_object": "people", "target_record_id": person_id}]}}}),
+                    "company")
+            progress["company_id"] = company_id
+            await _call(http, "PUT", "list_entry", f"{API_BASE}/lists/{c['list']}/entries", headers=headers,
+                        json={"data": {"parent_record_id": company_id, "parent_object": "companies",
+                                       "entry_values": {}}})
+        if name_error:
+            raise name_error
         return person_id
-    except AttioError:
+    except AttioError as exc:
+        # A saved record that is gone from Attio is found or made again next time, not asked for until the tries end.
+        if str(exc) in ("note:404", "note_lookup:404"):
+            progress.pop("person_id", None)
+        elif str(exc) == "list_entry:404":
+            progress.pop("company_id", None)
         raise
     except Exception as exc:  # noqa: BLE001 - never let a raw error (with the key in scope) escape
         raise AttioError(f"unexpected:{type(exc).__name__}") from None
@@ -213,8 +236,9 @@ async def _ensure_index(db) -> None:
 
 async def hold(db, lead: Dict[str, Any], error: str, progress: Optional[Dict[str, Any]] = None) -> bool:
     """Keep a failed lead, and which of its steps finished, only so it can be
-    retried; it expires after OUTBOX_KEEP_DAYS. Returns False when the outbox is full (the lead is lost
-    rather than letting a flood grow the store without bound)."""
+    retried; it expires after OUTBOX_KEEP_DAYS. Returns False when the outbox
+    is full (the lead is lost rather than letting a flood grow the store
+    without bound)."""
     await _ensure_index(db)
     if await db[OUTBOX].count_documents({}) >= OUTBOX_CAP:
         logger.warning("lead outbox full; a lead was not held")
@@ -237,24 +261,30 @@ async def flush(db, *, limit: int = 5, client: Optional[httpx.AsyncClient] = Non
         return 0
     _last_flush = time.monotonic()
     dropped = await db[OUTBOX].delete_many(
-        {"$or": [{"expires_at": {"$lte": _now()}}, {"attempts": {"$gte": MAX_ATTEMPTS}}]})
+        # A row on its last try counts MAX_ATTEMPTS while that try runs: its time to wait protects it.
+        {"$or": [{"expires_at": {"$lte": _now()}},
+                 {"attempts": {"$gte": MAX_ATTEMPTS}, "next_attempt_at": {"$lte": _now()}}]})
     if dropped.deleted_count:
-        logger.warning("%d held website lead(s) dropped before every step reached Attio", dropped.deleted_count)
+        logger.warning("%d held website lead(s) dropped; some of their steps may not have reached Attio",
+                       dropped.deleted_count)
     if not configured(env):
         return 0
     posted = 0
     for row in await db[OUTBOX].find({"next_attempt_at": {"$lte": _now()}}).sort("created_at", 1).to_list(limit):
-        # Claim the row for this attempt so two flushes never post it twice.
+        progress = dict(row.get("progress") or {})
+        progress.setdefault("ref", uuid.uuid4().hex[:12])
+        # Claim the row for this attempt so two flushes never post it twice. The note's reference is saved
+        # before the note is sent, so an attempt that dies half way can still be recognised.
         claimed = await db[OUTBOX].update_one(
             {"_id": row["_id"], "next_attempt_at": row["next_attempt_at"]},
-            {"$set": {"next_attempt_at": _now() + timedelta(minutes=10)}, "$inc": {"attempts": 1}})
+            {"$set": {"next_attempt_at": _now() + timedelta(minutes=10), "progress": progress},
+             "$inc": {"attempts": 1}})
         if getattr(claimed, "matched_count", 0) != 1:
             continue
-        progress = dict(row.get("progress") or {})
         try:
             await post_lead(row["lead"], client=client, env=env, progress=progress, retry=True)
         except AttioError as exc:
-            delay = timedelta(minutes=5 * (2 ** min(int(row.get("attempts") or 1), 6)))
+            delay = timedelta(minutes=min(5 * 3 ** int(row.get("attempts") or 1), 24 * 60))
             await db[OUTBOX].update_one({"_id": row["_id"]}, {"$set": {
                 "last_error": str(exc), "next_attempt_at": _now() + delay, "progress": progress}})
             continue
