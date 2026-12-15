@@ -47,6 +47,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # Founder, 10 Nov 2026: an owner with no paid plan in force cannot leave the gate by creating a barn.
         if await paywall_gate.payment_required(db, user):
             raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
+        # Slice 1b: nor while their workspace is read-only after a free period that ended unpaid; creating a barn is a
+        # write. Never so with FINANCE_FEATURES lacking free_period.
+        if await paywall_gate.free_period_read_only(db, user):
+            raise paywall_gate.free_period_read_only_refusal()
         try:
             out = await bj.create_own_barn(db, user, name=body.name, facility_type=body.facility_type, timezone_name=body.timezone)
         except bj.BarnNotCreated as error:

@@ -329,6 +329,11 @@ async def user_safe_with_context(db, user: dict) -> dict:
         safe["payment_required"] = await paywall_gate.payment_required(db, user)
         # Which refusal it is, for the Subscription page's words: the barn they stand in needs a barn plan.
         safe["barn_plan_required"] = safe["payment_required"] and await paywall_gate.barn_payment_required(db, user)
+        # Slice 1b: read-only after a free period that ended unpaid (payment_required is then false, so the app does
+        # not send them to billing); the app shows why it cannot save. Present only then: with FINANCE_FEATURES
+        # lacking free_period nothing more is read and this answer is today's.
+        if await paywall_gate.free_period_read_only(db, user):
+            safe["free_period_read_only"] = True
     except Exception:
         logger.exception("auth/me: payment_required read failed for user %s; reported false", user.get("id"))
         safe["payment_required"] = False

@@ -17,6 +17,11 @@ What each path is, and where it asks:
 routes/billing_responsibilities.py and routes/service_provider_payments.py ask ``payment_required`` itself, which the
 first three paths answer.
 
+Slice 1b (decision 2, 15 Dec 2026): with FINANCE_FEATURES=free_period on, as here, a workspace the gate refuses whose
+last plan was a free period that ended unpaid is read-only after the end, not locked (``_read_only``).
+tests/test_free_period_read_only.py has the switch-off case, what a read-only workspace may still do, the way out, and
+the admin's note for a workspace the gate does not cover.
+
 The clock is pinned in each test's body (``_pin``), not by a fixture, so a pinning that fails fails the test rather
 than erroring its set-up. The module itself imports core.paywall_gate, which imports core.free_periods: without it,
 collection stops.
@@ -116,6 +121,39 @@ def _refused_on_their_own_account(client, headers):
             and _horse(client, headers) == 402 and _me(client, headers) == (True, False))
 
 
+# Slice 1b (decision 2, 15 Dec 2026): once a free period has ended unpaid, the workspace is read-only, not locked.
+READ_ONLY_WORDS = "Your free period has ended. This workspace is read-only until you choose a plan."
+READ_ONLY_CODE = "free_period_read_only"
+
+
+def _written_read_only(response):
+    """A write refused because the free period ended: 403, the words as a string, the code in its own header."""
+    return (response.status_code == 403 and response.json() == {"detail": READ_ONLY_WORDS}
+            and response.headers.get("x-refusal-code") == READ_ONLY_CODE)
+
+
+def _commanded_read_only(response):
+    """The same refusal through an editor command, which answers its refusals in its own shape (core/editor_commands:
+    ``editor_command_rejected`` with the words as the message) and keeps the code's header."""
+    return (response.status_code == 403
+            and response.json() == {"detail": {"code": "editor_command_rejected", "message": READ_ONLY_WORDS}}
+            and response.headers.get("x-refusal-code") == READ_ONLY_CODE)
+
+
+def _read_only(client, headers):
+    """Reads pass at both of the gate's places in core.tenancy (a router behind the facility gate; a read on a router
+    mounted without it). A write is refused at both places: a POST on the facility-gated router and one on the
+    horses router. The app is told the workspace is read-only, and not that payment is required, so it does not send
+    the person to the paywall."""
+    me = client.get("/api/auth/me", headers=headers).json()
+    return (client.get(PRODUCT, headers=headers).status_code not in (402, 403)
+            and client.get(READ_WITHOUT_THE_FACILITY_GATE, headers=headers).status_code not in (402, 403)
+            and _written_read_only(client.post(PRODUCT, json={}, headers=headers))
+            and _written_read_only(client.post("/api/horses", json={"name": "Hay"}, headers=headers))
+            and (me["payment_required"], me["barn_plan_required"], me.get("free_period_read_only")) == (
+                False, False, True))
+
+
 def _by_editor(client, headers, user, request_id):
     source = client.get("/api/editor-sources/care_editor_barn_create", params={"subject_id": user["id"]},
                         headers=headers)
@@ -142,7 +180,7 @@ def test_a_trainer_with_a_free_period_is_let_in_until_its_end(client, isolated_a
     if in_force:
         assert _let_in_on_their_own_account(client, headers)
     else:
-        assert _refused_on_their_own_account(client, headers)
+        assert _read_only(client, headers)
     # What they need to pay, and to leave, stays open either way.
     for path in ("/api/billing/plans", "/api/subscriptions/me", "/api/account/export"):
         assert client.get(path, headers=headers).status_code != 402, path
@@ -162,12 +200,10 @@ def test_a_barn_owner_with_a_free_period_and_no_barn_yet_is_let_in_until_its_end
     if in_force:
         assert _let_in_on_their_own_account(client, headers)
         return
-    assert _refused_on_their_own_account(client, headers)
-    # Creating a barn is refused at the end as it is to anyone who has not paid: by the route and by the command.
-    made = client.post("/api/barn-access/create", json=BARN, headers=headers)
-    assert made.status_code == 402 and made.json()["detail"]["code"] == "payment_required", made.text
-    command = _by_editor(client, headers, user, "create-after-the-end")
-    assert command.status_code == 402, command.text
+    assert _read_only(client, headers)
+    # Creating a barn is a write: refused at the end, by the route and by the command, with the free period's words.
+    assert _written_read_only(client.post("/api/barn-access/create", json=BARN, headers=headers))
+    assert _commanded_read_only(_by_editor(client, headers, user, "create-after-the-end"))
     assert db.barns.count_documents({"created_by": user["id"]}) == 0
     assert db.users.find_one({"id": user["id"]})["barn_id"] == personal_workspace_id(user)
 
@@ -210,9 +246,9 @@ def test_a_barn_owner_creates_their_barn_during_a_free_period_and_it_keeps_its_e
     clock.at = END - SECOND
     assert _let_in(client, headers) and _let_in(client, manager)
     clock.at = END
-    assert _refused(client, headers) and _refused(client, manager)
+    assert _read_only(client, headers) and _read_only(client, manager)
     clock.at = END + SECOND
-    assert _refused(client, headers) and _refused(client, manager)
+    assert _read_only(client, headers) and _read_only(client, manager)
     # Staff and members are not read by the barn rule, before or after.
     assert _let_in(client, _joins(db, barn_id, "groom"))
 
@@ -241,7 +277,7 @@ def test_an_earlier_comp_on_their_own_account_does_not_follow_the_free_period_to
     clock.at = END - SECOND
     assert _let_in(client, headers)
     clock.at = END + SECOND
-    assert _refused(client, headers)
+    assert _read_only(client, headers)
 
 
 # --- a barn made by sign-up, the free period given to the barn ------------------------------------------------------
@@ -279,7 +315,8 @@ def test_a_barn_given_a_free_period_lets_its_management_in_until_its_end(
         assert _let_in(client, headers) and _let_in(client, manager)
         assert _past_the_gate(checkout), checkout.text
     else:
-        assert _refused(client, headers) and _refused(client, manager)
+        assert _read_only(client, headers) and _read_only(client, manager)
+        # Which plan the barn may buy is unchanged: its own barn plan, not one of another family.
         assert checkout.status_code == 422 and checkout.json()["detail"] == gate.BARN_CHECKOUT_DETAIL, checkout.text
     # Paying for the barn's own plan is never refused by the gate.
     barn_plan = client.post("/api/subscriptions/checkout", headers=headers, json={
@@ -287,7 +324,9 @@ def test_a_barn_given_a_free_period_lets_its_management_in_until_its_end(
     assert _past_the_gate(barn_plan), barn_plan.text
 
 
-def test_a_free_period_ended_early_refuses_the_barn_at_once(client, isolated_app_database, monkeypatch):
+def test_a_free_period_ended_early_leaves_the_barn_read_only_at_once(client, isolated_app_database, monkeypatch):
+    """Ending it clears the barn's pointer and keeps the row as the last inactive one (core/comped_plans.py): the
+    free period is still the barn's last plan."""
     _pin(monkeypatch)
     db = isolated_app_database
     _, headers, barn_id = _barn_that_never_paid(client, db, monkeypatch)
@@ -296,7 +335,8 @@ def test_a_free_period_ended_early_refuses_the_barn_at_once(client, isolated_app
     status, answer = _office(client, "POST", f"/api/admin/billing/free-periods/{given['id']}/end",
                              {"reason": "The pilot finished early, back to free"})
     assert status == 200, answer
-    assert _refused(client, headers)
+    assert db.barns.find_one({"id": barn_id})["last_inactive_subscription_id"] == given["id"]
+    assert _read_only(client, headers)
 
 
 def test_a_free_period_extended_after_its_end_lets_them_in_again(client, isolated_app_database, monkeypatch):
@@ -305,7 +345,7 @@ def test_a_free_period_extended_after_its_end_lets_them_in_again(client, isolate
     _, headers, barn_id = _barn_that_never_paid(client, db, monkeypatch)
     given = _give(client, plan_tier_code="starter_barn", barn_id=barn_id)
     clock.at = END + timedelta(days=3)
-    assert _refused(client, headers)
+    assert _read_only(client, headers)
     status, answer = _office(client, "POST", f"/api/admin/billing/free-periods/{given['id']}/end-date",
                              {"ends_at": "2027-06-01T00:00:00Z", "reason": "Reopened for the pilot's second phase"})
     assert status == 200 and answer["change"] == "reopen", answer

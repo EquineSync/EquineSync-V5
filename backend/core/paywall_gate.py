@@ -98,6 +98,17 @@ STATUS_CODE = 402
 # No promise of a free trial here: an account that has had a subscription before gets none (trial_days_for), and
 # these words reach every refused request. The pay button says what its own Checkout carries.
 DETAIL = {"code": "payment_required", "message": "Add a payment method to start using EquineSync."}
+# Slice 1b (decision 2, 15 Dec 2026): a workspace this gate would refuse, whose last plan was a free period that ended
+# unpaid, is read-only until it pays, not locked (``refusal``). Behind FINANCE_FEATURES=free_period. Its writes are
+# refused 403 with these words, a string as the dunning read-only refusal is, so a screen's toast shows them; the code
+# rides in its own header (exposed to the app's origin in server.py's CORS settings).
+FREE_PERIOD_READ_ONLY = "free_period_read_only"
+FREE_PERIOD_READ_ONLY_STATUS = 403
+FREE_PERIOD_READ_ONLY_DETAIL = "Your free period has ended. This workspace is read-only until you choose a plan."
+REFUSAL_CODE_HEADER = "X-Refusal-Code"
+PAYMENT_REQUIRED = "payment_required"
+# What the free-period admin answer says of a workspace this gate does not cover (lead, 15 Dec 2026).
+NOT_COVERED_NOTE = "Not covered by the payment gate: nothing changes when this free period ends."
 
 # The paid self-serve owner plans this gate covers: the plan every public horse-owner sign-up now records (the one it
 # names, or DEFAULT_OWNER_PLAN when it names none; naming "free" is refused). An account recorded on "free" is not
@@ -465,5 +476,78 @@ async def _barn_plan_in_force_on(db, account_id: str) -> bool:
     return "past_due" in in_force and await _ever_paid(db, account_id)
 
 
+async def _refused_workspace(db, user: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The workspace this gate refuses the person over, or None when it lets them in: their own (``applies_to``, never
+    paid) or the barn they manage (the barn rule). The same reads, in the same order, as the refusal has always made."""
+    if applies_to(user) and not await has_paid(db, user):
+        return personal_workspace_id(user)
+    if await barn_payment_required(db, user):
+        return user["barn_id"]
+    return None
+
+
+async def _last_plan_is_an_ended_free_period(db, workspace_id: str) -> bool:
+    """Whether the workspace's last plan was a free period that has ended. The last plan is the one its pointer names,
+    or, once a plan ends and the pointer is cleared (an ended comp, core/comped_plans.py; an ended Stripe plan), the
+    one kept as its last inactive plan. Read from the stored end at this instant: no flag, no job."""
+    barn = await db.barns.find_one({"id": workspace_id},
+                                   {"_id": 0, "subscription_id": 1, "last_inactive_subscription_id": 1})
+    last = (barn or {}).get("subscription_id") or (barn or {}).get("last_inactive_subscription_id")
+    if not last:
+        return False
+    row = await db.subscriptions.find_one({"id": last, "barn_id": workspace_id},
+                                          {"_id": 0, "id": 1, "status": 1, free_periods.FIELD: 1})
+    return free_periods.is_free_period(row) and free_periods.state(row, free_periods.now()) == free_periods.ENDED
+
+
+async def refusal(db, user: Optional[Dict[str, Any]]) -> Optional[str]:
+    """What this gate answers the person: None (let in), ``PAYMENT_REQUIRED`` (402, today's refusal) or, with
+    FINANCE_FEATURES=free_period on, ``FREE_PERIOD_READ_ONLY`` for a refused workspace whose last plan was a free
+    period that ended unpaid: it reads, it does not write, until it pays (decision 2, 15 Dec 2026). The same accounts
+    either way (the lead, 15 Dec 2026): the free-period refusal is the payment refusal's other form. With the switch
+    off, nothing more is read and the answer is today's."""
+    workspace = await _refused_workspace(db, user)
+    if workspace is None:
+        return None
+    from core import finance_features
+    if (finance_features.enabled(finance_features.FREE_PERIOD)
+            and await _last_plan_is_an_ended_free_period(db, workspace)):
+        return FREE_PERIOD_READ_ONLY
+    return PAYMENT_REQUIRED
+
+
 async def payment_required(db, user: Optional[Dict[str, Any]]) -> bool:
-    return (applies_to(user) and not await has_paid(db, user)) or await barn_payment_required(db, user)
+    return await refusal(db, user) == PAYMENT_REQUIRED
+
+
+async def free_period_read_only(db, user: Optional[Dict[str, Any]]) -> bool:
+    """Whether the person's workspace is read-only because its free period ended unpaid (``refusal``). With the switch
+    off it is never so, and nothing is read."""
+    from core import finance_features
+    if not finance_features.enabled(finance_features.FREE_PERIOD):
+        return False
+    return await refusal(db, user) == FREE_PERIOD_READ_ONLY
+
+
+def free_period_read_only_refusal():
+    """The refusal of a write in a read-only workspace: 403, the words as a string, the code in its own header."""
+    from fastapi import HTTPException
+    return HTTPException(status_code=FREE_PERIOD_READ_ONLY_STATUS, detail=FREE_PERIOD_READ_ONLY_DETAIL,
+                         headers={REFUSAL_CODE_HEADER: FREE_PERIOD_READ_ONLY})
+
+
+async def workspace_covered(db, workspace_id: str) -> bool:
+    """Whether this gate covers the workspace, so that it refuses it once it has no paid plan: a person's own
+    workspace that ``applies_to`` covers, or a barn the barn rule covers (made by sign-up, by a creator it covers,
+    while it names barn owners). For the free-period admin answer: when the gate does not cover a workspace, nothing
+    changes for it when its free period ends."""
+    barn = await db.barns.find_one({"id": workspace_id}, {"_id": 0, "id": 1, "source": 1, "created_by": 1})
+    if barn_rule_on() and (barn or {}).get("source") == BARN_SOURCE and isinstance((barn or {}).get("created_by"), str):
+        creator = await db.users.find_one({"id": barn["created_by"]},
+                                          {"_id": 0, "id": 1, "role": 1, "signup_source": 1, "created_barn_as_role": 1})
+        if _covered_creator(creator):
+            return True
+    async for person in db.users.find({"barn_id": workspace_id}, {"_id": 0}).limit(_SCAN):
+        if personal_workspace_id(person) == workspace_id and applies_to(person):
+            return True
+    return False

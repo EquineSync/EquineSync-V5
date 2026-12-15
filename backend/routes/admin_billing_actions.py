@@ -3360,6 +3360,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                              "comp_end_reason")})
         return view
 
+    async def _free_period_answer(row: Dict[str, Any], at: datetime) -> Dict[str, Any]:
+        """The view, and whether the payment gate covers the workspace (slice 1b, the lead, 15 Dec 2026): a workspace
+        it does not cover is not made read-only when its free period ends, so the admin is told nothing will change."""
+        from core import paywall_gate
+        view = _free_period_view(row, at)
+        covers = await paywall_gate.workspace_covered(db, row.get("barn_id"))
+        view.update({"payment_gate_covers": covers,
+                     "payment_gate_note": None if covers else paywall_gate.NOT_COVERED_NOTE})
+        return view
+
     def _checked_end(text: str, at: datetime) -> datetime:
         """The end a request asks for: an instant after ``at``, and at most 36 months after it."""
         end = free_periods.parse_end(text)
@@ -3503,7 +3513,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             user=user, now=now)
             await db.billing_actions.insert_one(dict(entry))
             act.note(plan_tier_code=tier, barn_id=target["barn_id"], ends_at=ends_at)
-        return {"ok": True, "free_period": _free_period_view(row, at), "action": entry, **act.summary()}
+        return {"ok": True, "free_period": await _free_period_answer(row, at), "action": entry, **act.summary()}
 
     @router.post("/admin/billing/free-periods/{subscription_id}/end-date")
     async def move_free_period_end(subscription_id: str, body: FreePeriodEndDateBody, request: Request,
@@ -3522,7 +3532,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         end = _checked_end(body.ends_at, at)
         previous, ends_at = row[free_periods.FIELD], free_periods.stored(end)
         if ends_at == previous:
-            return {"ok": True, "noop": True, "free_period": _free_period_view(row, at)}
+            return {"ok": True, "noop": True, "free_period": await _free_period_answer(row, at)}
         old_end = free_periods.parse_end(previous)
         change = "reopen" if old_end is None or old_end <= at else "extend" if end > old_end else "shorten"
         if change != "shorten":
@@ -3564,7 +3574,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             act=act, user=user, now=now)
             await db.billing_actions.insert_one(dict(entry))
             act.note(change=change, ends_at=ends_at)
-        return {"ok": True, "change": change, "free_period": _free_period_view(updated, at), "action": entry,
+        return {"ok": True, "change": change, "free_period": await _free_period_answer(updated, at), "action": entry,
                 **act.summary()}
 
     @router.post("/admin/billing/free-periods/{subscription_id}/end")
@@ -3578,7 +3588,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         at = free_periods.now()
         row = await _free_period_row(subscription_id)
         if row.get("status") != "active":
-            return {"ok": True, "noop": True, "free_period": _free_period_view(row, at)}
+            return {"ok": True, "noop": True, "free_period": await _free_period_answer(row, at)}
         now = _now_iso()
         async with audit.required_action(
             action="admin.billing.free_period.end", user=user, request=request, resource_type="subscription",
@@ -3600,7 +3610,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             entry = _ledger("free_period.end", row, previous=row.get(free_periods.FIELD),
                             ends_at=row.get(free_periods.FIELD), reason=body.reason, act=act, user=user, now=now)
             await db.billing_actions.insert_one(dict(entry))
-        return {"ok": True, "free_period": _free_period_view(ended, at), "action": entry, **act.summary()}
+        return {"ok": True, "free_period": await _free_period_answer(ended, at), "action": entry, **act.summary()}
 
     @router.get("/admin/billing/free-periods/{subscription_id}")
     async def read_free_period(subscription_id: str, user=Depends(get_current_user)):
@@ -3620,7 +3630,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             query["created_at"] = {"$gte": row["comped_at"]}   # its grant's own row is written at comped_at
         history = await db.billing_actions.find(query, {"_id": 0}).sort(
             [("created_at", 1), ("_id", 1)]).to_list(500)
-        return {"free_period": _free_period_view(row, at), "history": history}
+        return {"free_period": await _free_period_answer(row, at), "history": history}
 
     @router.get("/admin/billing/free-periods")
     async def list_free_periods(state: Optional[str] = None, cursor: Optional[str] = None,
@@ -3654,7 +3664,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The end in the cursor is written with Z, not +00:00: a "+" in a query string not encoded reads as a space.
         last = page[-1][free_periods.FIELD] if more else ""
         last = last[:-len("+00:00")] + "Z" if last.endswith("+00:00") else last
-        return {"items": [_free_period_view(r, instant) for r in page],
+        return {"items": [await _free_period_answer(r, instant) for r in page],
                 "next_cursor": f"{last}|{page[-1]['id']}" if more else None}
 
     return router

@@ -134,11 +134,16 @@ def make_require_active_facility(db, get_current_user):
         # and the billing age confirmation's draft, which paying one can need.
         from core import paywall_gate
         # The same refusal in a barn made by sign-up that has never paid (core.paywall_gate, the barn rule).
-        if (((paywall_gate.applies_to(user) and not await paywall_gate.has_paid(db, user))
-             or await paywall_gate.barn_payment_required(db, user))
-                and not (request is not None and _route_key(request) in BILL_PAYMENT_ROUTES)
+        # Slice 1b (decision 2, 15 Dec 2026; FINANCE_FEATURES=free_period): when the refused workspace's last plan was
+        # a free period that ended unpaid, it is read-only instead: reads pass (_free_period_read_only_passes), a
+        # write gets 403 with the free period's words.
+        refused = await paywall_gate.refusal(db, user)
+        if (refused and not (request is not None and _route_key(request) in BILL_PAYMENT_ROUTES)
                 and not await _sharing_draft_call(db, user, request)):
-            raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
+            if refused != paywall_gate.FREE_PERIOD_READ_ONLY:
+                raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
+            if not _free_period_read_only_passes(request):
+                raise paywall_gate.free_period_read_only_refusal()
         barn_id = user.get("barn_id") or resolve_barn_id(user)
         if not barn_id:
             return user
@@ -363,6 +368,13 @@ def _allowed_while_read_only(request) -> bool:
     return (request.method, getattr(route, "path_format", None)) in ALLOWED_WHILE_READ_ONLY
 
 
+def _free_period_read_only_passes(request) -> bool:
+    """What a workspace read-only after its free period may still do (core.paywall_gate.refusal): what a barn read-only
+    for nonpayment may (FF-35-R006): reads, and the POSTs that are reads or payments (ALLOWED_WHILE_READ_ONLY). A
+    direct call with no request has no method to judge and is let through, as the dunning check lets it."""
+    return request is None or request.method in ("GET", "HEAD", "OPTIONS") or _allowed_while_read_only(request)
+
+
 def _privileged_ok(user) -> bool:
     from core import privileged_session
     return privileged_session.ok(user)
@@ -482,9 +494,12 @@ def make_require_paid_owner_optional_auth(db, security):
                 await apply_active_barn(db, user, requested)
             except HTTPException:
                 return None   # not a member there: the route's own get_current_user refuses it
-        if ((paywall_gate.applies_to(user) and not await paywall_gate.has_paid(db, user))
-                or await paywall_gate.barn_payment_required(db, user)):
+        refused = await paywall_gate.refusal(db, user)
+        if refused == paywall_gate.PAYMENT_REQUIRED:
             raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
+        # Slice 1b: read-only after a free period that ended unpaid, as the facility gate judges it.
+        if refused == paywall_gate.FREE_PERIOD_READ_ONLY and not _free_period_read_only_passes(request):
+            raise paywall_gate.free_period_read_only_refusal()
         return None
 
     return _gate
