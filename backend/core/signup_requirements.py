@@ -38,6 +38,7 @@ category.
 from __future__ import annotations
 
 import os
+import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from core import signup_profile_types as profile_types
@@ -48,9 +49,12 @@ DECIDED_PATH_ROLES = ("horse_owner", "trainer", "barn_owner", "service_provider"
 TERMS_VERSION = "2026-09-14"
 PRIVACY_VERSION = "2026-09-14"
 
-# #1587: with this switch on, a sign-up that sends no versions is refused like a stale one, and a role-only rider or
-# parent agrees to both documents. Off is the earlier behaviour. A version the client did send is checked either way.
+# #1587: with this switch on, a sign-up whose versions aren't the current ones, or that sends none, is refused, and a
+# role-only rider or parent agrees to both documents. Off is the earlier behaviour: no sign-up is refused over versions.
+# Either way the receipt records the versions the form showed.
 ACCOUNT_TERMS_SWITCH = "account_terms"
+# A version is the date a document took effect. Anything else a client sends is not recorded as a version shown.
+_VERSION_SHAPE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def account_terms_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -217,23 +221,20 @@ def missing_agreements(body: Dict[str, Any]) -> List[str]:
     return [field for field in ("accept_terms", "accept_privacy") if body.get(field) is not True]
 
 
-def presented_versions(body: Dict[str, Any]) -> Optional[Tuple[Any, Any]]:
-    """The (terms, privacy) pair the form says it showed, or None when it sent neither."""
-    terms, privacy = body.get("terms_version"), body.get("privacy_version")
-    if terms is None and privacy is None:
-        return None
-    return terms, privacy
+def presented_versions(body: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """The (terms, privacy) pair the form says it showed, or None unless it sent both, each shaped as a version."""
+    pair = (body.get("terms_version"), body.get("privacy_version"))
+    if all(isinstance(v, str) and _VERSION_SHAPE.fullmatch(v) for v in pair):
+        return pair
+    return None
 
 
 def versions_refusal(body: Dict[str, Any], *, required: bool) -> Optional[Dict[str, Any]]:
-    """The 409 detail when the versions the form showed aren't the current ones, else None.
+    """The 409 detail when ``required`` (the account_terms switch) and the form didn't show the current pair, else None.
 
-    A pair that was sent is always checked. A request that sent none is refused only when ``required``; otherwise
-    the receipt records the current versions and says the form did not confirm them."""
-    shown = presented_versions(body)
-    if shown is None and not required:
-        return None
-    if shown == (TERMS_VERSION, PRIVACY_VERSION):
+    Without the switch no sign-up is refused over versions: the native app bundles the web build, so after a version
+    change it sends the old pair until its update is installed, and a refusal would shut it out of sign-up."""
+    if not required or presented_versions(body) == (TERMS_VERSION, PRIVACY_VERSION):
         return None
     return {
         "code": "legal_versions_changed",
@@ -248,17 +249,16 @@ def consent_record(body: Dict[str, Any], *, now_iso: str, ip: Optional[str],
                    source: str = "marketplace_signup") -> Optional[Dict[str, Any]]:
     """What the user row keeps about the agreement, or None when either box was not ticked.
 
-    The versions recorded are the ones the form showed (``versions_presented`` True). A request that sent none,
-    allowed only with the account_terms switch off, records the current versions with ``versions_presented`` False.
-    Callers check the versions first (``versions_refusal``); a pair that isn't current is never recorded."""
+    The versions recorded are the ones the form showed, current or not (``versions_presented`` True). When the form
+    didn't send both, each shaped as a version, the current versions are recorded with ``versions_presented``
+    False: the receipt says the form did not confirm what it showed."""
     if missing_agreements(body):
         return None
     shown = presented_versions(body)
-    if shown is not None and shown != (TERMS_VERSION, PRIVACY_VERSION):
-        raise ValueError("the versions shown are not the current ones; check them before recording")
+    terms, privacy = shown if shown is not None else (TERMS_VERSION, PRIVACY_VERSION)
     return {
-        "terms_version": TERMS_VERSION,
-        "privacy_version": PRIVACY_VERSION,
+        "terms_version": terms,
+        "privacy_version": privacy,
         "versions_presented": shown is not None,
         "terms_accepted_at": now_iso,
         "privacy_accepted_at": now_iso,

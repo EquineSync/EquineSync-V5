@@ -445,8 +445,8 @@ class MarketplaceSignupBody(BaseModel):
     state: Optional[str] = None
     accept_terms: Optional[bool] = None
     accept_privacy: Optional[bool] = None
-    # #1587: the Terms of Service and Privacy Policy versions the form showed beside the two boxes. They are checked
-    # against the current versions and recorded (core/signup_requirements.py versions_refusal, consent_record).
+    # #1587: the Terms of Service and Privacy Policy versions the form showed beside the two boxes. They are recorded,
+    # and with IDENTITY_FEATURES=account_terms checked against the current ones (core/signup_requirements.py).
     terms_version: Optional[str] = None
     privacy_version: Optional[str] = None
     enrollment_path: Optional[str] = None
@@ -676,9 +676,9 @@ def build_router(db) -> APIRouter:
         existing = await db.users.find_one({"email": body.email.lower()})
         if existing:
             raise HTTPException(400, "Email already registered")
-        # #1587: the versions the form showed are the versions recorded. A pair that was sent is always checked; with
-        # IDENTITY_FEATURES=account_terms a request that sent none is refused too. Checked before the other fields, so
-        # a stale form is told to reload before the person fixes anything else on it, and nothing is written.
+        # #1587: the versions the form showed are the versions recorded. With IDENTITY_FEATURES=account_terms a form
+        # that didn't show the current ones (or doesn't say) is refused, before the other fields, so it is told to
+        # reload before the person fixes anything else on it, and nothing is written. Off, nothing is refused here.
         versions_detail = signup_rules.versions_refusal(body.model_dump(),
                                                         required=signup_rules.account_terms_enabled())
         if versions_detail:

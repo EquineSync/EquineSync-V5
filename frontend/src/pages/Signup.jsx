@@ -265,6 +265,10 @@ const SIGNUP_FIELD_LABELS = {
 
 const isFieldRequired = (f, profileValues) => !!f.required || (typeof f.requiredWhen === "function" && f.requiredWhen(profileValues));
 
+// #1587: the native app bundles this page and its versions, so a reload shows the same ones; only an update can help.
+export const LEGAL_VERSIONS_CHANGED_IN_APP =
+  "We couldn't confirm this app shows the current Terms of Service and Privacy Policy. Update the app to read them, then agree again.";
+
 const describeSignupError = (detail) => {
   if (!detail) return "Could not create your account.";
   if (typeof detail === "string") return detail;
@@ -473,14 +477,16 @@ export default function Signup() {
       setPaymentRequired(data.user?.payment_required === true);
       return data;
     } catch (e) {
-      setErr(describeSignupError(e?.response?.data?.detail));
       const detail = e?.response?.data?.detail;
+      setErr(detail?.code === "legal_versions_changed" && nativeShell
+        ? LEGAL_VERSIONS_CHANGED_IN_APP : describeSignupError(detail));
       const next = detail?.next;
       setErrNext(next && typeof next.path === "string" && next.path.startsWith("/signup?")
         ? { ...next, forErr: describeSignupError(detail) } : null);
       // The catalog read can fail; the server still asks for the date, so show the field when it says so.
       if (Array.isArray(detail?.missing) && detail.missing.includes("birthdate")) setBirthdateRequired(true);
-      // #1587: the documents shown aren't the current ones, so nothing was created; both boxes are asked again.
+      // #1587: the documents shown aren't the current ones (IDENTITY_FEATURES=account_terms), so nothing was created;
+      // both boxes are asked again.
       if (detail?.code === "legal_versions_changed") setForm((f) => ({ ...f, accept_terms: false, accept_privacy: false }));
       throw e;
     } finally {
