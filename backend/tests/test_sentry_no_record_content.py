@@ -152,7 +152,9 @@ def sentry(monkeypatch):
 
 
 HEADERS = {"Referer": f"https://app.example/horses?q={MARK}", "X-Note-Title": MARK, "Cookie": f"a={MARK}",
-           "X-Request-ID": "req-synthetic-1"}
+           "X-Request-ID": "req-synthetic-1", "sentry-trace": f"{'a' * 32}-{'b' * 16}-1",
+           "baggage": f"sentry-trace_id={'a' * 32},sentry-sampled=true,sentry-transaction={MARK},sentry-release={MARK},"
+                      f"sentry-sample_rate={MARK},sentry-new={MARK}"}
 
 
 def _note(sentry):
@@ -188,6 +190,23 @@ def test_an_error_still_says_what_failed_and_where(sentry):
     assert event["request"]["url"].endswith(f"/api/horses/{HORSE}/notes/{{slug}}")    # the id stays
     assert event["request"]["headers"]["x-note-title"] == "[Filtered]"
     assert "extra" not in event
+
+
+def test_a_caller_cannot_write_into_the_envelope_header(sentry):
+    """The SDK copies a caller's ``baggage`` into the header after the hooks have run. The trace itself still joins."""
+    _note(sentry)
+    heads = [json.loads(text.split("\n", 1)[0]).get("trace") for text in sentry.sent]
+    assert heads and all(head["trace_id"] == "a" * 32 and head["sampled"] == "true" for head in heads)
+    assert all(set(head) <= {"trace_id", "public_key", "sample_rate", "sample_rand", "sampled"} for head in heads)
+    assert MARK not in json.dumps(heads)
+
+
+def test_a_request_id_that_is_not_one_is_replaced(sentry):
+    """The API writes its own id when a caller's is not shaped like one; Sentry gets that one, never the typed text."""
+    sentry.client.post(f"/api/horses/{HORSE}/form", data={"note": "x"}, headers={"X-Request-ID": f"Comet's {MARK}"})
+    sentry_sdk.flush()
+    assert MARK not in "\n".join(sentry.sent)
+    assert len(_raised(sentry, "RuntimeError")["tags"]["request_id"]) == 32
 
 
 def test_every_error_carries_the_request_id_the_api_logs_under(sentry):
@@ -286,6 +305,23 @@ def test_the_hooks_hold_on_their_own_if_the_sdk_collects_everything():
         out = hook(json.loads(json.dumps(event)), {})
         assert MARK not in json.dumps(out), hook.__name__
         assert out["exception"]["values"][0]["type"] == "E" and out["contexts"]["trace"]["op"] == "http.server"
+
+
+def test_the_masks_under_the_rule_still_work_on_their_own():
+    """Share-link tokens and reset-link proofs were masked before the text around them was dropped. The masks remain,
+    so each is held to its job on text the rule above would not remove."""
+    share, proof = f"/api/shared-horse-document/{MARK}", f"https://app.example/reset-password?token={MARK}"
+    crumb = {"message": f"read {share}", "data": {"path": share, "link": proof}}
+    monitoring._mask_crumb(crumb)
+    assert crumb == {"message": "read /api/shared-horse-document/[token]",
+                     "data": {"path": "/api/shared-horse-document/[token]",
+                              "link": "https://app.example/reset-password?token=[Filtered]"}}
+    event = {"exception": {"values": [{"value": f"refused {proof}"}]}, "logentry": {"message": f"sent {proof}"}}
+    monitoring._mask_event_text(event)
+    masked = "https://app.example/reset-password?token=[Filtered]"
+    assert event == {"exception": {"values": [{"value": f"refused {masked}"}]}, "logentry": {"message": f"sent {masked}"}}
+    sent = monitoring._before_send_log({"body": "x", "attributes": {"sentry.message.template": f"read {share}"}}, {})
+    assert sent["body"] == "read /api/shared-horse-document/[token]"
 
 
 def test_every_log_template_is_fixed_text():

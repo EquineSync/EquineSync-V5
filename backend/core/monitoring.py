@@ -165,7 +165,12 @@ _DATA_KEYS = frozenset((
     "code.filepath", "code.function", "code.lineno", "code.namespace", "sentry.op", "sentry.origin", "logged_at"))
 _CONTEXTS = frozenset(("trace", "runtime", "response"))
 _HEADERS = frozenset(("accept", "accept-encoding", "accept-language", "content-length", "content-type", "host",
-                      "origin", "referer", "user-agent", "x-request-id"))
+                      "origin", "referer", "user-agent"))
+_TRACE_FIELDS = frozenset(("trace_id", "span_id", "parent_span_id", "op", "status", "origin"))
+# The sampling context leaves in the envelope's header, after the hooks. A caller's ``baggage`` header can write any
+# part of it, so only the numbers and ids that sampling needs are kept, and only when they look like one.
+_SAMPLING_FIELDS = frozenset(("trace_id", "public_key", "sample_rate", "sample_rand", "sampled"))
+_SAMPLING_VALUE_RE = re.compile(r"[0-9a-fA-F.]{1,64}|[Tt]rue|[Ff]alse")
 # Providers whose paths hold only their own names and ids. Any other outgoing call keeps its host alone: a stored
 # file's key ends in the name its uploader gave it, and a calendar's id is often an email address.
 _PATH_HOSTS = frozenset(("api.stripe.com", "api.resend.com", "api.attio.com", "gmail.googleapis.com"))
@@ -264,8 +269,11 @@ def _drop_record_content(event: dict[str, Any], hint: Mapping[str, Any] | None =
         key: value for key, value in (event.get("contexts") or {}).items() if key in _CONTEXTS}
     trace = contexts.get("trace")
     if isinstance(trace, dict):
-        trace.pop("description", None)
-        trace["data"] = _kept_data(trace.get("data"))
+        contexts["trace"] = {key: value for key, value in trace.items() if key in _TRACE_FIELDS}
+        contexts["trace"]["data"] = _kept_data(trace.get("data"))
+        contexts["trace"]["dynamic_sampling_context"] = {
+            key: value for key, value in (trace.get("dynamic_sampling_context") or {}).items()
+            if key in _SAMPLING_FIELDS and _SAMPLING_VALUE_RE.fullmatch(str(value))}
     for span in event.get("spans") or []:
         _clean_span(span)
     for crumb in (event.get("breadcrumbs") or {}).get("values") or []:
