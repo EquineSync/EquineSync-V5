@@ -254,20 +254,32 @@ def bind(router, db, get_current_user, name, action, callback, *, model=dict,
 NOT_YOURS_TO_RAISE = "This one isn't yours to report. Ask your guardian or the barn."
 
 
-async def _approval_preflight(db, user, report):
+REPORT_DECIDED = "This report is no longer waiting for review. Refresh to see what was decided."
+NOT_THIS_WAY = "Do not approve the report; say why it is not approved instead."
+
+
+async def _approval_preflight(db, user, report, note):
     """What recording the task would refuse (task_engine.complete_task, core/turnout_recording), before the claim: refused
-    after it, an approval stays unconfirmed and holds the reviewer's whole queue. One already half recorded passes: the
-    route finishes it."""
-    from core import care_instruction_reviews, community_help as ch, community_help_v2
-    if report.get('status') != ch.REPORT_PENDING: return
+    after it, an approval stays unconfirmed and holds the reviewer's whole queue. One already half recorded is not asked
+    for a review again: the route finishes it."""
+    from core import care_instruction_reviews, community_help as ch, community_help_v2, recovery_turnout
     barn = resolve_barn_id(user)
     task = await db.tasks.find_one({'id': report.get('task_id'), 'barn_id': barn})
     turnout = (task or {}).get('category') in {'turnout_out', 'turnout_in'}
+    if report.get('status') != ch.REPORT_PENDING:
+        # The route answers the same turnout approval, asked for again, with what it recorded.
+        if turnout and report.get('status') == ch.REPORT_APPROVED and report.get('reviewed_by_user_id') == user['id'] \
+                and report.get('review_note') == ((note or '').strip() or None): return
+        raise HTTPException(409, REPORT_DECIDED)
     if community_help_v2.gate_enabled() and not turnout and await community_help_v2.completion_gate(db, barn, report, task):
         return  # accepted as a report: no task is recorded
     if not task: raise HTTPException(404, 'Task not found')
-    if turnout and task.get('status') in ch.TERMINAL_TASK_STATUSES:
-        raise HTTPException(409, 'This turnout task is already closed. Do not approve the report; say why it is not approved instead.')
+    if turnout:
+        if task.get('status') in ch.TERMINAL_TASK_STATUSES:
+            raise HTTPException(409, f'This turnout task is already closed. {NOT_THIS_WAY}')
+        try: await recovery_turnout.current_task(db, user, task['id'])
+        except HTTPException as refused:   # its horse left, was archived, or is closed to this reviewer
+            raise HTTPException(refused.status_code, f'This turnout can no longer be recorded for its horse. {NOT_THIS_WAY}') from refused
     if care_instruction_reviews.enabled() and not await db.task_completions.find_one(
             {'task_id': task['id'], 'barn_id': barn, 'client_completion_id': ch.COMMUNITY_COMPLETION_PREFIX + report['id']}, {'_id': 1}):
         await care_instruction_reviews.require_reviewed(db, user, barn, task.get('linked_horse_ids') or [], report.get('outcome') or 'done',
@@ -440,9 +452,16 @@ async def validate_registered(db, name, action, parsed, user, context):
                                resource_type='community_help', resource_id='alert.acknowledge',
                                metadata={'what': 'alert.acknowledge', 'message': ch.ALERT_NOT_SENT_TO_YOU, 'alert_id': record['id']})
             raise HTTPException(403, ch.ALERT_NOT_SENT_TO_YOU)
+        # The version proves the records have not moved since it was read, not that the rows on screen are that new.
+        if action == 'acknowledge' and record.get('status') == ch.ALERT_ACKNOWLEDGED:
+            raise HTTPException(409, 'This alert was already acknowledged. Refresh to see by whom.')
+        if action in {'reject', 'recuse'} and record.get('status') != ch.REPORT_PENDING: raise HTTPException(409, REPORT_DECIDED)
+        # One's own report is never offered, and the route records that denial.
+        barred = ch.reviewer_barred(user, record) if action in {'approve', 'reject'} and record.get('reported_by_user_id') != user['id'] else None
+        if barred: raise HTTPException(409, barred)
         from core import community_help_v2
         if community_help_v2.enabled(): await community_help_v2.check_review(db, resolve_barn_id(user), user, action, record)
-        if action == 'approve': await _approval_preflight(db, user, record)
+        if action == 'approve': await _approval_preflight(db, user, record, note)
     if name == 'community_task' and action == 'report':
         from core import community_help as ch, community_help_programs as programs, community_help_v2
         barn = resolve_barn_id(user)
@@ -456,9 +475,17 @@ async def validate_registered(db, name, action, parsed, user, context):
             raise HTTPException(403, 'This task needs a qualification your program has not given you')
         if community_help_v2.enabled():
             await community_help_v2.check_report_input(db, barn, user, task, data)
+        # The route answers the same report, sent again, with the one it has; a closed task takes that for turnout only.
+        sent = await db.community_help_reports.find_one({'barn_id': barn, 'task_id': task['id'], 'client_report_id': data.get('client_report_id')}, {'_id': 1})
+        if task.get('status') in ch.TERMINAL_TASK_STATUSES and not (sent and task.get('category') in {'turnout_out', 'turnout_in'}):
+            raise HTTPException(409, 'This task is already closed')
+        if not sent and await db.community_help_reports.find_one({'barn_id': barn, 'task_id': task['id'], 'status': ch.REPORT_PENDING}, {'_id': 1}):
+            raise HTTPException(409, 'A report on this task is already waiting for staff review')
     if name == 'community_alert' and action == 'alert':
         from core import community_help as ch
         barn, horse_id = resolve_barn_id(user), data.get('horse_id')
         if not ch.horse_in_scope(await ch.resolve_alert_scope(db, barn, user, writing=True), horse_id):
             if ch.horse_in_scope(await ch.resolve_alert_scope(db, barn, user), horse_id): raise HTTPException(403, NOT_YOURS_TO_RAISE)
             raise HTTPException(404, 'Horse not found')
+        # A program open to every horse says nothing about one that has left.
+        if not await db.horses.find_one({'id': horse_id, 'barn_id': barn}, {'_id': 1}): raise HTTPException(404, 'Horse not found')

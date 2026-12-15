@@ -840,15 +840,24 @@ def test_alert_requires_acknowledgement_by_a_recipient(monkeypatch):
     assert [a["status"] for a in queue["alerts"]] == ["acknowledged", "acknowledged"]
 
 
-def _review_command(db: _DB, reviewer, action: str, data: Dict[str, Any], request_id: str):
-    """The review queue's own button: the registered editor command, not the plain route behind it."""
+def _editor_command(db: _DB, person, name: str, action: str, data: Dict[str, Any], request_id: str, subject: str = BARN):
+    """A button on the page: the registered editor command, not the plain route behind it. The version is read now, as
+    it is when the rows on screen are older than it."""
     from core.recovery_care_editors import SOURCE_VERSION
-    client, editor = _client(reviewer, db), "care_editor_community_review"
-    source = client.get(f"/api/community-help/editor-sources/{editor}", params={"subject_id": BARN})
+    client, editor = _client(person, db), f"care_editor_{name}"
+    source = client.get(f"/api/community-help/editor-sources/{editor}", params={"subject_id": subject})
     assert source.status_code == 200, source.text
     return client.post(f"/api/community-help/editor-commands/{editor}/{action}", json={
         "request_id": request_id, "base_version": source.json()["source_version"], "data": data,
-        "context": {"subject_id": BARN, "record_id": None, "source_version": SOURCE_VERSION}})
+        "context": {"subject_id": subject, "record_id": None, "source_version": SOURCE_VERSION}})
+
+
+def _review_command(db: _DB, reviewer, action: str, data: Dict[str, Any], request_id: str):
+    return _editor_command(db, reviewer, "community_review", action, data, request_id)
+
+
+def _refused(answer):
+    return answer.status_code, answer.json()["detail"]["message"]
 
 
 def _receipts(db: _DB):
@@ -1339,14 +1348,20 @@ def test_a_review_note_that_is_too_long_is_refused_before_anything_is_held(monke
     assert kept.status_code == 200 and _receipts(db) == [("fits-000000001", "completed")]
 
 
-@pytest.mark.parametrize("task_id, status, code, words", [
-    ("task-out", "cancelled", 409, "This turnout task is already closed. Do not approve the report; say why it is not approved instead."),
-    ("no-such-task", None, 404, "Task not found"),
-])
-def test_a_report_whose_task_cannot_be_recorded_is_refused_before_anything_is_held(monkeypatch, task_id, status, code, words):
+GONE = "This turnout can no longer be recorded for its horse. Do not approve the report; say why it is not approved instead."
+
+
+@pytest.mark.parametrize("task_id, task, horse, code, words", [
+    ("task-out", {"status": "cancelled"}, {}, 409, "This turnout task is already closed. Do not approve the report; say why it is not approved instead."),
+    ("task-out", {}, {"barn_id": "barn-2"}, 404, GONE),
+    ("task-out", {}, {"status": "archived"}, 404, GONE),
+    ("no-such-task", {}, {}, 404, "Task not found"),
+], ids=["closed", "horse-left", "horse-archived", "no-task"])
+def test_a_report_whose_task_cannot_be_recorded_is_refused_before_anything_is_held(monkeypatch, task_id, task, horse, code, words):
     _capture_audit(monkeypatch)
     db = _seeded_db()
-    db.seed("tasks", [{**_task("task-out", "turnout_out", ["horse-1"]), "status": status or "scheduled"}])
+    db.seed("tasks", [{**_task("task-out", "turnout_out", ["horse-1"]), **task}])
+    next(h for h in db.horses.rows if h["id"] == "horse-1").update(horse)
     db.seed(ch.REPORTS_COLLECTION, [{"id": "rep-1", "barn_id": BARN, "task_id": task_id, "status": ch.REPORT_PENDING, "outcome": "done",
                                      "reported_by_user_id": RIDER["id"], "linked_horse_ids": ["horse-1"], "created_at": "2099-01-01T00:00:00+00:00"}])
     refused = _review_command(db, MANAGER, "approve", {"record_id": "rep-1"}, "approve-000001")
@@ -1375,3 +1390,102 @@ def test_a_turnout_approval_that_already_went_through_may_be_asked_for_again():
     db.seed(ch.REPORTS_COLLECTION, [{"id": "rep-1", "barn_id": BARN, "task_id": "task-out", "status": ch.REPORT_APPROVED,
                                      "reviewed_by_user_id": MANAGER["id"], "linked_horse_ids": ["horse-1"]}])
     asyncio.run(validate_registered(db, "community_review", "approve", {"record_id": "rep-1"}, MANAGER, {}))
+    for reviewer, note in ((ADMIN, None), (MANAGER, "Another note")):   # someone else's, or not the same approval
+        with pytest.raises(Exception) as decided:
+            asyncio.run(validate_registered(db, "community_review", "approve", {"record_id": "rep-1", "note": note}, reviewer, {}))
+        assert decided.value.status_code == 409
+
+
+DECIDED = "This report is no longer waiting for review. Refresh to see what was decided."
+
+
+@pytest.mark.parametrize("action", ["approve", "reject", "recuse"])
+def test_a_report_someone_else_has_decided_is_refused_before_anything_is_held(monkeypatch, action):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-water").json()["report"]
+    assert _client(ADMIN, db).post(f"/api/community-help/reports/{report['id']}/approve", json={}).status_code == 200
+    assert _refused(_review_command(db, MANAGER, action, {"record_id": report["id"], "note": "Looks fine"}, "too-late-00001")) == (409, DECIDED)
+    assert _receipts(db) == []
+
+
+@pytest.mark.parametrize("action", ["approve", "reject"])
+@pytest.mark.parametrize("barred, words", [
+    ({"recused_reviewer_ids": [MANAGER["id"]]}, "You recused yourself from this report"),
+    ({"appeal": {"previous_reviewer_user_id": MANAGER["id"]}}, "An appeal is reviewed by someone other than the first reviewer"),
+], ids=["recused", "appealed"])
+def test_a_reviewer_who_may_not_decide_a_report_is_refused_before_anything_is_held(monkeypatch, action, barred, words):
+    # The buttons are hidden once the rows say so. Rows that could not be read again still offer them.
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-water").json()["report"]
+    next(r for r in db[ch.REPORTS_COLLECTION].rows if r["id"] == report["id"]).update(barred)
+    press = {"record_id": report["id"], "note": "Looks fine"}
+    assert _refused(_review_command(db, MANAGER, action, press, "not-mine-00001")) == (409, words)
+    assert _receipts(db) == []
+    assert _review_command(db, ADMIN, action, press, "theirs-0000001").json()["state"] == "completed"
+
+
+def test_an_alert_someone_else_has_acknowledged_is_refused_before_anything_is_held(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    alert = _alert(db, RIDER, "horse-1").json()["alert"]
+    assert _client(ADMIN, db).post(f"/api/community-help/alerts/{alert['id']}/acknowledge").status_code == 200
+    assert _refused(_review_command(db, MANAGER, "acknowledge", {"record_id": alert["id"]}, "too-late-00001")) == (
+        409, "This alert was already acknowledged. Refresh to see by whom.")
+    assert _receipts(db) == []
+
+
+def test_a_members_report_the_task_cannot_take_is_refused_before_anything_is_held(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER), _opt_in(db, RIDER)
+
+    def send(member, request_id, client_report_id="my-report-0001"):
+        return _editor_command(db, member, "community_task", "report", {"client_report_id": client_report_id, "outcome": "done"}, request_id, "task-water")
+
+    assert send(RIDER, "first-00000001").json()["state"] == "completed"
+    assert _refused(send(OWNER, "second-0000001", "their-report-1")) == (409, "A report on this task is already waiting for staff review")
+    assert send(RIDER, "again-00000001").json()["state"] == "completed"   # the same report, sent again
+    next(t for t in db.tasks.rows if t["id"] == "task-water")["status"] = "completed"
+    for client_report_id in ("my-report-0001", "my-report-0002"):
+        assert _refused(send(RIDER, "closed-0000001", client_report_id)) == (409, "This task is already closed")
+    assert _receipts(db) == [("first-00000001", "completed"), ("again-00000001", "completed")]
+
+
+def test_a_turnout_report_sent_again_after_its_task_closed_goes_to_the_route():
+    # The route answers it with the report it already has; any other report on the closed task is refused.
+    from core.care_editor_commands import validate_registered
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    db.seed("tasks", [{**_task("task-out", "turnout_out", ["horse-1"]), "status": "completed"}])
+    db.seed(ch.REPORTS_COLLECTION, [{"id": "rep-1", "barn_id": BARN, "task_id": "task-out", "status": ch.REPORT_APPROVED,
+                                     "client_report_id": "my-report-0001", "reported_by_user_id": RIDER["id"]}])
+
+    def check(client_report_id):
+        asyncio.run(validate_registered(db, "community_task", "report", {"client_report_id": client_report_id}, RIDER, {"subject_id": "task-out"}))
+
+    check("my-report-0001")
+    with pytest.raises(Exception) as closed:
+        check("my-report-0002")
+    assert closed.value.status_code == 409
+
+
+def test_an_alert_about_a_horse_that_has_left_is_refused_before_anything_is_held(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    data = {"horse_id": "horse-1", "kind": "injury", "message": "She is lame"}
+    assert _editor_command(db, RIDER, "community_alert", "alert", data, "here-000000001").json()["state"] == "completed"
+    next(h for h in db.horses.rows if h["id"] == "horse-1")["barn_id"] = "barn-2"
+    assert _refused(_editor_command(db, RIDER, "community_alert", "alert", data, "gone-000000001")) == (404, "Horse not found")
+    assert _receipts(db) == [("here-000000001", "completed")]

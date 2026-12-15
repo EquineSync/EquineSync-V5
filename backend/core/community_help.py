@@ -522,6 +522,17 @@ ALERT_NOT_SENT_TO_YOU = "This alert was not sent to you"
 REVIEW_NOTE_MAX = 2000
 
 
+def reviewer_barred(user: Dict[str, Any], report: Dict[str, Any]) -> Optional[str]:
+    """Why this reviewer may not decide this report, or None (G1 WS-E, HLF-118)."""
+    if report.get("reported_by_user_id") == user["id"]:
+        return "The reporter cannot review their own report"
+    if user["id"] in (report.get("recused_reviewer_ids") or []):
+        return "You recused yourself from this report"
+    if report.get("appeal") and report["appeal"].get("previous_reviewer_user_id") == user["id"]:
+        return "An appeal is reviewed by someone other than the first reviewer"
+    return None
+
+
 def may_acknowledge(user: Dict[str, Any], alert: Dict[str, Any]) -> bool:
     """Someone it was sent or escalated to, or any barn admin/manager. Other trainers see the alert and cannot."""
     sent_to = set(alert.get("recipient_user_ids") or []) | set(alert.get("escalation_recipient_user_ids") or [])

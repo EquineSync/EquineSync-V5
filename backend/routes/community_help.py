@@ -672,7 +672,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         return {
             "counts": {"pending_reports": len(reports), "open_alerts": len(open_alerts),
                        "escalated_alerts": sum(1 for a in open_alerts if a.get("escalated_at"))},
-            "reports": [{**_safe_report(r), "can_review": _reviewer_barred(r, user) is None} for r in reports],
+            "reports": [{**_safe_report(r), "can_review": ch.reviewer_barred(user, r) is None} for r in reports],
             "alerts": [_safe_alert(a) for a in open_alerts + acknowledged],
             "recent_decisions": [_safe_report(r) for r in history],
             "horses": horses,
@@ -681,15 +681,6 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         }
 
     # ---- G1 WS-E (HLF-118): independent review, recusal and appeal ----
-
-    def _reviewer_barred(report: Dict[str, Any], user: Dict[str, Any]) -> Optional[str]:
-        if report.get("reported_by_user_id") == user["id"]:
-            return "The reporter cannot review their own report"
-        if user["id"] in (report.get("recused_reviewer_ids") or []):
-            return "You recused yourself from this report"
-        if report.get("appeal") and report["appeal"].get("previous_reviewer_user_id") == user["id"]:
-            return "An appeal is reviewed by someone other than the first reviewer"
-        return None
 
     @router.post("/reports/{report_id}/recuse")
     async def recuse_from_report(report_id: str, request: Request, body: Optional[ReviewIn] = None, user=Depends(get_current_user)):
@@ -781,7 +772,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if report.get("reported_by_user_id") == user["id"]:
             _deny(user, "report.approve", "You cannot approve your own community report", request,
                   report_id=report_id)
-        barred = _reviewer_barred(report, user)
+        barred = ch.reviewer_barred(user, report)
         if barred:
             raise HTTPException(409, barred)
         await _require_covers(user, request, "report.approve", report)
@@ -909,7 +900,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             raise HTTPException(404, "Report not found")
         if report.get("status") != ch.REPORT_PENDING:
             raise HTTPException(409, f"Report is not pending review (current: {report.get('status')})")
-        barred = _reviewer_barred(report, user)
+        barred = ch.reviewer_barred(user, report)
         if barred:
             raise HTTPException(409, barred)
         await _require_covers(user, request, "report.reject", report)

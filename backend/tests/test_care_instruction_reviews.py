@@ -307,6 +307,7 @@ def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, 
     for path in ("routes/care.py", "task_engine.py", "core/care_editor_commands.py"):   # completion only asks; it never writes a need
         text = (BACKEND / path).read_text()
         assert "care_instruction_reviews.require_reviewed(" in text and "REVIEWS" not in text
+        assert "record_change(" not in text and "after_write(" not in text
     outcomes_text = (BACKEND / "core/care_task_outcomes.py").read_text()
     assert "cir.require_reviewed(" in outcomes_text and "REVIEWS" not in outcomes_text
     for path in ("routes/care_lifecycle.py", "routes/horse_ledger.py", "core/care_ledger_turnout.py",
