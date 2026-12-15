@@ -2287,8 +2287,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
     # FF-10-R010 (B11): with CARE_RECORD_VERSIONS_ENABLED, a Health Care Logs write that carries X-Editor-Request-ID
     # is saved at most once; the same request sent again after its answer was lost is answered from its receipt
-    # (core/care_record_receipts), and still is once the switch is off. The workspace editor's command calls _update_record and _archive_record directly,
-    # under its own receipt.
+    # (core/care_record_receipts), and still is once the switch is off. The workspace editor's command calls
+    # _update_record and _archive_record directly, under its own receipt.
     def _care_receipt_mode(module_key: str, request: Request) -> Optional[str]:
         # "claim" with the switch on; with it off, only an answer already given is kept ("answered_before").
         if module_key not in CARE_RECORD_VERSION_MODULES or not care_record_receipts.requested(request):

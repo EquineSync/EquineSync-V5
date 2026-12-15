@@ -354,7 +354,8 @@ def test_a_claim_left_pending_with_nothing_written_is_taken_over_and_saved_once(
     from core import onboarding_commands
 
     monkeypatch.setenv(ENV, "true")
-    headers = {"If-Match": _listed(client, "farrier-history")["record_version"], "X-Editor-Request-ID": "stale-none-001"}
+    headers = {"If-Match": _listed(client, "farrier-history")["record_version"],
+               "X-Editor-Request-ID": "stale-none-001"}
     # The process stops after the claim, as the write starts, before anything is written.
     with monkeypatch.context() as fault:
         async def stops(*_args, **_kwargs):
@@ -388,7 +389,8 @@ def test_a_claim_left_pending_after_its_write_says_it_may_be_saved_and_shows_the
     from core import turnout_approvals
 
     monkeypatch.setenv(ENV, "true")
-    headers = {"If-Match": _listed(client, "farrier-history")["record_version"], "X-Editor-Request-ID": "stale-done-001"}
+    headers = {"If-Match": _listed(client, "farrier-history")["record_version"],
+               "X-Editor-Request-ID": "stale-done-001"}
     with monkeypatch.context() as fault:
         async def fails(*_args, **_kwargs):
             raise HTTPException(503, "Try again in a moment.")
@@ -408,7 +410,8 @@ def test_a_write_whose_conditional_write_matched_nothing_frees_its_request_id(cl
     from core import onboarding_commands
 
     monkeypatch.setenv(ENV, "true")
-    headers = {"If-Match": _listed(client, "farrier-history")["record_version"], "X-Editor-Request-ID": "matched-none-001"}
+    headers = {"If-Match": _listed(client, "farrier-history")["record_version"],
+               "X-Editor-Request-ID": "matched-none-001"}
     with monkeypatch.context() as fault:
         async def matched_nothing(*_args, **_kwargs):
             raise onboarding_commands.FieldConflict()
@@ -474,7 +477,8 @@ def test_the_workspace_editor_saves_under_its_own_receipt_not_this_one(client, d
     monkeypatch.setenv(ENV, "true")
     source = client.get("/api/editor-sources/workspace_module", params={"subject_id": "farrier-history"}, headers=h())
     assert source.status_code == 200, source.text
-    saved = client.post("/api/editor-commands/workspace_module/update", headers=h(**{"X-Editor-Request-ID": "editor-crv-001"}),
+    saved = client.post("/api/editor-commands/workspace_module/update",
+                        headers=h(**{"X-Editor-Request-ID": "editor-crv-001"}),
                         json={"request_id": "editor-crv-001", "base_version": source.json()["source_version"],
                               "context": {"subject_id": "farrier-history", "record_id": None,
                                           "source_version": "everyday-editor:v1"},
