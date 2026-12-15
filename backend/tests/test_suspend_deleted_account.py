@@ -256,3 +256,36 @@ def test_a_suspended_account_is_still_reactivated(client, isolated_app_database,
     assert db.users.find_one({"id": uid})["account_status"] == "active"
     assert _audit(db, uid, "reactivate") == [("admin.user.reactivate", "success", 200)]
     assert notices_looked_at == [uid]
+
+
+def test_a_fresh_read_that_fails_is_recorded_as_failed_not_uncertain(client, isolated_app_database, monkeypatch):
+    """The store has already said nothing was written, so a failure to find out why leaves no doubt about the write."""
+    from pymongo.errors import OperationFailure
+    from routes.admin_portal import users
+    db = isolated_app_database
+    operator = _operator(db)
+    uid = _account(db)
+    _delete_after_the_intent_row(monkeypatch, db, uid)
+    matched = users.matched
+
+    def matched_then_unreadable(result):
+        monkeypatch.setattr(users, "_USER_SAFE_FIELDS", {"id": 1, "email": 0})  # MongoDB refuses to read with this
+        return matched(result)
+    monkeypatch.setattr(users, "matched", matched_then_unreadable)
+    with pytest.raises(OperationFailure):
+        _suspend(client, operator, uid)
+    assert _audit(db, uid) == [("admin.user.suspend.intent", "intent", None), ("admin.user.suspend", "failed", None)]
+    assert db.users.find_one({"id": uid})["account_status"] == "deleted"
+
+
+@pytest.mark.parametrize("action,before,after", [("suspend", "active", "suspended"), ("reactivate", "suspended", "active")])
+def test_only_a_reported_zero_match_refuses(client, isolated_app_database, monkeypatch, notices_looked_at,
+                                            action, before, after):
+    """A result that does not say how many it matched is not a refusal."""
+    from routes.admin_portal import users
+    db = isolated_app_database
+    operator = _operator(db)
+    uid = _account(db, account_status=before)
+    monkeypatch.setattr(users, "matched", lambda _result: None)
+    assert _answer(_act(client, operator, uid, action)) == (200, None)
+    assert db.users.find_one({"id": uid})["account_status"] == after
