@@ -516,11 +516,16 @@ export default function CareLedgerTab({ horseId }) {
     return () => { cancelled = true; };
   }, [horseId,read]);
 
-  // FF-09-R009 / FF-08-R009: a link to this horse's care plan or care history lands on it once the ledger is shown.
-  const ledgerShown = !!data;
+  // FF-09-R009 / FF-08-R009: a link to this horse's care plan or care history lands on it the first time the ledger is
+  // shown. The sections are hidden until `loading` ends, and React may draw between the data arriving and that. A later
+  // reload shows "Loading" again and must not move the reader.
+  const ledgerShown = !!data && !loading;
+  const landed = useRef(false);
   useEffect(() => {
+    if (!ledgerShown || landed.current) return;
+    landed.current = true;
     const hash = window.location.hash;
-    if (ledgerShown && (hash === "#care-plan" || hash === "#care-history")) {
+    if (hash === "#care-plan" || hash === "#care-history") {
       document.getElementById(hash.slice(1))?.scrollIntoView?.({ block: "start" });
     }
   }, [ledgerShown]);
