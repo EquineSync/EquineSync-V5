@@ -359,6 +359,42 @@ test("a first archive of an entry already gone says it is gone, not that this ch
   await waitFor(() => expect(screen.queryByText("Sam - trim")).toBeNull());
 });
 
+// The independent review of dd26ed8a.
+test("a held archive checked again while a reload ends its hold still says it may have archived the entry", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.delete.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Archive" }));
+  const status = await within(farrierCard()).findByRole("status");
+  let answer;
+  api.delete.mockImplementationOnce(() => new Promise((_resolve, reject) => { answer = reject; }));
+  fireEvent.click(within(status).getByRole("button", { name: "Check again" }));
+  await waitFor(() => expect(api.delete).toHaveBeenCalledTimes(2));
+  lists = { "farrier-history": [] };
+  fireEvent.click(screen.getByTestId("health-care-logs-refresh"));
+  await waitFor(() => expect(screen.queryByText("Sam - trim")).toBeNull()); // that reload ended the hold
+  answer({ response: { status: 404, data: { detail: "Current record not found" } } });
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    "This entry is no longer in the list. It may have been archived by this change."));
+});
+
+test("an archive with a new reason, on a row whose archive is held, says the entry may have been archived", async () => {
+  await show({ "medication-logs": [given] });
+  api.delete.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  fireEvent.change(screen.getByLabelText("Why is this dose record being archived?"), { target: { value: "entered twice" } });
+  fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
+  await screen.findByRole("status");
+  api.delete.mockRejectedValueOnce({ response: { status: 404, data: { detail: "Current record not found" } } });
+  lists = { "medication-logs": [] };
+  fireEvent.change(screen.getByLabelText("Why is this dose record being archived?"),
+    { target: { value: "entered twice by mistake" } });
+  fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
+  await waitFor(() => expect(api.delete).toHaveBeenCalledTimes(2));
+  expect(requestIdOf(api.delete.mock.calls[1])).not.toEqual(requestIdOf(api.delete.mock.calls[0]));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    "This entry is no longer in the list. It may have been archived by this change."));
+});
+
 test("a Check again the app stopped before sending keeps the write held, under the same id", async () => {
   await show({ "farrier-history": [shoeing] });
   api.patch.mockRejectedValueOnce(lostAnswer());
