@@ -37,6 +37,8 @@ const versioned = (version) => ({ headers: { "If-Match": version, "X-Editor-Requ
 const requestIdOf = (call) => call[call.length - 1].headers["X-Editor-Request-ID"];
 const lostAnswer = () => Object.assign(new Error("Network Error"), { code: "ERR_NETWORK", request: {} });
 const NOT_CONFIRMED = "Not confirmed: this change may already be saved. Use Check again on the entry.";
+const GONE = "This entry is no longer in the list.";
+const GONE_HELD = "This entry is no longer in the list. It may have been archived by your earlier archive, which was not confirmed.";
 
 test("a status change and an archive send the version the person read, each under its own request id", async () => {
   await show({ "farrier-history": [shoeing], "medication-logs": [plan] });
@@ -340,8 +342,7 @@ test("a held write whose entry is gone when checked again ends the hold, says so
   api.delete.mockRejectedValueOnce({ response: { status: 404, data: { detail: "Current record not found" } } });
   lists = { "farrier-history": [] };
   fireEvent.click(within(status).getByRole("button", { name: "Check again" }));
-  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
-    "This entry is no longer in the list. It may have been archived by this change."));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(GONE_HELD));
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(6));
   await waitFor(() => expect(screen.queryByText("Sam - trim")).toBeNull());
 });
@@ -352,9 +353,8 @@ test("a first archive of an entry already gone says it is gone, not that this ch
   api.delete.mockRejectedValueOnce({ response: { status: 404, data: { detail: "Current record not found" } } });
   lists = { "farrier-history": [] };
   fireEvent.click(within(farrierCard()).getByRole("button", { name: "Archive" }));
-  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This entry is no longer in the list."));
-  expect(toast.error).not.toHaveBeenCalledWith(
-    "This entry is no longer in the list. It may have been archived by this change.");
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(GONE));
+  expect(toast.error).not.toHaveBeenCalledWith(GONE_HELD);
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(6));
   await waitFor(() => expect(screen.queryByText("Sam - trim")).toBeNull());
 });
@@ -371,13 +371,13 @@ test("a held archive checked again while a reload ends its hold still says it ma
   await waitFor(() => expect(api.delete).toHaveBeenCalledTimes(2));
   lists = { "farrier-history": [] };
   fireEvent.click(screen.getByTestId("health-care-logs-refresh"));
-  await waitFor(() => expect(screen.queryByText("Sam - trim")).toBeNull()); // that reload ended the hold
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(6));
+  await screen.findByText("No farrier records."); // that reload showed the entry gone, which ends the hold
   answer({ response: { status: 404, data: { detail: "Current record not found" } } });
-  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
-    "This entry is no longer in the list. It may have been archived by this change."));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(GONE_HELD));
 });
 
-test("an archive with a new reason, on a row whose archive is held, says the entry may have been archived", async () => {
+test("an archive with a new reason, on a row whose archive is held, says the earlier archive may have archived it", async () => {
   await show({ "medication-logs": [given] });
   api.delete.mockRejectedValueOnce(lostAnswer());
   fireEvent.click(screen.getByRole("button", { name: "Archive" }));
@@ -391,8 +391,44 @@ test("an archive with a new reason, on a row whose archive is held, says the ent
   fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
   await waitFor(() => expect(api.delete).toHaveBeenCalledTimes(2));
   expect(requestIdOf(api.delete.mock.calls[1])).not.toEqual(requestIdOf(api.delete.mock.calls[0]));
-  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
-    "This entry is no longer in the list. It may have been archived by this change."));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(GONE_HELD));
+});
+
+// The independent review of 09ed2ad3.
+const notFound = () => ({ response: { status: 404, data: { detail: "Current record not found" } } });
+
+test("a status change on a row whose archive is held, answered 404, says the earlier archive may have archived it", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.delete.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Archive" }));
+  await within(farrierCard()).findByRole("status");
+  api.patch.mockRejectedValueOnce(notFound());
+  lists = { "farrier-history": [] };
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(GONE_HELD));
+});
+
+test("an archive of a row whose status change is held, answered 404, says only that the entry is gone", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.patch.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  await within(farrierCard()).findByRole("status");
+  api.delete.mockRejectedValueOnce(notFound());
+  lists = { "farrier-history": [] };
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Archive" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(GONE));
+  expect(toast.error).not.toHaveBeenCalledWith(GONE_HELD);
+});
+
+test("an archive answered 404 is not tied to an archive held on another row", async () => {
+  await show({ "farrier-history": [shoeing], "medication-logs": [plan] });
+  api.delete.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Archive" }));
+  await within(farrierCard()).findByRole("status");
+  api.delete.mockRejectedValueOnce(notFound());
+  fireEvent.click(within(screen.getByText("Bute").closest("div.rounded-xl")).getByRole("button", { name: "Archive" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(GONE));
+  expect(toast.error).not.toHaveBeenCalledWith(GONE_HELD);
 });
 
 test("a Check again the app stopped before sending keeps the write held, under the same id", async () => {
