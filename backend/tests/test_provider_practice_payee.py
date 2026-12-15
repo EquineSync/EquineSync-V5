@@ -431,7 +431,8 @@ def test_checkout_pays_the_practice_with_its_own_tier_and_block_rule(monkeypatch
                       json={"action": "hold", "reason": "Dispute", "operation_id": "op-test-00002"})
     assert hold.status_code == 200, hold.text
     c = owner.post(f"/api/provider-invoices/{later['id']}/checkout")
-    assert c.status_code == 409 and "hold" in c.json()["detail"].lower()
+    assert c.status_code == 409 and c.json()["detail"] == \
+        "This provider can't take new payments while EquineSync reviews the account."
     assert len(calls) == before  # no Stripe call while blocked
     # The practitioner's own account is untouched by the practice's hold.
     c = owner.post(f"/api/provider-invoices/{_invoice(db, VET, payee={'kind': 'individual'}).json()['id']}/checkout")
