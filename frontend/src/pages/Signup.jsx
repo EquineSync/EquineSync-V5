@@ -283,16 +283,26 @@ export const LEGAL_VERSIONS_CHANGED_ON_WEB =
 // The native app bundles this page and its versions, so a reload shows the same ones; only an update can help.
 export const LEGAL_VERSIONS_CHANGED_IN_APP =
   "We couldn't confirm this app shows the current Terms of Service and Privacy Policy. Update the app to read them, then agree again.";
+// A page or app newer than the server (it was deployed first): neither a reload nor an update brings it closer, and
+// re-ticking the boxes sends the same versions; the server accepts them once it is deployed with them.
+export const LEGAL_VERSIONS_AHEAD_ON_WEB =
+  "This page shows a newer Terms of Service or Privacy Policy than our server has yet. Try again later.";
+export const LEGAL_VERSIONS_AHEAD_IN_APP =
+  "This app shows a newer Terms of Service or Privacy Policy than our server has yet. Try again later.";
 
 // #1587 (lead, 15 Dec): load the current page before asking again, and keep what the person typed, except the password.
-// After a version refusal the page that showed the refused versions stays shut (both boxes and Create account) for as
-// long as it is loaded. On the web what was typed is kept in this tab for the reload, with the versions the server
-// named, and filled in once on the page it was kept for. The password, its second copy, the two boxes and the role (the
-// address says it) are never kept. A tab that refuses storage reloads to an empty form.
+// After a version refusal the page that showed the refused versions stays shut (both boxes and Create account) while
+// it is loaded, for up to 15 minutes. On the web what was typed is kept in this tab for the reload, with the versions
+// the server named, and filled in once on the page it was kept for, if it was last saved within 15 minutes. The
+// password, its second copy, the two boxes and the role (the address says it) are never kept. A tab that refuses
+// storage reloads to an empty form.
 export const SIGNUP_KEPT_KEY = "equinesync.signup.kept";
 export const SIGNUP_KEPT_MAX_AGE_MS = 15 * 60 * 1000;
+// Filled in on a page that shows the versions the server named.
 export const SIGNUP_KEPT_NOTE =
   "We kept what you typed, except your password. Type your password again, then read and agree to the current Terms of Service and Privacy Policy.";
+// Filled in on a page that doesn't (its versions are older or newer); what it shows instead is said beside it, if any.
+export const SIGNUP_KEPT_PASSWORD_NOTE = "We kept what you typed, except your password. Type your password again.";
 const KEPT_FORM_FIELDS = ["first_name", "last_name", "email", "phone", "location", "country", "state", "birthdate"];
 const KEPT_VALUE_TYPES = new Set(["string", "number", "boolean"]);
 const keptValue = (v) => KEPT_VALUE_TYPES.has(typeof v) || (Array.isArray(v) && v.every((x) => typeof x === "string"));
@@ -307,16 +317,23 @@ const serverVersionsOf = (detail) => (
     ? { terms_version: detail.terms_version, privacy_version: detail.privacy_version }
     : null);
 const pageShows = (server) => !!server && server.terms_version === TERMS_VERSION && server.privacy_version === PRIVACY_VERSION;
+// Versions are ISO dates, so they compare as text. Ahead: this page shows a newer version of one document than the
+// server named and the same or newer of the other, so no reload or update can bring it closer. (A refusal never names
+// the versions that were sent.) Missing versions count as behind.
+const pageAhead = (server) => !!server
+  && TERMS_VERSION >= server.terms_version && PRIVACY_VERSION >= server.privacy_version;
 
 // The refusal of this loaded page's versions: the server's versions and when. A reload loads the page afresh and
-// forgets it; moving within the app and back to sign-up doesn't.
+// forgets it; moving within the app and back to sign-up doesn't, for up to 15 minutes.
 let refusedHere = null;
 export const __forgetRefusalForTests = () => { refusedHere = null; };
+const refusalHolds = () => !!refusedHere && Date.now() - refusedHere.at <= SIGNUP_KEPT_MAX_AGE_MS;
 
-const keepTyped = (path, refusal, form, profile) => {
+// Each save is dated, so what was kept lasts 15 minutes from the last change.
+const keepTyped = (path, server, form, profile) => {
   try {
     window.sessionStorage.setItem(SIGNUP_KEPT_KEY, JSON.stringify({
-      path, saved_at: refusal.savedAt, server: refusal.server, form: keptFormOf(form), profile: keptProfileOf(profile),
+      path, saved_at: Date.now(), server, form: keptFormOf(form), profile: keptProfileOf(profile),
     }));
   } catch {
     // Storage refused: the reload starts from an empty form.
@@ -352,7 +369,7 @@ const takeKept = (path) => {
   return {
     form: keptFormOf(kept.form),
     profile: keptProfileOf(kept.profile),
-    refusal: { server: serverVersionsOf(kept.server), savedAt: kept.saved_at },
+    server: serverVersionsOf(kept.server),
   };
 };
 
@@ -463,33 +480,43 @@ export default function Signup() {
   const [errNext, setErrNext] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   // #1587: `refused`, the server refused the versions this loaded page shows, so it doesn't ask again; `unconfirmed`,
-  // reloaded after a refusal, this page doesn't show the versions the server named (a cached page, or one newer than
-  // the server), so it says so and may ask, and the server checks. Either way, on the web, what is typed is kept.
+  // reloaded after a refusal, this page shows older versions than the server named (a cached page), so it says so and
+  // may ask, and the server checks. Either way, on the web, what is typed is kept. A page newer than the server is
+  // neither: it can't do better, so it asks as usual and a refusal says to try again later.
   const pagePath = `${here.pathname}${here.search}`;
-  const [refused, setRefused] = useState(() => refusedHere);
+  const [refused, setRefused] = useState(() => (refusalHolds() ? refusedHere : null));
   const [unconfirmed, setUnconfirmed] = useState(null);
-  const [keptNote, setKeptNote] = useState(false);
+  const [keptNote, setKeptNote] = useState(null);       // which note: "current" or "password"
+  // Nothing is kept until what was kept before has been read, or the first save (of the empty form) would replace it.
+  const [arrived, setArrived] = useState(false);
   useEffect(() => {
+    setArrived(true);
     const kept = takeKept(pagePath);
     if (!kept) return;
     setForm((f) => ({ ...f, ...kept.form }));
     setProfile((p) => ({ ...p, ...kept.profile }));
-    // On the refused page itself, opened again, the versions differ too; `refused` keeps it shut.
-    if (pageShows(kept.refusal.server)) setKeptNote(true);
-    else setUnconfirmed(kept.refusal);
+    if (pageShows(kept.server)) {
+      setKeptNote("current");
+    } else {
+      // The refused page itself, opened again, says only to reload: it stays shut.
+      if (!refused) setKeptNote("password");
+      if (!pageAhead(kept.server)) setUnconfirmed({ server: kept.server });
+    }
     // Once, on arrival: the entry is removed as it is read.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const keeping = nativeShell ? null : refused || unconfirmed;
+  const keeping = nativeShell || !arrived ? null : refused || unconfirmed;
   useEffect(() => {
-    if (keeping) keepTyped(pagePath, keeping, form, profile);
+    if (keeping) keepTyped(pagePath, keeping.server, form, profile);
   }, [keeping, pagePath, form, profile]);
+  // The page's own errors (a missing password, unticked boxes, the server's answer) come first; with none, the warning.
   const versionsWords = nativeShell ? LEGAL_VERSIONS_CHANGED_IN_APP : LEGAL_VERSIONS_CHANGED_ON_WEB;
-  const shownErr = refused || unconfirmed ? versionsWords : err;
-  const shownNext = refused || unconfirmed
+  const warned = !!(refused || unconfirmed);
+  const shownErr = err || (warned ? versionsWords : "");
+  const shownNext = err
+    ? (errNext?.forErr === err ? errNext : null)
     // On the web the way on is a reload of this page (a plain link, so the browser fetches it again).
-    ? (nativeShell ? null : { path: pagePath, label: "Reload this page" })
-    : errNext?.forErr === err ? errNext : null;
+    : warned && !nativeShell ? { path: pagePath, label: "Reload this page" } : null;
 
   const role = ROLE_OPTIONS.find((r) => r.id === form.role);
   const enrollmentContext = selectedEnrollment && selectedEnrollment.role === form.role ? selectedEnrollment : null;
@@ -605,10 +632,16 @@ export default function Signup() {
       return data;
     } catch (e) {
       const detail = e?.response?.data?.detail;
+      if (detail?.code === "legal_versions_changed" && pageAhead(serverVersionsOf(detail))) {
+        // #1587: this page is newer than the server, so nothing was created and nothing here can help; the boxes stay.
+        setErr(nativeShell ? LEGAL_VERSIONS_AHEAD_IN_APP : LEGAL_VERSIONS_AHEAD_ON_WEB);
+        setErrNext(null);
+        throw e;
+      }
       if (detail?.code === "legal_versions_changed") {
         // #1587: the documents shown aren't the current ones (IDENTITY_FEATURES=account_terms), so nothing was created.
-        // Both boxes are cleared and, with Create account, shut while this page is loaded.
-        refusedHere = { server: serverVersionsOf(detail), savedAt: Date.now() };
+        // Both boxes are cleared and, with Create account, shut while this page is loaded (up to 15 minutes).
+        refusedHere = { server: serverVersionsOf(detail), at: Date.now() };
         setRefused(refusedHere);
         setUnconfirmed(null);
         setForm((f) => ({ ...f, accept_terms: false, accept_privacy: false }));
@@ -716,7 +749,7 @@ export default function Signup() {
         return;
       }
       if (ageRefusal) return; // the date field says why and where to go
-      setKeptNote(false);   // #1587: the password is typed again
+      setKeptNote(null);    // #1587: the password is typed again
       setStepIdx(1);
     } else if (stepIdx === 1) {
       // FD-06: the decided paths must complete their profile fields and
@@ -812,7 +845,7 @@ export default function Signup() {
                   role="status"
                   data-testid="signup-kept-note"
                 >
-                  {SIGNUP_KEPT_NOTE}
+                  {keptNote === "current" ? SIGNUP_KEPT_NOTE : SIGNUP_KEPT_PASSWORD_NOTE}
                 </div>
               )}
               {enrollmentContext && (
@@ -1055,7 +1088,7 @@ export default function Signup() {
                   <button
                     onClick={skipProfile}
                     disabled={submitting || !!refused}
-                    className="text-[12px] tracking-wide text-brand-lilac hover:text-white transition-colors px-3 py-1 rounded-full border border-brand-lilac/30 hover:bg-brand-lilac/10"
+                    className="text-[12px] tracking-wide text-brand-lilac hover:text-white disabled:opacity-40 disabled:cursor-not-allowed transition-colors px-3 py-1 rounded-full border border-brand-lilac/30 hover:bg-brand-lilac/10"
                     data-testid="signup-skip-profile"
                   >
                     Skip & complete later
@@ -1193,7 +1226,7 @@ export default function Signup() {
                 <button
                   onClick={nextStep}
                   disabled={submitting || !!refused}
-                  className="bg-white text-brand-graphite hover:bg-brand-lilac transition-all px-6 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
+                  className="bg-white text-brand-graphite hover:bg-brand-lilac disabled:opacity-40 disabled:cursor-not-allowed transition-all px-6 py-3 text-[13px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
                   data-testid="signup-step-next"
                 >
                   {submitting ? "Creating…" : "Create account"} <ArrowRight className="w-4 h-4" />

@@ -6,7 +6,8 @@
 // update the app.
 // The lead's addition (#1587, 15 Dec): load the current page before asking again, and keep what the person typed, except
 // the password. Here the bundle's versions are older than the server's: the refusal names newer ones, and a reload is
-// a fresh page whose bundle may show them (mockBundle) or may not.
+// a fresh page whose bundle may show them (mockBundle) or may not. A page newer than the server (deployed first) is
+// told the server hasn't caught up: nothing on the page can help, so it isn't shut and nothing is kept.
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
