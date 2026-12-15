@@ -646,3 +646,27 @@ def test_the_owner_requests_list_is_as_before_for_a_manager_the_horse_does_not_f
     elsewhere = client.get(OWNER_REQUESTS.format("h_open"), headers=h("mgr_removed"))
     assert [row["id"] for row in elsewhere.json()["items"]] == ["or_open"]
 
+
+
+def test_a_removed_admin_lists_no_owner_request_on_the_horse_they_were_removed_from(client, db):
+    _owner_requests(db)
+    db.users.insert_one({"id": "admin_removed", "email": "admin_removed@example.test", "full_name": "Admin_Removed",
+                         "role": "admin", "barn_id": BARN, "email_verified": True, "account_status": "active",
+                         "role_status": "active"})
+    db.horses.update_one({"id": "h_fenced"}, {"$addToSet": {"removed_custodian_user_ids": "admin_removed"}})
+    admin = {"Authorization": f"Bearer {create_token('admin_removed', 'admin', BARN)}"}
+    refused = client.get(OWNER_REQUESTS.format("h_fenced"), headers=admin)
+    assert refused.status_code == 404, refused.text
+    assert "or_fenced" not in refused.text and "Is he sound" not in refused.text
+    elsewhere = client.get(OWNER_REQUESTS.format("h_open"), headers=admin)
+    assert [row["id"] for row in elsewhere.json()["items"]] == ["or_open"]
+
+
+def test_a_manager_on_the_removed_list_who_owns_the_horse_still_lists_its_owner_requests(client, db):
+    # The fence never reaches an owner (horse_ledger_grants.is_removed_custodian): a manager who is also the horse's
+    # owner reads the barn's view of its requests, as before.
+    _owner_requests(db)
+    db.horses.update_one({"id": "h_fenced"}, {"$set": {"owner_id": "mgr_removed"}})
+    owned = client.get(OWNER_REQUESTS.format("h_fenced"), headers=h("mgr_removed"))
+    assert owned.status_code == 200, owned.text
+    assert [row["id"] for row in owned.json()["items"]] == ["or_fenced"]
