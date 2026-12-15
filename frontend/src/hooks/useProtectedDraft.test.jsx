@@ -148,6 +148,56 @@ test("words taken out again are written over the kept ones once; a newer version
   expect(written()).toHaveLength(2);
 });
 
+// The same editor while it holds an action that was sent. It knows the outcome only after saving it.
+const HELD = { request_id: "one" };
+function HeldForm({ optIn = true }) {
+  const [renders, setRenders] = useState(0);
+  controls = useProtectedDraft({ adapter: "care_editor_x", value: { form: { text: "" }, renders, pendingCreate: HELD },
+    dirty: true, ...(optIn ? { isEmptyCopy: (saved) => !saved.form.text && !saved.pendingCreate } : {}) });
+  return <><button onClick={() => setRenders((n) => n + 1)}>Render again</button><div>{controls.status}</div></>;
+}
+const held = async (props) => {
+  render(<HeldForm {...props} />); await screen.findByText("ready"); await act(async () => {});
+  const { write } = mockSessions[0];
+  expect(write.mock.calls.map(([value]) => value.pendingCreate)).toEqual([HELD]); write.mockClear();
+  return write;
+};
+const again = () => act(async () => { fireEvent.click(screen.getByText("Render again")); });
+const settled = { form: { text: "" }, renders: 0, pendingCreate: null };
+
+test("once an action's outcome is being saved, a render that still holds the action is not saved after it", async () => {
+  const write = await held();
+  let saved; write.mockImplementationOnce(() => new Promise((done) => { saved = done; }));
+  let saving; act(() => { saving = controls.preserve(settled); });
+  await again();
+  await act(async () => { saved(); await saving; });
+  await again();
+  expect(write.mock.calls).toEqual([[settled]]);
+});
+
+test("an action whose outcome could not be saved is still saved as held", async () => {
+  const write = await held();
+  write.mockRejectedValueOnce(new Error("quota"));
+  await act(async () => { await expect(controls.preserve(settled)).rejects.toThrow("quota"); });
+  await again();
+  expect(write.mock.calls.map(([value]) => value.pendingCreate)).toEqual([null, HELD]);
+});
+
+test("an action that is held again after its outcome was saved is saved as held", async () => {
+  const write = await held();
+  await act(async () => { await controls.preserve(settled); });
+  await act(async () => { await controls.preserve({ ...settled, pendingCreate: HELD }); });
+  await again();
+  expect(write.mock.calls.map(([value]) => value.pendingCreate)).toEqual([null, HELD, HELD]);
+});
+
+test("an editor that does not say what an empty copy is saves every render, as before", async () => {
+  const write = await held({ optIn: false });
+  await act(async () => { await controls.preserve(settled); });
+  await again();
+  expect(write.mock.calls.map(([value]) => value.pendingCreate)).toEqual([null, HELD]);
+});
+
 test("input typed before key loading is not overwritten by a restored draft", async () => {
   let resolve; mockOpen = () => new Promise((done) => { resolve = done; });
   render(<Form />);

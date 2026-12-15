@@ -23,6 +23,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const baseline = useRef(JSON.stringify(value));
   const lastWritten = useRef(null);
   const participantHandoff = useRef(null);
+  const settled = useRef(null);
   const dirty = useRef(false);
   const [state, setState] = useState({ status: "inactive", error: null, restored: false, ready: false });
   const [conflicts, setConflicts] = useState(null);
@@ -40,6 +41,9 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     }
     dirty.current = callbacks.current.dirtyOverride === undefined ? serialized !== baseline.current : Boolean(callbacks.current.dirtyOverride);
     const current = session.current;
+    // The page learns that an action is settled only after the copy saying so is saved. A render from before that still
+    // holds the action: kept after that copy, it would bring a finished action back as one still to check.
+    if (settled.current && next.pendingCreate?.request_id === settled.current) return Promise.resolve(false);
     // A form that is empty again is written over the words kept before. Nothing else is, with nothing typed: not a newer
     // version of the record (another tab may be typing into the same copy), and not the render between an action's copy
     // and the action being held, which would take the held action out of that copy. The forms themselves are compared,
@@ -53,7 +57,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   useEffect(() => {
     let alive = true;
     baseline.current = JSON.stringify(callbacks.current.value);
-    dirty.current = false; lastWritten.current = null; opened.current = null; participantHandoff.current = null;
+    dirty.current = false; lastWritten.current = null; opened.current = null; participantHandoff.current = null; settled.current = null;
     setConflicts(null);
     if (!enabled) { setState({ status: "inactive", error: null, restored: false, ready: false }); return undefined; }
     if (!adapter || !userId) { setState({ status: "unavailable", error: "Private recovery is not available for this form in the current session.", restored: false, ready: false }); return undefined; }
@@ -116,7 +120,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     if (!session.current || opened.current !== session.current) throw new Error("Private recovery is still preparing or unavailable. Stay here to keep your input.");
     return session.current.flush();
   }, [update]);
-  const preserve = useCallback(async (next, { accountAcknowledgement = false, participantPreparation = false } = {}) => {
+  const keep = useCallback(async (next, { accountAcknowledgement = false, participantPreparation = false } = {}) => {
     const current = session.current;
     if (opened.current !== current || !current?.key || current.locked || current.sealing || current.conflicted) throw new Error("Private recovery is unavailable. Keep this page open; the action has not been submitted.");
     dirty.current = true;
@@ -142,6 +146,13 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     lastWritten.current = JSON.stringify(next);
     return true;
   }, [adapter]);
+  const preserve = useCallback(async (next, options) => {
+    // With isEmptyCopy only: the action the last copy held and this one no longer does. If this copy is not saved, the
+    // action is still held.
+    settled.current = callbacks.current.isEmptyCopy && !next.pendingCreate && lastWritten.current !== null
+      ? JSON.parse(lastWritten.current).pendingCreate?.request_id || null : null;
+    try { return await keep(next, options); } catch (error) { settled.current = null; throw error; }
+  }, [keep]);
   const inspectPreparedReply = useCallback(async value => {
     const current = session.current;
     if (adapter !== "participant_reply" || opened.current !== current) throw new Error("The reply preparation is unavailable.");

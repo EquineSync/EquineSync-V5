@@ -293,7 +293,59 @@ describe("input nobody typed is never asked about", () => {
     expect(sent()).toHaveLength(1);
   });
 
-  // The busy page renders again while the held action is still being written; that render must not write over it.
+  // The page renders while an action's outcome is being saved, and with quick saves just after it; neither render knows
+  // the outcome yet, and what it holds must not be kept after the outcome.
+  test.each([1, 4, 15])("with nothing typed, a decision that went through is not held on the next visit (each save takes %i ms)", async (ms) => {
+    mockSlow = ms;
+    const first = visit(MANAGER);
+    await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
+    fireEvent.click(approve("r1"));
+    await waitFor(() => expect(screen.queryByTestId("community-help-review-r1")).toBeNull());
+    await ready(() => approve("r2")); await stored();
+    first.unmount();
+    visit(MANAGER);
+    await screen.findByTestId("community-help-review-r2"); await ready(() => approve("r2"));
+    expect(screen.queryByRole("button", { name: "Check saved action" })).toBeNull();
+    await leaves(false);
+  });
+
+  test("with nothing typed, a report that went through is not held on the next visit", async () => {
+    mockSlow = 15;
+    const first = visit(OWNER);
+    await screen.findByTestId("community-help-task-t-1"); await ready(did);
+    fireEvent.click(did());
+    await waitFor(() => expect(sent()).toHaveLength(1)); await ready(did); await stored();
+    first.unmount();
+    visit(OWNER);
+    await screen.findByTestId("community-help-task-t-1"); await ready(did);
+    expect(screen.queryByRole("button", { name: "Check saved action" })).toBeNull();
+    await leaves(false);
+  });
+
+  test("a held decision that Check saved action finds recorded is not held again on a later visit", async () => {
+    mockSlow = 4;
+    let request;
+    api.post.mockImplementation(async (url, body) => { request = { url, id: body.request_id }; throw new Error("Lost response"); });
+    const first = visit(MANAGER);
+    await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
+    fireEvent.click(approve("r1"));
+    await checkSaved(); await stored();
+    first.unmount();
+    const read = api.get.getMockImplementation();
+    api.get.mockImplementation(async (url, config) => (url === `${request.url}/${request.id}`
+      ? { data: { state: "completed", adapter: "care_editor_community_review", action: "approve", request_id: request.id, result: { ok: true } } } : read(url, config)));
+    server.reports = [report("r2")]; server.version += 1;   // it had gone through
+    const second = visit(MANAGER);
+    fireEvent.click(await checkSaved());
+    await ready(() => approve("r2")); await stored();
+    second.unmount();
+    visit(MANAGER);
+    await screen.findByTestId("community-help-review-r2"); await ready(() => approve("r2"));
+    expect(screen.queryByRole("button", { name: "Check saved action" })).toBeNull();
+  });
+
+  // With nothing typed, the busy page renders again while the held action is still being written; that render must not
+  // write over it.
   test("with nothing typed, a different answer after a refusal is held on the next visit when its own answer was lost", async () => {
     mockSlow = 15;
     const first = visit(OWNER);
