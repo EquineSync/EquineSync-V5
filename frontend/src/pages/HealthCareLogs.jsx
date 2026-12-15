@@ -57,6 +57,7 @@ const STATUS_TONE = {
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 // FF-10-R010: also said in a toast, so a screen reader hears it when the row's status appears.
 const NOT_CONFIRMED = "Not confirmed: this change may already be saved. Use Check again on the entry.";
+const GONE = "This entry is no longer in the list.";
 
 const FIELDS_BY_MODULE = { "farrier-history": FARrier_FIELDS, "medication-logs": MED_FIELDS, "injury-tracking": INJURY_FIELDS };
 const same = (a, b) => JSON.stringify(a === "" ? null : a ?? null) === JSON.stringify(b === "" ? null : b ?? null);
@@ -261,11 +262,10 @@ export default function HealthCareLogs() {
         return;
       }
       if (attempt.requestId && status === 404) {
-        // The entry is gone or no longer shown: say so and show the list now.
-        const gone = archiveHeld
-          ? "This entry is no longer in the list. It may have been archived by this change."
-          : "This entry is no longer in the list.";
-        toast.error(attempt.method === "delete" ? gone : refusalText(err, attempt.fallback));
+        // The entry is gone or no longer shown: say so and show the list now. This request archived nothing (a 404),
+        // but an archive held on this row may have.
+        if (archiveHeld) toast.error(`${GONE} It may have been archived by your earlier archive, which was not confirmed.`);
+        else toast.error(attempt.method === "delete" ? GONE : refusalText(err, attempt.fallback));
         load({ quiet: true });
         return;
       }
