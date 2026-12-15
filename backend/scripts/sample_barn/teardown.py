@@ -284,10 +284,19 @@ def teardown(database, *, delete_file: Optional[Callable[[str], Any]] = None,
     is removed: afterwards no row says which barns and accounts were the
     sample's, and a count that fails then stops a run that has removed
     nothing. The seed's record of its barn makers goes last.
+
+    Before that, a barn the app made for a barn maker and the seed did not
+    record is recorded and kept (``kept.recover``; a dry run only counts it
+    as kept). Where the app's rows do not agree which barn that is,
+    ``kept.Unverified`` is raised and nothing is removed or written. With
+    ``everything`` no barn is kept, so there is nothing to find.
     """
+    # First, before anything is read for removal: a barn the app made and the seed did not record is recorded (on a
+    # dry run only found) and kept, or the refresh stops here where the app's rows do not agree on it.
+    makers = None if everything else kept.recover(database, write=not dry_run)
     ids = sample_ids(database)
-    keep: Dict[str, Dict[str, Any]] = {} if everything else kept.keep_set(database)
-    kept_accounts = [] if everything else kept.kept_accounts(database)
+    keep: Dict[str, Dict[str, Any]] = {} if everything else kept.keep_set(database, makers)
+    kept_accounts = [] if everything else kept.kept_accounts(database, makers)
     barns = list(ids["barn_id"])
     accounts = [account for account in ids["user_id"] if account not in set(kept_accounts)]
     left = count_left(database, ids, barns=barns, keep=keep, accounts=accounts)

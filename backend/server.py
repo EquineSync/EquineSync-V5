@@ -85,6 +85,7 @@ from routes.invites import build_router as build_invites_router
 from routes.onboarding import build_router as build_onboarding_router, ONBOARDING_STEPS
 from routes.care import build_router as build_care_router
 from routes.horses import build_router as build_horses_router
+from routes.horse_photos import build_router as build_horse_photos_router
 from routes.leasee_grants import build_router as build_leasee_grants_router
 from routes.planned_rides import build_router as build_planned_rides_router
 from routes.show_approvals import build_router as build_show_approvals_router
@@ -129,6 +130,7 @@ from routes.document_signatures import build_webhook_router as build_docusign_we
 from routes.paperwork_review import build_router as build_paperwork_review_router
 from routes.agreement_texts import build_router as build_agreement_texts_router
 from routes.docusign_sending import build_router as build_docusign_sending_router
+from routes.agreement_amendments import build_router as build_agreement_amendments_router
 from routes.docusign_sending import build_platform_router as build_docusign_platform_router
 from routes.rider_profile import build_router as build_rider_profile_router
 from routes.own_lessons import build_router as build_own_lessons_router
@@ -811,6 +813,14 @@ api_router.include_router(build_horses_router(
     require_active_facility=require_active_facility,
 ), dependencies=PAYWALL_DEPS)
 
+# A horse's profile photo (routes/horse_photos.py; FU-HLC-01 slice 1, dormant behind HLC_FEATURES=horse_profile_photo).
+# No include-level dependencies: the router puts its switch before the facility gate, so off it is 404 to anyone.
+api_router.include_router(build_horse_photos_router(
+    db=db,
+    get_current_user=get_current_user,
+    require_active_facility=require_active_facility,
+))
+
 # Care records (routes/care.py)
 api_router.include_router(build_care_router(
     db=db,
@@ -875,6 +885,11 @@ api_router.include_router(build_contact_block_router(db=db, get_current_user=get
 from core.message_opens import build_router as build_message_opens_router, switched_on as message_opens_on
 api_router.include_router(build_message_opens_router(db=db, get_current_user=get_current_user),
                           dependencies=[_Depends(message_opens_on), *PRODUCT_FACILITY_DEPS])
+# FF-28-R001 Unread, section 2: Mark all as read (core/message_unread.py), dormant behind COMMS_FEATURES=messages_navigation
+# with opened_state. Its switches are read ahead of the facility gate too.
+from core.message_unread import build_router as build_mark_all_read_router, switched_on as unread_on
+api_router.include_router(build_mark_all_read_router(db=db, get_current_user=get_current_user),
+                          dependencies=[_Depends(unread_on), *PRODUCT_FACILITY_DEPS])
 
 # FF-41-R005 specialist incident reports (routes/specialist_incidents.py):
 # biosecurity, fire, weather and evacuation facts on an ordinary incident.
@@ -1515,6 +1530,14 @@ api_router.include_router(
     build_docusign_sending_router(db=db, get_current_user=get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
+# FF-30-R009 PR A — amendments of a signed agreement (core/agreement_amendments.py), behind
+# COMMS_FEATURES=agreement_amendments: its switch is read ahead of the facility gate, so off every route is 404 before
+# anything is read.
+from core.agreement_amendments import switched_on as amendments_on  # noqa: E402
+api_router.include_router(
+    build_agreement_amendments_router(db=db, get_current_user=get_current_user),
+    dependencies=[_Depends(amendments_on), *PRODUCT_FACILITY_DEPS],
+)
 # The DocuSign sign-in check (super admin with a fresh step-up, audited,
 # read-only), without the facility gate, as break-glass is mounted.
 api_router.include_router(build_docusign_platform_router(db=db, get_current_user=get_current_user))
@@ -1568,7 +1591,8 @@ app.add_middleware(
     # P01-D (R-465-06): the admin shell on its own origin reads the refusal
     # code off this response header; a browser hides non-safelisted response
     # headers unless they are exposed. Origin and credential rules unchanged.
-    expose_headers=["X-Privileged-Session", "X-Request-ID", "Content-Disposition", "Retry-After"],   # FF-03-R007: the wait a 429 names
+    # FF-03-R007: the wait a 429 names. FF-28-R001 Unread: when a list read as Unread was read (Mark all as read).
+    expose_headers=["X-Privileged-Session", "X-Request-ID", "Content-Disposition", "Retry-After", "X-Unread-As-Of"],
 )
 app.add_middleware(SecurityHeadersMiddleware)
 # Siri voice actions: refused unless VOICE_FEATURES names siri (core/voice_features.py).

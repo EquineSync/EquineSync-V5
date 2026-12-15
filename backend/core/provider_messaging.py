@@ -657,6 +657,11 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         raise HTTPException(status_code=403, detail=dict(BARN_NOTICE_MANAGEMENT_ONLY))
     doc.update({"id": new_id(), "from_user_id": user["id"], "from_name": user.get("full_name") or user.get("email"),
                 "created_at": _now_iso(), "read": False, "read_by": []})
+    # FF-28-R001 Unread (the lead, #1978 comment 7689191370): stamped before the waits below and the insert, so no mark
+    # covers it until it is stored and marked visible (core/message_unread.mark_visible).
+    from core import message_unread
+    visibility = message_unread.pending_visibility()
+    doc.update(visibility)
     # G1 WS-E (ES-FEAT-COMMUNICATIONS-010): attachments are the sender's own
     # confirmed uploads, bound to this message once and never re-usable.
     attachment_ids = [str(a) for a in (doc.pop("attachment_ids", None) or []) if a]
@@ -694,6 +699,7 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         await _store_with_attachments(db, user, doc, attachment_ids)
     else:
         await db.messages.insert_one(doc)
+    await message_unread.mark_visible(db, {"id": doc["id"], "barn_id": doc.get("barn_id")}, visibility)
     # FF-28-R001 / FF-28-R009: who can read it, what happened for each person
     # it names, and its readers' bell notice. The message is sent either way.
     audience = None

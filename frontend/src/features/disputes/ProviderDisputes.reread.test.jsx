@@ -1,6 +1,7 @@
 // FF-27-R008, provider side: after a 409 the case is read again, and that read's own answer decides what is said
 // (DisputeCaseView.run, useDisputes.refresh). The provider's section always offers "Read the list again", so a list
-// read can be out while a step is refused: only a list read sent after the notice was set speaks for its case.
+// read can be out while a step is refused: only a read sent after the notice's stamp, of the list or of the case,
+// speaks for its case.
 // On the real page (ProviderInvoices) with the real context hook. The refusal is core/dispute_cases._act's status
 // check, in its own words: the step no longer applies to the case as the server has it.
 import React from "react";
@@ -80,14 +81,18 @@ test("a re-read that fails says the case could not be read again, until Read the
 
 // A respondent stays a party to a case that is past draft, so the only 404 this re-read can meet is the routes' own:
 // disputes switched off between the refused step and the re-read (routes/dispute_cases.py, "Not found").
-test("a re-read answered 404, disputes having been switched off meanwhile, takes the case off the provider's list", async () => {
+// The list is read again after that 404 (useDisputes.refresh), and while the switch is off it is answered 404 as well:
+// the section goes, as it does when the page first loads with the switch off. Before, it stayed and said there were no
+// disputes, which was not known.
+test("a re-read answered 404, disputes having been switched off meanwhile, takes disputes off the provider's page", async () => {
   caseAnswer = () => Promise.reject(refused(404, "Not found"));
   await openCase();
+  listAnswer = () => Promise.reject(refused(404, "Not found"));
   acknowledgeRefused();
-  await waitFor(() => expect(screen.queryByTestId("provider-dispute-dsp-1")).toBeNull());
+  await waitFor(() => expect(screen.queryByTestId("provider-disputes")).toBeNull());
   await flush();
-  expect(screen.queryByTestId("dispute-notice-dsp-1")).toBeNull();
-  expect(screen.getByTestId("provider-disputes-empty")).toBeInTheDocument();
+  expect(screen.queryByTestId("provider-dispute-dsp-1")).toBeNull();
+  expect(screen.queryByTestId("provider-disputes-empty")).toBeNull();
   expect(document.body).not.toHaveTextContent("read again");
 });
 

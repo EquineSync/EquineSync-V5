@@ -3,7 +3,11 @@ the agreement's current version, and whether it is newer than their copy. Their 
 is signed or resent for them. When the current version can't be read, that is said, never that the copy is current.
 
 Real Mongo; DocuSign HTTP is faked, through test_signer_copies' harness."""
+import requests
+
 from core import agreement_texts as texts
+from core import docusign_envelopes as envelopes
+from core import document_signing
 from core import guardian_envelopes as fanout
 from test_docusign_sending import AGREEMENT, ds, minor_setup, on_mongo, request_row, send  # noqa: F401
 from test_signer_copies import ON, REQUESTS, as_person, sent_text
@@ -34,14 +38,31 @@ def test_a_newer_version_is_named_and_the_copy_sent_is_still_what_is_shown(on_mo
 
     async def scenario(db, api):
         await db[REQUESTS].insert_one(request_row())
-        await send(api)
+        assert (await send(api)).status_code == 200
+        assert len(ds.created) == 1
+        sent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        created, lookups = list(ds.created), list(ds.lookups)
+        # DocuSign's other outward calls, recorded from here on: a void, any sign-in, and any HTTP through requests,
+        # which every DocuSign module uses (core/docusign_envelopes, core/document_signing,
+        # core/docusign_signed_copies): every verb, every Session and a prepared request alike leave through
+        # Session.send. document_signing signs its own JWT first, which this harness's placeholder key can't: that
+        # step is recorded as a sign-in, so its HTTP reaches the recorder too.
+        voids, sign_ins, http = [], [], []
+        monkeypatch.setattr(envelopes, "void_envelope", lambda *a, **k: voids.append(a) or "voided")
+        monkeypatch.setattr(envelopes, "access_token", lambda *a, **k: sign_ins.append(a) or "token")
+        monkeypatch.setattr(requests.Session, "send",
+                            lambda self, prepared, **k: http.append((prepared.method, prepared.url)))
+        monkeypatch.setattr(document_signing, "build_docusign_jwt_assertion",
+                            lambda *a, **k: sign_ins.append(a) or "assertion")
         await newer_version(db)
-        body = (await as_person(db, "owner", path=sent_text())).json()
-        assert body["version"] == 1 and body["text"] == AGREEMENT
-        assert body["current_version"] == 2 and body["newer_version_since_sent"] is True
-        # Nothing was resent or signed for them.
-        request = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
-        assert request.get("status") not in {"signed", "completed"}
+        for _ in range(2):   # read, and read again on reopening
+            body = (await as_person(db, "owner", path=sent_text())).json()
+            assert body["version"] == 1 and body["text"] == AGREEMENT
+            assert body["current_version"] == 2 and body["newer_version_since_sent"] is True
+        # Nothing was resent, voided or signed for them (the lead, #1701 comment 7667143793): DocuSign was asked
+        # nothing, and the request is the one sent, its status, envelope and send record unchanged.
+        assert ds.created == created and ds.lookups == lookups and voids == [] and sign_ins == [] and http == []
+        assert await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0}) == sent
     on_mongo(scenario)
 
 

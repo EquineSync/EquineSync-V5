@@ -303,7 +303,7 @@ ACKNOWLEDGEMENT_REQUIRED_FIELDS = (
 
 PRIVATE_DOCUMENT_FIELDS = {
     "_id",
-    # FF-30-R002 PR B: the offered text and the receipt (who answered, why): lists carry only a summary.
+    # FF-30-R002 PR B: the offered text and the receipt (who offered and answered, and how): lists carry only a summary.
     "acknowledgement",
     "legal_text",
     "signed_document_body",

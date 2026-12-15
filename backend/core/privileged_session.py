@@ -159,6 +159,10 @@ _STEP_UP_FINANCIAL_POLICY = {
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"),
     ("POST", "/api/admin/billing/comps"),
     ("POST", "/api/admin/billing/comps/{subscription_id}/end"),
+    # A free period is a comp with an end (core/free_periods.py): giving one, moving its end and ending it.
+    ("POST", "/api/admin/billing/free-periods"),
+    ("POST", "/api/admin/billing/free-periods/{subscription_id}/end-date"),
+    ("POST", "/api/admin/billing/free-periods/{subscription_id}/end"),
 }
 _STEP_UP_FINANCIAL_REPAIR = {
     ("POST", "/api/admin/billing/resync"),

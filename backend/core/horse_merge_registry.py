@@ -170,7 +170,11 @@ STAYS: Tuple[str, ...] = (
     "provider_access_requests",
     # FF-27-R009: a booking request from the directory asks about horses before any access exists and books, grants
     # and charges nothing, so it stays as a record, as a client access request does (provider_client_requests).
-    "provider_booking_requests", *HOLDS)
+    "provider_booking_requests",
+    # FU-HLC-01 slice 1: a stored profile photo is keyed by its horse's id (subject_id) and stays with the merged-away
+    # profile, which still shows it, for no one to change; the kept horse keeps its own photo. Moving it, or offering
+    # it on the kept horse, is later work.
+    "media_attachments", *HOLDS)
 # Shown on the preview as staying: collection, and the field that names the horse.
 SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "horse_id", "incidents": "horse_id",
                                  # Evidence that stays (lead, 11 Nov 2026), named so the person merging knows it won't follow:
