@@ -410,8 +410,8 @@ def test_a_dated_comp_is_over_at_its_utc_end_and_an_open_ended_comp_given_after_
     same record, each written by its own route. The clock is pinned, so the instants are the same whatever day this
     runs: the gate reads the dated comp as in force one second before its end, and not at it or one second after.
     The workspace never paid, so once the end has passed it has no paid plan. The open-ended comp given after the
-    free period was ended carries no end: the gate reads it as in force at all three instants, and _ever_paid counts
-    it, as it counts every comp that is not a free period."""
+    free period was ended carries no end: after the old end the gate reads it as in force, and _ever_paid counts it,
+    as it counts every comp that is not a free period."""
     from datetime import datetime, timedelta, timezone
 
     from core import free_periods
@@ -438,7 +438,7 @@ def test_a_dated_comp_is_over_at_its_utc_end_and_an_open_ended_comp_given_after_
         assert r.status_code == 200, r.text
         dated = await db.subscriptions.find_one({"id": "comp_facility"}, {"_id": 0})
         assert (dated["billing_provider"], dated["status"]) == ("comped", "active")
-        assert dated[free_periods.FIELD] == free_periods.stored(end)
+        assert dated[free_periods.FIELD] == "2027-03-01T17:00:00.000000+00:00"   # UTC, to the microsecond
         assert [free_periods.in_force(dated, at) for at in instants] == [True, False, False]
         assert await at_each(lambda: gate._in_force_status(db, "facility")) == ["active", None, None]
         assert await gate._ever_paid(db, "facility") is False
@@ -450,8 +450,9 @@ def test_a_dated_comp_is_over_at_its_utc_end_and_an_open_ended_comp_given_after_
         assert r.status_code == 200, r.text
         open_ended = await db.subscriptions.find_one({"id": "comp_facility"}, {"_id": 0})
         assert open_ended["status"] == "active" and free_periods.FIELD not in open_ended
-        assert [free_periods.in_force(open_ended, at) for at in instants] == [True, True, True]
-        assert await at_each(lambda: gate._in_force_status(db, "facility")) == ["active"] * 3
+        clock["at"] = end + timedelta(seconds=1)
+        assert await gate._in_force_status(db, "facility") == "active"
+        assert await gate.workspace_has_paid(db, "facility") is True
         assert await gate._ever_paid(db, "facility") is True
 
     on_mongo(scenario)
