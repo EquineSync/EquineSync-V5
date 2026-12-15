@@ -56,7 +56,9 @@ def _assert_held(admin, first, again, reason=None):
     running anything."""
     assert first.status_code == 503 and first.json()["detail"]["code"] == "admin_action_uncertain", first.text
     said = first.json()["detail"]
-    assert "send a new key" in said["message"] and (reason or "") in said.get("reason", ""), said
+    for advice in ("Repeat it with the same Idempotency-Key", "send a new key"):
+        assert advice in said["message"], said
+    assert (reason or "") in said.get("reason", ""), said
     assert bool(reason) is ("reason" in said), said
     assert again.status_code == 409 and again.json()["detail"]["code"] == "admin_action_unresolved", again.text
     claim = _claim(admin)
@@ -328,6 +330,17 @@ def test_an_invoices_resync_shows_in_its_subscriptions_activity(admin, plan, mon
     assert shown.status_code == 200 and plan.sid not in shown.text, shown.text[:300]
     assert [(a["action"], a["resource_type"]) for a in shown.json()["recent_activity"]] == [
         ("admin.billing.resync", "invoice")]
+
+
+def test_a_plan_row_without_an_id_is_not_shown_other_resyncs(admin, plan):
+    """In MongoDB a null matches a missing field: an unguarded query would list every resync that names no plan."""
+    admin.db.audit_log.insert_one({"id": "g3b-unrelated", "ts": "2026-12-15T00:00:00+00:00", "outcome": "success",
+                                   "action": "admin.billing.resync", "resource_type": "invoice",
+                                   "resource_id": "in_other", "metadata": {"kind": "invoice"}})
+    admin.db.subscriptions.update_one({"stripe_subscription_id": plan.sid}, {"$unset": {"id": ""}})
+    ref = f"as_{admin.db.subscriptions.find_one({'stripe_subscription_id': plan.sid})['_id']}"
+    shown = admin.client.get(f"/api/admin/portal/subscriptions/{ref}", headers=admin.headers)
+    assert shown.status_code == 200 and shown.json()["recent_activity"] == [], shown.text[:400]
 
 
 # ---------------------------------------------------------------------------
