@@ -62,15 +62,14 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
       const kept = value?.form || {};
       setName(kept.name || ""); setDosage(kept.dosage || ""); setFrequency(kept.frequency || ""); setRoute(kept.route || "");
       setTimes(Array.isArray(kept.times) ? kept.times : []);
-      hold(value?.submission || null);
-      setMoved(null);   // another copy of the draft: its own save, sent again before anything is offered for it
+      hold(value?.submission || null);   // another copy of the draft: its own save, and no choice made for another
       setStopping(false);
       setRefused(null);
       setTouched(true);
     },
     onSubmit: () => send(),
     onDiscard: () => {
-      setName(""); setDosage(""); setFrequency(""); setRoute(""); setTimes([]); hold(null); setMoved(null);
+      setName(""); setDosage(""); setFrequency(""); setRoute(""); setTimes([]); hold(null);
       setStopping(false);
     } });
   const matcher = amountMatcher(answer.dosage_pattern);
