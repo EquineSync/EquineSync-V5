@@ -540,6 +540,23 @@ test("after a hold, Go back and Start over the keyboard is left on the panel", a
   expect(title()).toHaveFocus();
 });
 
+test("a confirmed hold is not sent while the account is being read again", async () => {
+  const again = deferred();
+  accounts[CASEY] = { ...free, resync_enabled: true };
+  await openCasey();
+  await review();
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  const read = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url === CASEY ? again.promise : read(url)));
+  api.post.mockResolvedValueOnce({ data: { changed: false, status: "eligible" } });
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  await waitFor(() => expect(screen.getByTestId(id("send"))).toHaveAttribute("aria-disabled", "true"));
+  await userEvent.click(screen.getByTestId(id("send")));
+  expect(api.post).toHaveBeenCalledTimes(1);  // the resync
+  await act(async () => { again.resolve({ data: free }); await again.promise; });
+  await waitFor(() => expect(screen.getByTestId(id("send"))).not.toHaveAttribute("aria-disabled"));
+});
+
 test("two presses before the screen can redraw send once", async () => {
   await openCasey();
   await review();
