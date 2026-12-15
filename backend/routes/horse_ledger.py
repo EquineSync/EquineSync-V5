@@ -3560,6 +3560,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         if not horse:
             raise HTTPException(404, "Not found.")
+        # FD-27 (#1772's review): the owner's requests on a horse are a read of that horse, which a custodian its owner
+        # removed no longer has, as the summary, the pulse and GET /service-requests leave them out.
+        if is_removed_custodian(user, horse):
+            raise HTTPException(404, "Not found.")
         role = (user.get("role") or "").strip().lower()
         if horse.get("barn_id") != user.get("barn_id"):
             raise HTTPException(404, "Not found.")
