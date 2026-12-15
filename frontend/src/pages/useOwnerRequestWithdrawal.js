@@ -40,7 +40,7 @@ export default function useOwnerRequestWithdrawal(path, load) {
       else if (row.status === "pending") state = "pending";
       else state = "changed";
     }
-    setAction({ id, state });
+    setAction({ id, state, conflict });
   }
 
   const needsCheck = action?.state === "uncertain" || action?.state === "unavailable";
@@ -78,7 +78,7 @@ export default function useOwnerRequestWithdrawal(path, load) {
     const current = capture();
     if (!needsCheck || busy.current || !current() || !sameIssuer()) return;
     busy.current = true;
-    try { await check(action.id, current); }
+    try { await check(action.id, current, action.conflict); }
     finally { busy.current = false; }
   }
 
