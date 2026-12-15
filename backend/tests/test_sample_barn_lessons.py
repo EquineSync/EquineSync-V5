@@ -2,7 +2,8 @@
 
 Two seed runs against the app's test database, the training packs' switches on:
 
-1. the fixture as it is, anchored at a month end: every rider has a rider record and a lesson a week, a minor
+1. the fixture as it is, anchored at a month end on a weekday, at an hour when that day's lesson has ended:
+   every rider has a rider record and a lesson a week, done up to that hour and to come after it, a minor
    rider's lessons rest on a consent the barn's manager records, the group lesson's next date is full with one
    rider waitlisted, and the show has its entries, a full division, ride times and a trailer each way;
 2. the same cast with the child who rides made younger than the app gives lessons to, and fewer families than a
@@ -34,7 +35,7 @@ from scripts.sample_barn import cast as casting
 from scripts.sample_barn import clock, locks, screens, settings, tags, teardown
 from scripts.sample_barn import run as running
 from scripts.sample_barn.driver import Driver
-from scripts.sample_barn.packs import all_packs, group, lessons, show
+from scripts.sample_barn.packs import all_packs, group, lessons, messages, show
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
 #: The domains of the fixture's own addresses, as the run's setting names them.
@@ -42,7 +43,9 @@ FIXTURE_DOMAINS = ",".join(sorted({row["email"].rpartition("@")[2]
                                    for row in json.loads(FIXTURE.read_text(encoding="utf-8"))["people"]
                                    if row.get("email")}))
 PASSWORD = "not-a-real-password-" + uuid.uuid4().hex[:6]
-MONTH_END = dt.date(2027, 1, 31)
+MONTH_END = dt.date(2027, 3, 31)            # a Wednesday: a rider has a lesson on the anchor's own day
+#: The first run is anchored at this hour at the barn on that day, when the day's lesson has ended.
+FIRST_RUN_AT = clock.local_instant(MONTH_END, 16, 0)
 CLOCK_CHANGE_DAY = dt.date(2027, 3, 14)      # clocks go forward at the barn
 
 #: The one setting the training packs' switches share; the value that turns every one of them on, and the same
@@ -154,13 +157,18 @@ def _show_pairs(cast):
             for horse in cast.horses if horse.owner == person.key][:show.MOST_ENTRIES]
 
 
+def _lesson_notices(database):
+    """The in-app notices the app wrote about lessons (``core/lesson_notices``: ``lesson.`` and what changed)."""
+    return list(database.notifications.find({"event_type": {"$regex": "^lesson\\."}}, {"_id": 0}))
+
+
 def _users(database):
     return {str(row.get("email") or "").lower(): row["id"] for row in _tagged(database, "users")}
 
 
 def _first_run(app_client, database, env, cast, sent):
     with _bodies_by_pack(sent):
-        report = running.seed(app_client, database, env, cast, clock.Anchor(MONTH_END))
+        report = running.seed(app_client, database, env, cast, clock.anchor_at(FIRST_RUN_AT))
     hands = Driver(app_client, cast.private_words())
     joining, waiting = group.taking_part(cast)
     manager = next(person for person in cast.sign_ins() if person.role == "barn_manager")
@@ -171,7 +179,11 @@ def _first_run(app_client, database, env, cast, sent):
                            lessons=_tagged(database, "lessons"),
                            consents=_tagged(database, "guardian_workflow_consents"),
                            openings=_tagged(database, "lesson_openings"),
-                           waitlist=_tagged(database, "lesson_group_waitlist"))
+                           waitlist=_tagged(database, "lesson_group_waitlist"),
+                           lesson_notices=_lesson_notices(database),
+                           # Read while the group opening's weekday is the one this run used.
+                           show_start=MONTH_END + dt.timedelta(days=show.start_offset(clock.Anchor(MONTH_END))),
+                           group_weekday=group.weekday(clock.Anchor(MONTH_END)))
     with tags.tagging(database.name):            # sign-ins store session rows: tagged, so removed
         for person in cast.sign_ins():
             hands.sign_in(person.key, person.email, PASSWORD)
@@ -237,7 +249,8 @@ def _second_run(app_client, database, env, cast, child):
     person = next(entry for entry in cast.people if entry.key == child)
     riders = _tagged(database, "riders")
     return SimpleNamespace(
-        report=report, cast=cast, child=person, problems=problems, riders=riders,
+        report=report, cast=cast, child=person, problems=problems, riders=riders, users=_users(database),
+        messages=_tagged(database, "messages"),
         lessons=_tagged(database, "lessons"), consents=_tagged(database, "guardian_workflow_consents"),
         openings=_tagged(database, "lesson_openings"), waitlist=_tagged(database, "lesson_group_waitlist"),
         joins=_tagged(database, "lesson_group_join_receipts"), events=_tagged(database, "training_events"))
@@ -268,7 +281,7 @@ def seeded(app_client, mongo_client):
             second = _second_run(app_client, database, env_off, casting.build(fewer), child)
             yield SimpleNamespace(database=database, before=before, first=first, second=second, env_off=env_off)
         finally:
-            running.remove(database, env)
+            running.remove(database, env, everything=True)
             after = teardown.snapshot(database)
             _emptied(database)
             assert after == before, "the removal left rows behind"
@@ -325,10 +338,10 @@ def test_a_minor_riders_lessons_rest_on_one_consent_the_manager_recorded_as_samp
         assert row["granted_by_user_id"] == users[manager.email.lower()]
 
 
-def test_each_rider_has_a_lesson_a_week_with_the_trainer_done_before_the_anchor_and_to_come_after(seeded):
+def test_each_rider_has_a_lesson_a_week_with_the_trainer_done_once_ended_and_to_come_after(seeded):
     cast = seeded.first.cast
     teacher = seeded.first.users[cast.part_person(casting.LESSON_TRAINER).email.lower()]
-    anchor = clock.Anchor(MONTH_END)
+    anchor = clock.anchor_at(FIRST_RUN_AT)
     weekly = [row for row in seeded.first.lessons if not row.get("group_opening_id")]
     weeks = lessons.WEEKS_BEFORE + 1 + lessons.WEEKS_AFTER
     for index, person in enumerate(cast.riders()):
@@ -337,10 +350,70 @@ def test_each_rider_has_a_lesson_a_week_with_the_trainer_done_before_the_anchor_
         assert len(own) == weeks, f"riders[{index}]"
         assert {row.get("trainer_id") or row.get("trainer_user_id") for row in own} == {teacher}
         for row in own:
-            day = dt.datetime.fromisoformat(str(row["start_time"]).replace("Z", "+00:00")).astimezone(
-                clock.BARN_ZONE).date()
-            assert bool(row.get("completed")) == (day < anchor.day()), f"riders[{index}]"
+            local = dt.datetime.fromisoformat(str(row["start_time"]).replace("Z", "+00:00")).astimezone(
+                clock.BARN_ZONE)
+            done = lessons.done(anchor, anchor.offset_of(local.date()), local.hour)
+            assert bool(row.get("completed")) == done, f"riders[{index}]"
     assert any(row.get("completed") for row in weekly) and any(not row.get("completed") for row in weekly)
+    # The anchor's own day has a lesson, ended before the run was anchored: it is done, not upcoming.
+    today = [row for row in weekly if dt.datetime.fromisoformat(str(row["start_time"]).replace("Z", "+00:00"))
+             .astimezone(clock.BARN_ZONE).date() == MONTH_END]
+    assert today and all(row.get("completed") for row in today)
+    assert lessons.still_to_end(anchor, cast) == []
+    assert not [line for line in seeded.first.report.notes if line.startswith(lessons.STILL_TO_END)]
+
+
+def test_a_lesson_on_the_anchors_day_is_done_once_it_has_ended_when_the_run_is_anchored():
+    hour, minutes = lessons.FIRST_HOUR, lessons.LESSON_MINUTES
+    before_end = clock.anchor_at(clock.local_instant(MONTH_END, hour, minutes - 1))
+    at_end = clock.anchor_at(clock.local_instant(MONTH_END, hour, minutes))
+    assert not lessons.done(before_end, 0, hour) and lessons.done(at_end, 0, hour)
+    assert lessons.done(before_end, -1, hour) and not lessons.done(at_end, 1, hour)
+    assert not lessons.done(clock.Anchor(MONTH_END), 0, hour), "an anchor of a day alone has no hour passed"
+
+
+def test_lessons_on_the_anchors_day_still_to_end_are_reported_with_the_hour_the_last_one_ends():
+    cast = casting.load(FIXTURE)
+    taught = lessons.taught(cast)
+    today = [index for index in range(len(taught)) if lessons.slot(index)[0] == MONTH_END.weekday()]
+    assert today, "a rider has a lesson on the anchor's weekday"
+    still = clock.anchor_at(clock.local_instant(MONTH_END, lessons.FIRST_HOUR, 0))
+    assert lessons.still_to_end(still, cast) == [lessons.slot(index)[1] for index in today]
+    line = lessons.still_to_end_note(still, cast)
+    assert line.startswith(lessons.STILL_TO_END) and f"{len(today)}." in line
+    last = max(lessons.slot(index)[1] for index in today)
+    assert f"{last:02d}:{lessons.LESSON_MINUTES:02d}" in line
+    assert lessons.still_to_end_note(clock.anchor_at(FIRST_RUN_AT), cast) is None
+
+
+def test_the_training_packs_write_to_no_row_they_did_not_make(seeded):
+    assert seeded.first.report.foreign == {} and seeded.second.report.foreign == {}
+
+
+def test_with_lesson_notices_off_no_lesson_notice_is_written(seeded):
+    assert lessons.NOTICES_SWITCH.feature not in TRAINING_ON.split(",")
+    assert seeded.first.lesson_notices == []
+
+
+#: A week of anchors, Monday to Sunday.
+WEEK = [dt.date(2027, 3, 29) + dt.timedelta(days=offset) for offset in range(7)]
+
+
+@pytest.mark.parametrize("day", WEEK, ids=lambda day: day.strftime("%A").lower())
+def test_the_show_shares_no_day_with_a_weekly_lesson_or_the_group_lessons_weekday(day):
+    anchor = clock.Anchor(day)
+    start = show.start_offset(anchor)
+    days = [start + offset for offset in range(show.SHOW_DAYS)]
+    taught = {offset for index in range(casting.MOST_RIDERS_IN_LESSONS)
+              for offset, _ in lessons.lesson_days(SimpleNamespace(anchor=anchor), index)}
+    assert start > 0 and not set(days) & taught
+    assert all(anchor.day(offset).weekday() != group.weekday(anchor) for offset in days)
+    # The first such days from the Saturday after the anchor's week.
+    saturday = anchor.offset_of(anchor.week_start()) + 7 + 5
+    assert start >= saturday and all(
+        any(earlier + offset in taught or anchor.day(earlier + offset).weekday() == group.weekday(anchor)
+            for offset in range(show.SHOW_DAYS))
+        for earlier in range(saturday, start))
 
 
 def test_a_rider_rides_the_first_of_their_own_horses_and_one_with_none_rides_no_named_horse(seeded):
@@ -444,7 +517,8 @@ def test_no_minor_and_no_rider_without_a_horse_is_entered(seeded):
 def test_every_entered_ride_has_the_time_the_seeds_list_gave_it_by_import(seeded):
     event, sent = seeded.first.event, seeded.first.sent
     entered = [entry for entry in event["entries"] if entry["state"] == show.ENTERED]
-    start = MONTH_END + dt.timedelta(days=show.SHOW_IN_DAYS)
+    start = seeded.first.show_start
+    assert event["start_date"] == start.isoformat()
     imported = [body for pack, method, path, body in sent if path.endswith("/ride-time-imports")]
     assert len(imported) == 1 and imported[0]["source_name"] == show.SOURCE_NAME
     rows = imported[0]["rows"]
@@ -464,6 +538,25 @@ def test_every_entered_ride_has_the_time_the_seeds_list_gave_it_by_import(seeded
     others = [path for pack, method, path, body in sent
               if "ride_time" in json.dumps(body or {}) and not path.endswith("/ride-time-imports")]
     assert others == [], "a ride time is written only by the import"
+
+
+def _taught_on(row):
+    """The day at the barn a lesson row is taught."""
+    return dt.datetime.fromisoformat(str(row["start_time"]).replace("Z", "+00:00")).astimezone(clock.BARN_ZONE).date()
+
+
+def test_no_lesson_and_no_group_lesson_falls_on_a_day_of_the_show(seeded):
+    start = seeded.first.show_start
+    days = {start + dt.timedelta(days=offset) for offset in range(show.SHOW_DAYS)}
+    weekly = {_taught_on(row) for row in seeded.first.lessons if not row.get("group_opening_id")}
+    grouped = {_taught_on(row) for row in seeded.first.lessons if row.get("group_opening_id")}
+    assert weekly and grouped, "weekly lessons and a group date"
+    assert not days & (weekly | grouped), "neither a weekly lesson nor the group date is on a day of the show"
+    assert seeded.first.group_weekday not in {day.weekday() for day in days}
+    # Only the weekly sequence ends before the show. The group date is the app's next date for the opening's
+    # weekday, by the app's own clock (``group._next_date``), not a day counted from the anchor, so it can come
+    # after the show.
+    assert max(weekly) < start, "the show comes after the last weekly lesson"
 
 
 def test_one_trailer_trip_each_way_carries_the_entered_horses(seeded):
@@ -543,3 +636,29 @@ def test_the_reports_name_no_person_horse_or_barn(seeded):
     names |= {person.display_name for person in cast.people}
     assert not [name for name in names if name.lower() in words]
     assert PASSWORD.lower() not in words
+
+
+# ---- conversations with a guardian (row 15) ----------------------------------------------------------------
+
+def test_a_guardian_whose_child_the_app_bands_under_13_has_no_conversation_and_the_report_counts_it(seeded):
+    """The app's minor-safety gate for messages refuses one that reaches the guardian's account once the child it
+    holds a profile for is banded under 13. That conversation stops at the refusal, every other one is written, and
+    the report counts the one that stopped. With the child 13 or older (the first run) none stops."""
+    second = seeded.second
+    guardian = next(person for person in second.cast.people if person.key == second.child.guardian)
+    assert guardian in messages.owners(second.cast), "the child's guardian is an owner who signs in"
+    guardian_id = second.users[guardian.email.lower()]
+    assert not [row for row in second.messages if guardian_id in json.dumps(row)]
+    others = [person for person in messages.owners(second.cast) if person is not guardian]
+    assert len(second.messages) == (len(others) * len(messages.OWNER_THREAD)
+                                    + len(messages.staff(second.cast)) * len(messages.STAFF_THREAD))
+    stopped = [note for note in second.report.notes if "COMMUNICATION_BLOCKED" in note]
+    total = len(messages.owners(second.cast)) + len(messages.staff(second.cast))
+    assert stopped == [f"1 of {total} conversations stopped at the app's minor-safety gate (403 "
+                       f"COMMUNICATION_BLOCKED): a guardian's account whose child the app bands under 13."]
+    assert not [note for note in seeded.first.report.notes if "COMMUNICATION_BLOCKED" in note]
+    # Row 15's read of an owner's conversation is made as the owners whose conversation the app allows: the gap list
+    # names the guardian's, and the check does not count it as a problem.
+    assert messages.held_back(second.cast) == [guardian] and messages.held_back(seeded.first.cast) == []
+    read = next(read for _, read in screens.row_reads([15]) if read.role == "horse_owner")
+    assert screens.readers(second.cast, read) == others

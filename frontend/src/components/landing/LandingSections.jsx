@@ -23,16 +23,20 @@ import ownerBroadcastStillWebp from "../../assets/landing/product/owner-broadcas
 
 const PRINCIPLE_ICONS = { horse_first: HeartHandshake, same_record: Eye, story_intact: BookOpen, barn_life: WifiOff };
 
-const EYEBROW_DARK = "text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4";
-const EYEBROW_LIGHT = "text-[11px] tracking-[0.28em] uppercase text-equine-navy font-semibold mb-4";
+// Lilac air (founder, 14 Dec 2026: the site should feel like relief, light
+// rather than heavy). Every section is a light ground. Section labels are Deep
+// Ice (4.8:1 or better on frost, white, Ice Mist and Lilac Mist); on lavender
+// itself only charcoal is used, since Deep Ice and the muted grey fall under
+// 4.5:1 there.
+export const EYEBROW = "text-sm tracking-[0.04em] text-equine-deepIce font-semibold mb-4";
 
 export function LandingPrinciples() {
   return (
-    <section className="border-b border-equine-hairline bg-equine-tertiary text-equine-ink" data-testid="landing-principles">
+    <section className="bg-equine-frost text-equine-ink" data-testid="landing-principles">
       <div className="max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-24">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-end mb-12">
           <div className="lg:col-span-7">
-            <div className={EYEBROW_LIGHT}>What we stand for</div>
+            <div className={EYEBROW}>What we stand for</div>
             <h2 className="es-hero text-4xl md:text-5xl text-equine-ink">
               More openness between the people who own horses and the people who care for them.
             </h2>
@@ -55,12 +59,12 @@ export function LandingPrinciples() {
             return (
               <li
                 key={principle.id}
-                className="rounded-2xl border border-equine-hairline bg-white p-7 md:p-8 shadow-[0_18px_55px_-42px_rgba(35,39,52,0.65)]"
+                className="rounded-2xl border border-equine-hairline bg-white p-7 md:p-8 shadow-[0_18px_50px_-40px_rgba(110,90,153,0.45)]"
                 data-testid={`landing-principle-${principle.id}`}
               >
                 <div className="flex items-center gap-3 mb-4">
-                  <Icon className="w-5 h-5 text-equine-navy" strokeWidth={1.6} aria-hidden="true" />
-                  <span className="text-[12px] tracking-[0.2em] text-equine-inkMuted font-medium">0{index + 1}</span>
+                  <Icon className="w-5 h-5 text-equine-deepIce" strokeWidth={1.6} aria-hidden="true" />
+                  <span className="text-sm text-equine-inkMuted font-semibold">0{index + 1}</span>
                 </div>
                 <h3 className="font-display text-2xl md:text-[1.7rem] leading-snug text-equine-ink">{principle.title}</h3>
                 <p className="mt-3 text-[15px] leading-relaxed text-equine-inkMuted">{principle.body}</p>
@@ -81,14 +85,14 @@ function ShowcaseRow({ eyebrow, title, body, points, children }) {
     <div>
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-12 items-end mb-10">
         <div className="lg:col-span-7">
-          <div className="text-[12px] tracking-[0.2em] uppercase text-equine-lavenderSoft font-medium mb-3">{eyebrow}</div>
-          <h3 className="font-display text-3xl md:text-4xl leading-tight text-white">{title}</h3>
-          <p className="mt-4 text-[15px] md:text-base leading-relaxed text-white/70">{body}</p>
+          <div className="text-sm tracking-[0.04em] text-equine-deepIce font-semibold mb-3">{eyebrow}</div>
+          <h3 className="font-display text-3xl md:text-4xl leading-tight text-equine-charcoal">{title}</h3>
+          <p className="mt-4 text-[15px] md:text-base leading-relaxed text-equine-charcoal">{body}</p>
         </div>
-        <ul className="lg:col-span-5 space-y-2.5 text-[14px] text-white/75">
+        <ul className="lg:col-span-5 space-y-2.5 text-[15px] text-equine-charcoal">
           {points.map((point) => (
             <li key={point} className="flex items-start gap-2.5">
-              <Check className="w-4 h-4 mt-0.5 text-equine-lavenderSoft flex-shrink-0" aria-hidden="true" />
+              <Check className="w-4 h-4 mt-0.5 text-equine-deepIce flex-shrink-0" aria-hidden="true" />
               <span>{point}</span>
             </li>
           ))}
@@ -100,19 +104,19 @@ function ShowcaseRow({ eyebrow, title, body, points, children }) {
 }
 
 const Caption = ({ children }) => (
-  <figcaption className="mt-3 text-center text-[12.5px] tracking-wide text-white/65">{children}</figcaption>
+  <figcaption className="mt-3 text-center text-sm text-equine-charcoal">{children}</figcaption>
 );
 
 export function LandingShowcase() {
   return (
-    <section id="see-it-work" className="border-b border-white/10 bg-equine-navyDeep text-white scroll-mt-6" data-testid="landing-showcase">
+    <section id="see-it-work" className="bg-equine-lilacMist text-equine-charcoal scroll-mt-6" data-testid="landing-showcase">
       <div className="max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-24">
         <div className="max-w-3xl mb-14">
-          <div className={EYEBROW_DARK}>See it work</div>
-          <h2 className="es-hero text-4xl md:text-5xl text-white">
+          <div className={EYEBROW}>See it work</div>
+          <h2 className="es-hero text-4xl md:text-5xl text-equine-charcoal">
             Written once in the barn. <em className="es-hero-accent">Read by everyone</em> who should know.
           </h2>
-          <p className="mt-5 text-[15px] md:text-base leading-relaxed text-white/70 max-w-2xl">{SHOWCASE_NOTE}</p>
+          <p className="mt-5 text-[15px] md:text-base leading-relaxed text-equine-charcoal max-w-2xl">{SHOWCASE_NOTE}</p>
         </div>
 
         <div className="space-y-20 md:space-y-24">
@@ -170,10 +174,10 @@ export function LandingShowcase() {
 
 export function LandingFeatures() {
   return (
-    <section id="features" className="border-b border-equine-hairline bg-equine-tertiary text-equine-ink scroll-mt-6" data-testid="landing-features">
+    <section id="features" className="bg-equine-frost text-equine-ink scroll-mt-6" data-testid="landing-features">
       <div className="max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-24">
         <div className="max-w-3xl mb-12">
-          <div className={EYEBROW_LIGHT}>What you get</div>
+          <div className={EYEBROW}>What you get</div>
           <h2 className="es-hero text-4xl md:text-5xl text-equine-ink">One platform for the work around every horse.</h2>
           <p className="mt-5 text-[15px] md:text-base leading-relaxed text-equine-inkMuted max-w-2xl">
             On the web, on iPhone and on Android. Each person sees the part that is theirs: an owner their horses, a groom today's work, a vet the horses they have been granted.
@@ -183,10 +187,10 @@ export function LandingFeatures() {
           {FEATURE_GROUPS.map((group) => (
             <div key={group.id} className="rounded-2xl border border-equine-hairline bg-white p-6" data-testid={`landing-feature-${group.id}`}>
               <h3 className="font-display text-xl leading-snug text-equine-ink">{group.title}</h3>
-              <ul className="mt-4 space-y-2.5 text-[13.5px] leading-relaxed text-equine-inkMuted">
+              <ul className="mt-4 space-y-2.5 text-[15px] leading-relaxed text-equine-inkMuted">
                 {group.points.map((point) => (
                   <li key={point} className="flex items-start gap-2">
-                    <Check className="w-3.5 h-3.5 mt-1 text-equine-navy flex-shrink-0" aria-hidden="true" />
+                    <Check className="w-3.5 h-3.5 mt-1 text-equine-deepIce flex-shrink-0" aria-hidden="true" />
                     <span>{point}</span>
                   </li>
                 ))}
@@ -201,28 +205,28 @@ export function LandingFeatures() {
 
 export function LandingDifferences() {
   return (
-    <section className="border-b border-white/10 bg-equine-navyDeep text-white" data-testid="landing-differences">
+    <section className="bg-equine-iceMist text-equine-ink" data-testid="landing-differences">
       <div className="max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-24">
         <div className="max-w-3xl mb-12">
-          <div className={EYEBROW_DARK}>How it is different</div>
-          <h2 className="es-hero text-4xl md:text-5xl text-white">
+          <div className={EYEBROW}>How it's different</div>
+          <h2 className="es-hero text-4xl md:text-5xl text-equine-ink">
             Built for how barns <em className="es-hero-accent">really run</em>.
           </h2>
         </div>
-        <div className="overflow-hidden rounded-2xl border border-white/10 bg-white/[0.04]">
-          <div className="hidden md:grid grid-cols-2 border-b border-white/10 text-[11px] tracking-[0.2em] uppercase text-white/65">
+        <div className="overflow-hidden rounded-2xl border border-equine-hairline bg-white">
+          <div className="hidden md:grid grid-cols-2 border-b border-equine-hairline bg-equine-frost text-sm font-semibold tracking-[0.04em] text-equine-inkMuted">
             <div className="p-5">What usually happens</div>
-            <div className="p-5 border-l border-white/10 text-equine-lavenderSoft">With <span className="normal-case">EquineSync</span></div>
+            <div className="p-5 border-l border-equine-hairline text-equine-deepIce">With <span className="normal-case">EquineSync</span></div>
           </div>
           {DIFFERENCES.map((row) => (
-            <div key={row.id} className="grid grid-cols-1 md:grid-cols-2 border-b border-white/10 last:border-b-0" data-testid={`landing-difference-${row.id}`}>
-              <div className="p-5 flex items-start gap-3 text-[14.5px] leading-relaxed text-white/65">
-                <X className="w-4 h-4 mt-1 flex-shrink-0 text-white/50" aria-hidden="true" />
-                <span><span className="md:hidden font-medium text-white/75">Usually: </span>{row.usual}</span>
+            <div key={row.id} className="grid grid-cols-1 md:grid-cols-2 border-b border-equine-hairline last:border-b-0" data-testid={`landing-difference-${row.id}`}>
+              <div className="p-5 flex items-start gap-3 text-[15px] leading-relaxed text-equine-inkMuted">
+                <X className="w-4 h-4 mt-1 flex-shrink-0 text-equine-inkMuted" aria-hidden="true" />
+                <span><span className="md:hidden font-semibold">Usually: </span>{row.usual}</span>
               </div>
-              <div className="p-5 pt-0 md:pt-5 md:border-l border-white/10 flex items-start gap-3 text-[14.5px] leading-relaxed text-white">
-                <Check className="w-4 h-4 mt-1 flex-shrink-0 text-equine-lavenderSoft" aria-hidden="true" />
-                <span><span className="md:hidden font-medium text-equine-lavenderSoft">With EquineSync: </span>{row.here}</span>
+              <div className="p-5 pt-0 md:pt-5 md:border-l border-equine-hairline flex items-start gap-3 text-[15px] leading-relaxed text-equine-ink">
+                <Check className="w-4 h-4 mt-1 flex-shrink-0 text-equine-deepIce" aria-hidden="true" />
+                <span><span className="md:hidden font-semibold text-equine-deepIce">With EquineSync: </span>{row.here}</span>
               </div>
             </div>
           ))}

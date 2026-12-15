@@ -66,6 +66,9 @@ APPROVED_TEMPLATE_ISSUANCE = "approved_template_issuance"
 CURRENT_CONTACT_REPLIES = "current_contact_replies"
 # FF-30-R002 PR B (#1701 item 18): an in-house acknowledgement is accepted or refused in the app, bound to its text.
 ACKNOWLEDGEMENT_RECEIPTS = "acknowledgement_receipts"
+# FF-30-R009 PR A (#1701 item 19): a signed agreement changes only through an amendment the signer approves, which makes
+# a new draft for signature. See core/agreement_amendments.py.
+AGREEMENT_AMENDMENTS = "agreement_amendments"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

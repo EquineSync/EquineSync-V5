@@ -3,7 +3,7 @@
 import React from "react";
 import fs from "fs";
 import path from "path";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import MessagesUnread from "./MessagesUnread";
 import { resetMessageViews } from "../lib/messageViews";
@@ -61,4 +61,33 @@ test("a failed check says so, with Retry, rather than leaving the page", async (
   expect(screen.getByRole("button", { name: "Retry" }).className).toEqual(expect.stringMatching(/min-h-\[44px\].*min-w-\[44px\]/));
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByText("Staff inbox, view unread")).toBeInTheDocument();
+});
+
+// CodeRabbit on #1995: asked again once the account is read again (resetMessageViews), a page already showing keeps
+// showing until the answer comes, so a reply being written in the inbox isn't unmounted while the views are re-checked.
+test("asked again once the account is read again, the inbox stays mounted until the answer, then follows it", async () => {
+  mockUser = { id: "u-mgr", role: "barn_manager", barn_id: "barn" };
+  show();
+  expect(await screen.findByText("Staff inbox, view unread")).toBeInTheDocument();
+  let answer;
+  views = () => new Promise((resolve) => { answer = resolve; });
+  await act(async () => { resetMessageViews(); });
+  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(answer).toEqual(expect.any(Function));   // asked again, and not yet answered
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();   // no "Checking…"
+  expect(screen.getByText("Staff inbox, view unread")).toBeInTheDocument();
+  await act(async () => { answer({ data: { views: ["all", "drafts"] } }); });
+  expect(await screen.findByText("The inbox")).toBeInTheDocument();   // Unread no longer offered
+});
+
+test("a re-check that fails leaves the page showing what it showed", async () => {
+  mockUser = { id: "u-mgr", role: "barn_manager", barn_id: "barn" };
+  show();
+  expect(await screen.findByText("Staff inbox, view unread")).toBeInTheDocument();
+  views = () => Promise.reject({ response: { status: 500 } });
+  await act(async () => { resetMessageViews(); });
+  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.getByText("Staff inbox, view unread")).toBeInTheDocument();
 });

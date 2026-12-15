@@ -245,6 +245,11 @@ def _quiet_audit_and_cache(monkeypatch):
     async def record(**kwargs):
         return None
     monkeypatch.setattr("core.audit.record", record)
+
+    # G1e: the admin billing reads write a required access row; these tests are about revenue
+    async def record_required(**kwargs):
+        return {"id": "audit-1", **kwargs}
+    monkeypatch.setattr("core.audit.record_required", record_required)
     monkeypatch.setattr(dashboard_mod, "_KPI_CACHE", {"ts": 0.0, "data": None})
     yield
 

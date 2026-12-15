@@ -156,18 +156,23 @@ test("of two list reads out together, the one sent first failing last does not s
 
 test("a case that left the list is not put back by a list read sent before it left, and is by one sent after", async () => {
   const early = held();
+  const after = held();
   // The 404 a provider can meet on a case they answer is the routes' own, while disputes are switched off (a
-  // respondent stays a party to a sent case). The hook goes by the status: the case leaves the list.
+  // respondent stays a party to a sent case). The hook goes by the status: the case leaves the list, and the list is
+  // read again (useDisputes.refresh).
   caseAnswer = () => Promise.reject(refused(404, "Not found"));
   await openCase();
   await reload(() => early.promise);
+  const sent = listReads();
+  listAnswer = () => after.promise;   // the list read the 404 sends
   acknowledgeRefused();
   await waitFor(() => expect(screen.queryByTestId("provider-dispute-dsp-1")).toBeNull());
+  await waitFor(() => expect(listReads()).toBe(sent + 1));
   await act(async () => { early.resolve(list([caseRow()])); });
   await flush();
   expect(screen.queryByTestId("provider-dispute-dsp-1")).toBeNull();
-  // A list read sent after it left that brings it (disputes are switched on again) puts it back.
-  await reload(() => Promise.resolve(list([WITHDRAWN])));
+  // The list read sent after it left brings it (disputes are switched on again by then): it is put back.
+  await act(async () => { after.resolve(list([WITHDRAWN])); });
   expect(await screen.findByTestId("provider-dispute-dsp-1")).toBeInTheDocument();
   expect(next()).toHaveTextContent(nextWords(WITHDRAWN, "provider"));
 });

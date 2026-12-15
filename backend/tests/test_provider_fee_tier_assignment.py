@@ -47,6 +47,14 @@ if str(BACKEND) not in sys.path:
 
 from core import provider_payments as pp  # noqa: E402
 from routes.admin_billing_actions import build_router as build_admin_router  # noqa: E402
+from audit_test_support import fake_audit_store  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _acknowledging_audit_store(monkeypatch):
+    """D-08a (G1c): the provider fee-tier read is a fail-closed read; its access row must be acknowledged before the answer leaves, so the fake
+    app gets an in-memory acknowledging audit store. The read is refused with 503 otherwise."""
+    return fake_audit_store(monkeypatch)
 
 
 # ---------------------------------------------------------------------------

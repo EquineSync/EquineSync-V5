@@ -159,8 +159,9 @@ function DirectoryReview() {
       } else if (offIfSwitched(error, `${DIRECTORY_OFF} Nothing was saved.`)) {
         return;
       } else if (status === 409 || status === 404) {
-        // It changed since it was shown: what was typed answered the old version, so it goes and the queue is read again.
-        setDecision(EMPTY_DECISION);
+        // It changed since it was shown, so the queue is read again. What was typed stays: while the version is still
+        // listed its form is still on screen, and the reviewer can decide again without typing it twice. When the
+        // version has left the queue its form is gone with it, and opening any version starts an empty form (choose).
         const words = refusal(error, "This version changed.");
         await load();   // if this says the directory is switched off, the section shows only those words
         if (!current()) return;

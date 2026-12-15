@@ -2771,7 +2771,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     from core import message_ack_required
 
     @router.get("/messages")
-    async def list_messages(view: Optional[str] = None, user=Depends(get_current_user)):
+    async def list_messages(response: Response, view: Optional[str] = None, user=Depends(get_current_user)):
         # Audit finding 2 (2 Oct 2026): the inbox was the barn's every message.
         from core.minor_communication import with_minor_reader
         user = await with_minor_reader(db, user)   # founder C47: a minor reads only what names them
@@ -2781,10 +2781,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         unread = message_unread.wanted(view)
         visible = barn_scope.message_visibility_clause(user)
         if unread:
-            named = message_unread.addressed_clause(user.get("id"))
-            visible = {"$and": [visible, named]} if visible else named
-        if unread:
-            rows = await message_unread.staff_unread_rows(db, barn_filter(user, visible), resolve_barn_id(user), user.get("id"))
+            # When this list was read, for Mark all as read (a header: the list's body stays a list).
+            response.headers[message_unread.AS_OF_HEADER] = message_unread.read_time()
+            named = message_unread.addressed(barn_filter(user, visible), user.get("id"))
+            rows = await message_unread.staff_unread_rows(db, named, resolve_barn_id(user), user.get("id"))
         else:
             rows = await list_collection("messages", barn_filter(user, visible), sort_field="created_at")
         from core import attachment_scan

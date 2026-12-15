@@ -4,8 +4,10 @@ the trailer there and back.
 Everything is the trainer of the part ``lesson_trainer``'s work, on the app's own training-event routes, under
 ``TRAINING_FEATURES=events``:
 
-- the event (``POST /training-events``), ``SHOW_IN_DAYS`` days after the anchor and ``SHOW_DAYS`` days long, with
-  one division, which is opened (``POST /training-events/{id}/status``);
+- the event (``POST /training-events``), ``SHOW_DAYS`` days long, with one division, which is opened
+  (``POST /training-events/{id}/status``). It starts on the first day after every weekly lesson can fall
+  (``start_offset``) from which none of its days is the group lesson's weekday, so the trainer who drives the
+  trailer teaches no lesson on a show day, and no entered rider has one;
 - an entry for each adult rider on each horse of their own, in the file's order, at most ``MOST_ENTRIES``
   (``POST /training-events/{id}/entries``). The division holds one entry fewer than there are, so the app enters
   all but the last and puts the last on the division's waitlist. Where the file has more, the rest are not entered
@@ -32,7 +34,7 @@ from datetime import timedelta
 from typing import Any, List, Optional, Tuple
 
 from scripts.sample_barn import cast as casting
-from scripts.sample_barn.packs import Switch
+from scripts.sample_barn.packs import Switch, group, lessons
 
 NAME = "show"
 ROWS = (5,)
@@ -45,7 +47,6 @@ PRODUCTION_BRANCHES = ()
 KIND = "show"
 TITLE = "Schooling show"
 DIVISION = "Novice"
-SHOW_IN_DAYS = 10
 SHOW_DAYS = 2
 #: The show office's list, as the seed composes it.
 SOURCE_NAME = "Show office ride times"
@@ -65,6 +66,17 @@ MATCHED = "matched"
 MOST_ON_A_TRIP = 12
 #: The most entries the show takes: as many as one trip carries are entered, and one more waits.
 MOST_ENTRIES = MOST_ON_A_TRIP + 1
+
+
+def start_offset(anchor) -> int:
+    """The days from the anchor to the show's first day: the first day after the last day of the week a weekly
+    lesson can fall on in the last week of lessons (``lessons.WEEKS_AFTER``, ``lessons.LESSON_DAYS``), from which
+    none of the show's ``SHOW_DAYS`` days is the group lesson's weekday (``group.weekday``)."""
+    first = anchor.offset_of(anchor.week_start()) + 7 * lessons.WEEKS_AFTER + lessons.LESSON_DAYS
+    grouped = group.weekday(anchor)
+    while any(anchor.day(first + day).weekday() == grouped for day in range(SHOW_DAYS)):
+        first += 1
+    return first
 
 
 def _request_id() -> str:
@@ -122,7 +134,8 @@ def build(run) -> None:
     trainer = run.driver.as_(teacher.key)
     riders = run.made["lessons"]["riders"]
     entering = pairs(cast)
-    start, end = run.anchor.day(SHOW_IN_DAYS), run.anchor.day(SHOW_IN_DAYS + SHOW_DAYS - 1)
+    offset = start_offset(run.anchor)
+    start, end = run.anchor.day(offset), run.anchor.day(offset + SHOW_DAYS - 1)
     why = why_not_full(cast)
     capacity = None if why else len(entering) - 1
     if why:

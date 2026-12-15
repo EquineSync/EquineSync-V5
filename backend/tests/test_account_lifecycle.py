@@ -141,6 +141,7 @@ class _FakeDB:
         self.refresh_tokens = _Collection([])
         self.subscriptions = _Collection([])
         self.barns = _Collection([])   # the personal workspace's Stripe customer (routes/account.py reads it)
+        self.barn = _Collection([])    # the older barn record: a deletion blanks the person's address in both
         self.store_billing_events = _Collection([])
         self.account_memberships = _Collection([])
         self.owner_tack_items = _Collection([])

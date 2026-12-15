@@ -17,7 +17,11 @@
   ``casting.MOST_RIDERS_IN_LESSONS`` stops before anything is written: every lesson, the group date's among them,
   then fits the trainer's operating-centre list, and the last hour ends on its own day.
   A rider who owns horses rides the first of them in the file; one who owns none rides no named horse. Each
-  lesson before the anchor's day is then marked complete (``POST /lessons/{id}/complete``).
+  lesson that had ended when the run was anchored is then marked complete (``POST /lessons/{id}/complete``): every
+  lesson of an earlier day, and one on the anchor's own day once its end had passed (``done``). The trainer's own
+  screen lists every lesson not complete as upcoming, so a lesson on the anchor's day that is still to end when the
+  run starts stays upcoming, and the run's report says so and from what hour a run would have it done
+  (``still_to_end_note``).
 
 No amount is sent: no package, no purchase, no price. Lesson notices, where ``TRAINING_FEATURES=lesson_notices``
 is on, are the app's in-app notices only.
@@ -28,7 +32,7 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from scripts.sample_barn import cast as casting
-from scripts.sample_barn.packs import people
+from scripts.sample_barn.packs import Switch, people
 
 NAME = "lessons"
 ROWS = (5,)
@@ -56,6 +60,11 @@ LESSON_WORKFLOW = "lesson_ready"
 LESSON_POLICY = "lesson-ready-v1"
 #: What a consent row the seed records says of itself, so nobody reading it takes it for a person's consent.
 CONSENT_EVIDENCE = "Sample data: recorded by the sample barn seed; no guardian gave this consent."
+#: The switch under which the app writes an in-app notice for each lesson change (``core/lesson_notices``). The
+#: pack does not need it: with it on, the notices are the app's own and in-app only.
+NOTICES_SWITCH = Switch("TRAINING_FEATURES", "lesson_notices")
+#: How the run's report begins the line about lessons on the anchor's day that were still to end.
+STILL_TO_END = "Lessons on the anchor's day still to end when the run was anchored, so upcoming on the trainer's screen:"
 
 
 def _request_id() -> str:
@@ -66,6 +75,35 @@ def slot(index: int) -> Tuple[int, int]:
     """The ``index``-th rider who has lessons, in the file's order: their lesson's day of the week (0 is Monday) and
     hour."""
     return index % LESSON_DAYS, FIRST_HOUR + index // LESSON_DAYS
+
+
+def done(anchor, offset: int, hour: int) -> bool:
+    """Whether a lesson ``offset`` days from the anchor, starting at ``hour``, had ended when the run was anchored."""
+    return anchor.passed(offset, hour, LESSON_MINUTES)
+
+
+def taught(cast) -> List[Any]:
+    """The riders who have weekly lessons, in the file's order: the ``index`` of ``slot`` and ``lesson_days``. None
+    where the cast leaves the trainer out."""
+    if cast.part_person(casting.LESSON_TRAINER) is None:
+        return []
+    return [person for person in cast.riders() if not under_13(person)]
+
+
+def still_to_end(anchor, cast) -> List[int]:
+    """The hours of the lessons on the anchor's own day that had not ended when the run was anchored."""
+    weekday = anchor.today.weekday()
+    return [hour for day, hour in (slot(index) for index in range(len(taught(cast))))
+            if day == weekday and not done(anchor, 0, hour)]
+
+
+def still_to_end_note(anchor, cast) -> Optional[str]:
+    """The run's report line for ``still_to_end``, or None where there are none."""
+    hours = still_to_end(anchor, cast)
+    if not hours:
+        return None
+    return (f"{STILL_TO_END} {len(hours)}. A run anchored at or after {max(hours):02d}:{LESSON_MINUTES:02d} at the "
+            f"barn has them done.")
 
 
 def lesson_days(run, index: int) -> List[Tuple[int, int]]:
@@ -111,7 +149,7 @@ def _lessons(run, trainer, index: int, person, rider_id: str) -> List[str]:
         # A minor rider's profile comes from the rider record: only barn management may name it on a lesson.
         lesson = trainer.post("/lessons", body)
         made.append(lesson["id"])
-        if offset < 0:
+        if done(run.anchor, offset, hour):
             trainer.post(f"/lessons/{lesson['id']}/complete", {
                 "completed_at": run.anchor.iso(offset, hour, LESSON_MINUTES), "request_id": _request_id()})
     return made
@@ -138,7 +176,7 @@ def build(run) -> None:
     made = run.made.setdefault("lessons", {"riders": {}, "lessons": {}})
     # The keeper is the barn's manager where the cast has one (``people``).
     keeper = run.driver.as_(run.made["keeper"])
-    taught = 0                                     # the riders given a day and an hour so far
+    count = 0                                      # the riders given a day and an hour so far
     for person in cast.riders():
         made["riders"][person.key] = _rider_record(run, keeper, person)
         if under_13(person):
@@ -150,6 +188,9 @@ def build(run) -> None:
             _consent(run, keeper, person)
         # Where the cast leaves the trainer out on purpose, no lesson is booked; the report lists the part.
         if teacher is not None:
-            made["lessons"][person.key] = _lessons(run, run.driver.as_(teacher.key), taught, person,
+            made["lessons"][person.key] = _lessons(run, run.driver.as_(teacher.key), count, person,
                                                    made["riders"][person.key])
-            taught += 1
+            count += 1
+    line = still_to_end_note(run.anchor, cast)
+    if line:
+        run.note(line)

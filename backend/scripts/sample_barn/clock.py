@@ -16,8 +16,9 @@ Nothing here imports from the app.
 from __future__ import annotations
 
 import calendar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
+from typing import Optional
 from zoneinfo import ZoneInfo
 
 #: The barn's time zone (the cast sheet's ``barn.time_zone``).
@@ -30,9 +31,15 @@ HISTORY_MONTHS = 18
 
 @dataclass(frozen=True)
 class Anchor:
-    """Today's date at the barn. Build one with ``anchor_at`` or ``anchor_now``."""
+    """Today's date at the barn. Build one with ``anchor_at`` or ``anchor_now``.
+
+    One made at an instant also keeps that instant as ``now``, so a time on the anchor's own day can be told to have
+    passed or not (``passed``). Two anchors on the same day are equal whatever their instants: every date and instant
+    they give is the same.
+    """
 
     today: date
+    now: Optional[datetime] = field(default=None, compare=False)
 
     # ---- dates -----------------------------------------------------------
     def day(self, offset: int = 0) -> date:
@@ -77,6 +84,15 @@ class Anchor:
         """The local date ``offset`` days from today, as ``YYYY-MM-DD``."""
         return self.day(offset).isoformat()
 
+    def passed(self, offset: int = 0, hour: int = 0, minute: int = 0) -> bool:
+        """Whether the wall-clock time ``hour:minute`` on the day ``offset`` days from today had passed when the
+        run was anchored: every time of an earlier day has, none of a later day has, and one today has when the
+        anchor's instant is at or after it. An anchor made from a day alone has no instant: no time today has
+        passed."""
+        if offset != 0:
+            return offset < 0
+        return self.now is not None and self.at(0, hour, minute) <= self.now
+
 
 def local_instant(day: date, hour: int = 0, minute: int = 0) -> datetime:
     """The UTC instant of ``hour:minute`` on the barn's wall clock on ``day``.
@@ -98,8 +114,8 @@ def local_date_of(instant: datetime) -> date:
 
 
 def anchor_at(instant: datetime) -> Anchor:
-    """The anchor for an aware instant: that instant's date at the barn."""
-    return Anchor(today=local_date_of(instant))
+    """The anchor for an aware instant: that instant's date at the barn, keeping the instant."""
+    return Anchor(today=local_date_of(instant), now=instant)
 
 
 def anchor_now() -> Anchor:

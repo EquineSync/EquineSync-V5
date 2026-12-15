@@ -13,6 +13,14 @@ from core import recovery_disposition as disposition
 from routes.retention import build_router
 from test_input_recovery import Db, client, open_draft, encrypted, put
 from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
+from audit_test_support import fake_audit_store  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _acknowledging_audit_store(monkeypatch):
+    """D-08a (G1c): the recovery inventory is a fail-closed read; its access row must be acknowledged before the answer leaves, so the fake
+    app gets an in-memory acknowledging audit store. The read is refused with 503 otherwise."""
+    return fake_audit_store(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

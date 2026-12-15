@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useInRouterContext, useLocation } from "react-router-dom";
 import { AlertTriangle, FileText, RefreshCw, ShieldCheck } from "lucide-react";
 import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import SentAgreementText from "../components/SentAgreementText";
 import AcknowledgementPane from "../components/AcknowledgementPane";
+import AmendmentDecision from "../components/AmendmentDecision";
 import SignedCopyStatus from "../components/SignedCopyStatus";
 
 const STATUS_TONE = {
@@ -25,8 +27,25 @@ const KIND_LABEL = {
 
 const statusLabel = (status) => String(status || "pending").replace(/_/g, " ");
 
+// Inside the app's router: each new ?document= link (a notice opened while this page shows, NotificationsBell's
+// navigate) is passed on once.
+function LinkedDocumentWatcher({ onLink }) {
+  const { search } = useLocation();
+  useEffect(() => {
+    const id = new URLSearchParams(search).get("document");
+    if (id) onLink(id);
+  }, [search, onLink]);
+  return null;
+}
+
 export default function OwnerDocuments() {
   const [documents, setDocuments] = useState([]);
+  const inRouter = useInRouterContext();
+  // A notice's link (?document=<id>, core/agreement_amendments.tell_signer) names one document. The list is asked for
+  // it by name (it may be beyond the newest hundred), and it stays the target until its card is on screen: then, if
+  // focus is still on the page itself, the card comes into view and focus moves to its review, or to the card, once.
+  const linked = useRef(new URLSearchParams(window.location.search).get("document"));
+  const [linkTick, setLinkTick] = useState(0);
   const [liveSigningEnabled, setLiveSigningEnabled] = useState(false);
   // FF-30-R004 (COMMS_FEATURES=owner_document_contexts): the barns the list was read from, active first.
   const [barns, setBarns] = useState(null);
@@ -51,7 +70,10 @@ export default function OwnerDocuments() {
     setError(null);
     const read = (async () => {
       try {
-        const response = await api.get("/owner-portal/documents");
+        const target = linked.current;
+        const response = target
+          ? await api.get("/owner-portal/documents", { params: { document: target } })
+          : await api.get("/owner-portal/documents");
         if (mine < shown.current) return;
         shown.current = mine;
         setDocuments(response.data.documents || []);
@@ -81,6 +103,34 @@ export default function OwnerDocuments() {
 
   useEffect(() => { load(); }, [load]);
 
+  const documentsNow = useRef(documents);
+  documentsNow.current = documents;
+  const onLink = useCallback((id) => {
+    const pending = linked.current === id;   // the page's own first read already asks for it
+    linked.current = id;
+    setLinkTick((tick) => tick + 1);
+    if (!pending && !documentsNow.current.some((doc) => doc.id === id)) load({ quiet: true });
+  }, [load]);
+
+  useEffect(() => {
+    const id = linked.current;
+    if (!id || loading) return;
+    const card = document.getElementById(`owner-document-${id}`);
+    if (!card) return;   // not on screen yet: it stays the target
+    linked.current = null;
+    // Only from the page itself: if the person has put focus somewhere meanwhile, nothing comes into view and the
+    // target is dropped (the lead's review of #2002).
+    const here = document.activeElement;
+    if (here && here !== document.body && here !== document.documentElement) return;
+    card.scrollIntoView?.({ block: "center" });
+    const review = card.querySelector("[data-amendment-review]");
+    if (review) { review.focus(); return; }
+    // A card takes focus only here, and only while it holds it: a click in a card never puts focus on the card.
+    card.setAttribute("tabindex", "-1");
+    card.addEventListener("blur", () => card.removeAttribute("tabindex"), { once: true });
+    card.focus();
+  }, [documents, loading, linkTick]);
+
   // Each barn's documents under that barn, in the order the server listed the barns; a barn with none is left out.
   const groups = useMemo(() => {
     if (!barns) return null;
@@ -102,6 +152,7 @@ export default function OwnerDocuments() {
 
   return (
     <div data-testid="owner-documents-page">
+      {inRouter && <LinkedDocumentWatcher onLink={onLink} />}
       <PageHeader
         eyebrow="Documents"
         title="My Documents"
@@ -189,7 +240,7 @@ export default function OwnerDocuments() {
 // and when it was requested.
 function DocumentCard({ doc, liveSigningEnabled, contexts, onChanged }) {
   return (
-    <Card hover={false} data-testid={`owner-document-card-${doc.id}`}>
+    <Card hover={false} id={`owner-document-${doc.id}`} data-testid={`owner-document-card-${doc.id}`}>
       <div className="flex items-start justify-between gap-3 mb-4">
         <div className="min-w-0">
           <div className="label-eyebrow-muted mb-1">{KIND_LABEL[doc.kind] || "Document"}</div>
@@ -221,6 +272,8 @@ function DocumentCard({ doc, liveSigningEnabled, contexts, onChanged }) {
       {doc.sent_text_available && <SentAgreementText doc={doc} />}
       {/* FF-30-R002 PR B (acknowledgement_receipts): an acknowledgement offered to this person in the app. */}
       {doc.acknowledgement && <AcknowledgementPane doc={doc} onDecided={onChanged} />}
+      {/* FF-30-R009 PR B: a change proposed to an agreement this person signed, waiting for their decision. */}
+      <AmendmentDecision doc={doc} onDecided={onChanged} />
       <SignedCopyStatus doc={doc} />
     </Card>
   );

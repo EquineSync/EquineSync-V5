@@ -26,6 +26,7 @@ import HorseFeedPanel from "../components/HorseFeedPanel";
 import CarePreparationsPanel from "../components/CarePreparationsPanel";
 import HorseIdentityPanel from "../components/HorseIdentityPanel";
 import HorseIdentityEdit from "../components/HorseIdentityEdit";
+import HorsePhotoControl from "../components/HorsePhotoControl";
 import CareLedgerTab from "./CareLedgerTab";
 import { useAuth } from "../context/AuthContext";
 import { ownerNeeded, seesOwnerNeeded } from "../lib/ownerNeeded";
@@ -181,9 +182,8 @@ function HorseProfileBody({id,user}) {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
         <Card className="lg:col-span-1 !p-0 overflow-hidden">
-          <div className="aspect-[4/3]">
-            <img src={horse.photo_url} alt={horse.name} className="w-full h-full object-cover" />
-          </div>
+          {/* FU-HLC-01: the photo, and its control for someone who may edit the profile. */}
+          <HorsePhotoControl horse={horse} onChanged={reloadHorse} />
           <div className="p-6">
             <div className="label-eyebrow">{horse.discipline}</div>
             <h1 className="font-display text-4xl text-equine-ivory mt-2"><FeatureHomeTitle>{horse.name}</FeatureHomeTitle></h1>

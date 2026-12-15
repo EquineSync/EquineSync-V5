@@ -88,6 +88,14 @@ test('a 401 after the pulse has loaded removes it with the other cards that read
   expect(asked()).toBe(2);   // read afresh, never the rows from before the sign-in ended
 });
 
+test("acknowledging a miss in Care reads the pulse again",async()=>{
+  await show();
+  expect(asked()).toBe(1);
+  expect(typeof mockCareWatch.onAcknowledged).toBe('function');
+  await act(async()=>{mockCareWatch.onAcknowledged();});
+  await waitFor(()=>expect(asked()).toBe(2));
+});
+
 test('a refused or failed refresh, with no 401, leaves the pulse up and reads nothing again',async()=>{
   await show();
   const days=()=>api.get.mock.calls.filter(([path])=>path==='/tasks/today').length;
