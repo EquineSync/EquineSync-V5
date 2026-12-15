@@ -30,6 +30,7 @@ if str(BACKEND) not in sys.path:
 if str(BACKEND / "tests") not in sys.path:
     sys.path.insert(0, str(BACKEND / "tests"))
 
+from idempotency_test_support import auto_keyed  # noqa: E402
 import test_provider_kyc_eligibility as K  # noqa: E402
 from test_provider_kyc_eligibility import (  # noqa: E402
     BILLING_ADMIN, OWNER, SUPPORT_ADMIN, VET, _account, _capture_audit, _client,
@@ -386,7 +387,7 @@ def test_checkout_pays_the_practice_with_its_own_tier_and_block_rule(monkeypatch
     _seed_vet_account(db, provider_billing_tier="free")  # the practitioner's own tier: 2.0%
     _horse(db)
     pid = _eligible_practice(db, monkeypatch)
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
     assert admin.put(f"/api/admin/billing/practices/{pid}/fee-tier",
                      json={"tier": "pro", "reason": "Group contract"}).status_code == 200
 
@@ -548,7 +549,7 @@ def test_practice_fee_tier_endpoint(monkeypatch):
     db = _DB()
     _seed_vet_account(db)
     pid = _eligible_practice(db, monkeypatch)
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
     url = f"/api/admin/billing/practices/{pid}/fee-tier"
 
     view = admin.get(url).json()

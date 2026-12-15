@@ -18,6 +18,7 @@ They also pin what a second identical request does, since a 500 invited one."""
 from __future__ import annotations
 
 import sys
+import uuid
 from pathlib import Path
 from typing import Dict
 
@@ -30,6 +31,8 @@ for p in (BACKEND, BACKEND / "tests"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
+from audit_test_support import fake_audit_store  # noqa: E402
+from core import audit  # noqa: E402
 from privileged_session_support import proven_verdict  # noqa: E402
 from test_onboarding_recovery_commands import run_db  # noqa: E402
 
@@ -106,7 +109,16 @@ def _setup(monkeypatch):
     async def record_denial_awaited(*args, **kwargs):
         audits.append("denied")
 
+    async def record_required(**kwargs):  # a fee assignment's rows: counted by its outcome, not by its intent
+        kwargs.pop("_db", None)
+        kwargs.pop("entry_id", None)
+        if not kwargs["action"].endswith(".intent"):
+            audits.append(kwargs["action"])
+        return audit.build_entry(**kwargs)
+
+    fake_audit_store(monkeypatch)
     monkeypatch.setattr("core.audit.record", record)
+    monkeypatch.setattr("core.audit.record_required", record_required)
     monkeypatch.setattr("core.audit.record_denial_awaited", record_denial_awaited)
     return audits, stripe
 
@@ -130,7 +142,11 @@ def _client(db):
     app.include_router(admin_billing_actions.build_router(db=db, get_current_user=current), prefix="/api")
     # A handler that raises after its write is answered 500 here, as in production, rather than raised into the test.
     transport = httpx.ASGITransport(app=app, raise_app_exceptions=False)
-    return httpx.AsyncClient(transport=transport, base_url="http://test")
+
+    async def keyed(request):  # each request here is an action of its own; the fee assignments need a key
+        request.headers["Idempotency-Key"] = f"w1734-{uuid.uuid4().hex}"
+
+    return httpx.AsyncClient(transport=transport, base_url="http://test", event_hooks={"request": [keyed]})
 
 
 def _keys(value):
@@ -227,10 +243,6 @@ def test_a_repeated_kyc_review_records_a_second_review_and_answers_200_for_each(
     both ledger rows."""
     method, path, body, ledger, audit_action = WRITES["KYC review"]
     audits, _stripe = _setup(monkeypatch)
-    # D-08a (G1c): the account detail read last is a fail-closed read; its access row must be
-    # acknowledged before the answer leaves, so it gets an in-memory acknowledging audit store.
-    from audit_test_support import fake_audit_store
-    fake_audit_store(monkeypatch)
 
     async def check(db):
         await _seed(db)

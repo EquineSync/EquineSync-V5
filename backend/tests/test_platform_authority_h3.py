@@ -21,6 +21,7 @@ import csv
 import importlib
 import re
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -307,7 +308,8 @@ async def _call(c, key: str, ids: Optional[Dict[str, str]] = None, body: Any = "
     method = key.split(" ", 1)[0]
     if body == "default":
         body = BODIES.get(key)
-    return await c.request(method, _path(key, ids), json=body)
+    # a key of its own for each call: the fee assignments need one (core/admin_action_claims.py); the rest ignore it
+    return await c.request(method, _path(key, ids), json=body, headers={"Idempotency-Key": f"h3-{uuid.uuid4().hex}"})
 
 
 def _detail(response):

@@ -1560,87 +1560,110 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _require_billing_read(user, "GET /api/admin/billing/providers/{user_id}/fee-tier")  # FF-42-R001 H1
         return _assignment_view(await _load_fee_tier_target(user_id))
 
-    async def _assign_fee_tier(target: Dict[str, Any], body: FeeTierBody, *, collection: str, target_id: str,
-                               ledger_ident: Dict[str, Any], user: Dict[str, Any], request: Request
-                               ) -> Dict[str, Any]:
+    _FEE_TERMS = ("tier", "assigned", "override_bps", "effective_bps", "updated_at", "updated_by", "reason")
+
+    async def _assign_fee_tier(body: FeeTierBody, *, collection: str, target_id: str, load,
+                               ledger_ident, user: Dict[str, Any], request: Request) -> Dict[str, Any]:
         """One assignment rule for an individual (users row) and, under
         KYC-3, a practice (provider_practices row): the same two fields,
         the same ledger and audit shape, with the practice id carried
-        where the provider user id would be."""
+        where the provider user id would be.
+
+        D-08a: a financial-configuration change, fail-closed, under a durable
+        identity (core/admin_action_claims.py). The terms replaced and the terms
+        put in force, rate included, are fixed when the action is planned: the
+        ledger row, the answer and every replay state those, whatever was
+        assigned since. The write lands only on the terms it was planned over,
+        so the ledger's previous terms are the ones it really replaced."""
         tier, override_bps = normalize_fee_tier_assignment(body.tier, body.override_bps)
+        rows = getattr(db, collection)
 
-        previous = _assignment_view(target)
-        if (target.get("provider_billing_tier") == tier
-                and target.get("provider_billing_fee_bps_override") == override_bps):
-            return {"ok": True, "noop": True, "previous": previous, "current": previous}
+        def terms(row: Dict[str, Any]) -> Dict[str, Any]:
+            view = _assignment_view(row)
+            return {k: view[k] for k in _FEE_TERMS}
 
-        now = _now_iso()
-        await getattr(db, collection).update_one(
-            {"id": target_id},
-            {"$set": {
+        async def prepare() -> Dict[str, Any]:
+            row = await load(target_id)
+            previous = _assignment_view(row)
+            if (row.get("provider_billing_tier") == tier
+                    and row.get("provider_billing_fee_bps_override") == override_bps):
+                raise claims.NoEffect({"ok": True, "noop": True, "previous": previous, "current": previous})
+            change = {
                 "provider_billing_tier": tier,
                 # Always written, so a non-enterprise assignment CLEARS a
                 # stale negotiated override rather than leaving it to win
                 # silently in effective_fee_bps.
                 "provider_billing_fee_bps_override": override_bps,
-                "provider_billing_tier_updated_at": now,
+                "provider_billing_tier_updated_at": _now_iso(),
                 "provider_billing_tier_updated_by": user.get("id"),
                 "provider_billing_tier_reason": body.reason,
-            }},
-        )
-        current = _assignment_view({
-            **target,
-            "provider_billing_tier": tier,
-            "provider_billing_fee_bps_override": override_bps,
-            "provider_billing_tier_updated_at": now,
-            "provider_billing_tier_updated_by": user.get("id"),
-            "provider_billing_tier_reason": body.reason,
-        })
+            }
+            ident, current = ledger_ident(row), terms({**row, **change})
+            return {
+                "intent": {
+                    "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
+                    "previous_override_bps": previous["override_bps"],
+                    "new_fee_tier": tier, "new_override_bps": override_bps,
+                    "effective_bps": current["effective_bps"], "reason": body.reason,
+                    **({"practice_id": ident["practice_id"]} if ident.get("practice_id") else {}),
+                },
+                "found": {k: row.get(k) for k in ("provider_billing_tier", "provider_billing_fee_bps_override",
+                                                  "provider_billing_tier_updated_at")},
+                "change": change, "ledger": ident, "previous": terms(row), "current": current,
+            }
 
-        entry = {
-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
-            "action": "fee_tier.assign",
-            "tier": "platform",
-            **ledger_ident,
-            "previous_fee_tier": previous["tier"] if previous["assigned"] else None,
-            "previous_override_bps": previous["override_bps"],
-            "new_fee_tier": tier,
-            "new_override_bps": override_bps,
-            "effective_bps": current["effective_bps"],
-            "reason": body.reason,
-            "performed_by": user.get("id"),
-            "performed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
-        await audit.record(
-            action="admin.billing.fee_tier.assign",
-            user=user,
-            request=request,
-            resource_type="provider_fee_tier",
-            resource_id=target_id,
-            outcome="success",
-            status_code=200,
-            metadata={
-                "previous_fee_tier": entry["previous_fee_tier"],
-                "new_fee_tier": tier,
-                "new_override_bps": override_bps,
-                "effective_bps": current["effective_bps"],
-                "reason": body.reason,
-                **({"practice_id": ledger_ident["practice_id"]} if ledger_ident.get("practice_id") else {}),
-            },
-        )
-        return {"ok": True, "previous": previous, "current": current, "action": entry}
+        async def effect(attempt) -> Optional[bool]:
+            return claims.matched(await rows.update_one(
+                {"id": target_id, **attempt.plan["found"], **attempt.absent()},
+                attempt.stamp({"$set": attempt.plan["change"]})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            # Only who the target is comes from the record as it stands now; a name is not stored on the claim.
+            who = _assignment_view(await rows.find_one({"id": target_id}, _TIER_PROJECTION) or {"id": target_id})
+            plan, intent = attempt.plan, attempt.plan["intent"]
+            return {
+                "ok": True, "previous": {**who, **plan["previous"]}, "current": {**who, **plan["current"]},
+                "action": {
+                    "id": attempt.entry_id("billing_action"),
+                    "action": "fee_tier.assign",
+                    "tier": "platform",
+                    **plan["ledger"],
+                    "previous_fee_tier": intent["previous_fee_tier"],
+                    "previous_override_bps": intent["previous_override_bps"],
+                    "new_fee_tier": intent["new_fee_tier"],
+                    "new_override_bps": intent["new_override_bps"],
+                    "effective_bps": intent["effective_bps"],
+                    "reason": intent["reason"],
+                    "performed_by": attempt.actor.get("id"),
+                    "performed_by_platform_role": attempt.actor.get("platform_role"),
+                    "audit_action_id": attempt.action_id,
+                    "created_at": plan["current"]["updated_at"],
+                },
+            }
+
+        async def complete(attempt) -> Dict[str, Any]:
+            answer = await receipt(attempt)
+            entry = answer["action"]
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            attempt.note(**attempt.plan["intent"], billing_action_id=entry["id"])
+            return answer
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.fee_tier.assign",
+            resource_type="provider_fee_tier", resource_id=target_id,
+            payload={"collection": collection, "target_id": target_id, **body.model_dump(mode="json")},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+            landed=lambda attempt: claims.landed_on(rows, {"id": target_id}, attempt))
 
     @router.put("/admin/billing/providers/{user_id}/fee-tier")
     async def assign_provider_fee_tier(user_id: str, body: FeeTierBody,
                                        request: Request, user=Depends(get_current_user)):
         _require_billing_action(user, "PUT /api/admin/billing/providers/{user_id}/fee-tier")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        target = await _load_fee_tier_target(user_id)
         return await _assign_fee_tier(
-            target, body, collection="users", target_id=user_id,
-            ledger_ident={"provider_user_id": user_id, "provider_role": target.get("role"), "practice_id": None},
+            body, collection="users", target_id=user_id, load=_load_fee_tier_target,
+            ledger_ident=lambda row: {"provider_user_id": user_id, "provider_role": row.get("role"),
+                                      "practice_id": None},
             user=user, request=request)
 
     # KYC-3 (§3.5): a practice carries its own fee tier, assigned through the
@@ -1676,10 +1699,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                        request: Request, user=Depends(get_current_user)):
         _require_billing_action(user, "PUT /api/admin/billing/practices/{practice_id}/fee-tier")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        target = await _load_practice_fee_tier_target(practice_id)
+        if not practices.practice_accounts_enabled():
+            raise HTTPException(404, "Not found")  # a replay too: no practice surface answers while the flag is off
         result = await _assign_fee_tier(
-            target, body, collection="provider_practices", target_id=practice_id,
-            ledger_ident={"provider_user_id": None, "provider_role": None, "practice_id": practice_id},
+            body, collection="provider_practices", target_id=practice_id, load=_load_practice_fee_tier_target,
+            ledger_ident=lambda _row: {"provider_user_id": None, "provider_role": None, "practice_id": practice_id},
             user=user, request=request)
         for key in ("previous", "current"):
             result[key] = {"practice_id": practice_id, "kind": "practice",
@@ -3156,81 +3180,111 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                        request: Request, user=Depends(get_current_user)):
         _require_billing_action(user, "PUT /api/admin/billing/barns/{barn_id}/platform-fee")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        barn = await _load_barn_for_fee(barn_id)
         assignment = barn_fee.normalize_barn_fee_policy_assignment(
             body.mode, body.bps, body.cap_cents, body.effective_from)
 
-        previous_view = _barn_fee_view(barn)
-        stored = barn.get(barn_fee.POLICY_FIELD) or {}
-        stored_mode = stored.get("mode") or barn_fee.MODE_DEFAULT
-        same_terms = (
-            stored_mode == assignment["mode"]
-            and (stored.get("bps") if stored else None) == assignment["bps"]
-            and (stored.get("cap_cents") if stored else None) == assignment["cap_cents"]
-        )
-        if same_terms and previous_view["effective"]["pending"] is None and body.effective_from is None:
-            return {"ok": True, "noop": True, "previous": previous_view, "current": previous_view}
+        # D-08a: a financial-configuration change, fail-closed, under a durable identity
+        # (core/admin_action_claims.py). The policy replaced, the new one and the terms each put in
+        # force (the platform default included) are fixed when the action is planned: the ledger row,
+        # the answer and every replay state those, and never read the configuration or the clock
+        # again. The write lands only on the policy it was planned over.
 
-        now = _now_iso()
-        new_policy = {
-            **assignment,
-            "reason": body.reason,
-            "set_at": now,
-            "set_by": user.get("id"),
-            "set_by_platform_role": user.get("platform_role"),
-        }
-        history_entry = {
-            "previous": stored or None,
-            "new": new_policy,
-            "changed_at": now,
-            "changed_by": user.get("id"),
-        }
-        await db.barns.update_one(
-            {"id": barn_id},
-            {"$set": {barn_fee.POLICY_FIELD: new_policy},
-             "$push": {barn_fee.HISTORY_FIELD: history_entry}},
-        )
-        current_view = _barn_fee_view({
-            **barn,
-            barn_fee.POLICY_FIELD: new_policy,
-            barn_fee.HISTORY_FIELD: list(barn.get(barn_fee.HISTORY_FIELD) or []) + [history_entry],
-        })
-
-        entry = {
-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
-            "action": "barn_platform_fee.assign",
-            "tier": "platform",
-            "barn_id": barn_id,
-            "previous_policy": stored or None,
-            "new_policy": new_policy,
-            "effective_bps": current_view["effective"]["bps"],
-            "effective_cap_cents": current_view["effective"]["cap_cents"],
-            "effective_mode": current_view["effective"]["mode"],
-            "scheduled": current_view["effective"]["pending"] is not None,
-            "reason": body.reason,
-            "performed_by": user.get("id"),
-            "performed_by_platform_role": user.get("platform_role"),
-            "created_at": now,
-        }
-        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
-        await audit.record(
-            action="admin.billing.barn_platform_fee.assign",
-            user=user,
-            request=request,
-            resource_type="barn_platform_fee",
-            resource_id=barn_id,
-            outcome="success",
-            status_code=200,
-            metadata={
-                "previous_mode": stored_mode if stored else None,
-                "new_mode": assignment["mode"],
-                "new_bps": assignment["bps"],
-                "new_cap_cents": assignment["cap_cents"],
-                "effective_from": assignment["effective_from"],
+        async def prepare() -> Dict[str, Any]:
+            barn = await _load_barn_for_fee(barn_id)
+            previous_view = _barn_fee_view(barn)
+            stored = barn.get(barn_fee.POLICY_FIELD) or {}
+            stored_mode = stored.get("mode") or barn_fee.MODE_DEFAULT
+            same_terms = (
+                stored_mode == assignment["mode"]
+                and (stored.get("bps") if stored else None) == assignment["bps"]
+                and (stored.get("cap_cents") if stored else None) == assignment["cap_cents"]
+            )
+            if same_terms and previous_view["effective"]["pending"] is None and body.effective_from is None:
+                raise claims.NoEffect({"ok": True, "noop": True, "previous": previous_view, "current": previous_view})
+            now = _now_iso()
+            new_policy = {
+                **assignment,
                 "reason": body.reason,
-            },
-        )
-        return {"ok": True, "previous": previous_view, "current": current_view, "action": entry}
+                "set_at": now,
+                "set_by": user.get("id"),
+                "set_by_platform_role": user.get("platform_role"),
+            }
+            return {
+                "intent": {
+                    "previous_mode": stored_mode if stored else None,
+                    "new_mode": assignment["mode"],
+                    "new_bps": assignment["bps"],
+                    "new_cap_cents": assignment["cap_cents"],
+                    "effective_from": assignment["effective_from"],
+                    "reason": body.reason,
+                },
+                "found": {k: stored.get(k) for k in ("mode", "bps", "cap_cents", "set_at")},
+                "stored": stored or None, "new_policy": new_policy,
+                "previous_effective": previous_view["effective"],
+                "effective": _barn_fee_view({barn_fee.POLICY_FIELD: new_policy})["effective"],
+            }
+
+        async def effect(attempt) -> Optional[bool]:
+            plan = attempt.plan
+            return claims.matched(await db.barns.update_one(
+                {"id": barn_id, **{f"{barn_fee.POLICY_FIELD}.{k}": v for k, v in plan["found"].items()},
+                 **attempt.absent()},
+                attempt.stamp({
+                    "$set": {barn_fee.POLICY_FIELD: plan["new_policy"]},
+                    "$push": {barn_fee.HISTORY_FIELD: {
+                        "previous": plan["stored"], "new": plan["new_policy"],
+                        "changed_at": plan["new_policy"]["set_at"], "changed_by": attempt.actor.get("id"),
+                        "action_id": attempt.action_id}}})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            plan = attempt.plan
+            barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "name": 1, barn_fee.HISTORY_FIELD: 1}) or {}
+            # The history only grows, so the list as this action left it ends at its own entry.
+            history = list(barn.get(barn_fee.HISTORY_FIELD) or [])
+            own = next((i for i, row in enumerate(history) if row.get("action_id") == attempt.action_id), len(history))
+
+            def view(stored, effective, rows) -> Dict[str, Any]:
+                return {"barn_id": barn_id, "barn_name": barn.get("name"), "stored": stored, "effective": effective,
+                        "preview": [barn_fee.fee_preview(amount, effective)
+                                    for amount in _BARN_FEE_PREVIEW_AMOUNTS_CENTS],
+                        "history": rows[-20:]}
+
+            return {
+                "ok": True,
+                "previous": view(plan["stored"], plan["previous_effective"], history[:own]),
+                "current": view(plan["new_policy"], plan["effective"], history[:own + 1]),
+                "action": {
+                    "id": attempt.entry_id("billing_action"),
+                    "action": "barn_platform_fee.assign",
+                    "tier": "platform",
+                    "barn_id": barn_id,
+                    "previous_policy": plan["stored"],
+                    "new_policy": plan["new_policy"],
+                    "effective_bps": plan["effective"]["bps"],
+                    "effective_cap_cents": plan["effective"]["cap_cents"],
+                    "effective_mode": plan["effective"]["mode"],
+                    "scheduled": plan["effective"]["pending"] is not None,
+                    "reason": plan["new_policy"]["reason"],
+                    "performed_by": attempt.actor.get("id"),
+                    "performed_by_platform_role": attempt.actor.get("platform_role"),
+                    "audit_action_id": attempt.action_id,
+                    "created_at": plan["new_policy"]["set_at"],
+                },
+            }
+
+        async def complete(attempt) -> Dict[str, Any]:
+            answer = await receipt(attempt)
+            entry = answer["action"]
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            attempt.note(**attempt.plan["intent"], billing_action_id=entry["id"])
+            return answer
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.barn_platform_fee.assign",
+            resource_type="barn_platform_fee", resource_id=barn_id,
+            payload={"barn_id": barn_id, **body.model_dump(mode="json")},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+            landed=lambda attempt: claims.landed_on(db.barns, {"id": barn_id}, attempt))
 
     def _comp_view(row: Dict[str, Any]) -> Dict[str, Any]:
         return {k: row.get(k) for k in ("id", "barn_id", "owner_user_id", "plan_tier_code", "status", "billing_provider",

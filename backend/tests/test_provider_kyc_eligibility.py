@@ -86,6 +86,8 @@ def _match_value(actual: Any, expected: Any) -> bool:
                 ok = actual != arg
             elif op == "$exists":
                 ok = (actual is not None) == bool(arg)
+            elif op == "$not" and set(arg) == {"$gte"}:  # a durable admin action's order; a missing field matches
+                ok = actual is None or not actual >= arg["$gte"]
             else:
                 raise NotImplementedError(op)
             if not ok:
@@ -271,6 +273,7 @@ def _capture_audit(monkeypatch) -> List[Dict[str, Any]]:
     async def record_required(**kwargs):
         captured.append(kwargs)
         kwargs.pop("_db", None)
+        kwargs.pop("entry_id", None)  # a durable admin action's fixed row id
         return audit_mod.build_entry(**kwargs)
 
     from audit_test_support import fake_audit_store
