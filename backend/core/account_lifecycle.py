@@ -1062,11 +1062,12 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
     {"kind": "removed", "title": "Removed when you delete", "items": [
         "Your name, email address, phone number and photo on your account, and your password: you can no longer "
         "sign in.",
-        "Your email address where it is a barn's contact email: the barn's contact email is left blank.",
+        "Your email address wherever a barn lists it as its contact email. That barn's contact email is left blank.",
         "Your rider health records, your tack list, your recurring orders and the report settings you saved.",
         "Your Gmail connection, if you connected one.",
         "If you are a provider, the record of how owners and barns brought you in.",
-        "If one of these steps fails, it is tried again automatically, and support finishes it if it keeps failing.",
+        "Once your account is deleted, any of these steps that failed is tried again automatically, and support "
+        "finishes it if it keeps failing.",
     ]},
     {"kind": "ended", "title": "Ended now, kept as history", "items": [
         "Horse sharing and leases, delegations, trainer access, trainer-client links and trainer-program billing "
@@ -1326,7 +1327,7 @@ async def anonymize_and_deactivate_user(
 
     # First, while the account still has its address: afterwards nothing says which barns gave it as their contact, so
     # no later pass could finish this. It is therefore not a _step: a failure here stops the deletion, and the person
-    # can try again.
+    # can try again. Not in the result either: a barn's manager reads that, and the barns can be other people's.
     named = _barns_naming_as_contact(user)
     if named:
         for name in _BARN_RECORDS:

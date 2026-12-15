@@ -6,9 +6,13 @@ as the screen sends it (POST /api/account/delete) over the real app and a real M
 import pytest
 
 from core import account_lifecycle as al
-from test_account_deletion_billing import _delete, _deleted, _owner
+from routes import account as account_routes
+from test_account_deletion_billing import _delete, _deleted, _owner, _plan, stripe  # noqa: F401  (a fixture)
 from test_care_editor_recovery import run_db
+from test_legal_hold_blocks_deletion import _barn as _staffed_barn
 from test_legal_hold_blocks_deletion import _lift, _place
+
+MEMBER = "member_21f@example.test"      # _staffed_barn's member, whom its manager may delete
 
 
 def _barn(db, barn_id, email, record="barns"):
@@ -27,7 +31,8 @@ def test_the_address_goes_from_every_barn_that_gives_it_and_no_other(client, iso
     email = user["email"]
     given = {"b_same": email, "b_capitals": email.upper(), "b_spaces": f" {email} "}
     others = {"b_longer": f"x{email}", "b_domain": f"{email}.au", "b_dot": email.replace(".com", "xcom"),
-              "b_two": f"{email}, office@example.com", "b_shared": "info@example.com", "b_none": ""}
+              "b_two": f"{email}, office@example.com", "b_shared": "info@example.com", "b_none": "", "b_null": None,
+              "b_number": 5, "b_object": {"email": email}}
     for barn_id, address in {**given, **others}.items():
         _barn(db, barn_id, address, record)
     assert _delete(client, headers).status_code == 200
@@ -79,6 +84,28 @@ def test_when_the_address_cannot_be_blanked_the_account_is_not_deleted_and_a_sec
     run_db(check)
 
 
+def test_a_plan_already_cancelled_is_said_when_the_address_could_not_be_blanked(
+        client, isolated_app_database, stripe, monkeypatch):     # noqa: F811
+    db = isolated_app_database
+    user, headers = _owner(client)
+    _plan(db, stripe, user)
+    _barn(db, "b_far", user["email"])
+    real, tries = al.anonymize_and_deactivate_user, []
+
+    async def first_write_fails(db_, *args, **kwargs):
+        tries.append(1)
+        return await real(_NoBarnWrites(db_, "barns") if len(tries) == 1 else db_, *args, **kwargs)
+    monkeypatch.setattr(account_routes, "anonymize_and_deactivate_user", first_write_fails)
+    r = _delete(client, headers)
+    assert r.status_code == 409 and r.json()["detail"] == {
+        "code": account_routes.REASON_DELETION_INCOMPLETE, "message": account_routes.DELETION_INCOMPLETE_MESSAGE,
+        "plans_cancelled": 1}
+    assert db.users.find_one({"id": user["id"]})["email"] == user["email"]
+    assert not _deleted(db, user) and _contact(db, "b_far") == user["email"]
+    assert _delete(client, headers).status_code == 200
+    assert _deleted(db, user) and _contact(db, "b_far") == "" and len(stripe.cancels) == 1
+
+
 @pytest.mark.parametrize("address", [None, "", "  "])
 def test_an_account_with_no_address_blanks_no_barn(address):
     async def check(db):
@@ -98,6 +125,8 @@ def test_a_hold_on_a_barn_that_gives_the_address_refuses_until_it_is_lifted(clie
     user, headers = _owner(client)
     _barn(db, "b_far", user["email"])
     hold = _place(db, **scope)
+    check = client.get("/api/account/deletion-check", headers=headers).json()
+    assert (check["decision"], check["reason_code"]) == ("block", al.REASON_DELETION_UNAVAILABLE)
     r = _delete(client, headers)
     assert r.status_code == 409 and r.json()["detail"]["code"] == al.REASON_DELETION_UNAVAILABLE, r.text
     assert not _deleted(db, user) and _contact(db, "b_far") == user["email"]
@@ -115,6 +144,54 @@ def test_a_hold_on_a_barn_that_gives_another_address_does_not_refuse(client, iso
     assert _deleted(db, user) and _contact(db, "b_far") == "info@example.com"
 
 
+@pytest.mark.parametrize("record", ["barns", "barn"])
+def test_the_barns_route_follows_the_hold_and_never_names_the_other_barn(client, isolated_app_database, record):
+    """The barn's manager reads the answer, and the person is the contact of a barn that is not theirs."""
+    db = isolated_app_database
+    headers = _staffed_barn(db)
+    _barn(db, "b_far", MEMBER, record)
+    _barn(db, "b_other", "info@example.com", record)
+    hold, _ = _place(db, barn_id="b_far"), _place(db, barn_id="b_other")
+    refused = client.post("/api/account/member_21f/delete", headers=headers, json={"confirm": True})
+    assert refused.status_code == 409 and _contact(db, "b_far", record) == MEMBER
+    assert refused.json()["detail"] == {"code": al.REASON_DELETION_UNAVAILABLE,
+                                        "message": account_routes.HELD_OTHER_MESSAGE}
+    _lift(db, hold)
+    done = client.post("/api/account/member_21f/delete", headers=headers, json={"confirm": True})
+    assert done.status_code == 200 and _contact(db, "b_far", record) == ""
+    log = client.get("/api/audit-logs", headers=headers, params={"limit": 200})
+    assert log.status_code == 200
+    audited = list(db.audit_log.find({"action": "account.deletion_completed"}, {"_id": 0}))
+    assert audited
+    for said in (done.text, log.text, str(audited)):
+        assert "b_far" not in said
+    assert not [key for key in {**done.json(), **audited[0]["metadata"]} if "contact" in key]
+
+
+def test_a_setup_form_opened_before_the_deletion_cannot_put_the_address_back(client, isolated_app_database):
+    """The form sends the whole profile, and a draft keeps the version it was started from."""
+    db = isolated_app_database
+    headers = _staffed_barn(db)
+    db.barns.update_one({"id": "barn_21f"}, {"$set": {"contact_email": MEMBER}})
+
+    def opened():
+        source = client.get("/api/onboarding/sources/barn", headers=headers).json()
+        return {"name": "New name", "contact_email": source["data"]["contact_email"]}, source["source_version"]
+
+    def save(data, base, request_id):
+        return client.post("/api/onboarding/commands/barn", headers=headers,
+                           json={"request_id": request_id, "base_version": base, "data": data})
+    form, base = opened()
+    assert form["contact_email"] == MEMBER
+    done = client.post("/api/account/member_21f/delete", headers=headers, json={"confirm": True})
+    assert done.status_code == 200, done.text
+    assert save(form, base, "before-deletion").status_code == 409
+    assert _contact(db, "barn_21f") == ""
+    assert save(*opened(), "after-deletion").status_code == 200
+    assert db.barns.find_one({"id": "barn_21f"})["name"] == "New name" and _contact(db, "barn_21f") == ""
+
+
 def test_the_preview_says_so():
     removed = next(s for s in al.DELETION_PREVIEW if s["kind"] == "removed")["items"]
-    assert "Your email address where it is a barn's contact email: the barn's contact email is left blank." in removed
+    assert removed[1] == ("Your email address wherever a barn lists it as its contact email. That barn's contact email "
+                          "is left blank.")
