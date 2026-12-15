@@ -1,8 +1,8 @@
-"""Recording a review of a payee's payout account changes nothing the payee or an admin reads about the account.
+"""Recording a review of a payee's payout account changes no status the payee or an admin reads.
 
-An older row can name a Stripe account and have no eligibility: null, or no field. It reads as onboarding only while it
-has none, so the review must leave it without one. On a real MongoDB through the assembled app, because a filter on a
-null field and one on a missing field do not match alike there.
+An older row can name a Stripe account and have no eligibility: null, or no field. Its payee reads "onboarding" only
+while it has none, so the review must leave it without one. On a real MongoDB through the assembled app: there, setting
+a field inside a null eligibility fails, and setting one inside a missing eligibility creates it.
 """
 from __future__ import annotations
 
