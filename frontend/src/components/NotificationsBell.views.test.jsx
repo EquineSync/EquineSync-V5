@@ -1,10 +1,10 @@
-import { installArenaNoticeRetry } from "../testSupport/arenaNoticeRetry";
 // FF-29-R001: All / Unread / Action needed. Unread is the read marker; Action
 // needed is each record's state in its own domain, read or not.
 import React from "react";
 import { screen, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { installArenaNoticeRetry } from "../testSupport/arenaNoticeRetry";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
 jest.mock("../lib/api", () => {

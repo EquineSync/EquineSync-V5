@@ -1,4 +1,3 @@
-import ArenaDecisionNotice from "../components/ArenaDecisionNotice";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import * as AlertDialog from "@radix-ui/react-alert-dialog";
 import { api, fmtTime, fmtDate, activeBarn } from "../lib/api";
@@ -9,6 +8,7 @@ import { useAuth } from "../context/AuthContext";
 import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
 import {useOperationalContext} from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
+import ArenaDecisionNotice from "./ArenaDecisionNotice";
 import { activateBarnContext, eligibleBarnContexts } from "./BarnSwitcher";
 import { DECISION_STATES, decisionStateForServiceRequest } from "../lib/trustWorkflow";
 
@@ -279,7 +279,7 @@ function NotificationsWorkspace() {
               <span className="sr-only" role="status" aria-live="polite" tabIndex={-1} ref={statusRef} data-testid="notifications-read-status">{readAnnouncement}</span>
             </div>
           </div>
-      {arenaDecision && <ArenaDecisionNotice key={arenaDecision.result.notice_operation_id + arenaDecision.action} adapter="service_decision_notice" {...arenaDecision} />}
+          {arenaDecision && <ArenaDecisionNotice key={arenaDecision.result.notice_operation_id + arenaDecision.action} adapter="service_decision_notice" {...arenaDecision} />}
           <div role="group" aria-label="Show notifications" className="flex gap-1 px-3 py-2 border-b border-equine-hairline">
             {VIEWS.map((v) => (
               <button key={v.id} type="button" aria-pressed={view === v.id} data-testid={`notifications-view-${v.id}`}

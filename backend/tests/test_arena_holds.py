@@ -193,3 +193,44 @@ def test_saved_decision_and_one_explicit_notice_retry(client, seeded, monkeypatc
     assert client.get(receipt, headers=admin).json()["notice_status"] == "unknown"
     assert client.post(receipt + "/retry", headers=admin).status_code == 409
     assert seeded.notifications.count_documents({"event_id": sr}) == 0
+
+
+def test_an_older_approval_whose_booking_was_not_written_is_finished_when_its_receipt_is_read(client, seeded, monkeypatch):
+    """An approval saved before the operation named its screen, whose arena booking was not yet written, is
+    finished by its receipt read, as it was before notices were added. Nothing else is approved."""
+    from fastapi import HTTPException
+    from core import arena_admission
+    from core.service_editor_commands import arena_reservation_data
+
+    admin = _h("ah_admin", "admin")
+    sr = client.post("/api/service-requests", headers=_h("ah_owner", "horse_owner"), json=REQUEST).json()["id"]
+    adapter, operation = "service_decision_portal", "arena-legacy-0001"
+    source = client.get("/api/editor-sources/" + adapter, params={"subject_id": BARN}, headers=admin)
+    command = {"request_id": operation, "base_version": source.json()["source_version"],
+               "context": {"subject_id": BARN, "source_version": "everyday-editor:v1"},
+               "data": {"target_id": sr}}
+    original = arena_admission.approve_request
+
+    async def outage(*args, **kwargs):
+        raise HTTPException(503, "Injected outage")
+
+    monkeypatch.setattr(arena_admission, "approve_request", outage)
+    assert client.post(f"/api/editor-commands/{adapter}/approve", headers=admin, json=command).status_code == 503
+    monkeypatch.setattr(arena_admission, "approve_request", original)
+    receipt = f"/api/editor-commands/{adapter}/approve/{operation}"
+    assert client.get(receipt, headers=admin).json()["state"] == "pending"
+    # What an older server left: the decision saved without the screen it came from, the booking not yet written.
+    row = seeded.service_requests.find_one({"id": sr}, {"_id": 0})
+    block = {"_id": "legacy-block", "id": "legacy-block", "barn_id": BARN, "data": arena_reservation_data(row)}
+    seeded.service_requests.update_one({"id": sr}, {"$set": {
+        "status": "approved", "approved_by_user_id": "ah_admin",
+        "recovery_decision": {"request_id": operation, "actor_id": "ah_admin"},
+        "arena_projection": {"state": "pending", "block": block}}})
+    read = client.get(receipt, headers=admin)
+    assert read.status_code == 200, read.text
+    assert read.json()["state"] == "completed" and read.json()["result"]["status"] == "approved"
+    assert [b["id"] for b in seeded.arena_schedule_blocks.find({"data.source_request_id": sr})] == ["legacy-block"]
+    assert seeded.service_requests.find_one({"id": sr})["arena_projection"]["state"] == "complete"
+    # The same receipt read as the other screen, or as a decline, finds no decision.
+    other = client.get(receipt.replace("/approve/", "/decline/"), headers=admin).json()
+    assert other.get("state") != "completed"

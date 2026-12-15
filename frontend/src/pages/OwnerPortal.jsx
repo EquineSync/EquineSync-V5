@@ -1,9 +1,9 @@
-import ArenaDecisionNotice from "../components/ArenaDecisionNotice";
 import React, { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { api, fmtDate, activeBarn } from "../lib/api";
 import { isMergedHorse, withMergedHorses } from "../lib/ownerNeeded";
 import HorseIdentityEdit from "../components/HorseIdentityEdit";
+import ArenaDecisionNotice from "../components/ArenaDecisionNotice";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Logo } from "../components/Logo";
 import CuratedTimeline from "../components/CuratedTimeline";

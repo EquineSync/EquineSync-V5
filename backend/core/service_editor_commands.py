@@ -177,10 +177,12 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
                     if not row:return None
                     status = row["status"]
                     if action == "approve" and row.get("type") == "arena_use":
-                        if (row.get("arena_projection") or {}).get("state") == "review_required":
-                            status = "reservation_review_required"
-                        elif status != "approved" or not await db.arena_schedule_blocks.find_one(
-                                barn_filter(user, {"data.source_request_id": row["id"]}), {"_id": 1}):
+                        # An older approval may have saved its decision before its booking was written:
+                        # finish that exact booking, or return it to review, never a new approval.
+                        from core.permissions import require
+                        require(user, "service_request:approve")
+                        status = await repair_arena_projection(db, user, row)
+                        if status is None:
                             return None
                     elif status != ("approved" if action == "approve" else "declined"):
                         return None

@@ -1,10 +1,10 @@
-import { installArenaNoticeRetry } from "../testSupport/arenaNoticeRetry";
 // G1 A14 (V5F-068): an owner's arena request goes to /service-requests, structured,
 // and their own arena requests show in the list beside care-ledger requests.
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { installArenaNoticeRetry } from "../testSupport/arenaNoticeRetry";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s, track: jest.fn(), activeBarn:{get:()=>"barn"} }));
