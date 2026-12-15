@@ -180,7 +180,9 @@ test("an action whose outcome could not be saved is still saved as held", async 
   write.mockRejectedValueOnce(new Error("quota"));
   await act(async () => { await expect(controls.preserve(settled)).rejects.toThrow("quota"); });
   await again();
-  expect(write.mock.calls.map(([value]) => value.pendingCreate)).toEqual([null, HELD]);
+  await act(async () => { await controls.preserve({ ...settled, pendingCreate: HELD }); });   // the editor keeps it held
+  await again();
+  expect(write.mock.calls.map(([value]) => value.pendingCreate)).toEqual([null, HELD, HELD, HELD]);
 });
 
 test("an action that is held again after its outcome was saved is saved as held", async () => {
