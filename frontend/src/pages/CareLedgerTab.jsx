@@ -516,11 +516,16 @@ export default function CareLedgerTab({ horseId }) {
     return () => { cancelled = true; };
   }, [horseId,read]);
 
-  // FF-09-R009 / FF-08-R009: a link to this horse's care plan or care history lands on it once the ledger is shown.
-  const ledgerShown = !!data;
+  // FF-09-R009 / FF-08-R009: a link to this horse's care plan or care history lands on it the first time the ledger is
+  // shown. The sections are hidden until `loading` ends, and React may draw between the data arriving and that. A later
+  // reload shows "Loading" again and must not move the reader.
+  const ledgerShown = !!data && !loading;
+  const landed = useRef(false);
   useEffect(() => {
+    if (!ledgerShown || landed.current) return;
+    landed.current = true;
     const hash = window.location.hash;
-    if (ledgerShown && (hash === "#care-plan" || hash === "#care-history")) {
+    if (hash === "#care-plan" || hash === "#care-history") {
       document.getElementById(hash.slice(1))?.scrollIntoView?.({ block: "start" });
     }
   }, [ledgerShown]);
@@ -737,7 +742,7 @@ export default function CareLedgerTab({ horseId }) {
 
       {/* G1 WS-E (ES-FEAT-CARE-016): reasoned care-plan changes with the prior values kept */}
       {STAFF_ROLES.has(role) && !isOwner ? (
-        <CarePlanChangesPanel horseId={horseId} canEdit={canEdit} className="mt-6" />
+        <CarePlanChangesPanel horseId={horseId} canEdit={canEdit} planOnly={planOnly} className="mt-6" />
       ) : null}
 
       {/* Owner transparency T3: notes kept from the owner live outside care notes; the server decides who reads them */}

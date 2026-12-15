@@ -4,7 +4,8 @@ import {
   ArrowRight, Baby, Building2, HeartHandshake, HelpCircle, Hammer, Search, ShieldCheck, Sparkles,
   Stethoscope, UserRound, Users,
 } from "lucide-react";
-import { Logo } from "../components/Logo";
+import { AccountShell } from "../components/AccountShell";
+import { BUTTON_PRIMARY } from "../lib/siteButtons";
 import { ENROLLMENT_PATHS, LEASEE_INVITE_RULE, LIMITED_INDIVIDUAL_OWNER_TRIAL } from "../lib/enrollmentPaths";
 
 // FD-2026-09-09-30 — the public selector lists the founder's thirteen
@@ -33,23 +34,16 @@ export default function Enrollment() {
   const highlighted = params.get("path") || params.get("profile_type") || params.get("role");
 
   return (
-    <div className="min-h-screen w-full bg-equine-navyDeep text-white font-sans" data-testid="enrollment-page">
-      <header className="px-6 md:px-12 py-6 max-w-6xl mx-auto flex items-center justify-between">
-        <Logo onNavy />
-        <Link to="/login" className="text-[12px] tracking-wide text-white/60 hover:text-white" data-testid="enrollment-signin">
-          Sign in
-        </Link>
-      </header>
-
-      <main className="max-w-6xl mx-auto px-6 md:px-12 pb-20">
+    <AccountShell testId="enrollment-page" link={{ to: "/login", label: "Sign in", testId: "enrollment-signin" }}>
+      <main className="w-full max-w-6xl mx-auto px-6 md:px-12 pb-20">
         <section className="pt-8 md:pt-14 pb-8">
-          <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium mb-4">
+          <div className="text-[14px] font-semibold mb-4">
             Join <span className="normal-case">EquineSync</span>
           </div>
-          <h1 className="font-display text-4xl md:text-6xl font-medium leading-[1.05] text-white max-w-3xl">
+          <h1 className="es-hero text-4xl md:text-5xl leading-[1.1] max-w-3xl">
             Choose the profile type that matches how you care for horses.
           </h1>
-          <p className="mt-5 text-white/65 text-[15px] leading-relaxed max-w-2xl">
+          <p className="mt-5 text-[17px] leading-relaxed max-w-2xl">
             Start with the type that fits you. EquineSync will guide the right account setup
             and workspace access from there.
           </p>
@@ -63,35 +57,35 @@ export default function Enrollment() {
               <Link
                 key={path.id}
                 to={path.signupPath}
-                className={`group rounded-2xl border p-5 md:p-6 bg-equine-navy/55 hover:bg-equine-navy transition-all ${
-                  selected ? "border-brand-lilac/70" : "border-white/10 hover:border-brand-lilac/45"
+                className={`group rounded-2xl border p-5 md:p-6 bg-white transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-charcoal ${
+                  selected ? "border-equine-charcoal" : "border-equine-lilac/60 hover:border-equine-charcoal"
                 }`}
                 data-testid={`enrollment-path-${path.id}`}
                 data-profile-type-order={index + 1}
               >
                 <div className="flex items-start gap-4">
-                  <div className="w-11 h-11 rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 flex items-center justify-center flex-shrink-0">
-                    <Icon className="w-5 h-5 text-brand-lilac" strokeWidth={1.7} />
+                  <div className="w-11 h-11 rounded-xl border border-equine-lilac bg-equine-lilacMist flex items-center justify-center flex-shrink-0">
+                    <Icon className="w-5 h-5 text-equine-charcoal" strokeWidth={1.7} />
                   </div>
                   <div className="min-w-0">
-                    <div className="font-display text-2xl text-white group-hover:text-brand-lilac transition-colors">
+                    <div className="font-display text-2xl text-equine-ink">
                       {path.label}
                     </div>
-                    <div className="mt-1 text-[12px] tracking-wide text-white/45">
+                    <div className="mt-1 text-[14px] text-equine-inkMuted">
                       {path.audience}
                     </div>
                   </div>
                 </div>
-                <p className="mt-5 text-[13.5px] text-white/65 leading-relaxed">{path.summary}</p>
+                <p className="mt-5 text-[14px] text-equine-inkMuted leading-relaxed">{path.summary}</p>
                 <div className="mt-5">
-                  <div className="text-[10.5px] tracking-[0.24em] uppercase text-brand-lilac/85 mb-2">
+                  <div className="text-[14px] font-semibold text-equine-ink mb-2">
                     Setup details
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {path.criticalData.map((item) => (
                       <span
                         key={item}
-                        className="rounded-full border border-white/10 bg-white/5 px-3 py-1 text-[11.5px] text-white/65"
+                        className="rounded-full border border-equine-lilac/60 bg-equine-black px-3 py-1 text-[14px] text-equine-inkMuted"
                       >
                         {item}
                       </span>
@@ -99,10 +93,10 @@ export default function Enrollment() {
                   </div>
                 </div>
                 <div className="mt-6 flex items-center justify-between gap-3">
-                  <span className="text-[12px] leading-relaxed text-white/45 max-w-md">
+                  <span className="text-[14px] leading-relaxed text-equine-inkMuted max-w-md">
                     {path.availabilityNote}
                   </span>
-                  <span className="inline-flex items-center gap-2 text-[13px] text-brand-lilac">
+                  <span className="inline-flex items-center gap-2 text-[15px] font-semibold text-equine-ink">
                     Continue <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" />
                   </span>
                 </div>
@@ -112,18 +106,18 @@ export default function Enrollment() {
         </section>
 
         <section
-          className="mt-6 rounded-2xl border border-white/10 bg-equine-navy/40 p-5 md:p-6"
+          className="mt-6 rounded-2xl border border-equine-lilac/60 bg-white p-5 md:p-6"
           data-testid="assisted-trial-guidance"
         >
           <div className="flex items-start gap-4">
-            <div className="w-11 h-11 rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 flex items-center justify-center flex-shrink-0">
-              <ShieldCheck className="w-5 h-5 text-brand-lilac" strokeWidth={1.7} />
+            <div className="w-11 h-11 rounded-xl border border-equine-lilac bg-equine-lilacMist flex items-center justify-center flex-shrink-0">
+              <ShieldCheck className="w-5 h-5 text-equine-charcoal" strokeWidth={1.7} />
             </div>
             <div className="min-w-0 flex-1">
-              <div className="font-display text-2xl text-white">
+              <div className="font-display text-2xl text-equine-ink">
                 Barn staff without an invite?
               </div>
-              <p className="mt-2 text-[13.5px] text-white/65 leading-relaxed max-w-3xl">
+              <p className="mt-2 text-[14px] text-equine-inkMuted leading-relaxed max-w-3xl">
                 Staff accounts remain invitation-based; they normally come from a trainer, barn manager, or barn owner.
                 Riders over 18 and parents or guardians have their own profile types above.
                 Without an invite, staff can start a limited seven-day individual-owner trial by providing
@@ -132,12 +126,12 @@ export default function Enrollment() {
               <div className="mt-4 flex flex-wrap items-center gap-3">
                 <Link
                   to={LIMITED_INDIVIDUAL_OWNER_TRIAL.signupPath}
-                  className="inline-flex items-center gap-2 rounded-full bg-white text-brand-graphite hover:bg-brand-lilac transition-colors px-5 py-2.5 text-[13px] tracking-wide font-medium"
+                  className={`${BUTTON_PRIMARY} px-5 py-2.5 text-[15px]`}
                   data-testid="limited-owner-trial-link"
                 >
                   Start limited trial <ArrowRight className="w-4 h-4" />
                 </Link>
-                <span className="text-[12px] text-white/45">
+                <span className="text-[14px] text-equine-inkMuted">
                   Limited access only; invite-based role access remains separate.
                 </span>
               </div>
@@ -146,17 +140,17 @@ export default function Enrollment() {
         </section>
 
         <section
-          className="mt-4 rounded-2xl border border-white/10 bg-equine-navy/35 p-5 md:p-6"
+          className="mt-4 rounded-2xl border border-equine-lilac/60 bg-white p-5 md:p-6"
           data-testid="leasee-invite-guidance"
         >
-          <div className="text-[10.5px] tracking-[0.24em] uppercase text-brand-lilac/85 mb-2">
+          <div className="text-[14px] font-semibold text-equine-ink mb-2">
             Leasee access
           </div>
-          <p className="text-[13.5px] text-white/65 leading-relaxed">
+          <p className="text-[14px] text-equine-inkMuted leading-relaxed">
             {LEASEE_INVITE_RULE.summary} {LEASEE_INVITE_RULE.availabilityNote} Leasee access is not opened as a public enrollment path.
           </p>
         </section>
       </main>
-    </div>
+    </AccountShell>
   );
 }

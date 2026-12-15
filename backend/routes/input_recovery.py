@@ -28,6 +28,17 @@ class OpenRecovery(BaseModel):
         return self
 
 
+class HeldSave(BaseModel):
+    """#1888, the lead's ruling on 4015cd75 (item 2): the held-save exit, asked by the care-plan form's own context (the
+    one it opens its draft in), and whether to clear the held save."""
+    model_config = ConfigDict(extra="forbid")
+    adapter: str = Field(..., min_length=1, max_length=60)
+    subject_id: Optional[str] = Field(None, max_length=200)
+    record_id: Optional[str] = Field(None, max_length=200)
+    source_version: Optional[str] = Field(None, max_length=200)
+    clear: bool = Field(False, strict=True)
+
+
 class SaveRecovery(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_revision: int = Field(..., ge=0, le=2**53 - 2, strict=True)
@@ -64,9 +75,13 @@ def build_router(*, db, get_current_user):
 
     async def _only_a_transfer_draft(user, adapter) -> None:
         """FF-07-R007: the gate lets these through on a read-only barn for the transfer editor's drafts, and nothing else."""
-        from core.tenancy import READ_ONLY_DETAIL, read_only_for
-        if adapter != TRANSFER_EDITOR and await read_only_for(db, user):
-            raise HTTPException(403, READ_ONLY_DETAIL)
+        from core.tenancy import OPEN_DRAFT_ADAPTERS, read_only_refusal
+        # Dunning's refusal, or a workspace read-only after its free period ended (slice 1b). The drafts the payment
+        # gate keeps open to an account it refuses are not narrowed for a free period: no more than when it is locked.
+        refusal = None if adapter == TRANSFER_EDITOR else await read_only_refusal(
+            db, user, free_period=adapter not in OPEN_DRAFT_ADAPTERS)
+        if refusal is not None:
+            raise refusal
 
     async def _adapter_of(draft_id: str, user) -> Optional[str]:
         row = await db[RECOVERY_COLLECTION].find_one({"draft_id": draft_id, "user_id": user.get("id")}, {"_id": 0, "adapter": 1})
@@ -84,6 +99,17 @@ def build_router(*, db, get_current_user):
     async def open_recovery(body: OpenRecovery, response: Response, user=Depends(get_current_user)):
         await _only_a_transfer_draft(user, body.adapter)
         return await respond(response, store.open(user, body.model_dump(mode="json")))
+
+    @router.post("/held-save")
+    async def held_save(body: HeldSave, response: Response, user=Depends(get_current_user)):
+        """#1888, the lead's ruling on 4015cd75 (item 2): what is known of a held care-plan save that tells the owner
+        (saved, not saved or not confirmed; the ruling on 6c169ce1), for someone who may no longer tell the owner, and,
+        with ``clear``, clearing it (core/input_recovery.held_save)."""
+        # A read-only barn refuses this before it runs (it is not in core/tenancy.ALLOWED_WHILE_READ_ONLY); checked
+        # here as well, as for a discard, so listing it there later would still clear nothing on a read-only barn.
+        await _only_a_transfer_draft(user, body.adapter)
+        context = body.model_dump(mode="json", exclude={"clear"})
+        return await respond(response, store.held_save(user, context, clear=body.clear))
 
     @router.get("")
     async def discover_recovery(response: Response, adapter: str = Query(...), after: Optional[UUID] = Query(None), subject_id: Optional[str] = Query(None, min_length=1, max_length=256), device_check: bool = Query(False), user=Depends(get_current_user)):

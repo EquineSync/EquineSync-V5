@@ -326,9 +326,16 @@ async def user_safe_with_context(db, user: dict) -> dict:
     # must not stop a sign-in, and the server gate still refuses.
     from core import paywall_gate
     try:
-        safe["payment_required"] = await paywall_gate.payment_required(db, user)
-        # Which refusal it is, for the Subscription page's words: the barn they stand in needs a barn plan.
-        safe["barn_plan_required"] = safe["payment_required"] and await paywall_gate.barn_payment_required(db, user)
+        # Slice 1b: read-only after a free period that ended unpaid (payment_required is then false, so the app does
+        # not send them to billing); the app shows why it cannot save. Present only then: with FINANCE_FEATURES
+        # lacking free_period this is payment_required alone, and this answer is today's.
+        required, read_only = await paywall_gate.payment_required_and_free_period_read_only(db, user)
+        safe["payment_required"] = required
+        # Which refusal it is, for the Subscription page's words: the barn they stand in needs a barn plan. A barn
+        # read-only after its free period needs one just the same (slice 1b; with the switch off, as today).
+        safe["barn_plan_required"] = (required or read_only) and await paywall_gate.barn_payment_required(db, user)
+        if read_only:
+            safe["free_period_read_only"] = True
     except Exception:
         logger.exception("auth/me: payment_required read failed for user %s; reported false", user.get("id"))
         safe["payment_required"] = False
@@ -814,12 +821,12 @@ def build_router(db) -> APIRouter:
                 extra = welcome_trial_line(user, chosen_tier, tier_label,
                                            local_trial=bool(trial_expires_at), modern=is_modern_stripe_plan)
             html = f"""
-            <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>
-              <div style='font-family: Cormorant Garamond, serif; font-size: 32px; margin-bottom: 8px;'>Welcome to EquineSync.</div>
+            <div style='font-family: "Source Sans 3", "Segoe UI", Arial, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>
+              <div style='font-family: Libre Bodoni, Didot, Georgia, serif; font-size: 32px; margin-bottom: 8px;'>Welcome to EquineSync.</div>
               <p style='line-height: 1.6;'>Hi {user['full_name']},</p>
               <p style='line-height: 1.6;'>You're in as a <strong>{role_label}</strong>. {extra}</p>
               <p style='line-height: 1.6;'>Pop back into your dashboard whenever you're ready — your profile, network, and tools are waiting.</p>
-              <p style='line-height: 1.6; color: #6b6f7d; font-size: 13px; margin-top: 32px;'>Every horse. Every task. In sync.</p>
+              <p style='line-height: 1.6; color: #6b6f7d; font-size: 13px; margin-top: 32px;'>Every Horse. Every Task. In Sync.</p>
             </div>
             """
             await _send_mail(

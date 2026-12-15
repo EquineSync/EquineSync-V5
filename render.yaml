@@ -15,10 +15,14 @@ services:
         value: development
       - key: APP_VERSION
         value: gate-d-app-development-1e597fad
-      # Gate D has no verified paired web frontend. To enable recovery mail, verify the
-      # deployed HTTPS web bundle calls this API and allows both recovery routes, then
-      # set RECOVERY_FRONTEND_ORIGIN to its origin and RECOVERY_FRONTEND_SERVICE_ID to
-      # this service's Render ID. Also allow the verified origin in CORS_ORIGINS.
+      # Recovery mail (password reset, email verification) is withheld unless this service
+      # has a paired web frontend. core/config.py (_RECOVERY_FRONTENDS) pairs Gate D with
+      # the main-branch web build. The pair counts only when the service names that
+      # build's bare HTTPS origin: as APP_BASE_URL (or PUBLIC_APP_URL), or as
+      # RECOVERY_FRONTEND_ORIGIN together with RECOVERY_FRONTEND_SERVICE_ID set to this
+      # service's Render ID. This file sets none of them, and a deploy applies nothing
+      # from it: set them on the service, allow the origin in CORS_ORIGINS, then read
+      # dependencies.recovery_mail_paired in GET /api/health/ready.
       - key: PUBLIC_FRONTEND_URL
         value: https://www.equine-sync.com
       - key: FRONTEND_URL

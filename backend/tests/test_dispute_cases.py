@@ -242,6 +242,27 @@ def test_a_draft_is_the_payers_own_until_submitted(client, isolated_app_database
     assert step(client, OWNER, case["id"], "submit").status_code == 409
 
 
+def test_a_draft_withdrawn_before_it_was_sent_is_never_shown_to_the_provider(client, isolated_app_database, enabled):
+    visit_seed(seed(isolated_app_database))
+    mine = []
+    for case in (open_case(client, draft=True), complaint(client, draft=True)):
+        assert case.status_code == 201, case.text
+        cid = case.json()["id"]
+        assert step(client, OWNER, cid, "withdraw").json()["status"] == "withdrawn"
+        assert client.get(f"/api/disputes/{cid}", headers=h(VET)).status_code == 404
+        assert step(client, VET, cid, "evidence", {"note": "x"}).status_code == 404
+        assert client.get(f"/api/disputes/{cid}", headers=h(OWNER)).status_code == 200      # its author keeps it
+        mine.append(cid)
+    assert client.get("/api/disputes", headers=h(VET)).json()["items"] == []
+    assert sorted(c["id"] for c in client.get("/api/disputes", headers=h(OWNER)).json()["items"]) == sorted(mine)
+    # One that was sent before it was withdrawn stays in the provider's list, whether it began as a draft or not.
+    sent = [complaint(client).json()["id"], complaint(client, draft=True).json()["id"]]
+    assert step(client, OWNER, sent[1], "submit").status_code == 200
+    for cid in sent:
+        assert step(client, OWNER, cid, "withdraw").status_code == 200
+    assert sorted(c["id"] for c in client.get("/api/disputes", headers=h(VET)).json()["items"]) == sorted(sent)
+
+
 def test_a_withdrawn_case_is_closed_to_every_step(client, isolated_app_database, enabled):
     seed(isolated_app_database)
     cid = open_case(client).json()["id"]
@@ -1245,3 +1266,207 @@ def test_a_repeat_that_loses_the_race_to_its_own_first_copy_answers_the_case(cli
     assert [x["text"] for x in r.json()["responses"]] == ["The vaccine was given on the day", "One dose only"]
     assert len(db.dispute_cases.find_one({"id": cid})["responses"]) == 2
     assert db.audit_log.count_documents({"action": "dispute_case.response"}) == audits
+
+
+# The same fences on a complaint's remedies (FF-46-R010): an offer sent again after a lost answer adds one remedy, and
+# a record of one adds one record. The client's answers name the record they read, so one sent from an old page is not
+# taken for a newer one.
+
+def accepted_remedy(client, db, **offer):
+    cid = open_case(client, kind="service_complaint", lines=[]).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    body = {"kind": "financial_correction", "detail": "Credit", "method": "credit", "amount": 10, **offer}
+    rid = remedy(client, cid, **body).json()["remedies"][0]["id"]
+    assert decide_r(client, cid, rid).status_code == 200
+    return cid, rid
+
+
+def test_a_repeated_remedy_offer_adds_one_remedy_and_one_audit_row(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    visit_seed(db)
+    cid = complaint(client).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    first = remedy(client, cid, kind="apology", detail="I am sorry", request_id="rm-1")
+    again = remedy(client, cid, kind="apology", detail="I am sorry", request_id="rm-1")
+    assert first.status_code == again.status_code == 200
+    assert again.json()["version"] == first.json()["version"] and len(again.json()["remedies"]) == 1
+    assert "_replayed" not in again.json()
+    assert db.audit_log.count_documents({"action": "dispute_case.remedy_offered"}) == 1
+    other = remedy(client, cid, kind="apology", detail="I am sorry", request_id="rm-2")
+    assert len(other.json()["remedies"]) == 2                 # another request id is another offer
+    for held in (3, 4):                                       # without an id, as before: every send adds one
+        plain = remedy(client, cid, kind="apology", detail="No id")
+        assert plain.status_code == 200 and len(plain.json()["remedies"]) == held
+
+
+def test_a_repeated_offer_answers_the_case_after_it_was_decided_and_closed(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    visit_seed(db)
+    cid = complaint(client).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    rid = remedy(client, cid, kind="apology", detail="I am sorry", request_id="rm-1").json()["remedies"][0]["id"]
+    decide_r(client, cid, rid)
+    closed = step(client, OWNER, cid, "close").json()
+    again = remedy(client, cid, kind="apology", detail="I am sorry", request_id="rm-1")
+    assert again.status_code == 200 and again.json()["status"] == "resolved"
+    assert [r["state"] for r in again.json()["remedies"]] == ["done"]
+    assert db.dispute_cases.find_one({"id": cid})["version"] == closed["version"]
+    assert remedy(client, cid, kind="apology", detail="New", request_id="rm-2").status_code == 409
+
+
+def test_a_repeated_offer_is_answered_even_when_the_invoice_was_voided_since(client, isolated_app_database, enabled):
+    # The invoice is checked before the write, so a repeat has to be known before that check: the first copy landed.
+    db = seed(isolated_app_database)
+    cid = open_case(client, kind="service_complaint", lines=[]).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    money = {"kind": "financial_correction", "detail": "Credit", "method": "credit", "amount": 20}
+    assert remedy(client, cid, **money, request_id="rm-1").status_code == 200
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "void"}})
+    again = remedy(client, cid, **money, request_id="rm-1")
+    assert again.status_code == 200 and len(again.json()["remedies"]) == 1
+    assert remedy(client, cid, **money, request_id="rm-2").status_code == 409
+    # The repeat is still answered only to the provider whose offer it was.
+    assert client.post(f"/api/disputes/{cid}/remedies", headers=h(OWNER),
+                       json={**money, "request_id": "rm-1"}).status_code == 403
+    assert client.post(f"/api/disputes/{cid}/remedies", headers=h(OTHER_VET),
+                       json={**money, "request_id": "rm-1"}).status_code in (403, 404)
+
+
+@pytest.mark.parametrize("sent", ["offer", "record"])
+def test_a_remedy_send_that_loses_the_race_to_its_own_first_copy_answers_the_case(
+        client, isolated_app_database, enabled, monkeypatch, sent):
+    # An offer and a record read the case themselves before _act reads it. The first copy is written after that second
+    # read, so neither check before the write can see it: the version-fenced write misses, and the next read answers.
+    from core import dispute_cases as dc
+    db = seed(isolated_app_database)
+    cid, rid = accepted_remedy(client, db)
+    if sent == "offer":
+        path, body = "remedies", {"kind": "apology", "detail": "Sorry", "request_id": "race-1"}
+        copy = {"$push": {"remedies": {"id": "rmd_first", "kind": "apology", "detail": "Sorry", "state": "offered",
+                                       "offered_by": VET, "offered_at": "x", "request_id": "race-1"}}}
+    else:
+        path, body = f"remedies/{rid}/fulfil", {"note": "Credit applied", "request_id": "race-1"}
+        copy = {"$set": {"remedies.0.state": "awaiting_confirmation", "remedies.0.fulfilled_at": "x",
+                         "remedies.0.note": "Credit applied", "remedies.0.fulfil_request_id": "race-1"}}
+    actions = {"$in": ["dispute_case.remedy_offered", "dispute_case.remedy_fulfilled"]}
+    audits = db.audit_log.count_documents({"action": actions})
+    real_get, reads = dc.get, []
+
+    async def first_copy_lands(dbx, user, case_id):
+        row = await real_get(dbx, user, case_id)
+        reads.append(case_id)
+        if len(reads) == 2:
+            db.dispute_cases.update_one({"id": case_id}, {**copy, "$inc": {"version": 1}})
+        return row
+    monkeypatch.setattr(dc, "get", first_copy_lands)
+    r = client.post(f"/api/disputes/{cid}/{path}", headers=h(VET), json=body)
+    assert r.status_code == 200, r.text
+    assert reads == [cid, cid] and "_replayed" not in r.json()
+    held = db.dispute_cases.find_one({"id": cid})
+    assert held["version"] == r.json()["version"]
+    assert len(held["remedies"]) == (2 if sent == "offer" else 1)
+    assert held["remedies"][-1]["state"] == ("offered" if sent == "offer" else "awaiting_confirmation")
+    assert db.audit_log.count_documents({"action": actions}) == audits
+
+
+def test_an_answer_about_a_remedy_names_the_record_it_read(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid, rid = accepted_remedy(client, db)
+    fulfil = f"/api/disputes/{cid}/remedies/{rid}/fulfil"
+    confirm = f"/api/disputes/{cid}/remedies/{rid}/confirm"
+    read = client.post(fulfil, headers=h(VET), json={"note": "Credit on the next invoice"}).json()["remedies"][0]
+    client.post(confirm, headers=h(OWNER), json={"confirmed": False, "reason": "No credit shows"})
+    newer = client.post(fulfil, headers=h(VET), json={"note": "Credit of $10 applied today"}).json()
+    for answer, undone in (({"confirmed": True}, "confirmed"),
+                           ({"confirmed": False, "reason": "No credit shows"}, "recorded")):
+        refused = client.post(confirm, headers=h(OWNER), json={**answer, "fulfilled_at": read["fulfilled_at"]})
+        assert refused.status_code == 409 and refused.json()["detail"] == \
+            f"A newer record of this remedy replaced the one you read; nothing was {undone}."
+    held = db.dispute_cases.find_one({"id": cid})
+    assert held["version"] == newer["version"] and held["remedies"][0]["state"] == "awaiting_confirmation"
+    named = client.post(confirm, headers=h(OWNER), json={
+        "confirmed": True, "fulfilled_at": newer["remedies"][0]["fulfilled_at"]})
+    assert named.status_code == 200 and named.json()["remedies"][0]["state"] == "fulfilled"
+
+
+def test_a_release_names_the_record_it_read_and_one_made_since_is_not_released(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid, rid = accepted_remedy(client, db)
+    fulfil = f"/api/disputes/{cid}/remedies/{rid}/fulfil"
+    changed = "The provider recorded this remedy as done since you read it; nothing was released."
+
+    def release(**named):
+        return decide_r(client, cid, rid, decision="release", reason="Never given", **named)
+    first = client.post(fulfil, headers=h(VET), json={"note": "Credit applied"}).json()["remedies"][0]
+    from_none = release(fulfilled_at=None)                                        # read before anything was recorded
+    assert from_none.status_code == 409 and from_none.json()["detail"] == changed
+    client.post(f"/api/disputes/{cid}/remedies/{rid}/confirm", headers=h(OWNER),
+                json={"confirmed": False, "reason": "No credit shows"})
+    second = client.post(fulfil, headers=h(VET), json={"note": "Credit applied today"}).json()
+    from_first = release(fulfilled_at=first["fulfilled_at"])                      # the same state, another record
+    assert from_first.status_code == 409 and from_first.json()["detail"] == changed
+    held = db.dispute_cases.find_one({"id": cid})
+    assert held["version"] == second["version"] and held["remedies"][0]["state"] == "awaiting_confirmation"
+    released = release(fulfilled_at=second["remedies"][0]["fulfilled_at"])
+    assert released.status_code == 200 and released.json()["remedies"][0]["state"] == "released"
+
+
+def test_a_release_that_does_not_say_which_record_it_read_is_not_held_to_one(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid, rid = accepted_remedy(client, db)
+    client.post(f"/api/disputes/{cid}/remedies/{rid}/fulfil", headers=h(VET), json={"note": "Credit applied"})
+    released = decide_r(client, cid, rid, decision="release", reason="Never given")   # not sent, which is not null
+    assert released.status_code == 200 and released.json()["remedies"][0]["state"] == "released"
+
+
+def test_a_release_read_before_any_record_goes_through_while_there_is_none(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid, rid = accepted_remedy(client, db)
+    released = decide_r(client, cid, rid, decision="release", reason="Never given", fulfilled_at=None)
+    assert released.status_code == 200 and released.json()["remedies"][0]["state"] == "released"
+
+
+def test_a_repeated_record_adds_nothing_even_after_the_client_said_it_was_not_done(client, isolated_app_database,
+                                                                                   enabled):
+    db = seed(isolated_app_database)
+    cid, rid = accepted_remedy(client, db)
+
+    def fulfil(request_id, note="Credit applied"):
+        return client.post(f"/api/disputes/{cid}/remedies/{rid}/fulfil", headers=h(VET),
+                           json={"note": note, "request_id": request_id})
+
+    def not_done():
+        return client.post(f"/api/disputes/{cid}/remedies/{rid}/confirm", headers=h(OWNER),
+                           json={"confirmed": False, "reason": "No credit shows"}).json()
+    first = fulfil("ff-1")
+    again = fulfil("ff-1")
+    assert first.status_code == again.status_code == 200
+    assert again.json()["version"] == first.json()["version"] and "_replayed" not in again.json()
+    refused = not_done()
+    late = fulfil("ff-1")                                  # the first send's repeat, after the client's answer
+    assert late.status_code == 200 and late.json()["version"] == refused["version"]
+    assert late.json()["remedies"][0]["state"] == "accepted"
+    assert late.json()["remedies"][0]["history"][0]["reason"] == "No credit shows"
+    assert db.audit_log.count_documents({"action": "dispute_case.remedy_fulfilled"}) == 1
+    second = fulfil("ff-2", "Credit applied today")        # another request id is another record
+    assert second.json()["remedies"][0]["state"] == "awaiting_confirmation"
+    not_done()
+    oldest = fulfil("ff-1")                                # known only from the remedy's history now
+    assert oldest.status_code == 200 and oldest.json()["remedies"][0]["state"] == "accepted"
+    assert len(oldest.json()["remedies"][0]["history"]) == 2
+    plain = client.post(f"/api/disputes/{cid}/remedies/{rid}/fulfil", headers=h(VET), json={"note": "No id"})
+    assert plain.json()["remedies"][0]["state"] == "awaiting_confirmation"        # without an id, as before
+    assert db.audit_log.count_documents({"action": "dispute_case.remedy_fulfilled"}) == 3
+
+
+def test_a_record_sent_for_one_remedy_is_not_taken_as_sent_for_another(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid, first = accepted_remedy(client, db)
+    other = remedy(client, cid, kind="financial_correction", detail="More", method="credit", amount=5).json()[
+        "remedies"][1]["id"]
+    decide_r(client, cid, other)
+    for rid in (first, other):
+        r = client.post(f"/api/disputes/{cid}/remedies/{rid}/fulfil", headers=h(VET),
+                        json={"note": "Credit applied", "request_id": "same"})
+        assert r.status_code == 200
+    assert [x["state"] for x in r.json()["remedies"]] == ["awaiting_confirmation", "awaiting_confirmation"]

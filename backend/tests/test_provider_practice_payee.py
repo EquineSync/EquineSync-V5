@@ -30,6 +30,7 @@ if str(BACKEND) not in sys.path:
 if str(BACKEND / "tests") not in sys.path:
     sys.path.insert(0, str(BACKEND / "tests"))
 
+from idempotency_test_support import auto_keyed  # noqa: E402
 import test_provider_kyc_eligibility as K  # noqa: E402
 from test_provider_kyc_eligibility import (  # noqa: E402
     BILLING_ADMIN, OWNER, SUPPORT_ADMIN, VET, _account, _capture_audit, _client,
@@ -323,7 +324,7 @@ def test_an_ineligible_practice_never_becomes_the_payee(monkeypatch):
     # Eligible after attestation, account, and Stripe's say-so...
     _attest(db, pid)
     _onboard(db, pid, monkeypatch)
-    _apply(db, _practice_account(pid))
+    _apply(db, _practice_account(pid, id="acct_new"))
     assert _payee_of(_invoice(db, VET))["payee_kind"] == "practice"
     # ...and back to individual the moment the last representative is gone
     # (restricted) or an admin holds the practice.
@@ -339,7 +340,7 @@ def test_an_ineligible_practice_never_becomes_the_payee(monkeypatch):
     assert r.status_code == 409 and "payout eligibility: restricted" in r.json()["detail"]
     _attest(db, pid, user=VET2, full_name="Dr. Locum", title="Partner")
     assert _payee_of(_invoice(db, VET2))["payee_kind"] == "practice"
-    hold = _client(build_admin_router, BILLING_ADMIN, db).post(
+    hold = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db)).post(
         f"/api/admin/billing/kyc/accounts/practice/{pid}/override", json={"action": "hold", "reason": "Dispute", "operation_id": "op-test-00001"})
     assert hold.status_code == 200, hold.text
     assert _payee_of(_invoice(db, VET2))["payee_kind"] == "individual"
@@ -386,7 +387,7 @@ def test_checkout_pays_the_practice_with_its_own_tier_and_block_rule(monkeypatch
     _seed_vet_account(db, provider_billing_tier="free")  # the practitioner's own tier: 2.0%
     _horse(db)
     pid = _eligible_practice(db, monkeypatch)
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
     assert admin.put(f"/api/admin/billing/practices/{pid}/fee-tier",
                      json={"tier": "pro", "reason": "Group contract"}).status_code == 200
 
@@ -430,7 +431,8 @@ def test_checkout_pays_the_practice_with_its_own_tier_and_block_rule(monkeypatch
                       json={"action": "hold", "reason": "Dispute", "operation_id": "op-test-00002"})
     assert hold.status_code == 200, hold.text
     c = owner.post(f"/api/provider-invoices/{later['id']}/checkout")
-    assert c.status_code == 409 and "hold" in c.json()["detail"].lower()
+    assert c.status_code == 409 and c.json()["detail"] == \
+        "This provider can't take new payments while EquineSync reviews the account."
     assert len(calls) == before  # no Stripe call while blocked
     # The practitioner's own account is untouched by the practice's hold.
     c = owner.post(f"/api/provider-invoices/{_invoice(db, VET, payee={'kind': 'individual'}).json()['id']}/checkout")
@@ -548,7 +550,7 @@ def test_practice_fee_tier_endpoint(monkeypatch):
     db = _DB()
     _seed_vet_account(db)
     pid = _eligible_practice(db, monkeypatch)
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
     url = f"/api/admin/billing/practices/{pid}/fee-tier"
 
     view = admin.get(url).json()

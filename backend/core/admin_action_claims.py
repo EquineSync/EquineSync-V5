@@ -94,6 +94,11 @@ Siblings (R-487-D05)
     is for the older action's history, not for order: it passes over a claim whose
     lease is live or whose effect is not marked yet, and the order above covers
     those.
+    A route can name other actions on the same record in ``settles`` (a hold and
+    its lift), and their claims are then settled too, each under its own stored
+    action name. The route's ``complete`` and ``landed`` run for them, so they must
+    take what differs between those actions from the plan. An order group alone
+    settles nothing: routes that share one can complete differently.
 
 Stored data (N-487-D01)
     The claim keeps the fingerprint, the initiating actor's id and platform
@@ -732,7 +737,7 @@ async def _end_superseded(ctx: Dict[str, Any], claim: Dict[str, Any]) -> None:
     unsettled, for the next read to try again; the caller's answer is the same either way."""
     user = ctx["user"]
     if await audit.record_resolution(
-            action=ctx["action"], action_id=claim["action_id"], user=user, request=ctx["request"],
+            action=claim["action"], action_id=claim["action_id"], user=user, request=ctx["request"],
             resource_type=ctx["resource_type"], resource_id=ctx["resource_id"], applied=False,
             metadata={"claim_id": claim["_id"], "superseded": True,
                       "initiated_by": (claim.get("actor") or {}).get("id"), "resolved_by": (user or {}).get("id")}):
@@ -755,7 +760,8 @@ Landed = Optional[Callable[[Attempt], Awaitable[Optional[bool]]]]
 async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, Any]], action: str,
               resource_type: str, resource_id: Optional[str], payload: Any,
               prepare: Prepare, effect: Effect, complete: Complete, receipt: Complete, landed: Landed,
-              authorize: Authorize = None, order_group: Optional[str] = None) -> Dict[str, Any]:
+              authorize: Authorize = None, order_group: Optional[str] = None,
+              settles: Tuple[str, ...] = ()) -> Dict[str, Any]:
     """Run one canonical fail-closed action under a durable identity.
 
     ``authorize()`` the current actor's target-level authority (every path).
@@ -770,7 +776,9 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
     answer rebuilt read-only for a replay. ``landed(attempt)`` the proof read;
     None marks a re-derivation. ``order_group`` names the fields this action
     writes when another action writes them too (see "Order between different
-    keys"); every such route must pass the same name.
+    keys"); every such route must pass the same name. ``settles`` names the other
+    actions whose unsettled claims on this record this one may settle (see
+    "Siblings"): only actions with this same ``complete`` and ``landed``.
     """
     group = _group(action, order_group)
     key, supplied = request_key(request)
@@ -789,7 +797,7 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
     fingerprint = _digest(payload)
     store = _store(db)
     target = f"{action}|{resource_type}|{resource_id}"
-    ctx = {"store": store, "user": user, "request": request, "action": action, "resource_type": resource_type,
+    ctx = {"store": store, "user": user, "request": request, "resource_type": resource_type,
            "resource_id": resource_id, "complete": complete, "receipt": receipt, "landed": landed, "key": key}
 
     now = _now()
@@ -851,7 +859,8 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
 
     if landed is not None:
         try:
-            await _settle_siblings(ctx, target, claim_id)
+            for name in dict.fromkeys((action, *settles)):
+                await _settle_siblings(ctx, f"{name}|{resource_type}|{resource_id}", claim_id)
         except HTTPException:
             await _release(store, claim, UNCERTAIN if prior_started else OPEN, no_effect=not prior_started)
             raise
@@ -925,7 +934,7 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
                     raise HTTPException(409, _detail(
                         "admin_action_target_changed",
                         "The record changed before this action could be saved; nothing was applied. "
-                        "Review the current record and try again.", claim, key))
+                        "Read the record again, then send the action with a new Idempotency-Key.", claim, key))
                 act.note(applied_by_earlier_attempt=True)
             result = await complete(attempt)
     except Exception as exc:
@@ -1002,7 +1011,7 @@ async def _settle(ctx: Dict[str, Any], claim: Dict[str, Any], attempt: Attempt) 
         await _release(store, claim, UNCERTAIN, attempt)
         raise _uncertain(claim, key) from exc
     recorded = await audit.record_resolution(
-        action=ctx["action"], action_id=attempt.action_id, user=user, request=ctx["request"],
+        action=claim["action"], action_id=attempt.action_id, user=user, request=ctx["request"],
         resource_type=ctx["resource_type"], resource_id=ctx["resource_id"],
         metadata={**resolution.metadata, "claim_id": attempt.claim_id,
                   "initiated_by": attempt.actor.get("id"), "resolved_by": (user or {}).get("id")})
@@ -1030,7 +1039,7 @@ async def _replay(ctx: Dict[str, Any], claim: Dict[str, Any]) -> Dict[str, Any]:
         # never confirms the completed attempt's success.
         own = status.get("audit_outcome_recorded") is True and status.get("audit_outcome") == claim.get("outcome")
         recorded = own or await audit.record_resolution(
-            action=ctx["action"], action_id=attempt.action_id, user=ctx["user"], request=ctx["request"],
+            action=claim["action"], action_id=attempt.action_id, user=ctx["user"], request=ctx["request"],
             resource_type=ctx["resource_type"], resource_id=ctx["resource_id"],
             metadata={"claim_id": attempt.claim_id, "outcome_row_lost": True,
                       "initiated_by": attempt.actor.get("id"), "resolved_by": (ctx["user"] or {}).get("id")})

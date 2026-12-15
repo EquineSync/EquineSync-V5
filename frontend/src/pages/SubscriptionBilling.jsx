@@ -58,7 +58,7 @@ import {
   STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, PLAN_BUYER_GONE_NOTE, SUPPORT_EMAIL, NO_PLAN_NAME, FREE_PLAN_NAME, NO_PLAN_YET,
   SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
   isPlanCheckoutable, checkoutableCycles, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
-  CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
+  CONTACT_SALES_MAILTO, CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
 } from "../lib/subscriptionBilling";
 
 // Gate 7: manual/free access tiers never go through Stripe. Mirrors the
@@ -544,7 +544,7 @@ function SubscriptionBillingWorkspace() {
           {buyerGoneNote}
         </p>
       )}
-      {user?.payment_required === true && user?.barn_plan_required === true && (
+      {(user?.payment_required === true || user?.free_period_read_only === true) && user?.barn_plan_required === true && (
         <p className="mb-6 text-[13.5px] text-equine-inkMuted" data-testid="subscription-barn-plan-note">
           This barn needs its own barn plan. Choose one below to keep using it.
         </p>
@@ -1241,7 +1241,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
 
   const handleClick = () => {
     if (contactSales) {
-      window.location.assign("mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry");
+      window.location.assign(CONTACT_SALES_MAILTO);
       return;
     }
     if (!checkoutable) return; // safety — CTA is disabled in this state

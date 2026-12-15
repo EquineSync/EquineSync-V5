@@ -67,7 +67,7 @@ async def current_payment_projection(db, user, row):
 async def preview(db, user, row):
     row, prog, projection = await current_payment_projection(db, user, row)
     trainer = await tba.br.require_adult(db, user, prog['trainer_user_id'])
-    hold = kyc.checkout_block_reason(trainer)
+    hold = (kyc.checkout_block_reason(trainer) or '').replace('provider', 'trainer') or None  # in checkout's words
     return {'invoice_id': row['id'], 'financial_projection': projection, 'collection_hold': projection['collection_hold'] or hold,
         'payment_options': psf.payment_options(stripe_live_session_enabled('trainer_agreement_ach')),
         'collectable': projection['collectable'] and not hold,

@@ -3,8 +3,8 @@
 
 An editor action that failed after its receipt was claimed stays ``pending``. Many adapters register a recovery that
 completes the receipt on the next check if the effect landed, so for them it means "not yet confirmed". The adapters in
-``NO_RECOVERY`` register none (the workspace editors, the Care editors bound through care_editor_commands.bind, and the
-SMS proof), so their pending receipts are held for good: "Check saved action" can't finish them. #1213 and #1222 stop
+``NO_RECOVERY`` register none (the workspace editors, the Care editors bound through care_editor_commands.bind except the
+care-plan save, whose check answers from the change it saved and whose identical command records that answer (#1888), and the SMS proof), so their pending receipts are held for good: "Check saved action" can't finish them. #1213 and #1222 stop
 refusals made before a write from doing that on Arena Schedule, Equipment and Add People; receipts held earlier stay. This tells the
 founder how many there are, where and how old, so the lead can decide whether clearing them (option B of the sizing
 note) is worth building. It writes nothing and has no apply step.
@@ -21,9 +21,13 @@ Per barn, adapter and action, each receipt counts in exactly one of:
 - ``released``: rejected by #1213/#1222 as nothing saved (``module_action_not_applied``);
 - ``rejected_other``: rejected with another proof; ``rejected_codes`` names the known codes, anything else as "other";
 - ``completed``; ``other_state``.
-``can_recover`` says whether the adapter settles a pending receipt on check. ``held_for_good`` in the totals adds up the
-pending receipts of adapters that can't, except those under five minutes old (which may still be running): so it
-includes a future start, which clock skew could make a live one, and no readable time. ``by_page`` repeats the pending
+``can_recover`` classifies the adapter, never a receipt: it says the adapter has a recovery path, not that a given
+pending receipt will settle. A care-plan save's receipt read only reports what its change shows, and even its identical
+command leaves it pending while a step it needs is missing (its material-change review not recorded, or its owner
+update's email not queued yet), so some of its pending receipts may not settle (#1888, r4866141567). ``held_for_good``
+in the totals adds up the pending receipts of adapters with no recovery path at all, except those under five minutes
+old (which may still be running): so it includes a future start, which clock skew could make a live one, and no
+readable time. It counts none of the care-plan save's pending receipts, including any that cannot settle. ``by_page`` repeats the pending
 counts for ``workspace_module``. ``NO_RECOVERY`` restates the app's registrations without importing them;
 backend/tests/test_held_editor_receipt_count.py fails if it drifts from the routes the app mounts.
 """
@@ -42,7 +46,7 @@ NO_RECOVERY = frozenset({
     "workspace_module", "workspace_invite", "workspace_invite_action", "notification_sms_proof",
     *("care_editor_" + name for name in (
         "alert_close", "assignment", "community_alert", "community_review", "community_task", "correction", "emergency",
-        "equipment", "incident", "miss", "owner_status", "passport", "plan_change", "profile", "provider", "reconcile",
+        "equipment", "incident", "miss", "owner_status", "passport", "profile", "provider", "reconcile",
         "stall_end", "stall_start", "transfer", "visibility", "visibility_template")),
 })
 PENDING = ("pending_under_5m", "pending_5m_to_1d", "pending_1d_or_more", "pending_future", "pending_no_time")

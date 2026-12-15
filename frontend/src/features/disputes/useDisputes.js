@@ -7,7 +7,8 @@ import { GONE, LIST_LIMIT, ROUTE, isServed } from "./disputeWords";
 // `disputes` (production). The list read is the probe: nothing about disputes
 // shows, and nothing is sent, until it has answered 200 with a list. A refusal
 // (402, 403, 404) hides it again; a failed first load says nothing about the
-// switch, so it stays hidden; a failed reload after a good one says so.
+// switch, so it stays hidden (available) with `failed` set, for a screen that knows
+// the switch is on some other way; a failed reload after a good one says so.
 // listRead: the number of the latest list read that is in place (0: none). A screen that took a stamp at some moment
 // compares the two to say, as it draws, whether the list has been read since.
 const HIDDEN = { available: false, items: [], kinds: null, failed: false, listRead: 0 };
@@ -15,9 +16,9 @@ const HIDDEN = { available: false, items: [], kinds: null, failed: false, listRe
 // case the higher version is the newer, whichever answered last.
 const newerThan = (shown, row) => Boolean(shown) && shown.version > row.version;
 
-export default function useDisputes() {
+// wanted: false until the screen has a reason to read them; nothing is sent before that.
+export default function useDisputes(wanted = true) {
   const [state, setState] = useState(HIDDEN);
-  const loaded = useRef(false);
   // The step in flight on each case, and the answer it got, kept here rather than in the case
   // view: a view closed and reopened mid-step sees it is still out and cannot send it again.
   const inflight = useRef(new Set());
@@ -35,7 +36,7 @@ export default function useDisputes() {
   const placed = useRef({});
   const left = useRef({});
   const scope = useOperationalContext(() => {
-    loaded.current = false; inflight.current.clear(); setSteps({}); setState(HIDDEN);
+    inflight.current.clear(); setSteps({}); setState(HIDDEN);
   });
   const { capture, requestConfig, locked, user } = scope;
 
@@ -49,7 +50,6 @@ export default function useDisputes() {
       if (!data || typeof data !== "object" || !Array.isArray(data.items)) throw new Error("Unexpected answer");
       if (sent < applied.current) return true;   // a list read sent after this one is already in place
       applied.current = sent;
-      loaded.current = true;
       const listed = data.items.filter(isServed);
       const kinds = Array.isArray(data.kinds) ? data.kinds : null;
       setState((before) => {
@@ -75,13 +75,13 @@ export default function useDisputes() {
       if (!current()) return false;
       if (sent < applied.current) return true;   // what is shown was read after this read was sent
       const status = error?.response?.status;
-      if ([401, 402, 403, 404].includes(status)) { applied.current = sent; loaded.current = false; setState(HIDDEN); return false; }
-      if (loaded.current) setState((before) => ({ ...before, failed: true }));
+      if ([401, 402, 403, 404].includes(status)) { applied.current = sent; setState(HIDDEN); return false; }
+      setState((before) => ({ ...before, failed: true }));
       return false;
     }
   }, [capture, requestConfig]);
 
-  useEffect(() => { if (!locked) load(); }, [load, locked]);
+  useEffect(() => { if (!locked && wanted) load(); }, [load, locked, wanted]);
 
   // A step's answer is the whole case after the write; put it in place, unless a newer read of it already is.
   const replace = useCallback((row) => {
