@@ -175,7 +175,7 @@ test("the incident carries its specialist reports where the server has them", as
 test.each([
   ["a confirmed change of owner", { state: "lapsed", owner_change_confirmed: true }, true],
   ["a co-owner change or merge without confirmation", { state: "lapsed", owner_change_confirmed: false }, false],
-  ["an inconclusive historical instruction", { state: "lapsed" }, false],
+  ["an older instruction ended by a later ownership stamp (worded as a change of owner without confirmation)", { state: "lapsed" }, false],
   ["the older API's stale response", { state: "set_before_owner_change" }, false],
 ])("the incident explains %s without showing the previous instructions", async (_case, lapse, confirmed) => {
   useAuth.mockReturnValue({ user: { role: "barn_manager" } });

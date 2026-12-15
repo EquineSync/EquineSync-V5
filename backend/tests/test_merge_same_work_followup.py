@@ -308,9 +308,13 @@ def test_the_kept_horse_takes_the_merged_profiles_newer_ownership_stamp(client, 
     assert "owner_copied" not in merge   # not an owner coming across
 
 
+@pytest.mark.parametrize("signed", ["before-the-note", "after-the-note"])
 @pytest.mark.parametrize("duplicate_owner", ["same-owner", "linked-owner-record", "billing-only-record", "unresolved-record-on-both",
                                             "verified-contact-and-account", "historical-contact-only"])
-def test_same_owner_merge_preserves_the_kept_vet_record_and_its_general_sale_fence(client, isolated_app_database, duplicate_owner):
+def test_same_owner_merge_keeps_the_kept_vet_record_only_when_signed_after_the_carried_stamp(
+        client, isolated_app_database, duplicate_owner, signed):
+    """The kept instruction survives a same-owner merge that carries the duplicate's stamp only when it was signed after
+    that stamp. Older than the stamp, it ends whatever the duplicate's notes say (the lead's ruling on #2024)."""
     from core.safeguarding import authorization_view
     db = isolated_app_database
     _seed(db)
@@ -331,7 +335,8 @@ def test_same_owner_merge_preserves_the_kept_vet_record_and_its_general_sale_fen
         db.horses.update_one({"id": "h_dup"}, {"$set": {"owner_id": duplicate_owner}})
     db.horses.update_one({"id": "h_main"}, {"$set": {"emergency_vet_authorization": {
         "owner_period": [None, None], "authorized": True, "max_amount": 275,
-        "updated_by_user_id": "k21_owner", "updated_at": "2026-09-01T12:00:00Z"}}})
+        "updated_by_user_id": "k21_owner",
+        "updated_at": "2026-09-01T12:00:00Z" if signed == "before-the-note" else "2026-10-05T12:00:00Z"}}})
     owner_ref = duplicate_owner if duplicate_owner in ("billing-only-record", "unresolved-record-on-both") else "k21_owner"
     note = _duplicate_note(db, owner_ref)
     if duplicate_owner == "historical-contact-only":
@@ -340,8 +345,10 @@ def test_same_owner_merge_preserves_the_kept_vet_record_and_its_general_sale_fen
     assert _merged(client)["state"] == "completed"
     kept = db.horses.find_one({"id": "h_main"})
     assert kept["ownership_transfer_last_id"] == note["id"]
-    if duplicate_owner in ("billing-only-record", "unresolved-record-on-both", "historical-contact-only"):
+    # A billing-only record names no owner by itself, so the two profiles' owners are not shown to be the same.
+    if signed == "before-the-note" or duplicate_owner == "billing-only-record":
         assert authorization_view(kept).get("state") == "lapsed"
+        assert kept["emergency_vet_authorization"] is None
     else:
         assert authorization_view(kept)["max_amount"] == 275
 

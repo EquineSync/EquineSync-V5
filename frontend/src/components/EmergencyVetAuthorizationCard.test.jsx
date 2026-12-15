@@ -117,7 +117,7 @@ test.each([["guardian", "Set 2026-11-01 by Gail as the owner's guardian"], ["own
 test.each([
   ["a confirmed change of owner", { state: "lapsed", owner_change_confirmed: true }, true],
   ["a co-owner change or merge without confirmation", { state: "lapsed", owner_change_confirmed: false }, false],
-  ["an inconclusive historical instruction", { state: "lapsed" }, false],
+  ["an older instruction ended by a later ownership stamp (worded as a change of owner without confirmation)", { state: "lapsed" }, false],
   ["the older API's stale response", { state: "set_before_owner_change" }, false],
 ])("the card explains %s without reusing the ended instruction", async (_case, lapse, confirmed) => {
   api.get.mockResolvedValue({ data: { ...set, ...lapse, owner_changed_at: "2026-11-05", preferred_vet: "Former vet", notes: "Private instructions" } });

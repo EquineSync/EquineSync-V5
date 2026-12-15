@@ -56,136 +56,7 @@ def through_transfer(horse, transfer_id, at):
     return {**ownership_period(horse), "through_transfer": {"transfer_id": transfer_id, "at": at}}
 
 
-def _same_owner_note(note, owner):
-    # A historical from_owner_id alone could conceal a removed co-owner. Current contact links
-    # cannot prove two differently named references represented the same person at that earlier time.
-    return (note.get("from_owner_id") == owner and note.get("to_owner_id") == owner
-            and note.get("from_owner_people") == [owner])
-
-
-async def _historical_person(db, reference, options):
-    # A failed ownership lookup stores raw contact IDs in from_owner_people. Only an
-    # unambiguous account ID can identify the same individual in a dated note.
-    if await db.owners.find_one({"id": reference}, {"_id": 1}, **options):
-        return False
-    people = await db.users.find({"id": reference}, {"_id": 1}, **options).to_list(2)
-    return len(people) == 1
-
-
-async def _latest_note_owner(db, horse_id, stamp_id, latest, options):
-    note = await db.horse_transfers.find_one({"horse_id": horse_id, "id": stamp_id, "status": "completed"},
-                                             {"_id": 0, "from_owner_id": 1, "to_owner_id": 1,
-                                              "from_owner_people": 1, "created_at": 1}, **options)
-    owner = (note or {}).get("to_owner_id")
-    if isinstance(owner, str) and owner and _same_owner_note(note, owner) and _moment(note.get("created_at")) == latest:
-        return owner
-    return None
-
-
-async def _historical_owner_matches(db, horse, owner, options):
-    # The historical note itself must name one actual account. Only the current horse's
-    # references may be resolved through today's contact records.
-    if not await _historical_person(db, owner, options):
-        return False
-    return await _owner_relation(db, horse, {"owner_id": owner}, session=options.get("session"), resolve_aliases=True) == "same"
-
-
-async def _continuous_history(db, horse_id, stamp_id, latest, written, bound, owner, options):
-    from core.ownership_period import HISTORY, HISTORY_CAP
-
-    # Legacy records have only a signature time. A bound record has an originating
-    # transfer, or explicitly predates any transfer, so verify that period too.
-    anchor = written if bound is None else _moment(bound[1])
-    found_anchor = bound in (None, [None, None])
-    found_stamp = False
-    seen = 0
-    for collection, finished, date_field in HISTORY:
-        fields = {"_id": 0, "id": 1, "status": 1, date_field: 1,
-                  "from_owner_id": 1, "to_owner_id": 1, "from_owner_people": 1}
-        rows = await db[collection].find({"horse_id": horse_id}, fields, **options).to_list(HISTORY_CAP - seen + 1)
-        seen += len(rows)
-        if seen > HISTORY_CAP:
-            return False
-        for entry in rows:
-            state = entry.get("status")
-            if state in ("pending", "approved", "owner_approved", "barn_approved", "pending_acceptance",
-                         "canceled", "cancelled", "declined"):
-                continue
-            at = _moment(entry.get(date_field))
-            if state != finished or at is None or at > latest or at == written:
-                return False
-            if bound and anchor and at == anchor:
-                if entry.get("id") != bound[0]:
-                    return False
-                found_anchor = True
-                continue
-            if anchor and at < anchor:
-                continue
-            if collection != "horse_transfers" or not _same_owner_note(entry, owner):
-                return False
-            if entry.get("id") == stamp_id and at == latest:
-                found_stamp = True
-    return found_anchor and found_stamp
-
-
-async def resolve_historical_notes(db, horse, *, session=None):
-    """Keep an older instruction only when the recorded history proves ownership never changed."""
-    from pymongo.errors import PyMongoError
-    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
-
-    row = horse.get(RECORD) or {}
-    if not isinstance(row, dict) or not row or not current_record(horse)[1]:
-        return horse
-    stamp_id = horse.get("ownership_transfer_last_id")
-    stamp_at = horse.get("ownership_transfer_last_at")
-    latest, written = _moment(stamp_at), _moment(row.get("updated_at"))
-    if not horse.get("id") or not isinstance(stamp_id, str) or not stamp_id or not written or not latest or written >= latest:
-        return horse
-    bound = row.get("owner_period")
-    anchor = None
-    if "owner_period" in row:
-        if not isinstance(bound, list) or len(bound) != 2:
-            return horse
-        anchor = _moment(bound[1])
-        if bound != [None, None] and (not bound[0] or not anchor or anchor >= written):
-            return horse
-
-    # A care-specific sale stamp is evidence even when its historical transfer row is missing.
-    known = horse.get(CHANGE) or {}
-    if not isinstance(known, dict):
-        return horse
-    if "ended_record" in known:
-        known_at = _moment(known.get("at"))
-        if not known_at or known_at >= written:
-            return horse
-        if bound is not None and bound != [known.get("transfer_id"), known.get("at")] and (not anchor or known_at >= anchor):
-            return horse
-
-    options = {"session": session} if session is not None else {}
-    try:
-        # Most historical sales stop at this indexed lookup. Only a completed same-owner
-        # management note can make the generic last-transfer stamp a false sale boundary.
-        owner = await _latest_note_owner(db, horse["id"], stamp_id, latest, options)
-        if not owner:
-            return horse
-        # The input may have a provider's redactions. Check the actual horse and this version
-        # of the grant internally without adding any owner identity to its response.
-        source = await db.horses.find_one({"id": horse["id"], "ownership_transfer_last_id": stamp_id,
-                                           "ownership_transfer_last_at": stamp_at, RECORD + ".updated_at": row["updated_at"]},
-                                          {field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}, **options)
-        if not await _historical_owner_matches(db, source or {}, owner, options):
-            return horse
-        if not await _continuous_history(db, horse["id"], stamp_id, latest, written, bound, owner, options):
-            return horse
-    except PyMongoError:
-        return horse
-
-    transfer_id, at = bound or (None, None)
-    return {**horse, CHANGE: {"transfer_id": transfer_id, "at": at,
-                              "through_transfer": {"transfer_id": stamp_id, "at": stamp_at}}}
-
-
-async def _owner_relation(db, first, second, *, session=None, resolve_aliases=False):
+async def _owner_relation(db, first, second, *, session=None):
     """Return same, changed between two identified sole owners, or unproven for this operation."""
     from core.horse_owner_needed import owners_named
     from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, RECORD_PEOPLE_FIELDS, record_people
@@ -212,7 +83,7 @@ async def _owner_relation(db, first, second, *, session=None, resolve_aliases=Fa
     second_users, second_mixed = namespaces(second)
     if first_users == second_users and first_mixed == second_mixed:
         return "same"   # exactly the same references in the same namespaces
-    if not resolve_aliases and not first.get(RECORD) and CHANGE not in first:
+    if not first.get(RECORD) and CHANGE not in first:
         return "same" if before == after else "unproven"
     named = before | after
     options = {"session": session} if session is not None else {}
@@ -251,7 +122,6 @@ async def _owner_relation(db, first, second, *, session=None, resolve_aliases=Fa
 
 async def transfer_updates_for(db, horse, next_owners, transfer_id, at, *, session=None):
     """Include these care fields in the same transaction as the ownership write."""
-    horse = await resolve_historical_notes(db, horse, session=session)
     relation = await _owner_relation(db, horse, next_owners, session=session)
     if relation == "same":
         return {CHANGE: through_transfer(horse, transfer_id, at)}
@@ -261,8 +131,6 @@ async def transfer_updates_for(db, horse, next_owners, transfer_id, at, *, sessi
 
 
 async def _duplicate_history_keeps_record(db, kept, duplicate, active, transfer_id, at, session):
-    from pymongo.errors import PyMongoError
-
     written, latest = _moment(active.get("updated_at")), _moment(at)
     if not written or not latest or not isinstance(transfer_id, str) or not transfer_id or not duplicate.get("id"):
         return False
@@ -276,17 +144,9 @@ async def _duplicate_history_keeps_record(db, kept, duplicate, active, transfer_
         boundary_at = _moment(boundary.get("at"))
         if not boundary_at or boundary_at >= written:
             return False
-    # The two profiles name the same owner, who signed after the duplicate's latest ownership change.
-    if written > latest:
-        return True
-    options = {"session": session}
-    try:
-        owner = await _latest_note_owner(db, duplicate["id"], transfer_id, latest, options)
-        if not owner or not await _historical_owner_matches(db, duplicate, owner, options):
-            return False
-        return await _continuous_history(db, duplicate["id"], transfer_id, latest, written, None, owner, options)
-    except PyMongoError:
-        return False
+    # The two profiles name the same owner, who signed after the duplicate's latest ownership change. Transfer notes
+    # cannot show a co-owner removed before that, so an instruction older than the carried stamp ends.
+    return written > latest
 
 
 async def merge_updates_for(db, kept, duplicate, stamp, *, owner_added, session):
@@ -294,7 +154,6 @@ async def merge_updates_for(db, kept, duplicate, stamp, *, owner_added, session)
     if not stamp and not owner_added:
         return {}
     transfer_id, at = stamp.get("ownership_transfer_last_id"), stamp.get("ownership_transfer_last_at")
-    kept = await resolve_historical_notes(db, kept, session=session)
     active, lapsed = current_record(kept)
     if not stamp:
         # C99 copies the duplicate's owners onto an ownerless profile. A legacy grant
