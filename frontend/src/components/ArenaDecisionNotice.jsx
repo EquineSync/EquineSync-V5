@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../lib/api";
 
-// Each status here says arena notices were on for the decision. Until a read returns one, nothing shows, so with
-// notices off (an "off" receipt, a failed read, or no answer yet) the decision screens look as they did before.
+// Each status here says arena notices were on for the decision, and so does "unknown": the server answers a notice
+// read only while notices are on (404 otherwise). Until a read returns one of them, nothing shows, so with notices off
+// (a refused or failed read, or no answer yet) the decision screens look as they did before.
 const labels = {
   delivered: "Delivered to the requester.",
   guardian_only: "Delivered to the guardian only.",
@@ -24,7 +25,7 @@ export default function ArenaDecisionNotice({ adapter, action, result }) {
     api.get(path).then(({ data }) => {
       if (current && data.id === result.id && data.status === result.status) {
         const status = data.notice_status;
-        setState(known => (status === "off" ? null : wasOn(status) ? status : known && "unknown"));
+        setState(known => (status === "off" ? null : wasOn(status) || status === "unknown" ? status : known && "unknown"));
         setCanRetry(status === "failed" && data.retry_available === true);
       }
     }).catch(() => { if (current) setState(known => known && "unknown"); });

@@ -1892,6 +1892,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "resync_enabled": finance_features.enabled(finance_features.CONNECT_RESYNC) and platform_role(user) in
             platform_authority.roles("POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync",
                                      _BILLING_PLATFORM_ROLES),
+            # The same for "Hold on new payments": true only for a reader who passes the override's own gate.
+            "override_enabled": platform_role(user) in platform_authority.roles(
+                "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override", _BILLING_PLATFORM_ROLES),
         }
         if kind == "practice":
             memberships = await db.provider_practice_memberships.find(
@@ -1924,7 +1927,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            "stripe_account_id": row.get("stripe_connect_account_id")},
                 "now": _now_iso(), "ledger": target["ledger"], "review_ident": target["review_ident"],
                 # The account names its last admin action. It moves only from the one it named when this
-                # review was planned, so a hold, lift or review since then stays named.
+                # review was planned, so a hold or lift since then stays named, and so does a review the account names.
                 "previous_action_id": (row.get("payout_eligibility") or {}).get("last_admin_action_id"),
             }
 
@@ -1959,15 +1962,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             entry, rows = answer["action"], getattr(db, _KYC_COLLECTIONS[kind])
             await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
             previous = attempt.plan["previous_action_id"]
-            # An older row can hold a null eligibility, and MongoDB sets no field inside null.
-            pointed = previous is None and claims.matched(await rows.update_one(
-                {"id": account_id, "payout_eligibility": None},
-                {"$set": {"payout_eligibility": {"last_admin_action_id": entry["id"]}}}))
-            if not pointed:
-                await rows.update_one(
-                    {"id": account_id, "payout_eligibility": {"$ne": None},
-                     "payout_eligibility.last_admin_action_id": previous},
-                    {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
+            # An account with no eligibility yet (an older row: null, or no field) is given none here, so it names no
+            # review: its payee reads "onboarding" only while it has none. The review and its ledger entry are kept.
+            await rows.update_one(
+                {"id": account_id, "payout_eligibility": {"$ne": None},
+                 "payout_eligibility.last_admin_action_id": previous},
+                {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
             attempt.note(**attempt.plan["intent"], review_id=entry["review_id"], billing_action_id=entry["id"])
             return answer
 
@@ -2121,7 +2121,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         before = kyc.effective_status(standing, now_dt)
         try:
             # Written only while the row still carries what it had before Stripe was read, and the admin action
-            # read just now: a webhook since Stripe was read, or a hold, lift or review since this read, wins.
+            # read just now: a webhook since Stripe was read, or a hold, lift or review the account names since this
+            # read, wins.
             elig = await kyc.apply_account_update(db, snapshot, now=now_dt, request=request, source="stripe.resync",
                                                   expected_updated_at=seen,
                                                   expected_admin_action_id=standing.get("last_admin_action_id"))

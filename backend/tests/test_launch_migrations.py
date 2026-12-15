@@ -119,7 +119,10 @@ class _Cursor:
         self.rows = rows
 
     def sort(self, field, direction=1):
-        self.rows.sort(key=lambda r: str(_get(r, field) or ""), reverse=direction < 0)
+        # As Motor: one key and its direction, or a list of (key, direction) pairs, the first deciding first.
+        keys = field if isinstance(field, list) else [(field, direction)]
+        for key, way in reversed(keys):
+            self.rows.sort(key=lambda r, k=key: str(_get(r, k) or ""), reverse=way < 0)
         return self
 
     async def to_list(self, length=None):
