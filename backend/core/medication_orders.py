@@ -63,6 +63,35 @@ class MedicationIn(BaseModel):
 
 
 ORDER_FIELDS = tuple(name for name in MedicationIn.model_fields if name != "horse_id")
+# The order form's own text fields and the longest each takes (frontend MedicationOrderEntry), for its private draft.
+DRAFT_TEXT = {"name": 120, "dosage": 40, "frequency": 120, "route": 60}
+DRAFT_TIMES = 48
+
+
+def draft_problem(payload: Dict[str, Any]) -> Optional[str]:
+    """Why a medication order's private draft can't be kept, or None (CodeRabbit on #2056). Types and lengths only: an
+    unsent form need not meet the form's rules yet, and a save it sent is not held to the dose rule again, which may
+    have changed since. A save it sent holds what POST /medications needs."""
+    def text(value, limit, blank):
+        return isinstance(value, str) and len(value) <= limit and (blank or bool(value.strip()))
+
+    def times(value, blank):
+        return isinstance(value, list) and len(value) <= DRAFT_TIMES and all(text(t, 16, blank) for t in value)
+
+    form = payload.get("form")
+    if form is not None:
+        if any(form.get(key) is not None and not text(form[key], limit, True) for key, limit in DRAFT_TEXT.items()) \
+                or ("times" in form and not times(form["times"], True)):
+            return "A medication order draft keeps the form's own text."
+    submission = payload.get("submission")
+    if submission is not None:
+        body = submission.get("body")
+        if not isinstance(body, dict) \
+                or not all(text(body.get(key), DRAFT_TEXT[key], False) for key in ("name", "dosage", "frequency")) \
+                or (body.get("route") is not None and not text(body["route"], DRAFT_TEXT["route"], True)) \
+                or (body.get("times") is not None and not times(body["times"], False)):
+            return "A pending medication order names the medicine, the dose and how often, as text."
+    return None
 
 
 class MedicationOrderIn(MedicationIn):
@@ -294,14 +323,27 @@ async def _keep_request_record(db, order: Dict[str, Any]) -> None:
         upsert=True)
 
 
-async def keep_request_records(db, horse_id: str, barn_id: str) -> None:
+async def keep_request_records(db, horse_id: str, barn_id: str) -> List[str]:
     """Before the old barn deletes what it kept about a horse (core/horse_moves.delete_retained): each of its orders a
-    person's request made keeps its record, one missed at the save included, so a retry finds what it made."""
+    person's request made keeps its record, one missed at the save included, so a retry finds what it made. Returns
+    the ids of the orders whose records are kept: the delete removes no other order a request made (deletable_orders),
+    so one saved while this runs stays where it was made (CodeRabbit on #2056). Every row is read, however many."""
     # $exists, not $type: the move tests' in-memory store reads only the plainer operators; each row's id is checked below.
     rows = await db.medications.find({"horse_id": horse_id, "barn_id": barn_id, "request_id": {"$exists": True}},
-                                     {"_id": 0}).to_list(5000)
+                                     {"_id": 0}).to_list(None)
+    kept = []
     for row in rows:
         await _keep_request_record(db, row)
+        if row.get("id"):
+            kept.append(row["id"])
+    return kept
+
+
+def deletable_orders(horse_id: str, barn_id: str, kept: List[str]) -> Dict[str, Any]:
+    """The old barn's orders for a horse that may be deleted: each one no request made, and each one whose request's
+    record keep_request_records just kept."""
+    return {"horse_id": horse_id, "barn_id": barn_id,
+            "$or": [{"request_id": {"$exists": False}}, {"id": {"$in": list(kept)}}]}
 
 
 async def _moved(db, horse_id: str, barn_id: str, origin: Optional[str]) -> HTTPException:
