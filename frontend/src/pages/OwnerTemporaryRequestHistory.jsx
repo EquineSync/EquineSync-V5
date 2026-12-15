@@ -45,6 +45,7 @@ function HorseHistory({ horseId }) {
         id: row.id, status: row.status, ownRequest: Boolean(actorId && row.requested_by === actorId),
         requestedDates: row.requested_dates, approvedDates: row.decision?.approved_dates,
         needsCareApproval: row.kind === "care_change" && row.status === "care_approval_needed",
+        endedService: row.kind === "service" && row.status === "approved" && row.phase === "ended",
       }));
       setResult({ state: "ready", rows });
       setReadable(true);
@@ -89,6 +90,9 @@ function HistoryResult({ result, retry, withdrawal }) {
           <p className="font-semibold">{row.status[0].toUpperCase() + row.status.slice(1).replace(/_/g, " ")}</p>
           {row.needsCareApproval && (
             <p>Care-instruction changes follow care approval: record this change through the horse's care plan. Nothing here changed the horse's instructions.</p>
+          )}
+          {row.endedService && (
+            <p>This request has ended. Nothing was restored or marked done automatically; check the horse's current instructions and the approved arrangement afterward.</p>
           )}
           <DateRange label="Requested dates" dates={row.requestedDates} />
           <DateRange label="Approved dates" dates={row.approvedDates} />
