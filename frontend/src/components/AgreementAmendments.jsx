@@ -298,7 +298,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
                     {when(v, today, cantOpen) ? `${standing(v, today)}. ${when(v, today, cantOpen)}` : standing(v, today)}
                   </p>
                   <p className="text-[12px] text-equine-inkMuted">Stored text version {v.text_version}</p>
-                  {v.number > 1 && v.effects && <p className="text-[12.5px] text-equine-ink break-words">What changes: {v.effects}</p>}
+                  {v.number > 1 && v.effects && <p className="text-[12.5px] text-equine-ink break-words whitespace-pre-wrap">What changes: {v.effects}</p>}
                   {v.status === "proposed" && record.pending?.number === v.number && record.pending.signer_told === false
                     && !cantOpen && (
                     <p className="text-[12.5px] text-equine-ink">

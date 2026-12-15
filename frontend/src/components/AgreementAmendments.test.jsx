@@ -478,3 +478,13 @@ test("the screens number changes from 1, and keep the stored number in paths", a
   expect(api.post).toHaveBeenCalledWith("/document-signatures/requests/req-1/amendments/2/void-draft");
   expect(screen.getByText("The unsent draft of change 1 was voided.")).toBeInTheDocument();
 });
+
+// The lead's acceptance of #2012, for C3: the staff panel keeps what changes' line breaks, as the cover page and the
+// signer's screen do.
+test("what changes keeps its line breaks on the staff panel", async () => {
+  routeGets(record(v1, { ...proposed, effects: "Board moves to the 5th.\nTurnout is unchanged." }));
+  await open();
+  const shown = screen.getByText((_, el) => el?.tagName === "P"
+    && el.textContent === "What changes: Board moves to the 5th.\nTurnout is unchanged.");
+  expect(shown).toHaveClass("whitespace-pre-wrap");
+});
