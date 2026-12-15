@@ -1429,6 +1429,36 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         if os.environ.get("ENABLE_INBOX_RECURRENCE", "false").lower() in ("1", "true", "yes"):
             asyncio.create_task(_inbox_recurrence_loop())
 
+        # Barn accounts to Attio (core/attio_barns.py); default-off opt-in. Switched off after barns were sent, it
+        # still runs to take back what it owes (a closed barn, a deleted contact), and starts no new send.
+        async def _attio_barn_loop():
+            await asyncio.sleep(17 * 60)
+            while True:
+                try:
+                    from core import attio_barns as barns
+                    stats = await audit.job_pass("attio_barn_sync", barns.run_pass(db, started_by="schedule"))
+                    if stats["failed"] or stats["include_problems"]:
+                        runtime_state.mark_job_failure("attio_barn_sync")
+                except Exception:
+                    logger.exception("Attio barn pass failed")
+                    runtime_state.mark_job_failure("attio_barn_sync")
+                await asyncio.sleep(3600)
+
+        attio_barns = False
+        if os.environ.get("ENABLE_ATTIO_BARN_SYNC", "false").lower() in ("1", "true", "yes"):
+            attio_barns = True
+        elif (os.environ.get("ATTIO_API_KEY") or "").strip():
+            try:
+                attio_barns = bool(await db.attio_barns.find_one({"reached": True}, {"_id": 1}))
+            except Exception:
+                logger.exception("Attio barn rows could not be read; the job starts and looks again")
+                attio_barns = True
+            if attio_barns:
+                # The job line at the end of startup reads only the switch, so it says attio_barn_sync=off.
+                logger.info("attio_barn_sync is off and its job is running, only to take back what was sent before")
+        if attio_barns:
+            asyncio.create_task(_attio_barn_loop())
+
         # FF-44-R006: database watchdog behind /api/health/live, so the
         # platform restarts an instance whose database connection is stuck
         # (28 Oct 2026). Default-off opt-in; reads the database only to ping.
