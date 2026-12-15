@@ -43,6 +43,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
+from pymongo import ReturnDocument
 
 from core import provider_features
 from core.permissions import can
@@ -343,17 +344,25 @@ async def record_answer(db, user, opening_id: str, interest_id: str, *, accepted
 
 
 async def withdraw_offer(db, user, opening_id: str, interest_id: str, *, reason: Optional[str]) -> Dict[str, Any]:
-    opening = await _opening(db, user, opening_id)
-    require_manage(user, opening["service"])
-    ts = _iso(_now())
-    result = await db[INTERESTS].update_one(
-        {"id": interest_id, "opening_id": opening_id, "status": "offered"},
-        {"$set": {"status": "waiting", "offer": None},
-         "$push": {"history": {"at": ts, "event": "offer_withdrawn", "by": user.get("id"),
-                               "reason": (reason or "").strip()[:500] or None}}})
-    if result.matched_count != 1:
-        raise HTTPException(409, "There is no live offer to withdraw.")
-    return interest_view(await db[INTERESTS].find_one({"id": interest_id}, {"_id": 0}))
+    from core.provider_client_decisions import _transaction
+
+    async def run(session):
+        opening = await _opening(db, user, opening_id, session=session)
+        require_manage(user, opening["service"])
+        target = {"id": interest_id, "opening_id": opening_id, "status": "offered"}
+        row = await db[INTERESTS].find_one(target, {"_id": 0}, session=session)
+        if row is None:
+            raise HTTPException(409, "There is no live offer to withdraw.")
+        now = _now()
+        if interest_state(row, now) == "expired":
+            raise HTTPException(409, "This offer has expired.")
+        event = {"at": _iso(now), "event": "offer_withdrawn", "by": user.get("id"),
+                 "reason": (reason or "").strip()[:500] or None}
+        return await db[INTERESTS].find_one_and_update(
+            target, {"$set": {"status": "waiting", "offer": None}, "$push": {"history": event}},
+            projection={"_id": 0}, return_document=ReturnDocument.AFTER, session=session)
+
+    return interest_view(await _transaction(db, run))
 
 
 async def close_opening(db, user, opening_id: str) -> Dict[str, Any]:
