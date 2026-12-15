@@ -2,7 +2,11 @@
 
 Every update is written by the barn's manager on the app's own form
 (``POST /owner-updates``) and published (``POST /owner-updates/{id}/publish``),
-so the owner's feed is the app's own read of published updates. One update
+so the owner's feed is the app's own read of published updates. It is
+published as the app's publishing screen publishes it (``publish``): with the
+version and the words the barn wrote, the readers the publication preview
+shows, and a request id of the update's own, so a publish sent again is
+answered with the stored publication and publishes nothing more. One update
 is marked sensitive. The app does not let a sensitive update be published by
 its author: it is sent for review (``POST /owner-updates/{id}/submit``) and
 waits there, held, which is the state the feed is meant to show.
@@ -131,6 +135,25 @@ def held_text(horse) -> str:
     return HELD_BODY if horse.lives_in == layout.STALL else HELD_BODY_OUTDOORS
 
 
+def publish_request_id(update_id: str) -> str:
+    """The id an update's publish carries. The same update always gives the
+    same id, so the app answers a publish sent again as a replay of the first
+    (its stored publication), never as a second publication."""
+    return "sample-barn-publish-" + update_id
+
+
+def publish(keeper, update: Dict[str, Any]) -> Dict[str, Any]:
+    """Publish ``update`` (as ``POST /owner-updates`` answered it) as the app's
+    publishing screen does (``components/OwnerUpdatePublication.jsx``): it
+    sends back the version and the words the update was written with, and the
+    readers its publication preview shows
+    (``GET /owner-updates/{id}/publication-preview``), under one request id."""
+    shown = keeper.get(f"/owner-updates/{update['id']}/publication-preview")
+    return keeper.post(f"/owner-updates/{update['id']}/publish", {
+        "request_id": publish_request_id(update["id"]), "reviewed_version": update["updated_at"],
+        "body": update["body"], "audience_user_ids": shown["audience_user_ids"]})
+
+
 def _words(run, horse) -> Dict[str, Any]:
     history = run.made["history"][horse.name]
     herd = run.made["herd"][horse.name]
@@ -151,7 +174,7 @@ def build(run) -> None:
         written = texts(horse, run.made["herd"][horse.name]["when"])
         for kind, body in written[:how_many(cast, horse, run.made["lead"])]:
             update = keeper.post("/owner-updates", {"horse_id": horse_id, "kind": kind, "body": body.format(**words)})
-            keeper.post(f"/owner-updates/{update['id']}/publish")
+            publish(keeper, update)
             counts[horse.name] = counts.get(horse.name, 0) + 1
 
     held: List[str] = []
