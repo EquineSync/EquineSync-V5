@@ -746,18 +746,59 @@ describe("remedies, as whoever raised the complaint", () => {
     await waitFor(() => expect(notice()).toHaveTextContent("Recorded. The remedy goes back to the provider."));
   });
 
-  test.each([["accepted", accepted(REWORK)], ["awaiting_confirmation", recorded(REWORK)]])(
-    "release an owed remedy read as %s: a reason is needed, and the state read is sent", async (state, remedy) => {
+  test.each([
+    ["with nothing recorded", accepted(REWORK), null],
+    ["with a record waiting for confirmation", recorded(REWORK), "2026-12-04T10:00:00Z"],
+    ["with a record said not done", { ...recorded(REWORK), state: "accepted", history: [{ fulfilled_at: "2026-12-04T10:00:00Z", reason: "No visit" }] }, "2026-12-04T10:00:00Z"],
+  ])(
+    "release an owed remedy %s: a reason is needed, and the record read is sent", async (_, remedy, read) => {
       api.post.mockResolvedValueOnce({ data: complaintRow([{ ...remedy, state: "released", reason: "The farrier retired" }], { version: 6 }) });
       await openCase(complaintRow([remedy]));
       fireEvent.click(at("release-open-rmd_w"));
       expect(at("release-rmd_w-send")).toBeDisabled();
       fireEvent.change(at("release-rmd_w-text"), { target: { value: "The farrier retired" } });
       fireEvent.click(at("release-rmd_w-send"));
-      await sends("remedies/rmd_w/decision", { decision: "release", reason: "The farrier retired", state });
+      await sends("remedies/rmd_w/decision", { decision: "release", reason: "The farrier retired", fulfilled_at: read });
       await waitFor(() => expect(notice()).toHaveTextContent("Released. The provider no longer owes it."));
       expect(at("rmd_w")).toHaveTextContent("Why it was released: The farrier retired");
     });
+
+  test("a release refused because the provider recorded it since: the record is shown, and it can be confirmed instead", async () => {
+    const RECORDED = "The provider recorded this remedy as done since you read it; nothing was released.";
+    api.post.mockRejectedValueOnce(refused(409, RECORDED));
+    caseAnswer = () => Promise.resolve({ data: complaintRow([recorded(REWORK, "2026-12-04T10:00:00Z", { note: "Re-shod on the 4th" })], { version: 6 }) });
+    await openCase(complaintRow([accepted(REWORK)]));
+    fireEvent.click(at("release-open-rmd_w"));
+    fireEvent.change(at("release-rmd_w-text"), { target: { value: "Never came" } });
+    fireEvent.click(at("release-rmd_w-send"));
+    await waitFor(() => expect(notice()).toHaveTextContent(`${RECORDED} The case was read again; this is where it stands now.`));
+    expect(at("rmd_w")).toHaveTextContent("What was done: Re-shod on the 4th");
+    expect(at("confirm-rmd_w")).toBeEnabled();
+  });
+
+  // A decision or a close carries no request id: its repeat is refused, and what is on record is read and shown.
+  test.each([
+    ["accept", [APOLOGY], "accept-rmd_a", "This remedy has already been decided.", { remedies: [{ ...APOLOGY, state: "done" }] }, "Apology: Accepted"],
+    ["close", [], null, "The case is resolved; that step does not apply now.", { status: "resolved", remedies: [], closed_at: "2026-12-06T10:00:00Z" }, null],
+  ])("%s: the answer is lost and the case reads as before, so it is sent again; refused, the case shows the first one on record", async (_, remedies, id, detail, landed, shown) => {
+    const testid = id ? `dispute-remedy-${id}` : "dispute-close-dsp-1";
+    const before = complaintRow(remedies);
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.resolve({ data: before });
+    await openCase(before);
+    fireEvent.click(screen.getByTestId(testid));
+    fireEvent.click(screen.getByTestId(`${testid}-confirm`));
+    await waitFor(() => expect(notice()).toHaveTextContent("The case was read again; check it before trying again."));
+    api.post.mockRejectedValueOnce(refused(409, detail));
+    caseAnswer = () => Promise.resolve({ data: complaintRow(remedies, { version: 6, ...landed }) });
+    fireEvent.click(screen.getByTestId(testid));
+    fireEvent.click(screen.getByTestId(`${testid}-confirm`));
+    await waitFor(() => expect(notice()).toHaveTextContent(`${detail} The case was read again; this is where it stands now.`));
+    expect(api.post).toHaveBeenCalledTimes(2);
+    if (shown) expect(at("rmd_a")).toHaveTextContent(shown);
+    else expect(screen.getByTestId("dispute-case-dsp-1").parentElement).toHaveTextContent("Resolved");
+    expect(screen.queryByTestId(testid)).toBeNull();
+  });
 
   test("a step is offered only for the state it applies to", async () => {
     await openCase(complaintRow([APOLOGY, accepted(REWORK), recorded(CREDIT)]));

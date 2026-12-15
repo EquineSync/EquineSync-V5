@@ -147,6 +147,7 @@ OWN_SOURCES = ("provider_invoice", "provider_visit")   # the rows these routes r
 ROUTES_ACT_ONLY_ON_PROVIDER_ROWS = True
 OWED = ("accepted", "awaiting_confirmation")   # remedy states still owed to the client
 LIVE = ("offered",) + OWED                     # remedy states a withdrawal ends
+UNNAMED: Any = object()                        # a release that does not say which record it read (None: it read none)
 
 
 def enabled(env=None) -> bool:
@@ -1082,11 +1083,12 @@ async def offer_remedy(db, user, case_id: str, body: Dict[str, Any]) -> Dict[str
 
 
 async def decide_remedy(db, user, case_id: str, remedy_id: str, *, decision: str, reason: Any,
-                        state: Optional[str] = None) -> Dict[str, Any]:
+                        fulfilled_at: Any = UNNAMED) -> Dict[str, Any]:
     """The client accepts or declines an offered remedy, or releases an accepted one the
     provider cannot carry out (the record says so; nothing is judged). A release may name the
-    ``state`` the client read: one the provider has recorded as done since is not released for it.
-    Accept and decline need no name: only an offered remedy is decided, and an offer never changes."""
+    record the client read by its ``fulfilled_at`` (None: there was none): a remedy the provider has recorded as
+    done since is not released for it. Accept and decline need no name: only an offered remedy is decided, and an
+    offer never changes."""
     if decision not in ("accept", "decline", "release"):
         raise HTTPException(422, "decision is accept, decline or release.")
     why = _text(reason, 1000)
@@ -1110,8 +1112,9 @@ async def decide_remedy(db, user, case_id: str, remedy_id: str, *, decision: str
         if decision == "release":
             if found.get("state") not in OWED:
                 raise HTTPException(409, "Only an accepted remedy that is still owed can be released.")
-            if state is not None and found.get("state") != state:
-                raise HTTPException(409, "This remedy changed since you read it; nothing was released.")
+            if fulfilled_at is not UNNAMED and found.get("fulfilled_at") != fulfilled_at:
+                raise HTTPException(409, "The provider recorded this remedy as done since you read it; "
+                                         "nothing was released.")
             found.update({"state": "released", "released_at": ts, "reason": why})
             return {"remedies": remedies}, _event("remedy_released", user["id"], remedy=remedy_id)
         if found.get("state") != "offered":
@@ -1126,16 +1129,26 @@ async def decide_remedy(db, user, case_id: str, remedy_id: str, *, decision: str
     return await _act(db, user, case_id, who="opener", statuses=("under_review",), change=change)
 
 
-async def fulfil_remedy(db, user, case_id: str, remedy_id: str, *, links: Any, note: Any) -> Dict[str, Any]:
+async def fulfil_remedy(db, user, case_id: str, remedy_id: str, *, links: Any, note: Any,
+                        request_id: Optional[str] = None) -> Dict[str, Any]:
     """The provider records doing what the client accepted. Rework links a visit it planned for
     the complaint's horse after acceptance; a refund links that refund (checked); a credit waits
-    for the client to confirm it."""
+    for the client to confirm it. A request id makes a repeat of the same record add nothing, also after
+    the client said it was not done: the remedy is owed again then, and the repeat is not a new record."""
     extra = _links(links, user.get("id"))
     text = _text(note, 2000)
     row = await get(db, user, case_id)
     if await _party_now(db, row, user) != "respondent":
         raise HTTPException(403, "Only the invoice's provider can do that.")
     _complaint_only(row)
+    rid = _text(request_id, 120)
+
+    def sent(r):   # as the remedy's record now, or as one the client said was not done (kept in its history)
+        mine = _remedy(r, remedy_id)[1]
+        return bool(rid) and any(isinstance(x, dict) and x.get("fulfil_request_id") == rid
+                                 for x in [mine, *(mine.get("history") or [])])
+    if sent(row):
+        return await _act(db, user, case_id, who="respondent", statuses=(), change=None, replay=sent)
     _, found = _remedy(row, remedy_id)
     if found.get("state") != "accepted":
         raise HTTPException(409, "Only an accepted remedy is fulfilled.")
@@ -1189,6 +1202,7 @@ async def fulfil_remedy(db, user, case_id: str, remedy_id: str, *, links: Any, n
         if any(v["id"] in taken for v in verified):
             raise HTTPException(422, "That refund or visit already settles another remedy.")
         current.update({"state": state, "fulfilled_by": user["id"], "fulfilled_at": _now(), "note": text,
+                        "fulfil_request_id": rid,
                         "links": verified + [x for x in extra if (x["type"], x["id"]) not in
                                              {(v["type"], v["id"]) for v in verified}]})
         asserted = [x for x in extra if (x["type"], x["id"]) not in {(v["type"], v["id"]) for v in verified}]
@@ -1205,7 +1219,7 @@ async def fulfil_remedy(db, user, case_id: str, remedy_id: str, *, links: Any, n
                                remedy=remedy_id)
     await ensure_indexes(db)
     try:
-        return await _act(db, user, case_id, who="respondent", statuses=("under_review",), change=change)
+        return await _act(db, user, case_id, who="respondent", statuses=("under_review",), change=change, replay=sent)
     except DuplicateKeyError:
         raise HTTPException(422, "That refund or visit already settled another case.") from None
 
@@ -1251,8 +1265,8 @@ async def confirm_remedy(db, user, case_id: str, remedy_id: str, *, confirmed: b
             history = list(found.get("history") or [])
             _cap(history, MAX_EXCHANGES, "correction rounds")
             found.update({"state": "accepted", "history": history + [
-                {k: found.get(k) for k in ("fulfilled_by", "fulfilled_at", "note")} | {"rejected_at": ts,
-                                                                                       "reason": why}]})
+                {k: found.get(k) for k in ("fulfilled_by", "fulfilled_at", "note", "fulfil_request_id")}
+                | {"rejected_at": ts, "reason": why}]})
         return {"remedies": remedies}, _event("remedy_confirmed" if confirmed else "remedy_disputed", user["id"],
                                               remedy=remedy_id)
     return await _act(db, user, case_id, who="opener", statuses=("under_review",), change=change)

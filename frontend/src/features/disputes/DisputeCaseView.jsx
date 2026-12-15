@@ -8,7 +8,7 @@ import { ClientRemedies, ProviderRemedies, RemedyList } from "./Remedies";
 import {
   GONE, KIND_LABEL, OPEN, OUTCOME_STATE, RESOLUTION, ROUTE, TREATMENT, TREATMENT_STATE, capital, dollars, liveRemedies, nextWords,
   UNRECORDED, errorInPlaceOfAnswer, newOperationId, openerOf, refusal, sentence, stageOf, statusOf, stepWords,
-  treatmentBlocked, when,
+  carries, offeredWords, recordedWords, remediesOf, treatmentBlocked, when,
 } from "./disputeWords";
 
 // FF-27-R008: one dispute case, with the steps this reader may take at its status.
@@ -34,12 +34,14 @@ const WITHDRAW = "Withdraw this case? It closes the case.";
 const WITHDRAW_INVOICE = "Withdraw this case? It closes the case and releases any hold on the invoice.";
 const WITHDRAW_REMEDIES = "Withdraw this case? It closes the case, and the remedies still open on it end.";
 const withdrawWords = (row) => (liveRemedies(row).length ? WITHDRAW_REMEDIES : row.invoice_id ? WITHDRAW_INVOICE : WITHDRAW);
-// Steps whose send repeats once: the same text sent again from the same form carries the same request id until it is
-// answered, so a send whose answer was lost and which is sent again adds one item (core/dispute_cases add_evidence,
-// respond, offer_remedy: a repeat answers the case and writes nothing). Each step keeps its own id, so sending one
-// does not forget another's. The ids live in this view (attempts, in run): once the case is closed and opened again,
-// text typed again after a lost answer is a new send, and the server adds it.
-const REPEAT_ONCE = new Set(["evidence", "response", "remedies"]);
+// Steps whose send repeats once: the same text sent again carries the same request id until it is answered, so a send
+// whose answer was lost and which is sent again adds one item (core/dispute_cases add_evidence, respond, offer_remedy,
+// fulfil_remedy: a repeat answers the case and writes nothing). Each step keeps its own id, and each remedy's record
+// its own, so sending one does not forget another's. Once the case shown carries the id, what was sent has been seen
+// to land, and the same words after that are a new send (disputeWords.carries). The ids live in this view (attempts,
+// in run): once the case is closed and opened again, text typed again after a lost answer is a new send, and the
+// server adds it.
+const REPEAT_ONCE = new Set(["evidence", "response", "remedies", "remedy/fulfil"]);
 
 const outcomeLine = (outcome) => [RESOLUTION[outcome.resolution] || outcome.resolution,
   TREATMENT[outcome.obligation_treatment] || outcome.obligation_treatment,
@@ -409,9 +411,9 @@ const DONE = {
   response: () => "Response recorded.",
   outcome: () => "Outcome proposed. The payer sees it when they open their disputes.",
   correction: (row) => (row.closed_at ? "Correction recorded and checked. The case is closed." : "Correction recorded. The payer confirms it next."),
-  remedies: (row) => `Remedy offered. ${capital(openerOf(row))} sees it when they open their disputes.`,
+  remedies: (row, sent) => offeredWords(row, sent.request_id),
   "remedy/decision": (row, sent) => ({ accept: "Accepted.", decline: "Declined.", release: "Released. The provider no longer owes it." }[sent.decision]),
-  "remedy/fulfil": (row) => `Recorded. ${capital(openerOf(row))} confirms it next.`,
+  "remedy/fulfil": (row, sent, path) => recordedWords(row, remediesOf(row).find((remedy) => path === `remedies/${remedy.id}/fulfil`)),
   "remedy/confirm": (row, sent) => (sent.confirmed ? "Confirmed." : "Recorded. The remedy goes back to the provider."),
   close: () => "Closed. The complaint is resolved.",
 };
@@ -495,7 +497,7 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
   };
 
   // The request id of each step being sent that repeats once (REPEAT_ONCE), by step: kept for the same text, renewed
-  // when it changes, cleared once a send of that step is answered with the case.
+  // when it changes or the case shown carries it, cleared once a send of that step is answered with the case.
   const attempts = useRef({});
   const run = async (path, body, names) => {
     if (held || !disputes.claim(row.id)) return false;
@@ -505,9 +507,10 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
     // nothing is said of what was typed in it; any other step leaves it to its version (above).
     const fromForm = body !== undefined;
     let sent = fromForm || names ? { ...body, ...names } : undefined;
-    if (REPEAT_ONCE.has(path)) {
+    if (REPEAT_ONCE.has(stepOf(path))) {
       const key = JSON.stringify(body);
-      if (attempts.current[path]?.key !== key) attempts.current[path] = { key, id: newOperationId() };
+      const last = attempts.current[path];
+      if (last?.key !== key || carries(row, last.id)) attempts.current[path] = { key, id: newOperationId() };
       sent = { ...sent, request_id: attempts.current[path].id };
     }
     let said = null;
@@ -517,7 +520,8 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
       delete attempts.current[path];
       disputes.replace(data);
       if (fromForm) setForm(null);
-      said = { ok: true, text: (DONE[stepOf(path)] || (() => "Recorded."))(data || {}, sent || {}) };
+      const done = (DONE[stepOf(path)] || (() => "Recorded."))(data || {}, sent || {}, path);
+      said = typeof done === "string" ? { ok: true, text: done } : done;
       return true;
     } catch (error) {
       if (!current()) return false;

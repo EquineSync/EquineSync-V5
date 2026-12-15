@@ -466,6 +466,33 @@ describe("remedies, as the provider", () => {
     expect(second).toEqual(first);
   });
 
+  test("an offer whose answer was lost, sent again after it was declined: the case says where it stands, not that it was offered now", async () => {
+    disputePost.mockImplementationOnce(() => Promise.reject(new Error("Network Error")))
+      .mockImplementationOnce((_, body) => Promise.resolve({ data: complaintRow([{ ...APOLOGY, request_id: body.request_id, state: "declined" }], { version: 7 }) }));
+    await openCaseWith(visitsAnswer, complaintRow([]));
+    caseAnswer = () => Promise.resolve({ data: complaintRow([]) });
+    openOffer();
+    fireEvent.change(offer("detail"), { target: { value: "I am sorry" } });
+    fireEvent.click(offer("send"));
+    await waitFor(() => expect(notice()).toHaveTextContent("check it before trying again."));
+    fireEvent.click(offer("send"));
+    await waitFor(() => expect(notice().textContent).toBe("You had already offered this. Where it stands now: Declined."));
+  });
+
+  test("an offer whose answer was lost but which shows on the case: the same words offered again are a new offer", async () => {
+    disputePost.mockImplementationOnce(() => Promise.reject(new Error("Network Error")))
+      .mockReturnValueOnce(Promise.resolve({ data: complaintRow([APOLOGY], { version: 8 }) }));
+    await openCaseWith(visitsAnswer, complaintRow([]));
+    caseAnswer = () => Promise.resolve({ data: complaintRow([{ ...APOLOGY, state: "declined", request_id: disputePost.mock.calls[0][1].request_id }], { version: 7 }) });
+    const send = () => { openOffer(); fireEvent.change(offer("detail"), { target: { value: "I am sorry" } }); fireEvent.click(offer("send")); };
+    send();
+    await waitFor(() => expect(at("rmd_a")).toHaveTextContent("Apology: Declined"));
+    send();
+    await waitFor(() => expect(disputePost).toHaveBeenCalledTimes(2));
+    const [first, second] = disputePost.mock.calls.map(([, body]) => body.request_id);
+    expect(second).not.toBe(first);
+  });
+
   test("each step keeps its own request id: a response sent between two sends of the same evidence does not renew the evidence's", async () => {
     const row = complaintRow([]);
     await openCaseWith(visitsAnswer, row);
@@ -507,7 +534,7 @@ describe("remedies, as the provider", () => {
     fireEvent.change(at("record-rmd_w-visit"), { target: { value: "pvis_new" } });
     disputePost.mockReturnValueOnce(Promise.resolve({ data: complaintRow([{ ...accepted(REWORK), state: "awaiting_confirmation" }], { version: 6 }) }));
     fireEvent.click(at("record-rmd_w-send"));
-    await sends("remedies/rmd_w/fulfil", { note: null, links: [{ type: "provider_visit", id: "pvis_new" }] });
+    await sends("remedies/rmd_w/fulfil", { note: null, links: [{ type: "provider_visit", id: "pvis_new" }], request_id: expect.any(String) });
     await waitFor(() => expect(notice()).toHaveTextContent("Recorded. The payer confirms it next."));
     expect(at("steps-rmd_w")).toHaveTextContent("You recorded this as done. The payer confirms it, or says it was not done and it comes back to you.");
   });
@@ -536,7 +563,56 @@ describe("remedies, as the provider", () => {
     expect(at("record-rmd_c-send")).toBeDisabled();
     type("dispute-remedy-record-rmd_c-text", "Taken off invoice 77");
     fireEvent.click(at("record-rmd_c-send"));
-    await sends("remedies/rmd_c/fulfil", { note: "Taken off invoice 77", links: [] });
+    await sends("remedies/rmd_c/fulfil", { note: "Taken off invoice 77", links: [], request_id: expect.any(String) });
+  });
+
+  // The payer can answer a record before the provider knows it landed (core fulfil_remedy, confirm_remedy).
+  describe("a record whose answer was lost", () => {
+    const NOTE = "Taken off invoice 77";
+    const at4 = "2026-12-04T10:00:00Z";
+    const landed = (id, over = {}) => ({ ...accepted(CREDIT), state: "awaiting_confirmation", note: NOTE, links: [], fulfilled_at: at4, fulfil_request_id: id, ...over });
+    const refusedRound = (id) => landed(id, { state: "accepted", history: [{ note: NOTE, fulfilled_at: at4, fulfil_request_id: id, rejected_at: "2026-12-05T10:00:00Z", reason: "No credit shows" }] });
+    const ids = () => disputePost.mock.calls.map(([, body]) => body.request_id);
+    const record = () => {
+      fireEvent.click(at("record-open-rmd_c"));
+      type("dispute-remedy-record-rmd_c-text", NOTE);
+      fireEvent.click(at("record-rmd_c-send"));
+    };
+    async function lose(after) {
+      disputePost.mockImplementationOnce(() => Promise.reject(new Error("Network Error")));
+      await openCaseWith(visitsAnswer, complaintRow([accepted(CREDIT)]));
+      caseAnswer = () => Promise.resolve({ data: after ? after(ids()[0]) : complaintRow([accepted(CREDIT)]) });
+      record();
+      await waitFor(() => expect(notice()).toHaveTextContent("The case was read again; check it before trying again."));
+    }
+
+    test("sent again before its landing shows: the same id, and the payer's answer is told instead of a new record", async () => {
+      await lose();
+      disputePost.mockImplementationOnce((_, body) => Promise.resolve({ data: complaintRow([refusedRound(body.request_id)], { version: 7 }) }));
+      fireEvent.click(at("record-rmd_c-send"));   // the form is still open: the case read as before
+      await waitFor(() => expect(notice().textContent).toBe("Nothing new was recorded. You had already recorded this, and the payer said it was not done: \"No credit shows\". Record it again only if it has been done since."));
+      expect(ids()[1]).toBe(ids()[0]);
+      disputePost.mockImplementationOnce((_, body) => Promise.resolve({ data: complaintRow([landed(body.request_id)], { version: 8 }) }));
+      record();   // now deliberately, after reading that
+      await waitFor(() => expect(notice()).toHaveTextContent("Recorded. The payer confirms it next."));
+      expect(ids()[2]).not.toBe(ids()[0]);
+    });
+
+    test("seen on the case, and said not done there: the same words recorded again are a new record", async () => {
+      await lose((id) => complaintRow([refusedRound(id)], { version: 7 }));
+      disputePost.mockImplementationOnce((_, body) => Promise.resolve({ data: complaintRow([landed(body.request_id)], { version: 8 }) }));
+      record();
+      await waitFor(() => expect(notice()).toHaveTextContent("Recorded. The payer confirms it next."));
+      expect(ids()[1]).not.toBe(ids()[0]);
+    });
+
+    test("sent again after the payer confirmed it: the case says where it stands", async () => {
+      await lose();
+      disputePost.mockImplementationOnce((_, body) => Promise.resolve({ data: complaintRow([landed(body.request_id, { state: "fulfilled" })], { version: 7 }) }));
+      fireEvent.click(at("record-rmd_c-send"));
+      await waitFor(() => expect(notice()).toHaveTextContent("You had already recorded this. Where it stands now:"));
+      expect(notice()).not.toHaveTextContent("confirms it next");
+    });
   });
 
   test.each([

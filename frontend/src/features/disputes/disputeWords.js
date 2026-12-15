@@ -98,6 +98,29 @@ export const remedyRecord = (remedy) => (remedy?.fulfilled_at
 // A visit complaint is raised by an owner of a horse on the visit (core _visit_subject), not by a payer.
 export const openerOf = (row) => (row?.source === "provider_visit" ? "the horse's owner" : "the payer");
 export const capital = (words) => words.charAt(0).toUpperCase() + words.slice(1);
+// Whether the case shown already carries what was sent with this request id: evidence, a response, an offered remedy,
+// or a remedy's record, now or as an earlier one the client said was not done (core/dispute_cases keeps it in history).
+const list = (value) => (Array.isArray(value) ? value : []);
+export const carries = (row, id) => Boolean(id) && (
+  [...list(row?.evidence), ...list(row?.responses), ...remediesOf(row)].some((item) => item?.request_id === id)
+  || remediesOf(row).some((remedy) => [remedy, ...list(remedy.history)].some((round) => round?.fulfil_request_id === id)));
+// What came of recording a remedy. The same record sent again writes nothing and answers the case as it stands (core
+// fulfil_remedy), so the client may have answered the first copy by then.
+export function recordedWords(row, remedy) {
+  const client = openerOf(row);
+  if (!remedy || remedy.state === "awaiting_confirmation") return { ok: true, text: `Recorded. ${capital(client)} confirms it next.` };
+  if (remedy.state === "accepted") {
+    const reason = list(remedy.history).at(-1)?.reason;
+    return { ok: false, text: `Nothing new was recorded. You had already recorded this, and ${client} said it was not done${reason ? `: "${reason}"` : ""}. Record it again only if it has been done since.` };
+  }
+  return { ok: true, text: `You had already recorded this. Where it stands now: ${remedyState(remedy)}.` };
+}
+// What came of offering one, by the request id it was sent with: a repeat may find it decided already.
+export function offeredWords(row, id) {
+  const remedy = remediesOf(row).find((item) => id && item?.request_id === id);
+  return !remedy || remedy.state === "offered" ? `Remedy offered. ${capital(openerOf(row))} sees it when they open their disputes.`
+    : `You had already offered this. Where it stands now: ${remedyState(remedy)}.`;
+}
 
 // What the case is waiting on inside "under review", in words.
 export function stageOf(row) {

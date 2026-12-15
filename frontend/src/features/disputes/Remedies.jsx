@@ -91,7 +91,7 @@ function ClientRemedy({ remedy, version, busy, held, form, setForm, run, typed }
       {!offered && form === `release:${remedy.id}` && (
         <TextStep {...text} label="Why you are releasing it" maxLength={1000} button="Release it" testid={t("release")}
           hint="The provider then no longer owes this remedy. The case keeps your reason."
-          onSubmit={(reason) => run(`${path}/decision`, { decision: "release", reason, state: remedy.state })} />
+          onSubmit={(reason) => run(`${path}/decision`, { decision: "release", reason }, { fulfilled_at: remedy.fulfilled_at || null })} />
       )}
     </RemedyGroup>
   );

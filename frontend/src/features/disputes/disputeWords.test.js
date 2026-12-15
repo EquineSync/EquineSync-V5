@@ -1,7 +1,7 @@
 // FF-27-R008: the words each dispute status and step shows, checked against the
 // steps backend/core/dispute_cases.py allows at each status.
 import {
-  isServed, liveRemedies, nextStep, nextWords, openerOf, payerActs, refusal, remediesOf, remedyName, remedyRecord,
+  carries, isServed, liveRemedies, nextStep, nextWords, openerOf, payerActs, refusal, remediesOf, remedyName, remedyRecord,
   remedyState, sentence, stageOf, statusOf, stepWords, treatmentBlocked,
 } from "./disputeWords";
 
@@ -207,4 +207,24 @@ test("rows that are not remedies are left out, and a case with none has none", (
 test.each(["remedy_offered", "remedy_accepted", "remedy_declined", "remedy_released", "remedy_recorded", "remedy_fulfilled",
   "remedy_confirmed", "remedy_disputed"])("the recorded step %s has its own words", (step) => {
   expect(stepWords(step)).not.toBe(step.replace(/_/g, " "));
+});
+
+// What a resend checks (DisputeCaseView run): the id is kept until the case shown carries what was sent with it.
+test.each([
+  ["evidence", { evidence: [{ by: "owner-1", note: "Photo", request_id: "r-1" }] }],
+  ["a response", { responses: [{ by: "prov-1", text: "I will look", request_id: "r-1" }] }],
+  ["an offered remedy", { remedies: [{ id: "rmd_1", state: "declined", request_id: "r-1" }] }],
+  ["a remedy's record", { remedies: [{ id: "rmd_1", state: "awaiting_confirmation", fulfil_request_id: "r-1" }] }],
+  ["a record the client said was not done, replaced since", { remedies: [{ id: "rmd_1", state: "awaiting_confirmation",
+    fulfil_request_id: "r-2", history: [{ fulfil_request_id: "r-1", reason: "No credit shows" }] }] }],
+])("the case carries the request id of %s", (_, over) => {
+  const shown = row({ kind: "service_complaint", ...over });
+  expect(carries(shown, "r-1")).toBe(true);
+  expect(carries(shown, "r-9")).toBe(false);
+  expect(carries(shown, undefined)).toBe(false);   // nothing sent yet: items stored without an id are not it
+});
+
+test("a case with none of those fields carries nothing", () => {
+  expect(carries(row({ responses: undefined }), "r-1")).toBe(false);
+  expect(carries(null, "r-1")).toBe(false);
 });
