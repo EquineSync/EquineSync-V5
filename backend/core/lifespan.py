@@ -413,11 +413,14 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             except Exception:
                 logger.exception("plan-history index creation failed; Checkout stays correct, only slower")
             # FF-31-R009 (F5a-1): an owner's reads walk the horse's recorded changes of hands (core/ownership_period:
-            # by horse_id) and find the last one by id. Each index its own step: a failure costs only speed.
+            # by horse_id) and find the last one by id. The emergency vet record's walk (core/emergency_vet_record)
+            # also reads the profiles merged into a horse, by merged_into_horse_id. Each index its own step: a
+            # failure costs only speed.
             for coll, keys in ((db.horse_transfer_requests, [("horse_id", 1), ("status", 1)]),
                                (db.horse_transfer_requests, [("id", 1)]),
                                (db.horse_transfers, [("horse_id", 1), ("status", 1)]),
-                               (db.horse_transfers, [("id", 1)])):
+                               (db.horse_transfers, [("id", 1)]),
+                               (db.horses, [("merged_into_horse_id", 1)])):
                 try:
                     await _ensure_index_on_keys(coll, keys)
                 except Exception:

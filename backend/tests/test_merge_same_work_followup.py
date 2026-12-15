@@ -425,6 +425,16 @@ def test_a_merge_of_two_unstamped_profiles_checks_the_other_profiles_recorded_ch
         assert not authorization_view(kept).get("owner_change_confirmed")
 
 
+def test_startup_indexes_the_profiles_merged_into_a_horse(client, isolated_app_database):
+    """The emergency vet record's recorded-change walk reads, for a horse, every profile merged into it, by
+    merged_into_horse_id. The test client has run the app's startup against this database: one index on that key,
+    found by its keys, not unique (most horses carry no such field)."""
+    made = {name: spec for name, spec in isolated_app_database.horses.index_information().items()
+            if spec.get("key") == [("merged_into_horse_id", 1)]}
+    assert len(made) == 1, sorted(isolated_app_database.horses.index_information())
+    assert not next(iter(made.values())).get("unique")
+
+
 def _duplicate_note(db, owner):
     note = {"id": "duplicate-note", "horse_id": "h_dup", "status": "completed", "created_at": SALE_AT,
             "from_owner_id": owner, "to_owner_id": owner, "from_owner_people": [owner]}
