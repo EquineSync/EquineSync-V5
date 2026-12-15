@@ -11,7 +11,7 @@ What is sent is FIELDS below and the barn's name, one line each. The company hol
 fields; no person is created. Addresses, phone numbers, notes, horses, riders, staff and payment ids are not read.
 
 The row in ``attio_barns`` is the outbox and the link: the barn's id, the Attio record's id, what is owed, the tries
-and a digest of the last values sent. It holds no name and no email address. ``reached`` is set before the first
+and a keyed digest of the last values sent. It holds no name and no email address. ``reached`` is set before the first
 write, so a create whose answer was lost still counts as sent.
 
 Taking back. When a barn is gone or may no longer be sent, our fields on its company are cleared and its billing
@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -81,6 +82,9 @@ FIELDS: Tuple[Tuple[str, str], ...] = (
 )
 _BARN_FIELDS = {**WORKSPACE_POPULATION_FIELDS, "name": 1, "billing_scope": 1, "account_type": 1,
                 "subscription_id": 1, "contact_email": 1, "created_at": 1}
+_PLAN_FIELDS = {**WORKSPACE_POPULATION_FIELDS, "barn_id": 1, "owner_user_id": 1, "status": 1, "plan_tier_code": 1,
+                "amount_cents": 1, "currency": 1, "billing_cycle": 1, "trial_end": 1, "current_period_end": 1,
+                "entitlements_snapshot": 1}
 _ACCOUNT_FIELDS = {"_id": 0, "id": 1, "deleted_at": 1, "minor_status": 1, "birthdate": 1}
 # The list can send a barn nobody has classified. It cannot overrule a label, a marker or a conflict.
 _LISTABLE = ("no_evidence", "row_label_only", "classified_unknown")
@@ -125,7 +129,7 @@ async def _standing(db, barn: Dict[str, Any], include: Set[str]) -> Tuple[str, O
         return "personal", None
     sub, unread = None, False
     if barn.get("subscription_id"):
-        sub = await db.subscriptions.find_one({"id": barn["subscription_id"]}, {"_id": 0})
+        sub = await db.subscriptions.find_one({"id": barn["subscription_id"]}, _PLAN_FIELDS)
         if not sub or sub.get("barn_id") != barn["id"]:
             sub, unread = None, True
     found = derive_population(sub or {}, barn)
@@ -218,8 +222,9 @@ async def _values(db, barn: Dict[str, Any], sub: Optional[Dict[str, Any]], email
     return values
 
 
-def _digest(values: Dict[str, List[Any]]) -> str:
-    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+def _digest(values: Dict[str, List[Any]], key: str) -> str:
+    """Keyed, so the row cannot be used to check a guessed name or address. A new key sends every barn once more."""
+    return hmac.new(key.encode(), json.dumps(values, sort_keys=True).encode(), hashlib.sha256).hexdigest()
 
 
 # ---- Attio -------------------------------------------------------------------------------------------------------
@@ -346,9 +351,10 @@ async def _work(db, barn_id: str, barn: Optional[Dict[str, Any]], c: Dict[str, A
         stats["skipped"]["no_name"] += 1
         return None
     values = await _values(db, barn, sub, email, stats)
-    if row.get("state") == "sent" and row.get("listed") and row.get("digest") == _digest(values):
+    if row.get("state") == "sent" and row.get("listed") and row.get("digest") == _digest(values, c["key"]):
         return None
-    return {"do": "send", "row": row, "state": "sent", "values": values, "email": email, "user_id": user_id,
+    return {"do": "send", "row": row, "state": "sent", "values": values, "digest": _digest(values, c["key"]),
+            "email": email, "user_id": user_id,
             "stage": "In trial" if (sub or {}).get("status") == "trialing" else "Onboarding"}
 
 
@@ -370,11 +376,12 @@ async def _settle(db, attio: _Attio, barn_id: str, work: Dict[str, Any], stats: 
                 record_id = None          # the company we knew was deleted in Attio
         if not record_id:
             record_id = _record_id(await attio.call("POST", "company_create", COMPANIES,
-                                                    json={"data": {"values": values}}), "company_create")
+                                                    json={"data": {"values": {k: v for k, v in values.items() if v}}}),
+                                   "company_create")
         await db[ROWS].update_one({"_id": barn_id}, {"$set": {"company_id": record_id}})
         if not work["row"].get("listed") or record_id != saved:
             await attio.on_list(record_id, work["stage"], stats)
-        done = {"listed": True, "digest": _digest(values), "has_contact": bool(work["email"]),
+        done = {"listed": True, "digest": work["digest"], "has_contact": bool(work["email"]),
                 "contact_user_ids": [work["user_id"]] if work["email"] else []}
     else:
         for record_id in targets:         # every company that may hold our fields, duplicates included
@@ -403,6 +410,8 @@ async def _one(db, attio: _Attio, barn_id: str, barn: Optional[Dict[str, Any]], 
     tries = int(row.get("attempts") or 0) + 1 if row.get("owed") == work["do"] else 1
     await db[ROWS].update_one({"_id": barn_id}, {"$set": {
         "owed": work["do"], "reached": True, "attempts": tries,
+        # From here until Attio confirms, nobody knows what it holds: neither "cleared" nor the last digest is true.
+        "digest": None, **({"state": "sent"} if work["do"] == "send" else {}),
         "next_attempt_at": now + timedelta(minutes=min(5 * 3 ** min(tries, 6), 24 * 60)),
         # Before the send: if its answer is lost, Attio may hold this contact, or still the one before it.
         **({"has_contact": True} if work.get("email") else {})},

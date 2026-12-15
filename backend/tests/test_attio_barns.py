@@ -133,12 +133,14 @@ def test_a_customer_barn_becomes_a_company_on_the_list_with_only_the_named_field
         assert attio.companies == {"co-1": {
             "name": ["Rivers Farm"], "equinesync_barn_id": ["barn-1"], "equinesync_plan": ["barn_pro"],
             "equinesync_billing_status": ["active"], "equinesync_price": [149.5], "equinesync_currency": ["USD"],
-            "equinesync_billing_cycle": ["monthly"], "equinesync_trial_ends": [], "equinesync_period_ends": ["2027-01-02"],
+            "equinesync_billing_cycle": ["monthly"], "equinesync_period_ends": ["2027-01-02"],
             "equinesync_signed_up": ["2026-11-02"], "equinesync_horses_used": [2], "equinesync_horses_limit": [40],
-            "equinesync_people_used": [2], "equinesync_people_limit": [], "equinesync_contact_email": ["Dana@Example.com"]}}
+            "equinesync_people_used": [2], "equinesync_contact_email": ["Dana@Example.com"]}}
         assert attio.entries == [{"parent_record_id": "co-1", "parent_object": "companies",
                                   "entry_values": {"stage": ["Onboarding"]}}]
         assert "SECRET" not in json.dumps(attio.calls)
+        assert not any(k.startswith("stripe") for k in ab._PLAN_FIELDS) and {"phone", "address", "notes"}.isdisjoint(
+            ab._BARN_FIELDS)
         assert (stats["sent"], stats["failed"], stats["started_by"], stats["outcome"]) == (1, 0, "test", "done")
         # Neither what we keep nor what we report holds a name or an address.
         kept = json.dumps([await db[ab.ROWS].find().to_list(9), stats], default=str).lower()
@@ -404,12 +406,48 @@ def test_a_list_add_whose_answer_was_lost_adds_no_second_entry(world):
     world(scenario)
 
 
-def test_a_company_already_on_the_list_keeps_its_stage(world):
+@pytest.mark.parametrize("change", ["gone", "contact"])
+def test_a_returned_barn_whose_send_was_not_confirmed_is_still_taken_back(world, change):
+    """The row said "cleared" from the first time, while Attio held the barn's details again."""
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await sync()
+        await db.barns.update_one({"id": "barn-1"}, {"$set": {"population": "demo"}})
+        await sync()
+        await db.barns.update_one({"id": "barn-1"}, {"$set": {"population": "customer"}})
+        attio.lose = ("PUT", "/v2/objects/companies/records/co-1")
+        assert (await sync())["failed"] == 1 and attio.companies["co-1"][ab.CONTACT] == ["Dana@Example.com"]
+        if change == "gone":
+            await db.barns.delete_one({"id": "barn-1"})
+        else:
+            await delete_account(db)
+        await sync(OFF)
+        assert attio.companies["co-1"][ab.CONTACT] == []
+        assert attio.companies["co-1"][ab.STATUS] == ([ab.GONE] if change == "gone" else ["active"])
+    world(scenario)
+
+
+def test_a_change_that_was_not_confirmed_and_then_undone_is_sent_again(world):
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await sync()
+        await db.barns.update_one({"id": "barn-1"}, {"$set": {"name": "Wrong name"}})
+        attio.lose = ("PUT", "/v2/objects/companies/records/co-1")
+        await sync()
+        await db.barns.update_one({"id": "barn-1"}, {"$set": {"name": "Rivers Farm"}})
+        await due(db)
+        assert attio.companies["co-1"]["name"] == ["Wrong name"]
+        assert (await sync())["sent"] == 1 and attio.companies["co-1"]["name"] == ["Rivers Farm"]
+    world(scenario)
+
+
+@pytest.mark.parametrize("named", ["customers", "uuid"])         # the setting may hold the list's slug or its id
+def test_a_company_already_on_the_list_keeps_its_stage(world, named):
     async def scenario(db, attio, sync):
         await seed(db)
         attio.companies = {"co-a": {ab.BARN_ID: ["barn-1"]}}
         attio.entries = [{"parent_record_id": "co-a", "entry_values": {"stage": ["Champion"]}}]
-        assert (await sync())["sent"] == 1
+        assert (await sync(ATTIO_CUSTOMERS_LIST=named))["sent"] == 1
         assert [e["entry_values"] for e in attio.entries] == [{"stage": ["Champion"]}]
     world(scenario)
 
@@ -464,10 +502,11 @@ def test_a_rate_limit_stops_the_pass_until_the_time_attio_names(world):
         attio.answer = lambda m, p, b: httpx.Response(429, headers={"Retry-After": later}, json={})
         stats = await sync()
         assert (stats["outcome"], stats["failed"]) == ("rate_limit", 0) and len(attio.calls) == 1
+        assert (await db[ab.ROWS].find_one({}))["attempts"] == 0                  # a wait costs no try
         assert (await sync())["outcome"] == "held" and len(attio.calls) == 1
         attio.answer = lambda m, p, b: None
         await db[ab.PASS].update_one({}, {"$set": {"until": LONG_AGO}})
-        assert (await sync())["sent"] == 2                  # a wait costs no try
+        assert (await sync())["sent"] == 2
     world(scenario)
 
 
