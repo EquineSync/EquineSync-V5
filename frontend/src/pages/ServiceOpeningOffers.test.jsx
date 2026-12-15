@@ -485,3 +485,105 @@ describe("out-of-order offers", () => {
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("offering again after an offer expired", () => {
+  const again = "Offer again to Synthetic Zoe";
+  const reason = "Away when the first offer was made";
+  const past = "2026-01-16T18:30:00.000Z";
+
+  async function openExpired({ opening = board, queue = [later], free = 1, status = "open", state = "expired", post } = {}) {
+    const path = list + "/" + opening.id;
+    let row = { ...first, opening_id: opening.id, state, offer: { deadline: past } };
+    api.get.mockImplementation(async url => {
+      if (url === list) return { data: { items: [opening] } };
+      if (url !== path) throw new Error("Unexpected opening");
+      const held = row.state === "offered" ? 1 : 0;
+      return { data: { ...opening, status, places_held: held, places_free: free - held,
+        queue: queue.map(item => ({ ...item, opening_id: opening.id })), others: [row] } };
+    });
+    api.post.mockImplementation(post || (async (url, body) => {
+      row = { ...row, state: "offered", offer: { deadline: body.deadline || null, exception_reason: body.exception_reason } };
+      return { data: row };
+    }));
+    render(<MemoryRouter><ServiceOpenings /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: "View offers for " + opening.label }));
+    const panel = within(screen.getByRole("region", { name: "Offers for " + opening.label }));
+    await panel.findByText(/Synthetic Zoe · /);
+    return { panel, route: path + "/interests/" + first.id + "/offer" };
+  }
+
+  test.each([["someone else waiting", [later]], ["nobody waiting", []]])("with %s, an expired contact is offered the place again once, with a reason", async (_name, queue) => {
+    const { panel, route } = await openExpired({ queue });
+    fireEvent.click(panel.getByRole("button", { name: again }));
+    expect(api.post).not.toHaveBeenCalled();
+    const confirm = panel.getByRole("button", { name: "Confirm new offer" });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(panel.getByLabelText("Reason for offering again"), { target: { value: " " + reason + " " } });
+    const deadline = "2090-01-16T12:30";
+    fireEvent.change(panel.getByLabelText(/offer deadline/i), { target: { value: deadline } });
+    fireEvent.click(confirm);
+    expect(await panel.findByText("Offer recorded.")).toBeInTheDocument();
+    expect(api.post.mock.calls).toEqual([[route, { exception_reason: reason, deadline: new Date(deadline).toISOString() }, scope]]);
+    fireEvent.click(panel.getByRole("button", { name: "Refresh offers" }));
+    const entry = await panel.findByText("Synthetic Zoe · Offered");
+    expect(within(entry.closest("li")).getByText(reason)).toBeInTheDocument();
+    expect(panel.queryByRole("button", { name: again })).toBeNull();
+  });
+
+  test("cancelling goes back to the next waiting contact and sends nothing", async () => {
+    const { panel } = await openExpired();
+    fireEvent.click(panel.getByRole("button", { name: again }));
+    expect(panel.getByLabelText("Reason for offering again")).toHaveFocus();
+    expect(panel.queryByRole("button", { name: "Offer place to Synthetic Ari" })).toBeNull();
+    fireEvent.click(panel.getByRole("button", { name: "Cancel" }));
+    expect(panel.getByRole("heading", { name: "Place offers" })).toHaveFocus();
+    expect(panel.getByRole("button", { name: "Offer place to Synthetic Ari" })).toBeEnabled();
+    expect(panel.getByRole("button", { name: again })).toBeEnabled();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test.each([["no place is free", { free: 0 }], ["the opening is closed", { status: "closed" }],
+    ["the contact declined", { state: "declined" }]])("there is no second offer when %s", async (_name, over) => {
+    const { panel } = await openExpired(over);
+    expect(panel.queryByRole("button", { name: again })).toBeNull();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test("an offer the server won't take as sent keeps the reason and deadline, with the server's words", async () => {
+    const words = "The deadline must be in the future.";
+    let calls = 0;
+    const { panel, route } = await openExpired({ post: async (_url, body) => {
+      calls += 1;
+      if (calls === 1) throw Object.assign(new Error("422"), { response: { status: 422, data: { detail: words } } });
+      return { data: { ...first, state: "offered", offer: { exception_reason: body.exception_reason } } };
+    } });
+    fireEvent.click(panel.getByRole("button", { name: again }));
+    fireEvent.change(panel.getByLabelText("Reason for offering again"), { target: { value: reason } });
+    fireEvent.change(panel.getByLabelText(/offer deadline/i), { target: { value: "2090-01-16T12:30" } });
+    fireEvent.click(panel.getByRole("button", { name: "Confirm new offer" }));
+    expect((await panel.findByRole("alert")).textContent).toBe(words);
+    expect(panel.getByLabelText("Reason for offering again")).toHaveValue(reason);
+    expect(panel.getByLabelText(/offer deadline/i)).toHaveValue("2090-01-16T12:30");
+    fireEvent.change(panel.getByLabelText(/offer deadline/i), { target: { value: "" } });
+    fireEvent.click(panel.getByRole("button", { name: "Confirm new offer" }));
+    expect(await panel.findByText("Offer recorded.")).toBeInTheDocument();
+    expect(api.post).toHaveBeenLastCalledWith(route, { exception_reason: reason }, scope);
+    expect(api.post).toHaveBeenCalledTimes(2);
+  });
+
+  test("an ordinary offer refused because the queue moved says to refresh, and refreshing shows who is first", async () => {
+    const words = "This is not the next interest in the queue; record why you are offering it.";
+    const queue = [later];
+    const { panel } = await openExpired({ queue, post: async () => {
+      queue.unshift({ ...first, id: "n3", contact_name: "Synthetic Noor" });
+      throw Object.assign(new Error("422"), { response: { status: 422, data: { detail: words } } });
+    } });
+    fireEvent.click(panel.getByRole("button", { name: "Offer place to Synthetic Ari" }));
+    expect((await panel.findByRole("alert")).textContent).toBe(`${words} If the queue has changed, refresh offers to see it.`);
+    expect(panel.getByRole("button", { name: "Offer place to Synthetic Ari" })).toBeEnabled();
+    fireEvent.click(panel.getByRole("button", { name: "Refresh offers" }));
+    expect(await panel.findByRole("button", { name: "Offer place to Synthetic Noor" })).toBeEnabled();
+    expect(panel.queryByRole("button", { name: "Offer place to Synthetic Ari" })).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});

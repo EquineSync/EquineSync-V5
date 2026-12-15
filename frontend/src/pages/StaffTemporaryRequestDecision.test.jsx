@@ -147,3 +147,223 @@ test.each(["horse", "barn", "account"])("late acknowledgement after a %s switch 
   expect(api.get.mock.calls.map(([url]) => url)).toEqual([path, "/horses/rowan/temporary-requests"]);
   expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+describe("staff care-request decisions", () => {
+  const care = { ...row, kind: "care_change", requested: "Synthetic turnout change" };
+  const referred = { ...care, status: "care_approval_needed", decision: { by: "staff1" } };
+  const note = "Referral recorded for care-plan review.";
+  const careButton = "View pending care changes";
+  async function reviewCare() {
+    fireEvent.click(await screen.findByRole("button", { name: careButton }));
+    fireEvent.click(screen.getByRole("button", { name: care.requested }));
+    const form = screen.getByRole("form", { name: "Decide temporary care change" });
+    expect(within(form).queryByRole("option", { name: "Approve" })).toBeNull();
+    return form;
+  }
+  function refer(form) {
+    change(form, "Decision", "send_to_care_approval");
+    send(form);
+  }
+  test.each(["admin", "barn_owner", "barn_manager", "trainer_id", "trainer_user_id"])("%s can record one referral and read the exact care row", async authority => {
+    if (authority.startsWith("trainer")) {
+      mockUser.role = "trainer";
+      assignment[authority] = mockUser.id;
+    } else mockUser.role = authority;
+    let finish;
+    api.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    api.get.mockResolvedValueOnce(response(care)).mockResolvedValueOnce(response(referred));
+    render(page()); open();
+    const form = await reviewCare();
+    refer(form); send(form);
+    expect(api.post.mock.calls).toEqual([[path + "/req1/decision", { decision: "send_to_care_approval" },
+      expect.objectContaining({ _expectedUser: "staff1", _expectedBarn: "b1", _retried: true })]]);
+    await act(async () => finish({ status: 200, data: referred }));
+    await screen.findByText(note);
+    expect(screen.queryByText(/care item created|instructions updated|task created|notification sent|medication changed/i)).toBeNull();
+    expect(api.get.mock.calls.map(([url]) => url)).toEqual([path, path]);
+  });
+  test("declining a care change requires a reason and reads the actual recorded reason", async () => {
+    api.get.mockResolvedValueOnce(response(care)).mockResolvedValueOnce(response({ ...care, status: "declined",
+      decision: { by: "staff1", reason: "Recorded reason from the server" } }));
+    render(page()); open(); const form = await reviewCare();
+    change(form, "Decision", "decline");
+    change(form, "Reason for declining", "   "); send(form);
+    expect(api.post).not.toHaveBeenCalled();
+    change(form, "Reason for declining", " Alternate visit arranged "); send(form);
+    await screen.findByText("Recorded decision: Declined");
+    expect(screen.getByText("Recorded reason from the server")).toBeInTheDocument();
+    expect(api.post.mock.calls).toEqual([[path + "/req1/decision", { decision: "decline", reason: "Alternate visit arranged" }, expect.anything()]]);
+  });
+  test.each(["read only", "unassigned", "self", "missing requester", "missing actor", "terminal", "other barn"])("%s has no care decision entry", async scenario => {
+    const sample = { ...care };
+    if (scenario === "read only") mockUser.role = "groom";
+    if (scenario === "unassigned") mockUser.role = "trainer";
+    if (scenario === "self") sample.requested_by = mockUser.id;
+    if (scenario === "missing requester") delete sample.requested_by;
+    if (scenario === "missing actor") mockUser.id = "";
+    if (scenario === "terminal") sample.status = "declined";
+    if (scenario === "other barn") sample.barn_id = "b2";
+    api.get.mockResolvedValue(response(sample));
+    render(page());
+    if (mockUser.id) { await act(async () => open()); expect(api.get).toHaveBeenCalledTimes(1); }
+    expect(screen.queryByRole("button", { name: careButton })).toBeNull();
+    expect(screen.queryByText(care.requested)).toBeNull();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+  test.each([409, 403])("a %s preserves the refusal and identifies another recorded decision without claiming success", async status => {
+    api.post.mockRejectedValue(error(status));
+    api.get.mockResolvedValueOnce(response(care)).mockResolvedValueOnce(response({ ...referred, decision: { by: "staff2" } }));
+    render(page()); open(); refer(await reviewCare());
+    await screen.findByText(note);
+    expect(screen.getByText("Another staff member recorded this decision.")).toBeInTheDocument();
+    expect(screen.getByText(status === 409 ? /changed before/i : /decision was refused/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Private server detail/i)).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+  test.each(["applied", "pending", "different ID", "missing actor", "wrong kind", "read refused"])("lost acknowledgement uses only a GET for %s", async outcome => {
+    api.post.mockRejectedValue(new Error("Lost response"));
+    api.get.mockResolvedValueOnce(response(care));
+    if (outcome === "read refused") api.get.mockRejectedValueOnce(error(403));
+    else {
+      const lookup = { applied: referred, pending: care, "different ID": { ...referred, id: "other" },
+        "missing actor": { ...referred, decision: {} }, "wrong kind": approved };
+      api.get.mockResolvedValueOnce(response(lookup[outcome]));
+    }
+    render(page()); open(); refer(await reviewCare());
+    const check = await screen.findByRole("button", { name: "Check decision status" });
+    expect(api.get).toHaveBeenCalledTimes(1);
+    fireEvent.click(check);
+    await screen.findByText(outcome === "applied" ? note : outcome === "pending" ? "This request is still pending." : "Decision status is unavailable.");
+    expect(screen.queryByRole("form")).toBeNull();
+    expect(api.get.mock.calls.map(([url]) => url)).toEqual([path, path]);
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+  test.each(["horse", "account", "barn", "assignment"])("late readback after a %s switch withholds the old care decision", async dimension => {
+    mockUser.role = "trainer"; assignment.trainer_id = mockUser.id;
+    let finish;
+    api.get.mockResolvedValueOnce(response(care)).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const view = render(page()); open(); refer(await reviewCare());
+    await screen.findByText("Checking the recorded decision…");
+    if (dimension === "account") { mockUser = { ...mockUser, id: "staff2" }; sessionIdentity.set(mockUser); }
+    if (dimension === "barn") { activeBarn.set("b2"); sessionIdentity.set({ ...mockUser, barn_id: "b2" }); }
+    if (dimension === "assignment") assignment.trainer_id = "other-trainer";
+    view.rerender(page());
+    if (dimension === "horse") fireEvent.change(screen.getByLabelText("Horse"), { target: { value: "rowan" } });
+    await act(async () => finish(response(referred)));
+    expect(screen.queryByText(note)).toBeNull();
+    expect(screen.queryByRole("form")).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("what the decider sees and keeps", () => {
+  const refusal = detail => ({ response: { status: 422, data: { detail } } });
+  const passed = "The end date has passed; approve it with current dates or decline it.";
+
+  test("a refused approval shows the server's words, keeps the typed text and can be sent again", async () => {
+    let refuse;
+    api.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    api.get.mockResolvedValueOnce(response(row)).mockResolvedValueOnce(response(approved));
+    render(page()); open(); const form = await review();
+    fill(form, "approve"); send(form);
+    expect(within(form).getByLabelText("Approved arrangement")).toBeDisabled();
+    expect(within(form).getByRole("status")).toHaveTextContent("Sending decision…");
+    act(() => document.activeElement.blur());   // what a browser does when the button just pressed is disabled
+    send(form);
+    expect(api.post).toHaveBeenCalledTimes(1);
+    await act(async () => refuse(refusal(passed)));
+    expect(within(form).getByRole("alert")).toHaveTextContent(passed);
+    expect(within(form).getByRole("status")).toBeEmptyDOMElement();
+    expect(within(form).getByRole("button", { name: "Record decision" })).toHaveFocus();
+    expect(within(form).getByLabelText("Approved arrangement")).toHaveValue("Use east aisle");
+    expect(within(form).getByLabelText("Approved arrangement")).toBeEnabled();
+    expect(api.get).toHaveBeenCalledTimes(1);   // nothing was recorded, so there is nothing to read back
+    change(form, "Approved end date (optional)", "2030-12-28"); send(form);
+    await screen.findByText("Recorded decision: Approved");
+    expect(api.post.mock.calls.map(([, body]) => body)).toEqual([
+      { decision: "approve", approved_arrangement: "Use east aisle" },
+      { decision: "approve", approved_arrangement: "Use east aisle", end_date: "2030-12-28" }]);
+  });
+
+  test("someone who has moved on by the time a decision is refused stays where they are", async () => {
+    let refuse;
+    api.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    render(page()); open(); const form = await review();
+    fill(form, "decline"); send(form);
+    const horse = screen.getByLabelText("Horse");
+    act(() => horse.focus());
+    await act(async () => refuse(refusal(passed)));
+    expect(within(form).getByRole("alert")).toHaveTextContent(passed);
+    expect(horse).toHaveFocus();
+  });
+
+  test("a refusal without words says what to do, and a 422 after a horse switch is dropped", async () => {
+    api.post.mockRejectedValueOnce(refusal([{ msg: "synthetic" }]));
+    render(page()); open(); const form = await review(); fill(form, "decline");
+    await act(async () => send(form));
+    expect(within(form).getByRole("alert")).toHaveTextContent("Check what you entered and try again.");
+    expect(within(form).getByLabelText("Reason for declining")).toHaveValue("Alternate visit arranged");
+    let refuse;
+    api.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    send(form);
+    fireEvent.change(screen.getByLabelText("Horse"), { target: { value: "rowan" } });
+    await act(async () => refuse(refusal(passed)));
+    expect(screen.queryByText(passed)).toBeNull();
+    expect(screen.queryByRole("form")).toBeNull();
+  });
+
+  test("the form shows the provider asked for, the attached documents and the dates", async () => {
+    const asked = { ...row, provider_user_id: "vet-1", provider_name: "Dr Synthetic",
+      documents: [{ id: "d1", title: "Rehab plan" }, { id: "d2", title: null, available: false }] };
+    api.get.mockResolvedValue(response(asked));
+    render(page()); open(); const form = await review();
+    expect(form).toHaveTextContent("Provider asked for · Dr Synthetic");
+    expect(form).toHaveTextContent("Documents attached · Rehab plan; a document that isn't available to you");
+    expect(form).toHaveTextContent("Requested dates · 2030-12-20 to 2030-12-25");
+    expect(form).not.toHaveTextContent("vet-1");
+  });
+
+  test("a provider whose account has gone is said to be gone, and a request naming none says nothing", async () => {
+    api.get.mockResolvedValue(response({ ...row, provider_user_id: "vet-1", provider_name: null }));
+    const view = render(page()); open();
+    expect(await review()).toHaveTextContent("Provider asked for · no longer available");
+    view.unmount();
+    api.get.mockResolvedValue(response(row));
+    render(page()); open(); const form = await review();
+    expect(form).not.toHaveTextContent(/Provider asked for|Documents attached/);
+  });
+
+  test("each review button says which request it opens, and the keyboard follows it there and back", async () => {
+    const second = { ...row, id: "req2", requested: "Teeth check", requested_dates: { start_date: "2031-01-05", end_date: "2031-01-06" } };
+    api.get.mockResolvedValue(response(row, second));
+    render(page()); open();
+    const buttons = await screen.findAllByRole("button", { name: "Review request" });
+    expect(buttons[0]).toHaveAccessibleDescription("Hoof check Requested dates 2030-12-20 to 2030-12-25");
+    expect(buttons[1]).toHaveAccessibleDescription("Teeth check Requested dates 2031-01-05 to 2031-01-06");
+    fireEvent.click(buttons[1]);
+    expect(screen.getByRole("heading", { name: "Decision for Teeth check" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("heading", { name: "Temporary requests" })).toHaveFocus();
+  });
+
+  test("services and care changes are listed apart, each with its own decision", async () => {
+    const care = { ...row, id: "care1", kind: "care_change", requested: "Night turnout" };
+    api.get.mockResolvedValue(response(row, care));
+    render(page()); open();
+    const services = within(await screen.findByRole("list", { name: "Pending service requests" }));
+    expect(services.getByText("Hoof check")).toBeInTheDocument();
+    expect(services.queryByText("Night turnout")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "View pending care changes" }));
+    expect(screen.getByRole("heading", { name: "Pending care changes" })).toHaveFocus();
+    const changes = within(screen.getByRole("list", { name: "Pending care changes" }));
+    expect(changes.queryByText("Hoof check")).toBeNull();
+    fireEvent.click(changes.getByRole("button", { name: "Night turnout" }));
+    const form = screen.getByRole("form", { name: "Decide temporary care change" });
+    expect(within(form).getAllByRole("option").map(option => option.value)).toEqual(["", "send_to_care_approval", "decline"]);
+    change(form, "Decision", "send_to_care_approval");
+    expect(form).toHaveTextContent("It doesn't change the horse's care instructions, tasks or medication.");
+    api.post.mockResolvedValue({ status: 200, data: {} });
+    await act(async () => send(form));
+    expect(api.post.mock.calls.map(([url]) => url)).toEqual([path + "/care1/decision"]);
+  });
+});

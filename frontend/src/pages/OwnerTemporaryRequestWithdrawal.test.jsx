@@ -39,6 +39,8 @@ beforeEach(() => {
   read = jest.fn().mockResolvedValue(reply([mine, other]));
   api.get.mockImplementation((url, config) => {
     if (url === "/owner/horses") return Promise.resolve(reply(horses));
+    if (url.endsWith("/options")) return Promise.resolve({ data: { horse_id: url.split("/")[2], may_ask: true, why_not: null,
+      providers: [], documents: [], max_documents: 10 } });
     return url === "/temporary-requests/capabilities" ? Promise.resolve({ data: { available: true } }) : read(url, config);
   });
   api.post.mockResolvedValue({ status: 200, data: withdrawn });
@@ -64,6 +66,45 @@ test("the requester withdraws once and confirms the exact row on the selected ho
   expect(panel.getByText("Withdrawn")).toBeInTheDocument();
   expect(panel.getByText("Pending")).toBeInTheDocument();
   expect(read.mock.calls.map(([url]) => url)).toEqual([path, path]);
+});
+
+test("each of two pending requests for the same dates has a withdrawal that says which request it is", async () => {
+  read.mockResolvedValue(reply([{ ...mine, kind: "service", requested: "Hoof check" },
+    { ...mine, id: "req-3", kind: "care_change", requested: "Night turnout" }]));
+  render(page());
+  const panel = await select();
+  await panel.findByText("Hoof check", { exact: false });
+  const buttons = panel.getAllByRole("button", { name: "Withdraw request" });
+  expect(buttons.map(button => button)).toHaveLength(2);
+  expect(buttons[0]).toHaveAccessibleDescription("Temporary service Hoof check");
+  expect(buttons[1]).toHaveAccessibleDescription("Care change Night turnout");
+  api.post.mockResolvedValue({ status: 200, data: withdrawn });
+  await act(async () => { fireEvent.click(buttons[1]); });
+  expect(api.post.mock.calls.map(([url]) => url)).toEqual([path + "/req-3/withdraw"]);
+});
+
+test("two requests that read the same are told apart by when each was asked", async () => {
+  const times = ["2026-12-15T09:00:00+00:00", "2026-12-14T16:30:00+00:00"];
+  read.mockResolvedValue(reply(times.map((created_at, n) => ({ ...mine, id: `same-${n}`, kind: "service", requested: "Hoof check", created_at }))));
+  render(page());
+  const panel = await select();
+  const buttons = await panel.findAllByRole("button", { name: "Withdraw request" });
+  expect(buttons).toHaveLength(2);
+  const shown = time => new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
+    .format(new Date(time)).replace(/\s+/g, " ");
+  expect(shown(times[0])).not.toBe(shown(times[1]));
+  buttons.forEach((button, n) => {
+    expect(within(button.closest("li")).getByText(shown(times[n]))).toBeInTheDocument();
+    expect(button).toHaveAccessibleDescription(/^Temporary service Hoof check Asked on \S/);
+  });
+});
+
+test("a request with no readable time says nothing about when it was asked", async () => {
+  read.mockResolvedValue(reply([{ ...mine, created_at: "not a time" }, { ...mine, id: "req-4" }]));
+  render(page());
+  const panel = await select();
+  await panel.findAllByText("Pending");
+  expect(panel.queryByText(/Asked on/)).toBeNull();
 });
 
 test("other requesters, missing requester and all nonpending statuses have no action", async () => {
