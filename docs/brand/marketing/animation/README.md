@@ -65,7 +65,8 @@ smoothed master (`docs/brand/source/mark-layers.svg`).
 dark ground: where the JPEG blends the dark outline into the yellow, the app's key made pixels
 opaque that still carried yellow. `despill()` now unmixes every pixel with a yellow cast against
 the outline colour (Stead's own colours never have red and green both above blue), and
-`test_no_key_yellow_is_left_round_stead` checks every pose. Every Stead piece was rendered again.
+`test_no_key_yellow_is_left_round_stead` checks every pose (it needs numpy, which CI's brand
+step does not install, so it runs only locally). Every Stead piece was rendered again.
 The app's own wave frames are unchanged.
 
 ## Colour schemes (9 Dec 2026)

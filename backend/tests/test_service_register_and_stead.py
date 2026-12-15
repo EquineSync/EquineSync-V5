@@ -191,7 +191,10 @@ def test_repository_holds_no_stead_component():
                # brand animations with Stead (founder, 17 Nov 2026: "Yes, build all"): marketing
                # videos cut from the accessioned V0.3.1 strips, never the app or its surfaces
                "scripts/build_brand_animations.py", "scripts/tests/test_brand_animations.py",
-               "docs/brand/marketing/animation/README.md", "docs/brand/marketing/animation/contrast.json"}
+               "docs/brand/marketing/animation/README.md", "docs/brand/marketing/animation/contrast.json",
+               # the same marketing art in the colour-scheme kit and the brand book's Stead sheet
+               "scripts/build_brand_scheme_kit.py", "scripts/build_brand_book.py",
+               "scripts/tests/test_brand_book_web_motion.py"}
     assert set(hits) <= allowed, sorted(set(hits) - allowed)
     # the latest accession record (1.1.0) covers exactly the component
     # directory, by exact bytes; the 1.0.0 files it grew from are unchanged

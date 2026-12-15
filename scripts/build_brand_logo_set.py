@@ -22,8 +22,7 @@ Stages, run from the repository root:
 The wordmark is outlined from the bundled Libre Bodoni at weight 600, with -0.02em tracking,
 and the stacked lockup's tagline from Libre Bodoni Italic (500, "In Sync." at 700) on three
 stepped lines, all shaped with HarfBuzz so kerning matches the browser. Lockup proportions
-follow the Logo component's CSS, except the tagline, which the component still sets in
-Source Sans 3 on one or two lines.
+follow the Logo component's CSS, including its stacked version's stepped tagline.
 
 Not run in CI. Needs, in a scratch virtualenv:
   pip install pillow==13.0.0 numpy==2.4.6 potracer==0.0.4 resvg-py==0.5.0 fonttools==4.68.0 \

@@ -223,7 +223,7 @@ class Book:
         rows = [("Mark, on dark", "horse 40 px tall"), ("Mark, on light", "horse 28 px tall"),
                 ("Mark, one colour", "horse 20 px tall; 8 mm in print"),
                 ("Horizontal lockup", "323 px wide on dark, 226 on light, 180 one colour"),
-                ("Stacked lockup", "200 px wide, where the tagline reaches 14 px"),
+                ("Stacked lockup", "200 px wide; its tagline is then 16.8 px"),
                 ("Wordmark", "24 px type"), ("Tagline", "14 px type")]
         body += self.say("Smallest sizes", 24, 1040, 336, SADDLE, face="label")[0]
         for i, (what, size) in enumerate(rows):
@@ -375,7 +375,8 @@ class Book:
                           1040, 600, 760)[0]
         rows = [("Page title", "28 / 32 px", "Libre Bodoni"), ("Section title", "22 / 24 px", "Libre Bodoni"),
                 ("Body and fields", "16 px", "Source Sans 3"), ("Labels and navigation", "14–16 px", "Source Sans 3"),
-                ("Tagline", "at least 14 px, 18–20 spacious", "Source Sans 3 Medium")]
+                ("Tagline", "at least 14 px, 18–20 spacious",
+                 "Source Sans 3 Medium; Libre Bodoni Italic in the stacked logo")]
         body += self.say("Sizes (narrow / desktop)", 24, M, 690, SADDLE, face="label")[0]
         for i, (a, b, c) in enumerate(rows):
             y = 740 + i * 52
@@ -389,7 +390,7 @@ class Book:
         body += self.a.sync_line(M, 980, 420, SADDLE, 6.0)
         body += self.para("The sync line comes from the logo’s circuit lines: a straight line ending in two "
                           "connector rings. It underlines, divides and connects, and it is the track the light runs "
-                          "along. Each ring is 2.4 times the line’s width across, and the line keeps its rings at "
+                          "along. Each ring is 4.8 times the line’s width across, and the line keeps its rings at "
                           "both ends.", 26, M, 500, 860, INK)[0]
         body += self.bullets(["Under a headline or the logo, never through text.",
                               "One weight per piece: 3–6 px on screen.",
@@ -422,7 +423,7 @@ class Book:
                  ("Stead", "Canters in at 10 poses a second, slows into place, then waves. Stead arrives with the "
                   "logo, never instead of it."),
                  ("Reduced motion", "When a device asks for reduced motion, show the still: the loader stops "
-                  "halfway along its line, the website shows the poster frame.")]
+                  "halfway along its line, the website shows a still with no light running.")]
         y = 330
         for title, text in rules:
             body += self.say(title, 26, M, y + 26, SADDLE, face="label")[0]

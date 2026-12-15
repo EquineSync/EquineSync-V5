@@ -169,7 +169,9 @@ def main(argv=None) -> int:
             (out / rel).write_text(svg)
             manifest += [{"file": rel, "background": g} for g in ends]
             print(f"{scheme} {name}", flush=True)
-    (out / "contrast.json").write_text(json.dumps(manifest, indent=1) + "\n")
+    if only == set(HERO) | {"signature"} and set(args.schemes.split(",")) == set(ba.SCHEMES):
+        # a partial build leaves the full manifest alone
+        (out / "contrast.json").write_text(json.dumps(manifest, indent=1) + "\n")
     return 0
 
 
