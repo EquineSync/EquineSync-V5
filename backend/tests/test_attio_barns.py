@@ -266,6 +266,30 @@ def test_only_a_live_adult_accounts_address_is_sent(world, user, sent):
     world(scenario)
 
 
+@pytest.mark.parametrize("env", [ON, OFF], ids=["on", "off"])
+@pytest.mark.parametrize("deleted", [False, True], ids=["live", "deleted"])
+def test_a_contact_already_sent_is_cleared_when_the_barns_contact_is_now_blank(world, env, deleted):
+    """Someone empties the field, or deleting the account empties it. A blank contact is not one held back."""
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await sync()
+        before = dict(attio.companies["co-1"])
+        assert before[ab.CONTACT] == ["Dana@Example.com"]
+        await db.barns.update_one({"id": "barn-1"}, {"$set": {"contact_email": ""}})
+        if deleted:
+            await delete_account(db)
+        stats = await sync(env)
+        assert (stats["contacts_cleared"], stats["contacts_held_back"], stats["sent"]) == (1, 0, 0)
+        assert attio.companies == {"co-1": {**before, ab.CONTACT: []}} and len(attio.entries) == 1
+        await sync(env)
+        filled = {slug: value for slug, value in attio.companies["co-1"].items() if value}
+        assert filled == {slug: value for slug, value in before.items() if value and slug != ab.CONTACT}
+        attio.calls.clear()
+        await sync(env)
+        assert attio.calls == []
+    world(scenario)
+
+
 def test_switched_off_with_nothing_ever_sent_there_is_no_call_and_no_row(world):
     async def scenario(db, attio, sync):
         await seed(db)
