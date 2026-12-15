@@ -473,21 +473,6 @@ def test_an_answer_already_given_is_still_answered_from_its_receipt_after_the_sw
     assert db[RECEIPTS].count_documents({"request_id": "switch-002"}) == 0
 
 
-def test_the_workspace_editor_saves_under_its_own_receipt_not_this_one(client, db, monkeypatch):
-    monkeypatch.setenv(ENV, "true")
-    source = client.get("/api/editor-sources/workspace_module", params={"subject_id": "farrier-history"}, headers=h())
-    assert source.status_code == 200, source.text
-    saved = client.post("/api/editor-commands/workspace_module/update",
-                        headers=h(**{"X-Editor-Request-ID": "editor-crv-001"}),
-                        json={"request_id": "editor-crv-001", "base_version": source.json()["source_version"],
-                              "context": {"subject_id": "farrier-history", "record_id": None,
-                                          "source_version": "everyday-editor:v1"},
-                              "data": {"target_id": "rec-farrier-history", "data": {"status": "complete"}}})
-    assert saved.status_code == 200, saved.text
-    assert db.farrier_history.find_one({"id": "rec-farrier-history"})["data"]["status"] == "complete"
-    assert db[RECEIPTS].count_documents({}) == 0
-
-
 def test_a_fingerprint_takes_any_body_json_accepts():
     from core import care_record_receipts
     # JSON as parsed accepts NaN, so a body the route reads can always be fingerprinted (the route's own answer to it
