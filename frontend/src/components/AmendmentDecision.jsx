@@ -170,17 +170,20 @@ export default function AmendmentDecision({ doc, onDecided }) {
                   ? "The barn will send you the updated agreement to sign by email."
                   : "Signing isn't set up here yet: the barn will tell you how it will be signed."}
               </p>
-              {change.approvable === false ? (
-                // A decision on it is refused once its date has passed (the read's approvable), so none is offered.
-                <p className="text-[12.5px] text-equine-ink">This change can no longer be approved: its date has passed.</p>
-              ) : (
-                <div className="flex flex-wrap gap-2">
+              {change.approvable === false && (
+                // An approval is refused once its date has passed (the read's approvable); a decline is still taken.
+                <p className="text-[12.5px] text-equine-ink">
+                  This change can no longer be approved: its date has passed. You can decline it; your signed agreement stands.
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                {change.approvable !== false && (
                   <button type="button" onClick={() => decide(true)} aria-disabled={busy || undefined}
                     className="btn-primary text-[12px] py-2 px-4 min-h-11 aria-disabled:opacity-50">Approve the change</button>
-                  <button type="button" onClick={() => decide(false)} aria-disabled={busy || undefined}
-                    className="btn-secondary text-[12px] py-2 px-4 min-h-11 aria-disabled:opacity-50">Decline the change</button>
-                </div>
-              )}
+                )}
+                <button type="button" onClick={() => decide(false)} aria-disabled={busy || undefined}
+                  className="btn-secondary text-[12px] py-2 px-4 min-h-11 aria-disabled:opacity-50">Decline the change</button>
+              </div>
             </>
           )}
           {error && <div role="alert" className="text-[12.5px] text-equine-clay">{error}</div>}

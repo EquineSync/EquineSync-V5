@@ -145,7 +145,7 @@ def _require_amendable(request: Dict[str, Any]) -> Dict[str, Any]:
     return signed
 
 
-def today() -> str:
+def utc_today() -> str:
     """The day amendment dates are read against: the UTC day (core/agreement_lifecycle._today)."""
     return al._today(None)
 
@@ -167,6 +167,9 @@ async def proposal_refusal(db, request: Dict[str, Any], user: Dict[str, Any]) ->
         await _may_propose(db, request, user)
     except HTTPException as refused:
         return str(refused.detail)
+    except PyMongoError:   # the signer's age couldn't be read: no Propose, said plainly, rather than a failed read
+        return ("Whether the signer is a minor can't be checked just now, so a change can't be proposed. "
+                "Try again shortly.")
     return None
 
 
@@ -446,8 +449,8 @@ async def pending_for_signer(db, *, request: Dict[str, Any], user: Dict[str, Any
     return {"agreement_id": record["id"], "request_id": request["id"], "number": pending["number"],
             # FD-2026-09-20-21: a screen presents signing as live only when sending is live.
             "signing_live": envelopes.mode() == "live",
-            # A decision on it is refused once its date has passed (agreement_lifecycle.decide), so none is offered.
-            "approvable": pending["effective_from"] >= today(),
+            # An approval is refused once its date has passed (agreement_lifecycle.decide); a decline is still taken.
+            "approvable": pending["effective_from"] >= utc_today(),
             "effective_from": pending["effective_from"], "effective_from_actual": pending.get("effective_from_actual"),
             "effects": terms["effects"], "proposed_at": pending.get("proposed_at"), "terms_hash": pending["terms_hash"],
             "before": {"version": old["version"], "version_id": old["id"], "sha256": old["sha256"],

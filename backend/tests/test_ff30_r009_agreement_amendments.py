@@ -27,6 +27,15 @@ EFFECTS = "Board moves from the 1st to the 5th of each month. Nothing else chang
 LATER = (date.today() + timedelta(days=10)).isoformat()
 
 
+def years_ago(years: int) -> str:
+    """Today's date that many years back; 28 Feb when today is 29 Feb and that year has none."""
+    today = date.today()
+    try:
+        return today.replace(year=today.year - years).isoformat()
+    except ValueError:
+        return today.replace(year=today.year - years, day=28).isoformat()
+
+
 @pytest.fixture
 def amend(mongo_url, _require_mongo, ds, monkeypatch):  # noqa: F811
     """Runs ``scenario(db, as_)`` with req-1 sent to the adult "owner" and signed, and version 2 of its text stored.
@@ -526,7 +535,7 @@ def test_a_signer_who_now_needs_a_guardian_is_refused_when_they_decide(amend):
         assert (await propose(as_, db)).status_code == 200
         owner = await as_("owner")
         shown = (await owner.get(SIGNER)).json()
-        fifteen = date.today().replace(year=date.today().year - 15).isoformat()
+        fifteen = years_ago(15)
         await db.users.update_one({"id": "owner"}, {"$set": {"birthdate": fifteen}})
         for accept in (True, False):
             r = await owner.post(f"{SIGNER}/2/decision", json={"accept": accept, "terms_hash": shown["terms_hash"]})
@@ -539,7 +548,7 @@ def test_a_signer_who_now_needs_a_guardian_is_refused_when_they_decide(amend):
 
 def test_a_proposal_is_refused_once_the_signer_reads_as_a_minor(amend):
     async def scenario(db, as_):
-        fifteen = date.today().replace(year=date.today().year - 15).isoformat()
+        fifteen = years_ago(15)
         await db.users.update_one({"id": "owner"}, {"$set": {"birthdate": fifteen}})
         r = await propose(as_, db)
         assert r.status_code == 422 and "minor" in r.text, r.text
@@ -1063,7 +1072,7 @@ def test_the_staff_read_says_whether_a_change_may_be_proposed_and_why_not(amend,
         elif case == "no-recorded-text":
             await db[REQUESTS].update_one({"id": "req-1"}, {"$unset": {"docusign_send.sent.text": ""}})
         elif case == "signer-now-a-minor":
-            fifteen = date.today().replace(year=date.today().year - 15).isoformat()
+            fifteen = years_ago(15)
             await db.users.update_one({"id": "owner"}, {"$set": {"birthdate": fifteen}})
         elif case == "the-signer-as-manager":
             await db.users.update_one({"id": "owner"}, {"$set": {"role": "barn_manager"}})
@@ -1081,8 +1090,10 @@ def test_the_staff_read_says_whether_a_change_may_be_proposed_and_why_not(amend,
 def test_the_staff_read_gives_the_servers_day_for_the_proposal_date(amend):
     # Amendment days are UTC days (core/agreement_lifecycle._today): the form's earliest date is the server's.
     async def scenario(db, as_):
+        before = datetime.now(timezone.utc).date().isoformat()
         shown = (await (await as_("mgr")).get(STAFF)).json()
-        assert shown["today"] == datetime.now(timezone.utc).date().isoformat()
+        after = datetime.now(timezone.utc).date().isoformat()
+        assert shown["today"] in {before, after}   # either side of a UTC midnight crossed during the read
     amend(scenario)
 
 
@@ -1103,4 +1114,22 @@ def test_the_signer_is_told_when_a_change_can_no_longer_be_approved(amend):
         assert shown["approvable"] is False
         refused = await owner.post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": shown["terms_hash"]})
         assert refused.status_code == 409 and "effective date has passed" in refused.text, refused.text
+    amend(scenario)
+
+
+def test_the_staff_read_says_plainly_when_the_minor_check_cant_run(amend, monkeypatch):
+    # A database error in the minor lookup answers the read with no Propose and a plain reason, never a 500.
+    import core.minor_communication as minors
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    async def unreachable(*args, **kwargs):
+        raise ServerSelectionTimeoutError("no server")
+
+    async def scenario(db, as_):
+        monkeypatch.setattr(minors, "account_minor_status", unreachable)
+        shown = await (await as_("mgr")).get(STAFF)
+        assert shown.status_code == 200, shown.text
+        assert shown.json()["may_propose"] is False
+        assert shown.json()["cannot_propose_because"] == ("Whether the signer is a minor can't be checked just now, "
+                                                          "so a change can't be proposed. Try again shortly.")
     amend(scenario)

@@ -195,11 +195,16 @@ test("a refusal for a change no longer waiting keeps a plain message, even once 
   expect(screen.getByText("This change is no longer waiting for your decision.")).toBeInTheDocument();
 });
 
-test("a change whose date has passed says it can't be approved, and offers no buttons", async () => {
+test("a change whose date has passed can't be approved, but can be declined", async () => {
+  // agreement_lifecycle.decide refuses only an approval past the date; a decline is still taken.
+  api.post.mockResolvedValue({ data: { accepted: false } });
   await review({ ...PROPOSAL, approvable: false });
-  expect(screen.getByText("This change can no longer be approved: its date has passed.")).toBeInTheDocument();
+  expect(screen.getByText("This change can no longer be approved: its date has passed. You can decline it; your signed "
+    + "agreement stands.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Approve the change" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Decline the change" })).not.toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Decline the change" })); });
+  expect(api.post).toHaveBeenCalledWith(`${URL}/2/decision`, { accept: false, terms_hash: "h".repeat(64) });
+  expect(screen.getByText("You declined this change. Your signed agreement stays as it is.")).toBeInTheDocument();
 });
 
 test("reopening reads the change again, and shows nothing old meanwhile", async () => {
