@@ -608,6 +608,8 @@ test("a draft discarded while the move's choices show leaves an empty form, with
   expect(screen.queryByRole("button", { name: "Use the copy in its current barn" })).toBeNull();
   expect(screen.queryByText(STOP_WARNING)).toBeNull();
   expect(screen.getByLabelText("Medicine")).toHaveValue("");
+  fill();   // a new order can be saved: nothing of the discarded save's choices holds the form
+  expect(screen.getByRole("button", { name: "Save order" })).toBeEnabled();
 });
 
 test("a moved answer that doesn't say whether a copy is there offers the copy, with the second-order warning", async () => {
