@@ -153,7 +153,7 @@ export default function AmendmentDecision({ doc, onDecided }) {
           {change && (
             <>
               <p className="font-medium text-equine-ink">A change to this agreement is proposed</p>
-              <p className="text-[13px] text-equine-ink break-words">{change.effects}</p>
+              <p className="text-[13px] text-equine-ink break-words whitespace-pre-wrap">{change.effects}</p>
               {change.approvable !== false && (
                 <p className="text-[12.5px] text-equine-ink">
                   {`It would take effect ${fmtDate(change.effective_from)}, or the day you sign the updated agreement if that's later.`}
