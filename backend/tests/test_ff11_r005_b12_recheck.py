@@ -706,50 +706,67 @@ def test_a_told_save_cannot_be_held_without_its_request_id_so_the_form_and_the_e
     care.run_db(check)
 
 
+def _older_mask(event, _hint):
+    """The module and path lists on their own (core/monitoring._scrub_sensitive_data), before #2008's rule that no
+    request sends any frame's variables. Kept apart so these lists stay proven if that rule ever changes."""
+    from core import monitoring
+    monitoring._scrub_sensitive_data(event)
+    return event
+
+
 def test_a_failing_recovery_frame_sends_sentry_none_of_its_variables():
     """The fresh reviews of 21ec116f (finding 2) and of 4cb684ee (finding 2). Private input recovery's frames hold
     decrypted drafts (a held save's owner copy, reviewed version and readers) and the recovery keys. An error there (a
     database failure becomes a 503; a malformed draft once answered 500) is reported to Sentry, which sends frame
     variables by default. From these modules it sends none, wherever they run; and on a recovery request (the drafts,
     the account's private export and closure export) no frame sends any, FastAPI's own (which hold the parsed body and
-    an open's key) included. Another module's frame, on another request, keeps its variables (the control)."""
+    an open's key) included. These lists are checked on their own (``_scrub_sensitive_data``), where another module's
+    frame on another request keeps its variables (the control). Since #2008 the whole hook sends no frame's variables
+    on any request (test_sentry_no_record_content.py), and that is checked too."""
     from core import monitoring
     copy, key = "Synthetic owner copy 7f3e", "c3ludGhldGljLWtleQ=="
     secret = {"held": {"data": {"owner_copy": copy}}, "keys": {"k1": key}}
     modules = ("core.input_recovery", "core.recovery_custody", "core.recovery_custody_operations", "routes.input_recovery",
                "core.recovery_care_editors", "core.recovery_disposition", "core.recovery_attachments")
 
-    def kept(url, *frame_modules):
+    def kept(url, *frame_modules, hook=_older_mask):
         frames = [{"module": m, "vars": dict(secret)} for m in frame_modules]
-        out = monitoring._before_send({"request": {"url": url, "data": {"clear": True}},
-                                       "exception": {"values": [{"stacktrace": {"frames": frames}}]}}, {})
+        out = hook({"request": {"url": url, "data": {"clear": True}},
+                    "exception": {"values": [{"stacktrace": {"frames": frames}}]}}, {})
         return [f["module"] for f in out["exception"]["values"][0]["stacktrace"]["frames"] if "vars" in f], repr(out)
 
-    names, text = kept("https://api.example/api/horses/h1", *modules, "core.other")
-    assert names == ["core.other"], names
-    for path in ("/api/recovery-drafts/held-save", "/api/recovery-drafts/0b7c5a1e-0000-4000-8000-000000000001",
-                 "/api/account/private-export", "/api/account/private-closure-export/download"):
-        names, text = kept("https://api.example" + path, "fastapi.routing", "starlette.routing", "core.other")
-        assert names == [] and copy not in text and key not in text, (path, names)
+    for hook in (_older_mask, monitoring._before_send):
+        names, text = kept("https://api.example/api/horses/h1", *modules, "core.other", hook=hook)
+        assert names == (["core.other"] if hook is _older_mask else []), (hook, names)
+        if hook is monitoring._before_send:
+            assert copy not in text and key not in text
+        for path in ("/api/recovery-drafts/held-save", "/api/recovery-drafts/0b7c5a1e-0000-4000-8000-000000000001",
+                     "/api/account/private-export", "/api/account/private-closure-export/download"):
+            names, text = kept("https://api.example" + path, "fastapi.routing", "starlette.routing", "core.other",
+                               hook=hook)
+            assert names == [] and copy not in text and key not in text, (hook, path, names)
     assert kept("https://api.example/api/horses/h1", "fastapi.routing")[0] == ["fastapi.routing"]   # the control
+    assert kept("https://api.example/api/horses/h1", "fastapi.routing", hook=monitoring._before_send)[0] == []
 
 
 def test_a_recovery_file_request_sends_sentry_neither_its_body_nor_any_frames_variables():
     """The fresh review of d12c6616 (finding 1): a private draft's file is served decrypted
     (routes/recovery_custody_operations: task_file and scan_file hold its bytes and its manifest). An error there sends
     Sentry none of that route module's frame variables, wherever it runs, and on a recovery-file request no frame sends
-    any, FastAPI's own included. Another module's frame, on another request, keeps its variables (the control)."""
+    any, FastAPI's own included. Checked on the lists alone (``_scrub_sensitive_data``), where another module's frame
+    on another request keeps its variables and its body (the control), and through the whole hook, which since #2008
+    sends no frame's variables and no body on any request."""
     from core import monitoring
     content, name = "Synthetic file bytes 5d1c", "synthetic-scan-name.pdf"
     secret = {"meta": {"name": name, "type": "application/pdf"}, "content": content}
 
-    def kept(url, *frame_modules, transaction=None):
+    def kept(url, *frame_modules, transaction=None, hook=_older_mask):
         frames = [{"module": m, "vars": dict(secret)} for m in frame_modules]
         event = {"request": {"url": url, "data": {"note": name}},
                  "exception": {"values": [{"stacktrace": {"frames": frames}}]}}
         if transaction:   # an event that names the route only by its template (no URL of its own)
             event = {**event, "request": {"data": {"note": name}}, "transaction": transaction}
-        out = monitoring._before_send(event, {})
+        out = hook(event, {})
         names = [f["module"] for f in out["exception"]["values"][0]["stacktrace"]["frames"] if "vars" in f]
         return names, out["request"]["data"], repr(out)
 
@@ -769,6 +786,13 @@ def test_a_recovery_file_request_sends_sentry_neither_its_body_nor_any_frames_va
     assert names == ["fastapi.routing"] and data == {"note": name}, (names, data)
     names, data, _ = kept("https://api.example/api/horses/h1", "fastapi.routing")   # the control
     assert names == ["fastapi.routing"] and data == {"note": name}, (names, data)
+    # The whole hook: nothing from any of these, on any request (#2008).
+    for args, extra in (((f"https://api.example/api/recovery-files/{ids}/task_evidence/t1", "fastapi.routing"), {}),
+                        ((None, "fastapi.routing"), {"transaction": "/api/recovery-files/{draft_id}/{attachment_id}"
+                                                                    "/document_scan/{scan_id}"}),
+                        (("https://api.example/api/horses/h1", "routes.recovery_custody_operations", "fastapi.routing"), {})):
+        names, data, text = kept(*args, hook=monitoring._before_send, **extra)
+        assert names == [] and data == "[Filtered]" and content not in text and name not in text, (args, names, data)
 
 
 def test_a_private_draft_files_reader_sends_sentry_none_of_its_frames_variables():
@@ -776,16 +800,19 @@ def test_a_private_draft_files_reader_sends_sentry_none_of_its_frames_variables(
     invoice's, a document's, a provider's) and hold the draft's unwrapped key and the file's decrypted manifest in their
     frames (core/invoice_attachments.prepare and validate_selection, core/document_editor_commands' attach preflights,
     core/provider_editor_commands.checked and attach). An error there sends Sentry none of those frames' variables, on
-    whichever request it runs. Another module's frame on the same request keeps its variables (the control)."""
+    whichever request it runs. On the lists alone (``_scrub_sensitive_data``) another module's frame on the same request
+    keeps its variables (the control); through the whole hook, since #2008, no frame keeps any."""
     from core import monitoring
     key, manifest = "b'synthetic-unwrapped-key-9e2a'", {"name": "synthetic-receipt.pdf", "sha256": "0" * 64}
     readers = ("core.invoice_attachments", "core.document_editor_commands", "core.provider_editor_commands")
-    for url in ("https://api.example/api/invoices", "https://api.example/api/editor-commands/document_editor/save"):
-        frames = [{"module": m, "vars": {"key": key, "meta": dict(manifest)}} for m in (*readers, "core.other")]
-        out = monitoring._before_send({"request": {"url": url},
-                                       "exception": {"values": [{"stacktrace": {"frames": frames}}]}}, {})
-        kept = [f["module"] for f in out["exception"]["values"][0]["stacktrace"]["frames"] if "vars" in f]
-        assert kept == ["core.other"], (url, kept)
+    for hook, left in ((_older_mask, ["core.other"]), (monitoring._before_send, [])):
+        for url in ("https://api.example/api/invoices", "https://api.example/api/editor-commands/document_editor/save"):
+            frames = [{"module": m, "vars": {"key": key, "meta": dict(manifest)}} for m in (*readers, "core.other")]
+            out = hook({"request": {"url": url}, "exception": {"values": [{"stacktrace": {"frames": frames}}]}}, {})
+            kept = [f["module"] for f in out["exception"]["values"][0]["stacktrace"]["frames"] if "vars" in f]
+            assert kept == left, (hook, url, kept)
+            if not left:
+                assert key not in repr(out), url
 
 
 def test_a_malformed_held_state_is_refused_not_a_server_error():
