@@ -82,11 +82,13 @@ class Collection:
     def find(self, query, projection, *, session):
         # The care boundary resolves the named accounts and contacts inside this transaction.
         self.record("find", session)
-        # By id (the care boundary's accounts and contacts), or by plain equality (a horse's recorded changes of hands).
+        # By id (the care boundary's accounts and contacts), or by equality or $in (a horse's recorded changes of hands
+        # and the profiles merged into it).
         if isinstance(query.get("id"), dict):
             found = [row for row in self.db.rows[self.name] if row["id"] in query["id"]["$in"]]
         else:
-            found = [row for row in self.db.rows[self.name] if all(row.get(k) == v for k, v in query.items())]
+            found = [row for row in self.db.rows[self.name]
+                     if all(row.get(k) in v["$in"] if isinstance(v, dict) else row.get(k) == v for k, v in query.items())]
         rows = [{key: copy.deepcopy(row[key]) for key, show in projection.items() if show and key in row} for row in found]
 
         async def to_list(limit):

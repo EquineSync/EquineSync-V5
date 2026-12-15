@@ -52,18 +52,27 @@ def current_record(horse):
 
 
 async def _a_change_at_or_after(db, horse_id, written, options):
-    """Whether a recorded change of hands on this profile (a completed note or an accepted request) is dated at or after
-    ``written``, or cannot be dated. More changes than the cap, an unreadable ``written``, a missing id or a lookup error
-    all count as one (fail closed); no recorded change at all does not."""
+    """Whether a recorded change of hands on this profile, or on any profile merged into it directly or through earlier
+    merges (their changes stay with them, horse_merge_registry.STAYS), is dated at or after ``written`` or cannot be
+    dated. A completed note or an accepted request counts. More profiles or changes than the cap, an unreadable
+    ``written``, a missing id or a lookup error all count as one (fail closed); no recorded change at all does not."""
     from pymongo.errors import PyMongoError
     from core.ownership_period import HISTORY, HISTORY_CAP
 
     if not horse_id:
         return True
     try:
+        profiles, frontier = [horse_id], [horse_id]
+        while frontier:
+            merged = await db.horses.find({"merged_into_horse_id": {"$in": frontier}}, {"_id": 0, "id": 1},
+                                          **options).to_list(HISTORY_CAP + 1)
+            frontier = [row["id"] for row in merged if row.get("id") and row["id"] not in profiles]
+            profiles += frontier
+            if len(profiles) > HISTORY_CAP:
+                return True
         seen = 0
         for collection, finished, date_field in HISTORY:
-            rows = await getattr(db, collection).find({"horse_id": horse_id, "status": finished},
+            rows = await getattr(db, collection).find({"horse_id": {"$in": profiles}, "status": finished},
                                                       {"_id": 0, date_field: 1}, **options).to_list(HISTORY_CAP - seen + 1)
             seen += len(rows)
             if seen > HISTORY_CAP:

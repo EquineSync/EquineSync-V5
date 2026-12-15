@@ -315,13 +315,17 @@ def test_a_same_owner_note_on_an_unstamped_horse_keeps_a_current_instruction_unt
     assert db.horses.find_one({"id": hid})[RECORD] is None
 
 
-def test_a_same_owner_note_after_an_unstamped_sale_clears_the_instruction_it_ended(client, world, historical_note):
-    """An earlier change of hands with no stamp has already ended the instruction; a same-owner note now clears it in
-    the same update rather than leaving the end to a later read."""
+@pytest.mark.parametrize("ended_by", ["an-unstamped-sale", "its-setter-no-longer-an-owner"])
+def test_a_same_owner_note_after_an_unstamped_sale_clears_the_instruction_it_ended(client, world, historical_note, ended_by):
+    """An earlier change of hands with no stamp, or a setter who can no longer write as the owner, has already ended the
+    instruction; a same-owner note now clears it in the same update rather than leaving the end to a later read."""
     from core.emergency_vet_record import CHANGE, RECORD
 
     db, hid = world["db"], world["hid"]
     db.horses.update_one({"id": hid}, {"$unset": {"ownership_transfer_last_id": "", "ownership_transfer_last_at": ""}})
+    if ended_by == "its-setter-no-longer-an-owner":
+        db.horse_transfers.delete_one({"id": historical_note["id"]})
+        db.horses.update_one({"id": hid}, {"$set": {RECORD + ".updated_by_user_id": "previous-owner"}})
     _note(client, world, world["owner_id"])
     stored = db.horses.find_one({"id": hid})
     assert stored[RECORD] is None and stored[CHANGE]["ended_record"] is True
@@ -329,7 +333,7 @@ def test_a_same_owner_note_after_an_unstamped_sale_clears_the_instruction_it_end
 
 
 @pytest.mark.parametrize("history", ["completed-note-after-it", "accepted-request-after-it", "undated-note",
-                                     "set-by-someone-no-longer-an-owner"])
+                                     "set-by-someone-no-longer-an-owner", "change-on-a-profile-merged-into-it"])
 def test_an_unstamped_horses_older_instruction_ends_on_a_later_or_undated_change(client, world, historical_note, history):
     """Management notes wrote no ownership stamp before #1083, so a horse sold then has none. On such a horse, an
     instruction saved before ownership periods were recorded has ended when any recorded change of hands is dated at or
@@ -346,6 +350,11 @@ def test_an_unstamped_horses_older_instruction_ends_on_a_later_or_undated_change
     elif history == "set-by-someone-no-longer-an-owner":
         db.horse_transfers.delete_one(note)
         db.horses.update_one({"id": hid}, {"$set": {"emergency_vet_authorization.updated_by_user_id": "previous-owner"}})
+    elif history == "change-on-a-profile-merged-into-it":
+        # A profile merged into this one keeps its own recorded changes; the change is on it, not on this horse.
+        db.horses.insert_one({"id": hid + "-merged", "barn_id": world["bid"], "name": "Old profile", "status": "active",
+                              "lifecycle_state": "merged", "merged_into_horse_id": hid})
+        db.horse_transfers.update_one(note, {"$set": {"horse_id": hid + "-merged"}})
     assert _instruction_on_every_read(client, world) == ENDED
 
 

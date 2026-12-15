@@ -384,10 +384,13 @@ def test_a_merge_that_keeps_its_own_newer_stamp_checks_the_other_profiles_sale(c
         assert authorization_view(kept)["max_amount"] == 275
 
 
-@pytest.mark.parametrize("history", ["change-after-it", "change-before-it", "undated-change", "no-change"])
-def test_a_merge_of_two_unstamped_profiles_checks_the_other_profiles_recorded_changes(client, isolated_app_database, history):
-    """Neither profile is stamped, so no stamp is carried, and the other profile's recorded changes of hands stay with it:
-    the kept instruction stays only when it is newer than every one of them."""
+@pytest.mark.parametrize("kept_stamp", ["unstamped", "stamped-before-it"])
+@pytest.mark.parametrize("history", ["change-after-it", "change-before-it", "undated-change", "no-change",
+                                     "change-after-it-on-a-profile-merged-into-the-other"])
+def test_a_merge_of_two_unstamped_profiles_checks_the_other_profiles_recorded_changes(client, isolated_app_database, history,
+                                                                                       kept_stamp):
+    """The other profile has no stamp, so none is carried, and its recorded changes of hands stay with it, as do those of
+    any profile merged into it earlier: the kept instruction stays only when it is newer than every one of them."""
     from core.emergency_vet_record import CHANGE, RECORD
     from core.safeguarding import authorization_view
 
@@ -396,14 +399,24 @@ def test_a_merge_of_two_unstamped_profiles_checks_the_other_profiles_recorded_ch
     db.horses.update_one({"id": "h_main"}, {"$set": {RECORD: {"authorized": True, "max_amount": 275,
                                                               "updated_by_user_id": "k21_owner",
                                                               "updated_at": "2026-09-01T12:00:00Z"}}})
+    if kept_stamp == "stamped-before-it":
+        db.horses.update_one({"id": "h_main"}, {"$set": {"ownership_transfer_last_id": "kept-note",
+                                                         "ownership_transfer_last_at": "2026-08-15T12:00:00Z"}})
+    on = "h_dup"
+    if history == "change-after-it-on-a-profile-merged-into-the-other":
+        # An earlier merge left this profile merged into the other one; its recorded change stayed with it.
+        db.horses.insert_one({"id": "h_older", "barn_id": "barn_21k", "name": "comet (old)", "status": "active",
+                              "owner_id": "k21_owner", "lifecycle_state": "merged", "merged_into_horse_id": "h_dup"})
+        on = "h_older"
     when = {"change-after-it": "2026-09-15T12:00:00Z", "change-before-it": "2026-08-01T12:00:00Z",
-            "undated-change": "not a date"}.get(history)
+            "undated-change": "not a date",
+            "change-after-it-on-a-profile-merged-into-the-other": "2026-09-15T12:00:00Z"}.get(history)
     if when:
-        db.horse_transfers.insert_one({"id": "dup-change", "horse_id": "h_dup", "status": "completed", "created_at": when,
+        db.horse_transfers.insert_one({"id": "dup-change", "horse_id": on, "status": "completed", "created_at": when,
                                        "from_owner_id": "k21_owner", "to_owner_id": "k21_owner"})
     assert _merged(client)["state"] == "completed"
     kept = db.horses.find_one({"id": "h_main"})
-    assert not kept.get("ownership_transfer_last_id")
+    assert kept.get("ownership_transfer_last_id") == ("kept-note" if kept_stamp == "stamped-before-it" else None)
     if history in ("change-before-it", "no-change"):
         assert kept[RECORD]["max_amount"] == 275 and authorization_view(kept)["max_amount"] == 275
     else:
