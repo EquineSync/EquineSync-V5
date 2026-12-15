@@ -435,3 +435,22 @@ test("a change the signer was told of says nothing more", async () => {
   await open();
   expect(screen.queryByText(/wasn't told in the app/)).not.toBeInTheDocument();
 });
+
+// #2002, the lead's review (7725388228): the staff read says whether the signer can still open a waiting change.
+const CANT_OPEN = "The signer can no longer open My Documents in this barn, so they can't approve this change. "
+  + "Withdraw it, and send a new agreement instead.";
+
+test("a waiting change the signer can no longer open says to withdraw it", async () => {
+  const waiting = { ...proposed };
+  routeGets({ data: { ...record(v1, waiting).data, pending: { ...waiting, signer_told: true, signer_can_open: false } } });
+  await open();
+  expect(screen.getByText(CANT_OPEN)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Withdraw change 2" })).toBeInTheDocument();
+});
+
+test.each([[true], [null], [undefined]])("a waiting change whose signer reads as %s says nothing of it", async (can) => {
+  const waiting = { ...proposed };
+  routeGets({ data: { ...record(v1, waiting).data, pending: { ...waiting, signer_told: true, signer_can_open: can } } });
+  await open();
+  expect(screen.queryByText(/can no longer open My Documents/)).not.toBeInTheDocument();
+});

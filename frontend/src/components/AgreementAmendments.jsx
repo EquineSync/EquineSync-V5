@@ -294,6 +294,12 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
                       The signer wasn't told in the app. Tell them another way, or withdraw it and propose again.
                     </p>
                   )}
+                  {v.status === "proposed" && record.pending?.number === v.number && record.pending.signer_can_open === false && (
+                    <p className="text-[12.5px] text-equine-ink">
+                      The signer can no longer open My Documents in this barn, so they can't approve this change.
+                      Withdraw it, and send a new agreement instead.
+                    </p>
+                  )}
                   {v.status === "proposed" && (
                     <button type="button" onClick={() => act(`${v.number}/withdraw`, `Change ${v.number} was withdrawn.`, "It couldn't be withdrawn. Try again.")}
                       aria-disabled={busy || undefined} aria-label={`Withdraw change ${v.number}`}

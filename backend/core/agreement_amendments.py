@@ -21,9 +21,11 @@ agreed version 1, and each proposal is a later version, so the founder's QR-103 
 
 PR A covers an adult's agreement. A minor's is refused: making its new request passes the guardian checks of the
 request create route, which this module does not repeat. A fixed-term boarding or lease agreement is refused too (its
-draft would not carry the term), and so is a proposal by the agreement's own signer: another manager proposes. The routes answer 404 unless both this switch and signature
-sending are on (routes/agreement_amendments.py), since an amendment takes effect only through a signed request; then
-nothing is sent or written.
+draft would not carry the term), and so is a proposal by the agreement's own signer: another manager proposes. So is
+one the signer couldn't approve: My Documents opens only for an owner, parent or rider of the request's barn with a
+current account (signer_can_open; the lead's review of #2002). The routes answer 404 unless both this switch and
+signature sending are on (routes/agreement_amendments.py), since an amendment takes effect only through a signed
+request; then nothing is sent or written.
 """
 from __future__ import annotations
 
@@ -152,9 +154,42 @@ def utc_today() -> str:
     return al._today(None)
 
 
+SIGNER_CANT_OPEN = ("The signer can't open My Documents in this barn, so they couldn't approve a change there. "
+                    "Send a new agreement instead.")
+SIGNER_NOT_CHECKED = ("Whether the signer can open My Documents in this barn can't be checked just now, so a change "
+                      "can't be proposed. Try again shortly.")
+
+
+async def signer_can_open(db, request: Dict[str, Any]) -> bool:
+    """Whether the signer can open My Documents in the request's barn now, where a change waits for them: a current
+    account whose role there (home or an active membership, as the barn switcher reads it) is one My Documents opens
+    for (the lead's review of #2002). A read that fails raises, never answering "not a member"."""
+    from core.acknowledgement_receipts import _role_here   # the reader check acknowledgement offers use
+    from routes.document_signatures import OWNER_DOCUMENT_ROLES   # the roles My Documents opens for
+    return await _role_here(db, request) in OWNER_DOCUMENT_ROLES
+
+
+async def signer_can_still_open(db, request: Dict[str, Any]) -> Optional[bool]:
+    """For the staff read of a change waiting for the signer: signer_can_open, or None when that read failed."""
+    try:
+        return await signer_can_open(db, request)
+    except PyMongoError as error:
+        logger.warning("agreement amendment: whether the signer of request %s can still open My Documents wasn't read "
+                       "(%s)", request.get("id"), type(error).__name__)
+        return None
+
+
 async def _may_propose(db, request: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
     """What refuses a proposal before its text, date and the record's own state are looked at; the signed text."""
     signed = _require_amendable(request)
+    try:
+        can_open = await signer_can_open(db, request)
+    except PyMongoError as error:
+        logger.warning("agreement amendment: whether the signer of request %s can open My Documents wasn't read "
+                       "(%s); no change is proposed", request.get("id"), type(error).__name__)
+        raise HTTPException(503, SIGNER_NOT_CHECKED)
+    if not can_open:
+        raise HTTPException(422, SIGNER_CANT_OPEN)
     if user.get("id") == request.get("subject_user_id"):
         raise HTTPException(409, "You signed this agreement, so another manager proposes its changes.")
     if await _needs_guardian_today(db, request):

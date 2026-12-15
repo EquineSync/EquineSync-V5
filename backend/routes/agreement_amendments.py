@@ -76,6 +76,8 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
         if shown["pending"]:   # whether the signer was told of the change waiting for them (tell_signer)
             number = shown["pending"]["number"]
             shown["pending"]["signer_told"] = await amendments.signer_told(database, request=doc, number=number)
+            # and whether they can still open it in My Documents (None when that read failed: the panel says nothing)
+            shown["pending"]["signer_can_open"] = await amendments.signer_can_still_open(database, doc)
         return {"request_id": doc["id"], **shown, "signed_text_version": signed.get("version"),
                 "may_propose": refusal is None, "cannot_propose_because": refusal, "today": amendments.utc_today()}
 
