@@ -27,6 +27,9 @@ ACCEPT = {"accept_terms": True, "accept_privacy": True, **CURRENT}
 @pytest.fixture(autouse=True)
 def _switch_off(monkeypatch):
     monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
+    from datetime import date
+    from core import minor_safety
+    monkeypatch.setattr(minor_safety, "_today_utc", lambda: date(2026, 12, 15))   # ages never drift
 
 
 def _on(monkeypatch):
@@ -150,6 +153,23 @@ def test_switch_on_a_child_s_own_login_is_not_asked(client, isolated_app_databas
     assert r.status_code == 403, r.text
     assert r.json()["detail"]["code"] == "terms_not_asked"
     assert "terms_acceptance" not in db.users.find_one({"id": f"terms_child_{minor_status}"})
+
+
+@pytest.mark.parametrize(("uid", "age", "state"), [
+    ("terms_age_date_child", {"birthdate": "2012-01-01"}, "not_asked"),                         # 14, no band
+    ("terms_age_date_wins", {"birthdate": "2018-05-01", "minor_status": "adult"}, "not_asked"),  # 8, whatever the band
+    ("terms_age_turned_18", {"birthdate": "1985-01-01", "minor_status": "minor_13_to_17"}, "none"),  # a band from before
+    ("terms_age_band", {"birthdate": "not a date", "minor_status": "minor_13_to_17"}, "not_asked"),  # no date: the band
+    ("terms_age_none", {}, "none"),                                                             # no age: an adult
+])
+def test_switch_on_a_child_is_decided_from_the_recorded_date_of_birth_then_the_band(
+        client, isolated_app_database, monkeypatch, uid, age, state):
+    """The lead (#1587, 15 Dec): decide who is a child from the age the account already records, with the existing
+    helpers; an account whose age isn't known is asked as an adult. A recorded date of birth stays current as a person
+    turns 18, so it decides before the band."""
+    _on(monkeypatch)
+    db = isolated_app_database
+    assert _status(client, _person(db, uid, role="rider", age=age))["terms_status"]["state"] == state
 
 
 def test_switch_on_an_account_of_unknown_age_is_asked(client, isolated_app_database, monkeypatch):

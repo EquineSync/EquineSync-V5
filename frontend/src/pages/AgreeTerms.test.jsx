@@ -5,10 +5,10 @@
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import AgreeTerms, { AGREE_DONE, AGREE_INTRO_NONE, AGREE_INTRO_OLDER, AGREE_NOT_ASKED, AGREE_NOTHING } from "./AgreeTerms";
-import {
-  LEGAL_VERSIONS_AHEAD_IN_APP, LEGAL_VERSIONS_AHEAD_ON_WEB, LEGAL_VERSIONS_CHANGED_IN_APP, LEGAL_VERSIONS_CHANGED_ON_WEB,
-} from "./Signup";
+import AgreeTerms, {
+  AGREE_CHANGED_IN_APP, AGREE_DONE, AGREE_INTRO_NONE, AGREE_INTRO_OLDER, AGREE_NOT_ASKED, AGREE_NOTHING,
+} from "./AgreeTerms";
+import { LEGAL_VERSIONS_AHEAD_IN_APP, LEGAL_VERSIONS_AHEAD_ON_WEB, LEGAL_VERSIONS_CHANGED_ON_WEB } from "./Signup";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 import { api } from "../lib/api";
 
@@ -110,13 +110,17 @@ test("on the web a refusal of this page's versions clears both boxes, shuts them
   expect(mockAuth.refreshMe).not.toHaveBeenCalled();
 });
 
-test("in the native app a refusal of this page's versions says to update the app and offers no reload", async () => {
+test("in the native app a refusal of this page's versions names both ways: update the app, or sign in on the web", async () => {
   mockNative.mockReturnValue(true);
   refuse(SERVER_NEWER);
   open({ state: "older" });
   tickBoth();
   submit();
-  expect(await screen.findByTestId("agree-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_IN_APP);
+  // The lead (#1587, 15 Dec): an older bundle can't load the current text, so the person updates the app or agrees on
+  // the web; the words name both.
+  expect(AGREE_CHANGED_IN_APP).toBe("We couldn't confirm this app shows the current Terms of Service and Privacy "
+    + "Policy. Update the app, or sign in on the web, to read them and agree.");
+  expect(await screen.findByTestId("agree-error")).toHaveTextContent(AGREE_CHANGED_IN_APP);
   expect(screen.queryByTestId("agree-error-next")).toBeNull();
   expect(screen.getByTestId("agree-terms")).toBeDisabled();
   expect(screen.getByTestId("agree-submit")).toBeDisabled();
