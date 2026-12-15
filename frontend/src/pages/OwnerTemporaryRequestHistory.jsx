@@ -23,6 +23,9 @@ function Detail({ label, children }) {
   return <p className="whitespace-pre-line break-words"><strong>{label}</strong>{" "}{children}</p>;
 }
 
+const askedFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const instant = value => (Number.isNaN(Date.parse(value)) ? null : new Date(value));
+
 const words = value => (typeof value === "string" ? value.trim() : "");
 
 function providerWords(row) {
@@ -61,6 +64,7 @@ function HorseHistory({ horseId }) {
       const rows = data.items.map(row => ({
         id: row.id, status: row.status, ownRequest: Boolean(actorId && row.requested_by === actorId),
         kind: row.kind === "care_change" ? "Care change" : "Temporary service",
+        askedAt: instant(row.created_at),
         requested: words(row.requested), instructions: words(row.instructions), provider: providerWords(row),
         documents: Array.isArray(row.documents) ? row.documents.map(item =>
           words(item?.title) || "A document that isn't available now") : [],
@@ -120,6 +124,8 @@ function HistoryResult({ result, retry, withdrawal }) {
           <p id={`temporary-request-${row.id}`} className="whitespace-pre-line break-words">
             <strong>{row.kind}</strong>{row.requested && ` ${row.requested}`}
           </p>
+          {row.askedAt && <p id={`temporary-request-${row.id}-asked`}><strong>Asked on</strong>{" "}
+            <time dateTime={row.askedAt.toISOString()}>{askedFormat.format(row.askedAt)}</time></p>}
           <DateRange label="Requested dates" dates={row.requestedDates} />
           <Detail label="Instructions">{row.instructions}</Detail>
           <Detail label="Provider">{row.provider}</Detail>
@@ -129,7 +135,7 @@ function HistoryResult({ result, retry, withdrawal }) {
           <Detail label="Approved arrangement">{row.arrangement}</Detail>
           <Detail label={row.status === "declined" ? "Reason for declining" : "Staff's reason"}>{row.reason}</Detail>
           {withdrawal.canWithdraw(row) && <button type="button" className="btn-secondary"
-            aria-describedby={`temporary-request-${row.id}`} onClick={() => withdrawal.withdraw(row)}>Withdraw request</button>}
+            aria-describedby={`temporary-request-${row.id} temporary-request-${row.id}-asked`} onClick={() => withdrawal.withdraw(row)}>Withdraw request</button>}
         </li>
       ))}
     </ul>

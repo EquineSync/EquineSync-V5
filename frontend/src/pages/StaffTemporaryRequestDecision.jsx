@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { activeBarn, api, sessionIdentity } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { refusalWords } from "../lib/refusalWords";
@@ -53,6 +53,14 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
   const isCareChange = kind === "care_change";
   const busy = useRef(false);
   const issued = useRef(false);
+  const title = useRef(null);
+  const submitButton = useRef(null);
+  const focusNext = useRef(title);   // the button that opened this goes away; after a refusal, go back to sending
+  useEffect(() => {
+    if (phase !== "draft") return;
+    focusNext.current?.current?.focus();
+    focusNext.current = null;
+  }, [phase]);
   const currentIssuer = () => {
     const identity = sessionIdentity.get();
     return !locked && identity?.userId === user?.id && user?.id && sessionIdentity.credentialsCurrent()
@@ -105,6 +113,7 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
         const status = error?.response?.status;
         if (status === 422) {   // nothing was recorded: say what to put right, and keep what was typed
           issued.current = false;
+          focusNext.current = submitButton;
           setPhase("draft");
           setNotice(refusalWords(error, "Check what you entered and try again."));
           return;
@@ -147,7 +156,7 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
   return (
     <form aria-label={isCareChange ? "Decide temporary care change" : "Decide temporary service request"} onSubmit={submit}>
       <fieldset disabled={sending} className="grid gap-3">
-        <h3 className="font-semibold">Decision for {row.requested}</h3>
+        <h3 ref={title} tabIndex={-1} className="font-semibold">Decision for {row.requested}</h3>
         {row.requested_dates?.start_date && row.requested_dates?.end_date
           && <p>Requested dates · {row.requested_dates.start_date} to {row.requested_dates.end_date}</p>}
         {row.instructions && <p>Instructions · {row.instructions}</p>}
@@ -175,10 +184,11 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
           <textarea className="input" name="reason" maxLength={1000} required /></label>}
         {notice && <p role="alert">{notice}</p>}
         <div className="flex gap-2">
-          <button className="btn-primary" type="submit">{sending ? "Sending decision…" : "Record decision"}</button>
+          <button ref={submitButton} className="btn-primary" type="submit">Record decision</button>
           <button className="btn-secondary" type="button" onClick={close}>Cancel</button>
         </div>
       </fieldset>
+      <p role="status">{sending ? "Sending decision…" : ""}</p>
     </form>
   );
 }

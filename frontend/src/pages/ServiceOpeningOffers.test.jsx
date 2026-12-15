@@ -533,8 +533,10 @@ describe("offering again after an offer expired", () => {
   test("cancelling goes back to the next waiting contact and sends nothing", async () => {
     const { panel } = await openExpired();
     fireEvent.click(panel.getByRole("button", { name: again }));
+    expect(panel.getByLabelText("Reason for offering again")).toHaveFocus();
     expect(panel.queryByRole("button", { name: "Offer place to Synthetic Ari" })).toBeNull();
     fireEvent.click(panel.getByRole("button", { name: "Cancel" }));
+    expect(panel.getByRole("heading", { name: "Place offers" })).toHaveFocus();
     expect(panel.getByRole("button", { name: "Offer place to Synthetic Ari" })).toBeEnabled();
     expect(panel.getByRole("button", { name: again })).toBeEnabled();
     expect(api.post).not.toHaveBeenCalled();
@@ -559,7 +561,7 @@ describe("offering again after an offer expired", () => {
     fireEvent.change(panel.getByLabelText("Reason for offering again"), { target: { value: reason } });
     fireEvent.change(panel.getByLabelText(/offer deadline/i), { target: { value: "2090-01-16T12:30" } });
     fireEvent.click(panel.getByRole("button", { name: "Confirm new offer" }));
-    expect(await panel.findByRole("alert")).toHaveTextContent(words);
+    expect((await panel.findByRole("alert")).textContent).toBe(words);
     expect(panel.getByLabelText("Reason for offering again")).toHaveValue(reason);
     expect(panel.getByLabelText(/offer deadline/i)).toHaveValue("2090-01-16T12:30");
     fireEvent.change(panel.getByLabelText(/offer deadline/i), { target: { value: "" } });
@@ -567,5 +569,21 @@ describe("offering again after an offer expired", () => {
     expect(await panel.findByText("Offer recorded.")).toBeInTheDocument();
     expect(api.post).toHaveBeenLastCalledWith(route, { exception_reason: reason }, scope);
     expect(api.post).toHaveBeenCalledTimes(2);
+  });
+
+  test("an ordinary offer refused because the queue moved says to refresh, and refreshing shows who is first", async () => {
+    const words = "This is not the next interest in the queue; record why you are offering it.";
+    const queue = [later];
+    const { panel } = await openExpired({ queue, post: async () => {
+      queue.unshift({ ...first, id: "n3", contact_name: "Synthetic Noor" });
+      throw Object.assign(new Error("422"), { response: { status: 422, data: { detail: words } } });
+    } });
+    fireEvent.click(panel.getByRole("button", { name: "Offer place to Synthetic Ari" }));
+    expect((await panel.findByRole("alert")).textContent).toBe(`${words} If the queue has changed, refresh offers to see it.`);
+    expect(panel.getByRole("button", { name: "Offer place to Synthetic Ari" })).toBeEnabled();
+    fireEvent.click(panel.getByRole("button", { name: "Refresh offers" }));
+    expect(await panel.findByRole("button", { name: "Offer place to Synthetic Noor" })).toBeEnabled();
+    expect(panel.queryByRole("button", { name: "Offer place to Synthetic Ari" })).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
   });
 });

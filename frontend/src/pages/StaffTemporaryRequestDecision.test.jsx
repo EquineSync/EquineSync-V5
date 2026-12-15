@@ -267,10 +267,13 @@ describe("what the decider sees and keeps", () => {
     render(page()); open(); const form = await review();
     fill(form, "approve"); send(form);
     expect(within(form).getByLabelText("Approved arrangement")).toBeDisabled();
+    expect(within(form).getByRole("status")).toHaveTextContent("Sending decision…");
     send(form);
     expect(api.post).toHaveBeenCalledTimes(1);
     await act(async () => refuse(refusal(passed)));
     expect(within(form).getByRole("alert")).toHaveTextContent(passed);
+    expect(within(form).getByRole("status")).toBeEmptyDOMElement();
+    expect(within(form).getByRole("button", { name: "Record decision" })).toHaveFocus();
     expect(within(form).getByLabelText("Approved arrangement")).toHaveValue("Use east aisle");
     expect(within(form).getByLabelText("Approved arrangement")).toBeEnabled();
     expect(api.get).toHaveBeenCalledTimes(1);   // nothing was recorded, so there is nothing to read back
@@ -317,6 +320,19 @@ describe("what the decider sees and keeps", () => {
     expect(form).not.toHaveTextContent(/Provider asked for|Documents attached/);
   });
 
+  test("each review button says which request it opens, and the keyboard follows it there and back", async () => {
+    const second = { ...row, id: "req2", requested: "Teeth check", requested_dates: { start_date: "2031-01-05", end_date: "2031-01-06" } };
+    api.get.mockResolvedValue(response(row, second));
+    render(page()); open();
+    const buttons = await screen.findAllByRole("button", { name: "Review request" });
+    expect(buttons[0]).toHaveAccessibleDescription("Hoof check Requested dates 2030-12-20 to 2030-12-25");
+    expect(buttons[1]).toHaveAccessibleDescription("Teeth check Requested dates 2031-01-05 to 2031-01-06");
+    fireEvent.click(buttons[1]);
+    expect(screen.getByRole("heading", { name: "Decision for Teeth check" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("heading", { name: "Temporary requests" })).toHaveFocus();
+  });
+
   test("services and care changes are listed apart, each with its own decision", async () => {
     const care = { ...row, id: "care1", kind: "care_change", requested: "Night turnout" };
     api.get.mockResolvedValue(response(row, care));
@@ -325,6 +341,7 @@ describe("what the decider sees and keeps", () => {
     expect(services.getByText("Hoof check")).toBeInTheDocument();
     expect(services.queryByText("Night turnout")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "View pending care changes" }));
+    expect(screen.getByRole("heading", { name: "Pending care changes" })).toHaveFocus();
     const changes = within(screen.getByRole("list", { name: "Pending care changes" }));
     expect(changes.queryByText("Hoof check")).toBeNull();
     fireEvent.click(changes.getByRole("button", { name: "Night turnout" }));

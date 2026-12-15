@@ -41,6 +41,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   const [writeStatus, setWriteStatus] = useState("");
   const [deadline, setDeadline] = useState("");
   const deadlineInput = useRef(null);
+  const title = useRef(null);
   const writing = useRef(false);
   const generation = useRef(0);
 
@@ -169,7 +170,9 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
         onAvailability(id, before.detail.free);
         setWriteStatus("");
         setPhase("ready");
-        setMessage(refusalWords(error, "The offer could not be recorded. Check the deadline and reason."));
+        const words = refusalWords(error, "The offer could not be recorded. Check the deadline and reason.");
+        // An ordinary offer goes to whoever was first when this list was read. Someone else may be first now.
+        setMessage(before.exception ? words : `${words} If the queue has changed, refresh offers to see it.`);
         return;
       }
       setPhase("error");
@@ -186,7 +189,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   if (locked) return <p role="alert">This opening is unavailable.</p>;
   return (
     <section aria-label={"Offers for " + label} className="mt-4 grid gap-3 border-t border-equine-hairline pt-4">
-      <h3 className="font-serif text-lg text-equine-ink">Place offers</h3>
+      <h3 ref={title} tabIndex={-1} className="font-serif text-lg text-equine-ink">Place offers</h3>
       {phase === "loading" && <p role="status">Loading offers…</p>}
       {writeStatus && <p role="status">{writeStatus}</p>}
       {message && <p role="alert">{message}</p>}
@@ -270,14 +273,14 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
                 <fieldset className="grid gap-2">
                   <legend>{exception.again ? "Offer again to" : "Offer out of order to"} {exception.name}</legend>
                   <label className="grid gap-1">{exception.again ? "Reason for offering again" : "Exception reason"}
-                    <textarea className="rounded border border-equine-hairline p-2" required maxLength={500}
+                    <textarea autoFocus className="rounded border border-equine-hairline p-2" required maxLength={500}
                       value={exception.reason} onChange={event => setException({ ...exception, reason: event.target.value })} />
                   </label>
                   <div className="flex flex-wrap gap-2">
                     <button type="button" className="btn-primary" disabled={!exception.reason.trim()} onClick={offer}>
                       {exception.again ? "Confirm new offer" : "Confirm out-of-order offer"}
                     </button>
-                    <button type="button" className="btn-secondary" onClick={() => { setException(null); setMessage(""); }}>
+                    <button type="button" className="btn-secondary" onClick={() => { setException(null); setMessage(""); title.current?.focus(); }}>
                       Cancel
                     </button>
                   </div>

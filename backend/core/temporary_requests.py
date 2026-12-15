@@ -26,8 +26,9 @@ So:
   horse's care plan. Nothing in this module writes care instructions, tasks
   or medication records.
 * A named provider must currently be granted the horse (``provider_grants``:
-  every assignment shape, FD-27 ledger grants, categories, disabled barns),
-  and reads only approved requests naming them while that grant lasts.
+  every assignment shape, FD-27 ledger grants, categories, disabled barns) at
+  the barn it is in now: a move leaves the old barn's assignments behind. They
+  read only approved requests naming them, while that grant lasts.
 * ``options`` tells the owner's form whether a request would be taken from
   them, and which providers and documents it could name, by the same tests
   ``create`` applies.
@@ -50,11 +51,9 @@ from core import provider_features
 from core.account_memberships import principal_is_current
 from core.barn_clock import barn_zone
 from core.barn_scope import BARN_MANAGEMENT_ROLES
-from core.leasee_grants import is_assigned_trainer, is_owner_of
+from core.leasee_grants import _known_minor, is_assigned_trainer, is_owner_of
 from core.care_item_instructions import stopped_as_a_minor
-from core.minor_communication import resolve_minor_recipients
-from core.minor_safety import MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNDER_13
-from core.provider_access import ACTIVE_GRANT_STATUS, is_provider_user, provider_grants
+from core.provider_access import ACTIVE_GRANT_STATUS, grant_horse_filter, is_provider_user, provider_grants
 from core.tenancy import resolve_barn_id
 
 FEATURE = "temporary_requests"
@@ -62,7 +61,7 @@ COLLECTION = "temporary_requests"
 KINDS = ("service", "care_change")
 AFTERWARD_MODES = ("arrangement", "staff_review")
 MAX_DOCUMENTS = 10
-MAX_OFFERED = 100   # the most providers, and the most documents, one form is given to choose from
+MAX_OFFERED = 100   # the most documents one form lists, newest first; it says when there are more
 NOT_THE_OWNER, MINOR, AGE_UNKNOWN = "not_the_owner", "minor", "age_unknown"
 ENDED_NOTE = ("This request has ended. Nothing was restored or marked done automatically; "
               "check the horse's current instructions and the approved arrangement afterward.")
@@ -121,9 +120,8 @@ async def why_not_ask(db, user: Dict[str, Any], horse: Dict[str, Any]) -> Option
         return NOT_THE_OWNER
     if not await stopped_as_a_minor(db, user, horse.get("barn_id")):
         return None
-    found = await resolve_minor_recipients(db, barn_id=horse.get("barn_id"), user_ids=[user["id"]])
-    known = any(m.get("minor_status") in (MINOR_STATUS_UNDER_13, MINOR_STATUS_MINOR_13_TO_17) for m in found)
-    return MINOR if known else AGE_UNKNOWN
+    # Each age record is read on its own, so someone recorded as a minor isn't told their age is missing.
+    return MINOR if await _known_minor(db, user["id"], horse.get("barn_id") or "") else AGE_UNKNOWN
 
 
 def _attachable(horse: Dict[str, Any]) -> Dict[str, Any]:
@@ -144,25 +142,30 @@ async def _documents(db, horse: Dict[str, Any], ids: List[str]) -> List[Dict[str
 
 
 async def _granted_provider(db, horse: Dict[str, Any], provider_user_id: str) -> Optional[Dict[str, Any]]:
-    """The provider's account, while it is current and holds an active grant for this horse."""
+    """The provider's account, while it is current and holds an active grant for this horse at its present barn, and
+    the owner hasn't removed them from the horse (FD-27)."""
+    from core import horse_ledger_grants as hlg
     provider = await _current(db, provider_user_id)
     full = provider and await db.users.find_one({"id": provider["id"]}, {"_id": 0})
-    if full and is_provider_user(full) \
-            and any(g.get("horse_id") == horse.get("id") for g in await provider_grants(db, full)):
-        return full
-    return None
+    if not full or not is_provider_user(full) or hlg.is_removed_custodian(full, horse):
+        return None
+    here = any(g.get("horse_id") == horse.get("id") and g.get("barn_id") in (None, "", horse.get("barn_id"))
+               for g in await provider_grants(db, full))
+    return full if here else None
 
 
 async def _provider(db, horse: Dict[str, Any], provider_user_id: Optional[str]) -> Optional[str]:
     if not provider_user_id:
         return None
     if not await _granted_provider(db, horse, str(provider_user_id)):
-        raise HTTPException(422, "That provider does not hold an active grant for this horse.")
+        raise HTTPException(422, "That provider can't be named on a request for this horse now.")
     return provider_user_id
 
 
 def _name(account: Optional[Dict[str, Any]]) -> Optional[str]:
-    return _text((account or {}).get("full_name"), 200) or _text((account or {}).get("business_name"), 200)
+    if account is None:
+        return None
+    return _text(account.get("full_name"), 200) or _text(account.get("business_name"), 200) or "A provider with no name"
 
 
 async def _providers(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -188,10 +191,10 @@ async def _providers(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
     if emails:
         ids.update(u["id"] for u in await db.users.find({"email": {"$in": emails}}, {"_id": 0, "id": 1}).to_list(500))
     out = []
-    for uid in sorted(i for i in ids if isinstance(i, str) and i)[:MAX_OFFERED]:
-        name = _name(await _granted_provider(db, horse, uid))
-        if name and not hlg.is_removed_custodian({"id": uid}, horse):   # FD-27: never someone the owner removed
-            out.append({"id": uid, "name": name})
+    for uid in sorted(i for i in ids if isinstance(i, str) and i):
+        account = await _granted_provider(db, horse, uid)
+        if account:
+            out.append({"id": uid, "name": _name(account)})
     return sorted(out, key=lambda p: (p["name"].lower(), p["id"]))
 
 
@@ -203,11 +206,12 @@ async def options(db, user, horse: Dict[str, Any]) -> Dict[str, Any]:
     if why_not == NOT_THE_OWNER:
         raise HTTPException(403, "The horse's owner makes a temporary request.")
     out: Dict[str, Any] = {"horse_id": horse["id"], "may_ask": why_not is None, "why_not": why_not,
-                           "providers": [], "documents": [], "max_documents": MAX_DOCUMENTS}
+                           "providers": [], "documents": [], "more_documents": False, "max_documents": MAX_DOCUMENTS}
     if why_not is None:
         rows = await db.horse_documents.find(_attachable(horse), {"_id": 0, "id": 1, "title": 1}) \
-            .sort("created_at", -1).to_list(MAX_OFFERED)
-        listed = await docs.document_refs_for_reader(db, user, horse["id"], rows, id_key="id")
+            .sort("created_at", -1).to_list(MAX_OFFERED + 1)
+        out["more_documents"] = len(rows) > MAX_OFFERED
+        listed = await docs.document_refs_for_reader(db, user, horse["id"], rows[:MAX_OFFERED], id_key="id")
         out["documents"] = [{"id": d["id"], "title": d["title"]} for d in listed if d.get("available") is not False]
         out["providers"] = await _providers(db, horse)
     return out
@@ -363,11 +367,17 @@ async def for_horse(db, horse: Dict[str, Any], reader: Dict[str, Any]) -> List[D
 
 
 async def for_provider(db, user) -> List[Dict[str, Any]]:
-    """Approved service requests naming this provider, on horses they still hold a grant for."""
+    """Approved service requests naming this provider, on horses they still hold a grant for at the barn the horse is
+    in now, and made at that barn."""
     uid = user.get("id")
-    granted = sorted({g["horse_id"] for g in await provider_grants(db, user)})
-    rows = await db[COLLECTION].find({"provider_user_id": uid, "status": "approved",
-                                      "horse_id": {"$in": granted}}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    horses = await db.horses.find(grant_horse_filter(await provider_grants(db, user)),
+                                  {"_id": 0, "id": 1, "barn_id": 1}).to_list(1000)
+    if not horses:
+        return []
+    rows = await db[COLLECTION].find(
+        {"provider_user_id": uid, "status": "approved",
+         "$or": [{"horse_id": x["id"], "barn_id": x.get("barn_id")} for x in horses]},
+        {"_id": 0}).sort("created_at", -1).to_list(200)
     out = []
     for r in rows:
         # The provider's projection below carries no documents, so none is looked up (CodeRabbit, #1544).

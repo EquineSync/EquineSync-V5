@@ -83,6 +83,30 @@ test("each of two pending requests for the same dates has a withdrawal that says
   expect(api.post.mock.calls.map(([url]) => url)).toEqual([path + "/req-3/withdraw"]);
 });
 
+test("two requests that read the same are told apart by when each was asked", async () => {
+  const times = ["2026-12-15T09:00:00+00:00", "2026-12-14T16:30:00+00:00"];
+  read.mockResolvedValue(reply(times.map((created_at, n) => ({ ...mine, id: `same-${n}`, kind: "service", requested: "Hoof check", created_at }))));
+  render(page());
+  const panel = await select();
+  const buttons = await panel.findAllByRole("button", { name: "Withdraw request" });
+  expect(buttons).toHaveLength(2);
+  const shown = time => new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" })
+    .format(new Date(time)).replace(/\s+/g, " ");
+  expect(shown(times[0])).not.toBe(shown(times[1]));
+  buttons.forEach((button, n) => {
+    expect(within(button.closest("li")).getByText(shown(times[n]))).toBeInTheDocument();
+    expect(button).toHaveAccessibleDescription(/^Temporary service Hoof check Asked on \S/);
+  });
+});
+
+test("a request with no readable time says nothing about when it was asked", async () => {
+  read.mockResolvedValue(reply([{ ...mine, created_at: "not a time" }, { ...mine, id: "req-4" }]));
+  render(page());
+  const panel = await select();
+  await panel.findAllByText("Pending");
+  expect(panel.queryByText(/Asked on/)).toBeNull();
+});
+
 test("other requesters, missing requester and all nonpending statuses have no action", async () => {
   read.mockResolvedValue(reply([other, { ...mine, id: "missing", requested_by: null },
     ...["approved", "declined", "withdrawn", "care_approval_needed", "unrecognized"].map(status => ({ ...mine, id: status, status }))]));

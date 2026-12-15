@@ -337,8 +337,10 @@ def test_the_form_is_offered_only_while_on_and_only_to_the_owner(client, isolate
 
 def test_every_provider_the_form_offers_is_one_a_request_may_name_and_no_other(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
-    for uid in ("tr-practice", "tr-directory", "tr-unproven", "tr-ledger", "tr-ended", "tr-suspended", "tr-removed"):
+    for uid in ("tr-practice", "tr-directory", "tr-unproven", "tr-ledger", "tr-ended", "tr-suspended", "tr-removed",
+                "tr-old-barn"):
         person(db, uid, "veterinarian")
+    person(db, "tr-nameless", "farrier", full_name="")
     db.users.update_one({"id": "tr-unproven"}, {"$set": {"email_verified": False}})
     db.users.update_one({"id": "tr-suspended"}, {"$set": {"account_status": "suspended"}})
     db.horses.update_one({"id": "tr-h1"}, {"$set": {"removed_custodian_user_ids": ["tr-removed"]}})
@@ -349,29 +351,64 @@ def test_every_provider_the_form_offers_is_one_a_request_may_name_and_no_other(c
     db.horse_provider_assignments.insert_many([
         {**on_horse, "id": "a1", "provider_user_ids": ["tr-practice", GROOM]},       # a groom is no provider
         {**on_horse, "id": "a2", "provider_id": "sp-1"}, {**on_horse, "id": "a3", "provider_id": "sp-2"},
-        {**on_horse, "id": "a4", "provider_user_id": "tr-ended", "status": "ended"},
+        {**on_horse, "id": "a4", "provider_user_id": "tr-ended", "status": "archived"},
         {**on_horse, "id": "a5", "provider_user_id": "tr-suspended"},
-        {**on_horse, "id": "a6", "provider_user_id": "tr-removed"}])
+        {**on_horse, "id": "a6", "provider_user_id": "tr-removed"},
+        {**on_horse, "id": "a7", "provider_user_id": "tr-nameless", "category": "farrier"},
+        {**on_horse, "id": "a8", "provider_user_id": "tr-old-barn", "barn_id": "elsewhere"}])   # left by a move
     db.horse_access_grants.insert_one({"id": "g1", "horse_id": "tr-h1", "barn_id": BARN, "grant_type": "ledger_view",
                                        "category": "provider", "grantee_user_id": "tr-ledger", "status": "active"})
     offered = options(client).json()["providers"]
-    assert offered == [{"id": uid, "name": uid.title()} for uid in ("tr-directory", "tr-ledger", "tr-practice", VET)]
-    assert [create(client, provider_user_id=p["id"]).status_code for p in offered] == [201] * 4
-    for uid in (GROOM, "tr-unproven", "tr-ended", "tr-suspended"):
+    assert offered == [{"id": "tr-nameless", "name": "A provider with no name"}] + [
+        {"id": uid, "name": uid.title()} for uid in ("tr-directory", "tr-ledger", "tr-practice", VET)]
+    made = [create(client, provider_user_id=p["id"]) for p in offered]
+    assert [r.status_code for r in made] == [201] * 5
+    assert [r.json()["provider_name"] for r in made] == [p["name"] for p in offered]
+    for uid in (GROOM, "tr-unproven", "tr-ended", "tr-suspended", "tr-removed", "tr-old-barn"):
         assert create(client, provider_user_id=uid).status_code == 422, uid
 
 
 def test_the_form_offers_the_horses_own_uploaded_documents(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     db.horse_documents.insert_many([
-        {"id": "tr-doc-waiting", "horse_id": "tr-h1", "barn_id": BARN, "status": "pending", "title": "Waiting"},
+        {"id": "tr-doc-waiting", "horse_id": "tr-h1", "barn_id": BARN, "status": "upload_pending", "title": "Waiting"},
         {"id": "tr-doc-old-barn", "horse_id": "tr-h1", "barn_id": "elsewhere", "status": "uploaded",
          "title": "Before"}])
     out = options(client).json()
-    assert out["documents"] == [{"id": "tr-doc", "title": "Rehab plan"}] and out["max_documents"] == 10
+    assert out["documents"] == [{"id": "tr-doc", "title": "Rehab plan"}]
+    assert (out["max_documents"], out["more_documents"]) == (10, False)
     assert create(client, document_ids=["tr-doc"]).status_code == 201
     for doc in ("tr-doc-waiting", "tr-doc-old-barn", "tr-doc-archived", "tr-doc-other"):
         assert create(client, document_ids=[doc]).status_code == 422, doc
+
+
+def test_a_long_document_list_is_cut_to_the_newest_and_says_so(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horse_documents.insert_many([
+        {"id": f"tr-many-{i:03}", "horse_id": "tr-h1", "barn_id": BARN, "status": "uploaded", "title": f"Doc {i}",
+         "created_at": f"2030-01-01T00:{i // 60:02}:{i % 60:02}+00:00"} for i in range(100)])
+    out = options(client).json()     # these, and the seeded one with no date, which sorts last
+    assert out["more_documents"] is True and len(out["documents"]) == 100
+    assert out["documents"][0]["id"] == "tr-many-099" and "tr-doc" not in {d["id"] for d in out["documents"]}
+
+
+def test_after_a_move_the_old_barns_provider_reads_nothing_of_the_horse(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+
+    def read():
+        return [x["id"] for x in client.get("/api/service-provider/temporary-requests", headers=h(VET)).json()["items"]]
+
+    rid = create(client, provider_user_id=VET).json()["id"]
+    decide(client, MANAGER, rid, decision="approve", approved_arrangement="ok")
+    assert read() == [rid]
+    db.horses.update_one({"id": "tr-h1"}, {"$set": {"barn_id": "tr-new-barn"}})   # the assignment stays, as in a move
+    assert read() == []
+    # A request the new barn approved names them only by an account id: their assignment is the old barn's.
+    db.temporary_requests.update_one({"id": rid}, {"$set": {"barn_id": "tr-new-barn"}})
+    assert read() == []
+    db.horse_provider_assignments.insert_one({"id": "tr-hpa-2", "horse_id": "tr-h1", "barn_id": "tr-new-barn",
+                                              "provider_user_id": VET, "status": "active", "category": "vet"})
+    assert read() == [rid]
 
 
 def test_someone_who_would_be_refused_is_told_why_and_offered_nothing(client, isolated_app_database, enabled,
@@ -379,13 +416,15 @@ def test_someone_who_would_be_refused_is_told_why_and_offered_nothing(client, is
     db = seed(isolated_app_database)
     person(db, "tr-rider", "rider")                                        # no age on record anywhere
     person(db, "tr-unsaid", "horse_owner", minor_status="unknown")
-    db.horses.insert_many([{"id": f"h-{uid}", "barn_id": BARN, "name": "Dot", "owner_id": uid}
-                           for uid in ("tr-rider", "tr-unsaid")])
-    monkeypatch.setitem(ROLES, "tr-rider", "rider")
-    monkeypatch.setitem(ROLES, "tr-unsaid", "horse_owner")
-    nothing = {"providers": [], "documents": [], "max_documents": 10}
+    person(db, "tr-band", "rider", minor_status="unknown")                 # only the barn's profile says 13 to 17
+    db.student_profiles.insert_one({"id": "sp-band", "barn_id": BARN, "linked_user_id": "tr-band", "status": "active",
+                                    "display_name": "Band", "minor_status": "minor_13_to_17"})
+    for uid, role in (("tr-rider", "rider"), ("tr-unsaid", "horse_owner"), ("tr-band", "rider")):
+        db.horses.insert_one({"id": f"h-{uid}", "barn_id": BARN, "name": "Dot", "owner_id": uid})
+        monkeypatch.setitem(ROLES, uid, role)
+    nothing = {"providers": [], "documents": [], "more_documents": False, "max_documents": 10}
     for uid, horse, why in ((KID, "tr-h-kid", "minor"), ("tr-rider", "h-tr-rider", "age_unknown"),
-                            ("tr-unsaid", "h-tr-unsaid", "age_unknown")):
+                            ("tr-unsaid", "h-tr-unsaid", "age_unknown"), ("tr-band", "h-tr-band", "minor")):
         assert options(client, uid, horse).json() == {"horse_id": horse, "may_ask": False, "why_not": why, **nothing}
         assert create(client, uid, horse).status_code == 403, uid
     # An owner with no age on record, and nothing that says they're a minor, is an adult to the server.

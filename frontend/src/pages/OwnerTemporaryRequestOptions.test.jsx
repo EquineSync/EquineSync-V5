@@ -95,9 +95,25 @@ test("with no provider on the horse and no documents, the form says so and offer
   options.mockResolvedValue(offers({ providers: [], documents: [] }));
   open();
   const region = await form();
-  expect(region).toHaveTextContent("No provider has access to this horse, so a request can't name one.");
+  expect(region).toHaveTextContent("There's no provider a request for this horse can name now.");
   expect(within(region).queryByRole("checkbox")).toBeNull();
   expect(within(region).queryByText(/Documents to attach/)).toBeNull();
+});
+
+test("the provider menu is named once, and its note describes it", async () => {
+  open();
+  const menu = provider(await form());
+  expect(menu).not.toHaveAccessibleName(/approved/);
+  expect(menu).toHaveAccessibleDescription(/^If the request is approved, they can read it/);
+});
+
+test("a cut document list says so, and a whole one doesn't", async () => {
+  options.mockResolvedValue(offers({ more_documents: true }));
+  open();
+  expect(await form()).toHaveTextContent("Older documents aren't listed here.");
+  options.mockResolvedValue(offers({ horse_id: "rowan", more_documents: false }));
+  choose("rowan");
+  expect(await form()).not.toHaveTextContent("Older documents");
 });
 
 test.each([
@@ -171,10 +187,11 @@ describe("when the reply is lost", () => {
   test("the owner compares the list and, if it isn't there, sends the same words again once", async () => {
     await lose();
     await refresh();
-    expect(screen.getByText(/Look for it in the list above: Hoof check, 2026-12-20 to 2026-12-23\./)).toBeInTheDocument();
+    expect(screen.getByText(/Look for it in the list above: Hoof check, 2026-12-20 to 2026-12-23\./)).toHaveTextContent("check when it was asked");
     fireEvent.click(screen.getByRole("button", { name: "It isn't in the list" }));
     expect(api.post).toHaveBeenCalledTimes(1);   // choosing sends nothing
     const again = await form();
+    expect(within(again).getByRole("heading", { name: "Request a temporary service" })).toHaveFocus();
     expect(within(again).getByLabelText("Requested service")).toHaveValue("Hoof check");
     expect(provider(again)).toHaveValue("farrier");
     expect(within(again).getByRole("checkbox", { name: "X-ray" })).toBeChecked();
@@ -192,6 +209,7 @@ describe("when the reply is lost", () => {
     await refresh();
     fireEvent.click(screen.getByRole("button", { name: "It's in the list" }));
     const next = await form();
+    expect(within(next).getByRole("heading", { name: "Request a temporary service" })).toHaveFocus();
     expect(within(next).getByLabelText("Requested service")).toHaveValue("");
     expect(provider(next)).toHaveValue("");
     expect(within(next).getAllByRole("checkbox").some(box => box.checked)).toBe(false);
@@ -219,7 +237,8 @@ describe("when the reply is lost", () => {
 });
 
 describe("when the server won't take the request as sent", () => {
-  const words = "That provider does not hold an active grant for this horse.";
+  const words = "That provider can't be named on a request for this horse now.";
+  const gone = /Something you chose can't be named or attached now/;
 
   test("its words are shown, the typing stays, and the choices are read again", async () => {
     api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: words } } });
@@ -230,12 +249,42 @@ describe("when the server won't take the request as sent", () => {
     options.mockResolvedValue(offers({ providers: [{ id: "vet", name: "Dr Synthetic" }] }));
     await act(async () => { fireEvent.submit(region); });
     expect(within(region).getByRole("alert")).toHaveTextContent(words);
+    expect(within(region).getByRole("button", { name: "Submit request" })).toHaveFocus();
+    expect(provider(region)).toHaveValue("");
+    expect(within(region).getByRole("status")).toHaveTextContent(gone);
     expect(within(region).getByLabelText("Requested service")).toHaveValue("Hoof check");
     expect(within(region).getByLabelText("Arrangement afterward")).toHaveValue("Back to turnout");
     expect(within(provider(region)).queryByRole("option", { name: "Synthetic Farrier" })).toBeNull();
     fireEvent.change(provider(region), { target: { value: "vet" } });
     await act(async () => { fireEvent.submit(region); });
     expect(sent()[1]).toEqual({ ...typed, provider_user_id: "vet" });
+  });
+
+  test("a chosen document that has gone is said to be gone, and one still there stays chosen", async () => {
+    api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: "synthetic" } } });
+    open();
+    const region = await form();
+    fill(region);
+    fireEvent.click(within(region).getByRole("checkbox", { name: "Rehab plan" }));
+    fireEvent.click(within(region).getByRole("checkbox", { name: "X-ray" }));
+    options.mockResolvedValue(offers({ documents: [{ id: "d2", title: "X-ray" }] }));
+    await act(async () => { fireEvent.submit(region); });
+    expect(within(region).getByRole("status")).toHaveTextContent(gone);
+    expect(within(region).getByRole("checkbox", { name: "X-ray" })).toBeChecked();
+    await act(async () => { fireEvent.submit(region); });
+    expect(sent()[1]).toEqual({ ...typed, document_ids: ["d2"] });
+  });
+
+  test("when the choices read again say no request may be made, the form goes", async () => {
+    api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: words } } });
+    open();
+    const region = await form();
+    fill(region);
+    options.mockRejectedValue({ response: { status: 403, data: { detail: "Synthetic private reason" } } });
+    await act(async () => { fireEvent.submit(region); });
+    expect(screen.queryByRole("form")).toBeNull();
+    expect(screen.getByText("Request submission is unavailable.")).toBeInTheDocument();
+    expect(screen.queryByText(/Synthetic private reason/)).toBeNull();
   });
 
   test("a failed re-read of the choices keeps the form and its text", async () => {
@@ -247,6 +296,7 @@ describe("when the server won't take the request as sent", () => {
     await act(async () => { fireEvent.submit(region); });
     expect(within(region).getByLabelText("Requested service")).toHaveValue("Hoof check");
     expect(within(provider(region)).getByRole("option", { name: "Dr Synthetic" })).toBeInTheDocument();
+    expect(within(region).queryByText(gone)).toBeNull();
   });
 
   test("an answer without words gets the form's own", async () => {
