@@ -217,5 +217,11 @@ export const FOUNDER_STORY = {
     "Valencia and Ladybug were my first horses. They came into our lives in November 2025, and since then Zoe and I have been at the barn about five days a week. Valencia was sold to us as kid-safe. She wasn't even broke. Four months later, by March 2026, she and Zoe were winning first-place ribbons. In June 2026 we added Rita, an off-track Thoroughbred, as Zoe's next horse for when Valencia, now 18, is ready to slow down or Zoe outgrows what she can do.",
     "I'm a horse owner, a rider, a lesson student, a show parent and an investor in an equine facility. I built EquineSync because the people who care for our horses should be on the same page as the people who love them.",
   ],
+  // The home page's short version: whole sentences from the paragraphs above.
+  highlights: [
+    "It started with me standing in the barn aisle, looking at Valencia and wishing she could tell me how her training was going.",
+    "I knew I couldn't be the only owner who felt that frustration: no communication, no accountability, no transparency, and no reason to trust.",
+    "I built EquineSync because the people who care for our horses should be on the same page as the people who love them.",
+  ],
   signOff: "Every Horse. Every Task. In Sync.",
 };

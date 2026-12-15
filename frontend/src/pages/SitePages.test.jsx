@@ -3,6 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 import HeroLogo from "../components/landing/HeroLogo";
+import { StoryTeaser } from "./Landing";
 import OurStory from "./OurStory";
 import { HowItWorksPage, JoinPage, PricingPage } from "./SitePages";
 import { FOUNDER_STORY } from "../lib/landingContent";
@@ -70,4 +71,22 @@ test("the home page's hero logo has a name for screen readers and can be paused"
   expect(screen.getByTestId("hero-logo")).toHaveClass("is-paused");
   await userEvent.click(screen.getByRole("button", { name: "Play the logo animation" }));
   expect(screen.getByTestId("hero-logo")).not.toHaveClass("is-paused");
+});
+
+test("the home page's story highlights are the founder's own sentences, with no photos", () => {
+  page(<StoryTeaser />);
+  const story = FOUNDER_STORY.paragraphs.join(" ");
+  const teaser = screen.getByTestId("landing-story-teaser");
+  for (const line of FOUNDER_STORY.highlights) {
+    expect(story).toContain(line);
+    expect(within(teaser).getByText(line)).toBeInTheDocument();
+  }
+  expect(within(teaser).queryByRole("img")).not.toBeInTheDocument();
+  expect(screen.getByTestId("story-teaser-link")).toHaveAttribute("href", "/our-story");
+});
+
+test("the hero logo's key names everyone the coloured lights stand for", () => {
+  page(<HeroLogo />);
+  const key = within(screen.getByTestId("hero-logo-key"));
+  expect(key.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Owners", "Riders", "Barns", "Trainers", "Care providers"]);
 });

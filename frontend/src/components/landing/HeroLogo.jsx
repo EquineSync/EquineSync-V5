@@ -2,17 +2,26 @@
 // tagline rise under it, then light runs along the sync lines to their
 // connector rings in a loop. The web form of the approved "circuit pulse"
 // animation (docs/brand/marketing/animation), in its lilac light: a white core
-// with a Deep Lilac glow.
+// tip, then a tail and glow in the colour of the people it stands for. The key
+// under the tagline names them, so the colours are never the only cue.
 //
 // All CSS on the logo's own shapes (index.css, "Hero logo"), so it stays sharp
 // at any size. Reduced motion shows the finished logo, still. The pulse
 // repeats without end, so a Pause button stops it (WCAG 2.2.2).
 import React, { useId, useState } from "react";
 import { Pause, Play } from "lucide-react";
-import { MARK_CIRCUITS, MARK_OUTLINE, MARK_VIEWBOX, SYNC_RINGS, SYNC_TRACKS } from "./heroLogoPaths";
+import { MARK_CIRCUITS, MARK_OUTLINE, MARK_VIEWBOX, SYNC_PEOPLE, SYNC_RINGS, SYNC_TRACKS } from "./heroLogoPaths";
 
 // Written out whole: Tailwind drops any class it cannot find in the source.
 const LIGHT = ["es-pulse-tail-3", "es-pulse-tail-2", "es-pulse-tail-1", "es-pulse-core"];
+
+const WHO = {
+  owners: "es-who-owners",
+  riders: "es-who-riders",
+  barns: "es-who-barns",
+  trainers: "es-who-trainers",
+  care: "es-who-care",
+};
 
 const timing = ({ delay }) => ({ "--es-pulse-delay": `${delay}s` });
 
@@ -35,7 +44,7 @@ export default function HeroLogo() {
             <path d={MARK_CIRCUITS} fill="#6E5A99" fillRule="evenodd" />
             <g className="es-pulse-glow">
               {SYNC_TRACKS.map((track) => (
-                <path key={track.d} d={track.d} pathLength="100" className="es-pulse es-pulse-halo" style={timing(track)} />
+                <path key={track.d} d={track.d} pathLength="100" className={`es-pulse es-pulse-halo ${WHO[track.who]}`} style={timing(track)} />
               ))}
             </g>
             <g clipPath={`url(#${clip})`}>
@@ -43,12 +52,12 @@ export default function HeroLogo() {
                 <React.Fragment key={track.d}>
                   {/* Four strokes sharing one head: their overlap fades the tail. */}
                   {LIGHT.map((part) => (
-                    <path key={part} d={track.d} pathLength="100" className={`es-pulse ${part}`} style={timing(track)} />
+                    <path key={part} d={track.d} pathLength="100" className={`es-pulse ${part} ${WHO[track.who]}`} style={timing(track)} />
                   ))}
                 </React.Fragment>
               ))}
               {SYNC_RINGS.map((ring) => (
-                <circle key={`${ring.cx}-${ring.cy}`} cx={ring.cx} cy={ring.cy} r="15" className="es-pulse-ring" />
+                <circle key={`${ring.cx}-${ring.cy}`} cx={ring.cx} cy={ring.cy} r="15" className={`es-pulse-ring ${WHO[ring.who]}`} />
               ))}
             </g>
           </svg>
@@ -60,6 +69,17 @@ export default function HeroLogo() {
         <div className="es-hero-tagline" aria-hidden="true">
           <span>Every Horse.</span> <span>Every Task.</span> <span>In Sync.</span>
         </div>
+      </div>
+      <div className="es-hero-key" data-testid="hero-logo-key">
+        <p>Each light is someone caring for the horse.</p>
+        <ul>
+          {SYNC_PEOPLE.map((person) => (
+            <li key={person.id} className={WHO[person.id]}>
+              <span className="es-hero-key-dot" aria-hidden="true" />
+              {person.label}
+            </li>
+          ))}
+        </ul>
       </div>
       <button
         type="button"

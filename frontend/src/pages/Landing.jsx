@@ -25,8 +25,6 @@ import providerJpg from "../assets/landing/provider.jpg";
 import providerWebp from "../assets/landing/provider.webp";
 import trainerJpg from "../assets/landing/trainer.jpg";
 import trainerWebp from "../assets/landing/trainer.webp";
-import storyRibbonsJpg from "../assets/story/zoe-valencia-ribbons.jpg";
-import storyRibbonsWebp from "../assets/story/zoe-valencia-ribbons.webp";
 
 const ROLE_CARDS = [
   {
@@ -322,27 +320,22 @@ export function PageIntro({ eyebrow, title, children, testId }) {
   );
 }
 
-// The home page's way into the founder's story: a photograph, the opening of
-// the story, and a link to the whole of it on its own page.
+// The founder's story in three of its own sentences, at the foot of the home
+// page. The whole story and the photographs are on /our-story only.
 export function StoryTeaser() {
   return (
-    <section className="bg-equine-lavender text-equine-charcoal" data-testid="landing-story-teaser">
-      <div className="max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-24 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-center">
-        <figure className="lg:col-span-5 m-0">
-          <picture className="contents">
-            <source srcSet={storyRibbonsWebp} type="image/webp" />
-            <img src={storyRibbonsJpg} alt="Zoe beside Valencia, who wears two blue first-place ribbons" loading="lazy" decoding="async" className="w-full aspect-[4/3] object-cover rounded-2xl" />
-          </picture>
-          <figcaption className="mt-3 text-sm">Zoe and Valencia with their first-place ribbons.</figcaption>
-        </figure>
-        <div className="lg:col-span-7">
-          <div className="text-sm tracking-[0.04em] font-semibold mb-4">{FOUNDER_STORY.eyebrow}</div>
-          <h2 className="es-hero text-4xl md:text-5xl">{FOUNDER_STORY.title}</h2>
-          <p className="mt-6 text-lg leading-relaxed max-w-2xl">{FOUNDER_STORY.paragraphs[0]}</p>
-          <Link to="/our-story" className={`${BUTTON_OUTLINE} mt-8 px-6 py-3 text-[15px]`} data-testid="story-teaser-link">
-            Read the full story <ArrowRight className="w-4 h-4" aria-hidden="true" />
-          </Link>
+    <section className="bg-equine-frost text-equine-charcoal" data-testid="landing-story-teaser">
+      <div className="max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-24">
+        <div className={EYEBROW}>{FOUNDER_STORY.eyebrow}</div>
+        <h2 className="es-hero text-4xl md:text-5xl">{FOUNDER_STORY.title}</h2>
+        <div className="mt-10 grid grid-cols-1 md:grid-cols-3 gap-8 md:gap-10">
+          {FOUNDER_STORY.highlights.map((line) => (
+            <p key={line} className="border-t-2 border-equine-lilac pt-5 text-lg leading-relaxed">{line}</p>
+          ))}
         </div>
+        <Link to="/our-story" className={`${BUTTON_OUTLINE} mt-10 px-6 py-3 text-[15px]`} data-testid="story-teaser-link">
+          Read the full story <ArrowRight className="w-4 h-4" aria-hidden="true" />
+        </Link>
       </div>
     </section>
   );
@@ -803,13 +796,13 @@ export default function Landing() {
       </section>
 
       <LandingPrinciples />
-      <StoryTeaser />
       <LandingShowcase />
       <RoleSwitcher />
       <LandingDifferences />
       <JoinSection />
       <PricingTeaser />
       <LeadForm />
+      <StoryTeaser />
     </MarketingShell>
   );
 }
