@@ -408,9 +408,10 @@ def test_an_unpaid_owner_plan_on_a_private_workspace_without_a_scope_blocks_a_co
 def test_a_dated_comp_is_over_at_its_utc_end_and_an_open_ended_comp_given_after_it_is_not(on_mongo, monkeypatch):
     """#1670: a comp that ends on a date (a free period, core/free_periods.py) and an open-ended comp given later on the
     same record, each written by its own route. The clock is pinned, so the instants are the same whatever day this
-    runs: the gate reads the dated comp as a paid plan one second before its end, and not at it or one second after.
-    The workspace never paid, so once the end has passed nothing counts as money collected. The open-ended comp given
-    after the free period was ended carries no end, and is a paid plan at all three instants."""
+    runs: the gate reads the dated comp as in force one second before its end, and not at it or one second after.
+    The workspace never paid, so once the end has passed it has no paid plan. The open-ended comp given after the
+    free period was ended carries no end: the gate reads it as in force at all three instants, and _ever_paid counts
+    it, as it counts every comp that is not a free period."""
     from datetime import datetime, timedelta, timezone
 
     from core import free_periods
@@ -423,11 +424,11 @@ def test_a_dated_comp_is_over_at_its_utc_end_and_an_open_ended_comp_given_after_
     monkeypatch.setattr(free_periods, "now", lambda: clock["at"])
     monkeypatch.setenv("FINANCE_FEATURES", "free_period")
 
-    async def paid_at(db):
+    async def at_each(read):
         answers = []
         for at in instants:
             clock["at"] = at
-            answers.append(await gate.workspace_has_paid(db, "facility"))
+            answers.append(await read())
         clock["at"] = given
         return answers
 
@@ -439,8 +440,9 @@ def test_a_dated_comp_is_over_at_its_utc_end_and_an_open_ended_comp_given_after_
         assert (dated["billing_provider"], dated["status"]) == ("comped", "active")
         assert dated[free_periods.FIELD] == free_periods.stored(end)
         assert [free_periods.in_force(dated, at) for at in instants] == [True, False, False]
-        assert await paid_at(db) == [True, False, False]
+        assert await at_each(lambda: gate._in_force_status(db, "facility")) == ["active", None, None]
         assert await gate._ever_paid(db, "facility") is False
+        assert await at_each(lambda: gate.workspace_has_paid(db, "facility")) == [True, False, False]
 
         r = await api.post("/api/admin/billing/free-periods/comp_facility/end", json={"reason": WHY})
         assert r.status_code == 200, r.text
@@ -449,7 +451,7 @@ def test_a_dated_comp_is_over_at_its_utc_end_and_an_open_ended_comp_given_after_
         open_ended = await db.subscriptions.find_one({"id": "comp_facility"}, {"_id": 0})
         assert open_ended["status"] == "active" and free_periods.FIELD not in open_ended
         assert [free_periods.in_force(open_ended, at) for at in instants] == [True, True, True]
-        assert await paid_at(db) == [True, True, True]
+        assert await at_each(lambda: gate._in_force_status(db, "facility")) == ["active"] * 3
         assert await gate._ever_paid(db, "facility") is True
 
     on_mongo(scenario)
