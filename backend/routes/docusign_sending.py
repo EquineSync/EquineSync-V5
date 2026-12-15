@@ -238,23 +238,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                                 "Checking an earlier boarding offer requires a fixed-term boarding request.")
                 title, text_row = await agreement_text()
                 student = await _load_student_profile(db, user, doc.get("subject_student_profile_id"))
-                if envelopes.is_minor(doc, student):
-                    if doc.get("amends_request_id") or doc.get("amendment"):
-                        # A guardian's copy doesn't carry an amendment's cover page yet (guardian_envelopes.child_row),
-                        # so it would read as an ordinary agreement: refused until C2b (the lead's review of #2009).
-                        raise envelopes.SendRefused(
-                            409, "amendment_guardian_copies_not_ready",
-                            "This change's signer now needs a guardian to sign, and a guardian's copy can't carry the "
-                            "change's cover page yet. Void this draft and send a new agreement instead.")
+                minor = envelopes.is_minor(doc, student)
+                if minor and not (doc.get("amends_request_id") or doc.get("amendment")):
                     return await _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode,
                                                     new_envelope_refused)
-                signers = await envelopes.resolve_signers(
+                # A guardian's copy doesn't carry an amendment's cover page yet (guardian_envelopes.child_row), so it
+                # would read as an ordinary agreement: refused until C2b (the lead's review of #2009). An attempt made
+                # while its signer was an adult is still looked up first (the lead's review of #2012, point 1).
+                refused = envelopes.SendRefused(
+                    409, "amendment_guardian_copies_not_ready",
+                    "This change's signer now needs a guardian to sign, and a guardian's copy can't carry the change's "
+                    "cover page yet. Void this draft and send a new agreement instead.") if minor else None
+                signers = None if minor else await envelopes.resolve_signers(
                     db, doc=doc, barn_id=barn_id, sender=user, student=student,
                     facility_countersigner_user_id=body.facility_countersigner_user_id)
                 written = await envelopes.send(
                     db, collection=DOCUMENT_REQUESTS_COLLECTION, doc=doc, title=title,
                     text_row=text_row, signers=signers, send_mode=send_mode, extra_update={},
-                    new_envelope_refused=new_envelope_refused)
+                    new_envelope_refused=new_envelope_refused, refused=refused)
         except envelopes.SendRefused as refused:
             raise HTTPException(status_code=refused.status, detail=_refusal(refused))
         doc = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": doc["id"], "barn_id": doc["barn_id"]}, {"_id": 0})
