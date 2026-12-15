@@ -284,6 +284,53 @@ export const LEGAL_VERSIONS_CHANGED_ON_WEB =
 export const LEGAL_VERSIONS_CHANGED_IN_APP =
   "We couldn't confirm this app shows the current Terms of Service and Privacy Policy. Update the app to read them, then agree again.";
 
+// #1587 (lead, 15 Dec): after a version refusal on the web, what the person typed is kept in this tab for the reload,
+// which loads the current documents, and filled in once on the page it was kept for. The password, its second copy, the
+// two boxes and the role (the address says it) are never kept. A tab that refuses storage starts the reload empty.
+export const SIGNUP_KEPT_KEY = "equinesync.signup.kept";
+export const SIGNUP_KEPT_MAX_AGE_MS = 15 * 60 * 1000;
+export const SIGNUP_KEPT_NOTE =
+  "We kept what you typed, except your password. Type your password again, then read and agree to the current Terms of Service and Privacy Policy.";
+const KEPT_FORM_FIELDS = ["first_name", "last_name", "email", "phone", "location", "country", "state", "birthdate"];
+const KEPT_VALUE_TYPES = new Set(["string", "number", "boolean"]);
+
+const keptFormOf = (form) => Object.fromEntries(
+  KEPT_FORM_FIELDS.filter((k) => typeof form?.[k] === "string").map((k) => [k, form[k]]));
+const keptProfileOf = (profile) => (profile && typeof profile === "object" && !Array.isArray(profile)
+  ? Object.fromEntries(Object.entries(profile).filter(([, v]) => KEPT_VALUE_TYPES.has(typeof v)))
+  : {});
+
+const keepTyped = (path, form, profile) => {
+  try {
+    window.sessionStorage.setItem(SIGNUP_KEPT_KEY, JSON.stringify({
+      path, saved_at: Date.now(), form: keptFormOf(form), profile: keptProfileOf(profile),
+    }));
+  } catch {
+    // Storage refused: the reload starts from an empty form.
+  }
+};
+
+// Read once and removed, whatever it holds; only an entry for this address, kept recently, is used.
+const takeKept = (path) => {
+  let raw;
+  try {
+    raw = window.sessionStorage.getItem(SIGNUP_KEPT_KEY);
+    if (raw !== null) window.sessionStorage.removeItem(SIGNUP_KEPT_KEY);
+  } catch {
+    return null;
+  }
+  let kept;
+  try {
+    kept = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!kept || typeof kept !== "object" || kept.path !== path) return null;
+  const age = Date.now() - kept.saved_at;
+  if (!Number.isFinite(age) || age < 0 || age > SIGNUP_KEPT_MAX_AGE_MS) return null;
+  return { form: keptFormOf(kept.form), profile: keptProfileOf(kept.profile) };
+};
+
 const describeSignupError = (detail) => {
   if (!detail) return "Could not create your account.";
   if (typeof detail === "string") return detail;
@@ -390,6 +437,17 @@ export default function Signup() {
   // Where someone else can act on a refusal, kept with the words it belongs to, so it never shows under another error.
   const [errNext, setErrNext] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  // #1587: this page was reloaded after a version refusal, and what was typed then is filled in.
+  const [keptNote, setKeptNote] = useState(false);
+  useEffect(() => {
+    const kept = takeKept(`${here.pathname}${here.search}`);
+    if (!kept) return;
+    setForm((f) => ({ ...f, ...kept.form }));
+    setProfile((p) => ({ ...p, ...kept.profile }));
+    setKeptNote(true);
+    // Once, on arrival: the entry is removed as it is read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const role = ROLE_OPTIONS.find((r) => r.id === form.role);
   const enrollmentContext = selectedEnrollment && selectedEnrollment.role === form.role ? selectedEnrollment : null;
@@ -517,6 +575,7 @@ export default function Signup() {
       // #1587: the documents shown aren't the current ones (IDENTITY_FEATURES=account_terms), so nothing was created;
       // both boxes are cleared until the current documents are shown.
       if (versionsChanged) setForm((f) => ({ ...f, accept_terms: false, accept_privacy: false }));
+      if (versionsChanged && !nativeShell) keepTyped(`${here.pathname}${here.search}`, form, profile);
       throw e;
     } finally {
       setSubmitting(false);
@@ -702,6 +761,15 @@ export default function Signup() {
               <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium mb-3">Step 1 of 3</div>
               <h2 className="font-display text-3xl md:text-4xl font-medium text-white mb-2">Create your account</h2>
               <p className="text-white/60 text-[14px] mb-8">A few basics — you can finish your profile later.</p>
+              {keptNote && (
+                <div
+                  className="mb-6 rounded-xl border border-white/15 bg-white/5 p-4 text-[13px] text-white"
+                  role="status"
+                  data-testid="signup-kept-note"
+                >
+                  {SIGNUP_KEPT_NOTE}
+                </div>
+              )}
               {enrollmentContext && (
                 <div
                   className="mb-6 rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 p-4"
