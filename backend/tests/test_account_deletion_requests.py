@@ -364,9 +364,10 @@ class _NoWrites:
         return self[name]
 
 
-@pytest.mark.parametrize("name, fails", [(SERVICE, 1), (SERVICE, 2), (SERVICE, 3), (VISIT, 1), (VISIT, 2), (VISIT, 3),
+@pytest.mark.parametrize("name, fails", [(SERVICE, 1), (SERVICE, 2), (SERVICE, 3), (VISIT, 1), (VISIT, 3), (VISIT, 4),
                                          (JOIN, 1), (JOIN, 2)])
 def test_when_a_request_cannot_be_cleared_the_account_is_not_deleted_and_a_second_try_finishes(name, fails):
+    """``fails`` is the write that fails. A visit request's second is its mark, which never stops one (next test)."""
     async def check(db):
         await db.users.insert_one(dict(LEE))
         done = {SERVICE: "accepted", VISIT: "accepted", JOIN: "approved"}[name]
@@ -383,19 +384,28 @@ def test_when_a_request_cannot_be_cleared_the_account_is_not_deleted_and_a_secon
     run_db(check)
 
 
-@pytest.mark.parametrize("what", ["notifications", "provider_visits"])
-def test_a_failed_notice_or_visit_cancel_never_stops_the_deletion_or_undoes_the_withdrawal(what):
+@pytest.mark.parametrize("what, fails", [("notifications", 1), ("provider_visits", 1), (VISIT, 3)],
+                         ids=["notice", "cancel", "mark"])
+def test_a_failed_notice_or_visit_cancel_never_stops_the_deletion_and_the_hourly_pass_finishes_the_cancel(what, fails):
     async def check(db):
         await db.users.insert_one(dict(LEE))
         await db[VISIT].insert_many([_visit("r-a", "u-1"), _visit("r-b", "u-1")])
         await db.provider_visits.insert_many([_planned("r-a", "v-a"), _planned("r-b", "v-b")])
-        await al.anonymize_and_deactivate_user(_NoWrites(db, what), LEE, performed_by=LEE)
+        await al.anonymize_and_deactivate_user(_NoWrites(db, what, fails), LEE, performed_by=LEE)
         assert (await db.users.find_one({"id": "u-1"}))["account_status"] == "deleted"
         assert await db[VISIT].distinct("status") == ["withdrawn"]
         assert await db[VISIT].distinct("requested_by_name") == [NAME]
-        told = await db.notifications.count_documents({"event_type": ENDED})
-        cancelled = await db.provider_visits.count_documents({"status": "cancelled"})
-        assert (told, cancelled) == ((1, 2) if what == "notifications" else (2, 1))   # the other request's went through
+
+        async def now():
+            return (await db.notifications.count_documents({"event_type": ENDED}),
+                    await db.provider_visits.count_documents({"status": "cancelled"}),
+                    await db[VISIT].count_documents({vr.CANCEL_DUE: {"$exists": True}}))
+        # (notices, visits cancelled, requests still marked): what went wrong for one request, the other's went through.
+        assert await now() == {"notifications": (1, 2, 0), "provider_visits": (2, 1, 1), VISIT: (2, 2, 1)}[what]
+        counts = await al.finish_removals_of_deleted_accounts(db)
+        assert (counts["requests_cleared"], counts["failed"]) == (0 if what == "notifications" else 1, 0)
+        assert await now() == (1 if what == "notifications" else 2, 2, 0)   # finished, and no one is told twice
+        assert (await al.finish_removals_of_deleted_accounts(db))["requests_open"] == 0
     run_db(check)
 
 
@@ -438,6 +448,18 @@ def test_a_hold_on_a_visit_the_deletion_would_cancel_refuses_it(client, isolated
     _lift(db, hold)
     assert _delete(client, headers).status_code == 200
     assert db.provider_visits.find_one({"id": "pvisit_orphan"})["status"] == "cancelled"
+
+
+def test_a_hold_on_a_planned_visit_with_results_does_not_refuse_the_deletion(client, isolated_app_database):
+    """The provider has recorded what they did: the visit is theirs, and the deletion leaves it as it is."""
+    db = isolated_app_database
+    user, headers = _owner(client)
+    db[VISIT].insert_one(_visit("r", user["id"]))
+    visit = {**_planned("r"), "results": [{"horse_id": "h-1", "outcome": "done"}]}
+    db.provider_visits.insert_one(dict(visit))
+    _place(db, barn_id="b_visit")
+    assert _delete(client, headers).status_code == 200
+    assert db.provider_visits.find_one({"id": "pvisit_orphan"}, {"_id": 0}) == visit
 
 
 def test_the_deletion_names_every_field_its_filters_use():
@@ -495,6 +517,44 @@ def test_the_hourly_pass_clears_an_answered_request_and_leaves_a_barns_open():
             row = await db[name].find_one({"id": "answered"}, {"_id": 0})
             assert row["status"] == "declined" and {k: row[k] for k in GONE[name]} == GONE[name]
         assert await db[VISIT].find_one({"id": "barns"}, {"_id": 0}) == {**barns, "requested_by_name": NAME}
+    run_db(check)
+
+
+@pytest.mark.parametrize("over", [{}, {"status": "withdrawn", "requested_by_name": NAME, "note": None,
+                                       vr.CANCEL_DUE: True}], ids=["waiting", "withdrawn-cancel-due"])
+def test_in_the_hourly_pass_a_hold_on_a_planned_visit_holds_back_only_the_visit_request(over):
+    async def check(db):
+        await db.users.insert_one({**LEE, "account_status": "deleted"})
+        await db[SERVICE].insert_one(_service("r", "u-1"))
+        await db[VISIT].insert_one(_visit("r", "u-1", **over))
+        await db[JOIN].insert_one(_join("r", "u-1"))
+        await db.provider_visits.insert_one(_planned("r"))
+        hold = await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                                scope={"barn_id": "b_visit"}, placed_by=SUPPORT)
+
+        async def run():
+            counts = await al.finish_removals_of_deleted_accounts(db)
+            assert counts["failed"] == 0
+            return ({name: (await db[name].find_one({"id": "r"}))["status"] for name in (SERVICE, VISIT, JOIN)},
+                    (await db.provider_visits.find_one({"id": "pvisit_orphan"}))["status"], counts.get("requests_held"))
+        held = over.get("status", "open")   # the visit request as it was
+        assert await run() == ({SERVICE: "withdrawn", VISIT: held, JOIN: "withdrawn"}, "planned", 1)
+        await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
+        assert await run() == ({SERVICE: "withdrawn", VISIT: "withdrawn", JOIN: "withdrawn"}, "cancelled", None)
+    run_db(check)
+
+
+def test_the_hourly_pass_takes_a_deleted_person_off_a_request_and_leaves_its_living_sender_alone():
+    async def check(db):
+        await db.users.insert_many([{**LEE, "account_status": "deleted"},
+                                    {**LEE, "id": "u-parent", "email": "parent@example.com"}])
+        made_for, own = _service("r", "u-parent", on_behalf_of_user_ids=["u-1"]), _service("own", "u-parent")
+        await db[SERVICE].insert_many([dict(made_for), dict(own)])
+        counts = await al.finish_removals_of_deleted_accounts(db)
+        assert (counts["requests_open"], counts["requests_cleared"]) == (1, 1)
+        assert await db[SERVICE].find_one({"id": "r"}, {"_id": 0}) == {**made_for, "on_behalf_of_user_ids": []}
+        assert await db[SERVICE].find_one({"id": "own"}, {"_id": 0}) == own
+        assert (await al.finish_removals_of_deleted_accounts(db))["requests_open"] == 0
     run_db(check)
 
 

@@ -392,7 +392,8 @@ def test_a_request_the_server_ended_reads_as_withdrawn_to_everyone_and_nothing_e
     """Rows as the next change to core/provider_service_menu.py stores them. Nothing here writes one yet: they are read
     here first, so the version before that change already serves them as it should (the lead, 15 Dec 2026)."""
     db = seed(isolated_app_database)
-    ended, withdrawn, waiting = [ask(client, custom_title=f"Help {n}").json()["id"] for n in range(3)]
+    ended, withdrawn, waiting = [ask(client, custom_title=f"Help {n}", operation_id=f"op-{n}").json()["id"]
+                                 for n in range(3)]
     assert client.post(f"/api/me/provider-service-requests/{withdrawn}/withdraw", headers=h(OWNER)).status_code == 200
     db.provider_service_requests.update_one({"id": ended}, {
         "$set": {"status": "closed", "closed_reason": "asker_no_longer_speaks",
@@ -412,6 +413,9 @@ def test_a_request_the_server_ended_reads_as_withdrawn_to_everyone_and_nothing_e
         assert set(rows[ended]) == set(rows[withdrawn]) == set(rows[waiting])
         for row in rows.values():
             assert not {"requested_through", "on_behalf_of_user_ids", "closed_reason", "closed_at"} & set(row)
+    retried = [ask(client, custom_title=f"Help {n}", operation_id=f"op-{n}").json() for n in range(2)]
+    assert [(r["id"], r["status"]) for r in retried] == [(ended, "withdrawn"), (withdrawn, "withdrawn")]
+    assert set(retried[0]) == set(retried[1]) == set(rows[waiting])
     assert set(listed(VET, provider, status="withdrawn")) == {ended, withdrawn}
     assert set(listed(VET, provider, status="submitted")) == {waiting}
     assert listed(VET, provider, status="closed") == {}

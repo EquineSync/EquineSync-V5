@@ -1067,7 +1067,9 @@ async def clear_requests_of_deleted_accounts(db, deleted: List[str], *, apply: b
                 due.update(set(await db[name].distinct(field, rows)) & set(chunk))
         if not due:
             continue
-        held = await held_account_ids(db, due, collections=[name, _VISITS])
+        # A visit request's withdrawal can cancel the visit planned for it, so a hold on that visit counts here too.
+        held = await held_account_ids(
+            db, due, collections=[name, _VISITS] if hasattr(module, "unfinished_visits") else [name])
         all_held |= held
         if not apply:
             continue

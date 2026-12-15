@@ -77,6 +77,7 @@ MAX_RESPOND_DAYS = 30
 OPEN, ACCEPTED, DECLINED, WITHDRAWN, EXPIRED = "open", "accepted", "declined", "withdrawn", "expired"
 CLOSED = "closed"   # a guardian's open request whose asker no longer speaks for its horses (C20; fails closed)
 DELETED_NAME = "Deleted User"
+CANCEL_DUE = "visit_cancel_due"   # on a request a deletion withdrew, until the visit planned for it is dealt with
 PERSON_FIELDS = ("requested_by",)
 SYSTEM_ACTOR = {"id": None, "full_name": "EquineSync", "role": "system"}   # as core/account_lifecycle.py
 OWNER, MANAGEMENT = "owner", "management"   # requested_as
@@ -686,14 +687,17 @@ def unforgotten(people: Any) -> Dict[str, Any]:
     from the provider (None) stays None, so a request can wait with no words of theirs on it."""
     return {"requested_by": people, "$or": [{"requested_by_name": {"$nin": [None, DELETED_NAME]}},
                                             {"requested_as": {"$ne": MANAGEMENT}, "note": {"$ne": None}},
-                                            _waiting(people)]}
+                                            {CANCEL_DUE: True}, _waiting(people)]}
 
 
 async def unfinished_visits(db, uid: str) -> Optional[Dict[str, Any]]:
-    """The visits ``forget_person`` may cancel: planned by an accept that never finished. A legal hold on one stops the
-    deletion, as a hold on the request does. None when nothing waits."""
-    waiting = await db[COLLECTION].find(_waiting(uid), {"_id": 0, "id": 1}).to_list(None)
-    return {"operation_id": {"$in": [_operation(row) for row in waiting]}, "status": "planned"} if waiting else None
+    """The visits ``forget_person`` may cancel: planned by an accept that never finished, with nothing recorded on them
+    (``_cancel_unfinished`` leaves one with results alone). A legal hold on one stops the deletion, as a hold on the
+    request does. None when no request could have one."""
+    rows = await db[COLLECTION].find({"$or": [_waiting(uid), {"requested_by": uid, CANCEL_DUE: True}]},
+                                     {"_id": 0, "id": 1}).to_list(None)
+    return {"operation_id": {"$in": [_operation(row) for row in rows]}, "status": "planned",
+            "results.0": {"$exists": False}} if rows else None
 
 
 async def forget_person(db, uid: str) -> None:
@@ -707,13 +711,15 @@ async def forget_person(db, uid: str) -> None:
         ended = await db[COLLECTION].update_one(
             {"id": row["id"], **_waiting(uid)},
             {"$set": {"status": WITHDRAWN, "decided_at": now, "withdrawn_by": uid, "requested_by_name": name,
-                      "note": None}, "$inc": {"version": 1}})
+                      "note": None, CANCEL_DUE: True}, "$inc": {"version": 1}})
         if ended.modified_count != 1:
             continue   # answered meanwhile: its words are cleared below
         await _tell_provider_it_ended(db, row)
+    for row in await db[COLLECTION].find({"requested_by": uid, CANCEL_DUE: True}, {"_id": 0}).to_list(None):
         try:
             await _cancel_unfinished(db, row)
-        except Exception:   # withdrawn already, so a second try would miss it: the provider's next accept cancels it
+            await db[COLLECTION].update_one({"id": row["id"]}, {"$unset": {CANCEL_DUE: ""}})
+        except Exception:   # the request is withdrawn either way, and the mark has the hourly pass try again
             logging.getLogger(__name__).exception("Could not cancel the visit planned for request %s", row["id"])
     await db[COLLECTION].update_many({"requested_by": uid, "requested_by_name": {"$nin": [None, DELETED_NAME]}},
                                      {"$set": {"requested_by_name": DELETED_NAME}})
