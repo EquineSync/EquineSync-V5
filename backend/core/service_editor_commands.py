@@ -69,6 +69,10 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
         row=await db.service_requests.find_one(barn_filter(user,{'recovery_request_id':receipt['request_id'],'requested_by':user['id']}))
         return {'state':'completed','result':{'id':row['id'],'status':row['status']}} if row else None
     register_editor_command(router,db=db,get_current_user=get_current_user,adapter='service_request_editor',action='create',model=ServiceForm,authorize=recovery.authorize,preflight=create_preflight,execute=create,reconcile=reconcile_create)
+    def notices_on():
+        from core import arena_request_notices as notices
+        return notices.facility_features.enabled(notices.FEATURE)
+
     async def decision_row(user, adapter, action, operation_id):
         from core.permissions import require
         require(user, "service_request:" + action)
@@ -94,6 +98,10 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
     async def decision_notice(adapter: str, action: str, operation_id: str, response: Response,
                               user=Depends(get_current_user)):
         from core.arena_request_notices import observed_delivery
+        # With notices off there is no notice to read, as before notices existed. A receipt completed while they were
+        # on keeps its notice operation, and a screen that replays it reads here and is refused.
+        if not notices_on():
+            raise HTTPException(404, "Arena decision notices are off")
         row = await scoped_notice(adapter, action, operation_id, user)
         response.headers["Cache-Control"] = "no-store"
         evidence = row.get("arena_notice_receipt") or {}
@@ -134,10 +142,6 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
             raise HTTPException(409, "This operation has no eligible failed notice to retry")
         result = await notices.finish_decision(db, row, row["status"], retried=True)
         return {"id": row["id"], "status": row["status"], "notice_status": result["notice_status"]}
-
-    def notices_on():
-        from core import arena_request_notices as notices
-        return notices.facility_features.enabled(notices.FEATURE)
 
     def notice_reference(row):
         # Only a decision saved with notices on names its screen; only then, and only while they are on, does

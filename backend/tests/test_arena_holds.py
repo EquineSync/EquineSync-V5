@@ -175,6 +175,10 @@ def test_saved_decision_and_one_explicit_notice_retry(client, seeded, monkeypatc
     assert client.post(receipt + "/retry", headers=owner).status_code in (403, 404)
     monkeypatch.setenv("FACILITY_FEATURES", "")
     assert client.post(receipt + "/retry", headers=admin).status_code == 403
+    # The decision's own receipt still names the notice operation it completed with; with notices off its read is refused.
+    replay = client.get(f"/api/editor-commands/{adapter}/{action}/{operation}", headers=admin).json()
+    assert replay["result"]["notice_operation_id"] == operation
+    assert client.get(receipt, headers=admin).status_code == 404
     monkeypatch.setenv("FACILITY_FEATURES", "arena_notices")
     seeded.users.update_one({"id": "ah_owner"}, {"$set": {"account_status": "suspended"}})
     assert client.post(receipt + "/retry", headers=admin).status_code == 403

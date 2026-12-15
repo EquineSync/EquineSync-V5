@@ -1,7 +1,8 @@
 // Mirrors the durable failure/retry contract in backend/tests/test_arena_holds.py.
 // This frontend fixture mocks transport. The backend fixture proves persistence.
-// `notice` is the receipt the decision leaves: "failed" (the retry case), "off" (arena notices off), or "unreadable"
-// (every read of the receipt fails).
+// `notice` is what the decision leaves: "failed" (the retry case), "off" (arena notices off: the server names no
+// notice operation, as backend/tests/test_arena_holds.py shows), or "unreadable" (every read of the receipt fails, as
+// when a decision completed with notices on is replayed after they are switched off and its read is refused).
 export function installArenaNoticeRetry(api, adapter, row, { notice = "failed" } = {}) {
   const getBase = api.get.getMockImplementation();
   const postBase = api.post.getMockImplementation();
@@ -33,7 +34,7 @@ export function installArenaNoticeRetry(api, adapter, row, { notice = "failed" }
       delivery = notice;
       return Promise.resolve({ data: {
         request_id: operation, adapter, action: "approve", state: "completed",
-        result: { id: row.id, status: "approved", notice_operation_id: operation },
+        result: { id: row.id, status: "approved", ...(notice === "off" ? {} : { notice_operation_id: operation }) },
       } });
     }
     if (operation && url === receiptPath() + "/retry") {
