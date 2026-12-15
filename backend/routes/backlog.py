@@ -2287,18 +2287,20 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
     # FF-10-R010 (B11): with CARE_RECORD_VERSIONS_ENABLED, a Health Care Logs write that carries X-Editor-Request-ID
     # is saved at most once; the same request sent again after its answer was lost is answered from its receipt
-    # (core/care_record_receipts). The workspace editor's command calls _update_record and _archive_record directly,
+    # (core/care_record_receipts), and still is once the switch is off. The workspace editor's command calls _update_record and _archive_record directly,
     # under its own receipt.
-    def _care_receipted(module_key: str, request: Request) -> bool:
-        return (module_key in CARE_RECORD_VERSION_MODULES and _care_record_versions_on()
-                and care_record_receipts.requested(request))
+    def _care_receipt_mode(module_key: str, request: Request) -> Optional[str]:
+        # "claim" with the switch on; with it off, only an answer already given is kept ("answered_before").
+        if module_key not in CARE_RECORD_VERSION_MODULES or not care_record_receipts.requested(request):
+            return None
+        return "claim" if _care_record_versions_on() else "answered_before"
 
     async def _care_record_answered_again(user, mod, record_id: str) -> Dict[str, Any]:
         # The entry as it is now, behind the checks a refused stale write passes before it shows the entry.
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         current = await db[mod["collection"]].find_one({"id": record_id, "barn_id": barn_id}, {"_id": 0})
         fence = await health_fence.for_store(db, user, mod["collection"], barn_id)
-        if not current or (fence and fence.hides(current)):
+        if not current or current.get("archived_at") or (fence and fence.hides(current)):
             raise HTTPException(404, "Current record not found")
         _require_module_permission(user, mod)
         barn_scope.require_barn_staff(user, "Permission denied")
@@ -2308,16 +2310,22 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.patch("/feature-modules/{module_key}/records/{record_id}")
     async def update_record(module_key: str, record_id: str, body: FeatureRecordIn, request: Request,
                             user=Depends(get_current_user)):
-        if not _care_receipted(module_key, request):
+        mode = _care_receipt_mode(module_key, request)
+        if not mode:
             return await _update_record(module_key, record_id, body, request, user)
         mod = _module_for(module_key)
         _require_module_permission(user, mod, "write")
 
-        async def replay(_result):
+        async def current():
             return await _care_record_answered_again(user, mod, record_id)
-        return await care_record_receipts.run(
-            db, user, module_key=module_key, record_id=record_id, action="update", request=request,
-            write=lambda: _update_record(module_key, record_id, body, request, user), replay=replay)
+
+        async def replay(_result):
+            return await current()
+        kwargs = dict(module_key=module_key, record_id=record_id, action="update", request=request, replay=replay,
+                      write=lambda: _update_record(module_key, record_id, body, request, user))
+        if mode == "answered_before":
+            return await care_record_receipts.answered_before(db, user, **kwargs)
+        return await care_record_receipts.run(db, user, current=current, **kwargs)
 
     async def _update_record(module_key: str, record_id: str, body: FeatureRecordIn, request: Request, user):
         mod = _module_for(module_key)
@@ -2497,16 +2505,22 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.delete("/feature-modules/{module_key}/records/{record_id}")
     async def archive_record(module_key: str, record_id: str, request: Request, user=Depends(get_current_user),
                              body: Optional[FeatureArchiveIn] = None):
-        if not _care_receipted(module_key, request):
+        mode = _care_receipt_mode(module_key, request)
+        if not mode:
             return await _archive_record(module_key, record_id, request, user, body)
         mod = _module_for(module_key)
         _require_module_permission(user, mod, "write")
 
+        async def current():
+            return await _care_record_answered_again(user, mod, record_id)
+
         async def replay(result):
             return {"ok": result["ok"], "archived": result["archived"]}
-        return await care_record_receipts.run(
-            db, user, module_key=module_key, record_id=record_id, action="archive", request=request,
-            write=lambda: _archive_record(module_key, record_id, request, user, body), replay=replay)
+        kwargs = dict(module_key=module_key, record_id=record_id, action="archive", request=request, replay=replay,
+                      write=lambda: _archive_record(module_key, record_id, request, user, body))
+        if mode == "answered_before":
+            return await care_record_receipts.answered_before(db, user, **kwargs)
+        return await care_record_receipts.run(db, user, current=current, **kwargs)
 
     async def _archive_record(module_key: str, record_id: str, request: Request, user,
                               body: Optional[FeatureArchiveIn] = None):

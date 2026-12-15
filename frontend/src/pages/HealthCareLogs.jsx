@@ -55,6 +55,8 @@ const STATUS_TONE = {
 };
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
+// FF-10-R010: also said in a toast, so a screen reader hears it when the row's status appears.
+const NOT_CONFIRMED = "Not confirmed: this change may already be saved. Use Check again on the entry.";
 
 const FIELDS_BY_MODULE = { "farrier-history": FARrier_FIELDS, "medication-logs": MED_FIELDS, "injury-tracking": INJURY_FIELDS };
 const same = (a, b) => JSON.stringify(a === "" ? null : a ?? null) === JSON.stringify(b === "" ? null : b ?? null);
@@ -108,6 +110,25 @@ export default function HealthCareLogs() {
   const [conflicts, setConflicts] = useState({}); // record id -> the fields changed since the person opened it
   const inFlight = useRef(new Set()); // record ids with a write on its way: a second tap sends nothing
   const [busyIds, setBusyIds] = useState(() => new Set());
+  // FF-10-R010: a versioned write carries a request id. If its answer is lost on the way back, the write is held on
+  // its row, not confirmed, and sent again exactly as it was, under the same id, so the server saves it at most once.
+  const heldRef = useRef({}); // record id -> the write whose answer was lost
+  const [held, setHeld] = useState({});
+  const keepHeld = useCallback((recordId, attempt) => {
+    const next = { ...heldRef.current };
+    if (attempt) next[recordId] = attempt;
+    else delete next[recordId];
+    heldRef.current = next;
+    setHeld(next);
+  }, []);
+  // A reload that shows an entry at another version than its held write was made from (or no longer shows it) ends
+  // the hold: what happened is now on screen. One still at that version keeps it, as nothing has changed it yet.
+  const endHoldsOvertaken = useCallback((rows) => {
+    const versions = new Map(rows.map((row) => [row.id, row.record_version]));
+    Object.entries(heldRef.current).forEach(([recordId, attempt]) => {
+      if (versions.get(recordId) !== attempt.ifMatch) keepHeld(recordId, null);
+    });
+  }, [keepHeld]);
 
   // `quiet` reloads in place: the rows stay mounted, so a reason being typed on one of them is kept.
   const load = useCallback(async (options) => {
@@ -126,6 +147,8 @@ export default function HealthCareLogs() {
       setMeds(medsRes.data.records || []);
       setInjuries(injuryRes.data.records || []);
       setInjuryCorrections(injuryRes.data.corrections_enabled === true);
+      endHoldsOvertaken([...(farrierRes.data.records || []), ...(medsRes.data.records || []),
+        ...(injuryRes.data.records || [])]);
     } catch (err) {
       // A quiet reload that fails leaves the rows (and anything typed on them) where they are, and says so.
       if (quiet) toast.error("Could not reload health care logs. What is shown may be out of date: use Refresh.");
@@ -133,7 +156,7 @@ export default function HealthCareLogs() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [endHoldsOvertaken]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -181,18 +204,6 @@ export default function HealthCareLogs() {
     }
   };
 
-  // FF-10-R010: a versioned write carries a request id. If its answer is lost on the way back, the write is held on
-  // its row, not confirmed, and sent again exactly as it was, under the same id, so the server saves it at most once.
-  const heldRef = useRef({}); // record id -> the write whose answer was lost
-  const [held, setHeld] = useState({});
-  const keepHeld = (recordId, attempt) => {
-    const next = { ...heldRef.current };
-    if (attempt) next[recordId] = attempt;
-    else delete next[recordId];
-    heldRef.current = next;
-    setHeld(next);
-  };
-
   // The same action on the same version of a row whose answer was lost is the held write itself: same id.
   const attemptFor = (record, method, url, body, done, fallback) => {
     const version = versionConfig(record);
@@ -217,16 +228,30 @@ export default function HealthCareLogs() {
     try {
       await send(attempt);
     } catch (err) {
-      if (attempt.requestId && !err?.response) {
-        keepHeld(record.id, attempt); // no answer: it may be saved, so nothing reloads and the same write is kept
+      if (err?.notSent) { // stopped before it was sent: nothing was written, and a held write stays as it was
+        toast.error(err.message || attempt.fallback);
         return;
       }
-      const detail = err?.response?.data?.detail;
-      if (attempt.requestId && err?.response?.status === 409 && detail?.code === "record_request_pending") {
-        toast.error(refusalText(err, "This change is not confirmed yet. Check again in a moment."));
-        return; // still held
+      const status = err?.response?.status;
+      if (attempt.requestId && (!err?.response || status >= 500)) {
+        // No usable answer: it may be saved, so nothing reloads and the same write is kept.
+        keepHeld(record.id, attempt);
+        toast.error(NOT_CONFIRMED);
+        return;
       }
-      keepHeld(record.id, null); // answered: this write was refused, so nothing is held
+      const code = err?.response?.data?.detail?.code;
+      if (attempt.requestId && status === 409 && code === "record_request_pending") {
+        toast.error(refusalText(err, "This change is not confirmed yet. Check again in a moment."));
+        load({ quiet: true }); // still held, unless the entry now shows it changed
+        return;
+      }
+      keepHeld(record.id, null); // answered: nothing is held any more
+      if (attempt.requestId && status === 409 && code === "record_request_unconfirmed") {
+        // It may have been saved: the entry as it is now is shown, and it is not called someone else's change.
+        toast.error(refusalText(err, "This change may have been saved. Check the entry as it is now."));
+        load({ quiet: true });
+        return;
+      }
       refused(moduleKey, record, err, attempt.fallback);
       return;
     }
