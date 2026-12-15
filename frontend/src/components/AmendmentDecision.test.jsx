@@ -250,3 +250,12 @@ test.each([
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve the change" })); });
   expect(toast.success).toHaveBeenCalledWith(said);
 });
+
+test("closing while the change loads stops saying it's loading", async () => {
+  api.get.mockReturnValue(new Promise(() => {}));
+  render(<AmendmentDecision doc={doc} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  expect(screen.getByRole("status")).toHaveTextContent("Loading the proposed change…");
+  fireEvent.click(screen.getByRole("button", { name: "Hide the proposed change: Boarding agreement" }));
+  expect(screen.getByRole("status")).toBeEmptyDOMElement();
+});

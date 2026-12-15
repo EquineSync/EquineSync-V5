@@ -69,8 +69,7 @@ export default function AmendmentDecision({ doc, onDecided }) {
     setOpen(next);
     setError(null);
     if (!next) {
-      latestRead.current += 1;   // a read still in flight is no longer shown
-      setLoading(false);
+      setLoading(false);   // closed, it says nothing is loading; a read still in flight fills only its region
       return;
     }
     setChange(null);   // nothing earlier is offered while the change is read again

@@ -329,3 +329,10 @@ test("a signed change that took effect on its proposed day gives that day once",
   expect(screen.getByText(/Signed\. Takes effect Dec 24, 2026\./)).toBeInTheDocument();
   expect(screen.queryByText(/proposed for/)).not.toBeInTheDocument();
 });
+
+test("a proposal dated today still waits for the signer's decision", async () => {
+  routeGets({ data: { ...record(v1, proposed).data, today: "2026-12-24" } });
+  await open();
+  expect(screen.getByText(/Waiting for the signer's decision\. Would take effect Dec 24, 2026/)).toBeInTheDocument();
+  expect(screen.queryByText(/Its date has passed/)).not.toBeInTheDocument();
+});
