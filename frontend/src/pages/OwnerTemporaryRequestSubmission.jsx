@@ -9,15 +9,17 @@ export default function OwnerTemporaryRequestSubmission(props) {
   const { user } = useAuth() || {};
   const adult = user?.minor_status?.toString().trim().toLowerCase() === "adult" || Boolean(user?.birthdate?.trim?.());
   if (!user?.id || !adult || isMinorAccount(user)) return null;
-  return <ServiceForm key={JSON.stringify([user.id, activeBarn.get(), props.horseId])} {...props} />;
+  return <RequestForm key={JSON.stringify([user.id, activeBarn.get(), props.horseId])} {...props} />;
 }
 
-function ServiceForm({ horseId, path, refreshHistory }) {
+function RequestForm({ horseId, path, refreshHistory }) {
   const { capture, requestConfig, locked } = useOperationalContext();
   const [version] = useState(() => sessionIdentity.version());
   const [phase, setPhase] = useState("draft");
   const [message, setMessage] = useState("");
   const [mode, setMode] = useState("");
+  const [kind, setKind] = useState("service");
+  const isCareChange = kind === "care_change";
   const [requestId, setRequestId] = useState(null);
   const busy = useRef(false);
   const issued = useRef(false);
@@ -36,7 +38,9 @@ function ServiceForm({ horseId, path, refreshHistory }) {
     setPhase("checking");
     const rows = await refreshHistory();
     if (!stillCurrent() || !current()) return;
-    setPhase(id && rows?.some(row => row.id === id) ? "confirmed" : "uncertain");
+    const row = id && rows?.find(item => item.id === id);
+    if (row && isCareChange && row.status === "pending") setPhase("carePending");
+    else setPhase(row ? "confirmed" : "uncertain");
   }
   async function submit(event) {
     event.preventDefault();
@@ -51,21 +55,21 @@ function ServiceForm({ horseId, path, refreshHistory }) {
     const arrangement = values.get("arrangement")?.trim();
     if (!requested || !start || !end || end < start || !["arrangement", "staff_review"].includes(mode)
         || (mode === "arrangement" && !arrangement)) {
-      setMessage("Enter the service, a valid date range and what should happen afterward.");
+      setMessage("Describe the request, enter a valid date range and choose what should happen afterward.");
       return;
     }
     busy.current = true;
     issued.current = true;
     setPhase("sending");
     setMessage("");
-    const body = { kind: "service", requested, start_date: start, end_date: end,
+    const body = { kind, requested, start_date: start, end_date: end,
       ...(instructions ? { instructions } : {}), afterward: mode === "arrangement" ? { mode, arrangement } : { mode } };
     try {
       // This write has no command key. Suppress the client's automatic replay after a 401.
       const { status, data } = await api.post(path, body, { ...requestConfig, _expectedSessionVersion: version, _retried: true });
       if (!stillCurrent() || !current()) return;
       if (status !== 201 || typeof data?.id !== "string" || !data.id || data.horse_id !== horseId
-          || data.requested_by !== requestConfig._expectedUser || data.status !== "pending") {
+          || data.requested_by !== requestConfig._expectedUser || data.kind !== kind || data.status !== "pending") {
         setPhase("uncertain");
         return;
       }
@@ -79,7 +83,7 @@ function ServiceForm({ horseId, path, refreshHistory }) {
       else if (status === 422) {
         issued.current = false;
         setPhase("draft");
-        setMessage("The request was declined. Check the service, dates and afterward choice.");
+        setMessage("Check the request description, dates and afterward choice.");
       } else setPhase("uncertain");
     } finally {
       busy.current = false;
@@ -93,10 +97,12 @@ function ServiceForm({ horseId, path, refreshHistory }) {
   }
   if (locked || phase === "refused") return <p role="status">Request submission is unavailable.</p>;
   if (phase === "signedOut") return <SignInAgain testid="owner-service-submission" />;
-  if (phase === "confirmed") {
-    return <div><p role="status">Request confirmed in history.</p>
+  if (phase === "confirmed" || phase === "carePending") {
+    return <div><p role="status">{phase === "carePending"
+      ? "Care-change request recorded. It awaits review. Submitting this request did not change care instructions, tasks or medication."
+      : "Request confirmed in history."}</p>
       <button type="button" className="btn-secondary" onClick={() => {
-        issued.current = false; setRequestId(null); setMode(""); setPhase("draft");
+        issued.current = false; setRequestId(null); setKind("service"); setMode(""); setPhase("draft");
       }}>Start another request</button></div>;
   }
   if (phase === "uncertain" || phase === "checking") {
@@ -108,9 +114,18 @@ function ServiceForm({ horseId, path, refreshHistory }) {
   }
   return (
     <form aria-labelledby="owner-service-form-title" className="space-y-3" onSubmit={submit}>
-      <h3 id="owner-service-form-title" className="font-display text-xl">Request a temporary service</h3>
-      <fieldset className="grid gap-3" disabled={phase === "sending"}>
-        <label className="grid gap-1">Requested service<input className="input" name="requested" required maxLength={300} /></label>
+      <h3 id="owner-service-form-title" className="font-display text-xl">{isCareChange ? "Request a temporary care change" : "Request a temporary service"}</h3>
+      <label className="grid gap-1">Request type
+        <select className="input" value={kind} disabled={phase === "sending"} onChange={event => {
+          setKind(event.target.value); setMode(""); setMessage("");
+        }}>
+          <option value="service">Temporary service</option>
+          <option value="care_change">Care change</option>
+        </select>
+      </label>
+      <fieldset key={kind} className="grid gap-3" disabled={phase === "sending"}>
+        {isCareChange && <p>Staff will review your request. Your horse’s care instructions, tasks and medication stay as they are when you submit.</p>}
+        <label className="grid gap-1">{isCareChange ? "Requested care change" : "Requested service"}<input className="input" name="requested" required maxLength={300} /></label>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="grid gap-1">Start date<input className="input" type="date" name="start_date" required /></label>
           <label className="grid gap-1">End date<input className="input" type="date" name="end_date" required /></label>
