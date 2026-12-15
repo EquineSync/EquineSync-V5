@@ -6,7 +6,8 @@ first. Updates for that first account then reached the row through the metadata 
 replaced what Stripe had said about the account the row really names.
 
 The overlap is built by running the whole second request inside the first one's call to Stripe, before or after the
-first one's account is made. The barn cases also run on a real MongoDB, because ``barns.id`` has no unique index.
+first one's account is made. The barn cases also run on a real MongoDB, because
+``barns.id`` is not always indexed as unique.
 """
 from __future__ import annotations
 
@@ -21,6 +22,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo.errors import DuplicateKeyError
 
@@ -33,12 +35,18 @@ import test_barn_invoice_payments as B  # noqa: E402
 import test_provider_kyc_eligibility as K  # noqa: E402
 import test_provider_practices as P  # noqa: E402
 from core import provider_kyc as kyc  # noqa: E402
+from routes.barn_invoice_payments import build_router as build_barn_webhook  # noqa: E402
 from routes.provider_practices import build_router as build_practice_router  # noqa: E402
 from routes.service_provider_payments import build_router as build_provider_router  # noqa: E402
 from routes.trainer_billing_packages import build_router as build_trainer_router  # noqa: E402
 from test_onboarding_recovery_commands import run_db  # noqa: E402
 
 ROUTES = ("trainer", "provider", "practice", "barn", "barn_without_a_row")
+WEBHOOKS = {"trainer": ("stripe-trainer-packages", "trainer_package_billing_events"),
+            "provider": ("stripe-provider-payments", "provider_billing_events"),
+            "practice": ("stripe-provider-payments", "provider_billing_events"),
+            "barn": ("stripe-barn-invoices", "barn_invoice_billing_events"),
+            "barn_without_a_row": ("stripe-barn-invoices", "barn_invoice_billing_events")}
 MODULES = ("trainer_billing_packages", "service_provider_payments", "provider_practices", "billing")
 DUE = {"currently_due": ["individual.id_number"]}
 
@@ -109,6 +117,9 @@ def case(request, monkeypatch, stripe):
 
         def post():
             return B._billing_client(B._admin(), db)[0].post("/api/billing/connect/onboarding-link")
+        # who a barn's account notice would go to, so that "nobody told" means something
+        db.users.rows.append({**B._admin(), "full_name": "M", "account_status": "active", "role_status": "active",
+                              "status": "active"})
     audits.clear()
     db.notifications.rows.clear()
     return SimpleNamespace(kind=kind, db=db, rows=rows, id=row_id, key=key, target=target, audits=audits, post=post,
@@ -165,6 +176,33 @@ def test_the_unused_accounts_updates_change_nothing_and_tell_nobody(case, stripe
     assert case.row()["payout_eligibility"]["status"] == kyc.ELIGIBLE
 
 
+def test_the_webhook_records_the_unused_accounts_update_as_ignored(case, stripe, monkeypatch):
+    for tier in ("TRAINER_PACKAGE", "PROVIDER", "BARN_INVOICE"):
+        for name in (f"STRIPE_{tier}_WEBHOOK_SECRET", f"STRIPE_{tier}_CONNECT_WEBHOOK_SECRET"):
+            monkeypatch.delenv(name, raising=False)
+    _overlap(case, stripe, "after")
+    case.audits.clear()
+    before, (path, ledger) = copy.deepcopy(case.row()), WEBHOOKS[case.kind]
+
+    async def nobody():
+        return {}
+    app = FastAPI()
+    for router in (build_trainer_router(db=case.db, get_current_user=nobody),
+                   build_provider_router(db=case.db, get_current_user=nobody), build_barn_webhook(db=case.db)):
+        app.include_router(router, prefix="/api")
+
+    def send(event, account, **fields):
+        body = K._account(id=account, metadata={case.key: case.id}, **fields)
+        r = TestClient(app).post(f"/api/webhook/{path}", json={
+            "id": event, "type": "account.updated", "data": {"object": {"object": "account", **body}}})
+        assert r.status_code == 200, r.text
+        return [(row["processing_status"], row["summary"]) for row in case.db[ledger].rows]
+    assert send("evt_1", "acct_1", requirements=DUE) == [("ok", "account_ignored acct_1")]
+    assert case.row() == before and case.audits == [] and case.db.notifications.rows == []
+    assert send("evt_2", "acct_2", requirements=DUE)[1] == ("ok", "account_synced acct_2")
+    assert case.db.notifications.rows  # the same notice for the account the row names does reach someone
+
+
 def test_a_hold_placed_between_the_two_saves_survives(case, stripe):
     def hold():
         row = case.row()
@@ -197,7 +235,7 @@ def test_the_unused_account_is_logged_even_when_its_link_fails(case, stripe, cap
     with caplog.at_level(logging.WARNING), pytest.raises(RuntimeError):
         case.post()
     assert case.row()["stripe_connect_account_id"] == "acct_2" and len(case.audits) == 1
-    assert "left Stripe account acct_1 unused" in caplog.text
+    assert "connect onboarding left Stripe account acct_1 unused" in caplog.text
 
 
 @pytest.mark.parametrize("empty", ["missing", None, ""])
@@ -259,7 +297,7 @@ def test_a_barn_row_made_by_the_other_request_meanwhile_is_used(monkeypatch, str
 # On a real MongoDB
 
 @pytest.mark.requires_mongo
-@pytest.mark.parametrize("start", ["no_row", "no_account", "null", "empty"])
+@pytest.mark.parametrize("start", ["no_row", "no_row_unique_id", "no_account", "null", "empty", "row_made_then_stopped"])
 def test_on_mongodb_two_barn_requests_at_once_end_with_one_row_and_one_account(_require_mongo, monkeypatch, stripe, start):
     audits, real, waiting = K._capture_audit(monkeypatch), AsyncIOMotorCollection.update_one, []
 
@@ -279,11 +317,15 @@ def test_on_mongodb_two_barn_requests_at_once_end_with_one_row_and_one_account(_
         app = FastAPI()
         app.include_router(B.build_billing_router(db=db, get_current_user=admin, list_collection=B._list_collection,
                                                   clean=B.clean, new_id=B.new_id), prefix="/api")
-        if start != "no_row":
-            await db.barns.insert_one({"id": "barn-1", "name": "Willow Creek", **(
+        if start == "no_row_unique_id":  # some saves make this index the first time they run
+            await db.barns.create_index([("id", 1)], unique=True)
+        if not start.startswith("no_row"):
+            # row_made_then_stopped: an earlier request made the barn's row and stopped before saving its account
+            fixed = {"_id": "connect-onboarding:barn-1"} if start == "row_made_then_stopped" else {}
+            await db.barns.insert_one({**fixed, "id": "barn-1", "name": "Willow Creek", **(
                 {"null": {"stripe_connect_account_id": None}, "empty": {"stripe_connect_account_id": ""}}.get(start, {}))})
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            for _ in range(8 if start == "no_row" else 1):
+            for _ in range(8 if start.startswith("no_row") else 1):
                 waiting.clear(), audits.clear(), stripe.made.clear()
                 answers = await asyncio.gather(*(client.post("/api/billing/connect/onboarding-link") for _ in range(2)))
                 assert [r.status_code for r in answers] == [200, 200], [r.text for r in answers]
@@ -293,11 +335,28 @@ def test_on_mongodb_two_barn_requests_at_once_end_with_one_row_and_one_account(_
                 assert {r.json()["stripe_connect_account_id"] for r in answers} == {kept}
                 unused = [a["metadata"]["unused_stripe_account_id"] for a in audits if "unused_stripe_account_id" in a["metadata"]]
                 assert sorted([kept, *unused]) == ["acct_1", "acct_2"]
-                if start == "no_row":
+                if start.startswith("no_row"):
                     assert rows[0]["_id"] == "connect-onboarding:barn-1"
                     await db.barns.delete_many({})
                 else:
                     assert rows[0]["name"] == "Willow Creek"
+
+    run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_on_mongodb_the_later_account_never_lands_on_a_second_row_for_the_same_barn(_require_mongo, monkeypatch):
+    K._capture_audit(monkeypatch)
+
+    async def check(db):
+        await db.barns.insert_many([{"id": "barn-1", "name": "read"}, {"id": "barn-1", "name": "never read"}])
+        row, unused = await kyc.save_new_account(db.barns, "barn-1", "acct_1", {})
+        assert (row["stripe_connect_account_id"], unused) == ("acct_1", None)
+        row, unused = await kyc.save_new_account(db.barns, "barn-1", "acct_2", {})
+        assert (row["stripe_connect_account_id"], unused) == ("acct_1", "acct_2")
+        assert await db.barns.count_documents({"stripe_connect_account_id": "acct_2"}) == 0
+        assert await kyc.apply_account_update(
+            db, K._account(id="acct_2", metadata={"equinesync_barn_id": "barn-1"}), now=K.NOW) is None
 
     run_db(check)
 

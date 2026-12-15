@@ -2016,9 +2016,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # Upsert: the platform-level `barns` row may not exist yet for a
             # barn that only ever had the onboarding-era `barn` singleton
             # doc; the tenancy gate already treats a missing row as an
-            # active "ghost barn", so creating it here is additive. `id` has no
-            # unique index, so the new row's `_id` is fixed: of two requests at
-            # once, one makes the row and the other finds it there.
+            # active "ghost barn", so creating it here is additive. `id` is not
+            # always indexed as unique, so the new row's `_id` is fixed: of two
+            # requests at once, one makes the row and the other finds it there.
             try:
                 await db.barns.update_one({"id": barn_id}, {"$setOnInsert": {"_id": f"connect-onboarding:{barn_id}"}},
                                           upsert=True)

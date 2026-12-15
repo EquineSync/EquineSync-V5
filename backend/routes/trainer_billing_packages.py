@@ -1729,8 +1729,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # KYC-1: writes the seven-state payout_eligibility object plus the
                 # legacy four-value status, and handles step-up notification.
                 if obj.get("id"):
-                    await kyc.apply_account_update(db, obj, request=request)
-                    outcome, summary, resource_id = ledger.STATUS_OK, f"account_synced {obj.get('id')}", obj.get("id")
+                    elig = await kyc.apply_account_update(db, obj, request=request)
+                    summary = f"account_{'ignored' if elig is None else 'synced'} {obj['id']}"  # ignored: no row is its owner
+                    outcome, resource_id = ledger.STATUS_OK, obj["id"]
 
             elif payouts.is_payout_event(event_type):
                 # F-27-7: a trainer's payouts are recorded like a provider's, so the

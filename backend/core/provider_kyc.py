@@ -312,16 +312,20 @@ async def save_new_account(collection, row_id: str, account_id: str,
 
     Two onboarding requests at once each make one. The first saved is kept: a
     later one changes nothing on the row, and its request makes the link for the
-    account the row names. Returns that row's account and eligibility, and the id
-    of the account left unused at Stripe, if this was the later one."""
-    await collection.update_one({"id": row_id, "stripe_connect_account_id": {"$in": [None, ""]}},
-                                {"$set": {**fields, "stripe_connect_account_id": account_id}})
+    account the row names. The write names the row by ``_id``, so if two rows share
+    an ``id`` the account cannot land on the one that is not read. Returns that
+    row's account and eligibility, and the id of the account left unused at Stripe,
+    if this was the later one."""
+    found = await collection.find_one({"id": row_id}, {"_id": 1})
+    if found is not None:
+        await collection.update_one({"_id": found.get("_id"), "id": row_id, "stripe_connect_account_id": {"$in": [None, ""]}},
+                                    {"$set": {**fields, "stripe_connect_account_id": account_id}})
     row = await collection.find_one({"id": row_id}, {"_id": 0, "stripe_connect_account_id": 1, "payout_eligibility": 1}) or {}
     kept = row.get("stripe_connect_account_id")
     if kept == account_id:
         return row, None
-    # Logged as well as audited: the audit row is written only once the link is made.
-    logger.warning("connect onboarding left Stripe account %s unused; the row has another", account_id)
+    # Logged here because the audit row is written only once a link is made.
+    logger.warning("connect onboarding left Stripe account %s unused", account_id)
     if not kept:
         raise HTTPException(409, "Payout onboarding could not be started. Try again.")
     return row, account_id
