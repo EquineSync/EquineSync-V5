@@ -297,7 +297,8 @@ async def _keep_request_record(db, order: Dict[str, Any]) -> None:
 async def keep_request_records(db, horse_id: str, barn_id: str) -> None:
     """Before the old barn deletes what it kept about a horse (core/horse_moves.delete_retained): each of its orders a
     person's request made keeps its record, one missed at the save included, so a retry finds what it made."""
-    rows = await db.medications.find({"horse_id": horse_id, "barn_id": barn_id, "request_id": {"$type": "string"}},
+    # $exists, not $type: the move tests' in-memory store reads only the plainer operators; each row's id is checked below.
+    rows = await db.medications.find({"horse_id": horse_id, "barn_id": barn_id, "request_id": {"$exists": True}},
                                      {"_id": 0}).to_list(5000)
     for row in rows:
         await _keep_request_record(db, row)
