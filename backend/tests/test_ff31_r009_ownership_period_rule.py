@@ -124,7 +124,8 @@ def test_a_migrated_media_update_is_not_emailed_to_a_buyer():
     migration can run again, keeping a row's own date, so a pre-sale row can land in a digest window after the
     sale. care_update_audience therefore applies the same rule."""
     from core import owner_update_email as oue
-    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"]}), barn_id="b")
+    db = _db(transfer=("horse_transfer_requests", {"from_owner_people": ["seller"], "to_owner_user_id": "buyer"}),
+             barn_id="b")   # the sale names its buyer, as every writer records it
     db.seed("users", [{"id": "buyer", "role": "horse_owner", "barn_id": "b", "account_status": "active"}])
     base = {"horse_id": "h", "barn_id": "b", "status": "published", "visibility": "owner_facing"}
     media_before = {**base, "id": "m1", "kind": "routine", "legacy_source": "owner_media_updates",
@@ -133,7 +134,9 @@ def test_a_migrated_media_update_is_not_emailed_to_a_buyer():
     routine_before = {**base, "id": "r1", "kind": "routine", "created_at": BEFORE, "published_at": BEFORE}
     assert asyncio.run(oue.care_update_audience(db, media_before)) == []
     assert asyncio.run(oue.care_update_audience(db, media_after)) == ["buyer"]
-    assert asyncio.run(oue.care_update_audience(db, routine_before)) == ["buyer"]
+    # FF-11-R005 (the lead, 6 Dec 2026: FF11-1 "rules out showing earlier updates to a later owner"): a routine
+    # update from before the sale is no longer emailed to the buyer either.
+    assert asyncio.run(oue.care_update_audience(db, routine_before)) == []
 
 
 def test_a_horse_that_cannot_be_found_hides_every_fenced_row():
@@ -398,3 +401,42 @@ def test_transfers_that_never_finished_are_not_changes_of_hands():
     db.seed("horse_transfer_requests", [{"id": "t-pending", "horse_id": "h", "status": "pending_acceptance"},
                                         {"id": "t-declined", "horse_id": "h", "status": "declined"}])
     assert _shown(db, ["sam"], rows=SALES_ROWS) == {r["id"] for r in SALES_ROWS}
+
+
+def test_an_owner_record_on_the_horse_counts_only_when_it_is_of_the_horses_own_barn():
+    """#1888, the lead's ruling on 4015cd75 (item 1): cut_for resolves an owner record named on the horse to the people
+    linked to it now, as the readers of an owner update read a record (core/leasee_grants.people_named_here): a record
+    of the horse's own barn. Then the buyer behind it owns the horse now and is fenced at the last change. A record of
+    another barn names no one here, and a horse with no barn reads no record, even one that has no barn either (the
+    fresh review of 1b928830, finding 4), so its person is no owner and reads as before (a lessee, FD-08)."""
+    for horse_barn, record_barn, expected in (("barn", "barn", STAMP), ("barn", "other-barn", None), (None, None, None)):
+        db = _db(owner="rec-1", transfer=("horse_transfers", {"from_owner_id": "seller"}),
+                 **({"barn_id": horse_barn} if horse_barn else {}))
+        db.seed("owners", [{"id": "rec-1", "user_ids": ["buyer"], **({"barn_id": record_barn} if record_barn else {})}])
+        assert asyncio.run(period.cut_for(db, ["buyer"], "h")) == expected, (horse_barn, record_barn)
+
+
+def test_a_ward_who_owns_through_a_record_is_judged_as_themselves():
+    """#1888, the lead's ruling on 4015cd75 (item 1), for each ward a guardian reads for: kid owns h through an owner
+    record of its barn (no ward named on the owner fields) and was on the last sale's list. Judged as kid, who owned
+    the horse before that change too, the guardian's copy keeps what was written before it. The control: kid not on
+    the list is fenced at the last change."""
+    rows = [{"id": "m-before", "data": {"horse_id": "h"}, "created_at": BEFORE}]
+    for listed, expected in ((["kid"], ["m-before"]), (["olive"], [])):
+        db = _db(owner="rec-k", barn_id="barn", transfer=("horse_transfer_requests", {"from_owner_people": listed}))
+        db.seed("owners", [{"id": "rec-k", "barn_id": "barn", "linked_user_id": "kid"}])
+        out = asyncio.run(period.legacy_media_readable(db, rows, reader_ids=["parent"], guarded_horses=["h"], wards=["kid"]))
+        assert [r["id"] for r in out] == expected, listed
+
+
+
+def test_a_horse_never_sold_is_unfenced_before_any_owner_record_is_read():
+    """The fresh review of ed8b7a82 (finding 2): with no change of hands recorded nobody is fenced, so cut_for answers
+    that before it reads owner records. An owner record it could not read then hides nothing on a horse never sold.
+    The control: once the horse has changed hands, the same unreadable record fails closed."""
+    def unreadable(*_args, **_kwargs):
+        raise RuntimeError("owner records unreadable")
+    for stamp, expected in ((None, None), (STAMP, period.EVERY_ROW)):
+        db = _db(owner="rec-1", stamp=stamp, barn_id="barn", transfer=("horse_transfers", {"from_owner_id": "seller"}) if stamp else None)
+        db["owners"].find = unreadable
+        assert asyncio.run(period.cut_for(db, ["les"], "h")) == expected, stamp

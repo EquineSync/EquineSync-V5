@@ -4,7 +4,7 @@ import useRegisteredEditor, { REVIEW_REQUIRED } from "./useRegisteredEditor";
 
 // Domain forms retain their raw fields and explicit validation. Restoring a
 // private snapshot never invokes the command or restores transient approval.
-export default function useCareEditor({ name, subjectId, recordId = null, form, setForm, emptyForm = {}, enabled = true, label, onRestore, onLock, onDiscard, onSuccess }) {
+export default function useCareEditor({ name, subjectId, recordId = null, form, setForm, emptyForm = {}, enabled = true, label, onRestore, onLock, onDiscard, onSuccess, resendOnRecovery = false }) {
   const routePrefix = name === "access_guardian" ? "/student-profiles" : name.startsWith("community_") ? "/community-help" : name === "transfer" ? "/horse-transfers" : "";
   const completed = useRef(null);
   const submitted = useRef(null);
@@ -39,7 +39,7 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
   const [repairBusy, setRepairBusy] = useState(false);
   const repairGate = useRef(false);
   const editor = useRegisteredEditor({ adapter: `care_editor_${name}`, subjectId, recordId,
-    form, setForm, emptyForm, enabled, label, baseVersion, setBaseVersion, routePrefix,
+    form, setForm, emptyForm, enabled, label, baseVersion, setBaseVersion, routePrefix, resendOnRecovery,
     recoveryMetadata: metadata.current,
     retainedSnapshot: (snapshot, receipt, attempt) => {
       const acknowledged = metadata.current.submittedAction?.action === attempt.action ? metadata.current.submittedAction : null;
@@ -165,7 +165,8 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
         }
         // The metadata object is stable and shared with the snapshot factory;
         // its digest is included in the same preserved pending snapshot before
-        // any command is sent. It survives reload without retaining a payload.
+        // any command is sent. It survives reload without retaining a payload (an editor
+        // that opts in to resendOnRecovery keeps its exact input on the held attempt).
         metadata.current.submittedAction = fingerprint;
         submitted.current = { action: args[0], input: JSON.stringify(form), data: JSON.stringify(args[1]) };
         return await editor.execute(...args);

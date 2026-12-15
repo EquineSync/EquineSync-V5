@@ -46,11 +46,14 @@ CAPABILITIES: Dict[str, Set[str]] = {
     "audit:read": {"admin", "barn_manager"},
     # Phase 7A — Owner Update lifecycle (Owner Trust Layer). Additive; scoped to
     # the new /owner-updates routes only — no existing capability/role changed.
-    "owner_update:create": {"admin", "barn_manager", "trainer"},
-    "owner_update:publish": {"admin", "barn_manager", "trainer"},
-    "owner_update:archive": {"admin", "barn_manager", "trainer"},
+    # B12 (#1700, 7506103286, item 2; carried on #1888): a Barn Owner is barn
+    # management in their active barn for ordinary owner updates. The care-plan
+    # save's "Tell the owner" keeps its own roles (TELL_THE_OWNER_ROLES).
+    "owner_update:create": {"admin", "barn_owner", "barn_manager", "trainer"},
+    "owner_update:publish": {"admin", "barn_owner", "barn_manager", "trainer"},
+    "owner_update:archive": {"admin", "barn_owner", "barn_manager", "trainer"},
     # Phase 7B — review gate for the sensitive-update approval flow.
-    "owner_update:review": {"admin", "barn_manager", "trainer"},
+    "owner_update:review": {"admin", "barn_owner", "barn_manager", "trainer"},
     # Phase 9B-1 — recurring charge (billing template) management. Additive;
     # scoped to the new /recurring-charges routes only.
     "recurring_charge:manage": {"admin", "barn_owner", "barn_manager"},
