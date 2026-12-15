@@ -186,9 +186,20 @@ _CRITICAL = {
     ("POST", "/api/admin/billing/free-periods/{subscription_id}/end-date"),
     ("POST", "/api/admin/billing/free-periods/{subscription_id}/end"),
 }
-FAIL_CLOSED_ACTIONS = frozenset(_MONEY | _MESSAGING | _CRITICAL)
-ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in _MESSAGING},
-                **{p: "critical" for p in _CRITICAL}}
+_P01E_FAIL_CLOSED_ACTIONS = frozenset(_MONEY | _MESSAGING | _CRITICAL)
+_P01E_ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in _MESSAGING},
+                      **{p: "critical" for p in _CRITICAL}}
+
+# D-08a fail-closed actions, by the approved table's action subtype: an intent row is
+# acknowledged before the mutation, the outcome is linked by action_id, and a retry under
+# the same key never repeats the effect (core/admin_action_claims.py). A route joins this
+# table in the change that puts its handler behind the runner; until then it stays in
+# UNRESOLVED below.
+_D08A_ACTION_SUBTYPE = {
+    ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"): "administrative_mutation",
+}
+FAIL_CLOSED_ACTIONS = _P01E_FAIL_CLOSED_ACTIONS | frozenset(_D08A_ACTION_SUBTYPE)
+ACTION_CLASS = {**_P01E_ACTION_CLASS, **_D08A_ACTION_SUBTYPE}
 
 ROUTINE_READS = frozenset({
     ("GET", "/api/admin/portal/me"),
@@ -223,7 +234,6 @@ UNRESOLVED = frozenset({
     # outside the portal: reads F-06-5 names, and mutations that are neither money, messaging nor critical
     ("POST", "/api/admin/billing/payouts/backfill"),
     ("POST", "/api/admin/billing/resync"),
-    ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"),
     ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"),
     ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"),
     ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"),
