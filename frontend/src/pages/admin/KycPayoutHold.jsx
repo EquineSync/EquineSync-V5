@@ -17,7 +17,7 @@ import { privilegedSessionCode } from "../../lib/privilegedSession";
 const HELD = "admin_hold";
 const REASON_MIN = 3;
 
-const EMPTY = { verb: null, reason: "", until: "", step: "edit", key: null, body: null, busy: false, unknown: false, said: null, standing: false, badEnd: false };
+const EMPTY = { verb: null, reason: "", until: "", step: "edit", key: null, body: null, busy: false, unknown: false, said: null, standing: false, tied: false, badEnd: false };
 
 // The action is over and nothing of it was applied: its key is dropped.
 const SETTLED_WORDS = {
@@ -66,6 +66,12 @@ function unconfirmedText(error, wasUnknown) {
   return "Your action is not confirmed yet: its answer was lost or is still being worked out.";
 }
 
+// A hold past its end date no longer refuses payments, whatever the account said when it was read.
+const endedAt = (hold) => {
+  const ends = hold?.expires_at ? parseDate(hold.expires_at) : null;
+  return ends && ends.getTime() <= Date.now() ? whenText(hold.expires_at) : null;
+};
+
 // Whether a hold is in place, from the account as it was last read.
 export function standingText({ verb, name, detail, failed, unknown, canCheck }) {
   if (!detail) {
@@ -73,14 +79,16 @@ export function standingText({ verb, name, detail, failed, unknown, canCheck }) 
       : "Reading the account to see whether a hold is in place.";
   }
   const held = detail.status === HELD;
-  const now = held ? `A hold is in place on ${name}.` : `No hold is in place on ${name}.`;
+  const ended = held && endedAt(detail.eligibility?.admin_hold);
+  const now = ended ? `The hold on ${name} was due to end ${ended}. Open the account again to see it as it is now.`
+    : held ? `A hold is in place on ${name}.` : `No hold is in place on ${name}.`;
   if (!unknown) return now;
   const cannot = "You can no longer place or lift holds, so ask someone who can to check it.";
   if (held === (verb === "hold")) {
     return `${now} ${canCheck ? 'Press "Check again" to confirm that your action is the one that did it.' : cannot}`;
   }
   return `Whether a hold is in place is not known yet. The account ${held ? "still showed a hold" : "showed no hold"} `
-    + `when it was read just now, and your action may still be applied. ${canCheck ? 'Press "Check again".' : cannot}`;
+    + `when it was last read, and your action may still be applied. ${canCheck ? 'Press "Check again".' : cannot}`;
 }
 
 const CONFIRM = { hold: "Place hold", lift: "Lift hold" };
@@ -91,7 +99,7 @@ const SENT_WORDS = {
 const newKey = () => `payout-hold-${globalThis.crypto?.randomUUID?.()
   || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
 
-const button = "px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px] disabled:opacity-50";
+const button = "px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px] disabled:opacity-50 aria-disabled:opacity-50";
 const muted = "text-[12px] text-equine-inkMuted";
 
 // `entry` is this account's kept state. `onEntry(account, patch)` changes it; `onAnswer(account, patch)` changes it and
@@ -112,24 +120,32 @@ export default function KycPayoutHold({ account, name, detail, failed, entry, on
   const reviewed = useRef(false);
   const wasConfirming = useRef(false);
   const sending = useRef(false);
+  const section = useRef(null);
+  const here = useRef(false);  // the keyboard was last put in this panel
 
   useEffect(() => {
+    const moved = (event) => { here.current = Boolean(section.current?.contains(event.target)); };
+    document.addEventListener("focusin", moved);
+    return () => document.removeEventListener("focusin", moved);
+  }, []);
+  useEffect(() => {
     if (confirming && reviewed.current) heading.current?.focus();
-    // the button that was pressed has gone with the confirmation: do not leave the keyboard nowhere
-    if (!confirming && wasConfirming.current && document.activeElement === document.body) panel.current?.focus();
+    // the button that was pressed has gone with the confirmation: do not leave the keyboard nowhere, and do not take
+    // it from someone who has moved on to another part of the page
+    if (!confirming && wasConfirming.current && here.current && document.activeElement === document.body) panel.current?.focus();
     reviewed.current = false;
     wasConfirming.current = confirming;
   }, [confirming]);
 
   // Every edit returns to the form: a step left over from the other verb must not become this one's confirmation.
   const edit = (patch) => onEntry(account, {
-    verb, reason, until, step: "edit", said: null, standing: false, badEnd: false, ...patch });
+    verb, reason, until, step: "edit", said: null, standing: false, tied: false, badEnd: false, ...patch });
 
   const review = (event) => {
     event.preventDefault();
     const ends = verb === "hold" && until ? new Date(until) : null;
     if (ends && !(ends.getTime() > Date.now())) {
-      edit({ badEnd: true, said: "Choose an end date that is still to come, or leave it empty." });
+      edit({ badEnd: true, tied: true, said: "Choose an end date that is still to come, or leave it empty." });
       return;
     }
     const payload = { action: verb, reason: reason.trim() };
@@ -139,11 +155,12 @@ export default function KycPayoutHold({ account, name, detail, failed, entry, on
     edit({ step: "confirm", body, key: kept.key && kept.body === body ? kept.key : newKey() });
   };
 
+  const waiting = kept.busy || (!kept.unknown && !detail);
   const send = async () => {
-    if (kept.busy || sending.current) return;
+    if (waiting || sending.current) return;
     sending.current = true;
     const { key, body, unknown: wasUnknown } = kept;
-    onEntry(account, { busy: true, said: null, standing: false });
+    onEntry(account, { busy: true, said: null, standing: false, tied: false });
     try {
       const { data } = await api.post(`/admin/billing/kyc/accounts/${account.kind}/${account.id}/override`,
         JSON.parse(body), { headers: { "Idempotency-Key": key } });
@@ -160,7 +177,7 @@ export default function KycPayoutHold({ account, name, detail, failed, entry, on
         onAnswer(account, { busy: false, unknown: true, said: unconfirmedText(error, wasUnknown), standing: true });
       } else {
         const changed = error?.response?.status === 409;  // the account is not as it was shown: read it again
-        (changed ? onAnswer : onEntry)(account, { busy: false, said: refusedText(error, verb), standing: changed });
+        (changed ? onAnswer : onEntry)(account, { busy: false, said: refusedText(error, verb), standing: changed, tied: needsCode(error) });
       }
     } finally {
       sending.current = false;
@@ -173,15 +190,16 @@ export default function KycPayoutHold({ account, name, detail, failed, entry, on
   // The server says whether this reader may use the controls. While the account is being read, or its read failed,
   // what is already under way stays on the screen; nothing new can be started.
   const allowed = detail ? detail.override_enabled === true : Boolean(entry);
-  // Words about an action still in hand name its button, so they go when that button does.
-  const said = kept.key && !open && (!same || !allowed) ? null : kept.said;
+  // Tied words name this verb's button or field, so they go when it does.
+  const said = kept.tied && !open && (!same || !allowed) ? null : kept.said;
   if (!allowed && !said) return null;
 
   const hold = detail?.eligibility?.admin_hold;
+  const ended = endedAt(hold);
   const payload = kept.body ? JSON.parse(kept.body) : null;
   const nothingToHold = detail?.has_account === false && !open;  // what the server itself refuses a hold for
   return (
-    <section className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-kyc-hold"
+    <section ref={section} className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-kyc-hold"
              aria-label={`Hold on new payments to ${name}`}>
       <h2 ref={panel} tabIndex={-1} className="text-[13.5px] text-equinesync-graphite mb-1">Hold on new payments · {name}</h2>
       {allowed && (
@@ -196,8 +214,9 @@ export default function KycPayoutHold({ account, name, detail, failed, entry, on
       )}
       {allowed && !nothingToHold && verb === "lift" && hold && held && (
         <p className="text-[12.5px] text-equinesync-graphite/85 mb-3" data-testid="admin-billing-kyc-hold-current">
-          A hold is in place{hold.placed_at ? `, placed ${whenText(hold.placed_at)}` : ""}. {hold.expires_at
-            ? `It ends ${whenText(hold.expires_at)}.` : "It has no end date."} Reason: {hold.reason}
+          {ended ? "A hold was in place" : "A hold is in place"}{hold.placed_at ? `, placed ${whenText(hold.placed_at)}` : ""}. {ended
+            ? `It was due to end ${ended}. Open the account again to see it as it is now.`
+            : hold.expires_at ? `It ends ${whenText(hold.expires_at)}.` : "It has no end date."} Reason: {hold.reason}
         </p>
       )}
       {allowed && !nothingToHold && verb && !confirming && (
@@ -239,7 +258,8 @@ export default function KycPayoutHold({ account, name, detail, failed, entry, on
           </p>
           <p className="text-[12.5px] text-equinesync-graphite/85 mb-2">Reason: {payload.reason}</p>
           <div className="flex gap-2">
-            <button type="button" onClick={send} disabled={kept.busy || (!kept.unknown && !detail)} className={button}
+            {/* aria-disabled, not disabled: the keyboard stays on the button while its answer is awaited */}
+            <button type="button" onClick={send} aria-disabled={waiting || undefined} className={button}
                     data-testid="admin-billing-kyc-hold-send">
               {kept.busy ? "Working…" : kept.unknown ? "Check again" : CONFIRM[verb]}
             </button>

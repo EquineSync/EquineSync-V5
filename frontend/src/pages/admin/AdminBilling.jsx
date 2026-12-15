@@ -17,7 +17,7 @@
  *   - Approved palette only (Graphite / Slate / Frost / Lilac).
  *   - NO Phase 9 invoices. NO Stripe IDs.
  */
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { Receipt, Activity, AlertTriangle, Landmark } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
 import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
@@ -582,9 +582,11 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, change
   // The open account's last read, or its failure, each with the count of changes it was read at. One account's failed
   // read is its own: it is shown in the account's place and the roster stays.
   const [read, setRead] = useState(null);
-  // The open account's "Read again from Stripe": its form and its last result. It is the tab's, so it stays while the
-  // account is re-read or when that fails, and it goes when another account is opened.
-  const [resync, setResync] = useState({});
+  // Each account's "Read again from Stripe": its form and its last result. It is the tab's, so it stays while the
+  // account is re-read or when that fails. It goes when the account is left, unless it is still running: that one's
+  // answer is kept for when the account is next opened, and no second one can be started over it.
+  const [resyncs, setResyncs] = useState({});
+  const resync = resyncs[keyOf(selected)] || {};
   const [reloads, setReloads] = useState(0);
   const [detailReloads, setDetailReloads] = useState(0);
 
@@ -610,22 +612,22 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, change
   const detail = shown?.detail || null;
   const detailErr = shown?.error || null;
 
-  // The account open now, for a resync's answer that arrives after the click that opened another one.
-  const openKey = useRef(null);
   // never show one account, its failure or its result while the next one loads
   const open = (account) => {
-    openKey.current = keyOf(account);
-    setRead(null); setResync({}); onSelect(account);
+    const left = keyOf(selected);
+    setResyncs((all) => (all[left]?.busy ? all : { ...all, [left]: undefined }));
+    setRead(null); onSelect(account);
   };
   const readRosterAgain = () => { setErr(null); setReloads((n) => n + 1); };
   const readAccountAgain = () => { setRead(null); setDetailReloads((n) => n + 1); };
-  const keepResync = (account, patch) => {
-    if (keyOf(account) === openKey.current) setResync((kept) => ({ ...kept, ...patch }));
-  };
+  const keepResync = (account, patch) => setResyncs((all) => (
+    { ...all, [keyOf(account)]: { ...all[keyOf(account)], ...patch } }));
   const resynced = (account, result) => {
     keepResync(account, { reason: "", busy: false, result });
     onChanged(account);
   };
+  // a result already showing is about the account before this hold or lift
+  const holdAnswered = (account, patch) => { keepResync(account, { result: null }); onHoldAnswer(account, patch); };
 
   const rosterFailed = err && (
     <div className="text-[13px] mb-3">
@@ -692,7 +694,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, change
       {selected && (
         <KycPayoutHold key={keyOf(selected)} account={selected} name={openName} detail={detail}
                        failed={Boolean(detailErr)}
-                       entry={holds[keyOf(selected)]} onEntry={onHold} onAnswer={onHoldAnswer} />
+                       entry={holds[keyOf(selected)]} onEntry={onHold} onAnswer={holdAnswered} />
       )}
       {selected && !detail && !detailErr && (
         <div className="text-[13px] text-equinesync-graphite/60" data-testid="admin-billing-kyc-detail-loading">Loading {openName}…</div>
@@ -763,7 +765,7 @@ export default function AdminBilling() {
       const { [keyOf(selected)]: left, ...others } = all;
       if (!left || left.busy || left.unknown) return all;
       return left.key || left.reason || left.until
-        ? { ...others, [keyOf(selected)]: { ...left, said: null, standing: false, badEnd: false } } : others;
+        ? { ...others, [keyOf(selected)]: { ...left, said: null, standing: false, tied: false, badEnd: false } } : others;
     });
     setSelected(account);
   };
@@ -778,7 +780,7 @@ export default function AdminBilling() {
           Payments, webhook health, nonpayment notices and payout readiness, and holds on new payments to a payee. Historical provider fee tiers are retired; current payment quotes use the approved fee schedule.
         </p>
       </div>
-      <TabHeader active={active} onChange={(tab) => { select(null); setActive(tab); }} />
+      <TabHeader active={active} onChange={(tab) => { if (tab !== active) { select(null); setActive(tab); } }} />
       {active === "payments" ? <PaymentsTab />
         : active === "events" ? <EventsTab />
         : active === "kyc" ? <KycPayoutsTab selected={selected} onSelect={select} holds={holds} onHold={onHold}

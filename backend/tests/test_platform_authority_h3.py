@@ -577,6 +577,38 @@ def test_the_kyc_detail_offers_a_hold_only_to_a_reader_who_may_place_one(_requir
     assert answers == {(role, feature): role in may_hold for role in readers for feature in ("connect_resync", "")}
 
 
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("on", [False, True], ids=["switch_off", "switch_on"])
+def test_what_the_kyc_detail_offers_is_what_the_override_route_does(_require_mongo, monkeypatch, on):
+    """Every platform role that can read the detail then sends a hold itself. The flag must match what the route
+    answered, whatever the table says, so the two cannot come to ask different rules."""
+    _switch(monkeypatch, on)
+    seen = {"records": [], "denials": [], "step_ups": [], "passes": []}
+    _patch(monkeypatch, seen)
+    detail, offered, did = "GET /api/admin/billing/kyc/accounts/{kind}/{account_id}", {}, {}
+
+    async def check(db):
+        who = _Who()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(db, who)), base_url="http://test") as c:
+            for n, (role, barn_admin, _) in enumerate(_cases(KYC_OVERRIDE, on), start=1):
+                if role in (None, "nobody"):
+                    continue
+                who.user = _user(role, barn_admin=barn_admin, n=n)
+                await db.users.insert_one(dict(who.user))
+                ids = await _seed(db, KYC_OVERRIDE, n)
+                read = await c.get(_path(detail, ids))
+                if read.status_code != 200:
+                    continue
+                r = await _call(c, KYC_OVERRIDE, ids)
+                held = await _state(db, KYC_OVERRIDE, ids)
+                offered[role, barn_admin], did[role, barn_admin] = read.json().get("override_enabled"), (r.status_code, bool(held))
+
+    run_db(check)
+    assert True in offered.values(), "no reader is offered a hold, so this compares nothing"
+    assert did == {who_: (200, True) if offer is True else (403, False) for who_, offer in offered.items()}
+    assert not on or False in offered.values(), "with the switch on, some readers may not place a hold"
+
+
 # ---------------------------------------------------------------- the session, the keys and the minor check
 
 

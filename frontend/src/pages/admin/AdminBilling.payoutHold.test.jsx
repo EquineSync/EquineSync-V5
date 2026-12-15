@@ -208,7 +208,7 @@ test.each(OPEN)("after %s the hold is not known yet, and Check again sends the s
   api.post.mockRejectedValueOnce(error);
   await send();
   expect(notice()).toHaveTextContent("Your action is not confirmed yet");
-  expect(notice()).toHaveTextContent("Whether a hold is in place is not known yet. The account showed no hold when it was read just now");
+  expect(notice()).toHaveTextContent("Whether a hold is in place is not known yet. The account showed no hold when it was last read");
   expect(screen.getByTestId(id("send"))).toHaveTextContent("Check again");
   api.post.mockImplementationOnce(() => { accounts[CASEY] = heldNow; return Promise.resolve({ data: { ok: true } }); });
   await userEvent.click(screen.getByTestId(id("send")));
@@ -393,8 +393,134 @@ test.each(["refused", "answered"])("a resync still running when a hold is placed
   expect(notice()).toHaveTextContent("Your hold was placed. A hold is in place on Casey Vet.");
 });
 
+test("a resync result already showing goes when a hold is answered", async () => {
+  accounts[CASEY] = { ...free, resync_enabled: true };
+  await openCasey();
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  api.post.mockResolvedValueOnce({ data: { changed: true, previous_status: "pending_verification", status: "eligible" } });
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  expect(await screen.findByTestId("admin-billing-kyc-resync-result")).toHaveTextContent("is now eligible");
+  await screen.findByTestId("admin-billing-kyc-detail");
+  await review();
+  api.post.mockImplementationOnce(() => { accounts[CASEY] = heldNow; return Promise.resolve({ data: { ok: true } }); });
+  await send();
+  expect(screen.queryByTestId("admin-billing-kyc-resync-result")).not.toBeInTheDocument();
+});
+
+test("a resync still running when its account is closed and reopened cannot be started twice, and its answer is shown", async () => {
+  const resync = deferred();
+  accounts[CASEY] = { ...free, resync_enabled: true };
+  await openCasey();
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  api.post.mockReturnValueOnce(resync.promise);
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-open-p2"));
+  await waitFor(() => expect(screen.getByTestId("admin-billing-kyc-detail")).toHaveTextContent("Sam Practice"));
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-open-u1"));
+  expect(await screen.findByTestId("admin-billing-kyc-resync-submit")).toBeDisabled();
+  await act(async () => { resync.reject({ response: { status: 409, headers: {}, data: { detail: "This account changed." } } }); await resync.promise.catch(() => {}); });
+  expect(screen.getByTestId("admin-billing-kyc-resync-notice")).toHaveTextContent("This account changed.");
+  expect(screen.getByTestId("admin-billing-kyc-resync-submit")).toBeEnabled();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("a hold whose end date has passed since the account was read is not called in place", async () => {
+  const past = { ...heldNow, eligibility: { admin_hold: { ...heldNow.eligibility.admin_hold, expires_at: "2020-01-05T10:30:00+00:00" } } };
+  accounts[CASEY] = past;
+  await openCasey();
+  expect(screen.getByTestId(id("current"))).toHaveTextContent(/A hold was in place, placed .* It was due to end .*2020.* Open the account again/);
+  expect(screen.getByTestId(id())).not.toHaveTextContent("A hold is in place");
+  await review("Cleared");
+  api.post.mockRejectedValueOnce(coded(409, "admin_action_target_changed"));
+  await send();
+  expect(notice()).toHaveTextContent(/Not applied: this account changed .* The hold on Casey Vet was due to end .*2020/);
+  expect(notice()).not.toHaveTextContent("A hold is in place");
+});
+
+test("a refusal in the server's own words stays when the account turns out to be held", async () => {
+  await openCasey();
+  await review();
+  api.post.mockImplementationOnce(() => { accounts[CASEY] = heldNow; return Promise.reject({ response: { status: 409, headers: {}, data: { detail: "Refused in other words." } } }); });
+  await send();
+  expect(screen.getByTestId(id("review"))).toHaveTextContent("Review lift");
+  expect(notice()).toHaveTextContent("Not applied. Refused in other words. A hold is in place on Casey Vet.");
+});
+
+test("the end date's error does not follow the account to the lift form, which has no end date", async () => {
+  accounts[CASEY] = { ...free, resync_enabled: true };
+  await openCasey();
+  fireEvent.change(screen.getByTestId(id("until")), { target: { value: "2020-01-01T10:00" } });
+  await review();
+  expect(notice()).toHaveTextContent("Choose an end date");
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  api.post.mockImplementationOnce(() => { accounts[CASEY] = heldNow; return Promise.resolve({ data: { changed: false, status: "eligible" } }); });
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  expect(await screen.findByTestId(id("review"))).toHaveTextContent("Review lift");
+  await waitFor(() => expect(notice()).toBeEmptyDOMElement());
+});
+
+test("pressing the tab that is already open leaves the account open", async () => {
+  await openCasey();
+  await userEvent.click(screen.getByTestId("admin-billing-tab-kyc"));
+  expect(screen.getByTestId("admin-billing-kyc-detail")).toHaveTextContent("Casey Vet");
+});
+
+test("two accounts with actions under way each keep their own answer, key and address", async () => {
+  const casey = deferred();
+  const other = deferred();
+  await openCasey();
+  await review();
+  api.post.mockReturnValueOnce(casey.promise).mockReturnValueOnce(other.promise);
+  await userEvent.click(screen.getByTestId(id("send")));
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-open-p2"));
+  await waitFor(() => expect(screen.getByTestId("admin-billing-kyc-detail")).toHaveTextContent("Sam Practice"));
+  await review("Second report");
+  await userEvent.click(screen.getByTestId(id("send")));
+  accounts[SAM] = { ...heldNow, id: "p2", full_name: "Sam Practice" };
+  await act(async () => { casey.reject(lost); other.resolve({ data: { ok: true } }); await casey.promise.catch(() => {}); });
+  await waitFor(() => expect(notice()).toHaveTextContent("Your hold was placed. A hold is in place on Sam Practice."));
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-open-u1"));
+  await screen.findByTestId("admin-billing-kyc-detail");
+  expect(notice()).toHaveTextContent("Your action is not confirmed yet");
+  api.post.mockResolvedValueOnce({ data: { ok: true } });
+  await send();
+  expect(sent(2)).toEqual(sent(0));
+  expect(sent(1)).toMatchObject({ url: `${SAM}/override`, body: { action: "hold", reason: "Second report" } });
+});
+
+test("an older read of the account that fails after a newer one has started is not shown", async () => {
+  const old = deferred();
+  const answer = deferred();
+  await openCasey();
+  await review();
+  api.post.mockReturnValueOnce(answer.promise);
+  await userEvent.click(screen.getByTestId(id("send")));
+  api.get.mockImplementationOnce(() => old.promise);  // opening the account again starts this read
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-open-u1"));
+  accounts[CASEY] = heldNow;
+  await act(async () => { answer.resolve({ data: { ok: true } }); await answer.promise; });
+  expect(await screen.findByTestId("admin-billing-kyc-detail")).toHaveTextContent("Casey Vet · admin_hold");
+  await act(async () => { old.reject(UNREADABLE); await old.promise.catch(() => {}); });
+  expect(screen.queryByTestId("admin-billing-kyc-detail-error")).not.toBeInTheDocument();
+  expect(screen.getByTestId("admin-billing-kyc-detail")).toHaveTextContent("Casey Vet · admin_hold");
+});
+
 // ---------------------------------------------------------------------------
 // The keyboard
+
+test("a hold's answer does not take the keyboard from someone writing elsewhere on the page", async () => {
+  const answer = deferred();
+  accounts[CASEY] = { ...free, resync_enabled: true };
+  await openCasey();
+  await review();
+  api.post.mockReturnValueOnce(answer.promise);
+  await userEvent.click(screen.getByTestId(id("send")));
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Web");
+  await act(async () => { answer.resolve({ data: { ok: true } }); await answer.promise; });
+  await waitFor(() => expect(notice()).toHaveTextContent("Your hold was placed."));
+  expect(screen.getByRole("heading", { name: "Hold on new payments · Casey Vet" })).not.toHaveFocus();
+  expect(await screen.findByTestId("admin-billing-kyc-resync-reason")).toHaveValue("Web");
+});
 
 test("after a hold, Go back and Start over the keyboard is left on the panel", async () => {
   const title = () => screen.getByRole("heading", { name: "Hold on new payments · Casey Vet" });
@@ -497,7 +623,8 @@ test("an answer that arrives while another account is open is kept for its own a
   await review();
   api.post.mockReturnValueOnce(answer.promise);
   await userEvent.click(screen.getByTestId(id("send")));
-  expect(screen.getByTestId(id("send"))).toBeDisabled();
+  expect(screen.getByTestId(id("send"))).toHaveAttribute("aria-disabled", "true");
+  expect(screen.getByTestId(id("send"))).toHaveFocus();
   await userEvent.click(screen.getByTestId("admin-billing-kyc-open-p2"));
   await screen.findByTestId("admin-billing-kyc-detail");
   accounts[CASEY] = heldNow;
