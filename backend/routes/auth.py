@@ -331,8 +331,9 @@ async def user_safe_with_context(db, user: dict) -> dict:
         # lacking free_period this is payment_required alone, and this answer is today's.
         required, read_only = await paywall_gate.payment_required_and_free_period_read_only(db, user)
         safe["payment_required"] = required
-        # Which refusal it is, for the Subscription page's words: the barn they stand in needs a barn plan.
-        safe["barn_plan_required"] = safe["payment_required"] and await paywall_gate.barn_payment_required(db, user)
+        # Which refusal it is, for the Subscription page's words: the barn they stand in needs a barn plan. A barn
+        # read-only after its free period needs one just the same (slice 1b; with the switch off, as today).
+        safe["barn_plan_required"] = (required or read_only) and await paywall_gate.barn_payment_required(db, user)
         if read_only:
             safe["free_period_read_only"] = True
     except Exception:

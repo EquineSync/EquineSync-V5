@@ -21,6 +21,7 @@ tests/test_free_period_gate_paths.py's.
 """
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import timedelta
 
@@ -31,7 +32,7 @@ from test_free_period_gate_paths import (BARN, END, READ_ONLY_WORDS, SECOND, _ba
                                          _commanded_read_only, _give, _office, _past_the_gate, _pin, _read_only,
                                          _written_read_only)
 from test_paywall_gate import PRODUCT, _paid, _signup
-from test_paywall_gate_roles import READ_WITHOUT_THE_FACILITY_GATE, _joins, _let_in, _switch
+from test_paywall_gate_roles import READ_WITHOUT_THE_FACILITY_GATE, _joins, _let_in, _refused, _switch
 
 NOT_COVERED = "Not covered by the payment gate: nothing changes when this free period ends."
 
@@ -168,7 +169,9 @@ def test_the_drafts_the_gate_keeps_open_are_not_narrowed_more_than_when_locked(
                                                     "record_id": None, "source_version": "everyday-editor:v1"}),
              ("POST", "/api/recovery-drafts/open", {"adapter": "billing_age_confirmation", "subject_id": user["id"],
                                                     "record_id": None, "source_version": policy}),
-             ("PUT", f"/api/recovery-drafts/{seeded['care_editor_access_sharing']}", {}),
+             # A save the body check accepts, so it reaches the handler's narrowing (third independent review).
+             ("PUT", f"/api/recovery-drafts/{seeded['care_editor_access_sharing']}",
+              {"expected_revision": 0, "write_id": "write_probe_1", "nonce_b64": "A" * 16, "ciphertext_b64": "A" * 24}),
              ("DELETE", f"/api/recovery-drafts/{seeded['billing_age_confirmation']}?expected_revision=7", None)]
     read_only = [client.request(m, p, json=b, headers=headers) for m, p, b in calls]
     monkeypatch.delenv("FINANCE_FEATURES")
@@ -203,6 +206,84 @@ def test_a_handler_reuses_the_gates_answer_in_the_same_request(client, isolated_
     assert len(reads) == 1, reads
 
 
+def _gate_and_its_answer(monkeypatch, refused_when):
+    """The facility gate itself (core/tenancy), over a database with no barns, with core.paywall_gate.refusal
+    answering ``refused_when(user)``: what a handler's read_only_refusal then reuses or reads (third independent
+    review: the gate's answer must be the right person's, in the right barn, in this request)."""
+    from core import tenancy
+
+    class _Barns:
+        async def find_one(self, *_a, **_k):
+            return None
+
+    class _Db:
+        barns = _Barns()
+
+    async def refusal(_db, user):
+        return refused_when(user)
+    monkeypatch.setattr(gate, "refusal", refusal)
+    monkeypatch.setenv("FINANCE_FEATURES", "free_period")
+    return tenancy, tenancy.make_require_active_facility(_Db(), lambda: None), _Db()
+
+
+def test_the_gates_answer_for_another_barn_is_not_reused_for_this_one(monkeypatch):
+    """The gate is also called directly for the same person switched into another barn (core/owner_document_contexts):
+    that call's answer must not answer for the barn the handler is in."""
+    tenancy, facility_gate, db = _gate_and_its_answer(
+        monkeypatch, lambda user: gate.FREE_PERIOD_READ_ONLY if user.get("barn_id") == "lapsed_barn" else None)
+    person = {"id": "u1", "role": "barn_manager", "barn_id": "paid_barn"}
+
+    async def one_request():
+        await facility_gate(user=person, request=None)
+        await facility_gate(user={**person, "barn_id": "lapsed_barn"}, request=None)
+        return await tenancy.read_only_refusal(db, person)
+    assert asyncio.run(one_request()) is None
+
+
+def test_the_gates_answer_is_not_carried_into_the_next_request_in_the_same_task(monkeypatch):
+    """Two requests in one task (as an in-process transport runs them): the second, a platform admin in session, is let
+    past before the payment gate is read, and must not reuse the first's answer."""
+    from privileged_session_support import proven_verdict
+    tenancy, facility_gate, db = _gate_and_its_answer(
+        monkeypatch, lambda user: None if user.get("_privileged_session") else gate.FREE_PERIOD_READ_ONLY)
+    person = {"id": "u1", "role": "barn_manager", "barn_id": "lapsed_barn", "platform_role": "super_admin"}
+    in_session = {**person, "_privileged_session": proven_verdict()}
+
+    async def two_requests():
+        await facility_gate(user=person, request=None)        # the first: read-only, answer kept
+        await facility_gate(user=in_session, request=None)    # the second: let past before the gate reads
+        return await tenancy.read_only_refusal(db, in_session)
+    assert asyncio.run(two_requests()) is None
+
+
+@pytest.mark.parametrize("paid_once,covered", [(True, False), (False, True)], ids=["paid_once", "never_paid"])
+def test_a_workspace_that_once_paid_is_not_covered_and_nothing_changes_at_the_end(
+        client, isolated_app_database, monkeypatch, paid_once, covered):
+    """has_paid and barn_payment_required both stop at workspace_has_paid, so a workspace money was once collected for
+    (and kept) is let in after its free period ends: the admin is told nothing changes. One whose only plan row is the
+    free period is covered, and is read-only after the end."""
+    from core.billing_workspace import personal_workspace_id
+    db = isolated_app_database
+    clock = _pin(monkeypatch)
+    _switch(monkeypatch)
+    user, headers = _signup(client, role="trainer", tier="trainer_no_lesson")
+    workspace = personal_workspace_id(user)
+    if paid_once:
+        db.payments.insert_one({"id": uuid.uuid4().hex, "barn_id": workspace, "status": "succeeded",
+                                "amount_cents": 2900, "subscription_id": "sub_paid_once"})
+    given = _give(client, plan_tier_code="trainer_no_lesson", user_id=user["id"])
+    assert db.subscriptions.count_documents({"barn_id": workspace}) == 1        # the free period's row alone
+    assert (given["payment_gate_covers"], given["payment_gate_note"]) == (covered, None if covered else NOT_COVERED)
+    clock.at = END + SECOND
+    if covered:
+        assert _read_only(client, headers)
+        return
+    me = client.get("/api/auth/me", headers=headers).json()
+    assert (me["payment_required"], me.get("free_period_read_only")) == (False, None)
+    wrote = client.post("/api/horses", json={"name": "Hay"}, headers=headers)
+    assert wrote.status_code not in (402, 403), wrote.text
+
+
 def test_the_refusal_code_reaches_a_browser_on_the_apps_origin(client, isolated_app_database, monkeypatch):
     """The app and the API are on different origins; a browser hides a response header the API does not expose."""
     _, headers, _ = _lapsed_trainer(client, monkeypatch)
@@ -221,9 +302,13 @@ def test_management_of_a_barn_whose_free_period_lapsed_is_read_only_and_its_staf
     groom = _joins(db, barn_id, "groom")
     _give(client, plan_tier_code="starter_barn", barn_id=barn_id)
     clock.at = END + SECOND
-    assert _read_only(client, headers) and _read_only(client, manager)
+    # The barn's management is told the barn needs its own barn plan (barn_plan_required), as it is when locked.
+    assert _read_only(client, headers, barn_plan=True) and _read_only(client, manager, barn_plan=True)
     assert _let_in(client, groom)
     assert "free_period_read_only" not in client.get("/api/auth/me", headers=groom).json()
+    # With the switch off, today's answers: locked, and the barn-plan note as before.
+    monkeypatch.delenv("FINANCE_FEATURES")
+    assert _refused(client, headers) and _refused(client, manager)
 
 
 # --- the way out ------------------------------------------------------------------------------------------------------

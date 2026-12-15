@@ -149,7 +149,7 @@ def _commanded_read_only(response):
     return True
 
 
-def _read_only(client, headers):
+def _read_only(client, headers, barn_plan=False):
     """Reads pass at both of the gate's places in core.tenancy (a router behind the facility gate; a read on a router
     mounted without it). A write is refused at each place on its own: a POST on the facility-gated router, and buying
     a trainer package, on a router behind the paid-owner gate alone (test_paywall_read_gate.WRITES); and the horses
@@ -163,7 +163,7 @@ def _read_only(client, headers):
     _written_read_only(client.post("/api/horses", json={"name": "Hay"}, headers=headers))
     me = client.get("/api/auth/me", headers=headers).json()
     told = (me["payment_required"], me["barn_plan_required"], me.get("free_period_read_only"))
-    assert told == (False, False, True), ("/auth/me: required, barn plan required, read-only", told)
+    assert told == (False, barn_plan, True), ("/auth/me: required, barn plan required, read-only", told)
     return True
 
 
@@ -259,9 +259,9 @@ def test_a_barn_owner_creates_their_barn_during_a_free_period_and_it_keeps_its_e
     clock.at = END - SECOND
     assert _let_in(client, headers) and _let_in(client, manager)
     clock.at = END
-    assert _read_only(client, headers) and _read_only(client, manager)
+    assert _read_only(client, headers, barn_plan=True) and _read_only(client, manager, barn_plan=True)
     clock.at = END + SECOND
-    assert _read_only(client, headers) and _read_only(client, manager)
+    assert _read_only(client, headers, barn_plan=True) and _read_only(client, manager, barn_plan=True)
     # Staff and members are not read by the barn rule, before or after.
     assert _let_in(client, _joins(db, barn_id, "groom"))
 
@@ -290,7 +290,7 @@ def test_an_earlier_comp_on_their_own_account_does_not_follow_the_free_period_to
     clock.at = END - SECOND
     assert _let_in(client, headers)
     clock.at = END + SECOND
-    assert _read_only(client, headers)
+    assert _read_only(client, headers, barn_plan=True)
 
 
 # --- a barn made by sign-up, the free period given to the barn ------------------------------------------------------
@@ -328,7 +328,7 @@ def test_a_barn_given_a_free_period_lets_its_management_in_until_its_end(
         assert _let_in(client, headers) and _let_in(client, manager)
         assert _past_the_gate(checkout), checkout.text
     else:
-        assert _read_only(client, headers) and _read_only(client, manager)
+        assert _read_only(client, headers, barn_plan=True) and _read_only(client, manager, barn_plan=True)
         # Which plan the barn may buy is unchanged: its own barn plan, not one of another family.
         assert checkout.status_code == 422 and checkout.json()["detail"] == gate.BARN_CHECKOUT_DETAIL, checkout.text
     # Paying for the barn's own plan is never refused by the gate.
@@ -349,7 +349,7 @@ def test_a_free_period_ended_early_leaves_the_barn_read_only_at_once(client, iso
                              {"reason": "The pilot finished early, back to free"})
     assert status == 200, answer
     assert db.barns.find_one({"id": barn_id})["last_inactive_subscription_id"] == given["id"]
-    assert _read_only(client, headers)
+    assert _read_only(client, headers, barn_plan=True)
 
 
 def test_a_free_period_extended_after_its_end_lets_them_in_again(client, isolated_app_database, monkeypatch):
@@ -358,7 +358,7 @@ def test_a_free_period_extended_after_its_end_lets_them_in_again(client, isolate
     _, headers, barn_id = _barn_that_never_paid(client, db, monkeypatch)
     given = _give(client, plan_tier_code="starter_barn", barn_id=barn_id)
     clock.at = END + timedelta(days=3)
-    assert _read_only(client, headers)
+    assert _read_only(client, headers, barn_plan=True)
     status, answer = _office(client, "POST", f"/api/admin/billing/free-periods/{given['id']}/end-date",
                              {"ends_at": "2027-06-01T00:00:00Z", "reason": "Reopened for the pilot's second phase"})
     assert status == 200 and answer["change"] == "reopen", answer

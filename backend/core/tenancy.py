@@ -23,8 +23,11 @@ from contextvars import ContextVar
 from typing import Any, Dict, Optional
 
 # Free period slice 1b: the payment gate's answer for the request the facility gate is judging
-# (core.paywall_gate.refusal), so a handler that narrows what the gate lets through reuses it (read_only_refusal)
-# instead of reading it again. Each request runs in its own context, so this is never another request's answer.
+# (core.paywall_gate.refusal), kept as (user id, barn id, answer), so a handler that narrows what the gate lets through
+# reuses it (read_only_refusal) instead of reading it again, and only for the same person in the same barn: the gate is
+# also called directly for the same person switched into another barn (core/owner_document_contexts). The gate clears
+# it first, before anything else, so an answer kept for an earlier request run in the same task (an in-process
+# transport runs successive requests in one task; a server runs each in its own) is never reused.
 _UNREAD = object()
 _GATE_REFUSAL: ContextVar = ContextVar("paywall_gate_refusal", default=_UNREAD)
 
@@ -122,6 +125,7 @@ def make_require_active_facility(db, get_current_user):
     from core.permissions import PLATFORM_ROLES, platform_role as _platform_role
 
     async def _require_active_facility(user=Depends(get_current_user), request: Request = None):
+        _GATE_REFUSAL.set(_UNREAD)   # slice 1b: nothing kept from an earlier call is reused (read_only_refusal)
         # Codex round-1 fix: bypass only for KNOWN platform_role
         # values. `platform_role()` lowercases + strips; we check
         # the result against the canonical PLATFORM_ROLES set so an
@@ -145,7 +149,7 @@ def make_require_active_facility(db, get_current_user):
         # a free period that ended unpaid, it is read-only instead: reads pass (_free_period_read_only_passes), a
         # write gets 403 with the free period's words.
         refused = await paywall_gate.refusal(db, user)
-        _GATE_REFUSAL.set(refused)
+        _GATE_REFUSAL.set((user.get("id"), user.get("barn_id"), refused))
         if (refused and not (request is not None and _route_key(request) in BILL_PAYMENT_ROUTES)
                 and not await _sharing_draft_call(db, user, request)):
             if refused != paywall_gate.FREE_PERIOD_READ_ONLY:
@@ -278,8 +282,10 @@ async def read_only_refusal(db, user: Dict[str, Any], *, free_period: bool = Tru
     from core import paywall_gate
     if free_period:
         known = _GATE_REFUSAL.get()
-        lapsed = (await paywall_gate.free_period_read_only(db, user) if known is _UNREAD
-                  else known == paywall_gate.FREE_PERIOD_READ_ONLY)
+        if known is not _UNREAD and known[:2] == (user.get("id"), user.get("barn_id")):
+            lapsed = known[2] == paywall_gate.FREE_PERIOD_READ_ONLY
+        else:
+            lapsed = await paywall_gate.free_period_read_only(db, user)
         if lapsed:
             return paywall_gate.free_period_read_only_refusal()
     from fastapi import HTTPException
@@ -357,6 +363,7 @@ _OPEN_TO_UNPAID = SHARING_ROUTES | BILL_PAYMENT_ROUTES
 # billing age confirmation on My bills, which saves its draft before it confirms (components/BillingAgeConfirmation).
 BILLING_AGE_ADAPTER = "billing_age_confirmation"
 _OPEN_DRAFT_ADAPTERS = frozenset({SHARING_ADAPTER, BILLING_AGE_ADAPTER})
+OPEN_DRAFT_ADAPTERS = _OPEN_DRAFT_ADAPTERS   # for the drafts' handler (routes/input_recovery, free period slice 1b)
 _SHARING_DRAFT_OPEN = ("POST", "/api/recovery-drafts/open")
 _SHARING_DRAFT_CALLS = frozenset({
     ("GET", "/api/recovery-drafts/{draft_id}"),
@@ -474,7 +481,9 @@ def make_require_paid_owner_optional_auth(db, security):
     It changes no one but the accounts core.paywall_gate.applies_to covers (a self-serve horse owner on a paid owner
     plan in their own workspace; a self-serve barn owner or trainer likewise while PAYWALL_GATE_ROLES names the
     role) whose workspace has no paid plan in force and was never paid for: those get 402
-    ``payment_required``, and the app sends them to billing. A paid-once owner in dunning still reads (has_paid's
+    ``payment_required``, and the app sends them to billing; with FINANCE_FEATURES=free_period, one whose last plan was
+    a free period that ended unpaid is read-only instead (core.paywall_gate.refusal): its reads pass and a write gets
+    403 with the free period's words and code. A paid-once owner in dunning still reads (has_paid's
     carve-out), and PAYWALL_GATE_DISABLED=1 opens everything. Optional auth, like the facility variant above: no token,
     or one that does not decode, passes through so the route's own get_current_user answers, and anonymous routes (a
     webhook) are untouched.
@@ -492,7 +501,9 @@ def make_require_paid_owner_optional_auth(db, security):
     Cost: every request on these routers whose bearer token decodes, other than the sharing and bill-payment routes, pays one users read
     here (plus a membership check when ``X-Active-Barn`` names another barn), on top of the route's own
     get_current_user. applies_to and barn_rule_may_apply are pure, so only an account one of them fits goes on to
-    the reads (has_paid's; for the barn rule, the barn and, for a barn made by sign-up, what follows).
+    the reads (has_paid's; for the barn rule, the barn and, for a barn made by sign-up, what follows). With
+    FINANCE_FEATURES=free_period, an account so refused pays at most two more (the barn's last plan and its row, read
+    once with what has_paid read).
     """
     from fastapi import Depends, HTTPException
     import jwt as _jwt
