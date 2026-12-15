@@ -3,9 +3,15 @@
 Every account comes to exist the way the app makes one:
 
 - the first barn's owner signs up on the public sign-up route and creates the
-  barn; the second barn's manager does the same for the second barn. One
-  function, ``barn_and_owner``, hands back each barn and its owner's session,
-  and nothing after it depends on how the barn came to exist;
+  barn; the second barn's manager does the same for the second barn (the
+  barn makers). One function, ``barn_and_owner``, hands back each barn and its
+  owner's session, and nothing after it depends on how the barn came to exist.
+  Both barns are made before anything else is written. Where the target asks
+  for payment before access, a barn's creation is refused until its maker's
+  account has a plan, which the seed never gives: the run then stops once both
+  have been tried, having written nothing else, and says which barn makers
+  wait (``WaitingForPlans``). A refresh keeps each barn maker's account and
+  barn (``kept``), so the next run signs them in and carries on;
 - everyone else who signs in is invited by the first barn's creator and
   accepts the invitation with the link from the letter the app would have
   mailed (the letter is held in memory, never sent);
@@ -21,8 +27,8 @@ from typing import Any, Mapping, Optional, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from scripts.sample_barn import cast as casting
-from scripts.sample_barn import sends
-from scripts.sample_barn.driver import StepFailed
+from scripts.sample_barn import kept, sends
+from scripts.sample_barn.driver import StepFailed, refused_with
 
 NAME = "people"
 ROWS = (1,)
@@ -40,6 +46,32 @@ SECOND_FACILITY_ROLE = "manager"
 FACILITY_TYPE = "boarding"
 #: How a guardian is related to the child they stand for (routes/student_guardians).
 GUARDIAN_RELATIONSHIP = "guardian"
+#: The one refusal of a barn's creation that is a clean stop: the target asks for payment before access
+#: (``core/paywall_gate``). Any other answer but 201 fails the run.
+PAYMENT_REQUIRED = (402, "payment_required")
+#: The app's answer to a sign-in with an address and a password it does not hold together.
+SIGN_IN_REFUSED = 401
+#: The barn makers: the slot each barn is recorded under, and how its maker arrives, in the order they are made.
+MAKERS = (("first", casting.CREATES_FIRST_BARN), ("second", casting.CREATES_SECOND_BARN))
+
+
+class WaitingForPlans(RuntimeError):
+    """The target asks for payment before access, and each barn maker in ``waiting`` (slot and the cast's role, in
+    the order the barns are made; never a key, which can be a name) has an account and no barn: the barn can be
+    made once a platform administrator gives the account a plan. Nothing but the barn step was written."""
+
+    def __init__(self, waiting) -> None:
+        self.waiting = list(waiting)
+        super().__init__(f"{len(self.waiting)} barn makers wait for a plan")
+
+
+class NotKept(RuntimeError):
+    """The account or barn a refresh kept for a barn maker is not the one the cast's barn maker signs in to. Says
+    which slot and what differs, never a value."""
+
+    def __init__(self, slot: str, what: str) -> None:
+        self.slot = slot
+        super().__init__(f"the {slot} barn's maker: {what}")
 
 
 def _token_in(link: Optional[str]) -> Optional[str]:
@@ -98,31 +130,67 @@ def sign_up(run, person, barn_name: str, address: str, facility_role: str) -> No
                  "have unconfirmed addresses.")
 
 
-def open_barn(run, person, barn_name: str) -> Tuple[str, Any]:
-    """``person``, who has signed up, creates ``barn_name``. Returns the barn's id and the person's session in
-    it. Creating the barn is the first thing the account does: where the target asks for payment before
-    access it is the step the app refuses, so a run that stops names it."""
-    session = run.driver.sign_in(person.key, person.email, run.password(person.key))
-    barn = session.post("/barn-access/create", {"name": barn_name, "facility_type": FACILITY_TYPE,
-                                                "timezone": run.cast.time_zone})
-    # The new session carries the barn.
-    return barn["barn"]["id"], run.driver.sign_in(person.key, person.email, run.password(person.key))
+def _signed_in(run, person):
+    return run.driver.sign_in(person.key, person.email, run.password(person.key))
 
 
-def barn_and_owner(run, person, barn_name: str, address: str, facility_role: str) -> Tuple[str, Any]:
-    """A barn, and its owner signed in to it: the barn's id and the owner's session.
+def open_barn(run, session, barn_name: str) -> Optional[str]:
+    """The signed-in barn maker creates ``barn_name``. Returns the barn's id, or None where the target asks for
+    payment before access (``PAYMENT_REQUIRED``). Creating the barn is the first thing the account does in it;
+    any other refusal stops the run and names the step and the answer."""
+    path = "/barn-access/create"
+    answer = session.request("POST", path, expect=(), json={
+        "name": barn_name, "facility_type": FACILITY_TYPE, "timezone": run.cast.time_zone})
+    if answer.status_code == 201:
+        return answer.json()["barn"]["id"]
+    if refused_with(answer, *PAYMENT_REQUIRED):
+        return None
+    raise run.driver.refusal("POST", path, answer)
 
-    This is the one place that says how a barn comes to exist. Today the person signs up on the public route
-    and creates the barn, which is the only way the app's own routes make one without a payment, a comp or a
-    platform administrator. Nothing after this function depends on that: ``build`` and every later pack use
+
+def barn_and_owner(run, slot: str, person, barn_name: str, address: str,
+                   facility_role: str) -> Tuple[Optional[str], Any]:
+    """A barn, and its owner signed in to it: the barn's id and the owner's session; or None for both where the
+    target asks for payment before the barn can be made.
+
+    This is the one place that says how a barn comes to exist. The person signs up on the public route and creates
+    the barn, which is the only way the app's own routes make one without the seed paying, giving a plan or acting
+    as a platform administrator. The seed records the account as the ``slot`` barn's maker (``kept``) and, once it
+    is made, the barn. Where a refresh kept that account the person signs in instead of signing up, and where it
+    kept the barn too, the person signs in to it and it is not made again. Where the target asks for payment before
+    access, the creation is refused until the account has a plan: the account stays recorded, and the next run tries
+    again. Nothing after this function depends on how the barn came to exist: ``build`` and every later pack use
     only the id and the session handed back."""
-    sign_up(run, person, barn_name, address, facility_role)
-    return open_barn(run, person, barn_name)
+    maker = kept.makers(run.database).get(slot)
+    if maker is None:
+        sign_up(run, person, barn_name, address, facility_role)
+        session = _signed_in(run, person)
+        kept.record_account(run.database, slot, session.user_id)
+    else:
+        try:
+            session = _signed_in(run, person)
+        except StepFailed as refused:
+            if refused.status != SIGN_IN_REFUSED:
+                raise
+            raise NotKept(slot, "the cast's barn maker cannot sign in to the account a refresh kept (the app "
+                                f"answered {SIGN_IN_REFUSED})") from None
+        if session.user_id != maker.user_id:
+            raise NotKept(slot, "the cast's barn maker signs in to another account than the one a refresh kept")
+        if maker.barn_id:
+            if session.get("/auth/me").get("barn_id") != maker.barn_id:
+                raise NotKept(slot, "the kept account's own account does not name the barn a refresh kept")
+            return maker.barn_id, session
+    barn_id = open_barn(run, session, barn_name)
+    if barn_id is None:
+        return None, None
+    kept.record_barn(run.database, slot, barn_id)
+    # The new session carries the barn.
+    return barn_id, _signed_in(run, person)
 
 
-def _barn(run, slot: str, person, barn_name: str, address: str, facility_role: str):
-    """Take a barn and its owner's session from ``barn_and_owner`` and record them for the packs."""
-    barn_id, session = barn_and_owner(run, person, barn_name, address, facility_role)
+def _barn(run, slot: str, person, barn_id: str, session):
+    """Record a barn and its owner's session, from ``barn_and_owner``, for the packs, and turn the owner's notices
+    to in-app only."""
     run.driver.hold(person.key, session)
     run.made["barns"][slot] = barn_id
     run.made["people"][person.key] = session.user_id
@@ -194,8 +262,19 @@ def build(run) -> None:
     for slot in ("barns", "people", "owner_records", "students"):
         run.made.setdefault(slot, {})
 
+    # The barn step: both barns, before anything else is written.
+    barns = {"first": (cast.barn_name, cast.address, FACILITY_ROLE),
+             "second": (cast.second_barn_name, cast.second_address, SECOND_FACILITY_ROLE)}
+    makers = [(slot, cast.arriving(arrives)[0]) for slot, arrives in MAKERS]
+    handed = [(slot, person, *barn_and_owner(run, slot, person, *barns[slot])) for slot, person in makers]
+    waiting = [(slot, person.role) for slot, person, barn_id, _ in handed if barn_id is None]
+    if waiting:
+        raise WaitingForPlans(waiting)
+    for slot, person, barn_id, session in handed:
+        _barn(run, slot, person, barn_id, session)
+
     creator = cast.arriving(casting.CREATES_FIRST_BARN)[0]
-    lead = _barn(run, "first", creator, cast.barn_name, cast.address, FACILITY_ROLE)
+    lead = run.driver.as_(creator.key)
     run.made["lead"] = creator.key
 
     for person in cast.arriving(casting.INVITED):
@@ -209,6 +288,3 @@ def build(run) -> None:
         _owner_record(run, keeper, person)
     for person in cast.arriving(casting.GUARDED_RIDER):
         _guarded_rider(run, keeper, person)
-
-    second = cast.arriving(casting.CREATES_SECOND_BARN)[0]
-    _barn(run, "second", second, cast.second_barn_name, cast.second_address, SECOND_FACILITY_ROLE)

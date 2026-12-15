@@ -1,4 +1,4 @@
-"""FF-42-R001 H1 (APG-01 P01-H, design note #1673): the 25 read and double-gate
+"""FF-42-R001 H1 (APG-01 P01-H, design note #1673): the 27 read and double-gate
 rows decided by `core/platform_authority.py`, behind
 ``IDENTITY_FEATURES=platform_role_matrix``.
 
@@ -48,6 +48,8 @@ AUDITOR_READS = (
     "GET /api/admin/billing/kyc/accounts", "GET /api/admin/billing/kyc/accounts/{kind}/{account_id}",
     "GET /api/admin/billing/barn-platform-fee", "GET /api/admin/billing/barn-platform-fee/revenue",
     "GET /api/admin/billing/barns/{barn_id}/platform-fee", "GET /api/admin/billing/operations/{operation_id}",
+    # A free period's reads (FINANCE_FEATURES=free_period): born on the matrix, as the reads beside them.
+    "GET /api/admin/billing/free-periods", "GET /api/admin/billing/free-periods/{subscription_id}",
 )
 DOUBLE_GATE = (
     "GET /api/admin/billing/overview", "GET /api/admin/billing/subscriptions",
@@ -80,9 +82,9 @@ def _today(row) -> Dict[str, Any]:
 
 # ---------------------------------------------------------------- the switch
 
-def test_h1_enforces_exactly_its_25_rows():
+def test_h1_enforces_exactly_its_27_rows():
     pa = _pa()
-    assert len(H1) == 25 and len(set(H1)) == 25
+    assert len(H1) == 27 and len(set(H1)) == 27
     assert set(pa.H1) == set(H1) and set(H1) <= set(pa.ENFORCED)  # H3's test holds ENFORCED to H1, H2 and H3 together
     assert set(H1) <= set(pa.AUTHORITY)
     # ... and they are the companion document's first three change groups, route for route.
@@ -218,6 +220,7 @@ def _client(monkeypatch, who: _Who, seen: Dict[str, list]) -> TestClient:
     monkeypatch.setattr(_RichCursor, "skip", skip, raising=False)
     monkeypatch.setattr(subscription_emails, "run_subscription_email_pass", no_pass)
     monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
+    monkeypatch.setenv("FINANCE_FEATURES", "free_period")  # a free period's reads exist only while it is on
     db = _RichDB()
     app = FastAPI()
     for router in (portal_router(db=db, get_current_user=get_current_user),

@@ -10,6 +10,7 @@ import { RecoveryStatus } from "../context/InputRecoveryContext";
 import useParticipantReply from "../hooks/useParticipantReply";
 import { CorrectionLineage } from "../components/MessageCorrection";
 import OwnerConversationStart from "../components/OwnerConversationStart";
+import MarkAllRead from "../components/MarkAllRead";
 import { OPENS_NOTE } from "../lib/messageOpens";
 import { conversationHref, conversationTarget, currentConversation, currentInbox, inboxError, messageTime, replyDrafts } from "../lib/participantInbox";
 
@@ -28,6 +29,7 @@ function InboxWorkspace({ user, barn, view }) {
   // FF-28-R001 Unread: an open recorded after this page has gone reads nothing (closing a conversation is not leaving).
   const shown = useRef(true);
   useEffect(() => { shown.current = true; return () => { shown.current = false; }; }, []);
+  const listHeading = useRef(null);
   const load = useCallback(async (cursor = null) => {
     const epoch = ++listEpoch.current;
     setList(old => ({ ...old, state: "loading", items: cursor ? old.items : [], error: "" }));
@@ -35,7 +37,9 @@ function InboxWorkspace({ user, barn, view }) {
       const { data } = await api.get("/messages/inbox", { ...request, params: { limit: 25, ...(view ? { view } : {}), ...(cursor ? { cursor } : {}) } });
       const result = currentInbox(data, barn);
       if (epoch !== listEpoch.current) return;
-      setList(old => ({ ...result, items: cursor ? [...new Map([...old.items, ...result.items].map(item => [item.conversation_id, item])).values()] : result.items, error: "" }));
+      // FF-28-R001 Unread: Mark all as read keeps the first page's read time, the list as first read.
+      setList(old => ({ ...result, items: cursor ? [...new Map([...old.items, ...result.items].map(item => [item.conversation_id, item])).values()] : result.items, error: "",
+        unread_as_of: cursor ? old.unread_as_of : result.unread_as_of }));
     } catch (e) {
       if (epoch !== listEpoch.current) return;
       // FF-28-R001 Unread: a 404 for Unread means it isn't offered now (a switch went off), not that access was lost.
@@ -61,7 +65,11 @@ function InboxWorkspace({ user, barn, view }) {
     {target.invalid ? <Card><p role="alert">This conversation link is unavailable. Return to Messages to choose a current conversation.</p><Link className="btn-secondary inline-flex min-h-11 items-center" to={view === "unread" ? "/messaging/unread" : "/messaging"}>Return to Messages</Link></Card> : <div className="grid gap-6 lg:grid-cols-[minmax(220px,1fr)_minmax(0,2fr)]">
       <Card className={target.root ? "hidden lg:block" : ""}>
         {user?.role === "horse_owner" && <OwnerConversationStart request={request} onStarted={() => load()} />}
-        <h2 className="font-display text-2xl">Conversations</h2>
+        <h2 ref={listHeading} tabIndex={-1} className="font-display text-2xl focus:outline-none">Conversations</h2>
+        {/* FF-28-R001 Unread, section 2 of #1701 comment 7667143793: offered while the list shows something, or has older
+            conversations still to check. */}
+        {view === "unread" && <MarkAllRead request={request} show={list.items.length > 0 || (list.state === "partial_page" && Boolean(list.next_cursor))}
+          asOf={list.unread_as_of} onMarked={() => load()} focusAfter={listHeading} settled={!["loading", "error"].includes(list.state)} />}
         {list.state === "loading" && <p role="status">Loading Messages…</p>}
         {/* FF-28-R001 Unread: on the page before any answer, so a 404 is announced; no Retry, which can't change it. */}
         {view === "unread" && <p role="status" className="empty:hidden">{list.state === "unavailable" ? "Unread messages aren't available now. Open All messages from the menu." : ""}</p>}

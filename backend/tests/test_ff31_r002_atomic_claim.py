@@ -2165,8 +2165,8 @@ def test_a_send_s_error_events_carry_no_frame_variables():
     """With Sentry on, an error log attaches the current stack with its frames' variables (``attach_stacktrace``), and
     the request's JSON body (it runs in the request's scope). In a send they hold the message (subject, body,
     recipients), the sender and the database error, whose text can name a host: frames in core.provider_messaging and
-    core.communication_commands lose their variables, and those modules' events their request body. Other frames and
-    other loggers' events keep theirs."""
+    core.communication_commands lose their variables, and those modules' events their request body. So does every other
+    frame and logger since the rule covers every route (test_sentry_no_record_content.py)."""
     from core import monitoring
     held = {"doc": {"body": "Bring Comet in"}, "user": {"email": "r2a_admin@example.test"},
             "exc": "OperationFailure('Transaction numbers are only allowed on private-host-17:27017')"}
@@ -2179,14 +2179,14 @@ def test_a_send_s_error_events_carry_no_frame_variables():
                  {"module": "core.provider_messaging", "vars": dict(held)}]}}]}}
     out = monitoring._before_send(event, {})
     frames = out["threads"]["values"][0]["stacktrace"]["frames"]
-    assert [f["module"] for f in frames if "vars" in f] == ["asyncio.events"], frames
+    assert [f["module"] for f in frames if "vars" in f] == [], frames
     assert "Bring Comet in" not in repr(out) and "private-host-17" not in repr(out)
     assert "r2a_admin@example.test" not in repr(out) and out["request"]["data"] == "[Filtered]"
     for logger in ("core.communication_commands", "core.other"):
         other = {"level": "error", "logger": logger,
                  "request": {"url": "https://api.example/api/messages", "data": {"body": "Bring Comet in"}}}
         kept = monitoring._before_send(other, {})["request"]["data"]
-        assert kept == ("[Filtered]" if logger.startswith("core.communication") else {"body": "Bring Comet in"}), logger
+        assert kept == "[Filtered]", logger
 
 
 def test_a_request_cancelled_as_its_not_sent_decline_fails_is_still_cancelled(monkeypatch):

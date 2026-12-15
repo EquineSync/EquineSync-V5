@@ -23,6 +23,14 @@ from test_community_help import _capture_audit  # noqa: F401
 from test_retention_job import (  # noqa: F401 -- the storage fixture and the shared world
     NOW, PLATFORM, SUPER, _ago, _client, _pending, _run, _seeded, storage,
 )
+from audit_test_support import fake_audit_store
+
+
+@pytest.fixture(autouse=True)
+def _acknowledging_audit_store(monkeypatch):
+    """D-08a (G1c): the retention runs and legal-holds lists are fail-closed reads; their access row must be acknowledged before the answer leaves, so the fake
+    app gets an in-memory acknowledging audit store. The read is refused with 503 otherwise."""
+    return fake_audit_store(monkeypatch)
 
 SWITCH = "retention_hold_trace"
 UNTRACED = {"rider_health_consent_events"}   # rider health read by a traced pass
@@ -334,8 +342,9 @@ TRACED_COLLECTIONS = frozenset({
     "arena_schedule_blocks", "audit_log", "automation_suggestions", "billing_actions", "digital_forms",
     "document_scan_jobs", "emergency_contacts", "emergency_workflows", "equipment_items", "expenses", "farrier_history",
     "financial_import_observations", "group_messages", "health_documents", "health_reminders", "horse_documents",
-    "injury_lameness_cases", "integration_connections", "lease_agreement_copies", "medication_administration_logs",
-    "message_attachments", "offline_sync_queue", "owner_media_updates", "owner_updates", "pasture_schedules",
+    "injury_lameness_cases", "integration_connections", "lease_agreement_copies", "media_attachments",
+    "medication_administration_logs", "message_attachments", "offline_sync_queue", "owner_media_updates",
+    "owner_updates", "pasture_schedules",
     "payment_profiles", "provider_billing_actions", "provider_credentials", "provider_documents", "qr_horse_ids",
     "recurring_billing_rules", "ride_gps_tracks", "shift_handoff_reports", "show_entries", "staff_shifts",
     "staff_task_assignments", "stall_assignments", "supply_inventory_items", "time_clock_entries", "training_plans",

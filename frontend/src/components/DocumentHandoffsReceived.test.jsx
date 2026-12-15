@@ -131,7 +131,8 @@ test("a later read that answers takes the out-of-date mark away", async () => {
 // The context is the signed-in person, the barn and the person's role (hooks/useOperationalRecovery). An answer can
 // arrive after the card's context is no longer current in two shapes:
 // - After a change of person, barn or role, lib/api itself replaces whatever came back with an error that has no
-//   response: each such change resets the session identity, and lib/api checks every answer against it.
+//   response: each such change resets the session identity or the active barn, and lib/api checks every answer
+//   against both.
 // - After something lib/api does not check (a recovery seal on the same session, or the card leaving the page), the
 //   server's answer arrives as sent.
 describe("after the context on screen changes", () => {

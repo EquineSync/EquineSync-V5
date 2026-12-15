@@ -14,12 +14,13 @@ import subprocess
 import sys
 import uuid
 from pathlib import Path
+from typing import List
 
 import pytest
 
 from scripts.sample_barn import clock, locks, screens, settings, tags, teardown
 from scripts.sample_barn import run as running
-from scripts.sample_barn.packs import all_packs
+from scripts.sample_barn.packs import all_packs, intake, orders
 
 BACKEND = Path(__file__).resolve().parents[1]
 FIXTURE = BACKEND / "tests" / "fixtures" / "sample_barn_cast.json"
@@ -99,8 +100,8 @@ REFUSED_BY_A_LOCK = {
 
 
 @pytest.mark.parametrize("command", [["seed", "--cast", str(FIXTURE)], ["check", "--cast", str(FIXTURE)],
-                                     ["teardown"], ["teardown", "--dry-run"], ["status"]],
-                         ids=["seed", "check", "teardown", "teardown-dry-run", "status"])
+                                     ["teardown"], ["teardown", "--all"], ["teardown", "--dry-run"], ["status"]],
+                         ids=["seed", "check", "teardown", "teardown-all", "teardown-dry-run", "status"])
 @pytest.mark.parametrize("case", sorted(REFUSED_BY_A_LOCK))
 def test_a_lock_refuses_every_command_before_anything_is_loaded(run_script, mongo_db, command, case):
     changes, reason = REFUSED_BY_A_LOCK[case]
@@ -193,8 +194,10 @@ def test_status_and_teardown_report_counts_only(run_script, mongo_db):
 
 
 def test_status_and_teardown_count_the_rows_a_running_server_stored_for_the_sample_barn(run_script, mongo_db):
-    """Rows with no tag that name a sample barn (``barn_id``) or a sample account (``user_id``): counted by
-    collection by ``status`` and by the removal, never removed, and nothing of theirs but the count is printed."""
+    """Rows with no tag that name a sample barn (``barn_id``) or a sample account (``user_id``). Those in a
+    collection the sweep names (``tasks`` here) go with the barn: ``status`` and the dry run say they would, the
+    removal takes them. The rest are counted by collection and never removed. Nothing of theirs but the count is
+    printed, and a row that names another barn stays."""
     mongo_db.barns.insert_many([{"id": "barn-ours", "sample_barn": True}, {"id": "barn-theirs"}])
     mongo_db.users.insert_many([{"id": "user-ours", "sample_barn": True}, {"id": "user-theirs"}])
     mongo_db.tasks.insert_many([{"id": "task-a", "barn_id": "barn-ours", "title": "text-that-is-never-printed"},
@@ -202,19 +205,26 @@ def test_status_and_teardown_count_the_rows_a_running_server_stored_for_the_samp
                                 {"id": "task-c", "barn_id": "barn-theirs"}])
     mongo_db.user_sessions.insert_many([{"id": "session-a", "user_id": "user-ours"},
                                         {"id": "session-b", "user_id": "user-theirs"}])
+    swept = ("Rows without the tag stored by a running server for the sample barn or one of its accounts, {verb} "
+             "with it: 2 in 1 collections.")
     said = "Rows without the tag that name the sample barn or one of its accounts, stored by a running server and "
-    said += "not removed: 3 in 2 collections."
-    kept = sorted(row["id"] for name in ("tasks", "user_sessions") for row in mongo_db[name].find({}))
+    said += "not removed: 1 in 1 collections."
+    sessions = sorted(row["id"] for row in mongo_db.user_sessions.find({}))
 
-    for command, first_line in ((["status"], "Tagged rows: 2 in 2 collections."),
-                                (["teardown", "--dry-run"], "Would remove 2 rows in 2 collections and 0 files."),
-                                (["teardown"], "Removed 2 rows in 2 collections and 0 files.")):
+    for command, first_line, verb, tasks in (
+            (["status"], "Tagged rows: 2 in 2 collections.", "would be removed", ["task-a", "task-b", "task-c"]),
+            (["teardown", "--dry-run"], "Would remove 2 rows in 2 collections and 0 files.", "would be removed",
+             ["task-a", "task-b", "task-c"]),
+            (["teardown"], "Removed 2 rows in 2 collections and 0 files.", "removed", ["task-c"])):
         code, _, output = run_script(command)
         assert code == 0 and first_line in output and said in output, command
+        assert swept.format(verb=verb) in output, command
         assert "  tasks: 2" in output and "  user_sessions: 1" in output
         for never in ("task-a", "task-b", "session-a", "barn-ours", "user-ours", "text-that-is-never-printed"):
             assert never not in output, command
-        assert sorted(row["id"] for name in ("tasks", "user_sessions") for row in mongo_db[name].find({})) == kept
+        assert sorted(row["id"] for row in mongo_db.tasks.find({})) == tasks, command
+        assert sorted(row["id"] for row in mongo_db.user_sessions.find({})) == sessions, command
+        assert "kept for the next run" not in output and "Rows of a plan or a comp" not in output
 
     assert sorted(row["id"] for row in mongo_db.barns.find({})) == ["barn-theirs"]
     code, _, output = run_script(["status"])
@@ -224,7 +234,8 @@ def test_status_and_teardown_count_the_rows_a_running_server_stored_for_the_samp
 def test_a_seed_that_stops_on_a_file_it_cannot_remove_prints_the_count_of_rows_a_server_stored(run_script, mongo_db):
     """This shell names no file store, so the file of the barn that was there cannot be removed: its row is
     kept and the seed stops before building. The rest of that barn is gone by then, so the stop is the only
-    place that can say how many untagged rows named it. Counts only."""
+    place that can say how many untagged rows named it: those the sweep took with it, and those left. Counts
+    only."""
     from scripts import seed_sample_barn
 
     mongo_db.barns.insert_many([{"id": "barn-ours", "sample_barn": True}, {"id": "barn-theirs"}])
@@ -240,14 +251,18 @@ def test_a_seed_that_stops_on_a_file_it_cannot_remove_prints_the_count_of_rows_a
     assert ("Stopped before building anything: 1 files of the sample barn that was there could not be removed; "
             "their rows were kept.") in output
     assert "The rest of the previous sample barn was removed first: 2 rows." in output
+    assert ("Rows without the tag stored by a running server for the previous sample barn or one of its accounts, "
+            "removed with it: 2 in 1 collections.") in output
     assert ("Rows without the tag that name the previous sample barn or one of its accounts, stored by a running "
-            "server and not removed: 3 in 2 collections.") in output
+            "server and not removed: 1 in 1 collections.") in output
     assert "  tasks: 2" in output and "  user_sessions: 1" in output
     for never in ("task-a", "task-b", "session-a", "barn-ours", "user-ours", "doc-stuck", "sample/",
                   "text-that-is-never-printed", PASSWORD):
         assert never not in output
     assert sorted(row["id"] for row in mongo_db.barns.find({})) == ["barn-theirs"]
-    assert mongo_db.documents.count_documents({"id": "doc-stuck"}) == 1 and mongo_db.tasks.count_documents({}) == 3
+    assert mongo_db.documents.count_documents({"id": "doc-stuck"}) == 1
+    assert [row["id"] for row in mongo_db.tasks.find({})] == ["task-c"]
+    assert mongo_db.user_sessions.count_documents({}) == 1
     assert mongo_db.horses.count_documents({}) == 0, "nothing was built"
 
     code, _, output = run_script(["seed", "--cast", str(FIXTURE)])
@@ -427,33 +442,188 @@ def test_an_error_nobody_expected_is_reported_by_its_kind_and_place_never_its_wo
     assert _nothing_written(mongo_db)
 
 
-def test_on_a_target_that_asks_for_payment_first_the_script_stops_names_the_step_and_its_teardown_leaves_nothing(
+def _makers(sheet) -> List[str]:
+    """The cast keys of the two barn makers, in the order the barns are made, read from the cast's own rows."""
+    return [row["key"] for role in ("barn_owner", "second_barn_manager") for row in sheet["people"]
+            if row["role"] == role]
+
+
+def test_on_a_target_that_asks_for_payment_first_the_script_stops_at_the_barns_and_names_who_waits(
         run_script, mongo_db):
-    """Payment before access for barn owners (the app's PAYWALL_GATE_ROLES). The barn's creation is refused, the
-    script says which step and with what answer, and the teardown removes the one account the run had made."""
+    """Payment before access for barn owners (the app's gate roles setting). Each barn maker signs up and is
+    refused at the barn's creation with the app's ``payment_required``; the seed stops there, cleanly, and exits
+    ``WAITING``. It names, by slot and the cast's role, the barn makers who wait for a plan (never by key or name:
+    in the fixture a key is a first name), and wrote nothing past the barn step.
+    Run again before any plan exists, it signs the same two accounts in, signs nobody up, and stops the same way.
+    A plain teardown keeps the two accounts for the next run; ``teardown --all`` removes them and leaves nothing."""
+    from scripts import seed_sample_barn
+    from scripts.sample_barn import kept
+
     sheet = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    makers = _makers(sheet)
+    assert len(makers) == 2
     gate = {"PAYWALL_GATE_ROLES": "barn_owner,horse_owner,trainer"}
+    waiting = [f"  the {slot} barn's maker: the cast's {role}"
+               for slot, role in zip(kept.SLOTS, ("barn_owner", "second_barn_manager"))]
 
     code, _, stopped = run_script(["seed", "--cast", str(FIXTURE)], **gate)
-    assert code == 1, stopped[-2000:]
-    assert "Stopped part way: POST /barn-access/create answered 402 (payment_required)." in stopped
-    assert "Every row the seed made so far is tagged; run the teardown, or the seed again." in stopped
-    assert "The app asked for payment before access at that step." in stopped
-    assert "a person who creates a barn" in stopped and "Packs built" not in stopped
-    assert mongo_db.users.count_documents({"sample_barn": True}) == 1 and "barns" not in mongo_db.list_collection_names()
-    assert not [name for name in mongo_db.list_collection_names()
-                if mongo_db[name].count_documents({"sample_barn": {"$ne": True}})], "every row is tagged"
+    assert code == seed_sample_barn.WAITING, stopped[-2000:]
+    assert f"{running.WAITING} These barn makers have an account and no barn, and wait for a plan: 2." in stopped
+    assert [line for line in stopped.splitlines() if line.startswith("  the ")] == waiting
+    assert not {key.lower() for key in makers} & set(re.findall(r"[a-z0-9_]+", stopped.lower()))
+    assert "run the seed again with the same cast and settings" in stopped
+    assert "Packs built: none." in stopped and "Stopped part way" not in stopped and "Gaps:" not in stopped
+    accounts = sorted(row["id"] for row in mongo_db.users.find({"sample_barn": True}))
+    assert len(accounts) == 2
+    assert {maker.slot: maker.barn_id for maker in kept.makers(mongo_db).values()} == {"first": None, "second": None}
+    assert sorted(maker.user_id for maker in kept.makers(mongo_db).values()) == accounts
+    assert "barns" not in mongo_db.list_collection_names()
+    written = sorted(name for name in mongo_db.list_collection_names() if mongo_db[name].count_documents({}))
+    # The barn step's own writes, measured: the sign-ups (accounts, sessions, address-confirmation tokens, the audit
+    # trail) and the seed's record of each barn maker. Nothing a later step writes.
+    assert written == sorted(["audit_log", "auth_tokens", kept.COLLECTION, "refresh_tokens", "users"]), written
+    assert not [name for name in written if mongo_db[name].count_documents({"sample_barn": {"$ne": True}})], (
+        "every row is tagged")
 
-    code, _, removed = run_script(["teardown"], **gate)
+    code, _, again = run_script(["seed", "--cast", str(FIXTURE)], **gate)
+    assert code == seed_sample_barn.WAITING, again[-2000:]
+    assert [line for line in again.splitlines() if line.startswith("  the ")] == waiting
+    assert "The barn makers' accounts and barns, kept for the next run (teardown --all removes them): 4 rows" in again
+    assert sorted(row["id"] for row in mongo_db.users.find({})) == accounts, "signed in, not signed up again"
+
+    code, _, refreshed = run_script(["teardown"], **gate)
+    assert code == 0, refreshed[-2000:]
+    assert "kept for the next run (teardown --all removes them): 4 rows in 2 collections." in refreshed
+    assert sorted(row["id"] for row in mongo_db.users.find({})) == accounts
+
+    code, _, removed = run_script(["teardown", "--all"], **gate)
     assert code == 0, removed[-2000:]
+    assert "kept for the next run" not in removed and "Rows of a plan or a comp" not in removed
     assert not [name for name in mongo_db.list_collection_names() if mongo_db[name].count_documents({})]
 
-    output = stopped + removed
+    output = stopped + again + refreshed + removed
     names = {row["name"] for row in sheet["horses"]} | {sheet["barn"]["name"], sheet["barn"]["second_barn"]}
     for row in sheet["people"]:
         names |= {row[field] for field in ("display_name", "email", "phone") if row.get(field)}
     assert not [name for name in names if name in output]
     assert PASSWORD not in output and "mongodb://" not in output
+
+
+@pytest.mark.parametrize("command", [["seed", "--cast", str(FIXTURE)], ["check", "--cast", str(FIXTURE)],
+                                     ["teardown"], ["teardown", "--all"], ["teardown", "--dry-run"]],
+                         ids=["seed", "check", "teardown", "teardown-all", "teardown-dry-run"])
+@pytest.mark.parametrize("value", ["a-value-that-is-never-printed", ""], ids=["set", "empty"])
+@pytest.mark.parametrize("setting", settings.RETIRED_SETTINGS)
+def test_a_retired_setting_stops_the_script_before_anything_is_loaded_and_names_only_the_setting(
+        run_script, mongo_db, command, value, setting):
+    """A setting an earlier design read and this seed does not: present at all, empty included, every command
+    but ``status`` stops before the app or the database driver is loaded, says it was retired, and never prints
+    its value."""
+    from scripts import seed_sample_barn
+
+    code, loaded, output = run_script(command, **{setting: value})
+    assert code == seed_sample_barn.REFUSED and loaded == []
+    assert f"Stopped before writing anything: {setting} was retired and must not be set" in output
+    assert "teardown --all" in output
+    assert "never-printed" not in output and PASSWORD not in output
+    assert _nothing_written(mongo_db)
+
+
+def test_teardown_all_is_the_only_option_that_removes_the_barn_makers(run_script, mongo_db):
+    """The barn makers' accounts and barns, as the seed records them (``kept``): a plain teardown and its dry run
+    keep them and say so; ``teardown --all --dry-run`` counts them and removes nothing; ``teardown --all``
+    removes them. A row without the tag that names their account stays, and is counted."""
+    from scripts.sample_barn import kept
+
+    mongo_db.users.insert_many([{"id": "user-kept", "sample_barn": True}, {"id": "user-theirs"}])
+    mongo_db.barns.insert_one({"id": "barn-kept", "sample_barn": True})
+    mongo_db.account_memberships.insert_one({"id": "m-kept", "barn_id": "barn-kept", "user_id": "user-kept",
+                                             "sample_barn": True})
+    kept.record_account(mongo_db, "first", "user-kept")
+    kept.record_barn(mongo_db, "first", "barn-kept")
+    mongo_db.horses.insert_one({"id": "horse-ours", "barn_id": "barn-kept", "sample_barn": True})
+    mongo_db.user_sessions.insert_one({"id": "session-kept", "user_id": "user-kept"})
+    keeps = "The barn makers' accounts and barns, {verb} for the next run (teardown --all removes them): 4 rows in "
+    keeps += "4 collections."
+
+    code, _, status = run_script(["status"])
+    assert code == 0 and keeps.format(verb="would be kept") in status
+
+    for command, verb in ((["teardown", "--dry-run"], "would be kept"), (["teardown"], "kept")):
+        code, _, output = run_script(command)
+        assert code == 0 and keeps.format(verb=verb) in output, command
+        assert "  user_sessions: 1" in output
+    assert mongo_db.horses.count_documents({}) == 0
+    assert sorted(name for name in mongo_db.list_collection_names() if mongo_db[name].count_documents(
+        {"sample_barn": True})) == sorted(["account_memberships", "barns", kept.COLLECTION, "users"])
+
+    code, _, output = run_script(["teardown", "--all", "--dry-run"])
+    assert code == 0 and "Would remove 4 rows in 4 collections and 0 files." in output
+    assert "kept for the next run" not in output
+    assert mongo_db.users.count_documents({}) == 2
+
+    code, _, output = run_script(["teardown", "--all"])
+    assert code == 0 and "Removed 4 rows in 4 collections and 0 files." in output
+    assert "kept for the next run" not in output and "  user_sessions: 1" in output
+    assert [row["id"] for row in mongo_db.users.find({})] == ["user-theirs"]
+    assert [row["id"] for row in mongo_db.user_sessions.find({})] == ["session-kept"]
+    assert not [name for name in mongo_db.list_collection_names()
+                if mongo_db[name].count_documents({"sample_barn": True})]
+    for never in ("user-kept", "barn-kept", "session-kept", "horse-ours"):
+        assert never not in output
+
+
+def _made_not_recorded(mongo_db):
+    """A barn maker the seed recorded without a barn, whose account the app moved into the barn it made: the rows
+    a creation leaves when its reply, or the seed's record of it, was lost."""
+    from scripts.sample_barn import kept
+
+    kept.record_account(mongo_db, "first", "user-maker")
+    mongo_db.users.insert_one({"id": "user-maker", "barn_id": "barn-made", "workspace": kept.IN_A_BARN,
+                               "sample_barn": True})
+    mongo_db.barns.insert_one({"id": "barn-made", kept.CREATED_BY: "user-maker", "sample_barn": True})
+    mongo_db.account_memberships.insert_one({"id": "m-made", "barn_id": "barn-made", "user_id": "user-maker",
+                                             "sample_barn": True})
+
+
+def test_the_scripts_teardown_records_and_keeps_a_barn_made_and_not_recorded_and_status_only_counts_it(
+        run_script, mongo_db):
+    from scripts.sample_barn import kept
+
+    _made_not_recorded(mongo_db)
+    keeps = "The barn makers' accounts and barns, {verb} for the next run (teardown --all removes them): 4 rows in "
+    keeps += "4 collections."
+    for command, verb in ((["status"], "would be kept"), (["teardown", "--dry-run"], "would be kept")):
+        code, _, output = run_script(command)
+        assert code == 0 and keeps.format(verb=verb) in output, command
+        assert kept.makers(mongo_db) == {"first": kept.Maker("first", "user-maker", None)}, command
+    code, _, output = run_script(["teardown"])
+    assert code == 0 and keeps.format(verb="kept") in output
+    assert kept.makers(mongo_db) == {"first": kept.Maker("first", "user-maker", "barn-made")}
+    assert "user-maker" not in output and "barn-made" not in output
+
+
+def test_where_the_rows_do_not_agree_which_barn_a_maker_made_status_and_teardown_stop_and_change_nothing(
+        run_script, mongo_db):
+    """Two tagged barns name the maker as their creator: the seed, status, the teardown and its dry run stop, say
+    which slot and what to do, print no value and change nothing. ``teardown --all`` removes as always."""
+    from scripts import seed_sample_barn
+    from scripts.sample_barn import kept
+
+    _made_not_recorded(mongo_db)
+    mongo_db.barns.insert_one({"id": "barn-twice", kept.CREATED_BY: "user-maker", "sample_barn": True})
+    before = teardown.snapshot(mongo_db)
+    said = ("the first barn's maker was recorded without a barn, and more than one barn names the account as its "
+            "creator; barns that name the account as their creator: 2.")
+    for command, stop in ((["seed", "--cast", str(FIXTURE)], "Stopped"), (["status"], "A refresh would stop"),
+                          (["teardown", "--dry-run"], "Stopped"), (["teardown"], "Stopped")):
+        code, _, output = run_script(command)
+        assert code == seed_sample_barn.FAILED, command
+        assert f"{stop} before removing anything: {said}" in output and "teardown --all" in output, command
+        assert not [value for value in ("user-maker", "barn-made", "barn-twice") if value in output], command
+        assert teardown.snapshot(mongo_db) == before, command
+    code, _, output = run_script(["teardown", "--all"])
+    assert code == 0 and teardown.count_tagged(mongo_db) == {}
 
 
 SWITCH = "FACILITY_FEATURES"
@@ -465,6 +635,11 @@ TRAINING_ON = ",".join(sorted({switch.feature for pack in all_packs() for switch
                                if switch.setting == TRAINING_SETTING}))
 TRAINING_PACKS = [pack.NAME for pack in all_packs()
                   if any(switch.setting == TRAINING_SETTING for switch in pack.SWITCHES)]
+#: The office's switches: the vet's order's and the intake's packs, and the read of the people a broadcast would
+#: reach. On in the run with the switch on, off in the other.
+OFFICE = (orders, intake)
+OFFICE_ON = {switch.setting: switch.feature
+             for switch in (*orders.SWITCHES, *intake.SWITCHES, screens.BROADCASTS_SWITCH)}
 STAFF_NOTES_SETTING = "CARE_STAFF_NOTES_ENABLED"   # the app mounts its staff-notes routes where this is on
 STAFF_NOTES = "horse_staff_notes"                  # where the app keeps them (core/care_staff_notes)
 
@@ -490,7 +665,10 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     by ``server.py`` itself as the script's process starts the app: each care quirk is one staff note; and the
     training packs' switches on: the lessons, the group lesson and the show are built. The other run has the
     staff notes off (the quirks are counted, not written, and the run goes on) and the training switches off (the
-    lessons are built; the group lesson and the show are not, and their reads are named as gaps).
+    lessons are built; the group lesson and the show are not, and their reads are named as gaps). The office's
+    switches follow the facility map's: with them on the vet's order and the intake are built and every read of
+    rows 13, 15 and 19 is made; with them off neither pack is built and those reads are named as gaps. The
+    fixture leaves the transfer's horse out (null), so row 20's reads are named, not made, in both runs.
 
     Nothing else writes to this database (no test's app is connected to it and the script starts none of the
     app's background jobs), so the comparison of every collection is exact."""
@@ -509,26 +687,31 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     quirky = [row for row in sheet["horses"] if row.get("care_quirk")]
     assert quirky, "the fixture has horses with a care quirk"
     switches = {SWITCH: switch, STAFF_NOTES_SETTING: "true" if switch else "",
-                TRAINING_SETTING: TRAINING_ON if switch else ""}
+                TRAINING_SETTING: TRAINING_ON if switch else "",
+                **{setting: feature if switch else "" for setting, feature in OFFICE_ON.items()}}
 
     code, _, seeded = run_script(["seed", "--cast", str(FIXTURE)], **switches)
     assert code == 0, seeded[-2000:]
     if switch:
         assert ("Packs built: people, grounds, places, herd, outdoors, quirks, history, today, updates, lessons, "
-                "group, show, sale." in seeded)
+                "group, show, messages, orders, intake, sale, transfer." in seeded)
         assert "Pack not built" not in seeded and "left as gaps by a switch" not in seeded
         assert mongo_db.facility_placements.count_documents({"sample_barn": True}) == len(outdoors)
         assert "Care quirks not recorded" not in seeded
         assert sorted(row["text"] for row in mongo_db[STAFF_NOTES].find({"sample_barn": True})) == sorted(
             row["care_quirk"] for row in quirky)
     else:
-        assert "Packs built: people, grounds, herd, history, today, updates, lessons, sale." in seeded
+        assert ("Packs built: people, grounds, herd, history, today, updates, lessons, messages, sale, transfer."
+                in seeded)
         for pack in ("places", "outdoors"):
             assert f"Pack not built (gap): {pack}: off or missing in this environment: {SWITCH}={LOCATIONS}" in seeded
         assert TRAINING_PACKS == ["group", "show"]
         for pack in TRAINING_PACKS:
             assert f"Pack not built (gap): {pack}: off or missing in this environment: {TRAINING_SETTING}=" in seeded
-        assert "Screen rows left as gaps by a switch: 12." in seeded
+        for pack in OFFICE:
+            assert (f"Pack not built (gap): {pack.NAME}: off or missing in this environment: {pack.SWITCHES[0]}."
+                    in seeded)
+        assert "Screen rows left as gaps by a switch: 12, 13, 19." in seeded
         assert "facility_placements" not in mongo_db.list_collection_names()
         assert f"Pack not built (gap): quirks: off or missing in this environment: {STAFF_NOTES_SETTING}." in seeded
         assert (f"Care quirks not recorded: staff notes are off on this target ({STAFF_NOTES_SETTING}): "
@@ -575,7 +758,12 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     starts = {f"row {row}: " for row in clocked_rows}
     assert all(line[len("  Read for today: "):][:7] in starts and "seed again" in line for line in for_today)
     assert all(line[len("  Not read: "):][:7] in starts and "seed again" in line for line in another_day)
-    shown = [row for row in (1, 2, 3, 4, 5, 12) if (row != 3 or for_today) and (row != 12 or switch)]
+    # Row 20 is not among them: every one of its reads is of the transfer's horse, which the fixture leaves out.
+    shown = [row for row in (1, 2, 3, 4, 5, 12, 13, 15, 19)
+             if (row != 3 or for_today) and (row not in (12, 13, 19) or switch)]
+    transfer_reads = [line for line in checked.splitlines() if line.startswith("  Not read: row 20: ")
+                      and "left out by the cast: parts.transfer_horse" in line]
+    assert len(transfer_reads) == len(screens.row_reads([20]))
     assert f"behind rows {', '.join(str(row) for row in shown)} and the homes of" in checked
     # With the training switches off, the reads of the group date and of the show are named as gaps.
     gap_reads = [line for line in checked.splitlines() if line.startswith("  Not read (gap): row 5: ")]
@@ -583,6 +771,10 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
     not_read = [line for line in checked.splitlines() if "Not read (gap): row 12: barn_manager GET " in line]
     assert len(not_read) == (0 if switch else 2)
     assert all(f"{SWITCH}={LOCATIONS}" in line for line in not_read)
+    office_gaps = [line for line in checked.splitlines()
+                   if line.startswith(("  Not read (gap): row 13: ", "  Not read (gap): row 15: ",
+                                       "  Not read (gap): row 19: "))]
+    assert len(office_gaps) == (0 if switch else len(screens.reads_off(screens.row_reads([13, 15, 19]), switches)))
 
     # The same check on the day after the barn was seeded for, at any hour: the reads that follow the app's clock
     # are named and neither made nor counted, row 3 is not among the rows checked, and every other read holds.
@@ -598,11 +790,19 @@ def test_the_script_seeds_checks_and_removes_a_barn_and_prints_no_name(run_scrip
 
     assert teardown.snapshot(mongo_db, where={tags.TAG_FIELD: {"$ne": True}}) == before, "the check added tagged rows only"
 
-    code, _, removed = run_script(["teardown"])
+    # A plain teardown keeps the two barn makers' accounts and barns for the next run; teardown --all removes them.
+    code, _, refreshed = run_script(["teardown"])
+    assert code == 0, refreshed[-2000:]
+    assert "The barn makers' accounts and barns, kept for the next run (teardown --all removes them): " in refreshed
+    assert mongo_db.users.count_documents({"sample_barn": True}) == 2
+    assert mongo_db.barns.count_documents({"sample_barn": True}) == 2
+    assert mongo_db.horses.count_documents({"sample_barn": True}) == 0
+    code, _, removed = run_script(["teardown", "--all"])
     assert code == 0, removed[-2000:]
+    assert "kept for the next run" not in removed and "Rows of a plan or a comp" not in removed
     assert teardown.snapshot(mongo_db) == before, "every collection is as it was, look-alikes included"
 
-    output = seeded + checked + next_day + removed
+    output = seeded + checked + next_day + refreshed + removed
     assert not [name for name in names if name in output]
     assert PASSWORD not in output and "mongodb://" not in output
     assert "INFO" not in output and "WARNING" not in output, "the app's own log lines are not printed"

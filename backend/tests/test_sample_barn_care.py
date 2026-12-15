@@ -33,7 +33,7 @@ from scripts.sample_barn import cast as casting
 from scripts.sample_barn import clock, locks, screens, settings, tags, teardown
 from scripts.sample_barn import run as running
 from scripts.sample_barn.driver import Driver
-from scripts.sample_barn.packs import all_packs, herd, history, quirks, sale, today, updates
+from scripts.sample_barn.packs import all_packs, herd, history, intake, orders, quirks, sale, today, transfer, updates
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
 #: The domains of the fixture's own addresses, as the run's setting names them.
@@ -52,6 +52,9 @@ STAFF_NOTES = "horse_staff_notes"              # where the app keeps staff notes
 NOTES_ROUTE = "/api/horses/{horse_id}/staff-notes"
 ROWS = [2, 4]                                  # row 3 follows the app's clock: see the module's words
 MOVES = "horse_move_requests"                  # where the app keeps a horse's move (core/horse_moves)
+#: The office's two packs whose switches this module leaves off: the vet's order and the intake. The office's
+#: module (``test_sample_barn_office.py``) turns them on.
+OFFICE_OFF = (orders, intake)
 
 
 def _emptied(database) -> None:
@@ -142,6 +145,8 @@ def seeded(app_client, mongo_client):
     with pytest.MonkeyPatch.context() as patch, _staff_notes_mounted(app_client.app):
         for name, value in SWITCHES.items():
             patch.setenv(name, value)
+        for switch in orders.SWITCHES:                  # the vet's order's routes, off whatever the shell says
+            patch.delenv(switch.setting, raising=False)
         _emptied(database)
         before = teardown.snapshot(database)
         env = {**os.environ, locks.SECOND_SETTING: database.name, settings.PASSWORD_SETTING: PASSWORD,
@@ -191,7 +196,7 @@ def seeded(app_client, mongo_client):
                 openings=_tagged(database, "lesson_openings"), events=_tagged(database, "training_events"))
             yield SimpleNamespace(database=database, before=before, env=env, anchor=anchor, first=seen, bare=left)
         finally:
-            running.remove(database, env)
+            running.remove(database, env, everything=True)
             after = teardown.snapshot(database)
             _emptied(database)
             assert after == before, "the removal left rows behind"
@@ -226,10 +231,21 @@ def _index(cast, name):
 
 # ---- every part played -------------------------------------------------------------------------------------
 
-def test_every_pack_is_built_and_nothing_is_left_out(seeded):
+def _fixtures_own_null_parts(cast) -> set:
+    return {part for part in casting.PARTS if cast.left_out(part)}
+
+
+def _parts_named(lines) -> set:
+    return {line.split(" ", 1)[0].removeprefix("parts.") for line in lines}
+
+
+def test_every_pack_whose_switch_is_on_is_built_and_only_the_fixtures_null_parts_are_left_out(seeded):
+    """Every pack but the office's two whose switches this module leaves off. The fixture gives one part as null
+    (the horse whose move the seed completes, which the office's module plays): that part alone is left out."""
     report = seeded.first.report
-    assert report.built == [pack.NAME for pack in all_packs()]
-    assert report.left_out == [] and report.off == {}
+    assert report.built == [pack.NAME for pack in all_packs() if pack not in OFFICE_OFF]
+    assert report.off == {pack.NAME: [str(switch) for switch in pack.SWITCHES] for pack in OFFICE_OFF}
+    assert _parts_named(report.left_out) == _fixtures_own_null_parts(seeded.first.cast)
     assert report.held["refused"] == [] and report.notices_waiting == 0
     assert seeded.first.untagged == seeded.before, "every row the run stored is tagged"
 
@@ -405,7 +421,9 @@ def test_the_horse_being_sold_is_listed_and_its_move_waits_for_the_second_barn(s
     # agrees as themselves is the stand-in test below.
     assert horse.owner not in {person.key for person in cast.sign_ins()}
     assert moves[0]["status"] == sale.AWAITING_DESTINATION
-    assert seeded.first.report.built[-1] == sale.NAME
+    # The sale's move is the last write about its horse; only the transfer, which moves a different horse,
+    # comes after it.
+    assert seeded.first.report.built[-2:] == [sale.NAME, transfer.NAME]
 
 
 @pytest.mark.parametrize("signs_in", [True, False],
@@ -551,10 +569,14 @@ def test_the_report_names_no_person_horse_or_barn(seeded):
 
 def test_with_every_part_null_every_pack_is_still_built_and_the_report_lists_what_was_left_out(seeded):
     report = seeded.bare.report
-    assert report.built == [pack.NAME for pack in all_packs()]
-    assert len(report.left_out) == len(casting.PARTS)
+    assert report.built == [pack.NAME for pack in all_packs() if pack not in OFFICE_OFF]
+    # A part is listed once, by the first built pack that reads it; the parts only the office's two packs read
+    # are not asked for, since neither pack was built.
+    asked = {part for pack in all_packs() if pack not in OFFICE_OFF for part in pack.PARTS}
+    assert len(report.left_out) == len(asked)
+    assert _parts_named(report.left_out) == asked
     lines = "\n".join(report.lines())
-    for part in casting.PARTS:
+    for part in asked:
         assert f"parts.{part}" in lines
     assert "Left out by the cast" in lines
 

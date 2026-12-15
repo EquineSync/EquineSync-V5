@@ -1,5 +1,7 @@
-// FF-30-R013 PR A (COMMS_FEATURES=signer_copy_version_notice): the copy a signer was sent says, in words, whether the
-// agreement's text has changed since. Their copy stays what is shown and what they sign; the notice acts on nothing.
+// FF-30-R013 PR A (COMMS_FEATURES=signer_copy_version_notice): the copy a signer was sent says, in words, whether a
+// newer version of the agreement has been issued since. Their copy stays what is shown and what they sign; the notice
+// acts on nothing. While on, the route always sends copy_status, the status of the reader's own copy
+// (core/signer_copies._current_version), so every answer here carries it (the lead, #1701 comment 7667143793).
 import React from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 
@@ -11,7 +13,7 @@ const COPY = { request_id: "r1", title: "Boarding agreement", version: 3, sha256
   text: "Boarding agreement\n1. Board is due on the 1st.\n" };
 const doc = { id: "r1", kind: "document_request", display_name: "Agreement r1", document_type: "boarding_facility_services_agreement",
   status: "sent", required_signer_count: 1, sent_text_available: true };
-const CHANGED = "This agreement's text has changed since your copy was sent. Your copy is version 3; the current version is 4. "
+const CHANGED = "A newer version of this agreement has been issued since your copy was sent. Your copy is version 3; the current version is 4. "
   + "Your signature goes on the copy you were sent, not on the current version. Ask the sender if you need the current one.";
 const CURRENT = "This is the current version.";
 const UNKNOWN = "Whether this is the current version couldn't be checked.";
@@ -29,7 +31,7 @@ async function open(copy, status = "sent") {
 beforeEach(() => jest.clearAllMocks());
 
 test("a newer version is said in words, with both versions, and the copy sent is still what is shown", async () => {
-  await open({ ...COPY, current_version: 4, newer_version_since_sent: true });
+  await open({ ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: "sent" });
   const notice = screen.getByText(CHANGED);
   expect(notice).toHaveAttribute("role", "status");
   expect(screen.getByRole("heading", { name: "Version 3, as sent to you on date(2026-11-10T12:00:00Z)" })).toBeInTheDocument();
@@ -45,18 +47,18 @@ test.each(["sent", "viewed"])("while the agreement is %s it never says they stil
 });
 
 test("for a signed agreement the copy sent is the one they signed", async () => {
-  await open({ ...COPY, current_version: 4, newer_version_since_sent: true }, "completed");
-  expect(screen.getByText("This agreement's text has changed since your copy was sent. Your copy is version 3; the current "
+  await open({ ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: "completed" }, "completed");
+  expect(screen.getByText("A newer version of this agreement has been issued since your copy was sent. Your copy is version 3; the current "
     + "version is 4. The copy you were sent is the one you signed. Ask the sender if you need the current one.")).toHaveAttribute("role", "status");
 });
 
 test.each(["voided", "expired", "declined"])("for a %s agreement it says nothing about signing that copy", async (status) => {
-  await open({ ...COPY, current_version: 4, newer_version_since_sent: true }, status);
-  expect(screen.getByText("This agreement's text has changed since your copy was sent. Your copy is version 3; the current "
+  await open({ ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: status }, status);
+  expect(screen.getByText("A newer version of this agreement has been issued since your copy was sent. Your copy is version 3; the current "
     + "version is 4. Ask the sender if you need the current one.")).toHaveAttribute("role", "status");
 });
 
-const NO_SIGN = "This agreement's text has changed since your copy was sent. Your copy is version 3; the current "
+const NO_SIGN = "A newer version of this agreement has been issued since your copy was sent. Your copy is version 3; the current "
   + "version is 4. Ask the sender if you need the current one.";
 
 // A guardian reads their own copy, whose status can differ from the agreement's (core/guardian_envelopes.settle).
@@ -71,18 +73,26 @@ test.each([
 
 test("a guardian whose own copy is the one signed is told so", async () => {
   await open({ ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: "completed" }, "completed");
-  expect(screen.getByText("This agreement's text has changed since your copy was sent. Your copy is version 3; the current "
+  expect(screen.getByText("A newer version of this agreement has been issued since your copy was sent. Your copy is version 3; the current "
     + "version is 4. The copy you were sent is the one you signed. Ask the sender if you need the current one.")).toBeInTheDocument();
 });
 
+// Only the reader's own copy says whether they signed it: a copy whose own status isn't given never borrows the
+// agreement's (a guardian whose copy was voided would be told they signed it). The route always gives it while on.
+test("a copy whose own status isn't given says nothing about having signed it", async () => {
+  await open({ ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: null }, "completed");
+  expect(screen.getByText(NO_SIGN)).toHaveAttribute("role", "status");
+  expect(screen.queryByText(/the one you signed/)).toBeNull();
+});
+
 test("a copy that is still current says so", async () => {
-  await open({ ...COPY, current_version: 3, newer_version_since_sent: false });
+  await open({ ...COPY, current_version: 3, newer_version_since_sent: false, copy_status: "sent" });
   expect(screen.getByText(CURRENT)).toHaveAttribute("role", "status");
   expect(screen.queryByText(CHANGED)).toBeNull();
 });
 
 test("when the current version can't be checked it says so, never that the copy is current", async () => {
-  await open({ ...COPY, current_version: null, newer_version_since_sent: null });
+  await open({ ...COPY, current_version: null, newer_version_since_sent: null, copy_status: "sent" });
   expect(screen.getByText(UNKNOWN)).toHaveAttribute("role", "status");
   expect(screen.queryByText(CURRENT)).toBeNull();
 });
@@ -109,7 +119,7 @@ const answer = copy => api.get.mockImplementation(url => {
 });
 
 test("reopening checks again whether it is current, and the copy sent is still what is shown", async () => {
-  await open({ ...COPY, current_version: 3, newer_version_since_sent: false });
+  await open({ ...COPY, current_version: 3, newer_version_since_sent: false, copy_status: "sent" });
   expect(screen.getByText(CURRENT)).toBeInTheDocument();
   await hide();
   let arrive;
@@ -126,8 +136,21 @@ test("reopening checks again whether it is current, and the copy sent is still w
   expect(toggleButton("Hide the agreement you were sent")).toHaveFocus();
 });
 
+// Their own copy's status can change while the page stays open (the agreement completes): each check says it anew.
+test("a check on reopening tells them anew whether the copy sent is the one they signed", async () => {
+  await open({ ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: "sent" });
+  expect(screen.getByText(CHANGED)).toHaveAttribute("role", "status");
+  await hide();
+  answer({ ...COPY, current_version: 4, newer_version_since_sent: true, copy_status: "completed" });
+  await reopen();
+  expect(screen.getByText("A newer version of this agreement has been issued since your copy was sent. Your copy is version 3; "
+    + "the current version is 4. The copy you were sent is the one you signed. Ask the sender if you need the current one."))
+    .toHaveAttribute("role", "status");
+  expect(screen.queryByText(CHANGED)).toBeNull();
+});
+
 test("a check on reopening that fails says it couldn't be checked, never the earlier answer", async () => {
-  await open({ ...COPY, current_version: 3, newer_version_since_sent: false });
+  await open({ ...COPY, current_version: 3, newer_version_since_sent: false, copy_status: "sent" });
   await hide();
   answer(() => Promise.reject(new Error("Network Error")));
   await reopen();
@@ -146,10 +169,10 @@ test("switched off (no notice in the answer) reopening reads nothing again", asy
 });
 
 test("a check that finds a different copy than the one shown doesn't describe the one shown", async () => {
-  await open({ ...COPY, current_version: 3, newer_version_since_sent: false });
+  await open({ ...COPY, current_version: 3, newer_version_since_sent: false, copy_status: "sent" });
   await hide();
   answer({ ...COPY, sha256: "b".repeat(64), version: 4, text: "Boarding agreement\n1. Board is due on the 5th.\n",
-    current_version: 4, newer_version_since_sent: false });
+    current_version: 4, newer_version_since_sent: false, copy_status: "sent" });
   await reopen();
   expect(screen.getByText(UNKNOWN)).toHaveAttribute("role", "status");
   expect(screen.queryByText(CURRENT)).toBeNull();
@@ -160,7 +183,7 @@ test("a check that finds a different copy than the one shown doesn't describe th
 });
 
 test("only the latest check counts when two overlap", async () => {
-  await open({ ...COPY, current_version: 3, newer_version_since_sent: false });
+  await open({ ...COPY, current_version: 3, newer_version_since_sent: false, copy_status: "sent" });
   const pending = [];
   answer(() => new Promise(resolve => { pending.push(resolve); }));
   await hide();

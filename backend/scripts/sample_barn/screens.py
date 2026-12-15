@@ -43,11 +43,14 @@ WITHOUT_A_HORSE = "with no horse of their own"
 FAMILIES = "families"
 JOINED = "who joined the group date"
 WAITLISTED = "waitlisted on the group date"
+#: The owners with a horse whose conversation the app lets the barn have: not a guardian whose child the app bands
+#: under 13 (``packs/messages.held_back``; the gap list names that conversation).
+MESSAGED = "with a conversation the app allows"
 #: Selections a cast may leave empty: then there is nobody to read as, and
 #: that is not a problem. An owner with a horse is not among them: rows 2
 #: and 4 and the owner's home are read as one, so a cast with none is a
 #: problem the check names.
-MAY_BE_NOBODY = (WITHOUT_A_HORSE, FAMILIES)
+MAY_BE_NOBODY = (WITHOUT_A_HORSE, FAMILIES, MESSAGED)
 
 #: A piece of the barn a read depends on that a cast may not let be built.
 #: Where it is not built the read is not made, and the check says why. The
@@ -144,6 +147,19 @@ PASSPORT_SWITCH = Switch("HLC_FEATURES", "passport_projection")
 STAFF_NOTES_SWITCH = Switch("CARE_STAFF_NOTES_ENABLED")
 #: The switch the facility map's reads sit behind.
 LOCATIONS_SWITCH = Switch("FACILITY_FEATURES", "locations")
+#: The parts rows 13 and 19 depend on, and the switches their reads sit behind: the vet's recommendations, a
+#: horse's arrival checklist, and the broadcast page's list of who a broadcast can reach (row 15).
+VET_ORDER_HORSE = "vet_order_horse"
+INTAKE_HORSE = "intake_horse"
+#: The part whose horse the second barn takes (row 20). Once its move is accepted the first barn lists it no more.
+TRANSFER_HORSE = "transfer_horse"
+#: The courses the intake horse's records bring in (``packs/intake.IMPORTED``, kept equal by a test): row 19's read
+#: of its medications looks for each by name, so a medication from elsewhere (the vet's order, row 13) does not
+#: stand in for them.
+IMPORTED_COURSES = ("Omeprazole", "Electrolytes")
+RECOMMENDATIONS_SWITCH = Switch("PROVIDER_FEATURES", "provider_recommendations")
+ARRIVALS_SWITCH = Switch("HLC_FEATURES", "arrivals")
+BROADCASTS_SWITCH = Switch("COMMS_FEATURES", "broadcasts")
 
 _TASK_GROUPS = ("groups.overdue_critical", "groups.due_now", "groups.upcoming_next_4h", "groups.later_today",
                 "groups.completed_today")
@@ -231,15 +247,39 @@ SCREENS: Tuple[Screen, ...] = (
              needs=(LOCATIONS_SWITCH,)),
     )),
     Screen(13, "Provider visit prepared and done", "a farrier day, a vet visit with notes and results, an order in "
-                                                   "the vet's words"),
+                                                   "the vet's words", (
+        Read("provider_vet", "/service-provider/recommendations", present=("items.0.text",), part=VET_ORDER_HORSE,
+             needs=(RECOMMENDATIONS_SWITCH,)),
+        Read("barn_manager", "/horses/{horse}/provider-recommendations?side=management", horses=VET_ORDER_HORSE,
+             present=("items.0.text",), needs=(RECOMMENDATIONS_SWITCH,)),
+    )),
     Screen(14, "Provider profile and booking", "a provider's profile and a booking"),
     Screen(15, "Conversation and broadcast", "a conversation, and a broadcast showing who will receive it before it "
-                                             "goes"),
+                                             "goes", (
+        Read("barn_manager", "/messages", present=("0.body",)),
+        Read("horse_owner", "/messages", present=("0.body",), people=MESSAGED),
+        Read("barn_staff", "/messages", present=("0.body",)),
+        Read("barn_manager", "/broadcasts/people", present=("clients",), needs=(BROADCASTS_SWITCH,)),
+    )),
     Screen(16, "Invoice drafted from work", "board, lessons and farrier lines; two paid, one overdue"),
     Screen(17, "Owner request reviewed to a decision", "an owner's request and the barn's decision"),
     Screen(18, "Monthly summary", "three months of the barn's figures"),
-    Screen(19, "Intake", "a new horse's records imported, checklist progress"),
-    Screen(20, "Transfer to the second barn", "the transfer as the receiving barn's manager sees it"),
+    Screen(19, "Intake", "a new horse's records imported, checklist progress", (
+        Read("barn_manager", "/horse-stays", present=("items.0.arrival.actual_at",), part=INTAKE_HORSE,
+             needs=(ARRIVALS_SWITCH,)),
+        # The medications came in with the arrival (the import is the intake pack's), so behind its switch too.
+        Read("barn_manager", "/medications?horse_id={horse}", horses=INTAKE_HORSE,
+             matching=tuple(("", (("name", name),), 1) for name in IMPORTED_COURSES), needs=(ARRIVALS_SWITCH,)),
+    )),
+    Screen(20, "Transfer to the second barn", "the transfer as the receiving barn's manager sees it", (
+        # The move, done, and the horse's history in the second barn: the copies the app made on acceptance.
+        Read("second_barn_manager", "/horse-moves", matching=(("", (("status", "completed"),), 1),),
+             part=TRANSFER_HORSE),
+        Read("second_barn_manager", "/horse-ledger/{horse}", horses=TRANSFER_HORSE, present=("identity.name",)),
+        Read("second_barn_manager", "/vet-records?horse_id={horse}", horses=TRANSFER_HORSE,
+             at_least=(("", CARE_ENTRIES_MINIMUM),)),
+        Read("second_barn_manager", "/farrier-history?horse_id={horse}", horses=TRANSFER_HORSE, present=("",)),
+    )),
 )
 
 #: The read behind each sign-in's first screen, by cast role. ``present`` is
@@ -349,7 +389,9 @@ def _horse_ids(session, cast, read: Read) -> Tuple[List[str], Optional[str]]:
         ids = [row.get("id") for row in rows if row.get("id")]
         return ids, None if ids else "the person can list no horse"
     if read.horses == QUIRK_HORSES:
-        names = {horse.name for horse in cast.horses if horse.care_quirk}
+        # The horse the second barn took is listed there, not here: its note stayed with the first barn.
+        moved = cast.part_horse(TRANSFER_HORSE)
+        names = {horse.name for horse in cast.horses if horse.care_quirk and horse != moved}
         ids = [row.get("id") for row in rows if row.get("name") in names and row.get("id")]
         # A cast with no care quirk has nothing to read here, and that is not a problem.
         return ids, None if len(ids) == len(names) else "a horse with a care quirk is not among the person's horses"
@@ -429,7 +471,11 @@ def readers(cast, read: Read) -> List[Any]:
         return signing
     if read.people in (WITH_A_HORSE, WITHOUT_A_HORSE):
         return [person for person in signing if (person.key in owners) == (read.people == WITH_A_HORSE)]
-    if read.people == FAMILIES:
+    if read.people == MESSAGED:
+        from scripts.sample_barn.packs import messages
+        held = {person.key for person in messages.held_back(cast)}
+        keys = {person.key for person in messages.owners(cast) if person.key not in held}
+    elif read.people == FAMILIES:
         keys = {adult.key for adult, _ in cast.families()}
     elif read.people in (JOINED, WAITLISTED):
         from scripts.sample_barn.packs import group
@@ -517,14 +563,23 @@ PLACE_BOARD = Read("barn_manager", "/barn-location-share", present=("planned_occ
 PLACED = "approved"
 
 
+def outdoor_horses(cast) -> List[Tuple[int, Any]]:
+    """The horses that live outdoors at the first barn, with their places in the cast's ``horses``: not the one the
+    second barn took (``TRANSFER_HORSE``), which is that barn's by the end of the run."""
+    moved = cast.part_horse(TRANSFER_HORSE)
+    return [(index, horse) for index, horse in enumerate(cast.horses)
+            if horse.lives_in != layout.STALL and horse != moved]
+
+
 def outdoor_problems(driver, cast, password_for: Callable[[str], str],
                      env: Optional[Mapping[str, str]] = None) -> List[str]:
     """What is wrong with how the horses that live outdoors are shown. Each
     must be on the manager's horse list with no stall, and (where the
     location board can be read) placed at the place the cast names, with the
     placement approved. A horse is named by its place in the cast's
-    ``horses``, never by its name."""
-    outdoors = [(index, horse) for index, horse in enumerate(cast.horses) if horse.lives_in != layout.STALL]
+    ``horses``, never by its name. The horse the second barn took
+    (``TRANSFER_HORSE``) is that barn's by then, and is not looked for."""
+    outdoors = outdoor_horses(cast)
     if not outdoors:
         return []
     managers = [person for person in cast.sign_ins() if person.role == HORSE_LIST.role]

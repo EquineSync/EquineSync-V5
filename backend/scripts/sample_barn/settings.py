@@ -36,6 +36,29 @@ class MissingSetting(RuntimeError):
         super().__init__(f"{', '.join(self.names)} {problem}")
 
 
+#: Settings an earlier design read and this seed does not. Barns an administrator set up ahead of the seed, and their
+#: managers' password, were to be named here; a payment-first target now has one path instead (``kept``). A value
+#: still set would be ignored without a word, so a run where one is set stops before anything is written.
+RETIRED_SETTINGS = ("SAMPLE_BARN_STANDING_BARNS", "SAMPLE_BARN_STANDING_PASSWORD")
+
+
+class RetiredSetting(RuntimeError):
+    """A setting this seed no longer reads is set. Carries setting names only."""
+
+    def __init__(self, names: Iterable[str]):
+        self.names: List[str] = sorted(set(names))
+        super().__init__(f"{', '.join(self.names)} {'was' if len(self.names) == 1 else 'were'} retired and must not "
+                         f"be set: a refresh keeps the barn makers' accounts and barns instead (see the script's "
+                         f"teardown --all)")
+
+
+def require_none_retired(env: Mapping[str, str]) -> None:
+    """Fail, before anything is written, if a retired setting is present in ``env`` at all (empty included)."""
+    present = [name for name in RETIRED_SETTINGS if name in env]
+    if present:
+        raise RetiredSetting(present)
+
+
 def password_for(person_key: str, env: Mapping[str, str]) -> str:
     """The sign-in password for one sample person.
 

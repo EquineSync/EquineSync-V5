@@ -784,8 +784,20 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
     # The inventory is a superset of the D-08 fail-closed actions (money,
     # messaging, critical) and of every D-08a fail-closed action whose Founder
     # note names the D-03 step-up.
-    for method, path in audit_policy.FAIL_CLOSED_ACTIONS:
+    # D-03 (4) binds the step-up to money, messaging and critical actions, so the rule covers
+    # P01-E's set and the D-08a subtypes that are sensitive in the permission matrix. An
+    # administrative mutation (a billing note) does not take it.
+    step_up_subtypes = {"access_change", "financial_configuration", "eligibility_override",
+                        "financial_reconciliation", "cryptographic_custody", "destructive_maintenance"}
+    for method, path in audit_policy._P01E_FAIL_CLOSED_ACTIONS:
         assert (method, path) in ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS, f"D-08 {method} {path}"
+    for (method, path), subtype in audit_policy._D08A_ACTION_SUBTYPE.items():
+        if subtype in step_up_subtypes:
+            assert (method, path) in ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS, f"D-08a {subtype} {method} {path}"
+        else:
+            assert subtype == "administrative_mutation", (method, path, subtype)
+    assert audit_policy.FAIL_CLOSED_ACTIONS == (
+        audit_policy._P01E_FAIL_CLOSED_ACTIONS | set(audit_policy._D08A_ACTION_SUBTYPE))
     import csv
     approved = ROOT / "docs" / "admin_portal" / "decisions" / "founder_decisions_2026-10-18" / "audit_route_classifications_approved.csv"
     with approved.open(encoding="utf-8-sig", newline="") as fh:
@@ -833,6 +845,9 @@ _INVENTORY_REQUESTS = {
     "/api/admin/billing/barns/{barn_id}/platform-fee": ("barn_p01d", {"mode": "default", "reason": "p01d"}),
     "/api/admin/billing/comps": (None, {"plan_tier_code": "starter_barn", "barn_id": "barn_p01d", "reason": "p01d comp reason"}),
     "/api/admin/billing/comps/{subscription_id}/end": ("comp_p01d", {"reason": "p01d end reason"}),
+    "/api/admin/billing/free-periods": (None, {"plan_tier_code": "starter_barn", "barn_id": "barn_p01d", "ends_at": "2027-03-01T17:00:00Z", "reason": "p01d free period reason"}),
+    "/api/admin/billing/free-periods/{subscription_id}/end-date": ("comp_p01d", {"ends_at": "2027-03-01T17:00:00Z", "reason": "p01d end date reason"}),
+    "/api/admin/billing/free-periods/{subscription_id}/end": ("comp_p01d", {"reason": "p01d end reason"}),
     "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override": ("provider/TARGET", {"action": "hold", "reason": "p01d hold"}),
     "/api/admin/billing/resync": (None, {"kind": "subscription", "stripe_id": "sub_p01d"}),
     "/api/admin/billing/subscriptions/{subscription_id}/resync": ("sub_p01d", {}),
@@ -937,7 +952,7 @@ def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effe
     assert r.status_code == 200, r.text
     assert db.users.find_one({"id": target})["account_status"] == "active"
     # The whole inventory is what the packet says it is.
-    assert len(ps.STEP_UP_ACTIONS) == 54 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
+    assert len(ps.STEP_UP_ACTIONS) == 57 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
 
 
 # ---------------------------------------------------------------------------
