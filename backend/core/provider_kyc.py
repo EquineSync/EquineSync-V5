@@ -262,7 +262,8 @@ def checkout_block_reason(user_row: Optional[Dict[str, Any]], *, now: Optional[d
     if not row.get("stripe_connect_account_id") or row.get("stripe_connect_status") != CONNECT_STATUS_ACTIVE:
         return "This provider has not completed payment onboarding yet."
     if effective_status(row.get("payout_eligibility"), now) == ADMIN_HOLD:
-        return "This provider's payouts are on hold pending EquineSync review."
+        # The payer reads this. A hold refuses new payments; it does not stop the payee's payouts.
+        return "This provider can't take new payments while EquineSync reviews the account."
     return None
 
 
