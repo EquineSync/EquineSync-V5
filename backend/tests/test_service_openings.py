@@ -220,6 +220,47 @@ def test_withdrawing_an_offer_returns_the_interest_to_the_queue(client, isolated
     assert client.post(f"/api/service-openings/{oid}/interests/{iid}/withdraw-offer", headers=MGR()).status_code == 409
 
 
+@pytest.mark.parametrize("offset_us", [
+    pytest.param(-1, id="just-before"),
+    pytest.param(0, id="at-deadline"),
+    pytest.param(1, id="just-after"),
+])
+def test_withdraw_offer_uses_server_deadline(client, isolated_app_database, enabled, monkeypatch, offset_us):
+    seed(isolated_app_database)
+    deadline = datetime(2030, 6, 12, 12, tzinfo=timezone.utc)
+    now = deadline - timedelta(minutes=1)
+    monkeypatch.setattr(so, "_now", lambda: now)
+    oid = opening(client).json()["id"]
+    iid = interest(client, oid).json()["id"]
+    offered = offer(client, oid, iid, deadline=deadline.isoformat())
+    assert offered.status_code == 200
+    original = offered.json()
+
+    now = deadline + timedelta(microseconds=offset_us)
+    url = f"/api/service-openings/{oid}"
+    response = client.post(f"{url}/interests/{iid}/withdraw-offer", headers=MGR())
+    expected_status = 200 if offset_us < 0 else 409
+    assert response.status_code == expected_status, response.text
+
+    readback = client.get(url, headers=MGR())
+    assert readback.status_code == 200
+    opening_state = readback.json()
+    assert (opening_state["places_held"], opening_state["places_free"]) == (0, 1)
+    if offset_us < 0:
+        assert [row["id"] for row in opening_state["queue"]] == [iid]
+        withdrawn = opening_state["queue"][0]
+        assert withdrawn["state"] == "waiting" and withdrawn["offer"] is None
+        assert withdrawn["history"][:-1] == original["history"]
+        assert withdrawn["history"][-1]["event"] == "offer_withdrawn"
+    else:
+        assert opening_state["queue"] == []
+        assert [row["id"] for row in opening_state["others"]] == [iid]
+        expired = opening_state["others"][0]
+        assert expired["state"] == "expired"
+        assert expired["offer"] == original["offer"]
+        assert expired["history"] == original["history"]
+
+
 def test_a_closed_opening_takes_no_interests_or_offers(client, isolated_app_database, enabled):
     seed(isolated_app_database)
     oid = opening(client).json()["id"]
