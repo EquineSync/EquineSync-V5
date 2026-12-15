@@ -209,9 +209,14 @@ def test_the_periods_said_are_the_periods_the_code_keeps():
     checks = _line("kept", "If you are a provider, the record of each licence check")
     assert checks.endswith("kept for at least seven years.")
     assert retention.LEGAL_RECORD_COLLECTIONS["provider_credentials"] == "retention_from"
+    # So is each review of a payee's payout account (lead, 15 Dec 2026), from the day it was recorded.
+    reviews = _line("kept", "If you take payments, each review EquineSync records of your payout account")
+    assert reviews == ("If you take payments, each review EquineSync records of your payout account (its outcome, its "
+                       "date and the reviewer's note): kept for at least seven years.")
+    assert retention.LEGAL_RECORD_COLLECTIONS["provider_kyc_reviews"] == "created_at"
     for section in DELETION_PREVIEW:
         for line in section["items"]:
-            if line not in (audit, checks):
+            if line not in (audit, checks, reviews):
                 assert not any(word in line for word in ("days", "year", "month")), line
     # The legal page's unbuilt promises never appear here (lead, 12 Nov 2026).
     text = " ".join(item for s in DELETION_PREVIEW for item in s["items"])

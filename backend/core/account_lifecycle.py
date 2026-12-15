@@ -1088,6 +1088,8 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "If you are a provider, the record of each licence check: your licence number, who issued it, and each "
         "decision with its date and reason. A check still waiting is withdrawn, and only EquineSync's reviewers can "
         "see the record: kept for at least seven years.",
+        "If you take payments, each review EquineSync records of your payout account (its outcome, its date and the "
+        "reviewer's note): kept for at least seven years.",
         "The record of who did what and when (the audit trail), which shows your email address as it was, billing "
         "set-up records and your rider health consent choices: kept for at least seven years.",
     ]},
