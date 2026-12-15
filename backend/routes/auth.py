@@ -814,7 +814,7 @@ def build_router(db) -> APIRouter:
                 extra = welcome_trial_line(user, chosen_tier, tier_label,
                                            local_trial=bool(trial_expires_at), modern=is_modern_stripe_plan)
             html = f"""
-            <div style='font-family: Source Sans 3, Segoe UI, Arial, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>
+            <div style='font-family: "Source Sans 3", "Segoe UI", Arial, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>
               <div style='font-family: Libre Bodoni, Didot, Georgia, serif; font-size: 32px; margin-bottom: 8px;'>Welcome to EquineSync.</div>
               <p style='line-height: 1.6;'>Hi {user['full_name']},</p>
               <p style='line-height: 1.6;'>You're in as a <strong>{role_label}</strong>. {extra}</p>
