@@ -62,7 +62,8 @@ def setup(*, role="horse_owner", plan="individual_owner", status="active", owner
     ]
     db.owner_updates.rows = [
         {"id": "u1", "barn_id": "barn", "horse_id": "h1", "status": "published", "visibility": "owner_facing",
-         "published_at": RECENT, "kind": "routine", "body": "June was a star."},
+         "published_at": RECENT, "kind": "routine", "body": "June was a star.",
+         "audience_user_ids": [owner]},   # FF-11-R005, FF11-1: published to the horse's owner of the time
         {"id": "u-draft", "barn_id": "barn", "horse_id": "h1", "status": "draft", "visibility": "owner_facing",
          "published_at": RECENT, "body": "draft text"},
     ]
@@ -307,3 +308,40 @@ def test_a_stale_summary_stays_for_an_adult_and_nothing_is_swept(on, monkeypatch
     assert client.get(f"{ROOT}/jobs/{old}").status_code == 200
     assert [j["id"] for j in client.get(ROOT + "/jobs?subject=h1").json()["jobs"]] == [old]
     assert len([j for j in db.ai_draft_jobs.rows if not j.get("deleted_at")]) == 1
+
+
+# ---------------- FF-11-R005 A, from CodeRabbit's review (d4ea9ecf, 7 Dec 2026): a summary stored under the old rule
+# for which updates a reader gets holds updates that were never published to them, so it is stale for everyone.
+
+def _built_before_updates_were_limited_to_their_readers(db, job_id):
+    """A stored summary as built before FF-11-R005 A: with no mark of the rule that picked its updates."""
+    from core.ai_cited_summaries import CONTEXT_KEY
+    for row in db.ai_draft_jobs.rows:
+        if row.get("id") == job_id:
+            (row.get(CONTEXT_KEY) or {}).pop("source_rule", None)
+
+
+def test_a_summary_built_before_updates_were_limited_to_their_readers_is_stale_and_the_next_ask_rebuilds(on):
+    db, _extractor, client = setup()
+    old = _prepare(client, "week-request-old")
+    assert client.get(f"{ROOT}/jobs/{old}").status_code == 200   # built under the rule: served
+    _built_before_updates_were_limited_to_their_readers(db, old)
+    refused = client.get(f"{ROOT}/jobs/{old}")
+    assert refused.status_code == 409 and "June was a star" not in refused.text
+    assert client.get(ROOT + "/create-receipts/week-request-old").status_code == 409
+    source = client.get(f"/api/ai/draft-jobs/{old}/original-source")
+    assert source.status_code == 409 and "June was a star" not in source.text
+    assert client.get(ROOT + "/jobs?subject=h1").json()["jobs"] == []
+    new = _prepare(client, "week-request-new")
+    assert client.get(f"{ROOT}/jobs/{new}").status_code == 200
+    assert [j["id"] for j in client.get(ROOT + "/jobs?subject=h1").json()["jobs"]] == [new]
+
+
+def test_a_replay_does_not_bring_back_a_summary_built_before_updates_were_limited_to_their_readers(on):
+    db, _extractor, client = setup()
+    ctx = client.get(ROOT + "/context?subject=h1").json()
+    body = {"request_id": "week-request-old", "source_version": ctx["source_version"], "subject": "h1"}
+    made = client.post(ROOT + "/prepare", json=body)
+    assert made.status_code == 201, made.text
+    _built_before_updates_were_limited_to_their_readers(db, made.json()["job"]["id"])
+    assert client.post(ROOT + "/prepare", json=body).status_code == 409
