@@ -185,6 +185,14 @@ def test_a_barn_that_may_not_be_sent_is_counted_and_never_sent(world, barn, sub,
     world(scenario)
 
 
+def test_the_list_cannot_overrule_a_label_this_code_does_not_know(world):
+    async def scenario(db, attio, sync):
+        await seed(db, barn={"population": "some new label"})
+        stats = await sync(ATTIO_BARN_INCLUDE="barn-1")
+        assert (stats["sent"], stats["include_problems"]) == (0, 1) and attio.calls == []
+    world(scenario)
+
+
 def test_a_listed_id_that_matches_no_barn_is_a_problem(world):
     async def scenario(db, attio, sync):
         assert (await sync(ATTIO_BARN_INCLUDE="barn-9"))["include_problems"] == 1 and attio.calls == []
@@ -562,3 +570,9 @@ def test_dates_are_sent_as_utc_days(value, day):
                                              ("Tue, 23 May 2023 14:42:01 GMT", 1)])
 def test_a_wait_is_read_and_bounded(header, seconds):
     assert abs((ab._wait_until(header) - datetime.now(timezone.utc)).total_seconds() - seconds) < 5
+
+
+def test_the_digest_is_keyed():
+    """Without the key, a row could be used to check a guessed name or address."""
+    values = {"name": ["Rivers Farm"]}
+    assert ab._digest(values, "a") != ab._digest(values, "b") and ab._digest(values, "a") == ab._digest(values, "a")
