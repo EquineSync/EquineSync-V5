@@ -948,6 +948,20 @@ describe("remedies, as whoever raised the complaint", () => {
     expect(elsewhere).toHaveFocus();
   });
 
+  test("Not now on a case that can't be acted on until it is read again: focus goes to the words that say so", async () => {
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await openCase(complaintRow([accepted(REWORK), APOLOGY]));
+    press(at("accept-rmd_a"));
+    press(at("release-open-rmd_w"));
+    fireEvent.change(at("release-rmd_w-text"), { target: { value: "Never came" } });
+    press(at("release-rmd_w-send"));
+    await waitFor(() => expect(screen.getByTestId("dispute-reread-dsp-1")).toBeEnabled());
+    press(within(at("accept-rmd_a-ask")).getByRole("button", { name: "Not now" }));
+    expect(at("accept-rmd_a")).toBeDisabled();
+    expect(notice()).toHaveFocus();
+  });
+
   test("opening a case again moves no focus to what was said before", async () => {
     api.post.mockResolvedValueOnce({ data: complaintRow([accepted(REWORK)], { version: 6 }) });
     await openCase(complaintRow([REWORK]));
@@ -1002,4 +1016,25 @@ test("Raise a dispute: focus goes into the form, back to the button on Cancel, t
   api.post.mockResolvedValueOnce({ data: SENT("service_complaint") });
   press(id("send"));
   await waitFor(() => expect(screen.getByTestId("owner-provider-invoice-dispute-done-pinv-1")).toHaveFocus());
+});
+
+test.each([
+  ["sent", () => Promise.resolve({ data: SENT("service_complaint") }), "owner-provider-invoice-dispute-done-pinv-1"],
+  ["refused", () => Promise.reject(refused(422, "Say more about what happened.")), "dispute-intake-notice-pinv-1"],
+])("a dispute %s after the reader went on to something else: focus stays where they put it", async (_, answer, said) => {
+  const sending = deferred();
+  serve({ items: [caseRow({ status: "under_review" })] });
+  render(<OwnerProviderInvoicesCard />);
+  press(await screen.findByTestId("payer-dispute-toggle-dsp-1"));
+  press(screen.getByTestId("dispute-evidence-open-dsp-1"));
+  press(screen.getByTestId("owner-provider-invoice-raise-pinv-1"));
+  fireEvent.click(id("kind-service_complaint"));
+  summary("The shoe came loose");
+  api.post.mockReturnValueOnce(sending.promise.then(answer));
+  press(id("send"));
+  const elsewhere = screen.getByTestId("dispute-evidence-dsp-1-note");
+  elsewhere.focus();
+  await act(async () => { sending.resolve(); });
+  expect(await screen.findByTestId(said)).toBeInTheDocument();
+  expect(elsewhere).toHaveFocus();
 });

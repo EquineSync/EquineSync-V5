@@ -794,6 +794,16 @@ describe("remedies, as the provider", () => {
     await waitFor(() => expect(at("record-rmd_w-visits")).toHaveTextContent("This horse is not shared with you now, so a visit can't be planned for it. The payer can release the rework."));
     expect(at("record-rmd_w-note")).toHaveValue("Re-shod both fronts");
     expect(screen.queryByTestId("dispute-remedy-unrecorded-rmd_w")).toBeNull();
+    let fail;
+    visitsAnswer = () => new Promise((_, reject) => { fail = reject; });
+    fireEvent.click(at("record-rmd_w-read"));
+    for (const failed of [false, true]) {   // the reason and the headline stay while they are read again, and after that fails
+      if (failed) await act(async () => { fail(new Error("Network Error")); });
+      expect(at("record-rmd_w-visits")).toHaveTextContent("The payer can release the rework.");
+      expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(RELEASE_IT);
+    }
+    expect(at("record-rmd_w-visits")).toHaveTextContent("Your visits could not be read again. No visit can be used yet");
+    expect(at("record-rmd_w-note")).toHaveValue("Re-shod both fronts");
     press(within(at("record-rmd_w")).getByRole("button", { name: "Cancel" }));
     expect(at("unrecorded-rmd_w")).toHaveFocus();
   });
@@ -845,6 +855,41 @@ describe("remedies, as the provider", () => {
     expect(at("unrecorded-rmd_w")).toHaveTextContent("your visit list is not available");
   });
 
+  test("the visits read again after the reader went on to something else: focus stays where they put it", async () => {
+    notShared();
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(REWORK)]));
+    let answer;
+    visitsAnswer = () => new Promise((resolve) => { answer = resolve; });
+    press(at("read-rmd_w"));
+    const elsewhere = screen.getByTestId("dispute-response-open-dsp-1");
+    elsewhere.focus();
+    await act(async () => { answer({ data: { items: [visit()] } }); });
+    expect(at("record-open-rmd_w")).toBeEnabled();
+    expect(elsewhere).toHaveFocus();
+  });
+
+  test("the first visits read lands while focus is on Record the rework, and none fits: the button goes, and focus goes to who acts next", async () => {
+    notShared();
+    let answer;
+    await openCaseWith(() => new Promise((resolve) => { answer = resolve; }), complaintRow([accepted(REWORK)]));
+    at("record-open-rmd_w").focus();
+    await act(async () => { answer({ data: { items: [] } }); });
+    expect(screen.queryByTestId("dispute-remedy-record-open-rmd_w")).toBeNull();
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveFocus();
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(RELEASE_IT);
+  });
+
+  test("the first visits read lands while focus is on the record form's words: they can still hold it once there is a visit to choose", async () => {
+    let answer;
+    await openCaseWith(() => new Promise((resolve) => { answer = resolve; }), complaintRow([accepted(REWORK)]));
+    press(at("record-open-rmd_w"));
+    expect(at("record-rmd_w-visits")).toHaveFocus();
+    await act(async () => { answer({ data: { items: [visit()] } }); });
+    expect(at("record-rmd_w-visit")).toBeEnabled();
+    expect(at("record-rmd_w-visits")).toHaveAttribute("tabindex", "-1");   // a browser drops focus from words that lose it
+    expect(at("record-rmd_w-visits")).toHaveFocus();
+  });
+
   test("the offer form's Try again goes once the visits are read: focus goes to the remedy to choose", async () => {
     await openCaseWith(() => Promise.reject(new Error("Network Error")), complaintRow([]));
     openOffer();
@@ -859,7 +904,7 @@ describe("remedies, as the provider", () => {
     await openCaseWith(visitsAnswer, complaintRow([]));
     openOffer();
     fireEvent.change(offer("kind"), { target: { value: "credit" } });
-    fireEvent.change(offer("amount"), { target: { value: "999999" } });
+    fireEvent.change(screen.getByLabelText("Amount in dollars and cents, above 0, such as 75.50"), { target: { value: "999999" } });
     fireEvent.change(offer("detail"), { target: { value: "For the lost shoe" } });
     press(offer("send"));
     await waitFor(() => expect(notice()).toHaveFocus());
@@ -889,6 +934,48 @@ describe("remedies, as the provider", () => {
     await reread(complaintRow([accepted(CREDIT)], { version: 7 }));
     expect(screen.queryByTestId("dispute-notice-dsp-1")).toBeNull();
     expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("Next: you, to do what was accepted and record it.");
+  });
+
+  // ---- what has focus goes away with no press: a read shows the case has moved ----
+
+  test("a list read out since before the step lands after its answer, and shows more: focus goes from its words to who acts next", async () => {
+    let list;
+    const landed = complaintRow([recorded(CREDIT)], { version: 6 });
+    disputePost.mockImplementationOnce((_, body) => Promise.resolve({ data: { ...landed, remedies: [{ ...landed.remedies[0], fulfil_request_id: body.request_id }] } }));
+    await openCaseWith(visitsAnswer, complaintRow([accepted(CREDIT)]));
+    disputesAnswer = () => new Promise((resolve) => { list = resolve; });
+    fireEvent.click(screen.getByTestId("provider-disputes-reload"));
+    press(at("record-open-rmd_c"));
+    type("dispute-remedy-record-rmd_c-text", "Taken off invoice 77");
+    press(at("record-rmd_c-send"));
+    await waitFor(() => expect(notice()).toHaveFocus());
+    await act(async () => { list({ data: { items: [complaintRow([accepted(CREDIT)], { version: 7 })], kinds: ["service_complaint"] } }); });
+    expect(screen.queryByTestId("dispute-notice-dsp-1")).toBeNull();
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveFocus();
+  });
+
+  test("a read closes the form being filled in: focus goes to who acts next, or to the words about what was typed", async () => {
+    await openCaseWith(visitsAnswer, complaintRow([]));
+    press(screen.getByTestId("dispute-response-open-dsp-1"));
+    expect(screen.getByTestId("dispute-response-dsp-1-text")).toHaveFocus();
+    await reread(complaintRow([], { version: 6 }));
+    expect(screen.queryByTestId("dispute-response-dsp-1")).toBeNull();
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveFocus();
+    press(screen.getByTestId("dispute-response-open-dsp-1"));
+    type("dispute-response-dsp-1-text", "I came on the 3rd");
+    await reread(complaintRow([], { version: 7 }));
+    expect(notice()).toHaveTextContent("what was typed in it was not recorded");
+    expect(notice()).toHaveFocus();
+  });
+
+  test("a read shows the case has moved while focus is on something that stays: it is left there", async () => {
+    await openCaseWith(visitsAnswer, complaintRow([]));
+    press(screen.getByTestId("dispute-response-open-dsp-1"));
+    const elsewhere = screen.getByTestId("provider-dispute-toggle-dsp-1");
+    elsewhere.focus();
+    await reread(complaintRow([], { version: 6 }));
+    expect(screen.queryByTestId("dispute-response-dsp-1")).toBeNull();
+    expect(elsewhere).toHaveFocus();
   });
 
   test("a step answered after a list read that already shows more: its words are still said, until the case moves again", async () => {
