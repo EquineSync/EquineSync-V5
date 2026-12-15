@@ -7,17 +7,17 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Deploy a release or verify the Promotion 80 rollback without deploying
+        description: Deploy a release or verify the Promotion 81 rollback without deploying
         required: true
         type: choice
         options:
           - gate-d-app-development
           - production
-          - production-rollback-843ffd55
-          - verify-rollback-843ffd55
+          - production-rollback-f4d8c77d
+          - verify-rollback-f4d8c77d
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.target == 'production-rollback-843ffd55' && 'production' || inputs.target || 'gate-d-app-development' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.target == 'production-rollback-f4d8c77d' && 'production' || inputs.target || 'gate-d-app-development' }}
   cancel-in-progress: false
 
 permissions:
@@ -27,8 +27,8 @@ jobs:
   resolve-production-build:
     if: >-
       github.event_name == 'workflow_dispatch' &&
-      (inputs.target == 'verify-rollback-843ffd55' || inputs.target == 'production' ||
-       inputs.target == 'production-rollback-843ffd55')
+      (inputs.target == 'verify-rollback-f4d8c77d' || inputs.target == 'production' ||
+       inputs.target == 'production-rollback-f4d8c77d')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -43,7 +43,7 @@ jobs:
           TARGET: ${{ inputs.target }}
         run: |
           set -euo pipefail
-          if [[ "$TARGET" != "verify-rollback-843ffd55" && "$GITHUB_REF" != "refs/heads/release/production" ]]; then
+          if [[ "$TARGET" != "verify-rollback-f4d8c77d" && "$GITHUB_REF" != "refs/heads/release/production" ]]; then
             echo "Production dispatch requires release/production." >&2
             exit 1
           fi
@@ -52,10 +52,10 @@ jobs:
               backend="$GITHUB_SHA"
               frontend="$GITHUB_SHA"
               ;;
-            production-rollback-843ffd55|verify-rollback-843ffd55)
-              backend=843ffd55f90237af53d28d307f0c84b905271a5e
-              frontend=8cc75e5dea9758a9ade4b1f85c820a2bde251b19
-              ref=refs/tags/rollback/promotion-80-843ffd55
+            production-rollback-f4d8c77d|verify-rollback-f4d8c77d)
+              backend=f4d8c77d6b602695239318834a409fac5d147141
+              frontend=f4d8c77d6b602695239318834a409fac5d147141
+              ref=refs/tags/rollback/promotion-81-f4d8c77d
               published="$(git ls-remote --exit-code origin "$ref")"
               if [[ "$published" != "$backend"$'\t'"$ref" ]]; then
                 echo "The published rollback tag does not match the rehearsed backend." >&2
@@ -69,7 +69,7 @@ jobs:
           printf 'Selected backend `%s` and frontend `%s`.\n' "$backend" "$frontend" >> "$GITHUB_STEP_SUMMARY"
 
   verify-rollback:
-    if: github.event_name == 'workflow_dispatch' && inputs.target == 'verify-rollback-843ffd55'
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'verify-rollback-f4d8c77d'
     needs: resolve-production-build
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -243,7 +243,7 @@ jobs:
     name: Production approval · ${{ inputs.target }}
     if: >-
       github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/production' &&
-      (inputs.target == 'production' || inputs.target == 'production-rollback-843ffd55')
+      (inputs.target == 'production' || inputs.target == 'production-rollback-f4d8c77d')
     needs: resolve-production-build
     runs-on: ubuntu-latest
     # Lookups (1 min) + backend wait (10 min) + health (3 min) + www (40 x (10 s + 15 s)
@@ -272,7 +272,7 @@ jobs:
           fi
 
       - name: Verify rollback prerequisites
-        if: inputs.target == 'production-rollback-843ffd55'
+        if: inputs.target == 'production-rollback-f4d8c77d'
         shell: bash
         run: |
           set -euo pipefail
@@ -454,7 +454,7 @@ jobs:
             exit 1
           fi
           frontend_check=check-frontend
-          if [[ "$PRODUCTION_TARGET" == "production-rollback-843ffd55" ]]; then
+          if [[ "$PRODUCTION_TARGET" == "production-rollback-f4d8c77d" ]]; then
             frontend_check=check-rollback-frontend
           fi
           wrong_branch=0
