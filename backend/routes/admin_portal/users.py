@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from core import audit
 from core import platform_authority, privileged_session
+from core.admin_action_claims import matched
 from core.permissions import (
     PLATFORM_ROLES,
     platform_role,
@@ -103,6 +104,9 @@ def _normalise_note(note: Optional[str]) -> Optional[str]:
     return text
 
 
+_SUSPEND_DELETED = "This account was deleted, so it can't be suspended."
+
+
 def _check_user_mutation_allowed(actor: Dict[str, Any], target: Dict[str, Any],
                                  action: str) -> None:
     """Raise 403 if `actor` cannot perform `action` on `target`.
@@ -137,6 +141,9 @@ def _check_user_mutation_allowed(actor: Dict[str, Any], target: Dict[str, Any],
         # restores nothing, and it would leave an active empty account the 90-day purge then skips for good.
         if action == "reactivate" and str(target.get("account_status") or "").strip().lower() == "deleted":
             raise HTTPException(409, "This account was deleted, so it can't be reactivated.")
+        # Suspending one would hide it from the purge and the hourly deletion steps, which look for "deleted".
+        if action == "suspend" and str(target.get("account_status") or "").strip().lower() == "deleted":
+            raise HTTPException(409, _SUSPEND_DELETED)
         return
 
     # Unknown action — defensive default-deny.
@@ -189,6 +196,8 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
                                    note: Optional[str] = None,
                                    noop_when: Optional[Dict[str, Any]] = None,
                                    required: bool = False,
+                                   only_when: Optional[Dict[str, Any]] = None,
+                                   refusal: Optional[str] = None,
                                   ) -> Dict[str, Any]:
         """Shared mutation pipeline: fetch + permission + idempotent
         early-return + update + audit + safe-return. Every mutation
@@ -198,7 +207,11 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
         fail-closed: an ``admin.user.<action>.intent`` row must be acknowledged
         before the update, and the ``admin.user.<action>`` row becomes the
         linked outcome; the result carries ``audit_action_id`` and whether
-        that outcome row was confirmed."""
+        that outcome row was confirmed.
+
+        ``only_when`` (a ``required`` action) is a condition the record must still meet
+        when the write lands. If it no longer does, nothing is written and the caller
+        gets 409 ``refusal``; the outcome row says ``refused``."""
         before = await _fetch_target_user(user_id)
         _check_user_mutation_allowed(actor, before, action)
 
@@ -223,7 +236,15 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
                 # so the effect boundary is before the write; the read-back after it is
                 # the proof. An exception past this point is recorded "uncertain".
                 act.effect_started()
-                await db.users.update_one({"id": user_id}, {"$set": set_doc})
+                try:
+                    result = await db.users.update_one({"id": user_id, **(only_when or {})}, {"$set": set_doc})
+                except HTTPException:
+                    # The registered editor's guard (core.admin_editor_commands): the record changed, nothing was written.
+                    act.no_effect()
+                    raise
+                if only_when and matched(result) is False:
+                    act.no_effect()
+                    raise HTTPException(409, refusal)
                 after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
                 act.note(before=_user_status_snapshot(before), after=_user_status_snapshot(after or {}), **common)
             return {**(after or before), **act.summary()}
@@ -490,6 +511,8 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
             set_doc=set_doc,
             noop_when={"account_status": "suspended"},
             required=True,  # P01-E (D-08): critical user-state action, fail-closed
+            # A deletion that lands after the read above is not overwritten.
+            only_when={"account_status": {"$ne": "deleted"}}, refusal=_SUSPEND_DELETED,
         )
         # Admin-3 (round-2 Codex blocker): suspension MUST be real, not
         # cosmetic. Revoke every outstanding refresh token for the target
