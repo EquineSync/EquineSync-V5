@@ -44,6 +44,7 @@ function HorseHistory({ horseId }) {
       const rows = data.items.map(row => ({
         id: row.id, status: row.status, ownRequest: Boolean(actorId && row.requested_by === actorId),
         requestedDates: row.requested_dates, approvedDates: row.decision?.approved_dates,
+        needsCareApproval: row.kind === "care_change" && row.status === "care_approval_needed",
       }));
       setResult({ state: "ready", rows });
       setReadable(true);
@@ -86,6 +87,9 @@ function HistoryResult({ result, retry, withdrawal }) {
       {result.rows.map(row => (
         <li key={row.id} className="space-y-1 py-3">
           <p className="font-semibold">{row.status[0].toUpperCase() + row.status.slice(1).replace(/_/g, " ")}</p>
+          {row.needsCareApproval && (
+            <p>Care-instruction changes follow care approval: record this change through the horse's care plan. Nothing here changed the horse's instructions.</p>
+          )}
           <DateRange label="Requested dates" dates={row.requestedDates} />
           <DateRange label="Approved dates" dates={row.approvedDates} />
           {withdrawal.canWithdraw(row) && <button type="button" className="btn-secondary"
