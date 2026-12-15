@@ -22,11 +22,11 @@ const SETTLED = {
 };
 // The user's answers of 15 Dec (#1700). A save still waiting can be given up on, once the person is told it may have
 // been made. A save made before the horse moved barns (409 medication_request_other_barn) offers the copy the move
-// carried to its new barn, when there is one, or a new order there under a new request.
+// carried to the barn the horse is in now, when there is one, or a new order there under a new request.
 const OTHER_BARN = "medication_request_other_barn";
 const STOP_WARNING = "This save may already have been made. If you stop waiting, nothing more is sent for it.";
 const STOPPED = "Stopped waiting for that save. It may already have been made: check the medication list before entering it again.";
-const CANT_STOP = "This save couldn't be given up on just now. Try again.";
+const CANT_STOP = "Stopping didn't go through, so this save is still kept. Try Stop waiting again in a moment.";
 // The barn the horse is in now may be the one the order was made in, if it has come back since.
 const MOVED = "This save had already made an order before the horse moved.";
 const SECOND_THERE = "The barn it is in now already has the copy the move carried, so saving it again makes a second order there.";
@@ -48,7 +48,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
   const [refused, setRefused] = useState(null);
   const [touched, setTouched] = useState(false);   // what is missing is said once the person has started, not on open
   const [submission, setSubmission] = useState(null);   // the save sent whose outcome isn't known yet (operations on)
-  const [moved, setMoved] = useState(null);   // { copy }: the save was made before the horse moved barns
+  const [moved, setMoved] = useState(null);   // { copy, requestId }: that save was made before the horse moved barns
   const [stopping, setStopping] = useState(false);   // the person asked to stop waiting and is asked to confirm
   const gate = useRef(false);   // one save at a time, from the first press: keeping the draft is awaited before sending
   const form = { name, dosage, frequency, route, times };
@@ -61,6 +61,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
       setSubmission(value?.submission || null);
       setMoved(null);   // another copy of the draft: its own save, sent again before anything is offered for it
       setStopping(false);
+      setRefused(null);
       setTouched(true);
     },
     onSubmit: () => send(),
@@ -76,6 +77,8 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
     : null;
   const order = () => ({ name: name.trim(), dosage: dosage.trim(), frequency: frequency.trim(), route: route.trim() || null, times });
   const waiting = operations && submission;   // an unconfirmed save is sent again exactly as it was
+  // The move's choices answer one request: an answer that lands after another copy of the draft was chosen offers none.
+  const movedNow = waiting && moved && moved.requestId === submission.request_id ? moved : null;
   // ``renew``: the same order under a new request (a moved horse's "Save it again"), kept in the draft before it is sent.
   const send = async ({ renew = false } = {}) => {
     if (gate.current || (!waiting && problem) || (operations && !recovery.ready)) return false;
@@ -118,7 +121,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
         return true;   // nothing is left to save: the leave dialog may go on
       }
       if (pending && status === 409 && detail?.code === OTHER_BARN) {   // the person chooses what becomes of it
-        setMoved({ copy: detail.moved_copy !== false });   // unsaid (a backend before moved_copy): a move carries one
+        setMoved({ copy: detail.moved_copy !== false, requestId: pending.request_id });   // unsaid: a move carries one
         return false;
       }
       const said = typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : null;
@@ -163,7 +166,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
   return (
     <form onSubmit={save} onChange={() => { setTouched(true); setRefused(null); }} className="space-y-2" data-testid="med-order-form">
       {operations && <RecoveryStatus recovery={recovery} />}
-      {waiting && !refused && !moved && <p role="alert" className="text-[12px] text-equine-clay">{UNCONFIRMED}</p>}
+      {waiting && !refused && !movedNow && <p role="alert" className="text-[12px] text-equine-clay">{UNCONFIRMED}</p>}
       <label className="block text-[12px] text-equine-ink">Medicine
         <input value={name} maxLength={120} disabled={busy || Boolean(waiting)} onChange={(e) => setName(e.target.value)} className={FIELD} />
       </label>
@@ -192,18 +195,18 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
       {/* Always in the page, so a screen reader announces each change of what is missing. */}
       <p role="status" className="text-[12px] text-equine-clay">{touched && problem && !waiting ? problem : ""}</p>
       {refused && <p role="alert" className="text-[12px] text-equine-clay">{refused}</p>}
-      {waiting && moved && (
+      {movedNow && (
         <div className="space-y-1.5">
           <p role="alert" className="text-[12px] text-equine-clay">{MOVED}</p>
-          {moved.copy && <p className="text-[12px] text-equine-ink">{SECOND_THERE}</p>}
+          {movedNow.copy && <p className="text-[12px] text-equine-ink">{SECOND_THERE}</p>}
           <div className="flex flex-wrap gap-2">
-            {moved.copy && (
+            {movedNow.copy && (
               <button type="button" className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy || !recovery.ready}
                 onClick={() => settleWith(USED_COPY)}>Use the copy in its current barn</button>
             )}
             <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11"
               disabled={busy || (operations && !recovery.ready)} onClick={() => send({ renew: true })}>
-              {moved.copy ? "Save it again in its current barn" : "Save it in its current barn"}
+              {movedNow.copy ? "Save it again in its current barn" : "Save it in its current barn"}
             </button>
           </div>
         </div>
@@ -224,7 +227,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
       ))}
       <div className="flex gap-2">
         <button className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11 disabled:opacity-50"
-          disabled={busy || (!waiting && Boolean(problem)) || (operations && !recovery.ready) || Boolean(moved)}>
+          disabled={busy || (!waiting && Boolean(problem)) || (operations && !recovery.ready) || Boolean(movedNow)}>
           Save order
         </button>
         <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy} onClick={close}>Cancel</button>

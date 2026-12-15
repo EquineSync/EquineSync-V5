@@ -71,6 +71,8 @@ MOVE_SCOPES: Dict[str, Dict] = {
     "recurring_orders": {"no_barn": True},
     "private_document_share_links": {"no_barn": True},
     "clinical_record_authors": {"no_barn": True},   # kept for the horse, not a barn: it follows the horse's identity
+    # A request's record outlives its order in the barn the horse left, and still names that barn: it follows the horse.
+    "medication_order_requests": {"no_barn": True},
     # An open recommendation follows the horse so its decision does; a decided or withdrawn one is evidence (lead, 9 Nov 2026).
     "provider_recommendations": {"only": {"status": "open"}},
 }

@@ -313,9 +313,13 @@ async def _moved(db, horse_id: str, barn_id: str, origin: Optional[str]) -> HTTP
                                "moved_copy": copy is not None})
 
 
-def _record_key() -> bytes:
+def _record_secret() -> bytes:
     from core import config   # a server secret, so a record's fingerprint can't be checked by hashing a guessed order
-    return ("medication-order-request-record:" + str(config.JWT_SECRET)).encode("utf-8")
+    return str(config.JWT_SECRET).encode("utf-8")
+
+
+def _record_key() -> bytes:
+    return hmac.new(_record_secret(), b"medication-order-request-record:fingerprint", hashlib.sha256).digest()
 
 
 def _record_fingerprint(order: Dict[str, Any]) -> str:
@@ -325,7 +329,8 @@ def _record_fingerprint(order: Dict[str, Any]) -> str:
 
 def _record_fingerprint_version() -> str:
     """The fingerprint's version and which key made it, so a record kept under another key is matched on its horse."""
-    return f"{FINGERPRINT_VERSION}:hmac:{hashlib.sha256(_record_key()).hexdigest()[:12]}"
+    key_id = hmac.new(_record_secret(), b"medication-order-request-record:key-id", hashlib.sha256).hexdigest()[:12]
+    return f"{FINGERPRINT_VERSION}:hmac:{key_id}"
 
 
 def _fingerprint(order: Dict[str, Any]) -> str:
