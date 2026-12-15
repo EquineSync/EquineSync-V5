@@ -9,7 +9,8 @@
 //    and the case leaves the list, and the list is read again: if disputes were switched off meanwhile, that read is
 //    answered 404 as well and the section goes. Otherwise the server's sentence is shown with how the read went. A 404
 //    records nothing, so what was typed follows the read as after a 409: at a higher version the form closes and the
-//    case says it was not recorded; at the same version it stays open.
+//    case says it was not recorded (or that it may have been, when an earlier send from that form went unanswered);
+//    at the same version it stays open.
 //  - The intake form says whether the list was read again after a lost answer. If it was not, and Try again reads it
 //    later, the form says so.
 //  - When the case could not be read again either, nothing typed into any of its forms can be sent until it has been:
@@ -398,9 +399,11 @@ describe("Read the case again, after a lost answer whose re-read failed too", ()
 // when that step is offered, how the step is sent, and the control that must then be off.
 describe("every payer step is held after its own lost answer, with the case not readable again", () => {
   const PROPOSED = caseRow({ status: "under_review", version: 5,
-    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine" } });
+    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine",
+      by: "prov-1", at: "2026-12-05T10:00:00.111111+00:00" } });
   const CONFIRMING = caseRow({ status: "under_review", version: 7, outcome: { state: "accepted" },
-    treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [] } });
+    treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [],
+      recorded_by: "prov-1", recorded_at: "2026-12-05T12:00:00.654321+00:00" } });
   const CORRECTING = caseRow({ status: "under_review", version: 6, outcome: { state: "accepted" }, treatment: { state: "awaiting_correction", kind: "credit" } });
   const DRAFT = caseRow({ status: "draft", version: 1 });
   const typed = (name, field = "text") => () => {
@@ -440,9 +443,11 @@ describe("every payer step is held after its own lost answer, with the case not 
 // answer was (the tests above).
 describe("a read that closes a form with typed text in it says so", () => {
   const PROPOSED = caseRow({ status: "under_review", version: 5,
-    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine" } });
+    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine",
+      by: "prov-1", at: "2026-12-05T10:00:00.111111+00:00" } });
   const CONFIRMING = caseRow({ status: "under_review", version: 7, outcome: { state: "accepted" },
-    treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [] } });
+    treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [],
+      recorded_by: "prov-1", recorded_at: "2026-12-05T12:00:00.654321+00:00" } });
   const CORRECTING = caseRow({ status: "under_review", version: 6, outcome: { state: "accepted" }, treatment: { state: "awaiting_correction", kind: "credit" } });
   const higher = (row) => ({ ...row, version: row.version + 1 });
   const notice = () => screen.getByTestId("dispute-notice-dsp-1").textContent;
@@ -566,7 +571,8 @@ describe("a read that closes a form with typed text in it says so", () => {
 // so after the step's own notice. Only the form's own step closes it without words.
 describe("a step that is not the form's own, answering while a form holds typed text", () => {
   const PROPOSED = caseRow({ status: "under_review", version: 5,
-    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine" } });
+    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine",
+      by: "prov-1", at: "2026-12-05T10:00:00.111111+00:00" } });
   const ACCEPTED = { ...PROPOSED, version: 6, outcome: { ...PROPOSED.outcome, state: "accepted" }, treatment: { state: "awaiting_correction", kind: "credit" } };
 
   test("evidence typed, then the outcome accepted: the acceptance's notice, and the case says the evidence was closed", async () => {
@@ -585,13 +591,15 @@ describe("a step that is not the form's own, answering while a form holds typed 
 
 // A step left asking once more ("Accept this outcome as it stands now?") goes back to its button once a read brings
 // the case at a higher version, as an open form closes: it is then asked again about the case as it now stands. A
-// read at the same version leaves it asking. (A tab with no read since can still confirm against a later case: the
-// server does not yet check which proposal is accepted.)
+// read at the same version leaves it asking. (A tab with no read since that confirms against a later case is refused:
+// Accept names the proposal it was shown, and the server checks it; see the last describe below.)
 describe("a step left asking once more, when a read brings the case at a higher version", () => {
   const PROPOSED = caseRow({ status: "under_review", version: 5,
-    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine" } });
+    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine",
+      by: "prov-1", at: "2026-12-05T10:00:00.111111+00:00" } });
   const CONFIRMING = caseRow({ status: "under_review", version: 7, outcome: { state: "accepted" },
-    treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [] } });
+    treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [],
+      recorded_by: "prov-1", recorded_at: "2026-12-05T12:00:00.654321+00:00" } });
   const higher = (row) => ({ ...row, version: row.version + 1 });
   const notice = () => screen.getByTestId("dispute-notice-dsp-1").textContent;
   const addEvidence = () => {
@@ -773,5 +781,85 @@ describe("the intake form's notice after a later read", () => {
     tryAgain();
     await flush();
     expect(id("notice").textContent).toBe(NOT_CHECKED);
+  });
+});
+
+// core/dispute_cases: Accept names the proposal it was shown and Confirm the correction (_named), and evidence and a
+// response carry a request id, so a send repeated after a lost answer adds one item (_sent_before).
+describe("the server is told what each step acts on", () => {
+  const SHOWN = caseRow({ status: "under_review", version: 5, outcome: { state: "proposed", resolution: "partial",
+    obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine", by: "prov-1", at: "2026-12-05T10:00:00.111111+00:00" } });
+  // The payer appealed SHOWN in another tab (6) and the provider proposed again (7): core appeal_outcome, propose_outcome.
+  const NEWER = { ...SHOWN, version: 7, outcome: { ...SHOWN.outcome, amount: 30, summary: "Credit the whole vaccine", at: "2026-12-06T10:00:00.222222+00:00" },
+    outcome_history: [{ ...SHOWN.outcome, state: "appealed", appeal: "Half is not enough" }] };
+  const REPLACED = "A newer proposal replaced the one you read; nothing was accepted.";
+  const NOTE = "The visit log shows no vaccine";
+  const note = () => screen.getByTestId("dispute-evidence-dsp-1-note");
+  const send = () => screen.getByTestId("dispute-evidence-dsp-1-send");
+  async function typeEvidence(text) {
+    fireEvent.click(await screen.findByTestId("dispute-evidence-open-dsp-1"));
+    fireEvent.change(note(), { target: { value: text } });
+  }
+  const bodies = () => api.post.mock.calls.map(([, body]) => body);
+
+  test("Accept names the proposal shown; refused because a newer one replaced it, the case is read again and Accept then names the newer one", async () => {
+    api.post.mockRejectedValueOnce(refused(409, REPLACED));
+    caseAnswer = () => Promise.resolve({ data: NEWER });
+    await openCase(SHOWN);
+    fireEvent.click(screen.getByTestId("dispute-accept-dsp-1"));
+    fireEvent.click(screen.getByTestId("dispute-accept-dsp-1-confirm"));
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1").textContent)
+      .toBe(`${REPLACED} The case was read again; this is where it stands now.`));
+    expect(api.post).toHaveBeenLastCalledWith("/disputes/dsp-1/outcome/accept", { proposal_at: SHOWN.outcome.at }, mockConfig);
+    expect(screen.getByTestId("dispute-case-dsp-1")).toHaveTextContent("Credit · $30.00");
+    api.post.mockResolvedValueOnce({ data: { ...NEWER, version: 8, outcome: { ...NEWER.outcome, state: "accepted" },
+      treatment: { state: "awaiting_correction", kind: "credit" } } });
+    fireEvent.click(screen.getByTestId("dispute-accept-dsp-1"));
+    fireEvent.click(screen.getByTestId("dispute-accept-dsp-1-confirm"));
+    await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/disputes/dsp-1/outcome/accept", { proposal_at: NEWER.outcome.at }, mockConfig));
+  });
+
+  test.each(LOST)("evidence sent with %s and read at the same version, then sent again: both sends carry one request id", async (_, error) => {
+    api.post.mockRejectedValueOnce(error()).mockResolvedValueOnce({ data: WITH_EVIDENCE });
+    caseAnswer = () => Promise.resolve({ data: RECEIVED });
+    await openCase(RECEIVED);
+    await typeEvidence(NOTE);
+    fireEvent.click(send());
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveTextContent(READ_CHECK));
+    fireEvent.click(send());
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    const [first, second] = bodies();
+    expect(first).toEqual({ note: NOTE, links: [], request_id: expect.any(String) });
+    expect(second).toEqual(first);
+  });
+
+  test("evidence sent with no answer, read at the same version, then edited and sent: a new request id", async () => {
+    api.post.mockRejectedValueOnce(new Error("Network Error")).mockResolvedValueOnce({ data: WITH_EVIDENCE });
+    caseAnswer = () => Promise.resolve({ data: RECEIVED });
+    await openCase(RECEIVED);
+    await typeEvidence(NOTE);
+    fireEvent.click(send());
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveTextContent(READ_CHECK));
+    fireEvent.change(note(), { target: { value: `${NOTE} on the 3rd` } });
+    fireEvent.click(send());
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    const [first, second] = bodies();
+    expect(second).toEqual({ note: `${NOTE} on the 3rd`, links: [], request_id: expect.any(String) });
+    expect(second.request_id).not.toBe(first.request_id);
+  });
+
+  test("evidence recorded, then the same words sent again as new evidence: a new request id", async () => {
+    const TWICE = { ...WITH_EVIDENCE, version: 4, evidence: [...WITH_EVIDENCE.evidence, { ...WITH_EVIDENCE.evidence[0], at: "2026-12-04T10:00:00Z" }] };
+    api.post.mockResolvedValueOnce({ data: WITH_EVIDENCE }).mockResolvedValueOnce({ data: TWICE });
+    await openCase(RECEIVED);
+    await typeEvidence(NOTE);
+    fireEvent.click(send());
+    await waitFor(() => expect(screen.getByTestId("dispute-notice-dsp-1")).toHaveTextContent("Evidence added."));
+    await typeEvidence(NOTE);
+    fireEvent.click(send());
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    const [first, second] = bodies();
+    expect(second).toEqual({ note: NOTE, links: [], request_id: expect.any(String) });
+    expect(second.request_id).not.toBe(first.request_id);
   });
 });

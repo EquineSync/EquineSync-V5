@@ -63,6 +63,7 @@ class AnswerIn(BaseModel):
 
 class ResponseIn(BaseModel):
     text: str = Field(..., min_length=1, max_length=4000)
+    request_id: Optional[str] = Field(None, min_length=1, max_length=120)   # a repeat of the same send adds nothing
 
 
 class CorrectionIn(BaseModel):
@@ -73,6 +74,15 @@ class CorrectionIn(BaseModel):
 class EvidenceIn(BaseModel):
     note: Optional[str] = Field(None, max_length=2000)
     links: List[Dict[str, Any]] = Field(default_factory=list, max_length=dc.MAX_LINKS)
+    request_id: Optional[str] = Field(None, min_length=1, max_length=120)   # a repeat of the same send adds nothing
+
+
+class AcceptIn(BaseModel):
+    proposal_at: Optional[str] = Field(None, min_length=1, max_length=64)   # the proposal read: its ``at``
+
+
+class ConfirmIn(BaseModel):
+    correction_at: Optional[str] = Field(None, min_length=1, max_length=64)   # the correction read: its ``recorded_at``
 
 
 class OutcomeIn(BaseModel):
@@ -116,6 +126,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                      "invoice_id": row.get("invoice_id")})
         return row
 
+    async def _audit_once(step: str, user, request: Request, row: Dict[str, Any]) -> Dict[str, Any]:
+        # A repeat of a request that already landed writes no second row, as a replayed open writes none.
+        return row if row.pop("_replayed", False) else await _audit(step, user, request, row)
+
     @router.post("", status_code=201, dependencies=gated)
     async def open_case(body: OpenIn, request: Request, user=Depends(get_current_user)):
         row = await dc.open_case(db, user, body.model_dump())
@@ -155,11 +169,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/{case_id}/evidence", dependencies=gated)
     async def evidence(case_id: str, body: EvidenceIn, request: Request, user=Depends(get_current_user)):
-        return await _audit("evidence", user, request, await dc.add_evidence(db, user, case_id, body.note, body.links))
+        return await _audit_once("evidence", user, request,
+                                 await dc.add_evidence(db, user, case_id, body.note, body.links, body.request_id))
 
     @router.post("/{case_id}/response", dependencies=gated)
     async def response(case_id: str, body: ResponseIn, request: Request, user=Depends(get_current_user)):
-        return await _audit("response", user, request, await dc.respond(db, user, case_id, body.text))
+        return await _audit_once("response", user, request,
+                                 await dc.respond(db, user, case_id, body.text, body.request_id))
 
     @router.post("/{case_id}/outcome", dependencies=gated)
     async def outcome(case_id: str, body: OutcomeIn, request: Request, user=Depends(get_current_user)):
@@ -167,8 +183,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             await dc.propose_outcome(db, user, case_id, body.model_dump()))
 
     @router.post("/{case_id}/outcome/accept", dependencies=gated)
-    async def accept(case_id: str, request: Request, user=Depends(get_current_user)):
-        return await _audit("outcome_accepted", user, request, await dc.accept_outcome(db, user, case_id))
+    async def accept(case_id: str, request: Request, body: Optional[AcceptIn] = None,
+                     user=Depends(get_current_user)):
+        # No body, or no name in it, accepts whatever proposal is pending, as before; the screen always names it.
+        return await _audit("outcome_accepted", user, request,
+                            await dc.accept_outcome(db, user, case_id, body.proposal_at if body else None))
 
     @router.post("/{case_id}/outcome/appeal", dependencies=gated)
     async def appeal(case_id: str, body: AnswerIn, request: Request, user=Depends(get_current_user)):
@@ -189,8 +208,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             await dc.reject_correction(db, user, case_id, body.text))
 
     @router.post("/{case_id}/correction/confirm", dependencies=gated)
-    async def confirm(case_id: str, request: Request, user=Depends(get_current_user)):
-        return await _audit("correction_confirmed", user, request, await dc.confirm_correction(db, user, case_id))
+    async def confirm(case_id: str, request: Request, body: Optional[ConfirmIn] = None,
+                      user=Depends(get_current_user)):
+        return await _audit("correction_confirmed", user, request,
+                            await dc.confirm_correction(db, user, case_id, body.correction_at if body else None))
 
     @router.post("/{case_id}/remedies", dependencies=gated)
     async def offer_remedy(case_id: str, body: RemedyIn, request: Request, user=Depends(get_current_user)):

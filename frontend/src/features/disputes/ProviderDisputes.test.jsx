@@ -142,7 +142,7 @@ test("ask for information: {text}, and they see it when they open their disputes
   expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("Next: the payer, to answer the provider's question.");
 });
 
-test("respond: {text}; no outcome can be proposed before a response", async () => {
+test("respond: {text, request_id}; no outcome can be proposed before a response", async () => {
   disputePost.mockReturnValueOnce(answered(RESPONDED));
   await openCase(caseRow({ status: "under_review" }));
   expect(screen.getByTestId("dispute-needs-response-dsp-1")).toHaveTextContent("Record a response before proposing an outcome.");
@@ -151,11 +151,11 @@ test("respond: {text}; no outcome can be proposed before a response", async () =
   expect(screen.getByTestId("dispute-response-dsp-1-text")).toHaveAttribute("maxLength", "4000");
   type("dispute-response-dsp-1-text", "Given on the 3rd");
   fireEvent.click(screen.getByTestId("dispute-response-dsp-1-send"));
-  await waitFor(() => expect(disputePost).toHaveBeenCalledWith("/disputes/dsp-1/response", { text: "Given on the 3rd" }, CONFIG));
+  await waitFor(() => expect(disputePost).toHaveBeenCalledWith("/disputes/dsp-1/response", { text: "Given on the 3rd", request_id: expect.any(String) }, CONFIG));
   expect(await screen.findByTestId("dispute-outcome-open-dsp-1")).toBeInTheDocument();
 });
 
-test("add evidence as the provider: {note, links}", async () => {
+test("add evidence as the provider: {note, links, request_id}", async () => {
   disputePost.mockReturnValueOnce(answered({}));
   await openCase(caseRow({ status: "received" }));
   fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-1"));
@@ -164,7 +164,7 @@ test("add evidence as the provider: {note, links}", async () => {
   type("dispute-evidence-dsp-1-links-type-0", "provider_visit");
   type("dispute-evidence-dsp-1-links-id-0", "pvisit_9");
   fireEvent.click(screen.getByTestId("dispute-evidence-dsp-1-send"));
-  await waitFor(() => expect(disputePost).toHaveBeenCalledWith("/disputes/dsp-1/evidence", { note: "Signed visit log", links: [{ type: "provider_visit", id: "pvisit_9" }] }, CONFIG));
+  await waitFor(() => expect(disputePost).toHaveBeenCalledWith("/disputes/dsp-1/evidence", { note: "Signed visit log", links: [{ type: "provider_visit", id: "pvisit_9" }], request_id: expect.any(String) }, CONFIG));
 });
 
 test.each([

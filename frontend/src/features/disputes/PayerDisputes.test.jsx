@@ -361,25 +361,26 @@ test("answer the provider's question: {text}", async () => {
   expect(await screen.findByTestId("dispute-notice-dsp-1")).toHaveTextContent("The provider sees it when they open their disputes.");
 });
 
-test("add evidence: {note, links}, a note alone sends links: [], links alone send note: null", async () => {
+test("add evidence: {note, links, request_id}, a note alone sends links: [], links alone send note: null", async () => {
   api.post.mockResolvedValue(answered({}));
   await openCase(caseRow());
   fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-1"));
   fireEvent.change(screen.getByTestId("dispute-evidence-dsp-1-note"), { target: { value: "Photo of the sealed vial" } });
   fireEvent.click(screen.getByTestId("dispute-evidence-dsp-1-send"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/disputes/dsp-1/evidence", { note: "Photo of the sealed vial", links: [] }, mockConfig));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/disputes/dsp-1/evidence", { note: "Photo of the sealed vial", links: [], request_id: expect.any(String) }, mockConfig));
   fireEvent.click(await screen.findByTestId("dispute-evidence-open-dsp-1"));
   fireEvent.click(screen.getByTestId("dispute-evidence-dsp-1-links-add"));
   fireEvent.change(screen.getByTestId("dispute-evidence-dsp-1-links-type-0"), { target: { value: "refund_receipt" } });
   fireEvent.change(screen.getByTestId("dispute-evidence-dsp-1-links-id-0"), { target: { value: "rr_1" } });
   fireEvent.click(screen.getByTestId("dispute-evidence-dsp-1-send"));
-  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/disputes/dsp-1/evidence", { note: null, links: [{ type: "refund_receipt", id: "rr_1" }] }, mockConfig));
+  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/disputes/dsp-1/evidence", { note: null, links: [{ type: "refund_receipt", id: "rr_1" }], request_id: expect.any(String) }, mockConfig));
 });
 
 const PROPOSED = caseRow({ status: "under_review", responses: [{ text: "Given on the 3rd", at: "2026-12-02T10:00:00Z" }],
-  outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine" } });
+  outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine",
+    by: "prov-1", at: "2026-12-02T11:00:00.123456+00:00" } });
 
-test("a proposed outcome: accept (no body) after a second press; it waits for the correction", async () => {
+test("a proposed outcome: accept, naming the proposal shown, after a second press; it waits for the correction", async () => {
   api.post.mockResolvedValueOnce(answered({ status: "under_review", outcome: { ...PROPOSED.outcome, state: "accepted" }, treatment: { state: "awaiting_correction", kind: "credit" } }));
   const view = await openCase(PROPOSED);
   expect(view).toHaveTextContent("Resolved in part · Credit · $15.00");
@@ -387,7 +388,7 @@ test("a proposed outcome: accept (no body) after a second press; it waits for th
   fireEvent.click(screen.getByTestId("dispute-accept-dsp-1"));
   expect(api.post).not.toHaveBeenCalled();
   fireEvent.click(screen.getByTestId("dispute-accept-dsp-1-confirm"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/disputes/dsp-1/outcome/accept", undefined, mockConfig));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/disputes/dsp-1/outcome/accept", { proposal_at: "2026-12-02T11:00:00.123456+00:00" }, mockConfig));
   expect(await screen.findByTestId("dispute-notice-dsp-1")).toHaveTextContent("Accepted. The provider records the correction next.");
   expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("Next: the provider, to record the credit that was accepted.");
 });
@@ -404,14 +405,15 @@ test("a proposed outcome: appeal with {text}; it goes back to the same provider"
 });
 
 const RECORDED = caseRow({ status: "under_review", outcome: { state: "accepted", resolution: "full", obligation_treatment: "rework", amount: null },
-  treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [] } });
+  treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [], recorded_by: "prov-1",
+    recorded_at: "2026-12-05T12:00:00.654321+00:00" } });
 
-test("a recorded correction: confirm it (no body), which closes the case", async () => {
+test("a recorded correction: confirm it, naming the correction shown, which closes the case", async () => {
   api.post.mockResolvedValueOnce(answered({ ...RECORDED, status: "resolved", closed_at: "2026-12-06T10:00:00Z", treatment: { ...RECORDED.treatment, state: "confirmed" } }));
   await openCase(RECORDED);
   fireEvent.click(screen.getByTestId("dispute-confirm-dsp-1"));
   fireEvent.click(screen.getByTestId("dispute-confirm-dsp-1-confirm"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/disputes/dsp-1/correction/confirm", undefined, mockConfig));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/disputes/dsp-1/correction/confirm", { correction_at: "2026-12-05T12:00:00.654321+00:00" }, mockConfig));
   expect(await screen.findByTestId("dispute-notice-dsp-1")).toHaveTextContent("Confirmed. The case is closed.");
 });
 
@@ -541,7 +543,7 @@ test("a lost draft followed by Send is the same attempt, and the list is read ag
   expect(first.draft).toBe(true);
   expect(second.draft).toBe(false);
   expect(second.operation_id).toBe(first.operation_id);
-  // the server answers a replay with the case that key made, as it was made: here, the draft
+  // the server answers a replay with the case that key made, as it stands: here, the draft
   expect(await screen.findByTestId("owner-provider-invoice-dispute-done-pinv-1")).toHaveTextContent("Saved as a draft.");
 });
 
@@ -558,6 +560,27 @@ test("a lost answer whose list could not be read again says so, and claims no re
   expect(id("notice")).toHaveTextContent("your disputes could not be read again to check");
   expect(id("notice")).not.toHaveTextContent("were read again");
   expect(id("send")).not.toBeDisabled();
+});
+
+// core _replay_if_party: a resend after a lost answer, from someone who stopped being a party to the case the first
+// send made (a payer designation that ended meanwhile), is answered 404 "Invoice not found", so it never shows them the
+// case as it stands now (a party's replay gets that case). The form shows those words alone: it does not say the
+// case could not be saved, nor that nothing was sent, since the first send may have made a case they can no longer see.
+test("a resend after a lost answer, refused 404 because the sender no longer pays the invoice: the server's words alone", async () => {
+  api.post.mockRejectedValueOnce(new Error("Network Error")).mockRejectedValueOnce(refused(404, "Invoice not found"));
+  await openIntake();
+  fireEvent.click(id("kind-service_complaint"));
+  summary("The farrier left early");
+  fireEvent.click(id("send"));
+  expect(await screen.findByTestId("dispute-intake-notice-pinv-1")).toHaveTextContent("Your disputes were read again");
+  const reads = api.get.mock.calls.filter(([url]) => url === "/disputes").length;
+  fireEvent.click(id("send"));
+  await waitFor(() => expect(id("notice").textContent).toBe("Invoice not found"));
+  const [first, second] = api.post.mock.calls.map((call) => call[1]);
+  expect(second.operation_id).toBe(first.operation_id);
+  expect(api.get.mock.calls.filter(([url]) => url === "/disputes")).toHaveLength(reads);
+  expect(id("summary")).toHaveValue("The farrier left early");
+  expect(id("send")).toBeEnabled();
 });
 
 test("an invoice case whose invoice is not on the reader's card is read only, even for its opener", async () => {
