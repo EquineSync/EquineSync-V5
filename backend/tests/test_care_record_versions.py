@@ -398,12 +398,17 @@ def test_a_claim_left_pending_after_its_write_says_it_may_be_saved_and_shows_the
         assert _send(client, "PATCH", "farrier-history", headers).status_code == 503
     written = db.farrier_history.find_one({"id": "rec-farrier-history"})
     _age_claim(db, "stale-done-001")
+    aged = db[RECEIPTS].find_one({"request_id": "stale-done-001"})
     unknown = _send(client, "PATCH", "farrier-history", headers)
     assert unknown.status_code == 409, unknown.text
     detail = unknown.json()["detail"]
     assert detail["code"] == "record_request_unconfirmed"
     assert detail["current"]["data"]["status"] == "complete" and detail["current"]["record_version"]
     assert db.farrier_history.find_one({"id": "rec-farrier-history"}) == written
+    # Answered from the entry alone: the claim is not taken over, so the same request sent again is answered the same.
+    assert db[RECEIPTS].find_one({"request_id": "stale-done-001"}) == aged
+    again = _send(client, "PATCH", "farrier-history", headers)
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "record_request_unconfirmed", again.text
 
 
 def test_a_write_whose_conditional_write_matched_nothing_frees_its_request_id(client, db, monkeypatch):
