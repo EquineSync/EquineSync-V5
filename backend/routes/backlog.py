@@ -1005,6 +1005,8 @@ def _versions_required(module_key: str) -> bool:
 # The workspace editor's pages whose save reads only, until it marks request.state.editor_write_started: every step of
 # update_record and archive_record before that mark returns early or reads for these modules. A refusal there releases
 # the person's held action (core/editor_commands.ModuleActionNotApplied). Check those steps before adding a module.
+# After the mark, only two refusals release it, because each proves nothing of the action is saved: the conditional
+# write matched nothing (commands.FieldConflict) and the archive was put back whole (tack_loans.ArchiveUndone).
 SAVES_THAT_MARK_THEIR_WRITE = frozenset({"arena-schedule", "equipment"})
 
 
@@ -4163,10 +4165,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         async def execute(parsed, request, user, context, base, request_id):
             from core.editor_commands import ModuleActionNotApplied
             from core.tenancy import resolve_barn_id
-            def nothing_saved(refusal):  # the receipt says so, and the page is free again
+            def nothing_saved(refusal, message=None):  # the receipt says so, and the page is free again
                 return ModuleActionNotApplied({"actor_id": user["id"], "barn_id": resolve_barn_id(user), "request_id": request_id,
                     "action": action, "subject_id": context["subject_id"], "target_id": parsed.target_id,
-                    "effect": "not_recorded"}, refusal.detail)
+                    "effect": "not_recorded"}, message or refusal.detail)
             try:  # these only read, as they do before the claim
                 await preflight(parsed, user, context, base)
                 rows = await workspace_module_source(user, context)
@@ -4183,9 +4185,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 if action == "update": await update_record(context["subject_id"], parsed.target_id, FeatureRecordIn(data=parsed.data), request, user)
                 else: await archive_record(context["subject_id"], parsed.target_id, request, user)
             except HTTPException as refusal:
-                # Only where every step before the write is known to read, and only while the save says it hasn't begun.
-                if (400 <= refusal.status_code < 500 and context["subject_id"] in SAVES_THAT_MARK_THEIR_WRITE
-                        and getattr(request.state, "editor_write_started", True) is False):
+                if context["subject_id"] not in SAVES_THAT_MARK_THEIR_WRITE: raise
+                # FF-25-R010: someone else's change landed between this save's read and its write, so it wrote nothing.
+                if isinstance(refusal, commands.FieldConflict):
+                    raise nothing_saved(refusal, "The record changed while this action was being submitted.") from refusal
+                if isinstance(refusal, tack_loans.ArchiveUndone): raise nothing_saved(refusal) from refusal
+                # Otherwise only where every step before the write is known to read, and only while the save says it
+                # hasn't begun.
+                if 400 <= refusal.status_code < 500 and getattr(request.state, "editor_write_started", True) is False:
                     raise nothing_saved(refusal) from refusal
                 raise
             return {"id": parsed.target_id, "ok": True}

@@ -33,7 +33,8 @@ class LessonCompletionNotApplied(HTTPException):
 
 class ModuleActionNotApplied(HTTPException):
     """Server-only witness for a workspace action refused before its write began (or, for a module, from inside its
-    aborted transaction). The caller proves the order: routes/backlog.register_module_action and, for an invitation's
+    aborted transaction, by a conditional write that matched nothing, or by an archive put back whole). The caller
+    proves the order: routes/backlog.register_module_action and, for an invitation's
     resend or withdrawal, or a create or resend refused by the invitation mail limit (R1, core/outbound_invites: it
     refuses before anything is written), routes/invites.register_invite_action, and for a provider's client request
     refused by that limit, by its preflight's re-run, or by a duplicate key on its insert,
