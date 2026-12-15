@@ -22,6 +22,15 @@ const options = {client_completion_id: id, notes: "fictional-kept-note",
   payload_actual: {observed: {minutes: 12, notes: "fictional-observation"}, limits_version: {"order-id": 3}}};
 const flush = () => new Promise(resolve => setTimeout(resolve, 0));
 const tick = async () => { await flush(); await queue.processQueue(); await flush(); };
+// A pass that gets the key back goes on to decrypt the stored copy. That is real crypto work, done
+// off the main thread, and on a busy machine it is not finished within a fixed number of turns. So
+// what such a pass leads to is waited for, turn by turn, and is not expected at once.
+const eventually = async check => {
+  for (let turn = 0; ; turn++) {
+    try { return check(); } catch (error) { if (turn >= 2000) throw error; }
+    await flush();
+  }
+};
 const refusal = status => Object.assign(new Error("fixture key refusal"), {response: {status}});
 const keyRequests = () => api.post.mock.calls.filter(([path]) => path === "/recovery-drafts/open").length;
 // What a reload, a sign-in or a return to the app does: the keys and decrypted copies leave memory.
@@ -83,9 +92,10 @@ test("a stored outcome whose key the server refuses reads as not sent, is not as
   keyFailure = null;
   offline = false;
   expect(queue.retryItem(id)).toBe(true);
-  await tick();
-  expect(sent).toEqual([original, original]);
-  expect(queue.load()[0]).toMatchObject({id, state: "synced", attempts: 2});
+  await eventually(() => {
+    expect(sent).toEqual([original, original]);
+    expect(queue.load()[0]).toMatchObject({id, state: "synced", attempts: 2});
+  });
   expect(queue.load()[0].keyRefused).toBeFalsy();
   expect(JSON.stringify(localStorage)).not.toMatch(/keyRefused|keyWait|keyStatus/);
 });
@@ -131,8 +141,10 @@ test.each([[null], [503], [401], [429]])("a key request answered with %s leaves 
   offline = false;
   clock.mockReturnValue(start + queue.RETRY_DELAYS[0] + queue.RETRY_DELAYS[1]);
   await tick();
-  expect(sent).toHaveLength(2);
-  expect(queue.load()[0]).toMatchObject({id, state: "synced"});
+  await eventually(() => {
+    expect(sent).toHaveLength(2);
+    expect(queue.load()[0]).toMatchObject({id, state: "synced"});
+  });
   expect(queue.load()[0].keyWait).toBeFalsy();
 });
 
@@ -146,9 +158,8 @@ test("Retry now asks for a waiting outcome's key at once", async () => {
   keyFailure = null;
   offline = false;
   queue.retryFailed();
-  await tick();
+  await eventually(() => expect(queue.load()[0]).toMatchObject({id, state: "synced"}));
   expect(keyRequests()).toBe(before + 1);
-  expect(queue.load()[0]).toMatchObject({id, state: "synced"});
 });
 
 test("when the connection returns, a waiting outcome's key is asked for at once", async () => {
@@ -160,11 +171,11 @@ test("when the connection returns, a waiting outcome's key is asked for at once"
   keyFailure = null;
   offline = false;
   window.dispatchEvent(new Event("online"));
-  await flush();
-  await flush();
+  await eventually(() => {
+    expect(sent).toEqual([original, original]);
+    expect(queue.load()[0]).toMatchObject({id, state: "synced"});
+  });
   expect(keyRequests()).toBe(before + 1);
-  expect(sent).toEqual([original, original]);
-  expect(queue.load()[0]).toMatchObject({id, state: "synced"});
 });
 
 test("the connection returning does not ask again for a key the server refused", async () => {
@@ -179,6 +190,19 @@ test("the connection returning does not ask again for a key the server refused",
   expect(queue.load()[0]).toMatchObject({id, state: "failed", keyRefused: true});
 });
 
+test("a key the server refused is not asked for again when the longest retry delay has passed", async () => {
+  await storedAndLocked();
+  keyFailure = () => refusal(404);
+  await tick();
+  const before = keyRequests();
+  jest.spyOn(Date, "now").mockReturnValue(Date.now() + queue.RETRY_DELAYS[queue.RETRY_DELAYS.length - 1] + 1);
+  await tick();
+  await tick();
+  expect(keyRequests()).toBe(before);
+  expect(queue.load()[0]).toMatchObject({id, state: "failed", keyRefused: true, keyStatus: 404});
+  expect(sent).toHaveLength(1);
+});
+
 test("a stored copy the released key cannot read is shown as unreadable and can be dismissed", async () => {
   await storedAndLocked();
   const prefix = queue.__queueStorageKeyForTests();
@@ -190,7 +214,7 @@ test("a stored copy the released key cannot read is shown as unreadable and can 
   localStorage.setItem(key, JSON.stringify(record));
   const before = keyRequests();
   await tick();
-  expect(queue.load()[0]).toMatchObject({id, state: "failed", keyRefused: true, keyStatus: null});
+  await eventually(() => expect(queue.load()[0]).toMatchObject({id, state: "failed", keyRefused: true, keyStatus: null}));
   await tick();
   expect(keyRequests()).toBe(before + 1);
   expect(sent).toHaveLength(1);
@@ -216,8 +240,35 @@ test("confirming an aged outcome whose key cannot be fetched leaves it confirmab
   offline = false;
   clock.mockReturnValue(aged + queue.RETRY_DELAYS[0]);
   await tick();
-  expect(sent).toEqual([original, original]);
   // The receipt is stamped with the real time, 14 days before this test's clock, so the same pass clears it.
+  await eventually(() => {
+    expect(sent).toEqual([original, original]);
+    expect(queue.getPending()).toEqual([]);
+  });
+});
+
+test("a confirmation covers one attempt: an aged outcome that fails again waits for the person again", async () => {
+  await enqueueComplete(task, options);
+  await tick();
+  const original = sent[0];
+  const aged = Date.parse(queue.load()[0].enqueuedAt) + 14 * DAY + 1;
+  const clock = jest.spyOn(Date, "now").mockReturnValue(aged);
+  await tick();
+  expect(queue.load()[0]).toMatchObject({id, state: "failed", tooOld: true, attempts: 1});
+  expect(sent).toHaveLength(1);
+  expect(queue.confirmAgedCompletion(id)).toBe(true);
+  await tick();
+  // The confirmed attempt went and got no answer. Its retry is due, but nobody has approved it.
+  expect(sent).toEqual([original, original]);
+  clock.mockReturnValue(aged + queue.RETRY_DELAYS[queue.RETRY_DELAYS.length - 1] + 1);
+  await tick();
+  await tick();
+  expect(sent).toHaveLength(2);
+  expect(queue.load()[0]).toMatchObject({id, state: "failed", tooOld: true, attempts: 2});
+  offline = false;
+  expect(queue.confirmAgedCompletion(id)).toBe(true);
+  await tick();
+  expect(sent).toEqual([original, original, original]);
   expect(queue.getPending()).toEqual([]);
 });
 
@@ -231,8 +282,10 @@ test("recording the same outcome again once the key is back reopens the stored c
   await expect(enqueueComplete(task, {...options, completed_at: original.body.completed_at})).resolves.toBe(id);
   expect(queue.load()[0].keyRefused).toBeFalsy();
   await tick();
-  expect(sent).toEqual([original, original]);
-  expect(queue.load()[0]).toMatchObject({id, state: "synced"});
+  await eventually(() => {
+    expect(sent).toEqual([original, original]);
+    expect(queue.load()[0]).toMatchObject({id, state: "synced"});
+  });
 });
 
 test("a held turnout outcome that cannot be opened says why and can be dismissed once the server refuses its key", async () => {
@@ -294,20 +347,24 @@ test("a save that joins a key request already in flight is told 'not saved', not
   expect(queue.load()).toEqual([]);
 });
 
-// The app never writes a status record like this one. The test edits storage by hand,
-// because the point is what someone who can edit this device's storage can change.
-test("an edited status record cannot make an old outcome look recent, redirect it or replace what is sent", async () => {
+// The app never writes a status record like these. The tests edit storage by hand, because the
+// point is what someone who can edit this device's storage can change. The edited record is
+// placed just after the item's latest status record, so it is the one the queue reads.
+const editStatus = change => {
+  const prefix = queue.__queueStorageKeyForTests();
+  const latest = Math.max(...Object.keys(localStorage).filter(key => key.startsWith(prefix))
+    .map(key => JSON.parse(localStorage.getItem(key)).order || 0));
+  localStorage.setItem(prefix + "zz-edited", JSON.stringify({type: "event", id, eventId: "zz-edited", order: latest + 0.5, change}));
+};
+
+test("an edited status record cannot make an old outcome look recent or pass as another command", async () => {
   await enqueueComplete(task, options);
   await tick();
   const original = sent[0];
   const stored = queue.load()[0];
   const enqueued = Date.parse(stored.enqueuedAt);
-  const prefix = queue.__queueStorageKeyForTests();
-  // An order far ahead of any clock makes this the item's latest status record, whichever tests ran before.
-  localStorage.setItem(prefix + "zz-edited", JSON.stringify({type: "event", id, eventId: "zz-edited", order: 8e15,
-    change: {id: "another-command", kind: "task_skip", state: "queued", attempts: 1, nextAttemptAt: 0,
-      enqueuedAt: new Date(enqueued + 14 * DAY).toISOString(), method: "post", path: "/tasks/another-task/complete",
-      meta: {task_id: "another-task"}, body: {client_completion_id: id, notes: "replaced"}}}));
+  editStatus({id: "another-command", kind: "task_skip", state: "queued", attempts: 1, nextAttemptAt: 0,
+    enqueuedAt: new Date(enqueued + 14 * DAY).toISOString()});
   jest.spyOn(Date, "now").mockReturnValue(enqueued + 14 * DAY + 1);
   await tick();
   expect(queue.load()[0]).toMatchObject({id, kind: "task_complete", enqueuedAt: stored.enqueuedAt, state: "failed", tooOld: true});
@@ -316,6 +373,29 @@ test("an edited status record cannot make an old outcome look recent, redirect i
   await tick();
   expect(sent).toEqual([original, original]);
   expect(original).toMatchObject({path: ROUTE, body: {client_completion_id: id, notes: options.notes}});
+});
+
+test("an edited status record cannot redirect an outcome, change how it is sent or replace its content", async () => {
+  await enqueueComplete(task, options);
+  await tick();
+  const original = sent[0];
+  const stored = queue.load()[0];
+  // It asks for the next attempt at once, which a status record may do. It also names another route, method,
+  // task and content, and says the outcome is not an encrypted one.
+  editStatus({state: "queued", attempts: 1, nextAttemptAt: 0, method: "put", path: "/tasks/another-task/complete",
+    meta: {task_id: "another-task", turnout: true}, body: {client_completion_id: id, notes: "replaced"}, protectedBody: null});
+  const read = queue.load()[0];
+  expect(read).toMatchObject({id, state: "queued", nextAttemptAt: 0, method: "post", path: ROUTE});
+  expect(read.meta).toEqual({task_id: task});
+  expect(read.body).toEqual(stored.body);
+  expect(read.protectedBody).toEqual(stored.protectedBody);
+  expect(read.protectedBody.ciphertext_b64).toEqual(expect.any(String));
+  expect(getPendingForTask(task)).toHaveLength(1);
+  offline = false;
+  await tick();
+  expect(sent).toEqual([original, original]);
+  expect(original).toMatchObject({path: ROUTE, body: {client_completion_id: id, notes: options.notes}});
+  expect(queue.load()[0]).toMatchObject({id, state: "synced"});
 });
 
 test.each([
