@@ -1102,6 +1102,54 @@ def test_an_accept_names_the_proposal_it_read_and_a_newer_one_is_not_accepted_fo
     assert accepted.json()["outcome"]["amount"] == 30
 
 
+def test_a_proposal_that_lands_between_an_accepts_two_reads_is_not_accepted_for_the_one_it_names(
+        client, isolated_app_database, enabled, monkeypatch):
+    # accept_outcome reads the case to check the invoice, then _act reads it again and fences the write on that second
+    # read. The proposal is replaced between the two, so the first read still shows the one named: only the check on
+    # the row the write is fenced on can refuse.
+    from core import dispute_cases as dc
+    db = seed(isolated_app_database)
+    cid = open_case(client).json()["id"]
+    to_review(client, cid)
+    read = step(client, VET, cid, "outcome", PARTIAL).json()["outcome"]["at"]
+    real_get, reads = dc.get, []
+
+    async def replaced_after_the_first_read(dbx, user, case_id):
+        row = await real_get(dbx, user, case_id)
+        reads.append((row.get("outcome") or {}).get("at"))
+        if len(reads) == 1:   # as an appeal and a new proposal leave it: two versions on, another time and amount
+            db.dispute_cases.update_one({"id": case_id}, {
+                "$set": {"outcome.at": "newer", "outcome.amount": 30}, "$inc": {"version": 2}})
+        return row
+    monkeypatch.setattr(dc, "get", replaced_after_the_first_read)
+    refused = step(client, OWNER, cid, "outcome/accept", {"proposal_at": read})
+    assert reads == [read, "newer"]
+    assert refused.status_code == 409 and refused.json()["detail"] == \
+        "A newer proposal replaced the one you read; nothing was accepted."
+    held = db.dispute_cases.find_one({"id": cid})["outcome"]
+    assert held["state"] == "proposed" and held["amount"] == 30
+    assert db.audit_log.count_documents({"action": "dispute_case.outcome_accepted"}) == 0
+
+
+def test_an_accept_of_a_replaced_proposal_says_so_even_when_the_invoice_cannot_take_the_newer_one(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "open"}})
+    cid = open_case(client).json()["id"]
+    to_review(client, cid)
+    read = step(client, VET, cid, "outcome", dict(PARTIAL, obligation_treatment="credit")).json()["outcome"]["at"]
+    step(client, OWNER, cid, "outcome/appeal", {"text": "The whole invoice should be voided"})
+    void = {"resolution": "full", "obligation_treatment": "void", "summary": "Void it"}
+    newer = step(client, VET, cid, "outcome", void).json()["outcome"]["at"]
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "paid"}})      # paid before accepting
+    refused = step(client, OWNER, cid, "outcome/accept", {"proposal_at": read})
+    assert refused.status_code == 409 and refused.json()["detail"] == \
+        "A newer proposal replaced the one you read; nothing was accepted."
+    named = step(client, OWNER, cid, "outcome/accept", {"proposal_at": newer})             # the one pending, named
+    assert named.status_code == 409 and named.json()["detail"].startswith(
+        "The invoice can no longer take this outcome: ")
+
+
 def test_a_confirm_names_the_correction_it_read_and_a_newer_one_is_not_confirmed_for_it(
         client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
@@ -1132,8 +1180,9 @@ def test_a_repeated_evidence_request_adds_one_item_and_one_audit_row(client, iso
     assert db.audit_log.count_documents({"action": "dispute_case.evidence"}) == 1
     other = step(client, OWNER, cid, "evidence", {"note": "Photo of the vial", "request_id": "ev-2"})
     assert len(other.json()["evidence"]) == 2                 # another request id is another piece of evidence
-    plain = step(client, OWNER, cid, "evidence", {"note": "No id"})
-    assert len(plain.json()["evidence"]) == 3                 # without an id, as before: every send adds one
+    for held in (3, 4):                                       # without an id, as before: every send adds one
+        plain = step(client, OWNER, cid, "evidence", {"note": "No id"})
+        assert plain.status_code == 200 and len(plain.json()["evidence"]) == held
 
 
 def test_a_repeated_response_adds_one_response(client, isolated_app_database, enabled):
