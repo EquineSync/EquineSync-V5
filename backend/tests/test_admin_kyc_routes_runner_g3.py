@@ -518,6 +518,8 @@ def test_an_earlier_hold_or_lift_that_never_landed_is_not_settled_by_the_other(p
     assert _send(pay, _key("following"), following, headers).status_code == 200  # already so: a no-op
     after = _claim(pay, claim["action_id"])
     assert (after["state"], after["attempts"]) == (claims.UNCERTAIN, 2)  # it was looked at, and left as it was
+    assert claim["unresolved"] and [after[k] for k in ("unresolved", "effect_started_at", "plan")] == [
+        claim[k] for k in ("unresolved", "effect_started_at", "plan")]  # so the next action looks at it again
     assert _audit(pay, claim["action_id"], "resolution") == [] and len(_ledger(pay)) == before
 
 
@@ -532,12 +534,50 @@ def test_while_the_others_proof_cannot_be_read_the_second_action_writes_nothing(
             raise AutoReconnect("synthetic: the proof could not be read")
         return await find_one(self, *args, **kwargs)
     _other, _barn, headers = _super_admin(pay.db)
+    second = _key("following")
     with monkeypatch.context() as down:
         down.setattr(AsyncIOMotorCollection, "find_one", unreadable)
-        r = _send(pay, _key("following"), following, headers)
+        r = _send(pay, second, following, headers)
     assert r.status_code == 409 and r.json()["detail"]["code"] == "admin_action_unresolved", r.text
     assert pay.rows.find_one({"id": pay.target}) == before and _ledger(pay) == ledger
     assert _claim(pay, claim["action_id"])["state"] == claims.UNCERTAIN
+    assert _send(pay, second, following, headers).status_code == 200 and len(_ledger(pay)) == len(ledger) + 2
+
+
+def test_when_a_hold_and_a_lift_are_both_lost_each_is_settled_once_and_a_refused_request_keeps_its_key(pay, monkeypatch):
+    """The lift passes over the lost hold because its lease is still live, which is how both can be waiting at once."""
+    hold = {**HOLD, "expires_at": (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()}
+    store = pay.db[claims.COLLECTION]
+    _key_, first = _uncertain(pay, monkeypatch, hold, landed=True)
+    lease = {"state": claims.RUNNING, "lease": "its-release-was-lost-too"}
+    store.update_one({"_id": first["_id"]}, {"$set": {**lease, "lease_until": claims._iso(claims._now() + timedelta(minutes=2))}})
+    _key_, second = _uncertain(pay, monkeypatch, LIFT, landed=True)
+    assert (_claim(pay, first["action_id"])["state"], _ledger(pay)) == (claims.RUNNING, [])
+    store.update_one({"_id": first["_id"]}, {"$set": {"lease_until": claims._iso(claims._now() - timedelta(minutes=2))}})
+
+    _other, _barn, headers = _super_admin(pay.db)
+    insert_one, before = AsyncIOMotorCollection.insert_one, pay.rows.find_one({"id": pay.target})
+
+    async def no_lift_row(self, doc, *args, **kwargs):
+        if self.name == "billing_actions" and doc.get("action") == "kyc.override.lift":
+            raise AutoReconnect("synthetic: the ledger is down")
+        return await insert_one(self, doc, *args, **kwargs)
+    key, again = _key("again"), {**HOLD, "reason": "Again"}
+    with monkeypatch.context() as down:
+        down.setattr(AsyncIOMotorCollection, "insert_one", no_lift_row)
+        refused = _send(pay, key, again, headers)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "admin_action_unresolved", refused.text
+    assert pay.rows.find_one({"id": pay.target}) == before
+    assert [_claim(pay, c["action_id"])["state"] for c in (first, second)] == [claims.COMPLETED, claims.UNCERTAIN]
+    [own] = store.find({"resource_id": pay.target, "_id": {"$nin": [first["_id"], second["_id"]]}})
+    assert (own["state"], own["unresolved"], own["lease"]) == (claims.OPEN, None, None)
+
+    assert _send(pay, key, again, headers).status_code == 200
+    ledger = _ledger(pay)
+    assert [(e["action"], e["reason"]) for e in ledger] == [
+        ("kyc.override.hold", HOLD["reason"]), ("kyc.override.lift", LIFT["reason"]), ("kyc.override.hold", "Again")]
+    assert ledger[0]["expires_at"] and ledger[1]["expires_at"] is None and ledger[2]["expires_at"] is None
+    assert [len(_audit(pay, c["action_id"], "resolution")) for c in (first, second)] == [1, 1]
 
 
 @BOTH_WAYS
