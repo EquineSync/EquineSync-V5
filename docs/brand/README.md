@@ -30,10 +30,12 @@ and tools, not for viewers.
 "Equine" and "Sync" are one word in two colours. Never set a space, hyphen or line break
 between them, and never change their case.
 
-The wordmark is outlined from the bundled Libre Bodoni at weight 600 with −0.02em tracking,
-and the tagline from Source Sans 3 at weight 500, both shaped with the fonts' own kerning.
-The lockups keep the proportions of the app's `Logo` component, so a file and the live
-component look the same side by side.
+The wordmark is outlined from the bundled Libre Bodoni at weight 600 with −0.02em tracking.
+The stacked lockup's tagline (founder, 13 Dec 2026) is Libre Bodoni Italic on three stepped
+lines, "Every Horse." / "Every Task." / "In Sync.", with "In Sync." at weight 700 in the
+version's "Sync" colour. Both are shaped with the fonts' own kerning. The lockups keep the
+proportions of the app's `Logo` component; the component's tagline is still live Source
+Sans 3 text, so until it is updated a stacked file and the live component differ there.
 
 ## Colour versions and the background each is for
 
