@@ -5,8 +5,9 @@ Every update is written by the barn's manager on the app's own form
 so the owner's feed is the app's own read of published updates. It is
 published as the app's publishing screen publishes it (``publish``): with the
 version and the words the barn wrote, the readers the publication preview
-shows, and a request id of the update's own, so a publish sent again is
-answered with the stored publication and publishes nothing more. One update
+shows, and a request id of the update's own, so the same publish request
+sent again is answered with the stored publication and publishes nothing
+more. One update
 is marked sensitive. The app does not let a sensitive update be published by
 its author: it is sent for review (``POST /owner-updates/{id}/submit``) and
 waits there, held, which is the state the feed is meant to show.
@@ -137,8 +138,9 @@ def held_text(horse) -> str:
 
 def publish_request_id(update_id: str) -> str:
     """The id an update's publish carries. The same update always gives the
-    same id, so the app answers a publish sent again as a replay of the first
-    (its stored publication), never as a second publication."""
+    same id, so the app answers the same publish request sent again as a
+    replay of the first (its stored publication), never as a second
+    publication."""
     return "sample-barn-publish-" + update_id
 
 

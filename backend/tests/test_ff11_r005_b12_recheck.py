@@ -454,8 +454,8 @@ def test_held_tell_after_profile_write_preserves_unknown_on_clear_and_replay(mon
     """From codex/b12-1888-held-save-regression (c3324d68), in the three answers of the lead's ruling on 6c169ce1
     (#1888, comment 7635444671). The held save that tells the owner stops at its horse-fields step, before it writes
     them: the care profile already holds the change and its told mark, and there is no history row, no owner update and
-    no completed result. Demoted, the holder's Check, Clear and repeated Clear answer not confirmed, and leave the care
-    profile and what the save wrote exactly as they were."""
+    no completed result. Demoted, the holder's Check, Clear and repeated Clear ("replay": the clear asked again) answer
+    not confirmed, and leave the care profile, what the save wrote and its pending claim exactly as they were."""
     from core import care_ledger_turnout, editor_commands
 
     monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans")
@@ -483,6 +483,7 @@ def test_held_tell_after_profile_write_preserves_unknown_on_clear_and_replay(mon
 
         profile = await db.horse_care_profiles.find_one({"horse_id": "horse"})
         assert profile is not None
+        assert profile["turnout"]["pasture_paddock_assignment"] == "North paddock", profile   # the change
         mark = profile["_owner_told"]
         assert mark["by"] == care.MANAGER["id"]
         assert mark["reviewed_version"] == data["owner_reviewed_version"]
@@ -499,6 +500,7 @@ def test_held_tell_after_profile_write_preserves_unknown_on_clear_and_replay(mon
 
         assert await db.horse_care_profiles.find_one({"horse_id": "horse"}) == profile
         assert await care._effects(db) == ([], [], 0)
+        assert await db[editor_commands.COLLECTION].find_one(key) == claim   # still pending, with no result
         assert answers == [{**NOT_CONFIRMED, "cleared": False}, {**NOT_CONFIRMED, "cleared": True},
                            {**NOT_CONFIRMED, "cleared": True}]
 

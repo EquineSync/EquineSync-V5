@@ -183,7 +183,7 @@ def seeded(app_client, mongo_client):
             manager = next(person for person in cast.sign_ins() if person.role == "barn_manager")
             seen.held = hands.as_(manager.key).get("/owner-updates?status=pending_review")
             seen.notes = _staff_notes(hands, cast, manager, horse_ids, database)
-            seen.published_again = _published_again(hands, manager, database)
+            seen.published_again = _published_again(hands, cast, manager, horse_ids, database)
             seen.everything = {name: list(database[name].find(tags.TAG_FILTER, {"_id": 0}))
                                for name in database.list_collection_names() if name != STAFF_NOTES}
 
@@ -227,12 +227,15 @@ def _staff_notes(hands, cast, manager, horse_ids, database):
                            keeper_id=keeper.user_id)
 
 
-def _published_again(hands, manager, database):
-    """#1888 (the lead's comment 7687755364): one of the seed's publications sent again, as a replayed step of the
-    updates pack sends it (the same request, version, words and readers), and the stored updates before and after."""
+def _published_again(hands, cast, manager, horse_ids, database):
+    """#1888 (the lead's comment 7687755364): one of the seed's publish requests sent again as it was first sent (the
+    update's own request id, and the version, the words and the readers its receipt records), and the stored updates
+    before and after. The update is about a horse that stays in the barn: not the one for sale or the one moving."""
     keeper = hands.as_(manager.key)
     stored = _tagged(database, "owner_updates")
-    row = next((row for row in stored if row["status"] == "published"), None)
+    leaving = {horse_ids[horse.name] for horse in (cast.part_horse(screens.SALE_HORSE), cast.part_horse(screens.TRANSFER_HORSE))
+               if horse is not None}
+    row = next((row for row in stored if row["status"] == "published" and row["horse_id"] not in leaving), None)
     if row is None:                         # nothing was published: the tests that read this say so
         return SimpleNamespace(row=None, answer=None, stored=stored, stored_after=stored)
     receipt = row["publication"]
@@ -404,8 +407,8 @@ def test_each_update_is_published_as_the_publishing_screen_sends_it(seeded):
 
 
 def test_a_publication_sent_again_is_answered_as_the_first_and_publishes_nothing_more(seeded):
-    """The publish's request id is the update's own (``updates.publish_request_id``): the same publication sent again,
-    as a replayed seed step sends it, gets the stored publication back, and nothing stored changes."""
+    """The publish's request id is the update's own (``updates.publish_request_id``): the same publish request sent
+    again gets the stored publication back, and nothing stored changes."""
     again = seeded.first.published_again
     assert again.row is not None, "the seed published an update"
     assert again.answer["id"] == again.row["id"] and again.answer["status"] == "published"
