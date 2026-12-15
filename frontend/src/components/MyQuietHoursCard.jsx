@@ -86,7 +86,7 @@ export default function MyQuietHoursCard({ className = "" }) {
           </ul>
         ) : <p className="text-[13px] text-equine-silver/70">No quiet hours apply to you, so notification emails go as they happen.</p>}
         {preview.skipped_nights?.length > 0 && <p className="text-[13px] text-equine-silver/90 mt-2" data-testid="my-quiet-hours-skipped">No quiet hours on {preview.skipped_nights.join(", ")}: the clocks spring forward past your whole window.</p>}
-        {preview.rule && <p className="text-[12px] text-equine-platinum/60 mt-2">{preview.rule}</p>}
+        {preview.rule && <p className="text-[12px] text-equine-inkMuted mt-2">{preview.rule}</p>}
       </section>
     </Card>
   );

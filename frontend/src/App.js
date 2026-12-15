@@ -81,6 +81,7 @@ import StallMap from "./pages/StallMap";
 import BarnLocations from "./pages/BarnLocations";
 import ArenaSchedule from "./pages/ArenaSchedule";
 import Waitlist from "./pages/Waitlist";
+import ServiceOpenings, { SERVICE_OPENINGS_ROLES } from "./pages/ServiceOpenings";
 import PastureSchedule from "./pages/PastureSchedule";
 import TurnoutRequests from "./pages/TurnoutRequests";
 import TrainerConnections from "./pages/TrainerConnections";
@@ -507,6 +508,7 @@ function App() {
               <Route path="/barn-locations" element={permit(<BarnLocations />, ROLE_GROUPS.locationBoard)} />
               <Route path="/arena-schedule" element={permit(<ArenaSchedule />, ROLE_GROUPS.arenaSchedule)} />
               <Route path="/waitlist" element={permit(<Waitlist />, ROLE_GROUPS.operations)} />
+              <Route path="/operations/service-openings" element={permit(<ServiceOpenings />, SERVICE_OPENINGS_ROLES)} />
               <Route path="/pasture-schedule" element={permit(<PastureSchedule />, ROLE_GROUPS.operations)} />
               {/* C72: turnout requests; the server decides what each person sees and decides. */}
               <Route path="/turnout-requests" element={permit(<TurnoutRequests />, ROLE_GROUPS.turnoutRequests)} />
@@ -542,7 +544,7 @@ function App() {
               {/* Personal receipt access is authenticated here and authorized per record by the billing APIs. */}
               <Route path="/billing/invoices/:invoiceId" element={<InvoicePaymentReturn kind="barn" />} />
               <Route path="/billing/provider-invoices/:invoiceId" element={<InvoicePaymentReturn kind="provider" />} />
-              <Route path="/review-queue" element={permit(<ReviewQueue />, ROLE_GROUPS.communication)} />
+              <Route path="/review-queue" element={permit(<ReviewQueue />, [...ROLE_GROUPS.communication, "barn_owner"])} />
               <Route path="/admin/review-queue" element={<Navigate to="/admin/portal/approvals" replace />} />
               <Route path="/admin/billing" element={<Navigate to="/admin/portal/billing" replace />} />
               <Route path="/payments" element={permit(<Payments />, ROLE_GROUPS.financial)} />

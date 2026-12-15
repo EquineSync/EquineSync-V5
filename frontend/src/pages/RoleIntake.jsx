@@ -501,8 +501,8 @@ function StaffHome({ user }) {
               <div className="label-eyebrow">Profile completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Staff Intake</h2>
             </div>
-            <div className="w-20 h-20 rounded-2xl bg-equine-navy/60 border border-white/10 flex items-center justify-center">
-              <span className="font-display text-3xl text-equine-icyLight">{completion.percent || 0}%</span>
+            <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
+              <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
             </div>
           </div>
 
@@ -745,8 +745,8 @@ function ManagerHome({ user }) {
               <div className="label-eyebrow">Profile completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Manager Intake</h2>
             </div>
-            <div className="w-20 h-20 rounded-2xl bg-equine-navy/60 border border-white/10 flex items-center justify-center">
-              <span className="font-display text-3xl text-equine-icyLight">{completion.percent || 0}%</span>
+            <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
+              <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
             </div>
           </div>
 
@@ -1078,8 +1078,8 @@ function TrainerHome({ user }) {
               <div className="label-eyebrow">Profile completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Trainer Intake</h2>
             </div>
-            <div className="w-20 h-20 rounded-2xl bg-equine-navy/60 border border-white/10 flex items-center justify-center">
-              <span className="font-display text-3xl text-equine-icyLight">{completion.percent || 0}%</span>
+            <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
+              <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
             </div>
           </div>
 
@@ -1393,8 +1393,8 @@ function BarnOwnerHome({ user }) {
               <div className="label-eyebrow">Profile completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Founder Intake</h2>
             </div>
-            <div className="w-20 h-20 rounded-2xl bg-equine-navy/60 border border-white/10 flex items-center justify-center">
-              <span className="font-display text-3xl text-equine-icyLight">{completion.percent || 0}%</span>
+            <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
+              <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
             </div>
           </div>
 
@@ -1669,8 +1669,8 @@ function OwnerHome({ user }) {
               <div className="label-eyebrow">Profile completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Owner Intake</h2>
             </div>
-            <div className="w-20 h-20 rounded-2xl bg-equine-navy/60 border border-white/10 flex items-center justify-center">
-              <span className="font-display text-3xl text-equine-icyLight">{completion.percent || 0}%</span>
+            <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
+              <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
             </div>
           </div>
 
@@ -1930,8 +1930,8 @@ function RiderHome({ user }) {
               <div className="label-eyebrow">Profile completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Rider Intake</h2>
             </div>
-            <div className="w-20 h-20 rounded-2xl bg-equine-navy/60 border border-white/10 flex items-center justify-center">
-              <span className="font-display text-3xl text-equine-icyLight">{completion.percent || 0}%</span>
+            <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
+              <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
             </div>
           </div>
 
@@ -2161,8 +2161,8 @@ function GuardianHome({ user }) {
               <div className="label-eyebrow">Profile completion</div>
               <h2 className="font-display text-3xl text-equine-ivory mt-1">Guardian Intake</h2>
             </div>
-            <div className="w-20 h-20 rounded-2xl bg-equine-navy/60 border border-white/10 flex items-center justify-center">
-              <span className="font-display text-3xl text-equine-icyLight">{completion.percent || 0}%</span>
+            <div className="w-20 h-20 rounded-2xl bg-equine-soft border border-equine-hairline flex items-center justify-center">
+              <span className="font-display text-3xl text-equine-ink">{completion.percent || 0}%</span>
             </div>
           </div>
 

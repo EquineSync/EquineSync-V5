@@ -263,19 +263,29 @@ async def _resolve_horse(db, barn_id: str, horse_name: str) -> Optional[str]:
     return rows[0]["id"] if len(rows) == 1 else None
 
 
-def owner_update_from_legacy(row: Dict[str, Any], horse_id: str, now: datetime) -> Dict[str, Any]:
+def owner_update_from_legacy(row: Dict[str, Any], horse_id: str, now: datetime,
+                             audience: Optional[List[str]] = None) -> Dict[str, Any]:
+    """The owner update a legacy owner media row becomes. ``audience`` (#1888, the lead's review of 93696836, item 2):
+    who reads it, recorded as every publication records its readers: for an owner-facing update the horse's owners
+    and lessees at the migration, who read the legacy row before it, and so never a later owner; an internal note,
+    no one. Without it (a caller that records none) no audience is recorded, and the update reads by dated evidence
+    alone (core/owner_update_publication)."""
     data = row.get("data") or {}
     body = (data.get("caption") or "").strip() or "Photo/video update."
     if data.get("media_url"):
         body = f"{body}\nMedia: {data['media_url']}"
     created = row.get("created_at") or iso(now)
+    visibility = LEGACY_MEDIA_VISIBILITY.get((data.get("visibility") or "owner_only").lower(), "internal")
+    recorded = {} if audience is None else {
+        "audience_user_ids": sorted({uid for uid in audience if isinstance(uid, str) and uid})
+        if visibility == "owner_facing" else []}
     return {
         "id": new_id(),
         "barn_id": row.get("barn_id") or PRIMARY_BARN_ID,
         "horse_id": horse_id,
         "body": body,
         "kind": "routine",
-        "visibility": LEGACY_MEDIA_VISIBILITY.get((data.get("visibility") or "owner_only").lower(), "internal"),
+        "visibility": visibility,
         "sensitive": False,
         "author_user_id": row.get("created_by") or ACTOR,
         "status": "published",
@@ -293,6 +303,7 @@ def owner_update_from_legacy(row: Dict[str, Any], horse_id: str, now: datetime) 
         # FF-31-R009 (F5a-1): the legacy row's own date, or None when it had none. created_at falls back to the run's
         # time; the ownership fence reads this instead, so an undated pre-sale row migrated after a sale stays undated.
         "legacy_created_at": row.get("created_at"),
+        **recorded,
     }
 
 
@@ -317,7 +328,11 @@ async def migrate_owner_media_updates(db, *, dry_run: bool = True, now: Optional
             if not dry_run:
                 await _archive_legacy(db, "owner_media_updates", row, "owner_updates", existing["id"], current)
             continue
-        doc = owner_update_from_legacy(row, horse_id, current)
+        # Item 2: its readers, as any publication records them, at the migration (who read the legacy row then).
+        from core import owner_update_publication as publication  # read when used: harnesses stub core modules
+        horse = await db.horses.find_one({"id": horse_id, "barn_id": row.get("barn_id") or PRIMARY_BARN_ID}, {"_id": 0}) or {}
+        audience = await publication.audience_at_publish(db, horse, iso(current)) if horse else []
+        doc = owner_update_from_legacy(row, horse_id, current, audience)
         report["migrated"] += 1
         if dry_run:
             continue

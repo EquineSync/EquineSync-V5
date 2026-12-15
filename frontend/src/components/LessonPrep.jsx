@@ -8,7 +8,7 @@ export default function LessonPrep({ lessonId }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="basis-full" data-testid={`lesson-prep-${lessonId}`}>
-      <button type="button" className="text-[12px] text-equine-lilac underline underline-offset-2" onClick={() => setOpen((now) => !now)}
+      <button type="button" className="text-[12px] text-equine-deepIce underline underline-offset-2" onClick={() => setOpen((now) => !now)}
         aria-expanded={open} data-testid={`lesson-prep-toggle-${lessonId}`}>
         {open ? "Hide AI prep note" : "AI prep note (optional)"}
       </button>

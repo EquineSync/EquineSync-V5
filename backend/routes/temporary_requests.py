@@ -1,7 +1,12 @@
 """routes/temporary_requests.py — guided temporary requests (FF-46-R005,
 founder decision QR-077). See core/temporary_requests.py.
 
-All routes 404 unless ``PROVIDER_FEATURES`` names ``temporary_requests``.
+Every route but ``capabilities`` answers 404 unless ``PROVIDER_FEATURES`` names
+``temporary_requests``.
+
+Any signed-in person:
+  GET  /temporary-requests/capabilities   whether temporary requests are switched on here; a horse's own
+                                          read is 404 for a horse they can't see too, so it can't say
 
 Horse side (the owner; the barn's management and the horse's trainer; staff with health:read):
   POST /horses/{horse_id}/temporary-requests                       the owner asks
@@ -80,6 +85,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action=f"temporary_request.{action}", user=user, request=request,
                            barn_id=row.get("barn_id"), resource_type="temporary_request", resource_id=row["id"],
                            metadata={"horse_id": row.get("horse_id"), "kind": row.get("kind"), **metadata})
+
+    @router.get("/temporary-requests/capabilities")
+    async def capabilities(user=Depends(get_current_user)):
+        return {"available": tr.enabled()}
 
     @router.post("/horses/{horse_id}/temporary-requests", status_code=201, dependencies=gated)
     async def create(horse_id: str, body: CreateIn, request: Request, user=Depends(get_current_user)):

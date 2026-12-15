@@ -160,7 +160,7 @@ export default function Reports() {
 
               {health.invites.acceptance_rate < 50 && health.invites.total > 0 && (
                 <div className="mt-4 p-3 rounded-lg bg-equine-amber/10 border border-equine-amber/40 flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 text-equine-amber flex-shrink-0 mt-0.5" />
+                  <AlertTriangle className="w-4 h-4 text-equine-clay flex-shrink-0 mt-0.5" />
                   <div className="text-[12px] text-equine-inkMuted">
                     Invite acceptance is low ({health.invites.acceptance_rate}%). Consider personalising the invitation message or verifying your sending domain in Resend.
                   </div>
@@ -201,6 +201,9 @@ const Kpi = ({ label, value, icon: Icon, accent, caption }) => {
   );
 };
 
+// The bars and their legend, from the brand palette: sage, glacier, muted ink, midnight graphite.
+const FUNNEL_COLORS = { sage: "#7AA08A", silverBlue: "#BCC9D6", slate: "#666674", graphite: "#232734" };
+
 const Funnel = ({ funnel, totalSetups }) => {
   const max = Math.max(1, ...funnel.map((r) => (r.complete + r.in_progress + r.skipped + r.pending)));
   return (
@@ -208,10 +211,10 @@ const Funnel = ({ funnel, totalSetups }) => {
       {funnel.map((r) => {
         const total = r.complete + r.in_progress + r.skipped + r.pending;
         const segs = [
-          { v: r.complete, color: "#6E8B74" },
-          { v: r.in_progress, color: "#BFC5CC" },
-          { v: r.skipped, color: "#708090" },
-          { v: r.pending, color: "#3A3A3A" },
+          { v: r.complete, color: FUNNEL_COLORS.sage },
+          { v: r.in_progress, color: FUNNEL_COLORS.silverBlue },
+          { v: r.skipped, color: FUNNEL_COLORS.slate },
+          { v: r.pending, color: FUNNEL_COLORS.graphite },
         ];
         return (
           <div key={r.step} className="grid grid-cols-12 items-center gap-3" data-testid={`funnel-${r.step}`}>
@@ -232,7 +235,7 @@ const Funnel = ({ funnel, totalSetups }) => {
 };
 
 const LegendDot = ({ tone, label }) => {
-  const c = { sage: "#6E8B74", silverBlue: "#BCC9D6", slate: "#667085", graphite: "#232734" }[tone];
+  const c = FUNNEL_COLORS[tone];
   return (
     <span className="inline-flex items-center gap-1.5">
       <span className="inline-block w-2.5 h-2.5 rounded-sm" style={{ background: c }} /> {label}

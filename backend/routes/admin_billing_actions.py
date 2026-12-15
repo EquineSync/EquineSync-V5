@@ -940,31 +940,90 @@ def build_router(*, db, get_current_user) -> APIRouter:
         writes to it; no money moves. Needs Payouts read on the platform key."""
         _require_billing_action(user, "POST /api/admin/billing/payouts/backfill")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        resolved = await kyc.resolve_account_target(db, {"id": body.account_id})
-        if not resolved:
-            raise HTTPException(404, "No provider, trainer, practice or barn carries that Connected Account")
-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        try:
-            listing = client.v1.payouts.list(params={"limit": body.limit}, options={"stripe_account": body.account_id})
-        except stripe.StripeError as exc:
-            logger.warning("payout backfill refused by Stripe: %s", type(exc).__name__)
-            raise HTTPException(502, "Stripe refused the payout read. Check that the platform key holds Payouts read; nothing was recorded.")
-        recorded = await payouts.record_listed_payouts(db, body.account_id, payouts.payouts_from_listing(listing), request=request)
-        target, owner, _ = resolved
-        await audit.record(
-            action="admin.billing.payouts_backfilled", user=user, request=request,
-            resource_type="stripe_connect_account", resource_id=body.account_id,
-            metadata={"owner_kind": target["kind"], "owner_id": owner.get("id"), "count": len(recorded)},
-        )
-        return {"account_id": body.account_id, "owner_kind": target["kind"], "owner_id": owner.get("id"),
-                "count": len(recorded), "payouts": recorded}
+
+        # D-08a: a financial reconciliation, fail-closed, under a durable identity
+        # (core/admin_action_claims.py). It writes many rows, so no one record proves it:
+        # what was recorded is saved on the action, and every answer is built from that.
+        async def prepare() -> Dict[str, Any]:
+            resolved = await kyc.resolve_account_target(db, {"id": body.account_id})
+            if not resolved:
+                raise HTTPException(404, "No provider, trainer, practice or barn carries that Connected Account")
+            target, owner, _ = resolved
+            return {"intent": {"owner_kind": target["kind"], "owner_id": owner.get("id")}}
+
+        async def effect(attempt) -> Dict[str, Any]:
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+            try:
+                listing = client.v1.payouts.list(params={"limit": body.limit},
+                                                 options={"stripe_account": body.account_id})
+            except stripe.StripeError as exc:
+                logger.warning("payout backfill refused by Stripe: %s", type(exc).__name__)
+                raise HTTPException(502, "Stripe refused the payout read. Check that the platform key holds Payouts read; nothing was recorded.")
+            found = payouts.payouts_from_listing(listing)
+            await attempt.begin()
+            return {"payouts": await payouts.record_listed_payouts(db, body.account_id, found, request=request)}
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            recorded = attempt.result["payouts"]
+            return {"account_id": body.account_id, **attempt.plan["intent"], "count": len(recorded), "payouts": recorded}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            answer = await receipt(attempt)
+            attempt.note(**attempt.plan["intent"], count=answer["count"])
+            return answer
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.payouts_backfilled",
+            resource_type="stripe_connect_account", resource_id=body.account_id, payload=body.model_dump(),
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
+
+    async def _run_resync(request: Request, user: Dict[str, Any], *, route: str, kind: str, stripe_id: str,
+                          answer_key: str, entry_fields: Dict[str, Any], read: Any) -> Dict[str, Any]:
+        """D-08a: a financial reconciliation, fail-closed, under a durable identity
+        (core/admin_action_claims.py). The webhook's handler can write several records, and can
+        cancel a deleted owner's plan at Stripe, so no one record proves it: once the handler has
+        started, a failure leaves the action held, and a finished resync answers from its saved result."""
+        async def prepare() -> Dict[str, Any]:
+            if kind == "subscription":
+                _refuse_store_managed(await _load_subscription(stripe_id), "resync")
+            return {"intent": {"kind": kind}, "now": _now_iso()}
+
+        async def effect(attempt) -> Dict[str, Any]:
+            return await read(attempt.begin)
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            result = attempt.result
+            return {"ok": True, answer_key: result, "action": {
+                "id": attempt.entry_id("billing_action"), "action": "resync", "tier": "platform",
+                "subscription_id": result.get("subscription_id") or (stripe_id if kind == "subscription" else ""),
+                "performed_by": attempt.actor.get("id"),
+                "performed_by_platform_role": attempt.actor.get("platform_role"),
+                "created_at": attempt.plan["now"], **entry_fields, "result": result,
+                "audit_action_id": attempt.action_id,
+            }}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            answer = await receipt(attempt)
+            entry = answer["action"]
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            # The subscription's own activity list finds an invoice's or a payment's resync by this.
+            attempt.note(kind=kind, reason=entry["reason"], billing_action_id=entry["id"],
+                         subscription_id=entry["subscription_id"])
+            return answer
+
+        # The two routes answer in different shapes, so a key used on one is refused on the other.
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.resync", resource_type=kind,
+            resource_id=stripe_id, payload={"route": route, "kind": kind, "stripe_id": stripe_id},
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None)
 
     @router.post("/admin/billing/resync")
     async def resync_object(body: ResyncBody, request: Request, user=Depends(get_current_user)):
         """Generic operator resync (FD-2026-09-24-33): a subscription, invoice
         or payment intent re-read from Stripe and rewritten through its
-        webhook handler, bypassing the event dedupe. Reads Stripe, never
-        writes to it; no money moves; no flag."""
+        webhook handler, bypassing the event dedupe. No money moves; no flag.
+        Stripe is only read, with one exception: a subscription whose owner
+        deleted their account is cancelled there, as its webhook does."""
         _require_billing_action(user, "POST /api/admin/billing/resync")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         from routes.subscriptions_webhook_handlers import RESYNC_KINDS, resync_from_stripe
@@ -972,15 +1031,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if kind not in RESYNC_KINDS:
             raise HTTPException(422, f"kind must be one of {', '.join(RESYNC_KINDS)}.")
         stripe_id = (body.stripe_id or "").strip()
-        if kind == "subscription":
-            _refuse_store_managed(await _load_subscription(stripe_id), "resync")
-        result = await resync_from_stripe(db, kind, stripe_id)
-        entry = await _log_action(
-            db, action="resync", user=user, request=request,
-            subscription_id=result.get("subscription_id") or (stripe_id if kind == "subscription" else ""),
-            metadata={"reason": f"operator resync of {kind} from Stripe", "kind": kind, "result": result},
-        )
-        return {"ok": True, "object": result, "action": entry}
+        return await _run_resync(
+            request, user, route="resync", kind=kind, stripe_id=stripe_id, answer_key="object",
+            entry_fields={"reason": f"operator resync of {kind} from Stripe", "kind": kind},
+            read=lambda started: resync_from_stripe(db, kind, stripe_id, started=started))
 
     @router.post("/admin/billing/webhook-events/{admin_ref}/note")
     async def note_webhook_event(admin_ref: str, body: WebhookEventNoteBody, request: Request,
@@ -1039,17 +1093,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         through the webhook's own update handler (Directive 23 finding:
         Stripe's resend of an already-processed event is answered as
         handled, so a row a past handler mapped wrongly never heals on its
-        own). Reads Stripe, never writes to it; no money moves; no flag."""
+        own). No money moves; no flag. Stripe is only read, with one
+        exception: a plan whose owner deleted their account is cancelled
+        there, as its webhook does."""
         _require_billing_action(user, "POST /api/admin/billing/subscriptions/{subscription_id}/resync")  # FF-42-R001 H3
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        _refuse_store_managed(await _load_subscription(subscription_id), "resync")
         from routes.subscriptions_webhook_handlers import resync_subscription_from_stripe
-        result = await resync_subscription_from_stripe(db, subscription_id)
-        entry = await _log_action(
-            db, action="resync", user=user, request=request, subscription_id=subscription_id,
-            metadata={"reason": "operator resync from Stripe", "result": result},
-        )
-        return {"ok": True, "subscription": result, "action": entry}
+        return await _run_resync(
+            request, user, route="subscription_resync", kind="subscription", stripe_id=subscription_id,
+            answer_key="subscription", entry_fields={"reason": "operator resync from Stripe"},
+            read=lambda started: resync_subscription_from_stripe(db, subscription_id, started=started))
 
     @router.post("/admin/billing/subscriptions/{subscription_id}/refund")
     async def refund_subscription(subscription_id: str, body: RefundBody,
@@ -1839,6 +1892,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "resync_enabled": finance_features.enabled(finance_features.CONNECT_RESYNC) and platform_role(user) in
             platform_authority.roles("POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync",
                                      _BILLING_PLATFORM_ROLES),
+            # The same for "Hold on new payments": true only for a reader who passes the override's own gate.
+            "override_enabled": platform_role(user) in platform_authority.roles(
+                "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override", _BILLING_PLATFORM_ROLES),
         }
         if kind == "practice":
             memberships = await db.provider_practice_memberships.find(
@@ -3496,6 +3552,37 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                              "comp_end_reason")})
         return view
 
+    _COVERAGE_UNREAD = object()
+
+    async def _free_period_answer(row: Dict[str, Any], at: datetime, covers: Any = _COVERAGE_UNREAD) -> Dict[str, Any]:
+        """The view, and whether the payment gate covers the workspace (slice 1b, the lead, 15 Dec 2026): a workspace
+        it does not cover, or one money was once collected for, is not made read-only when its free period ends, so the
+        admin is told nothing will change. ``covers`` is given when the list has read it for its whole page."""
+        from core import paywall_gate
+        view = _free_period_view(row, at)
+        if covers is _COVERAGE_UNREAD:
+            try:
+                covers = await paywall_gate.workspace_covered(db, row.get("barn_id"), row.get("owner_user_id"))
+            except Exception:
+                # The read can follow a change already made (a grant, a new end, an end): a failed read must not answer
+                # 500 for it (the retry would be refused as a free period that exists). Unknown, and logged.
+                logger.exception("free period %s: whether the payment gate covers it could not be read", row.get("id"))
+                covers = None
+        view.update({"payment_gate_covers": covers,
+                     "payment_gate_note": paywall_gate.NOT_COVERED_NOTE if covers is False else None})
+        return view
+
+    async def _free_period_answers(rows: Sequence[Dict[str, Any]], at: datetime) -> list:
+        """The list's page: the coverage of all its workspaces read together (paywall_gate.workspaces_covered)."""
+        from core import paywall_gate
+        try:
+            covered = await paywall_gate.workspaces_covered(
+                db, [(r.get("barn_id"), r.get("owner_user_id")) for r in rows])
+        except Exception:
+            logger.exception("free periods: whether the payment gate covers them could not be read")
+            covered = {}
+        return [await _free_period_answer(r, at, covered.get(r.get("barn_id"))) for r in rows]
+
     def _checked_end(text: str, at: datetime) -> datetime:
         """The end a request asks for: an instant after ``at``, and at most 36 months after it."""
         end = free_periods.parse_end(text)
@@ -3639,7 +3726,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             user=user, now=now)
             await db.billing_actions.insert_one(dict(entry))
             act.note(plan_tier_code=tier, barn_id=target["barn_id"], ends_at=ends_at)
-        return {"ok": True, "free_period": _free_period_view(row, at), "action": entry, **act.summary()}
+        return {"ok": True, "free_period": await _free_period_answer(row, at), "action": entry, **act.summary()}
 
     @router.post("/admin/billing/free-periods/{subscription_id}/end-date")
     async def move_free_period_end(subscription_id: str, body: FreePeriodEndDateBody, request: Request,
@@ -3658,7 +3745,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         end = _checked_end(body.ends_at, at)
         previous, ends_at = row[free_periods.FIELD], free_periods.stored(end)
         if ends_at == previous:
-            return {"ok": True, "noop": True, "free_period": _free_period_view(row, at)}
+            return {"ok": True, "noop": True, "free_period": await _free_period_answer(row, at)}
         old_end = free_periods.parse_end(previous)
         change = "reopen" if old_end is None or old_end <= at else "extend" if end > old_end else "shorten"
         if change != "shorten":
@@ -3700,7 +3787,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             act=act, user=user, now=now)
             await db.billing_actions.insert_one(dict(entry))
             act.note(change=change, ends_at=ends_at)
-        return {"ok": True, "change": change, "free_period": _free_period_view(updated, at), "action": entry,
+        return {"ok": True, "change": change, "free_period": await _free_period_answer(updated, at), "action": entry,
                 **act.summary()}
 
     @router.post("/admin/billing/free-periods/{subscription_id}/end")
@@ -3714,7 +3801,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         at = free_periods.now()
         row = await _free_period_row(subscription_id)
         if row.get("status") != "active":
-            return {"ok": True, "noop": True, "free_period": _free_period_view(row, at)}
+            return {"ok": True, "noop": True, "free_period": await _free_period_answer(row, at)}
         now = _now_iso()
         async with audit.required_action(
             action="admin.billing.free_period.end", user=user, request=request, resource_type="subscription",
@@ -3736,7 +3823,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             entry = _ledger("free_period.end", row, previous=row.get(free_periods.FIELD),
                             ends_at=row.get(free_periods.FIELD), reason=body.reason, act=act, user=user, now=now)
             await db.billing_actions.insert_one(dict(entry))
-        return {"ok": True, "free_period": _free_period_view(ended, at), "action": entry, **act.summary()}
+        return {"ok": True, "free_period": await _free_period_answer(ended, at), "action": entry, **act.summary()}
 
     @router.get("/admin/billing/free-periods/{subscription_id}")
     async def read_free_period(subscription_id: str, user=Depends(get_current_user)):
@@ -3756,7 +3843,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             query["created_at"] = {"$gte": row["comped_at"]}   # its grant's own row is written at comped_at
         history = await db.billing_actions.find(query, {"_id": 0}).sort(
             [("created_at", 1), ("_id", 1)]).to_list(500)
-        return {"free_period": _free_period_view(row, at), "history": history}
+        return {"free_period": await _free_period_answer(row, at), "history": history}
 
     @router.get("/admin/billing/free-periods")
     async def list_free_periods(state: Optional[str] = None, cursor: Optional[str] = None,
@@ -3790,7 +3877,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The end in the cursor is written with Z, not +00:00: a "+" in a query string not encoded reads as a space.
         last = page[-1][free_periods.FIELD] if more else ""
         last = last[:-len("+00:00")] + "Z" if last.endswith("+00:00") else last
-        return {"items": [_free_period_view(r, instant) for r in page],
+        return {"items": await _free_period_answers(page, instant),
                 "next_cursor": f"{last}|{page[-1]['id']}" if more else None}
 
     return router

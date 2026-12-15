@@ -67,9 +67,9 @@ export function UsageMeter({ usage, kind, variant = "inline", className = "" }) 
         {m.tone === "clay" ? (
           <AlertTriangle className="w-3 h-3 text-equine-clay" />
         ) : m.tone === "amber" ? (
-          <AlertTriangle className="w-3 h-3 text-equine-amber" />
+          <AlertTriangle className="w-3 h-3 text-equine-inkMuted" />
         ) : (
-          <Sparkles className="w-3 h-3 text-equine-lilacDeep" />
+          <Sparkles className="w-3 h-3 text-equine-inkMuted" />
         )}
         <span className="text-equine-inkMuted">
           <span className="text-equine-ink font-medium" data-testid={`usage-meter-${kind}-count`}>

@@ -628,8 +628,7 @@
 :is(input, select, textarea):is(
   .border-equine-hairline, .border-equine-graphite, .border-equine-graphite\/40, .border-equine-graphite\/50,
   .border-equine-graphite\/60, .border-equine-silver\/10, .border-equine-silver\/15, .border-equine-silver\/20,
-  .border-equinesync-graphite\/10, .border-equinesync-graphite\/15, .border-equinesync-graphite\/20,
-  .border-slate-300
+  .border-equinesync-graphite\/10, .border-equinesync-graphite\/15, .border-equinesync-graphite\/20
 ) {
   border-color: var(--field-border);
 }

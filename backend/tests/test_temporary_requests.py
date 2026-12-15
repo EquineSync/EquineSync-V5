@@ -77,6 +77,17 @@ def test_every_route_is_404_while_the_switch_is_off(client, isolated_app_databas
     assert client.get("/api/service-provider/temporary-requests", headers=h(VET)).status_code == 404
 
 
+def test_the_capabilities_read_tells_off_from_a_horse_that_is_not_there(client, isolated_app_database, monkeypatch):
+    seed(isolated_app_database)
+    for names, on in (("", False), ("service_openings", False), ("service_openings,temporary_requests", True)):
+        monkeypatch.setenv("PROVIDER_FEATURES", names)
+        for who in (OWNER, MANAGER, GROOM, VET):
+            r = client.get("/api/temporary-requests/capabilities", headers=h(who))
+            assert (r.status_code, r.json()) == (200, {"available": on}), (names, who)
+        # The horse's own read cannot say: it is 404 for a horse that isn't there, switched on or off.
+        assert client.get("/api/horses/no-such-horse/temporary-requests", headers=h(OWNER)).status_code == 404
+
+
 def test_the_owner_asks_and_the_manager_makes_the_arrangement_clear(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     r = create(client, provider_user_id=VET, document_ids=["tr-doc"])

@@ -130,7 +130,7 @@ export function ArrivalEntryLink({ horseId }) {
   if (!available || !horseId) return null;
   return (
     <Link to={`${HOME}?horse_id=${encodeURIComponent(horseId)}`} state={{ from: `${location.pathname}${location.search}` }}
-      data-testid="horse-arrival-departure-link" className="text-equine-lilac underline underline-offset-4 text-[13px]">
+      data-testid="horse-arrival-departure-link" className="text-equine-deepIce underline underline-offset-4 text-[13px]">
       Arrival &amp; departure
     </Link>
   );
@@ -143,7 +143,7 @@ function Unavailable({ message }) {
   return (
     <div className="max-w-2xl mx-auto px-4 py-10 space-y-3" data-testid="horse-stays-unavailable">
       <p className="text-equine-inkMuted">{message}</p>
-      <Link to={HOME} className="text-equine-lilac">Arrivals and departures</Link>
+      <Link to={HOME} className="text-equine-deepIce">Arrivals and departures</Link>
     </div>
   );
 }

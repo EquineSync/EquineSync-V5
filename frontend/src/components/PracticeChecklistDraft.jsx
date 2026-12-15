@@ -138,7 +138,7 @@ export default function PracticeChecklistDraft({ lessonId, riderId }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="basis-full" data-testid={`practice-draft-${lessonId}`}>
-      <button type="button" className="text-[12px] text-equine-lilac underline underline-offset-2" onClick={() => setOpen((now) => !now)}
+      <button type="button" className="text-[12px] text-equine-deepIce underline underline-offset-2" onClick={() => setOpen((now) => !now)}
         aria-expanded={open} data-testid={`practice-draft-toggle-${lessonId}`}>
         {open ? "Hide AI practice checklist" : "AI practice checklist (optional)"}
       </button>

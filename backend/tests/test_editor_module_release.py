@@ -4,7 +4,13 @@ Before this, every refusal after the receipt was claimed left the receipt pendin
 never finish it, and the page's actions stayed off. Now a refusal the save proves came before its write (execute's own
 checks, the pre-write steps of a page in SAVES_THAT_MARK_THEIR_WRITE, an aborted arena transaction) is recorded as
 "nothing saved". Anything after the write began, any 5xx, and any other page stay held. Real app and MongoDB.
+
+FF-25-R010 (15 Dec 2026): two refusals raised after the write began also prove nothing was saved, and are released: the
+conditional write matched nothing (someone else's change got there first), and an archive put back whole because the
+item went out on loan meanwhile. The races below are real: the other person's request lands inside this one.
 """
+import asyncio
+
 import pytest
 from fastapi import HTTPException
 
@@ -15,8 +21,8 @@ BLOCKS = "/api/feature-modules/arena-schedule/records"
 HELD = "This action is not yet confirmed. Check its receipt; do not repeat it."
 
 
-def h():
-    return {"Authorization": f"Bearer {create_token('mgr_rel', 'barn_manager', BARN)}", "Content-Type": "application/json"}
+def h(user="mgr_rel"):
+    return {"Authorization": f"Bearer {create_token(user, 'barn_manager', BARN)}", "Content-Type": "application/json"}
 
 
 def booking(**changes):
@@ -34,9 +40,9 @@ def db(isolated_app_database):
     return db
 
 
-def act(client, subject, action, target, data, rid):
-    version = client.get("/api/editor-sources/workspace_module", params={"subject_id": subject}, headers=h()).json()["source_version"]
-    return client.post(f"/api/editor-commands/workspace_module/{action}", headers=h(), json={
+def act(client, subject, action, target, data, rid, user="mgr_rel"):
+    version = client.get("/api/editor-sources/workspace_module", params={"subject_id": subject}, headers=h(user)).json()["source_version"]
+    return client.post(f"/api/editor-commands/workspace_module/{action}", headers=h(user), json={
         "request_id": rid, "base_version": version,
         "context": {"subject_id": subject, "record_id": None, "source_version": "everyday-editor:v1"},
         "data": {"target_id": target, "data": data}})
@@ -177,3 +183,112 @@ def test_a_page_not_listed_is_held_even_when_execute_own_check_refuses(client, d
     monkeypatch.setattr(backlog, "SAVES_THAT_MARK_THEIR_WRITE", frozenset({"equipment"}))
     refuse_on_call(monkeypatch, arena_admission, "classify", 2, HTTPException(409, "Overlap."))
     held(act(client, "arena-schedule", "update", made["id"], {"status": "maintenance"}, "rel-0012"), db, "rel-0012")
+
+
+# ---- FF-25-R010: refused after the write began, with nothing saved ----
+
+@pytest.fixture
+def second_manager(db):
+    db.users.insert_one({"id": "mgr_two", "email": "mgr_two@example.test", "full_name": "Second manager",
+                         "role": "barn_manager", "barn_id": BARN, "email_verified": True, "account_status": "active",
+                         "role_status": "active"})
+
+
+def land_during(monkeypatch, module, name, call, other_request):
+    """On the n-th call of a step this save only reads in, the real step runs and then another person's whole request
+    lands, through the same app, before this save goes on to its write. Returns that request's response."""
+    real, calls, landed = getattr(module, name), [], []
+    async def wrapped(*args, **kwargs):
+        calls.append(1)
+        mine = len(calls) == call
+        result = await real(*args, **kwargs)
+        if mine:
+            landed.append(await asyncio.to_thread(other_request))  # off the app's loop, which serves it
+        return result
+    monkeypatch.setattr(module, name, wrapped)
+    return landed
+
+
+def equipment(db, item="eq_1"):
+    return db.equipment_items.find_one({"id": item}, {"_id": 0})
+
+
+def test_an_equipment_edit_that_loses_a_race_is_released(client, db, second_manager, monkeypatch):
+    from core import turnout_plans
+    landed = land_during(monkeypatch, turnout_plans, "check", 1, lambda: act(
+        client, "equipment", "update", "eq_1", {"condition": "repair"}, "rel-win-1", "mgr_two"))
+    lost = act(client, "equipment", "update", "eq_1", {"location": "Rack 3"}, "rel-0013")
+    assert landed[0].json()["state"] == "completed", landed[0].text
+    body = released(lost, db, "rel-0013", client)
+    assert body["message"] == "The record changed while this action was being submitted."
+    now = equipment(db)  # the other person's change stands and none of this one is in it
+    assert now["data"] == {"name": "Spare bridle", "condition": "repair"} and now["updated_by"] == "mgr_two"
+    again = act(client, "equipment", "update", "eq_1", {"location": "Rack 3"}, "rel-0014")
+    assert again.status_code == 200 and again.json()["state"] == "completed", again.text
+    assert equipment(db)["data"] == {"name": "Spare bridle", "condition": "repair", "location": "Rack 3"}
+
+
+def test_an_equipment_archive_that_loses_a_race_is_released(client, db, second_manager, monkeypatch):
+    from core import turnout_plans
+    landed = land_during(monkeypatch, turnout_plans, "check", 1, lambda: act(
+        client, "equipment", "update", "eq_1", {"condition": "repair"}, "rel-win-2", "mgr_two"))
+    lost = act(client, "equipment", "archive", "eq_1", {}, "rel-0015")
+    assert landed[0].json()["state"] == "completed", landed[0].text
+    body = released(lost, db, "rel-0015", client, "archive")
+    assert body["message"] == "The record changed while this action was being submitted."
+    now = equipment(db)
+    assert "archived_at" not in now and now["data"]["condition"] == "repair" and now["updated_by"] == "mgr_two"
+    again = act(client, "equipment", "archive", "eq_1", {}, "rel-0016")
+    assert again.status_code == 200 and again.json()["state"] == "completed", again.text
+    assert equipment(db)["archived_at"]
+
+
+def test_a_lost_race_on_a_page_not_listed_stays_held(client, db, second_manager, monkeypatch):
+    from core import turnout_plans
+    from routes import backlog
+    monkeypatch.setattr(backlog, "SAVES_THAT_MARK_THEIR_WRITE", frozenset({"arena-schedule"}))
+    landed = land_during(monkeypatch, turnout_plans, "check", 1, lambda: act(
+        client, "equipment", "update", "eq_1", {"condition": "repair"}, "rel-win-3", "mgr_two"))
+    held(act(client, "equipment", "update", "eq_1", {"location": "Rack 3"}, "rel-0017"), db, "rel-0017")
+    assert landed[0].json()["state"] == "completed", landed[0].text
+    assert equipment(db)["data"] == {"name": "Spare bridle", "condition": "repair"}
+
+
+@pytest.fixture
+def lendable(client, db, monkeypatch):
+    """Loans on, and eq_1 may be lent: lend() is a real checkout."""
+    monkeypatch.setenv("FACILITY_FEATURES", "tack_loans")
+    db.users.insert_one({"id": "rider_rel", "email": "rider_rel@example.test", "full_name": "Rider", "role": "rider",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": "adult"})
+    made = client.put("/api/tack-loans/items/eq_1", headers=h(), json={"version": 0, "loanable": True})
+    assert made.status_code == 200, made.text
+    return lambda: client.post("/api/tack-loans", headers=h(), json={
+        "request_id": "loan-rel-1", "item_id": "eq_1", "holder_user_id": "rider_rel"})
+
+
+def test_an_archive_put_back_for_a_loan_is_released(client, db, lendable, monkeypatch):
+    from core import tack_loans
+    before = equipment(db)
+    landed = land_during(monkeypatch, tack_loans, "check_archive", 3, lendable)  # the save's own check, the last one
+    refused = act(client, "equipment", "archive", "eq_1", {}, "rel-0018")
+    assert landed[0].status_code == 200 and landed[0].json()["state"] == "out", landed[0].text
+    body = released(refused, db, "rel-0018", client, "archive")
+    assert body["message"] == "This item is out on loan. Record its return before archiving it."
+    assert equipment(db) == before  # put back exactly, and the loan stands
+    assert db.tack_loans.count_documents({"item_id": "eq_1", "state": "out"}) == 1
+    again = act(client, "equipment", "update", "eq_1", {"location": "Rack 3"}, "rel-0019")
+    assert again.status_code == 200 and again.json()["state"] == "completed", again.text
+
+
+def test_an_archive_that_could_not_be_put_back_stays_held(client, db, lendable, monkeypatch):
+    from core import tack_loans
+    land_during(monkeypatch, tack_loans, "check_archive", 3, lendable)
+    real = tack_loans.active_loan
+    async def moved_on(*args, **kwargs):  # the archived row changed before the undo reached it
+        db.equipment_items.update_one({"id": "eq_1", "archived_at": {"$exists": True}},
+                                      {"$set": {"archived_at": "2026-12-15T00:00:00+00:00"}})
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(tack_loans, "active_loan", moved_on)
+    held(act(client, "equipment", "archive", "eq_1", {}, "rel-0020"), db, "rel-0020")
+    assert equipment(db)["archived_at"] == "2026-12-15T00:00:00+00:00"  # still archived

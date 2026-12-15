@@ -146,11 +146,11 @@ export default function HealthReminders() {
                       {data.notes && <div className="mt-2 text-[12.5px] text-equine-ink leading-relaxed">{data.notes}</div>}
                       <div className="hairline mt-3 pt-3 flex items-center justify-between gap-2">
                         {status !== "complete" ? (
-                          <button type="button" onClick={() => setStatus(record, "complete")} className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1" data-testid={`health-reminder-complete-${record.id}`}>
+                          <button type="button" onClick={() => setStatus(record, "complete")} className="text-[12px] text-equine-navy hover:text-equine-deepIce inline-flex items-center gap-1" data-testid={`health-reminder-complete-${record.id}`}>
                             <CheckCircle2 className="w-3.5 h-3.5" /> Mark complete
                           </button>
                         ) : (
-                          <button type="button" onClick={() => setStatus(record, "scheduled")} className="text-[12px] text-equine-navy hover:text-equine-lilac">
+                          <button type="button" onClick={() => setStatus(record, "scheduled")} className="text-[12px] text-equine-navy hover:text-equine-deepIce">
                             Reopen
                           </button>
                         )}

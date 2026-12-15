@@ -59,6 +59,8 @@ function HorseProfileBody({id,user}) {
   const scope = useOperationalContext(() => setHorse(null));
   const {capture,requestConfig}=scope;
   const canManage = ["admin", "barn_manager", "trainer"].includes(user?.role);
+  // B12: ordinary owner updates are also a Barn Owner's within the active barn; the other manage tabs are not.
+  const canUpdateOwners = ROLE_GROUPS.ownerUpdates.includes(user?.role);
   // G1 A13: identity records (passport, corrections, reconciliation) are managed by barn management (barn:manage).
   const canManageIdentity = ["admin", "barn_owner", "barn_manager"].includes(user?.role);
   // A trainer asks the owner (founder C83), and has the tab only while the server offers it (identity_authority).
@@ -75,7 +77,7 @@ function HorseProfileBody({id,user}) {
     return () => { live = false; };
   }, [id, user?.role, requestConfig, trainerAttempt]);
   const canAskIdentity = canManageIdentity || trainerAsks;
-  const TABS = [...BASE_TABS, ...(canAskIdentity ? ["Identity"] : []), ...(canManage ? ["Updates", "Leasee access", "Ledger access", "Relationships"] : [])];
+  const TABS = [...BASE_TABS, ...(canAskIdentity ? ["Identity"] : []), ...(canUpdateOwners ? ["Updates"] : []), ...(canManage ? ["Leasee access", "Ledger access", "Relationships"] : [])];
   const [horse, setHorse] = useState(null);
   const [unavailable, setUnavailable] = useState(false);  // the horse itself is refused (403/404): say so safely
   const [loadFailed, setLoadFailed] = useState(false);  // any other failure: say so, offer to try again
@@ -232,7 +234,7 @@ function HorseProfileBody({id,user}) {
       {/* Admin and barn managers may always share a horse at their barn; a trainer only the horses assigned to them,
           which the Ledger access tab's own Share Passport button knows (core/horse_ledger_grants.grantor_role). */}
       {["admin", "barn_manager"].includes(user?.role) && <div className="mb-3">
-        <Link to={`/horses/${encodeURIComponent(id)}?tab=ledger#share-passport`} className="inline-flex items-center min-h-11 underline text-equine-lilac"
+        <Link to={`/horses/${encodeURIComponent(id)}?tab=ledger#share-passport`} className="inline-flex items-center min-h-11 underline text-equine-deepIce"
           data-testid="horse-share-passport-link">Share Passport</Link>
       </div>}
 
@@ -331,15 +333,15 @@ function HorseProfileBody({id,user}) {
       </>}
       {tab === "Feed" && <><HorseFeedPanel key={id} horseId={id} canManage={canManage} />
         <CarePreparationsPanel key={`prep-${id}`} horseId={id} role={user?.role} merged={horse.lifecycle_state === "merged" || Boolean(horse.merged)} /></>}
-      {tab === "Billing" && <Card hover={false}><p className="text-equine-inkMuted">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
+      {tab === "Billing" && <Card hover={false}><p className="text-equine-inkMuted">See <Link to="/billing" className="text-equine-deepIce underline underline-offset-2">Billing</Link> for full invoice history.</p></Card>}
       {tab === "Owner" && <><Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p>
         {["admin", "barn_manager"].includes(user?.role) && (
-          <Link to={`/horse-transfers?horse_id=${encodeURIComponent(id)}`} className="inline-block mt-3 text-equine-lilac underline min-h-[44px] py-2"
+          <Link to={`/horse-transfers?horse_id=${encodeURIComponent(id)}`} className="inline-block mt-3 text-equine-deepIce underline min-h-[44px] py-2"
             data-testid="horse-transfers-link">Transfers for this horse</Link>
         )}</Card>
         {!canAskIdentity && <HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
       {tab === "Identity" && canAskIdentity && <><HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />{canManageIdentity && <HorseIdentityPanel key={id} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
-      {tab === "Updates" && canManage && <HorseOwnerUpdates key={id} horseId={id} />}
+      {tab === "Updates" && canUpdateOwners && <HorseOwnerUpdates key={id} horseId={id} />}
       {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
         <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />
         <ShowApprovalsPanel key={`shows-${id}`} horseId={id} className="mt-4" /></Card>}
@@ -352,7 +354,7 @@ function HorseProfileBody({id,user}) {
 const Mini = ({ label, value, accent, small }) => (
   <div>
     <div className="label-eyebrow">{label}</div>
-    <div className={`mt-2 ${small ? "text-[14px] text-equine-silver" : "font-display text-3xl text-equine-ivory"} ${accent === "sage" ? "text-equine-sage" : ""}`}>{value}</div>
+    <div className={`mt-2 ${small ? "text-[14px] text-equine-silver" : "font-display text-3xl text-equine-ivory"} ${accent === "sage" ? "text-equine-ink" : ""}`}>{value}</div>
   </div>
 );
 

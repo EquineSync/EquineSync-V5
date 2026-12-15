@@ -27,7 +27,7 @@ const ActionTile = ({ icon: Icon, label, value, caption, tone, to, testid }) => 
         <Icon strokeWidth={1.4} className="text-equine-lilac/80 w-5 h-5" />
         <ChevronRight
           strokeWidth={1.5}
-          className="w-4 h-4 text-equine-platinum/40 group-hover:text-equine-lavender group-hover:translate-x-0.5 transition-all"
+          className="w-4 h-4 text-equine-inkMuted group-hover:text-equine-ink group-hover:translate-x-0.5 transition-all"
         />
       </div>
       <div className="label-eyebrow mb-2">{label}</div>
