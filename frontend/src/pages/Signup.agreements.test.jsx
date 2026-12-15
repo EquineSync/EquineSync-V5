@@ -7,7 +7,9 @@
 // The lead's addition (#1587, 15 Dec): load the current page before asking again, and keep what the person typed, except
 // the password. Here the bundle's versions are older than the server's: the refusal names newer ones, and a reload is
 // a fresh page whose bundle may show them (mockBundle) or may not. A page newer than the server (deployed first) is
-// told the server hasn't caught up: nothing on the page can help, so it isn't shut and nothing is kept.
+// told the server hasn't caught up: nothing on the page can help, so it isn't shut, and what was typed is kept too.
+// What is kept is for the reload only: leaving sign-up within the app forgets it (a shared computer's next visitor).
+// The server's two versions differ, so a test fails if the page mixes up the Terms and the Privacy Policy.
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -158,22 +160,27 @@ test("any other refusal leaves the boxes as the person set them", async () => {
 });
 
 // The server's versions are newer than this bundle's.
-const SERVER = { terms_version: "2027-01-01", privacy_version: "2027-01-01" };
-const NEWER = { terms: "2027-01-01", privacy: "2027-01-01" };
+const SERVER = { terms_version: "2027-01-01", privacy_version: "2027-02-01" };
+const NEWER = { terms: "2027-01-01", privacy: "2027-02-01" };
 const refuseVersions = (server = SERVER) => api.post.mockRejectedValue({ response: { status: 409, data: { detail: {
   code: "legal_versions_changed", message: CHANGED, ...server,
 } } } });
 const keptRaw = () => window.sessionStorage.getItem(SIGNUP_KEPT_KEY);
 const kept = () => JSON.parse(keptRaw());
 const value = (id) => screen.getByTestId(id).value;
-// A reload: a fresh page, which forgets this page's refusal and loads the bundle given (this build's when null).
-const reload = (bundle, path = PAGE) => {
+// A reload: a fresh page, which forgets this page's refusal and loads the bundle given (this build's when null). The
+// browser unloads the old page without React unmounting it, so what the page does on leaving sign-up doesn't run:
+// storage is as the old page left it.
+const reload = (bundle, path = PAGE, options) => {
+  const left = keptRaw();
   cleanup();
+  if (left === null) window.sessionStorage.removeItem(SIGNUP_KEPT_KEY);
+  else window.sessionStorage.setItem(SIGNUP_KEPT_KEY, left);
   __forgetRefusalForTests();
   mockBundle = bundle;
   api.post.mockReset();
   api.post.mockReturnValue(new Promise(() => {}));
-  open(path);
+  open(path, options);
 };
 const typePasswordAndContinue = async () => {
   fireEvent.change(screen.getByTestId("signup-password"), { target: { value: "securepass2" } });
@@ -231,6 +238,7 @@ test("a reload that shows the server's versions fills in what was kept, asks for
   await typePasswordAndContinue();
   const consent = screen.getByTestId("signup-consent");
   expect(consent).toHaveTextContent("(version 2027-01-01)");
+  expect(consent).toHaveTextContent("(version 2027-02-01)");
   expect(screen.getByTestId("signup-accept-terms")).not.toBeChecked();
   expect(screen.getByTestId("signup-accept-privacy")).not.toBeChecked();
   expect(screen.getByTestId("signup-accept-terms")).toBeEnabled();
@@ -245,28 +253,32 @@ test("a reload that shows the server's versions fills in what was kept, asks for
   const [, payload] = api.post.mock.calls.find(([url]) => url === "/auth/signup");
   expect(payload).toMatchObject({
     email: "ada@example.test", full_name: "Ada Owner", phone: "5555550100", state: "Missouri", password: "securepass2",
-    accept_terms: true, accept_privacy: true, terms_version: "2027-01-01", privacy_version: "2027-01-01",
+    accept_terms: true, accept_privacy: true, terms_version: "2027-01-01", privacy_version: "2027-02-01",
     profile: keptProfile,
   });
 });
 
-test("the same page opened again without a reload fills in what was typed but stays shut and says to reload", async () => {
+test("leaving sign-up forgets what was kept, and the same page opened again stays shut and says to reload", async () => {
   await refusedOnce();
-  cleanup();
+  cleanup();                                      // the person leaves sign-up within the app (e.g. to sign in)
+  expect(keptRaw()).toBeNull();                   // nothing of theirs is left for the next person at this computer
   api.post.mockReset();
-  open();                                         // e.g. "Change enrollment path", then back: the same loaded page
+  open();                                         // sign-up again within the same loaded page
   await screen.findByTestId("signup-step-account");
-  expect(value("signup-first-name")).toBe("Ada");
+  expect(value("signup-first-name")).toBe("");
   expect(screen.queryByTestId("signup-kept-note")).toBeNull();
   expect(screen.getByTestId("signup-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
   expect(screen.getByTestId("signup-error-next")).toHaveAttribute("href", PAGE);
-  expect(kept().form.first_name).toBe("Ada");     // still kept for the reload
-  await typePasswordAndContinue();
+  cleanup();
+  await toTheBoxes();
   expect(screen.getByTestId("signup-accept-terms")).toBeDisabled();
+  expect(screen.getByTestId("signup-accept-terms")).not.toBeChecked();
   expect(screen.getByTestId("signup-accept-privacy")).toBeDisabled();
   expect(createButton()).toBeDisabled();
   fireEvent.click(createButton());
   expect(api.post).not.toHaveBeenCalled();
+  // What is typed now is kept for the reload the page asks for.
+  await waitFor(() => expect(kept().form.first_name).toBe("Ada"));
 });
 
 test.each([
@@ -337,7 +349,7 @@ test("a reload that loads a bundle newer than the server fills in what was typed
   expect(value("signup-password")).toBe("");
   // This page shows newer versions than the server named, so another reload can't help, and it doesn't say to.
   expect(screen.queryByTestId("signup-error")).toBeNull();
-  expect(keptRaw()).toBeNull();
+  await waitFor(() => expect(kept()).toMatchObject({ path: PAGE, server: SERVER, form: { first_name: "Ada" } }));
   await typePasswordAndContinue();
   expect(screen.getByTestId("signup-consent")).toHaveTextContent("(version 2028-01-01)");
   expect(screen.getByTestId("signup-accept-terms")).toBeEnabled();
@@ -348,7 +360,7 @@ test.each([
   ["on the web, from a page level in the Terms and newer in the Privacy Policy", false,
     { terms: "2027-01-01", privacy: "2028-01-01" }],
   ["on the web, from a page newer in the Terms and level in the Privacy Policy", false,
-    { terms: "2028-01-01", privacy: "2027-01-01" }],
+    { terms: "2028-01-01", privacy: "2027-02-01" }],
   ["in the native app, from an app newer in both", true, { terms: "2028-01-01", privacy: "2028-01-01" }],
 ])("%s, a refusal says the server hasn't caught up, and the boxes stay as they were", async (_l, native, bundle) => {
   mockNative.mockReturnValue(native);
@@ -364,7 +376,39 @@ test.each([
   expect(screen.getByTestId("signup-accept-privacy")).toBeChecked();
   expect(screen.getByTestId("signup-accept-terms")).toBeEnabled();
   expect(createButton()).toBeEnabled();
-  expect(keptRaw()).toBeNull();
+});
+
+test("a refusal from a page newer than the server keeps what was typed, and a reload onto it fills it in without a warning", async () => {
+  const ahead = { terms: "2028-01-01", privacy: "2028-01-01" };
+  mockBundle = ahead;
+  await refusedOnce();
+  expect(kept()).toMatchObject({ path: PAGE, server: SERVER, form: { first_name: "Ada", email: "ada@example.test" } });
+  expect(keptRaw()).not.toContain("securepass1");
+  reload(ahead);
+  expect(await screen.findByTestId("signup-kept-note")).toHaveTextContent(SIGNUP_KEPT_PASSWORD_NOTE);
+  expect(value("signup-first-name")).toBe("Ada");
+  expect(screen.queryByTestId("signup-error")).toBeNull();
+});
+
+test("a refusal that names this page's own versions says it couldn't confirm them, and stays shut", async () => {
+  refuseVersions({ terms_version: TERMS_VERSION, privacy_version: PRIVACY_VERSION });
+  await toTheBoxes();
+  createAccount();
+  expect(await screen.findByTestId("signup-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
+  expect(screen.getByTestId("signup-accept-terms")).toBeDisabled();
+  expect(createButton()).toBeDisabled();
+});
+
+test("a reload after a refusal that named no versions fills in what was typed without a warning", async () => {
+  refuseVersions({});
+  await toTheBoxes();
+  createAccount();
+  await screen.findByTestId("signup-error");
+  expect(kept().server).toBeNull();
+  reload(null);
+  expect(await screen.findByTestId("signup-kept-note")).toHaveTextContent(SIGNUP_KEPT_PASSWORD_NOTE);
+  expect(value("signup-first-name")).toBe("Ada");
+  expect(screen.queryByTestId("signup-error")).toBeNull();
 });
 
 test.each([
@@ -428,16 +472,14 @@ test("what was kept lasts 15 minutes from the last change, not from the refusal"
   }
 });
 
-test("the same page opened again under React's StrictMode still fills in what was typed", async () => {
+test("a reload under React's StrictMode fills in what was kept and keeps it for the next reload", async () => {
   await refusedOnce();
-  cleanup();
-  api.post.mockReset();
-  open(PAGE, { strict: true });                   // effects run, are undone and run again, as in development
+  reload(null, PAGE, { strict: true });           // effects run, are undone and run again, as in development
   await screen.findByTestId("signup-step-account");
-  await waitFor(() => expect(kept().form.first_name).toBe("Ada"));
-  expect(value("signup-first-name")).toBe("Ada");
+  await waitFor(() => expect(value("signup-first-name")).toBe("Ada"));
   expect(value("signup-email")).toBe("ada@example.test");
   expect(screen.getByTestId("signup-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
+  await waitFor(() => expect(kept().form.first_name).toBe("Ada"));
 });
 
 test("edits made after a refusal are kept for the reload", async () => {
