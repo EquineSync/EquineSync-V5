@@ -1906,15 +1906,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             entry, rows = answer["action"], getattr(db, _KYC_COLLECTIONS[kind])
             await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
             previous = attempt.plan["previous_action_id"]
-            # An older row can hold a null eligibility, and MongoDB sets no field inside null.
-            pointed = previous is None and claims.matched(await rows.update_one(
-                {"id": account_id, "payout_eligibility": None},
-                {"$set": {"payout_eligibility": {"last_admin_action_id": entry["id"]}}}))
-            if not pointed:
-                await rows.update_one(
-                    {"id": account_id, "payout_eligibility": {"$ne": None},
-                     "payout_eligibility.last_admin_action_id": previous},
-                    {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
+            # An account with no eligibility yet (an older row: null, or no field) is given none here. It reads as
+            # onboarding only while it has none, and the review and its ledger entry are the record.
+            await rows.update_one(
+                {"id": account_id, "payout_eligibility": {"$ne": None},
+                 "payout_eligibility.last_admin_action_id": previous},
+                {"$set": {"payout_eligibility.last_admin_action_id": entry["id"]}})
             attempt.note(**attempt.plan["intent"], review_id=entry["review_id"], billing_action_id=entry["id"])
             return answer
 
