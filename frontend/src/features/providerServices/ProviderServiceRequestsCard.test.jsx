@@ -123,6 +123,21 @@ test("a request decided or withdrawn meanwhile shows the server's words and what
   expect(screen.queryByTestId("provider-service-request-answer-psr_1")).toBeNull();
 });
 
+test("a request from someone whose account was deleted reads whole: no title, no details and no name of theirs", async () => {
+  // What core.provider_service_menu.forget_person leaves of a custom request that was waiting, and of an answered one.
+  const cleared = { custom_title: null, details: null, requester_name: "Deleted User" };
+  serve([{ ...custom, ...cleared, status: "withdrawn", revision: 2 }, request({ ...cleared, id: "psr_5", ...decided("accepted", "See you then.") })]);
+  render(<ProviderServiceRequestsCard />);
+  const waited = await screen.findByTestId("provider-service-request-psr_2");
+  expect(waited).toHaveTextContent("Service request (custom request)");
+  expect(waited).toHaveTextContent("Bella · from Deleted User · sent date:2026-12-05T09:00:00+00:00");
+  expect(screen.queryByTestId("provider-service-request-answer-psr_2")).toBeNull();
+  const answered = screen.getByTestId("provider-service-request-psr_5");
+  expect(answered).toHaveTextContent("Routine trim");
+  expect(answered).toHaveTextContent("Your note: See you then.");
+  for (const row of [waited, answered]) expect(row).not.toHaveTextContent(/undefined|null/);
+});
+
 test("an unclear answer is never sent again on its own: the list reloads and the provider is asked to check", async () => {
   serve([request()]);
   api.post.mockRejectedValue(refused(503));

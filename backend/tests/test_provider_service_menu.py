@@ -663,3 +663,40 @@ def test_a_closed_request_reads_to_the_provider_exactly_as_a_withdrawn_one(clien
                    for rid in (closed, withdrawn, owners)]
         assert [(r.status_code, r.json()["detail"]) for r in refused] \
             == [(409, "This request has already been decided or withdrawn.")] * 3, decision
+
+
+def test_a_request_the_server_ended_reads_as_withdrawn_to_everyone_and_nothing_else_about_it_is_served(
+        client, isolated_app_database, enabled):
+    db = seed_people(seed(isolated_app_database))
+
+    def asked(n):
+        return ask_for_kid(client, custom_title=f"Help {n}", operation_id=f"op-{n}").json()
+    ended = asked(0)["id"]
+    db.guardian_links.update_one(LINK, {"$set": {"status": "suspended"}})
+    assert client.get(PROVIDER_LIST, headers=h(VET)).json()["items"][0]["status"] == "withdrawn"
+    assert db.provider_service_requests.find_one({"id": ended})["status"] == "closed"
+    db.guardian_links.update_one(LINK, {"$set": {"status": "active"}})   # so the guardian reads all three
+    withdrawn, waiting = asked(1)["id"], asked(2)["id"]
+    assert client.post(f"{MINE}/{withdrawn}/withdraw", headers=h(PARENT)).status_code == 200
+
+    def listed(uid, path, **params):
+        got = client.get(path, headers=h(uid), params=params)
+        assert got.status_code == 200, got.text
+        return {r["id"]: r for r in got.json()["items"]}
+    for rows in (listed(VET, PROVIDER_LIST), listed(PARENT, MINE)):
+        assert {rid: rows[rid]["status"] for rid in rows} \
+            == {ended: "withdrawn", withdrawn: "withdrawn", waiting: "submitted"}
+        assert set(rows[ended]) == set(rows[withdrawn]) == set(rows[waiting])
+        for row in rows.values():
+            assert not {"requested_through", "on_behalf_of_user_ids", "closed_reason", "closed_at"} & set(row)
+    retried = [asked(n) for n in range(2)]
+    assert [(r["id"], r["status"]) for r in retried] == [(ended, "withdrawn"), (withdrawn, "withdrawn")]
+    assert set(retried[0]) == set(retried[1]) == set(rows[waiting])
+    assert set(listed(VET, PROVIDER_LIST, status="withdrawn")) == {ended, withdrawn}
+    assert set(listed(VET, PROVIDER_LIST, status="submitted")) == {waiting}
+    assert listed(VET, PROVIDER_LIST, status="closed") == {}
+    refused = decide(client, ended)
+    assert (refused.status_code, refused.json()["detail"]) \
+        == (409, "This request has already been decided or withdrawn.")
+    answered = decide(client, waiting)
+    assert answered.status_code == 200 and not {"requested_through", "on_behalf_of_user_ids"} & set(answered.json())

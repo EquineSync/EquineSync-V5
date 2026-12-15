@@ -76,6 +76,9 @@ MANAGEMENT_ROLES = ("admin", "barn_owner", "barn_manager")
 MAX_RESPOND_DAYS = 30
 OPEN, ACCEPTED, DECLINED, WITHDRAWN, EXPIRED = "open", "accepted", "declined", "withdrawn", "expired"
 CLOSED = "closed"   # a guardian's open request whose asker no longer speaks for its horses (C20; fails closed)
+DELETED_NAME = "Deleted User"
+CANCEL_DUE = "visit_cancel_due"   # on a request a deletion withdrew, until the visit planned for it is dealt with
+PERSON_FIELDS = ("requested_by",)
 SYSTEM_ACTOR = {"id": None, "full_name": "EquineSync", "role": "system"}   # as core/account_lifecycle.py
 OWNER, MANAGEMENT = "owner", "management"   # requested_as
 SOURCE_KINDS = ("care_group_visit",)
@@ -213,6 +216,7 @@ async def _close_if_lapsed(db, row: Dict[str, Any]) -> Dict[str, Any]:
                                                      "closed_reason": "asker_no_longer_speaks"}, "$inc": {"version": 1}})
     row = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
     if done.modified_count == 1:   # this call closed it: say so once, and end what an unfinished accept planned
+        await _tell_provider_it_ended(db, row)
         cancelled = await _cancel_unfinished(db, row)
         from core import audit   # at call time: test harnesses stub core modules
         await audit.record(action="provider_visit_request.closed", user=SYSTEM_ACTOR, barn_id=row.get("barn_id"),
@@ -394,6 +398,17 @@ async def _notify(db, user_id: str, row: Dict[str, Any], event: str, title: str,
         "category": "providers", "title": title, "summary": summary, "link": link, "link_label": "Open",
         "task_id": None, "subject_horse_ids": list(row.get("horse_ids") or []), "occurred_at": now,
         "read_at": None, "created_at": now})
+
+
+async def _tell_provider_it_ended(db, row: Dict[str, Any]) -> None:
+    """The one notice a provider gets when a request ends without their answer, the same however it ended. Sent by the
+    call that ended it, so once. The request has ended by then: a notice that can't be written is logged, not raised."""
+    try:
+        await _notify(db, row["provider_user_id"], row, "provider_visit_request.withdrawn",
+                      f"Visit request no longer open: {row['service']}", "There's nothing for you to answer.",
+                      "/service-provider/visit-requests")
+    except Exception:
+        logging.getLogger(__name__).exception("Could not tell the provider that visit request %s ended", row.get("id"))
 
 
 GROUP_EVENTS = {
@@ -654,8 +669,66 @@ async def withdraw(db, user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
     if result.matched_count != 1:
         raise HTTPException(409, "Only your own open request, or your barn's, can be withdrawn.")
     row = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
+    await _tell_provider_it_ended(db, row)
     await _cancel_unfinished(db, row)
-    await _notify(db, row["provider_user_id"], row, "provider_visit_request.withdrawn",
-                  f"Visit request withdrawn: {row['service']}", "The client withdrew this request.",
-                  "/service-provider/visit-requests")
     return _view(row)
+
+
+# ---- when the person who asked deletes their account -----------------------------------------------------------------
+
+def _waiting(people: Any) -> Dict[str, Any]:
+    """Their own requests a provider can still answer. One past its deadline has already ended, as for ``withdraw``."""
+    return {"requested_by": people, "requested_as": {"$ne": MANAGEMENT}, "status": OPEN,
+            "respond_by": {"$gt": _now().isoformat()}}
+
+
+def unforgotten(people: Any) -> Dict[str, Any]:
+    """The requests still to clear for ``people``, a deleted account's id or a filter on one. A name that was withheld
+    from the provider (None) stays None, so a request can wait with no words of theirs on it."""
+    return {"requested_by": people, "$or": [{"requested_by_name": {"$nin": [None, DELETED_NAME]}},
+                                            {"requested_as": {"$ne": MANAGEMENT}, "note": {"$ne": None}},
+                                            {CANCEL_DUE: True}, _waiting(people)]}
+
+
+async def unfinished_visits(db, uid: str) -> Optional[Dict[str, Any]]:
+    """The visits ``forget_person`` may cancel: planned by an accept that never finished, with nothing recorded on them
+    (``_cancel_unfinished`` leaves one with results alone). A legal hold on one stops the deletion, as a hold on the
+    request does. None when no request could have one."""
+    rows = await db[COLLECTION].find({"$or": [_waiting(uid), {"requested_by": uid, CANCEL_DUE: True}]},
+                                     {"_id": 0, "id": 1}).to_list(None)
+    return {"operation_id": {"$in": [_operation(row) for row in rows]}, "status": "planned",
+            "results.0": {"$exists": False}} if rows else None
+
+
+async def _finish_cancel(db, row: Dict[str, Any]) -> None:
+    """Cancel the visit planned for a request a deletion withdrew, then take its mark off. The request is withdrawn
+    either way: a failure leaves the mark, and the hourly pass tries again."""
+    try:
+        await _cancel_unfinished(db, row)
+        await db[COLLECTION].update_one({"id": row["id"]}, {"$unset": {CANCEL_DUE: ""}})
+    except Exception:
+        logging.getLogger(__name__).exception("Could not cancel the visit planned for request %s", row["id"])
+
+
+async def forget_person(db, uid: str) -> None:
+    """Clear a person whose account is being deleted, whether or not the feature is on. Each of their own waiting
+    requests is withdrawn in the same write, as ``withdraw`` does, and the provider is told. An accept at that moment
+    either wins or finds it closed and cancels the visit it planned. A request made as a barn's management is the
+    barn's (``_may_act``): only the name goes, and the note and the open request stay."""
+    for row in await db[COLLECTION].find({"requested_by": uid, CANCEL_DUE: True}, {"_id": 0}).to_list(None):
+        await _finish_cancel(db, row)   # left by an earlier try
+    for row in await db[COLLECTION].find(_waiting(uid), {"_id": 0}).to_list(None):
+        now = _now().isoformat()
+        name = DELETED_NAME if row.get("requested_by_name") else None
+        ended = await db[COLLECTION].update_one(
+            {"id": row["id"], **_waiting(uid)},
+            {"$set": {"status": WITHDRAWN, "decided_at": now, "withdrawn_by": uid, "requested_by_name": name,
+                      "note": None, CANCEL_DUE: True}, "$inc": {"version": 1}})
+        if ended.modified_count != 1:
+            continue   # answered meanwhile: its words are cleared below
+        await _tell_provider_it_ended(db, row)
+        await _finish_cancel(db, row)
+    await db[COLLECTION].update_many({"requested_by": uid, "requested_by_name": {"$nin": [None, DELETED_NAME]}},
+                                     {"$set": {"requested_by_name": DELETED_NAME}})
+    await db[COLLECTION].update_many({"requested_by": uid, "requested_as": {"$ne": MANAGEMENT}, "note": {"$ne": None}},
+                                     {"$set": {"note": None}})

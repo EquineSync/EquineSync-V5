@@ -33,7 +33,8 @@ class LessonCompletionNotApplied(HTTPException):
 
 class ModuleActionNotApplied(HTTPException):
     """Server-only witness for a workspace action refused before its write began (or, for a module, from inside its
-    aborted transaction). The caller proves the order: routes/backlog.register_module_action and, for an invitation's
+    aborted transaction, by a conditional write that matched nothing, or by an archive put back whole). The caller
+    proves the order: routes/backlog.register_module_action and, for an invitation's
     resend or withdrawal, or a create or resend refused by the invitation mail limit (R1, core/outbound_invites: it
     refuses before anything is written), routes/invites.register_invite_action, and for a provider's client request
     refused by that limit, by its preflight's re-run, or by a duplicate key on its insert,
@@ -1131,8 +1132,15 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             wait = detail.get("retry_after_seconds") if isinstance(detail, dict) else None
             extra = {"retry_after_seconds": wait} if status == 429 and isinstance(wait, int) and wait > 0 else {}
             code = detail.get("code") if isinstance(detail, dict) and detail.get("code") in KEPT_REFUSAL_CODES else "editor_command_rejected"
+            headers = {"Retry-After": str(wait)} if extra else {}
+            # A refusal whose code rides in its own header keeps it (core/paywall_gate.REFUSAL_CODE_HEADER: a workspace
+            # read-only after its free period ended), so the code arrives with the editor's refusal as with any other.
+            from core.paywall_gate import REFUSAL_CODE_HEADER
+            refusal_code = (getattr(error, "headers", None) or {}).get(REFUSAL_CODE_HEADER)
+            if refusal_code:
+                headers[REFUSAL_CODE_HEADER] = refusal_code
             raise HTTPException(status, {"code": code, "message": message or "Review the current requirements before trying again.", **extra},
-                                headers={"Retry-After": str(wait)} if extra else None) from error
+                                headers=headers or None) from error
         row = {**key, **({"execution_actor": {"id": user["id"], "role": user.get("role")}} if adapter in {"financial_reconciliation", "financial_disclosure"} else {}), "context": context, "fingerprint": fingerprint, "base_version": body.base_version, "state": "pending", "started_at": datetime.now(timezone.utc).isoformat()}
         if claim_record is not None:
             row["operation"] = dict(claim_record(parsed, user, context) or {})

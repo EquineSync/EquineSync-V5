@@ -19,6 +19,7 @@ from routes.admin_billing_actions import build_router as build_admin_billing_act
 from routes.subscriptions_webhook_handlers import process_event
 from tests.test_stripe_test_mode_activation_proof import _Collection, _FakeDB
 from audit_test_support import fake_audit_store  # noqa: E402
+from idempotency_test_support import auto_keyed  # noqa: E402
 from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
 
 
@@ -147,13 +148,14 @@ def _admin_client(db: _FakeDB, user: dict) -> TestClient:
         return dict(user)
     app = FastAPI()
     app.include_router(build_admin_billing_actions_router(db=db, get_current_user=get_current_user), prefix="/api")
-    return TestClient(app)
+    return auto_keyed(TestClient(app))
 
 
 def test_operator_resync_rewrites_a_wrongly_mapped_row_from_stripe(monkeypatch):
     """The founder's case: the row says renewing, Stripe says cancels at
     period end, and Stripe's resend is answered as already handled. The
     resync reads Stripe and writes through the update handler."""
+    fake_audit_store(monkeypatch)
     db = _FakeDB()
     _seed_local_sub(db)
     db.subscriptions.rows[0]["cancel_at_period_end"] = False
@@ -193,6 +195,7 @@ def test_operator_resync_needs_platform_billing_authority(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_generic_resync_rewrites_a_paid_invoice_from_stripe(monkeypatch):
+    fake_audit_store(monkeypatch)
     db = _FakeDB()
     _seed_local_sub(db)
     stripe_invoice = {
@@ -211,6 +214,7 @@ def test_generic_resync_rewrites_a_paid_invoice_from_stripe(monkeypatch):
 
 
 def test_generic_resync_rewrites_a_succeeded_payment_intent_and_refuses_an_unsettled_one(monkeypatch):
+    fake_audit_store(monkeypatch)
     db = _FakeDB()
     _seed_local_sub(db)
     intents = {

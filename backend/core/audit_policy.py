@@ -211,6 +211,9 @@ _D08A_ACTION_SUBTYPE = {
     ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"): "financial_configuration",
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"): "administrative_mutation",
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"): "eligibility_override",
+    ("POST", "/api/admin/billing/payouts/backfill"): "financial_reconciliation",
+    ("POST", "/api/admin/billing/resync"): "financial_reconciliation",
+    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"): "financial_reconciliation",
 }
 FAIL_CLOSED_ACTIONS = _P01E_FAIL_CLOSED_ACTIONS | frozenset(_D08A_ACTION_SUBTYPE)
 ACTION_CLASS = {**_P01E_ACTION_CLASS, **_D08A_ACTION_SUBTYPE}
@@ -246,9 +249,6 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/portal/support/{ticket_ref}/assign"),
     ("POST", "/api/admin/portal/support/{ticket_ref}/notes"),
     # outside the portal: reads F-06-5 names, and mutations that are neither money, messaging nor critical
-    ("POST", "/api/admin/billing/payouts/backfill"),
-    ("POST", "/api/admin/billing/resync"),
-    ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
     # FF-33-R001: barn invoices (PR 1, FINANCE_FEATURES=checkout_lookup) and provider invoices (PR 3, its own switch,
     # FINANCE_FEATURES=provider_checkout_lookup).

@@ -220,7 +220,10 @@ def test_a_withdrawal_cancels_an_unfinished_accepts_visit_and_tells_the_provider
     orphan(db, rid)
     client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(OWNER1))
     assert db.provider_visits.find_one({"id": "pvisit_orphan"})["status"] == "cancelled"
-    assert db.notifications.find_one({"user_id": VET, "event_type": "provider_visit_request.withdrawn"})
+    told = db.notifications.find_one({"user_id": VET, "event_type": "provider_visit_request.withdrawn"})
+    assert (told["title"], told["summary"], told["link"]) == (
+        "Visit request no longer open: Spring vaccinations", "There's nothing for you to answer.",
+        "/service-provider/visit-requests")
 
 
 def test_a_retried_accept_on_an_expired_request_cancels_the_unfinished_visit(client, isolated_app_database, enabled):
@@ -715,6 +718,44 @@ def test_a_closed_request_reads_to_the_provider_exactly_as_a_withdrawn_one(clien
                        for rid in (closed, withdrawn, owners)]
             assert [(r.status_code, r.json()["detail"]) for r in refused] \
                 == [(409, "This request is no longer open.")] * 3, answer
+        # One notice each, word for word the same, however often the provider looks or answers.
+        told = {rid: list(db.notifications.find({"user_id": VET, "event_id": rid,
+                                                 "event_type": {"$ne": "provider_visit_request.created"}}))
+                for rid in (closed, withdrawn, owners)}
+        own = ("_id", "id", "event_id", "occurred_at", "created_at")
+        notices = [[{k: v for k, v in n.items() if k not in own} for n in told[rid]]
+                   for rid in (closed, withdrawn, owners)]
+        assert len(notices[0]) == 1 and notices[0] == notices[1] == notices[2]
+        assert notices[0][0]["title"] == "Visit request no longer open: Spring vaccinations"
+    finally:
+        for uid in (kid, guard):
+            ROLES.pop(uid, None)
+
+
+@pytest.mark.parametrize("how", ["withdrawn", "closed"])
+def test_a_failed_notice_never_undoes_the_end_of_a_request(client, isolated_app_database, monkeypatch, how):
+    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,guardian_visit_requests")
+    db = seed(isolated_app_database)
+    kid, guard = _minor_and_guardian(db)
+    try:
+        db.guardian_links.update_one({"id": "gl_vq2"}, {"$set": {"authority_scopes": ["RELATIONSHIP_ADMINISTRATION"]}})
+        db.horses.update_one({"id": "vq-h1"}, {"$set": {"owner_id": kid}})
+        rid = ask(client, guard).json()["id"]
+        orphan(db, rid)
+
+        async def fails(*_a, **_k):
+            raise RuntimeError("synthetic notice failure")
+        monkeypatch.setattr(vr, "_notify", fails)
+        if how == "withdrawn":
+            done = client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(guard))
+            assert done.status_code == 200 and done.json()["status"] == "withdrawn"
+        else:
+            db.guardian_links.update_one({"id": "gl_vq2"}, {"$set": {"status": "suspended"}})
+            listed = client.get("/api/service-provider/visit-requests", headers=h(VET))
+            assert listed.status_code == 200 and listed.json()["items"][0]["status"] == "withdrawn"
+            assert db.audit_log.count_documents({"action": "provider_visit_request.closed", "resource_id": rid}) == 1
+        assert db.provider_visit_requests.find_one({"id": rid})["status"] == how
+        assert db.provider_visits.find_one({"id": "pvisit_orphan"})["status"] == "cancelled"   # the rest still runs
     finally:
         for uid in (kid, guard):
             ROLES.pop(uid, None)

@@ -79,7 +79,7 @@ test("reading an account again sends the reason, says what changed and reloads t
   const loads = api.get.mock.calls.filter(([url]) => url === "/admin/billing/kyc/accounts/individual/u1").length;
   await userEvent.click(submit);
   expect(api.post).toHaveBeenCalledWith("/admin/billing/kyc/accounts/individual/u1/resync", { reason: "Webhook lost" });
-  expect(await screen.findByTestId("admin-billing-kyc-resync-result")).toHaveTextContent("pending_verification is now eligible");
+  expect((await screen.findByTestId("admin-billing-kyc-resync-result")).textContent).toBe("When Stripe was read, this account went from pending_verification to eligible.");
   await screen.findByTestId("admin-billing-kyc-detail");
   expect(api.get.mock.calls.filter(([url]) => url === "/admin/billing/kyc/accounts/individual/u1").length).toBe(loads + 1);
 });
@@ -178,9 +178,16 @@ test("an account's failure that arrives after another account was opened is not 
 
 const resyncable = { ...detail, status: "pending_verification", resync_enabled: true };
 async function resyncOnce(reason) {
-  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), reason);
+  await userEvent.type(await screen.findByTestId("admin-billing-kyc-resync-reason"), reason);
   await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
 }
+
+test("a held account whose status stayed the same is told only that, not that nothing changed", async () => {
+  await openAccount({ ...detail, status: "admin_hold", resync_enabled: true });
+  api.post.mockResolvedValueOnce({ data: { changed: false, previous_status: "admin_hold", status: "admin_hold" } });
+  await resyncOnce("Webhook lost");
+  expect((await screen.findByTestId("admin-billing-kyc-resync-result")).textContent).toBe("When Stripe was read, this account's status stayed admin_hold.");
+});
 
 test("when the account's re-read after a resync fails, the result stays, the old account goes, and Try again reads it", async () => {
   let accountReads = 0;
@@ -201,7 +208,7 @@ test("when the account's re-read after a resync fails, the result stays, the old
   api.post.mockResolvedValueOnce({ data: { changed: true, previous_status: "pending_verification", status: "eligible" } });
   await resyncOnce("Webhook lost");
   expect(await screen.findByTestId("admin-billing-kyc-detail-error")).toHaveTextContent("Not shown.");
-  expect(screen.getByTestId("admin-billing-kyc-resync-result")).toHaveTextContent("pending_verification is now eligible");
+  expect(screen.getByTestId("admin-billing-kyc-resync-result")).toHaveTextContent("When Stripe was read, this account went from pending_verification to eligible.");
   expect(screen.queryByTestId("admin-billing-kyc-detail")).not.toBeInTheDocument();
   expect(screen.getByTestId("admin-billing-kyc-detail-failed")).toHaveTextContent("Casey Vet");
   fail = false;
@@ -225,7 +232,7 @@ test("a roster reload that fails after a resync keeps the roster and the open ac
   await resyncOnce("Webhook lost");
   expect(await screen.findByTestId("admin-billing-kyc-error")).toHaveTextContent("Not shown.");
   expect(screen.getByTestId("admin-billing-kyc-table")).toBeInTheDocument();
-  expect(screen.getByTestId("admin-billing-kyc-resync-result")).toHaveTextContent("is now eligible");
+  expect(screen.getByTestId("admin-billing-kyc-resync-result")).toHaveTextContent("When Stripe was read, this account went from pending_verification to eligible.");
   expect(await screen.findByTestId("admin-billing-kyc-detail")).toBeInTheDocument();
   const accountReads = api.get.mock.calls.filter(([u]) => u === "/admin/billing/kyc/accounts/individual/u1").length;
   await userEvent.click(screen.getByTestId("admin-billing-kyc-retry"));

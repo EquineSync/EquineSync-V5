@@ -149,6 +149,10 @@ class _FakeDB:
         self.report_settings = _Collection([])   # FF-37-R002: exported and deleted with the account
         self.provider_credentials = _Collection([])   # board #1708: a provider's licence checks are exported
         self.safeguarding_reports = _Collection([])   # C48: the export hides a case's rows from its parties
+        self.service_opening_interests = _Collection([])   # a deletion clears the person from these
+        self.provider_service_requests = _Collection([])   # and from the requests they made
+        self.provider_visit_requests = _Collection([])
+        self.barn_join_requests = _Collection([])
         self.legal_holds = _Collection([])   # 21f: every deletion reads the active holds first
 
     def __getitem__(self, name):

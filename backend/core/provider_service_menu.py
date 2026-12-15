@@ -67,6 +67,9 @@ OPEN, WITHDRAWN = "submitted", "withdrawn"
 CLOSED = "closed"   # how _close_if_lapsed stores it; served as WITHDRAWN (_served_status)
 THROUGH_GUARDIAN = "guardian"   # requested_through
 SYSTEM_ACTOR = {"id": None, "full_name": "EquineSync", "role": "system"}   # as core/provider_visit_requests.py
+# What a deleted account's requests lose (forget_person).
+CLEARED = {"requester_name": "Deleted User", "details": None, "custom_title": None, "on_behalf_of_user_ids": None}
+PERSON_FIELDS = ("requester_user_id", "on_behalf_of_user_ids")
 _URL = re.compile(r"^https?://[^\s/$.?#][^\s]*$", re.I)
 _PRINCIPAL = {"_id": 0, "id": 1, "role": 1, "barn_id": 1, "full_name": 1, "account_status": 1, "status": 1,
               "role_status": 1, "disabled": 1}
@@ -409,7 +412,6 @@ def _owns(user, horse: Dict[str, Any]) -> bool:
     return is_owner_of(user, clean)
 
 
-# The last three say that the owner is a minor, and who: neither the provider nor the requester's page needs them.
 _NEVER_SHOWN = ("_id", "operation_id", "requested_through", "on_behalf_of_user_ids", "closed_reason", "closed_at")
 
 
@@ -491,3 +493,24 @@ async def withdraw(db, user, request_id: str) -> Dict[str, Any]:
     if result.matched_count != 1:
         raise HTTPException(409, "Only your own waiting request can be withdrawn.")
     return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}))
+
+
+def unforgotten(people: Any) -> Dict[str, Any]:
+    """The requests still to clear for ``people``, a deleted account's id or a filter on one: their own that still hold
+    their words or still wait, and any made for them."""
+    left = [{"status": OPEN}, *({field: {"$ne": value}} for field, value in CLEARED.items())]
+    return {"$or": [{"requester_user_id": people, "$or": left}, {"on_behalf_of_user_ids": people}]}
+
+
+async def forget_person(db, uid: str) -> None:
+    """Clear a person whose account is being deleted, whether or not the feature is on. A waiting request is withdrawn
+    in the same write, on the status a decision also asks for, so a provider answering at that moment either wins or
+    gets the normal refusal. An answered one keeps its answer. The service, the horse and the dates stay with the
+    provider. ``requester_user_id`` stays: the hourly pass and the legal holds find the rows by it."""
+    await db[REQUESTS].update_many(
+        {"requester_user_id": uid, "status": OPEN},
+        {"$set": {**CLEARED, "status": WITHDRAWN, "updated_at": _now()}, "$inc": {"revision": 1}})
+    await db[REQUESTS].update_many(
+        {"requester_user_id": uid, "$or": [{field: {"$ne": value}} for field, value in CLEARED.items()]},
+        {"$set": CLEARED})
+    await db[REQUESTS].update_many({"on_behalf_of_user_ids": uid}, {"$pull": {"on_behalf_of_user_ids": uid}})

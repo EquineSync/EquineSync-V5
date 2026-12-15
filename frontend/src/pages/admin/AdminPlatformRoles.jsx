@@ -26,7 +26,7 @@ export default function AdminPlatformRoles() {
           or route can change them. Attest this list before the pilot, before hard launch, and at each quarter end.
         </p>
       </div>
-      {error && <div role="alert" data-testid="admin-platform-roles-error" className="text-[13px] text-equinesync-rose">{error}</div>}
+      {error && <div role="alert" data-testid="admin-platform-roles-error" className="text-[13px] font-medium text-equinesync-graphite">{error}</div>}
       {data && (
         <>
           <div className="text-[12.5px] text-equinesync-graphite/60 mb-3" data-testid="admin-platform-roles-count">

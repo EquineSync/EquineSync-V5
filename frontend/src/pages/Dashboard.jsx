@@ -255,7 +255,7 @@ function DashboardWorkspace({ actorId, barnId }) {
             <button
               data-testid="walkthrough-launch"
               onClick={() => setWalkthroughOpen(true)}
-              className="inline-flex items-center gap-1.5 text-[11.5px] uppercase tracking-[0.2em] text-equine-lilac/80 hover:text-equine-lavender transition-colors px-3 py-1.5 rounded-full border border-equine-graphite/40 hover:border-equine-lilac/50"
+              className="inline-flex items-center gap-1.5 text-[11.5px] uppercase tracking-[0.2em] text-equine-inkMuted hover:text-equine-ink transition-colors px-3 py-1.5 rounded-full border border-equine-graphite/40 hover:border-equine-lilac/50"
             >
               <Compass className="w-3.5 h-3.5" /> Founder tour
             </button>
@@ -288,7 +288,7 @@ function DashboardWorkspace({ actorId, barnId }) {
         action={
           <Link
             to="/today"
-            className="shrink-0 text-[11px] uppercase tracking-[0.22em] text-equine-lilac/80 hover:text-equine-lavender inline-flex items-center gap-1.5"
+            className="shrink-0 text-[11px] uppercase tracking-[0.22em] text-equine-inkMuted hover:text-equine-ink inline-flex items-center gap-1.5"
           >
             Open Today <ArrowRight className="w-3 h-3" />
           </Link>
@@ -485,7 +485,7 @@ function SubscriptionUsageSnapshot() {
         <div className="label-eyebrow">Plan usage</div>
         <Link
           to="/billing/subscription"
-          className="text-[11.5px] tracking-wide text-equine-lilacDeep hover:text-equine-ink inline-flex items-center gap-1"
+          className="text-[11.5px] tracking-wide text-equine-inkMuted hover:text-equine-ink inline-flex items-center gap-1"
           data-testid="dashboard-usage-snapshot-link"
         >
           Manage plan <ArrowRight className="w-3 h-3" />

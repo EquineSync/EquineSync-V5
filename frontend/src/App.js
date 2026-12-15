@@ -80,6 +80,7 @@ import StallMap from "./pages/StallMap";
 import BarnLocations from "./pages/BarnLocations";
 import ArenaSchedule from "./pages/ArenaSchedule";
 import Waitlist from "./pages/Waitlist";
+import ServiceOpenings, { SERVICE_OPENINGS_ROLES } from "./pages/ServiceOpenings";
 import PastureSchedule from "./pages/PastureSchedule";
 import TurnoutRequests from "./pages/TurnoutRequests";
 import TrainerConnections from "./pages/TrainerConnections";
@@ -503,6 +504,7 @@ function App() {
               <Route path="/barn-locations" element={permit(<BarnLocations />, ROLE_GROUPS.locationBoard)} />
               <Route path="/arena-schedule" element={permit(<ArenaSchedule />, ROLE_GROUPS.arenaSchedule)} />
               <Route path="/waitlist" element={permit(<Waitlist />, ROLE_GROUPS.operations)} />
+              <Route path="/operations/service-openings" element={permit(<ServiceOpenings />, SERVICE_OPENINGS_ROLES)} />
               <Route path="/pasture-schedule" element={permit(<PastureSchedule />, ROLE_GROUPS.operations)} />
               {/* C72: turnout requests; the server decides what each person sees and decides. */}
               <Route path="/turnout-requests" element={permit(<TurnoutRequests />, ROLE_GROUPS.turnoutRequests)} />

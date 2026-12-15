@@ -75,6 +75,7 @@ FORBIDDEN_RESPONSE_KEYS = frozenset({
     "_google_account_key", "_google_link_generation",
     "_privileged_session",  # P01-D (D-03): the per-request verdict is never serialised
     "provider_brought_in", "invited_via_grant_id",  # founder 21m: how a provider was brought in, kept server-side
+    "signup_consent",  # #1587: the agreement receipt and the IP it holds
 })
 EVIDENCE_REDACT_KEYS = {"token", "access_token", "refresh_token", "authorization", "challenge", "set-cookie"}
 

@@ -189,7 +189,7 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
                   </StatusPill>
                   <span className="text-[10px] uppercase tracking-[0.18em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-steel/30 text-equine-inkMuted capitalize">{u.kind}</span>
                   <span className="text-[10px] uppercase tracking-[0.18em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-steel/30 text-equine-inkMuted">{u.visibility.replace("_", " ")}</span>
-                  {u.sensitive && <span className="text-[10px] uppercase tracking-[0.18em] text-equine-lilac/80">sensitive</span>}
+                  {u.sensitive && <span className="text-[10px] uppercase tracking-[0.18em] text-equine-ink">sensitive</span>}
                   <span className="ml-auto text-[11px] text-equine-inkMuted">{fmtDate(u.created_at)}</span>
                 </div>
 

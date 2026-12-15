@@ -124,7 +124,7 @@ function MaintenanceWork({ caps }) {
             </select>
           </label>
         </div>
-        {error && <p role="alert" className="text-sm text-equine-critical">{error}</p>}
+        {error && <p role="alert" className="text-sm text-equine-clay">{error}</p>}
         {list && caps.can_work && list.unassigned > 0 && (
           <p className="text-sm" data-testid="unassigned-summary">
             {list.unassigned} open issue{list.unassigned === 1 ? "" : "s"} unassigned: no responsible team is set up for {list.unassigned === 1 ? "its" : "their"} target.

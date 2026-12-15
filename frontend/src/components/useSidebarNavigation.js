@@ -11,6 +11,7 @@ import { canBrowseRiderDirectory } from "../lib/riderProfiles";
 import { useRiderPracticeAvailable } from "../lib/riderPracticeCapability";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
 import { useMessageViews } from "../lib/messageViews";
+import { useServiceOpeningsAvailable } from "../lib/serviceRequestCapabilities";
 import { activeBarn } from "../lib/api";
 
 // FF-12: barn roles that work arrivals and departures. Shown only where the
@@ -125,6 +126,23 @@ export function withCareHelp(sections, available, role) {
   return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, CARE_HELP_ITEM] } : section));
 }
 
+// FF-46-R003/R004: service openings, for the people who manage them, only where the server says they are switched on.
+// Each menu shows them once, after the item named here. lib/roleNavigation.js must not hold them: the search box reads
+// that list as it stands, so an item in it is offered whether or not the feature is on.
+const SERVICE_OPENINGS_AFTER = { admin: "/inventory", barn_owner: "/inventory", barn_manager: "/inventory", trainer: "/barn-locations" };
+export const SERVICE_OPENINGS_ITEM = { to: "/operations/service-openings", label: "Service openings", icon: "clipboard" };
+
+export function withServiceOpenings(sections, available, role) {
+  const beside = (item) => item.to === SERVICE_OPENINGS_AFTER[role];
+  const at = available ? sections.findIndex((section) => section.items.some(beside)) : -1;
+  if (at < 0) return sections;
+  return sections.map((section, i) => {
+    if (i !== at) return section;
+    const after = section.items.findIndex(beside) + 1;
+    return { ...section, items: [...section.items.slice(0, after), SERVICE_OPENINGS_ITEM, ...section.items.slice(after)] };
+  });
+}
+
 export const ESTIMATE_REVIEWS_ITEM = { to: "/estimate-reviews", label: "Estimate reviews", end: true };
 
 // FF-28-R001 PR 1 (COMMS_FEATURES=messages_navigation): where the server offers Messages' views, the one Messages item
@@ -155,12 +173,13 @@ export function useSidebarNavigation(user, pathname) {
   const riderPractice = practiceAvailable && RIDER_PRACTICE_ROLES.includes(user?.role);
   const instructionReviews = useInstructionReviewsAvailable(INSTRUCTION_REVIEW_STAFF_ROLES.includes(user?.role));
   const careHelp = useCareHelpAvailable(CARE_HELP_STAFF_ROLES.includes(user?.role));
+  const serviceOpenings = useServiceOpeningsAvailable(Boolean(SERVICE_OPENINGS_AFTER[user?.role]));
   const riderOwnsHorse = useRiderOwnsHorse(user?.role === "rider");
   const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
   const messageViews = useMessageViews(user, barn, navSections.some((section) => section.items.some(isMessagesItem))).views;
-  const sections = withMessageViews(withCareHelp(withRiderHorses(withInstructionReviews(withGroupVisits(withRiderPractice(withRiderAssessments(
+  const sections = withServiceOpenings(withMessageViews(withCareHelp(withRiderHorses(withInstructionReviews(withGroupVisits(withRiderPractice(withRiderAssessments(
     withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled)), riderAssessments), riderPractice),
-    groupVisits, user?.role), instructionReviews, user?.role), riderOwnsHorse), careHelp, user?.role), messageViews);
+    groupVisits, user?.role), instructionReviews, user?.role), riderOwnsHorse), careHelp, user?.role), messageViews), serviceOpenings, user?.role);
   const shownSections = practiceAvailable && directoryAllowed
     ? sections.map((section, index) => index === 0 ? { ...section, items: [...section.items,
       { to: "/rider-profiles", label: "Rider profiles", icon: "profile" }] } : section)

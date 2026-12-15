@@ -179,7 +179,7 @@ export default function HealthDocuments() {
                 </div>
                 <div className="hairline mt-4 pt-3 flex items-center justify-between gap-3">
                   {data.document_url ? (
-                    <a href={data.document_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1">
+                    <a href={data.document_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-deepIce inline-flex items-center gap-1">
                       Open document <ExternalLink className="w-3 h-3" />
                     </a>
                   ) : <span className="text-[12px] text-equine-inkMuted">No file URL</span>}

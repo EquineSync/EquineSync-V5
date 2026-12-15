@@ -93,6 +93,7 @@ CARE_REMINDERS_RUN = "POST /api/admin/care-reminders/run"
 TRAINER_RESYNC = "POST /api/admin/billing/trainer-package-purchases/{purchase_id}/resync"
 KYC_REVIEW = "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/review"
 KYC_RESYNC = "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"
+KYC_OVERRIDE = "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override"
 
 # The batches whose pass the test stands in for, so a run is counted and nothing is sent.
 PASSES = {
@@ -544,6 +545,87 @@ def test_the_kyc_detail_offers_the_resync_only_to_a_reader_who_may_run_it(_requi
     assert not wrong, wrong
 
 
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("on", [False, True], ids=["switch_off", "switch_on"])
+def test_the_kyc_detail_offers_a_hold_only_to_a_reader_who_may_place_one(_require_mongo, monkeypatch, on):
+    """The detail's `override_enabled` is what the billing page reads to show "Hold on new payments". It is true only
+    for a reader who passes the override's own gate, whatever the resync's switch says, so nobody is offered a hold or
+    a lift the server refuses."""
+    _switch(monkeypatch, on)
+    seen = {"records": [], "denials": [], "step_ups": [], "passes": []}
+    _patch(monkeypatch, seen)
+    pa = _pa()
+    may_hold = pa.AUTHORITY[KYC_OVERRIDE].execute if on else frozenset(BILLING_GATE)
+    readers = pa.AUTHORITY["GET /api/admin/billing/kyc/accounts/{kind}/{account_id}"].execute if on \
+        else frozenset(BILLING_GATE)
+    assert not on or readers - may_hold, "with the switch on, some readers may not place a hold"
+    answers = {}
+
+    async def check(db):
+        who = _Who()
+        ids = await _seed(db, KYC_OVERRIDE, 0)
+        path = _path("GET /api/admin/billing/kyc/accounts/{kind}/{account_id}", ids)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(db, who)), base_url="http://test") as c:
+            for feature in ("connect_resync", ""):
+                monkeypatch.setenv("FINANCE_FEATURES", feature)
+                for n, role in enumerate(sorted(readers), start=1):
+                    who.user = _user(role, barn_admin=False, n=n)
+                    r = await c.get(path)
+                    answers[role, feature] = r.json().get("override_enabled") if r.status_code == 200 else r.text[:200]
+
+    run_db(check)
+    assert answers == {(role, feature): role in may_hold for role in readers for feature in ("connect_resync", "")}
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("on", [False, True], ids=["switch_off", "switch_on"])
+def test_what_the_kyc_detail_offers_is_what_the_override_route_does(_require_mongo, monkeypatch, on):
+    """Every platform role that can read the detail then sends a hold itself. The flag must match what the route
+    answered, whatever the table says, so the two cannot come to ask different rules."""
+    _offered_is_done(monkeypatch, on, KYC_OVERRIDE, "override_enabled")
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("on", [False, True], ids=["switch_off", "switch_on"])
+def test_what_the_kyc_detail_offers_is_what_the_review_route_does(_require_mongo, monkeypatch, on):
+    """The same for `review_enabled`, which the billing page reads to show "Record a review". With the switch on a
+    billing admin may record a review and not place a hold, so a flag that asked the override's rule is caught here."""
+    offered = _offered_is_done(monkeypatch, on, KYC_REVIEW, "review_enabled")
+    assert offered["billing_admin", False] is True
+
+
+def _offered_is_done(monkeypatch, on, key, flag):
+    _switch(monkeypatch, on)
+    seen = {"records": [], "denials": [], "step_ups": [], "passes": []}
+    _patch(monkeypatch, seen)
+    detail, offered, did = "GET /api/admin/billing/kyc/accounts/{kind}/{account_id}", {}, {}
+
+    async def check(db):
+        who = _Who()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(db, who)), base_url="http://test") as c:
+            for n, (role, barn_admin, _) in enumerate(_cases(key, on), start=1):
+                if role in (None, "nobody"):
+                    continue
+                who.user = _user(role, barn_admin=barn_admin, n=n)
+                await db.users.insert_one(dict(who.user))
+                ids = await _seed(db, key, n)
+                read = await c.get(_path(detail, ids))
+                if read.status_code != 200:
+                    continue
+                r = await _call(c, key, ids)
+                held = await _state(db, key, ids)
+                offered[role, barn_admin] = read.json().get(flag)
+                did[role, barn_admin] = (r.status_code, bool(held))
+
+    run_db(check)
+    readers = _pa().AUTHORITY[detail].execute if on else frozenset(BILLING_GATE)
+    assert {role for role, _ in offered} == set(readers), "a role that reads the detail was not compared"
+    assert True in offered.values(), "no reader is offered it, so this compares nothing"
+    assert did == {who_: (200, True) if offer is True else (403, False) for who_, offer in offered.items()}
+    assert not on or False in offered.values(), "with the switch on, some readers may not do it"
+    return offered
+
+
 # ---------------------------------------------------------------- the session, the keys and the minor check
 
 
@@ -597,8 +679,11 @@ def test_each_h3_gate_still_asks_for_the_privileged_session(_require_mongo, monk
 
 ROUTE_FILES = ("routes/admin_billing_actions.py", "routes/service_provider_payments.py",
                "routes/trainer_billing_packages.py", "routes/provider_care_reminders.py")
-# The one H3 key a handler other than its own asks: the KYC detail's resync_enabled asks the resync's gate.
-OTHER_ASKERS = {KYC_RESYNC: {"GET /api/admin/billing/kyc/accounts/{kind}/{account_id}"}}
+# The H3 keys a handler other than their own asks: the KYC detail's resync_enabled asks the resync's gate, its
+# override_enabled the override's and its review_enabled the review's.
+OTHER_ASKERS = {KYC_RESYNC: {"GET /api/admin/billing/kyc/accounts/{kind}/{account_id}"},
+                KYC_OVERRIDE: {"GET /api/admin/billing/kyc/accounts/{kind}/{account_id}"},
+                KYC_REVIEW: {"GET /api/admin/billing/kyc/accounts/{kind}/{account_id}"}}
 
 
 def _asked_keys(handler) -> set:

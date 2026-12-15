@@ -78,6 +78,17 @@ test("a request that ended without an answer says it is no longer open, and can'
   expect(screen.queryByTestId("visit-request-decline-pvr_ended")).toBeNull();
 });
 
+test("a request from someone whose account was deleted reads whole: no name of theirs, no note, nothing blank", async () => {
+  const cleared = { ...spring, id: "pvr_cleared", status: "withdrawn", requested_by_name: "Deleted User", note: null, source: null };
+  serve({ "/service-provider/visit-requests": { items: [cleared] } });
+  show();
+  const row = await screen.findByTestId("visit-request-pvr_cleared");
+  expect(row).toHaveTextContent("From Deleted User");
+  expect(row).toHaveTextContent("No longer open");
+  expect(row).not.toHaveTextContent(/undefined|null/);
+  expect(screen.queryByTestId("visit-request-accept-pvr_cleared")).toBeNull();
+});
+
 test("only an open request can be answered", async () => {
   serve();
   show();

@@ -388,7 +388,8 @@ _ACCOUNT_PROFILE_EXPORT_LIST_FIELDS = (
     "lesson_disciplines_english", "lesson_disciplines_combination",
 )
 _ACCOUNT_CONSENT_EXPORT_FIELDS = (
-    "terms_version", "privacy_version", "terms_accepted_at", "privacy_accepted_at", "source", "ip",
+    "terms_version", "privacy_version", "versions_presented", "terms_accepted_at", "privacy_accepted_at", "source",
+    "ip",
 )
 
 
@@ -950,7 +951,9 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
     report settings (FF-37-R002), how owners and barns brought a provider in (founder 21m, by provider_user_id, and a
     share's mark on the user row), all
     personal data with no ledger role, and the Gmail connection
-    (revoke_gmail_of_deleted_accounts). Selected: any deleted account that still owns tack items, recurring orders or
+    (revoke_gmail_of_deleted_accounts), their interests in a barn's openings (clear_interests_of_deleted_accounts) and
+    the requests they made to a provider or a barn (clear_requests_of_deleted_accounts).
+    Selected: any deleted account that still owns tack items, recurring orders or
     report settings, whether or not its deletion recorded the step,
     so rows written by a request racing the deletion go too. A success clears the step from
     deletion_cleanup_incomplete; a failure is logged, counted and left for the next pass. Dry run with
@@ -1007,6 +1010,81 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
     gmail = await revoke_gmail_of_deleted_accounts(db, apply=apply)
     counts["gmail_open"], counts["gmail_revoked"] = gmail["open_connections"], gmail["revoked"]
     counts["failed"] += gmail["failed"]
+    interests = await clear_interests_of_deleted_accounts(db, deleted, apply=apply)
+    counts["interests_open"], counts["interests_cleared"] = interests["open"], interests["cleared"]
+    if interests["held"]:
+        counts["interests_held"] = interests["held"]
+    counts["failed"] += interests["failed"]
+    requests = await clear_requests_of_deleted_accounts(db, deleted, apply=apply)
+    counts["requests_open"], counts["requests_cleared"] = requests["open"], requests["cleared"]
+    if requests["held"]:
+        counts["requests_held"] = requests["held"]
+    counts["failed"] += requests["failed"]
+    return counts
+
+
+async def clear_interests_of_deleted_accounts(db, deleted: List[str], *, apply: bool = True) -> Dict[str, int]:
+    """Clear an interest in a barn's opening that was linked to a person while their account was being deleted. Only
+    linked ones: the deleted account no longer has the address an unlinked one gives. An account a legal hold covers
+    for these rows waits. ``open`` counts the rows still to clear, ``cleared`` the rows this pass cleared, ``held`` the
+    accounts left alone; a dry run (``apply=False``) changes nothing."""
+    from core import service_openings as so
+    counts = {"open": 0, "cleared": 0, "held": 0, "failed": 0}
+    uncleared = {"$or": [{field: {"$ne": value}} for field, value in so.CLEARED.items()]}
+    due = set()
+    for start in range(0, len(deleted), 500):
+        rows = {"user_id": {"$in": deleted[start:start + 500]}, **uncleared}
+        counts["open"] += await db[so.INTERESTS].count_documents(rows)
+        due.update(await db[so.INTERESTS].distinct("user_id", rows))
+    if not due:
+        return counts
+    held = await held_account_ids(db, due, collections=[so.INTERESTS])
+    counts["held"] = len(held)
+    if not apply:
+        return counts
+    for uid in sorted(due - held):
+        try:
+            done = await db[so.INTERESTS].update_many({"user_id": uid, **uncleared}, {"$set": so.CLEARED})
+            counts["cleared"] += done.modified_count
+        except Exception:
+            logger.exception("account deletion: interests in openings for %s not cleared", uid)
+            counts["failed"] += 1
+    return counts
+
+
+async def clear_requests_of_deleted_accounts(db, deleted: List[str], *, apply: bool = True) -> Dict[str, int]:
+    """Clear a deleted person from the requests they made to a provider or a barn, and withdraw one still waiting:
+    accounts deleted before the deletion itself did this, and a request sent while it ran. An account a legal hold
+    covers for these rows waits. Counts as clear_interests_of_deleted_accounts; a dry run changes nothing."""
+    counts = {"open": 0, "cleared": 0, "held": 0, "failed": 0}
+    all_held = set()
+    for name, module in _request_modules():
+        due = set()
+        for start in range(0, len(deleted), 500):
+            chunk = deleted[start:start + 500]
+            rows = module.unforgotten({"$in": chunk})
+            counts["open"] += await db[name].count_documents(rows)
+            for field in module.PERSON_FIELDS:   # a row can name other people too
+                due.update(set(await db[name].distinct(field, rows)) & set(chunk))
+        if not due:
+            continue
+        # A visit request's withdrawal can cancel the visit planned for it, so a hold on that visit counts here too.
+        held = await held_account_ids(
+            db, due, collections=[name, _VISITS] if hasattr(module, "unfinished_visits") else [name])
+        all_held |= held
+        if not apply:
+            continue
+        for uid in sorted(due - held):
+            try:
+                before = await db[name].count_documents(module.unforgotten(uid))
+                await module.forget_person(db, uid)
+                left = await db[name].count_documents(module.unforgotten(uid))
+                counts["cleared"] += before - left
+                counts["failed"] += bool(left)   # a step that failed and was only logged: the next pass tries again
+            except Exception:
+                logger.exception("account deletion: %s of %s not cleared", name, uid)
+                counts["failed"] += 1
+    counts["held"] = len(all_held)
     return counts
 
 
@@ -1063,6 +1141,13 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "Your name, email address, phone number and photo on your account, and your password: you can no longer "
         "sign in.",
         "Your email address wherever a barn lists it as its contact email. That barn's contact email is left blank.",
+        "Your name, your email address and the needs written on the entry, where a barn has you down as interested in "
+        "one of its openings and the entry is linked to your account or gives your email address. Its dates and the "
+        "barn's own notes stay with the barn.",
+        "Your name, and any title, note or details you wrote, on the service and visit requests you sent to providers. "
+        "One still waiting is withdrawn. On a visit request you sent for a barn you manage, only your name goes: the "
+        "note and the request stay with the barn.",
+        "Your name, email address and message on any request you made to join a barn. One still waiting is withdrawn.",
         "Your rider health records, your tack list, your recurring orders and the report settings you saved.",
         "Your Gmail connection, if you connected one.",
         "If you are a provider, the record of how owners and barns brought you in.",
@@ -1088,6 +1173,8 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "If you are a provider, the record of each licence check: your licence number, who issued it, and each "
         "decision with its date and reason. A check still waiting is withdrawn, and only EquineSync's reviewers can "
         "see the record: kept for at least seven years.",
+        "If you take payments, each review EquineSync records of your payout account (its outcome, its date and the "
+        "reviewer's note): kept for at least seven years.",
         "The record of who did what and when (the audit trail), which shows your email address as it was, billing "
         "set-up records and your rider health consent choices: kept for at least seven years.",
     ]},
@@ -1132,8 +1219,8 @@ def deletion_rows() -> Dict[str, tuple]:
     rides and show approvals) and the grants addressed to the person's email. The rider-health consent revoke events
     the deletion inserts are new rows; the existing events it stamps and the state it rewrites are here."""
     from core import (barn_grants, care_health_review_grant, care_review_delegation, delegation, inbox_gmail,
-                      leasee_grants, rider_health, rider_ride_entries, trainer_authority, trainer_billing_authority,
-                      trainer_clients)
+                      leasee_grants, rider_health, rider_ride_entries, service_openings, trainer_authority,
+                      trainer_billing_authority, trainer_clients)
     return {
         "users": ("id",),
         "guardian_links": ("guardian_user_id",),
@@ -1166,10 +1253,23 @@ def deletion_rows() -> Dict[str, tuple]:
         "provider_booking_requests": ("provider_user_id",),   # core.provider_credentials.BOOKING_REQUESTS
         inbox_gmail.CONNECTIONS: ("user_id",),
         inbox_gmail.CANDIDATES: ("user_id",),
+        service_openings.INTERESTS: ("user_id",),   # and by address: deletion_targets
+        # The requests they made to a provider or a barn lose their name and words, and a waiting one is withdrawn.
+        **{name: module.PERSON_FIELDS for name, module in _request_modules()},
     }
 
 
+def _request_modules() -> tuple:
+    """(collection, module) for each kind of request a person makes of a provider or a barn. Each module has
+    ``PERSON_FIELDS`` (how its rows name the person), ``forget_person`` and ``unforgotten`` (the rows it has left)."""
+    from core import barn_joining, provider_service_menu, provider_visit_requests
+    return ((provider_service_menu.REQUESTS, provider_service_menu),
+            (provider_visit_requests.COLLECTION, provider_visit_requests),
+            (barn_joining.COLLECTION, barn_joining))
+
+
 _NOTICES = "notifications"   # core.in_app_notices.COLLECTION
+_VISITS = "provider_visits"   # core.provider_visits.COLLECTION
 
 
 def _derived_collections() -> tuple:
@@ -1181,11 +1281,17 @@ def _derived_collections() -> tuple:
 _BARN_RECORDS = ("barns", "barn")
 
 
-def _barns_naming_as_contact(user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The barn records whose contact email is this person's address, as someone typed it: any capitals, and spaces
-    around it. They can be at home in another barn. None when the account has no address to look for."""
+def _address_as_typed(user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A filter for this person's address as someone typed it: any capitals, and spaces around it. None when the
+    account has no address to look for."""
     email = (user.get("email") or "").strip()
-    return {"contact_email": {"$regex": rf"^\s*{re.escape(email)}\s*$", "$options": "i"}} if email else None
+    return {"$regex": rf"^\s*{re.escape(email)}\s*$", "$options": "i"} if email else None
+
+
+def _barns_naming_as_contact(user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The barn records whose contact email is this person's address. They can be at home in another barn."""
+    address = _address_as_typed(user)
+    return {"contact_email": address} if address else None
 
 
 async def deletion_targets(db, user: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -1193,8 +1299,9 @@ async def deletion_targets(db, user: Dict[str, Any]) -> Dict[str, Dict[str, Any]
     ledger grant addressed to the person's email before they claimed it (the deletion's own email filter), and, for the
     open grants the deletion revokes (each module's revoke, review of #1492), the horse rows it rewrites (the lessee
     or ledger-viewer list, whichever side the person is on), the planned rides it ends and the show approvals it closes
-    (both by lease id). And any barn's record that gives the person's address as its contact email."""
-    from core import leasee_grants
+    (both by lease id). And any barn's record, or interest in a barn's opening, that gives the person's address as its
+    contact email, and a visit an unfinished accept planned for a request the deletion withdraws."""
+    from core import leasee_grants, provider_visit_requests, service_openings
     uid = user["id"]
     targets = {name: {"$or": [{field: uid} for field in fields]} for name, fields in deletion_rows().items()}
     email = (user.get("email") or "").strip().lower()
@@ -1217,9 +1324,13 @@ async def deletion_targets(db, user: Dict[str, Any]) -> Dict[str, Dict[str, Any]
     notices = await provider_booking_requests.notices_a_deletion_rewrites(db, uid)
     if notices:
         targets[_NOTICES] = notices
+    planned = await provider_visit_requests.unfinished_visits(db, uid)
+    if planned:
+        targets[_VISITS] = planned
     named = _barns_naming_as_contact(user)
     if named:
         targets.update({name: named for name in _BARN_RECORDS})
+        targets[service_openings.INTERESTS]["$or"].append(named)
     return targets
 
 
@@ -1248,7 +1359,7 @@ async def deletion_holds(db, user: Dict[str, Any], *, collections: Optional[Iter
     try:
         targets = await deletion_targets(db, user)
         if collections is not None:
-            known, narrowed = set(deletion_rows()) | set(_derived_collections()) | {_NOTICES}, {}
+            known, narrowed = set(deletion_rows()) | set(_derived_collections()) | {_NOTICES, _VISITS}, {}
             for name in collections:
                 if name not in known:
                     raise KeyError(name)   # fails closed (HoldsUnreadable below)
@@ -1332,6 +1443,13 @@ async def anonymize_and_deactivate_user(
     if named:
         for name in _BARN_RECORDS:
             await db[name].update_many(named, {"$set": {"contact_email": ""}})
+    # The same for a barn's interest queue: an interest linked to no account is found only by the address.
+    from core import service_openings
+    await service_openings.forget_person(db, uid, _address_as_typed(user))
+    # And the requests they made to a provider or a barn, whether or not those features are on: a name left on one, or
+    # a waiting one a provider can still answer, stops the deletion too. The hourly pass clears older deletions' rows.
+    for _name, requests in _request_modules():
+        await requests.forget_person(db, uid)
 
     await db.users.update_one(
         {"id": uid},

@@ -106,7 +106,7 @@ export default function SubscriptionSuccess() {
       <Card hover={false} className="border-equine-lilac/40" data-testid="success-summary-card">
         <div className="flex items-start gap-4 flex-wrap">
           <div className="rounded-full bg-equine-lilac/15 p-3 border border-equine-lilac/40">
-            <CheckCircle2 className="w-5 h-5 text-equine-lilacDeep" />
+            <CheckCircle2 className="w-5 h-5 text-equine-inkMuted" />
           </div>
           <div className="flex-1 min-w-[220px]">
             <div className="font-display text-2xl text-equine-ink mb-1" data-testid="success-plan-heading">
@@ -142,7 +142,7 @@ export default function SubscriptionSuccess() {
           <Link
             to="/dashboard"
             data-testid="success-go-dashboard"
-            className="inline-flex items-center gap-1.5 text-[12.5px] tracking-wide px-4 py-2 rounded-full border border-equine-graphite/40 text-equine-ink hover:border-equine-lilacDeep/40 hover:text-equine-lilacDeep transition-colors"
+            className="inline-flex items-center gap-1.5 text-[12.5px] tracking-wide px-4 py-2 rounded-full border border-equine-graphite/40 text-equine-ink hover:border-equine-lavenderDeep/40 hover:text-equine-inkMuted transition-colors"
           >
             Back to dashboard
           </Link>
