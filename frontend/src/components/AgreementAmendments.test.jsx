@@ -336,3 +336,37 @@ test("a proposal dated today still waits for the signer's decision", async () =>
   expect(screen.getByText(/Waiting for the signer's decision\. Would take effect Dec 24, 2026/)).toBeInTheDocument();
   expect(screen.queryByText(/Its date has passed/)).not.toBeInTheDocument();
 });
+
+test("a failed read is cleared once a later read succeeds", async () => {
+  let fail = true;
+  api.get.mockImplementation(url => (url === RECORD_URL
+    ? (fail ? Promise.reject({ response: { status: 503 } }) : Promise.resolve(record(v1, proposed)))
+    : Promise.reject(new Error(`unexpected GET ${url}`))));
+  const { onChanged, rerender } = await open({ refreshKey: 1 });
+  expect(screen.getByRole("alert")).toHaveTextContent("Amendments couldn't be loaded. Try again.");
+  fail = false;
+  await act(async () => { rerender(<AgreementAmendments request={signed} enabled onChanged={onChanged} refreshKey={2} />); });
+  expect(screen.getByText(/Waiting for the signer's decision/)).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("a proposal refused for an older text reads the stored texts again, keeping what was typed", async () => {
+  let texts = TEXTS;
+  api.get.mockImplementation(url => (url === RECORD_URL ? Promise.resolve(record(v1))
+    : url === "/document-signatures/templates/tpl-1/texts" ? Promise.resolve(texts)
+      : Promise.reject(new Error(`unexpected GET ${url}`))));
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "The newest stored text of this agreement is version 4. Propose that one." } } })
+    .mockResolvedValueOnce({ data: {} });
+  await open();
+  await act(async () => { fireEvent.click(proposeButton()); });
+  fireEvent.change(screen.getByLabelText("Takes effect on"), { target: { value: "2026-12-24" } });
+  fireEvent.change(screen.getByLabelText("What changes for the signer"), { target: { value: "Board moves." } });
+  texts = { data: { versions: [{ id: "txt-4", version: 4, sha256: "d".repeat(64), hash_verified: true }, ...TEXTS.data.versions],
+    latest_version: 4 } };   // another manager stored version 4 meanwhile
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
+  expect(screen.getByRole("alert")).toHaveTextContent("The newest stored text of this agreement is version 4. Propose that one.");
+  expect(screen.getByText(/Proposes stored text version 4/)).toBeInTheDocument();
+  expect(screen.getByLabelText("What changes for the signer")).toHaveValue("Board moves.");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
+  expect(api.post).toHaveBeenLastCalledWith(RECORD_URL, expect.objectContaining({ text_version_id: "txt-4", effective_from: "2026-12-24" }));
+});

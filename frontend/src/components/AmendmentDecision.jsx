@@ -21,8 +21,8 @@ export default function AmendmentDecision({ doc, onDecided }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
-  // What happened to the change, kept here so it still reads once the list read next no longer has the change (or that
-  // read fails and still has it).
+  // What happened to the change, and its number: kept so it still reads once the list read next no longer has the change
+  // (or that read fails and still names it). A different change named by the list takes its place.
   const [outcome, setOutcome] = useState(null);
   const root = useRef(null);
   const outcomeRef = useRef(null);
@@ -48,13 +48,28 @@ export default function AmendmentDecision({ doc, onDecided }) {
     }
   }, [url]);
 
+  // Read the change afresh: nothing earlier is offered meanwhile, and a failure says so with a way to try again.
+  const reload = useCallback(async () => {
+    setError(null);
+    setChange(null);
+    const got = await read();
+    if (got?.failed) setError(amendmentRefusal(got.failed, "The proposed change couldn't be loaded. Try again."));
+  }, [read]);
+
   const shown = useRef({});
-  shown.current = { open, number: change?.number };
+  shown.current = { open, number: change?.number, outcomeNumber: outcome?.number };
   useEffect(() => {
-    // The list says another change waits than the one open here: it's read again.
-    const { open: isOpen, number } = shown.current;
-    if (isOpen && number && waitingNumber && waitingNumber !== number) read();
-  }, [waitingNumber, read]);
+    // The list names another change than the one decided, shown or still being read here.
+    const { open: isOpen, number, outcomeNumber } = shown.current;
+    if (!waitingNumber) return;
+    if (outcomeNumber && waitingNumber !== outcomeNumber) {
+      setOutcome(null);
+      setOpen(false);
+      setChange(null);
+    } else if (isOpen && !outcomeNumber && waitingNumber !== number) {
+      reload();
+    }
+  }, [waitingNumber, reload]);
 
   useEffect(() => {
     // The decision's controls are gone: focus moves to what happened, unless the person moved it elsewhere meanwhile.
@@ -72,9 +87,7 @@ export default function AmendmentDecision({ doc, onDecided }) {
       setLoading(false);   // closed, it says nothing is loading; a read still in flight fills only its region
       return;
     }
-    setChange(null);   // nothing earlier is offered while the change is read again
-    const got = await read();
-    if (got?.failed) setError(amendmentRefusal(got.failed, "The proposed change couldn't be loaded. Try again."));
+    await reload();
   };
 
   const decide = async accept => {
@@ -88,7 +101,7 @@ export default function AmendmentDecision({ doc, onDecided }) {
       // Whatever changed meanwhile (decided elsewhere, withdrawn, replaced, the terms on record) is read again first.
       const message = amendmentRefusal(err, "Your decision couldn't be saved. Try again.");
       const got = await read();
-      if (got?.failed?.response?.status === 404) setOutcome("gone");
+      if (got?.failed?.response?.status === 404) setOutcome({ kind: "gone", number: deciding.number });
       else if (got?.data && got.data.number !== deciding.number) setError(REPLACED);
       else setError(message);
       setBusy(false);
@@ -96,7 +109,7 @@ export default function AmendmentDecision({ doc, onDecided }) {
       return;
     }
     setBusy(false);
-    setOutcome(accept ? "approved" : "declined");
+    setOutcome({ kind: accept ? "approved" : "declined", number: deciding.number });
     toast.success(!accept ? "Declined."
       : deciding.signing_live ? "Approved. The barn will send you the updated agreement to sign by email."
         : "Approved. The barn will tell you how the updated agreement will be signed.");
@@ -106,7 +119,7 @@ export default function AmendmentDecision({ doc, onDecided }) {
   if (outcome) {
     return (
       <div ref={root} className="mt-3">
-        <p ref={outcomeRef} tabIndex={-1} className="text-[12.5px] text-equine-ink">{OUTCOME[outcome]}</p>
+        <p ref={outcomeRef} tabIndex={-1} className="text-[12.5px] text-equine-ink">{OUTCOME[outcome.kind]}</p>
       </div>
     );
   }
@@ -171,6 +184,11 @@ export default function AmendmentDecision({ doc, onDecided }) {
             </>
           )}
           {error && <div role="alert" className="text-[12.5px] text-equine-clay">{error}</div>}
+          {error && !change && !loading && (
+            <button type="button" onClick={reload} className="btn-secondary text-[12px] py-2 px-4 min-h-11">
+              Load the proposed change again
+            </button>
+          )}
         </div>
       )}
     </div>
