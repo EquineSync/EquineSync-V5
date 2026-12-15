@@ -28,6 +28,18 @@ const statusLabel = (status) => String(status || "pending").replace(/_/g, " ");
 
 export default function OwnerDocuments() {
   const [documents, setDocuments] = useState([]);
+  // A notice's link (?document=<id>, core/agreement_amendments.tell_signer) names one document: once the list has it,
+  // its card comes into view and focus moves to its review, or to the card.
+  const linked = useRef(new URLSearchParams(window.location.search).get("document"));
+  useEffect(() => {
+    const id = linked.current;
+    if (!id || !documents.some(d => d.id === id)) return;
+    linked.current = null;
+    const card = document.getElementById(`owner-document-${id}`);
+    if (!card) return;
+    card.scrollIntoView?.({ block: "center" });
+    (card.querySelector("[data-amendment-review]") || card).focus();
+  }, [documents]);
   const [liveSigningEnabled, setLiveSigningEnabled] = useState(false);
   // FF-30-R004 (COMMS_FEATURES=owner_document_contexts): the barns the list was read from, active first.
   const [barns, setBarns] = useState(null);
@@ -190,7 +202,7 @@ export default function OwnerDocuments() {
 // and when it was requested.
 function DocumentCard({ doc, liveSigningEnabled, contexts, onChanged }) {
   return (
-    <Card hover={false} data-testid={`owner-document-card-${doc.id}`}>
+    <Card hover={false} id={`owner-document-${doc.id}`} tabIndex={-1} data-testid={`owner-document-card-${doc.id}`}>
       <div className="flex items-start justify-between gap-3 mb-4">
         <div className="min-w-0">
           <div className="label-eyebrow-muted mb-1">{KIND_LABEL[doc.kind] || "Document"}</div>

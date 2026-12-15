@@ -1133,3 +1133,103 @@ def test_the_staff_read_says_plainly_when_the_minor_check_cant_run(amend, monkey
         assert shown.json()["cannot_propose_because"] == ("Whether the signer is a minor can't be checked just now, "
                                                           "so a change can't be proposed. Try again shortly.")
     amend(scenario)
+
+
+
+# --- PR C1: the lead's list after #2001 (comment 7722590379) -------------------------------------------------------------
+
+def test_a_proposal_past_its_date_can_still_be_declined(amend):
+    # agreement_lifecycle.decide refuses only an approval past the date; the card's Decline rests on that.
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
+        await db["agreement_amendments"].update_one({"versions.number": 2}, {"$set": {"versions.$.effective_from": yesterday}})
+        owner = await as_("owner")
+        shown = (await owner.get(SIGNER)).json()
+        declined = await owner.post(f"{SIGNER}/2/decision", json={"accept": False, "terms_hash": shown["terms_hash"]})
+        assert declined.status_code == 200, declined.text
+        rows = (await (await as_("mgr")).get(STAFF)).json()["versions"]
+        assert rows[1]["status"] == "declined"
+    amend(scenario)
+
+
+@pytest.mark.parametrize("case", ["older-text", "changed-text", "unknown-text"])
+def test_a_refusal_about_the_text_says_so_by_its_code(amend, case):
+    # The screen reads the stored texts again only for these (frontend AgreementAmendments).
+    async def scenario(db, as_):
+        v1 = await db[texts.COLLECTION].find_one({"template_id": "tpl-1", "version": 1}, {"_id": 0})
+        over = {"older-text": {"text_version_id": v1["id"], "text_sha256": v1["sha256"]},
+                "changed-text": {"text_sha256": "0" * 64},
+                "unknown-text": {"text_version_id": "txt-missing"}}[case]
+        refused = await propose(as_, db, **over)
+        assert refused.status_code in (404, 409), refused.text
+        assert refused.json()["detail"]["code"] == "text_not_current"
+        assert refused.json()["detail"]["message"]
+    amend(scenario)
+
+
+def test_a_refusal_not_about_the_text_carries_no_text_code(amend):
+    async def scenario(db, as_):
+        yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
+        refused = await propose(as_, db, effective_from=yesterday)
+        assert refused.status_code in (409, 422), refused.text
+        detail = refused.json()["detail"]
+        assert not (isinstance(detail, dict) and detail.get("code") == "text_not_current")
+    amend(scenario)
+
+
+def test_a_minor_lookup_error_is_logged_and_a_proposal_still_fails_closed(amend, monkeypatch, caplog):
+    import logging
+    import core.minor_communication as minors
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    async def unreachable(*args, **kwargs):
+        raise ServerSelectionTimeoutError("no server")
+
+    async def scenario(db, as_):
+        monkeypatch.setattr(minors, "account_minor_status", unreachable)
+        with caplog.at_level(logging.WARNING, logger="core.agreement_amendments"):
+            assert (await (await as_("mgr")).get(STAFF)).status_code == 200
+        assert any(r.levelno == logging.WARNING and "minor" in r.getMessage() for r in caplog.records)
+        with pytest.raises(ServerSelectionTimeoutError):
+            await propose(as_, db)
+        assert await db["agreement_amendments"].count_documents({}) == 0
+    amend(scenario)
+
+
+
+# --- PR C1: the signer is told in the app (lead's condition on #2000, comment 7721030088) -------------------------------
+
+def test_a_proposal_tells_the_signer_in_the_app_once_with_the_barn_and_the_agreement(amend):
+    async def scenario(db, as_):
+        await db.barns.update_one({"id": BARN}, {"$set": {"id": BARN, "name": "Willow Creek"}}, upsert=True)
+        assert (await propose(as_, db)).status_code == 200
+        rows = await db.notifications.find({"user_id": "owner"}, {"_id": 0}).to_list(None)
+        assert len(rows) == 1
+        notice = rows[0]
+        assert notice["event_type"] == "document_request.amendment_proposed"
+        assert notice["barn_id"] == BARN and notice["event_id"] == "req-1" and notice["read_at"] is None
+        assert notice["link"] == "/owner-documents?document=req-1"
+        assert "Willow Creek" in notice["title"] and "Boarding agreement" in notice["title"]
+        assert (await (await as_("mgr")).get(STAFF)).json()["pending"]["signer_told"] is True
+        # A second change is its own notice; the same change is never told twice.
+        assert (await (await as_("mgr")).post(f"{STAFF}/2/withdraw")).status_code == 200
+        assert (await propose(as_, db)).status_code == 200
+        assert await db.notifications.count_documents({"user_id": "owner"}) == 2
+    amend(scenario)
+
+
+def test_a_notice_that_cant_be_written_leaves_the_proposal_standing_and_says_so(amend, monkeypatch):
+    from core import in_app_notices
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("notifications unavailable")
+
+    async def scenario(db, as_):
+        monkeypatch.setattr(in_app_notices, "update_one", broken)
+        assert (await propose(as_, db)).status_code == 200
+        shown = (await (await as_("mgr")).get(STAFF)).json()
+        assert shown["pending"]["number"] == 2 and shown["pending"]["signer_told"] is False
+        assert await db.notifications.count_documents({}) == 0
+    amend(scenario)
+

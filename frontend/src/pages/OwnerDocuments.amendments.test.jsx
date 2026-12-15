@@ -39,3 +39,16 @@ test("only the card with a change waiting offers it, and deciding reads the list
   expect(api.post).toHaveBeenCalledWith("/owner-portal/documents/waiting/amendment/2/decision", { accept: true, terms_hash: "h".repeat(64) });
   expect(reads()).toBe(before + 1);
 });
+
+test.each([
+  ["waiting", () => within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" })],
+  ["plain", () => card("plain")],
+])("a notice's link to %s brings its card into view and moves focus there", async (id, target) => {
+  window.history.pushState({}, "", `/owner-documents?document=${id}`);
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    expect(target()).toHaveFocus();
+  } finally {
+    window.history.pushState({}, "", "/");
+  }
+});

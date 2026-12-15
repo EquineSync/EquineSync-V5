@@ -355,7 +355,8 @@ test("a proposal refused for an older text reads the stored texts again, keeping
   api.get.mockImplementation(url => (url === RECORD_URL ? Promise.resolve(record(v1))
     : url === "/document-signatures/templates/tpl-1/texts" ? Promise.resolve(texts)
       : Promise.reject(new Error(`unexpected GET ${url}`))));
-  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "The newest stored text of this agreement is version 4. Propose that one." } } })
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "text_not_current",
+    message: "The newest stored text of this agreement is version 4. Propose that one." } } } })
     .mockResolvedValueOnce({ data: {} });
   await open();
   await act(async () => { fireEvent.click(proposeButton()); });
@@ -369,4 +370,68 @@ test("a proposal refused for an older text reads the stored texts again, keeping
   expect(screen.getByLabelText("What changes for the signer")).toHaveValue("Board moves.");
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
   expect(api.post).toHaveBeenLastCalledWith(RECORD_URL, expect.objectContaining({ text_version_id: "txt-4", effective_from: "2026-12-24" }));
+});
+
+
+const textsReads = () => api.get.mock.calls.filter(([url]) => url === "/document-signatures/templates/tpl-1/texts").length;
+
+async function typedForm() {
+  await act(async () => { fireEvent.click(proposeButton()); });
+  fireEvent.change(screen.getByLabelText("Takes effect on"), { target: { value: "2026-12-24" } });
+  fireEvent.change(screen.getByLabelText("What changes for the signer"), { target: { value: "Board moves." } });
+}
+
+test("a refusal not about the text keeps the text proposed and doesn't read the texts again", async () => {
+  routeGets(record(v1));
+  api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: "Choose a day from today on." } } });
+  await open();
+  await typedForm();
+  const before = textsReads();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
+  expect(screen.getByRole("alert")).toHaveTextContent("Choose a day from today on.");
+  expect(textsReads()).toBe(before);
+  expect(screen.getByText(/Proposes stored text version 3/)).toBeInTheDocument();
+});
+
+test("a text refusal whose texts can't be read again says both", async () => {
+  let textsFail = false;
+  api.get.mockImplementation(url => (url === RECORD_URL ? Promise.resolve(record(v1))
+    : url === "/document-signatures/templates/tpl-1/texts"
+      ? (textsFail ? Promise.reject({ response: { status: 503 } }) : Promise.resolve(TEXTS))
+      : Promise.reject(new Error(`unexpected GET ${url}`))));
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "text_not_current",
+    message: "That is not the text you reviewed. Reload it and propose again." } } } });
+  await open();
+  await typedForm();
+  textsFail = true;
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent("That is not the text you reviewed. Reload it and propose again.");
+  expect(alert).toHaveTextContent("The stored texts couldn't be loaded. Try again.");
+});
+
+test("reopening the panel clears an earlier failed read", async () => {
+  let answer = () => Promise.reject({ response: { status: 503 } });
+  api.get.mockImplementation(url => (url === RECORD_URL ? answer() : Promise.reject(new Error(`unexpected GET ${url}`))));
+  await open();
+  expect(screen.getByRole("alert")).toHaveTextContent("Amendments couldn't be loaded. Try again.");
+  fireEvent.click(screen.getByRole("button", { name: "Hide amendments: Boarding agreement" }));
+  answer = () => new Promise(() => {});
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Amendments: Boarding agreement" })); });
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("a change the signer wasn't told of in the app says so", async () => {
+  const waiting = { ...proposed };
+  routeGets({ data: { ...record(v1, waiting).data, pending: { ...waiting, signer_told: false } } });
+  await open();
+  expect(screen.getByText("The signer wasn't told in the app. Tell them another way, or withdraw it and propose again."))
+    .toBeInTheDocument();
+});
+
+test("a change the signer was told of says nothing more", async () => {
+  const waiting = { ...proposed };
+  routeGets({ data: { ...record(v1, waiting).data, pending: { ...waiting, signer_told: true } } });
+  await open();
+  expect(screen.queryByText(/wasn't told in the app/)).not.toBeInTheDocument();
 });
