@@ -403,3 +403,85 @@ describe("withdrawing a live offer", () => {
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("out-of-order offers", () => {
+  const chooseLater = "Offer out of order to Synthetic Ari";
+  const reason = "Synthetic approved scheduling exception";
+
+  async function openExceptions({ opening = board, lost = false, persists = true, refused = false } = {}) {
+    const path = list + "/" + opening.id;
+    const route = path + "/interests/" + later.id + "/offer";
+    const next = { ...first, opening_id: opening.id };
+    const selected = { ...later, opening_id: opening.id };
+    let recorded = null;
+    api.get.mockImplementation(async url => {
+      if (url === list) return { data: { items: [opening] } };
+      if (url !== path) throw new Error("Unexpected opening");
+      return { data: { ...opening, queue: recorded ? [next] : [next, selected], others: recorded ? [recorded] : [],
+        places_free: recorded ? 0 : 1, places_held: recorded ? 1 : 0 } };
+    });
+    api.post.mockImplementation(async (url, body) => {
+      if (url !== route) throw new Error("Unexpected offer target");
+      if (refused) throw Object.assign(new Error("Forbidden"), { response: { status: 403 } });
+      if (persists) recorded = { ...selected, state: "offered", offer: { exception_reason: body.exception_reason } };
+      if (lost) throw new Error("Lost acknowledgement");
+      return { data: recorded };
+    });
+    render(<MemoryRouter><ServiceOpenings /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: "View offers for " + opening.label }));
+    return { panel: within(screen.getByRole("region", { name: "Offers for " + opening.label })), path, route };
+  }
+
+  async function confirmException(panel) {
+    fireEvent.click(await panel.findByRole("button", { name: chooseLater }));
+    const input = panel.getByLabelText("Exception reason");
+    const confirm = panel.getByRole("button", { name: "Confirm out-of-order offer" });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(input, { target: { value: "   " } });
+    expect(confirm).toBeDisabled();
+    expect(api.post).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: " " + reason + " " } });
+    fireEvent.click(confirm);
+  }
+
+  test.each([["barn_manager", board], ["trainer", training]])("%s records one reasoned exception for the selected contact", async (role, opening) => {
+    mockUser.role = role;
+    const { panel, path, route } = await openExceptions({ opening });
+    await confirmException(panel);
+    expect(await panel.findByText("Offer recorded.")).toBeInTheDocument();
+    expect(api.post).toHaveBeenCalledWith(route, { exception_reason: reason }, scope);
+    fireEvent.click(panel.getByRole("button", { name: "Refresh offers" }));
+    const entry = await panel.findByText("Synthetic Ari · Offered");
+    expect(within(entry.closest("li")).getByText(reason)).toBeInTheDocument();
+    expect(panel.getByText("Synthetic Zoe · Waiting")).toBeInTheDocument();
+    expect(panel.getByText("Places free: 0")).toBeInTheDocument();
+    expect(api.get).toHaveBeenLastCalledWith(path, scope);
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("a refused exception clears the action and the entered reason", async () => {
+    const { panel } = await openExceptions({ refused: true });
+    await confirmException(panel);
+    expect(await panel.findByRole("alert")).toHaveTextContent("This opening is unavailable.");
+    expect(panel.queryByRole("button", { name: chooseLater })).toBeNull();
+    expect(panel.queryByDisplayValue(reason, { exact: false })).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([true, false])("lost exception response requires same-opening readback, persisted = %s", async persists => {
+    const { panel, path } = await openExceptions({ lost: true, persists });
+    await confirmException(panel);
+    expect(await panel.findByRole("alert")).toHaveTextContent(/could not confirm/i);
+    expect(panel.queryByRole("button", { name: chooseLater })).toBeNull();
+    expect(api.get.mock.calls.map(([url]) => url)).toEqual([list, path]);
+    await refresh(panel);
+    if (persists) {
+      const row = await panel.findByText("Synthetic Ari · Offered");
+      expect(within(row.closest("li")).getByText(reason)).toBeInTheDocument();
+    } else {
+      expect(await panel.findByRole("button", { name: chooseLater })).toBeEnabled();
+      expect(panel.queryByRole("button", { name: "Confirm out-of-order offer" })).toBeNull();
+    }
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});
