@@ -489,8 +489,9 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
   // Where focus goes (useFocusMoves): into the form a button opens; from Cancel, back to that button, or to the words in
   // its place; after a step is answered, to the notice; after "Read the case again", to the notice, or back to that
   // button if the read failed; "Read your visits again" leaves it alone, or it goes to what took that button's place.
-  // When a read takes away what has focus, it goes to the notice, or with none to the line that says who acts next;
-  // it waits for a step that is out, and for the words about a form closed with typed text in it (above).
+  // When a read takes away what has focus, it goes to the start of the form it was in; if that went too, to the notice,
+  // or with none to the line that says who acts next. It waits for a step that is out, and for the words about a form
+  // closed with typed text in it (above).
   const telling = Boolean(opened?.typed) && opened.version < row.version && told.current !== opened;
   const noticeAt = useRef(null);
   const { root, move } = useFocusMoves({ step: busy, read: readingNow, visits: visits?.status === "loading", instead: busy || telling },

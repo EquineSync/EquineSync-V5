@@ -882,6 +882,45 @@ describe("remedies, as the provider", () => {
     expect(document.body).toHaveFocus();
   });
 
+  test("the visits read again take away the link the reader went on to: focus goes to the visit to choose", async () => {
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(REWORK)]));
+    press(at("record-open-rmd_w"));
+    let answer;
+    visitsAnswer = () => new Promise((resolve) => { answer = resolve; });
+    press(at("record-rmd_w-read"));
+    within(at("record-rmd_w")).getByRole("link", { name: "Plan a visit" }).focus();
+    await act(async () => { answer({ data: { items: [visit()] } }); });
+    expect(within(at("record-rmd_w")).queryByRole("link", { name: "Plan a visit" })).toBeNull();
+    expect(at("record-rmd_w-visit")).toHaveFocus();
+  });
+
+  test("a list read closes the form the reader went on to while the visits are read again: focus goes to who acts next", async () => {
+    notShared();
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(REWORK)]));
+    press(screen.getByTestId("dispute-response-open-dsp-1"));
+    let answer;
+    visitsAnswer = () => new Promise((resolve) => { answer = resolve; });
+    press(at("read-rmd_w"));
+    screen.getByTestId("dispute-response-dsp-1-text").focus();
+    await reread(complaintRow([accepted(REWORK)], { version: 6 }));
+    expect(screen.queryByTestId("dispute-response-dsp-1")).toBeNull();
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveFocus();
+    await act(async () => { answer({ data: { items: [] } }); });
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveFocus();
+  });
+
+  test("the visits read again with focus still on the button: it is not focused a second time, which could scroll the page back to it", async () => {
+    notShared();
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(REWORK)]));
+    const button = at("read-rmd_w");
+    press(button);
+    const focused = jest.spyOn(button, "focus");
+    await waitFor(() => expect(button).toHaveTextContent("Read your visits again"));
+    expect(at("read-rmd_w")).toBe(button);
+    expect(button).toHaveFocus();
+    expect(focused).not.toHaveBeenCalled();
+  });
+
   test("the first visits read lands while focus is on the offer form's words about it: focus goes to the remedy to choose, not out of the form", async () => {
     let answer;
     await openCaseWith(() => new Promise((resolve) => { answer = resolve; }), complaintRow([]));
