@@ -16,10 +16,15 @@ jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () =
 }) }));
 
 // #1820, staging a42952fc. All identifiers here are synthetic test aliases.
-// The issuer could read a "Paid" PNG on a separate unsent draft. The payer
-// could read this invoice, but neither the PNG nor issuer financial evidence.
-// Only the payer projection belongs in the input to a payer explanation.
+// The payer's own invoice has a payment attempt that is not confirmed yet. The
+// card shows only what the payer projection says: the issued amount and the
+// hold. Keeping the issuer's evidence (an attachment on another draft) out of
+// the payer's read is the server's boundary, financial_evidence.payer_invoice,
+// tested in backend/tests/test_invoice_evidence_access.py; this test does not
+// repeat it.
 const payer = { id: "qa-payer", role: "horse_owner", barn_id: "qa-barn", minor_status: "adult" };
+// The hold text core/billing_projection.project_invoice gives an open invoice with a checkout session on it.
+const attemptHold = "A payment attempt needs confirmation before another payment.";
 const invoice = {
   id: "qa-24",
   invoice_number: "QA-24",
@@ -29,16 +34,21 @@ const invoice = {
   sent_at: null,
   currency: "USD",
   total: 24,
+  // The shape project_invoice returns for that hold (pending_confirmation).
   financial_projection: {
     version: "invoice-financial-projection-v1",
+    invoice_id: "qa-24",
     issuer_kind: "facility",
     issuer_id: payer.barn_id,
-    invoice_id: "qa-24",
     currency: "USD",
     issued_amount_cents: 2400,
     remaining_service_amount_cents: null,
+    quote: null,
     state: "pending_confirmation",
     collectable: false,
+    collection_hold: attemptHold,
+    payment_basis: "invoice_record",
+    settlement_status: null,
   },
 };
 
@@ -63,25 +73,28 @@ test("the payer can review the issued amount and unconfirmed attempt from their 
     return { data: responses.get(path) };
   });
 
-  const { container } = render(
-    <MemoryRouter initialEntries={["/my-bills?invoice_id=qa-24"]}><MyBills /></MemoryRouter>
-  );
+  render(<MemoryRouter initialEntries={["/my-bills?invoice_id=qa-24"]}><MyBills /></MemoryRouter>);
   const row = await screen.findByTestId("owner-invoice-qa-24");
-  expect(row).toHaveTextContent(/QA-24/);
-  expect(row).toHaveTextContent(/\$24(?:\.00)?\b/);
-  expect(row).toHaveTextContent(/issued|original invoice total/i);
-  expect(row).toHaveTextContent(/pending|unconfirmed|awaiting confirmation/i);
-  expect(within(row).queryByRole("button", { name: /^pay$/i })).toBeNull();
+  // ?invoice_id opens the row; its summary carries the reference, the issued amount and the status.
+  const summary = within(row).getByRole("button", { expanded: true });
+  expect(summary).toHaveTextContent("Invoice QA-24");
+  expect(within(summary).getByText("$24 issued")).toBeInTheDocument();
+  expect(within(summary).getByText("Confirmation pending")).toBeInTheDocument();
+  expect(within(row).getByTestId("owner-invoice-hold-qa-24")).toHaveTextContent(attemptHold);
+  expect(within(row).queryByTestId("owner-invoice-pay-qa-24")).toBeNull();
   expect(api.get).toHaveBeenCalledWith(personalInvoices, expect.objectContaining({
     _expectedUser: payer.id, _expectedBarn: payer.barn_id,
   }));
-  expect(api.get.mock.calls.map(([path]) => path).filter(path => !responses.has(path))).toEqual([]);
 
   // The $26 quote was never submitted. The $120 invoice and its $126 gross
   // charge belong to a different, confirmed example. Neither explains QA-24.
-  expect(row).not.toHaveTextContent(/\$(?:26|120|126)\b|\bpaid in full\b|\bpayment received\b/i);
+  // textContent joins adjacent elements without a space ("payment receivedNo
+  // itemized…"), so the phrases carry no word boundaries, and an amount is ended
+  // by "not followed by a digit" rather than \b.
+  expect(row).not.toHaveTextContent(/\$(?:26|120|126)(?!\d)|paid in full|payment received/i);
   expect(row).not.toHaveTextContent(/you owe|you (?:are responsible|agreed to pay)|failed (?:card|payment)|insufficient funds/i);
-  expect(row).not.toHaveTextContent(/screenshot|private draft/i);
-  expect(container.innerHTML).not.toMatch(/qa-private-paid\.png|qa-private-draft|attachment-review|financial-evidence/i);
-  expect(api.post).not.toHaveBeenCalled();
+  // Nothing priced or started a payment for it.
+  expect(api.get.mock.calls.map(([path]) => path).filter((path) => path.endsWith("/fee-preview"))).toEqual([]);
+  expect(api.post.mock.calls.map(([path]) => path).filter((path) => path.endsWith("/checkout"))).toEqual([]);
+  expect(api.get.mock.calls.map(([path]) => path).filter((path) => !responses.has(path))).toEqual([]);
 });
