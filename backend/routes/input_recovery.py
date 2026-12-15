@@ -64,9 +64,11 @@ def build_router(*, db, get_current_user):
 
     async def _only_a_transfer_draft(user, adapter) -> None:
         """FF-07-R007: the gate lets these through on a read-only barn for the transfer editor's drafts, and nothing else."""
-        from core.tenancy import read_only_refusal
-        # Dunning's refusal, or a workspace read-only after its free period ended (slice 1b).
-        refusal = None if adapter == TRANSFER_EDITOR else await read_only_refusal(db, user)
+        from core.tenancy import _OPEN_DRAFT_ADAPTERS, read_only_refusal
+        # Dunning's refusal, or a workspace read-only after its free period ended (slice 1b). The drafts the payment
+        # gate keeps open to an account it refuses are not narrowed for a free period: no more than when it is locked.
+        refusal = None if adapter == TRANSFER_EDITOR else await read_only_refusal(
+            db, user, free_period=adapter not in _OPEN_DRAFT_ADAPTERS)
         if refusal is not None:
             raise refusal
 

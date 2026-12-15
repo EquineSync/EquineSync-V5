@@ -19,7 +19,14 @@ from __future__ import annotations
 
 from fastapi import Request  # module level: annotations are strings here, resolved in this module
 
+from contextvars import ContextVar
 from typing import Any, Dict, Optional
+
+# Free period slice 1b: the payment gate's answer for the request the facility gate is judging
+# (core.paywall_gate.refusal), so a handler that narrows what the gate lets through reuses it (read_only_refusal)
+# instead of reading it again. Each request runs in its own context, so this is never another request's answer.
+_UNREAD = object()
+_GATE_REFUSAL: ContextVar = ContextVar("paywall_gate_refusal", default=_UNREAD)
 
 PRIMARY_BARN_ID = "primary"
 
@@ -138,6 +145,7 @@ def make_require_active_facility(db, get_current_user):
         # a free period that ended unpaid, it is read-only instead: reads pass (_free_period_read_only_passes), a
         # write gets 403 with the free period's words.
         refused = await paywall_gate.refusal(db, user)
+        _GATE_REFUSAL.set(refused)
         if (refused and not (request is not None and _route_key(request) in BILL_PAYMENT_ROUTES)
                 and not await _sharing_draft_call(db, user, request)):
             if refused != paywall_gate.FREE_PERIOD_READ_ONLY:
@@ -258,15 +266,22 @@ READ_ONLY_DETAIL = ("This barn is read-only until the subscription payment is ma
                     "Viewing and exporting records still work.")
 
 
-async def read_only_refusal(db, user: Dict[str, Any]):
+async def read_only_refusal(db, user: Dict[str, Any], *, free_period: bool = True):
     """The refusal a handler raises for a write the gate lets through but the handler must narrow (FF-07-R007), or
     None. Slice 1b: a workspace read-only after its free period ended unpaid (core.paywall_gate.free_period_read_only,
-    FINANCE_FEATURES=free_period) gets the free period's 403, words and code. Otherwise dunning's, as before: its
-    switch is on, their barn is past due, and they're neither a horse owner nor a platform admin in session. With the
-    free-period switch off nothing more is read."""
+    FINANCE_FEATURES=free_period) gets the free period's 403, words and code, unless ``free_period`` is False: a call
+    the payment gate keeps open to an account it refuses (the sharing editor's and the billing age confirmation's
+    drafts, _OPEN_DRAFT_ADAPTERS) is not narrowed more than it is when the account is locked. The facility gate's own
+    answer for this request is reused when it has one. Otherwise dunning's, as before: its switch is on, their barn is
+    past due, and they're neither a horse owner nor a platform admin in session. With the free-period switch off
+    nothing more is read."""
     from core import paywall_gate
-    if await paywall_gate.free_period_read_only(db, user):
-        return paywall_gate.free_period_read_only_refusal()
+    if free_period:
+        known = _GATE_REFUSAL.get()
+        lapsed = (await paywall_gate.free_period_read_only(db, user) if known is _UNREAD
+                  else known == paywall_gate.FREE_PERIOD_READ_ONLY)
+        if lapsed:
+            return paywall_gate.free_period_read_only_refusal()
     from fastapi import HTTPException
     from core.dunning import read_only_enabled
     from core.permissions import PLATFORM_ROLES, platform_role
@@ -385,8 +400,10 @@ def _allowed_while_read_only(request) -> bool:
 
 def _free_period_read_only_passes(request) -> bool:
     """What a workspace read-only after its free period may still do (core.paywall_gate.refusal): what a barn read-only
-    for nonpayment may (FF-35-R006): reads, and the POSTs that are reads or payments (ALLOWED_WHILE_READ_ONLY). A
-    direct call with no request has no method to judge and is let through, as the dunning check lets it."""
+    for nonpayment may (FF-35-R006): reads, and ALLOWED_WHILE_READ_ONLY: the POSTs that are reads (exports, previews),
+    payments, the safety and continuity writes (safeguarding, guardians, the time clock, horse transfers and stays) and
+    the private drafts' saves, some of which their handlers narrow further (read_only_refusal). A direct call with no
+    request has no method to judge and is let through, as the dunning check lets it."""
     return request is None or request.method in ("GET", "HEAD", "OPTIONS") or _allowed_while_read_only(request)
 
 

@@ -3365,9 +3365,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         it does not cover is not made read-only when its free period ends, so the admin is told nothing will change."""
         from core import paywall_gate
         view = _free_period_view(row, at)
-        covers = await paywall_gate.workspace_covered(db, row.get("barn_id"), row.get("owner_user_id"))
+        try:
+            covers = await paywall_gate.workspace_covered(db, row.get("barn_id"), row.get("owner_user_id"))
+        except Exception:
+            # Asked after a grant, a new end or an end is made: a failed read must not answer 500 for a change that
+            # was made (the retry would be refused as a free period that exists). Unknown, and logged.
+            logger.exception("free period %s: whether the payment gate covers it could not be read", row.get("id"))
+            covers = None
         view.update({"payment_gate_covers": covers,
-                     "payment_gate_note": None if covers else paywall_gate.NOT_COVERED_NOTE})
+                     "payment_gate_note": paywall_gate.NOT_COVERED_NOTE if covers is False else None})
         return view
 
     def _checked_end(text: str, at: datetime) -> datetime:
@@ -3664,7 +3670,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The end in the cursor is written with Z, not +00:00: a "+" in a query string not encoded reads as a space.
         last = page[-1][free_periods.FIELD] if more else ""
         last = last[:-len("+00:00")] + "Z" if last.endswith("+00:00") else last
-        return {"items": [await _free_period_answer(r, instant) for r in page],
+        return {"items": list(await asyncio.gather(*(_free_period_answer(r, instant) for r in page))),
                 "next_cursor": f"{last}|{page[-1]['id']}" if more else None}
 
     return router

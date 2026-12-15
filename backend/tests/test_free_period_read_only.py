@@ -8,9 +8,12 @@ The agreed rules (15 Dec 2026), and the lead's points for this slice:
   refusal's other form, at the same places, with the same coverage. A workspace the gate does not cover is unchanged
   when its free period ends, and the admin is told so;
 - everything is behind ``FINANCE_FEATURES=free_period``. With the switch off every answer is today's, byte for byte;
-- reads pass (GET, HEAD, OPTIONS and the POSTs listed as reads in ``ALLOWED_WHILE_READ_ONLY``), as do paying a bill
-  already issued and the sharing editor. A write gets 403 with its own words, as a string, and its code in the
-  ``X-Refusal-Code`` header, which a browser on the app's origin may read;
+- reads pass (GET, HEAD, OPTIONS), and so does what a barn read-only for nonpayment may still do
+  (``ALLOWED_WHILE_READ_ONLY``: the POSTs that are reads, payments, safety and continuity writes, the drafts' saves),
+  narrowed by the same handlers (``core/tenancy.read_only_refusal``); paying a bill already issued and the sharing
+  editor, with its draft and the billing age confirmation's, pass as they do for an account that is locked. A write
+  gets 403 with its own words, as a string, and its code in the ``X-Refusal-Code`` header, which a browser on the
+  app's origin may read;
 - the way out stays open: checkout is reached, and paying opens the workspace again.
 
 The paths each check takes, and the free period given through the admin route with the clock pinned, are
@@ -146,6 +149,60 @@ def test_what_the_gate_lets_through_for_its_handler_to_narrow_is_narrowed_too(
     assert client.portal.call(read_only_for, app_db, row) is True
 
 
+def test_the_drafts_the_gate_keeps_open_are_not_narrowed_more_than_when_locked(
+        client, isolated_app_database, monkeypatch):
+    """The sharing editor's and the billing age confirmation's private drafts are let past the gate for an account it
+    refuses (core/tenancy._sharing_draft_call: access given can always be revoked, a bill issued can always be paid).
+    In a workspace read-only after its free period, each of their calls gets the answer it gets today, with the switch
+    off, when the account is locked: never the free period's refusal. Second independent review of slice 1b: the
+    handler's narrowing refused them, so read-only was stricter than locked."""
+    user, headers, _ = _lapsed_trainer(client, monkeypatch)
+    db = isolated_app_database
+    policy = client.get("/api/billing/age-eligibility", headers=headers).json().get("policy_id")
+    seeded = {}
+    for adapter in ("care_editor_access_sharing", "billing_age_confirmation"):
+        seeded[adapter] = str(uuid.uuid4())
+        db.private_input_recovery.insert_one({"draft_id": seeded[adapter], "user_id": user["id"], "adapter": adapter,
+                                              "revision": 0})
+    calls = [("POST", "/api/recovery-drafts/open", {"adapter": "care_editor_access_sharing", "subject_id": "h_probe",
+                                                    "record_id": None, "source_version": "everyday-editor:v1"}),
+             ("POST", "/api/recovery-drafts/open", {"adapter": "billing_age_confirmation", "subject_id": user["id"],
+                                                    "record_id": None, "source_version": policy}),
+             ("PUT", f"/api/recovery-drafts/{seeded['care_editor_access_sharing']}", {}),
+             ("DELETE", f"/api/recovery-drafts/{seeded['billing_age_confirmation']}?expected_revision=7", None)]
+    read_only = [client.request(m, p, json=b, headers=headers) for m, p, b in calls]
+    monkeypatch.delenv("FINANCE_FEATURES")
+    locked = [client.request(m, p, json=b, headers=headers) for m, p, b in calls]
+    for (method, path, _), on, off in zip(calls, read_only, locked):
+        assert on.headers.get("x-refusal-code") is None, (method, path, on.status_code, on.text[:200])
+        assert (on.status_code, on.json()) == (off.status_code, off.json()), (method, path, on.text[:200],
+                                                                              off.text[:200])
+
+
+def test_a_handler_reuses_the_gates_answer_in_the_same_request(client, isolated_app_database, monkeypatch):
+    """The facility gate reads the refusal once for the request; a handler that narrows what it lets through (an
+    arrival stay here) reuses that answer instead of reading it again (second independent review of slice 1b)."""
+    from core import paywall_gate
+    clock = _pin(monkeypatch)
+    db = isolated_app_database
+    user, headers, barn_id = _barn_that_never_paid(client, db, monkeypatch)
+    _give(client, plan_tier_code="starter_barn", barn_id=barn_id)
+    clock.at = END + SECOND
+    monkeypatch.setenv("HLC_FEATURES", "arrivals")
+    horse_id = f"h_{uuid.uuid4().hex[:8]}"
+    db.horses.insert_one({"id": horse_id, "barn_id": barn_id, "name": "Hay", "owner_id": user["id"]})
+    real, reads = paywall_gate.refusal, []
+
+    async def counted(*args, **kwargs):
+        reads.append(1)
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(paywall_gate, "refusal", counted)
+    arrival = client.post("/api/horse-stays", json={"horse_id": horse_id, "kind": "arrival",
+                                                    "request_id": str(uuid.uuid4())}, headers=headers)
+    assert _written_read_only(arrival)
+    assert len(reads) == 1, reads
+
+
 def test_the_refusal_code_reaches_a_browser_on_the_apps_origin(client, isolated_app_database, monkeypatch):
     """The app and the API are on different origins; a browser hides a response header the API does not expose."""
     _, headers, _ = _lapsed_trainer(client, monkeypatch)
@@ -254,9 +311,26 @@ def test_the_admin_is_told_when_the_gate_does_not_cover_the_workspace(
     given = _give(client, plan_tier_code="trainer_no_lesson", user_id=user["id"])
     status, read = _office(client, "GET", f"/api/admin/billing/free-periods/{given['id']}")
     assert status == 200, read
-    for view in (given, read["free_period"]):
+    status, listed = _office(client, "GET", "/api/admin/billing/free-periods")
+    assert status == 200, listed
+    [item] = [i for i in listed["items"] if i["id"] == given["id"]]
+    for view in (given, read["free_period"], item):
         assert view["payment_gate_covers"] is covered
         assert view.get("payment_gate_note") == (None if covered else NOT_COVERED)
+
+
+def test_a_coverage_read_that_fails_after_a_grant_does_not_turn_the_grant_into_an_error(
+        client, isolated_app_database, monkeypatch):
+    """The grant is made before its answer reads the coverage; a failed read must not answer 500 for a change that was
+    made (the admin's retry would then be refused as a free period that exists). The answer says it is unknown."""
+    _pin(monkeypatch)
+    user, _ = _signup(client, role="trainer", tier="trainer_no_lesson")
+
+    async def unavailable(*_a, **_k):
+        raise RuntimeError("coverage read failed")
+    monkeypatch.setattr(gate, "workspace_covered", unavailable)
+    given = _give(client, plan_tier_code="trainer_no_lesson", user_id=user["id"])
+    assert (given["payment_gate_covers"], given["payment_gate_note"]) == (None, None)
 
 
 # --- a free period uses up the trial ----------------------------------------------------------------------------------
