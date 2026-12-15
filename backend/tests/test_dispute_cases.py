@@ -1245,3 +1245,97 @@ def test_a_repeat_that_loses_the_race_to_its_own_first_copy_answers_the_case(cli
     assert [x["text"] for x in r.json()["responses"]] == ["The vaccine was given on the day", "One dose only"]
     assert len(db.dispute_cases.find_one({"id": cid})["responses"]) == 2
     assert db.audit_log.count_documents({"action": "dispute_case.response"}) == audits
+
+
+# The same fences on a complaint's remedies (FF-46-R010): an offer sent again after a lost answer adds one remedy, and
+# the client's answers name the record or the state they read, so one sent from an old page is not taken for a newer one.
+
+def accepted_remedy(client, db, **offer):
+    cid = open_case(client, kind="service_complaint", lines=[]).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    body = {"kind": "financial_correction", "detail": "Credit", "method": "credit", "amount": 10, **offer}
+    rid = remedy(client, cid, **body).json()["remedies"][0]["id"]
+    assert decide_r(client, cid, rid).status_code == 200
+    return cid, rid
+
+
+def test_a_repeated_remedy_offer_adds_one_remedy_and_one_audit_row(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    visit_seed(db)
+    cid = complaint(client).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    first = remedy(client, cid, kind="apology", detail="I am sorry", request_id="rm-1")
+    again = remedy(client, cid, kind="apology", detail="I am sorry", request_id="rm-1")
+    assert first.status_code == again.status_code == 200
+    assert again.json()["version"] == first.json()["version"] and len(again.json()["remedies"]) == 1
+    assert "_replayed" not in again.json()
+    assert db.audit_log.count_documents({"action": "dispute_case.remedy_offered"}) == 1
+    other = remedy(client, cid, kind="apology", detail="I am sorry", request_id="rm-2")
+    assert len(other.json()["remedies"]) == 2                 # another request id is another offer
+    for held in (3, 4):                                       # without an id, as before: every send adds one
+        plain = remedy(client, cid, kind="apology", detail="No id")
+        assert plain.status_code == 200 and len(plain.json()["remedies"]) == held
+
+
+def test_a_repeated_offer_answers_the_case_after_it_was_decided_and_closed(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    visit_seed(db)
+    cid = complaint(client).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    rid = remedy(client, cid, kind="apology", detail="I am sorry", request_id="rm-1").json()["remedies"][0]["id"]
+    decide_r(client, cid, rid)
+    closed = step(client, OWNER, cid, "close").json()
+    again = remedy(client, cid, kind="apology", detail="I am sorry", request_id="rm-1")
+    assert again.status_code == 200 and again.json()["status"] == "resolved"
+    assert [r["state"] for r in again.json()["remedies"]] == ["done"]
+    assert db.dispute_cases.find_one({"id": cid})["version"] == closed["version"]
+    assert remedy(client, cid, kind="apology", detail="New", request_id="rm-2").status_code == 409
+
+
+def test_a_repeated_offer_is_answered_even_when_the_invoice_can_no_longer_take_it(client, isolated_app_database,
+                                                                                  enabled):
+    # The invoice is checked before the write, so a repeat has to be known before that check: the first copy landed.
+    db = seed(isolated_app_database)
+    cid = open_case(client, kind="service_complaint", lines=[]).json()["id"]
+    step(client, VET, cid, "acknowledge")
+    money = {"kind": "financial_correction", "detail": "Refund", "method": "refund", "amount": 20}
+    assert remedy(client, cid, **money, request_id="rm-1").status_code == 200
+    db.provider_invoices.update_one({"id": "pinv_dc1"}, {"$set": {"status": "open"}})      # unpaid: no refund now
+    again = remedy(client, cid, **money, request_id="rm-1")
+    assert again.status_code == 200 and len(again.json()["remedies"]) == 1
+    assert remedy(client, cid, **money, request_id="rm-2").status_code == 409
+
+
+def test_an_answer_about_a_remedy_names_the_record_it_read(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid, rid = accepted_remedy(client, db)
+    fulfil = f"/api/disputes/{cid}/remedies/{rid}/fulfil"
+    confirm = f"/api/disputes/{cid}/remedies/{rid}/confirm"
+    read = client.post(fulfil, headers=h(VET), json={"note": "Credit on the next invoice"}).json()["remedies"][0]
+    client.post(confirm, headers=h(OWNER), json={"confirmed": False, "reason": "No credit shows"})
+    newer = client.post(fulfil, headers=h(VET), json={"note": "Credit of $10 applied today"}).json()
+    for answer, undone in (({"confirmed": True}, "confirmed"),
+                           ({"confirmed": False, "reason": "No credit shows"}, "recorded")):
+        refused = client.post(confirm, headers=h(OWNER), json={**answer, "fulfilled_at": read["fulfilled_at"]})
+        assert refused.status_code == 409 and refused.json()["detail"] == \
+            f"A newer record of this remedy replaced the one you read; nothing was {undone}."
+    held = db.dispute_cases.find_one({"id": cid})
+    assert held["version"] == newer["version"] and held["remedies"][0]["state"] == "awaiting_confirmation"
+    named = client.post(confirm, headers=h(OWNER), json={
+        "confirmed": True, "fulfilled_at": newer["remedies"][0]["fulfilled_at"]})
+    assert named.status_code == 200 and named.json()["remedies"][0]["state"] == "fulfilled"
+
+
+def test_a_release_names_the_state_it_read_and_a_remedy_recorded_since_is_not_released(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    cid, rid = accepted_remedy(client, db)
+    recorded = client.post(f"/api/disputes/{cid}/remedies/{rid}/fulfil", headers=h(VET),
+                           json={"note": "Credit applied today"}).json()
+    refused = decide_r(client, cid, rid, decision="release", reason="Never given", state="accepted")
+    assert refused.status_code == 409 and refused.json()["detail"] == \
+        "This remedy changed since you read it; nothing was released."
+    held = db.dispute_cases.find_one({"id": cid})
+    assert held["version"] == recorded["version"] and held["remedies"][0]["state"] == "awaiting_confirmation"
+    released = decide_r(client, cid, rid, decision="release", reason="Never given", state="awaiting_confirmation")
+    assert released.status_code == 200 and released.json()["remedies"][0]["state"] == "released"
