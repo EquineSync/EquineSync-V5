@@ -1,22 +1,24 @@
 // #1587 PR 1: the sign-up page sends the Terms of Service and Privacy Policy versions it shows beside the two boxes,
 // and the server records those versions. When the server answers that they aren't the current ones (only with
 // IDENTITY_FEATURES=account_terms on), nothing was created: the page says so, clears both boxes and stays on the step
-// that holds them. On the web it shows the server's words ("Reload it"); in the native app, which bundles this page
-// and its versions, a reload changes nothing, so it says to update the app.
+// that holds them. On the web it says to reload and links to this page, since re-ticking the boxes would send the same
+// versions again; in the native app, which bundles this page and its versions, a reload changes nothing, so it says to
+// update the app.
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Signup from "./Signup";
 import { api } from "../lib/api";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
-import { LEGAL_VERSIONS_CHANGED_IN_APP } from "./Signup";
+import { LEGAL_VERSIONS_CHANGED_IN_APP, LEGAL_VERSIONS_CHANGED_ON_WEB } from "./Signup";
 
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ setSession: jest.fn(), user: null }) }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, tokens: { set: jest.fn() } }));
 const mockNative = jest.fn(() => false);
 jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => mockNative() }));
 
-const CHANGED = "We couldn't confirm this page shows the current Terms of Service and Privacy Policy. Reload it to read them, then agree again.";
+// The server's words, for clients that predate this answer.
+const CHANGED = "We couldn't confirm you were shown the current Terms of Service and Privacy Policy. Reload the page, or update the app, to read them, then agree again.";
 
 beforeEach(() => {
   mockNative.mockReturnValue(false);
@@ -67,13 +69,18 @@ test("the request carries the two versions the boxes show", async () => {
   });
 });
 
-test("a version change clears both boxes, keeps the step and shows the server's words", async () => {
+test("on the web a version change clears both boxes, keeps the step and links to a reload", async () => {
   api.post.mockRejectedValue({ response: { status: 409, data: { detail: {
     code: "legal_versions_changed", message: CHANGED, terms_version: "2027-01-01", privacy_version: "2027-01-01",
   } } } });
   await toTheBoxes();
   createAccount();
-  expect(await screen.findByTestId("signup-error")).toHaveTextContent(CHANGED);
+  const error = await screen.findByTestId("signup-error");
+  expect(error).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
+  expect(error).not.toHaveTextContent("update the app");
+  const reload = screen.getByTestId("signup-error-next");
+  expect(reload).toHaveTextContent("Reload this page");
+  expect(reload).toHaveAttribute("href", "/signup?role=horse_owner");
   expect(screen.getByTestId("signup-accept-terms")).not.toBeChecked();
   expect(screen.getByTestId("signup-accept-privacy")).not.toBeChecked();
   expect(screen.getByTestId("signup-step-profile")).toBeInTheDocument();
@@ -89,6 +96,7 @@ test("in the native app a version change says to update the app, not to reload",
   const error = await screen.findByTestId("signup-error");
   expect(error).toHaveTextContent(LEGAL_VERSIONS_CHANGED_IN_APP);
   expect(error).not.toHaveTextContent("Reload");
+  expect(screen.queryByTestId("signup-error-next")).toBeNull();
   expect(LEGAL_VERSIONS_CHANGED_IN_APP).toMatch(/update the app/i);
   expect(screen.getByTestId("signup-accept-terms")).not.toBeChecked();
   expect(screen.getByTestId("signup-accept-privacy")).not.toBeChecked();
@@ -99,6 +107,7 @@ test("any other refusal leaves the boxes as the person set them", async () => {
   await toTheBoxes();
   createAccount();
   expect(await screen.findByTestId("signup-error")).toHaveTextContent("Email already registered");
+  expect(screen.queryByTestId("signup-error-next")).toBeNull();
   expect(screen.getByTestId("signup-accept-terms")).toBeChecked();
   expect(screen.getByTestId("signup-accept-privacy")).toBeChecked();
 });

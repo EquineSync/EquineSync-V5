@@ -8,11 +8,15 @@ except the person's own account export.
 Behind ``IDENTITY_FEATURES=account_terms`` (off is today's behaviour, tested
 here too): a sign-up whose versions aren't the current ones, or that sends
 none, creates nothing and answers 409 ``legal_versions_changed`` naming the
-current versions, checked before the other fields; and a role-only rider or
+current versions, checked before the other fields; its words fit both a page
+that can reload and an installed app that must update. A role-only rider or
 parent sign-up must agree to both documents. With the switch off no sign-up
 is refused over versions: the web app and the native app (which bundles the
 web build, so its versions change only with a store release) keep working
 after a version change.
+
+Only versions that were published count as shown: anything else a client
+sends is recorded as unconfirmed, never as a version.
 
 Fake DB (the repo's in-process auth harness), no Mongo, no network.
 """
@@ -64,8 +68,6 @@ def switch(monkeypatch):
 
 def _owner(**over):
     body = {**BASE, "role": "horse_owner", **signup_fields("horse_owner")}
-    body.pop("terms_version", None)
-    body.pop("privacy_version", None)
     body.update(over)
     return body
 
@@ -101,7 +103,16 @@ def test_the_versions_sent_are_checked_and_recorded(switch, on):
     assert receipt["terms_accepted_at"] == receipt["privacy_accepted_at"]
 
 
+# An earlier published Terms version beside the current Privacy Policy (``earlier_terms`` publishes it).
 STALE = {"terms_version": "2026-01-01", "privacy_version": rules.PRIVACY_VERSION}
+
+
+@pytest.fixture
+def earlier_terms(monkeypatch):
+    """Terms 2026-01-01 as a version that was published before the current one."""
+    monkeypatch.setattr(rules, "PUBLISHED_TERMS_VERSIONS", ("2026-01-01", *rules.PUBLISHED_TERMS_VERSIONS))
+
+
 NOT_A_PAIR = [
     {"terms_version": rules.TERMS_VERSION},
     {"privacy_version": rules.PRIVACY_VERSION},
@@ -109,7 +120,23 @@ NOT_A_PAIR = [
     {"terms_version": "", "privacy_version": ""},
     {"terms_version": "<b>9999-99-99</b>", "privacy_version": rules.PRIVACY_VERSION},
     {"terms_version": "2026-9-14", "privacy_version": rules.PRIVACY_VERSION},
+    # Shaped like a version, but never published.
+    {"terms_version": "2099-01-01", "privacy_version": rules.PRIVACY_VERSION},
+    {"terms_version": rules.TERMS_VERSION, "privacy_version": "9999-99-99"},
+    {"terms_version": "\u0662\u0660\u0662\u0666-\u0660\u0669-\u0661\u0664", "privacy_version": rules.PRIVACY_VERSION},
+    # Not strings at all.
+    {"terms_version": 20260914, "privacy_version": rules.PRIVACY_VERSION},
+    {"terms_version": [rules.TERMS_VERSION], "privacy_version": {"v": rules.PRIVACY_VERSION}},
 ]
+
+
+def test_the_current_versions_are_published_and_no_version_is_dropped():
+    """A version change adds the new date and keeps the earlier ones, so an older page's pair is still recorded."""
+    assert rules.TERMS_VERSION in rules.PUBLISHED_TERMS_VERSIONS
+    assert rules.PRIVACY_VERSION in rules.PUBLISHED_PRIVACY_VERSIONS
+    for published in (rules.PUBLISHED_TERMS_VERSIONS, rules.PUBLISHED_PRIVACY_VERSIONS):
+        assert isinstance(published, tuple) and "2026-09-14" in published
+        assert all(isinstance(v, str) for v in published)
 
 
 @pytest.mark.parametrize("shown", [
@@ -125,13 +152,13 @@ def test_switch_on_a_version_that_is_not_current_creates_nothing_and_names_the_c
     detail = r.json()["detail"]
     assert detail["code"] == "legal_versions_changed"
     assert detail["terms_version"] == rules.TERMS_VERSION and detail["privacy_version"] == rules.PRIVACY_VERSION
-    assert "Reload" in detail["message"]
+    # An installed app that predates this answer shows these words as they are, and a reload can't help it.
+    assert "Reload the page" in detail["message"] and "update the app" in detail["message"]
     assert db.users.rows == []
     refused = [c for c in _audit if c["action"] == "auth.signup_rejected"]
     assert len(refused) == 1 and refused[0]["status_code"] == 409 and refused[0]["outcome"] == "denied"
-    assert refused[0]["metadata"]["code"] == "legal_versions_changed"
-    # Nothing the client sent is copied into the trail.
-    assert "2026-01-01" not in str(refused[0]["metadata"])
+    # The trail keeps the role, the profile type and the code: none of the versions sent.
+    assert refused[0]["metadata"] == {"role": "horse_owner", "profile_type": None, "code": "legal_versions_changed"}
 
 
 def test_switch_on_the_version_check_runs_before_the_field_check(switch):
@@ -143,7 +170,7 @@ def test_switch_on_the_version_check_runs_before_the_field_check(switch):
     assert db.users.rows == []
 
 
-def test_switch_off_a_stale_pair_is_recorded_as_shown_never_refused(switch, _audit):
+def test_switch_off_a_stale_pair_is_recorded_as_shown_never_refused(switch, _audit, earlier_terms):
     """The native app bundles the web build: after a version change it sends the old pair until its update is
     installed. With the switch off it still signs people up, and the receipt says which versions they saw."""
     switch(False)
@@ -166,6 +193,9 @@ def test_switch_off_a_partial_or_malformed_pair_is_recorded_as_unconfirmed(switc
     assert receipt["terms_version"] == rules.TERMS_VERSION and receipt["privacy_version"] == rules.PRIVACY_VERSION
     assert receipt["versions_presented"] is False
     assert "<b>" not in str(db.users.rows[0])
+    for sent in shown.values():
+        if isinstance(sent, str) and sent.strip() and sent not in (rules.TERMS_VERSION, rules.PRIVACY_VERSION):
+            assert repr(sent) not in str(receipt), sent
 
 
 def test_switch_off_a_request_without_versions_is_recorded_as_today(switch):
@@ -211,7 +241,7 @@ def test_the_receipt_names_where_it_was_given():
     assert rules.consent_record(choices, now_iso="t", ip=None, source="registration")["source"] == "registration"
 
 
-def test_the_receipt_records_the_pair_shown_or_says_it_was_not_confirmed():
+def test_the_receipt_records_the_pair_shown_or_says_it_was_not_confirmed(earlier_terms):
     yes = {"accept_terms": True, "accept_privacy": True}
     shown = rules.consent_record({**yes, **STALE}, now_iso="t", ip=None)
     assert (shown["terms_version"], shown["privacy_version"], shown["versions_presented"]) == (
