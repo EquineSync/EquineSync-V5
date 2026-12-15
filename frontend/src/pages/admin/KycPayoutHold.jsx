@@ -4,20 +4,20 @@
 // when the operator reviews an action, before anything is sent, and the same key and body are sent again after a lost
 // answer, a refusal or the authenticator step. It goes when the action is settled or the operator changes it.
 //
-// What is kept per account (the reason, the end date, the key and what is known so far) belongs to the page, not to
-// this panel: the account is re-read after an answer, and closing it or opening another must not lose a key whose
-// action is still unconfirmed. Leaving the page does lose it. A new action is then safe to send: the server settles
-// the earlier one first, or answers that the hold is already as asked.
+// What is kept per account (the reason, the end date, the key and what happened to the action) belongs to the page,
+// not to this panel: closing the account or opening another must not lose a key whose action is still unconfirmed.
+// Leaving the page does lose it. A new action is then safe to send: the server settles the earlier one first, or
+// answers that the hold is already as asked. Whether a hold is in place is never kept: it is always said from the
+// account as it was last read, so it cannot go on being said after it stops being true.
 import React, { useEffect, useRef } from "react";
 import { api, parseDate } from "../../lib/api";
 import { adminErrorText } from "../../lib/adminErrorText";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
 
 const HELD = "admin_hold";
-const NOT_STARTED = "not_started";
 const REASON_MIN = 3;
 
-const EMPTY = { verb: null, reason: "", until: "", step: "edit", key: null, body: null, busy: false, unknown: false, notice: null };
+const EMPTY = { verb: null, reason: "", until: "", step: "edit", key: null, body: null, busy: false, unknown: false, said: null, standing: false, badEnd: false };
 
 // The action is over and nothing of it was applied: its key is dropped.
 const SETTLED_WORDS = {
@@ -28,40 +28,59 @@ const SETTLED_WORDS = {
 // Refusals with a 4xx status that still leave the action open.
 const OPEN_CODES = new Set(["admin_action_in_progress", "admin_action_unresolved"]);
 
+// This attempt itself applied nothing.
+function refusedOutright(error) {
+  const status = error?.response?.status;
+  const code = error?.response?.data?.detail?.code;
+  return Boolean(error?.notSent) || code === "audit_unavailable"
+    || (status >= 400 && status < 500 && status !== 408 && !OPEN_CODES.has(code));
+}
+
 // "settled": over, not applied. "refused": this attempt applied nothing. "unknown": it may have been applied.
 // Once an attempt may have been applied, a later attempt's refusal says nothing about that one, so only a settled
 // answer (or a success) ends it.
 export function outcomeOf(error, wasUnknown) {
-  const status = error?.response?.status;
-  const code = error?.response?.data?.detail?.code;
-  if (Object.prototype.hasOwnProperty.call(SETTLED_WORDS, code)) return "settled";
-  if (wasUnknown) return "unknown";
-  if (error?.notSent || code === "audit_unavailable") return "refused";
-  if (status >= 400 && status < 500 && status !== 408 && !OPEN_CODES.has(code)) return "refused";
-  return "unknown";
+  if (Object.prototype.hasOwnProperty.call(SETTLED_WORDS, error?.response?.data?.detail?.code)) return "settled";
+  return !wasUnknown && refusedOutright(error) ? "refused" : "unknown";
 }
 
 const whenText = (iso) => parseDate(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 
-function refusedText(error, again) {
-  if (privilegedSessionCode(error) === "step_up_required") {
-    return `Enter your authenticator code in the box that opened, then press "${again}" again. Nothing has changed yet.`;
+const needsCode = (error) => privilegedSessionCode(error) === "step_up_required";
+const END_OR_REASON = "Check the reason and the end date, which must still be to come.";
+const refusal = (error) => (error?.notSent ? error.message
+  : error?.response?.status === 422 ? END_OR_REASON : adminErrorText(error, "The request was refused."));
+
+function refusedText(error, verb) {
+  if (needsCode(error)) {
+    return `Enter your authenticator code in the box that opened, then press "${CONFIRM[verb]}" again. Nothing has changed yet.`;
   }
-  if (error?.response?.status === 422) {
-    return "Not applied. Check the reason and the end date, which must still be to come.";
-  }
-  return `Not applied. ${adminErrorText(error, "The request was refused. Try again.")}`;
+  return `Not applied. ${refusal(error)}`;
 }
 
-// What the account's own re-read says about the hold. `fresh` is null when it could not be read.
-export function standingText({ verb, name, fresh, unknown }) {
-  if (!fresh) return "Whether a hold is in place is not known yet: the account could not be read.";
-  const held = fresh.status === HELD;
+function unconfirmedText(error, wasUnknown) {
+  if (needsCode(error)) return "Your action is not confirmed yet. Enter your authenticator code in the box that opened.";
+  if (wasUnknown && refusedOutright(error)) {
+    return `This check was refused: ${refusal(error)} Your earlier action is not confirmed yet.`;
+  }
+  return "Your action is not confirmed yet: its answer was lost or is still being worked out.";
+}
+
+// Whether a hold is in place, from the account as it was last read.
+export function standingText({ verb, name, detail, failed, unknown, canCheck }) {
+  if (!detail) {
+    return failed ? "Whether a hold is in place is not known yet: the account could not be read."
+      : "Reading the account to see whether a hold is in place.";
+  }
+  const held = detail.status === HELD;
   const now = held ? `A hold is in place on ${name}.` : `No hold is in place on ${name}.`;
   if (!unknown) return now;
-  if (held === (verb === "hold")) return `${now} Press "Check again" to confirm that your action is the one that did it.`;
+  const cannot = "You can no longer place or lift holds, so ask someone who can to check it.";
+  if (held === (verb === "hold")) {
+    return `${now} ${canCheck ? 'Press "Check again" to confirm that your action is the one that did it.' : cannot}`;
+  }
   return `Whether a hold is in place is not known yet. The account ${held ? "still showed a hold" : "showed no hold"} `
-    + `when it was read just now, and your action may still be applied. Press "Check again".`;
+    + `when it was read just now, and your action may still be applied. ${canCheck ? 'Press "Check again".' : cannot}`;
 }
 
 const CONFIRM = { hold: "Place hold", lift: "Lift hold" };
@@ -75,33 +94,42 @@ const newKey = () => `payout-hold-${globalThis.crypto?.randomUUID?.()
 const button = "px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px] disabled:opacity-50";
 const muted = "text-[12px] text-equine-inkMuted";
 
-// `entry` is this account's kept state and `onEntry(account, patch)` changes it (null clears it).
-// `readAgain(account)` re-reads the account and the roster and answers the account, or null when it could not be read.
-export default function KycPayoutHold({ account, name, detail, entry, onEntry, readAgain }) {
+// `entry` is this account's kept state. `onEntry(account, patch)` changes it; `onAnswer(account, patch)` changes it and
+// has the account and the roster read again. `detail` is the account as last read, or null while it is being read or
+// when that read `failed`.
+export default function KycPayoutHold({ account, name, detail, failed, entry, onEntry, onAnswer }) {
   const kept = { ...EMPTY, ...entry };
   const held = detail ? detail.status === HELD : null;
-  // An unconfirmed action keeps its own verb; otherwise the verb is the one the account calls for now.
-  const verb = kept.unknown || kept.busy || held === null ? kept.verb : (held ? "lift" : "hold");
+  const open = kept.unknown || kept.busy;  // this action may have been applied, or is being sent
+  // An open action keeps its own verb; otherwise the verb is the one the account calls for now.
+  const verb = open || held === null ? kept.verb : (held ? "lift" : "hold");
   const same = kept.verb === verb;  // what was typed for a hold is not offered as the reason for a lift
   const reason = same ? kept.reason : "";
   const until = same ? kept.until : "";
   const confirming = same && kept.step === "confirm";
+  const panel = useRef(null);
   const heading = useRef(null);
   const reviewed = useRef(false);
+  const wasConfirming = useRef(false);
+  const sending = useRef(false);
 
   useEffect(() => {
     if (confirming && reviewed.current) heading.current?.focus();
+    // the button that was pressed has gone with the confirmation: do not leave the keyboard nowhere
+    if (!confirming && wasConfirming.current && document.activeElement === document.body) panel.current?.focus();
     reviewed.current = false;
+    wasConfirming.current = confirming;
   }, [confirming]);
 
   // Every edit returns to the form: a step left over from the other verb must not become this one's confirmation.
-  const edit = (patch) => onEntry(account, { verb, reason, until, step: "edit", notice: null, ...patch });
+  const edit = (patch) => onEntry(account, {
+    verb, reason, until, step: "edit", said: null, standing: false, badEnd: false, ...patch });
 
   const review = (event) => {
     event.preventDefault();
     const ends = verb === "hold" && until ? new Date(until) : null;
     if (ends && !(ends.getTime() > Date.now())) {
-      edit({ notice: "Choose an end date that is still to come, or leave it empty." });
+      edit({ badEnd: true, said: "Choose an end date that is still to come, or leave it empty." });
       return;
     }
     const payload = { action: verb, reason: reason.trim() };
@@ -112,52 +140,50 @@ export default function KycPayoutHold({ account, name, detail, entry, onEntry, r
   };
 
   const send = async () => {
-    if (kept.busy) return;
+    if (kept.busy || sending.current) return;
+    sending.current = true;
     const { key, body, unknown: wasUnknown } = kept;
-    const again = wasUnknown ? "Check again" : CONFIRM[verb];
-    onEntry(account, { busy: true, notice: null });
-    let result;
-    let said;
-    let rereads = true;
+    onEntry(account, { busy: true, said: null, standing: false });
     try {
       const { data } = await api.post(`/admin/billing/kyc/accounts/${account.kind}/${account.id}/override`,
         JSON.parse(body), { headers: { "Idempotency-Key": key } });
-      result = "done";
-      said = SENT_WORDS[verb][data?.noop ? "noop" : "done"];
+      onAnswer(account, { ...EMPTY, said: SENT_WORDS[verb][data?.noop ? "noop" : "done"], standing: true });
     } catch (error) {
-      result = outcomeOf(error, wasUnknown);
-      if (result === "settled") said = SETTLED_WORDS[error.response.data.detail.code];
-      else if (result === "refused") {
-        said = refusedText(error, again);
-        rereads = error?.response?.status === 409;
+      const result = outcomeOf(error, wasUnknown);
+      if (result === "settled") {
+        const { code } = error.response.data.detail;
+        // a mismatch is about this attempt: it does not say what became of an earlier one that was lost
+        const said = wasUnknown && code === "admin_action_mismatch"
+          ? "Your earlier action can no longer be confirmed from here. It may have been applied." : SETTLED_WORDS[code];
+        onAnswer(account, { busy: false, unknown: false, step: "edit", key: null, body: null, said, standing: true });
+      } else if (result === "unknown") {
+        onAnswer(account, { busy: false, unknown: true, said: unconfirmedText(error, wasUnknown), standing: true });
       } else {
-        said = privilegedSessionCode(error) === "step_up_required"
-          ? "Your action is not confirmed yet. Enter your authenticator code in the box that opened."
-          : "Your action is not confirmed yet: its answer was lost or is still being worked out.";
+        const changed = error?.response?.status === 409;  // the account is not as it was shown: read it again
+        (changed ? onAnswer : onEntry)(account, { busy: false, said: refusedText(error, verb), standing: changed });
       }
+    } finally {
+      sending.current = false;
     }
-    const unknown = result === "unknown";
-    const fresh = rereads ? await readAgain(account) : undefined;
-    const notice = rereads ? `${said} ${standingText({ verb, name, fresh, unknown })}` : said;
-    if (result === "done") onEntry(account, { ...EMPTY, notice });
-    else if (result === "settled") onEntry(account, { busy: false, unknown: false, step: "edit", key: null, body: null, notice });
-    else onEntry(account, { busy: false, unknown, notice });
   };
 
-  const startOver = () => { onEntry(account, null); readAgain(account); };
+  const startOver = () => onAnswer(account, {
+    ...EMPTY, said: "You let go of an action that was not confirmed. It may still be applied.", standing: true });
 
   // The server says whether this reader may use the controls. While the account is being read, or its read failed,
   // what is already under way stays on the screen; nothing new can be started.
   const allowed = detail ? detail.override_enabled === true : Boolean(entry);
-  if (!allowed && !kept.notice) return null;
+  // Words about an action still in hand name its button, so they go when that button does.
+  const said = kept.key && !open && (!same || !allowed) ? null : kept.said;
+  if (!allowed && !said) return null;
 
   const hold = detail?.eligibility?.admin_hold;
   const payload = kept.body ? JSON.parse(kept.body) : null;
-  const nothingToHold = detail?.status === NOT_STARTED && !kept.unknown && !kept.busy;
+  const nothingToHold = detail?.has_account === false && !open;  // what the server itself refuses a hold for
   return (
     <section className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-kyc-hold"
              aria-label={`Hold on new payments to ${name}`}>
-      <h2 className="text-[13.5px] text-equinesync-graphite mb-1">Hold on new payments · {name}</h2>
+      <h2 ref={panel} tabIndex={-1} className="text-[13.5px] text-equinesync-graphite mb-1">Hold on new payments · {name}</h2>
       {allowed && (
         <p className={`${muted} mb-3`} data-testid="admin-billing-kyc-hold-means">
           A hold stops new payments to this payee. Money already collected still pays out. A payment page that is already open can still be paid.
@@ -189,6 +215,7 @@ export default function KycPayoutHold({ account, name, detail, entry, onEntry, r
               </label>
               <input id="kyc-hold-until" type="datetime-local" value={until} onChange={(e) => edit({ until: e.target.value })}
                      disabled={!detail} data-testid="admin-billing-kyc-hold-until"
+                     aria-invalid={kept.badEnd} aria-describedby={kept.badEnd ? "kyc-hold-notice" : undefined}
                      className="border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[13px] mb-2" />
             </>
           )}
@@ -221,11 +248,13 @@ export default function KycPayoutHold({ account, name, detail, entry, onEntry, r
               : <button type="button" onClick={() => edit({})} disabled={kept.busy} className={button} data-testid="admin-billing-kyc-hold-back">Go back</button>}
           </div>
           {kept.unknown && !kept.busy && (
-            <p className={`${muted} mt-2`}>"Check again" repeats the same action and cannot apply it twice. "Start over" lets go of it and reads the account again.</p>
+            <p className={`${muted} mt-2`}>"Check again" repeats the same action and cannot apply it twice. "Start over" lets go of it and reads the account again; the action may still be applied after that. Use it if every check is refused.</p>
           )}
         </div>
       )}
-      <div role="status" className="text-[12.5px] text-equinesync-graphite/85 mt-2" data-testid="admin-billing-kyc-hold-notice">{kept.notice}</div>
+      <div id="kyc-hold-notice" role="status" className="text-[12.5px] text-equinesync-graphite/85 mt-2" data-testid="admin-billing-kyc-hold-notice">
+        {said}{said && kept.standing ? ` ${standingText({ verb, name, detail, failed, unknown: kept.unknown, canCheck: allowed })}` : ""}
+      </div>
     </section>
   );
 }

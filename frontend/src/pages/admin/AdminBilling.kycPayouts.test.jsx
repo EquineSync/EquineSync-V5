@@ -178,7 +178,7 @@ test("an account's failure that arrives after another account was opened is not 
 
 const resyncable = { ...detail, status: "pending_verification", resync_enabled: true };
 async function resyncOnce(reason) {
-  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), reason);
+  await userEvent.type(await screen.findByTestId("admin-billing-kyc-resync-reason"), reason);
   await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
 }
 
