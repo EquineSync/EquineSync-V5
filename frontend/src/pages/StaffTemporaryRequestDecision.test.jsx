@@ -56,7 +56,7 @@ test.each(["default", "changed"])("manager explicitly approves once with %s date
   send(form); send(form);
   expect(api.post.mock.calls).toEqual([[path + "/req1/decision", { decision: "approve", approved_arrangement: "Use east aisle",
     ...(dates === "changed" ? { start_date: "2030-12-21" } : {}) },
-  expect.objectContaining({ _expectedUser: "staff1", _expectedBarn: "b1", _expectedSessionVersion: sessionIdentity.version() })]]);
+  expect.objectContaining({ _expectedUser: "staff1", _expectedBarn: "b1", _expectedSessionVersion: sessionIdentity.version(), _retried: true })]]);
   await act(async () => finish({ status: 200, data: returned }));
   expect(await screen.findByText("Recorded decision: Approved")).toBeInTheDocument();
   expect(screen.getByText("Use east aisle")).toBeInTheDocument();

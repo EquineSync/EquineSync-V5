@@ -95,6 +95,21 @@ test.each([["admin", "Inventory"], ["barn_manager", "Inventory"], ["trainer", "F
     expect(names[names.indexOf("Service openings") - 1]).toBe(before);
   });
 
+test("two menus on one page ask about Service openings once between them, and a read that failed is asked again", async () => {
+  mockActor = actor("barn_manager");
+  let answer = () => Promise.reject(new Error("offline"));
+  answerOpenings(() => answer());
+  const first = draw();
+  await waitFor(() => expect(openingsAsked()).toBe(1));
+  await settled();
+  first.unmount();
+  answer = () => Promise.resolve({ data: { available: true } });
+  draw();
+  draw();
+  await waitFor(() => expect(hrefs(screen.getAllByRole("link", { hidden: true })).filter((to) => to === OPENINGS)).toHaveLength(2));
+  expect(openingsAsked()).toBe(2);
+});
+
 test.each(["groom", "horse_owner", "rider", "parent", "veterinarian"])(
   "with the switch on, %s is not offered Service openings, and it is not asked about", async (name) => {
     mockActor = actor(name);

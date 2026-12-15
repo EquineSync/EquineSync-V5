@@ -82,6 +82,15 @@ test("a person who owns no horse on the list sees no history, and the switch is 
   expect(screen.queryByText(/temporary requests?/i)).toBeNull();
 });
 
+test.each([["care", { care: true }], ["training", { purpose: "training" }], ["health", { purpose: "health" }], ["requests", { purpose: "requests" }]])(
+  "with the switch on, the %s page has no request history and does not ask about it", async (_page, props) => {
+    render(<MemoryRouter><OwnerHorses {...props} /></MemoryRouter>);
+    expect(await screen.findByRole("link", { name: "Synthetic Fern" })).toBeInTheDocument();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(switchRead).not.toHaveBeenCalled();
+    expect(screen.queryByRole("region", { name: "Temporary request history" })).toBeNull();
+  });
+
 test("choosing one owned horse reads it once and renders just its returned status and date ranges", async () => {
   render(page());
   const panel = await region();

@@ -57,7 +57,7 @@ test("the requester withdraws once and confirms the exact row on the selected ho
   fireEvent.click(button);
   fireEvent.click(button);
   expect(api.post.mock.calls).toEqual([[path + "/req-1/withdraw", null, expect.objectContaining({
-    _expectedUser: mine.requested_by, _expectedBarn: "b1", _expectedSessionVersion: sessionIdentity.version(),
+    _expectedUser: mine.requested_by, _expectedBarn: "b1", _expectedSessionVersion: sessionIdentity.version(), _retried: true,
   })]]);
   await act(async () => finish({ status: 200, data: withdrawn }));
   expect(await panel.findByText("Withdrawal confirmed in history.")).toBeInTheDocument();

@@ -61,7 +61,7 @@ test.each(["arrangement", "staff_review"])("one explicit %s submission confirms 
     kind: "service", requested, ...dates,
     ...(mode === "arrangement" ? { instructions: "Use the east aisle." } : {}),
     afterward: mode === "arrangement" ? { mode, arrangement: "Resume the usual schedule." } : { mode },
-  }, expect.objectContaining({ _expectedUser: "o1", _expectedBarn: "b1", _expectedSessionVersion: sessionIdentity.version() }));
+  }, expect.objectContaining({ _expectedUser: "o1", _expectedBarn: "b1", _expectedSessionVersion: sessionIdentity.version(), _retried: true }));
   await act(async () => acknowledge({ status: 201, data: receipt }));
   expect(await screen.findByText("Request confirmed in history.")).toBeInTheDocument();
   expect(screen.getByText("Pending")).toBeInTheDocument();
