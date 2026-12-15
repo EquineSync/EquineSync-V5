@@ -480,6 +480,14 @@ async def tell_signer(db, *, request: Dict[str, Any], number: int) -> bool:
     from core import in_app_notices
     now = _now()
     try:
+        # Read again: a withdrawal (or decision) landing after the save is not told (the lead's review of #2002). One
+        # landing after this read still opens a card that says nothing is waiting (OwnerDocuments).
+        record = await record_for(db, request) or {}
+        version = next((v for v in record.get("versions") or [] if v.get("number") == number), None)
+        if not version or version.get("status") != al.PROPOSED:
+            logger.info("agreement amendment: change %s of request %s is no longer proposed; its notice isn't written",
+                        number, request.get("id"))
+            return False
         from core.tenancy import find_barn_doc   # the barn's one record, also before its profile is migrated
         barn = await find_barn_doc(db, request["barn_id"], {"_id": 0, "name": 1}) or {}
         agreement = str(request.get("display_name") or "Your agreement")

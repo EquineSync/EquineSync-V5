@@ -1722,6 +1722,7 @@ def test_propose_refuses_a_change_whose_cover_would_overrun_the_page_limit(amend
         r = await propose(as_, db)
         assert r.status_code == 422 and r.json()["detail"]["code"] == "agreement_text_too_large", r.text
         assert await db["agreement_amendments"].count_documents({}) == 0
+    amend(scenario)
 
 
 # --- C3a: the void path, the lead's list carried from #1999 (7717773789) ---------------------------------------------
@@ -2310,3 +2311,29 @@ def test_a_run_cut_at_the_margin_is_wrapped_though_it_ends_on_the_page():
     pdf = envelopes.render_pdf(title="Boarding agreement", text=f"1. Rules: {run}\n2. Board is paid monthly.",
                                reference=REF, signers=SIGNERS)
     assert run in "".join("".join(_pages(pdf)).split())
+
+
+# --- C3: the lead's items carried from #2002 (7725388228) -----------------------------------------------------------
+
+def test_a_change_withdrawn_before_its_notice_is_written_is_never_told(amend, monkeypatch):
+    # A withdrawal lands between the proposal's save and its notice: the notice reads the change again, and a change no
+    # longer proposed isn't told.
+    from core import agreement_amendments as amendments
+    from core import audit
+
+    real = audit.record
+
+    async def withdrawn_after_the_audit(**kwargs):
+        await real(**kwargs)
+        if kwargs.get("action") == "agreement_amendment.proposed":
+            db_ = kwargs["_db"]
+            doc = await db_[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+            await amendments.withdraw(db_, request=doc, number=2)
+
+    async def scenario(db, as_):
+        monkeypatch.setattr(audit, "record", withdrawn_after_the_audit)
+        assert (await propose(as_, db)).status_code == 200
+        assert await db.notifications.count_documents({}) == 0
+        record = await db["agreement_amendments"].find_one({"subject_id": "req-1"}, {"_id": 0})
+        assert [v["status"] for v in record["versions"]] == ["accepted", "withdrawn"]
+    amend(scenario)

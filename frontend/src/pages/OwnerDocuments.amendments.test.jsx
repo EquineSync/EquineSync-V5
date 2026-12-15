@@ -182,3 +182,47 @@ test("a link's target never takes focus from where the person moved it, and is d
     window.history.pushState({}, "", "/");
   }
 });
+
+// #2002's carried items: a link to a card with nothing waiting says so; the same link opened twice works twice.
+test("a linked card whose change is no longer waiting says so in one line", async () => {
+  window.history.pushState({}, "", "/owner-documents?document=plain");
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    expect(within(card("plain")).getByText(
+      "No change is waiting for your decision on this agreement now. It may have been withdrawn or already decided.",
+    )).toBeInTheDocument();
+    expect(within(card("waiting")).queryByText(/No change is waiting/)).not.toBeInTheDocument();
+  } finally {
+    window.history.pushState({}, "", "/");
+  }
+});
+
+test("a linked card with a change waiting offers it, and says nothing more", async () => {
+  window.history.pushState({}, "", "/owner-documents?document=waiting");
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    expect(within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" })).toHaveFocus();
+    expect(screen.queryByText(/No change is waiting/)).not.toBeInTheDocument();
+  } finally {
+    window.history.pushState({}, "", "/");
+  }
+});
+
+test("an ordinary visit says nothing about changes on cards", async () => {
+  await act(async () => { render(<OwnerDocuments />); });
+  expect(screen.queryByText(/No change is waiting/)).not.toBeInTheDocument();
+});
+
+test("the same notice opened twice while My Documents shows brings its card back into view", async () => {
+  let go;
+  function Grab() { go = useNavigate(); return null; }
+  await act(async () => {
+    render(<MemoryRouter initialEntries={["/owner-documents"]}><Grab /><OwnerDocuments /></MemoryRouter>);
+  });
+  const reviewButton = () => within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" });
+  await act(async () => { go("/owner-documents?document=waiting"); });
+  expect(reviewButton()).toHaveFocus();
+  act(() => { reviewButton().blur(); });
+  await act(async () => { go("/owner-documents?document=waiting"); });
+  expect(reviewButton()).toHaveFocus();
+});

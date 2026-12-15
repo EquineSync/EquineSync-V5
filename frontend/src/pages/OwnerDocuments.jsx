@@ -30,11 +30,12 @@ const statusLabel = (status) => String(status || "pending").replace(/_/g, " ");
 // Inside the app's router: each new ?document= link (a notice opened while this page shows, NotificationsBell's
 // navigate) is passed on once.
 function LinkedDocumentWatcher({ onLink }) {
-  const { search } = useLocation();
+  // Keyed on the navigation too: the same notice opened again makes a new entry with the same search (CodeRabbit).
+  const { search, key } = useLocation();
   useEffect(() => {
     const id = new URLSearchParams(search).get("document");
     if (id) onLink(id);
-  }, [search, onLink]);
+  }, [search, key, onLink]);
   return null;
 }
 
@@ -46,6 +47,8 @@ export default function OwnerDocuments() {
   // focus is still on the page itself, the card comes into view and focus moves to its review, or to the card, once.
   const linked = useRef(new URLSearchParams(window.location.search).get("document"));
   const [linkTick, setLinkTick] = useState(0);
+  // The card a link last brought into view: with no change waiting, it says so (the change was withdrawn or decided).
+  const [linkedShown, setLinkedShown] = useState(null);
   const [liveSigningEnabled, setLiveSigningEnabled] = useState(false);
   // FF-30-R004 (COMMS_FEATURES=owner_document_contexts): the barns the list was read from, active first.
   const [barns, setBarns] = useState(null);
@@ -118,6 +121,7 @@ export default function OwnerDocuments() {
     const card = document.getElementById(`owner-document-${id}`);
     if (!card) return;   // not on screen yet: it stays the target
     linked.current = null;
+    setLinkedShown(id);
     // Only from the page itself: if the person has put focus somewhere meanwhile, nothing comes into view and the
     // target is dropped (the lead's review of #2002).
     const here = document.activeElement;
@@ -219,7 +223,7 @@ export default function OwnerDocuments() {
               </div>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 {docs.map((doc) => (
-                  <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts onChanged={() => load({ quiet: true })} />
+                  <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts onChanged={() => load({ quiet: true })} linked={linkedShown === doc.id} />
                 ))}
               </div>
             </section>
@@ -228,7 +232,7 @@ export default function OwnerDocuments() {
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5" data-testid="owner-documents-list">
           {documents.map((doc) => (
-            <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts={false} onChanged={() => load({ quiet: true })} />
+            <DocumentCard key={`${doc.kind}:${doc.id}`} doc={doc} liveSigningEnabled={liveSigningEnabled} contexts={false} onChanged={() => load({ quiet: true })} linked={linkedShown === doc.id} />
           ))}
         </div>
       )}
@@ -238,7 +242,7 @@ export default function OwnerDocuments() {
 
 // One document's card. With contexts on it also says why the barn asked, who asked, when it's due (not the expiry)
 // and when it was requested.
-function DocumentCard({ doc, liveSigningEnabled, contexts, onChanged }) {
+function DocumentCard({ doc, liveSigningEnabled, contexts, onChanged, linked }) {
   return (
     <Card hover={false} id={`owner-document-${doc.id}`} data-testid={`owner-document-card-${doc.id}`}>
       <div className="flex items-start justify-between gap-3 mb-4">
@@ -274,6 +278,12 @@ function DocumentCard({ doc, liveSigningEnabled, contexts, onChanged }) {
       {doc.acknowledgement && <AcknowledgementPane doc={doc} onDecided={onChanged} />}
       {/* FF-30-R009 PR B: a change proposed to an agreement this person signed, waiting for their decision. */}
       <AmendmentDecision doc={doc} onDecided={onChanged} />
+      {/* Reached by a notice's link (only the amendment notice writes one) with nothing waiting: it says so. */}
+      {linked && doc.kind === "document_request" && !doc.amendment_waiting && (
+        <p className="mt-3 text-[12.5px] text-equine-ink">
+          No change is waiting for your decision on this agreement now. It may have been withdrawn or already decided.
+        </p>
+      )}
       <SignedCopyStatus doc={doc} />
     </Card>
   );
