@@ -54,7 +54,7 @@ test("each request says where it stands, and the one that needs an answer comes 
   const list = await screen.findByTestId("provider-visit-requests");
   const open = routes.requests.items.filter((row) => row.status === "open").map((row) => `visit-request-${row.id}`);
   expect(within(list).getAllByRole("listitem").slice(0, 2).map((row) => row.getAttribute("data-testid")).sort()).toEqual([...open].sort());
-  const expected = { open: "Needs your answer", accepted: "Accepted", declined: "Declined", withdrawn: "Withdrawn by the client", expired: "Expired" };
+  const expected = { open: "Needs your answer", accepted: "Accepted", declined: "Declined", withdrawn: "No longer open", expired: "Expired" };
   for (const [status, label] of Object.entries(expected)) {
     expect(within(screen.getByTestId(`visit-request-${byStatus(status).id}`)).getByText(label)).toBeInTheDocument();
   }
@@ -68,14 +68,25 @@ test("each request says where it stands, and the one that needs an answer comes 
   expect(screen.getByTestId(`visit-request-${byStatus("declined").id}`)).toHaveTextContent("Your reason: I'm away that week.");
 });
 
-test("a guardian's request closed because they can no longer ask says so, and can't be answered", async () => {
-  const closed = { ...spring, id: "pvr_closed", status: "closed" };
-  serve({ "/service-provider/visit-requests": { items: [closed] } });
+test("a request that ended without an answer says it is no longer open, and can't be answered", async () => {
+  const ended = { ...spring, id: "pvr_ended", status: "withdrawn" };
+  serve({ "/service-provider/visit-requests": { items: [ended] } });
   show();
-  const row = await screen.findByTestId("visit-request-pvr_closed");
-  expect(row).toHaveTextContent("Closed: the person who asked can no longer make this request");
-  expect(screen.queryByTestId("visit-request-accept-pvr_closed")).toBeNull();
-  expect(screen.queryByTestId("visit-request-decline-pvr_closed")).toBeNull();
+  const row = await screen.findByTestId("visit-request-pvr_ended");
+  expect(row).toHaveTextContent("No longer open");
+  expect(screen.queryByTestId("visit-request-accept-pvr_ended")).toBeNull();
+  expect(screen.queryByTestId("visit-request-decline-pvr_ended")).toBeNull();
+});
+
+test("a request from someone whose account was deleted reads whole: no name of theirs, no note, nothing blank", async () => {
+  const cleared = { ...spring, id: "pvr_cleared", status: "withdrawn", requested_by_name: "Deleted User", note: null, source: null };
+  serve({ "/service-provider/visit-requests": { items: [cleared] } });
+  show();
+  const row = await screen.findByTestId("visit-request-pvr_cleared");
+  expect(row).toHaveTextContent("From Deleted User");
+  expect(row).toHaveTextContent("No longer open");
+  expect(row).not.toHaveTextContent(/undefined|null/);
+  expect(screen.queryByTestId("visit-request-accept-pvr_cleared")).toBeNull();
 });
 
 test("only an open request can be answered", async () => {

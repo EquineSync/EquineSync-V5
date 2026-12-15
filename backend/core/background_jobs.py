@@ -164,7 +164,8 @@ JOBS: Tuple[JobSpec, ...] = (
             "Finishes removing a deleted account's tack list, recurring orders and saved report settings, and "
             "revoking its Gmail connection, when the deletion's own step failed (FF-43-R002: the deletion preview "
             "promises it). It also closes a deleted provider's licence checks the deletion could not (board #1708), "
-            "and clears a deleted person from an interest in a barn's opening linked to them meanwhile.",
+            "and clears a deleted person from an interest in a barn's opening linked to them meanwhile and from the "
+            "requests they made to a provider or a barn, withdrawing one still waiting.",
             "Identity owner", (DATA_DELETE, DATA_WRITE, PROVIDER_CALL), "hourly after an 11 min warm-up"),
     JobSpec("provider_credential_queue_notices", "_provider_credential_queue_notice_loop",
             "DISABLE_PROVIDER_CREDENTIAL_QUEUE_NOTICES", True,

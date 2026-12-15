@@ -29,9 +29,8 @@ const REQUEST_STATUS = {
   open: ["warning", "Needs your answer"],
   accepted: ["success", "Accepted"],
   declined: ["neutral", "Declined"],
-  withdrawn: ["neutral", "Withdrawn by the client"],
+  withdrawn: ["neutral", "No longer open"],   // any request that ended without an answer
   expired: ["neutral", "Expired"],
-  closed: ["neutral", "Closed: the person who asked can no longer make this request"],
 };
 const PLAN_ONLY = "Planning visits is part of the Provider plan.";
 const NOT_YET = "Planning visits isn't available yet.";
