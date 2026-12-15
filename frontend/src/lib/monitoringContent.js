@@ -32,7 +32,7 @@ const CONTEXTS = {
 };
 const TRACE_FIELDS = ["trace_id", "span_id", "parent_span_id", "op", "origin"];
 const SPAN_FIELDS = [
-  ...TRACE_FIELDS, "start_timestamp", "timestamp", "exclusive_time", "measurements", "is_segment", "segment_id",
+  ...TRACE_FIELDS, "start_timestamp", "timestamp", "exclusive_time", "is_segment", "segment_id",
 ];
 const FRAME_FIELDS = ["function", "lineno", "colno", "in_app"];
 const CRUMB_FIELDS = ["type", "category", "level", "timestamp", "event_id"];
@@ -166,7 +166,7 @@ const userAgent = (headers) => (typeof headers?.["User-Agent"] === "string" ? { 
 /** An error or a page's timing report, changed in place: what failed and where, and nothing a person wrote. */
 export const cleanEvent = (event) => {
   for (const key of Object.keys(event)) if (!EVENT_FIELDS.has(key)) delete event[key];
-  if ("message" in event && !FIXED_MESSAGES.has(event.message)) event.message = FILTERED;
+  if (event.message && !FIXED_MESSAGES.has(event.message)) event.message = FILTERED;
   if (event.exception) event.exception = { values: list(event.exception.values).map(cleanException) };
   if (event.breadcrumbs) event.breadcrumbs = list(event.breadcrumbs).map(cleanBreadcrumb);
   if (event.spans) event.spans = list(event.spans).map(cleanSpan);

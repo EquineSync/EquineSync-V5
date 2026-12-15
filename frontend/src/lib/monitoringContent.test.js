@@ -71,6 +71,11 @@ test.each([["TypeError", "TypeError"], ["React ErrorBoundary TypeError", "React 
   expect(cleanEvent({ exception: { values: [{ type }] } }).exception.values[0].type).toBe(expected);
 });
 
+test("an error with no message of its own is not given one", () => {
+  expect(cleanEvent({ message: undefined, exception: { values: [{ type: "TypeError", value: "Bella is lame" }] } }))
+    .toEqual({ exception: { values: [{ type: "TypeError" }] }, contexts: {}, tags: {} });
+});
+
 test("a request keeps its address and browser, and loses its referrer, cookies, body and query", () => {
   expect(cleanEvent({ request: { url: "https://www.equine-sync.com/lessons?q=Bella", query_string: "q=Bella", cookies: "a=b", data: "Bella",
     headers: { "User-Agent": "Browser/1", Referer: "https://www.equine-sync.com/reset-password?token=abc" } } }).request)
