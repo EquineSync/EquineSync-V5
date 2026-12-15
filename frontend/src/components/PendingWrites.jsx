@@ -18,10 +18,12 @@ const recordedAt = (x) => {
 const locked = (x) => Boolean(x.protectedBody && !x.body);
 const isTurnout = (x) => Boolean(x.body?.turnout_source_version || x.meta?.turnout);
 
-// Why a locked outcome has not gone, in what is known: nothing was sent while it
-// was locked, but an earlier attempt whose reply was lost may have been saved.
+// Why a locked outcome has not gone, in what is known: nothing is sent while it
+// is locked, but an earlier attempt whose reply was lost may have been saved. So a
+// waiting row says only that it cannot go for now, never that it was not sent.
 const keyText = (x) => {
-  if (x.keyWait) return "its key could not be fetched yet, so it has not been sent. It will be tried again";
+  if (x.keyWait) return `its key could not be fetched yet, so it cannot be sent for now. It will be tried again${
+    x.keyOverdue ? ". If you dismiss it, it will not be sent" : ""}`;
   const why = x.keyStatus === 403 ? "your current access no longer lets this device open it"
     : x.keyStatus === 404 ? "the task or its saved key no longer exists, so this device cannot open it"
     : x.keyStatus ? `the server would not release its key (HTTP ${x.keyStatus}), so this device cannot open it`
@@ -92,7 +94,7 @@ export function PendingWriteList({ items, testid }) {
           </span>
           {x.state === "failed" && (
             <span className="flex gap-2 shrink-0">
-              {x.tooOld && <button type="button" onClick={() => confirmAgedCompletion(x.id)} className="underline underline-offset-2">Confirm and send</button>}
+              {x.tooOld && !x.keyRefused && <button type="button" onClick={() => confirmAgedCompletion(x.id)} className="underline underline-offset-2">Confirm and send</button>}
               {isRetryEligible(x) && <button type="button" onClick={() => retryItem(x.id)} className="underline underline-offset-2">Retry</button>}
               <button type="button" onClick={() => dismiss(x.id)} className="underline underline-offset-2">Dismiss</button>
             </span>
@@ -100,6 +102,9 @@ export function PendingWriteList({ items, testid }) {
           {x.state === "held" && !locked(x) && isTurnout(x) && <button type="button" onClick={() => reconcileTurnout(x.id)} className="underline underline-offset-2 shrink-0">Check saved outcome</button>}
           {x.state === "held" && !locked(x) && !isTurnout(x) && (
             <button type="button" onClick={() => dismiss(x.id)} className="underline underline-offset-2 shrink-0">OK</button>
+          )}
+          {x.keyWait && x.keyOverdue && x.state !== "failed" && x.state !== "synced" && (
+            <button type="button" onClick={() => dismiss(x.id)} className="underline underline-offset-2 shrink-0">Dismiss</button>
           )}
           {x.state === "held" && locked(x) && x.keyRefused && (
             <span className="flex gap-2 shrink-0">

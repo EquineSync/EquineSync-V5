@@ -23,7 +23,7 @@ import json
 import pytest
 from fastapi import HTTPException
 
-from core import input_recovery
+from core import input_recovery, runtime_state
 from core.config import recovery_mail_paired
 from core.recovery_disposition import POLICY_ID, TEST_POLICY_ID
 from routes.system import build_router, dependencies_snapshot
@@ -46,6 +46,25 @@ VALID = {
 class _ReachableDB:
     async def command(self, *args, **kwargs):
         return {"ok": 1}
+
+
+@pytest.fixture(autouse=True)
+def a_process_with_no_recorded_startup_failure():
+    """Readiness also answers 503 when a startup index block recorded a failure, and that record is process-wide:
+    the session's real app boot writes it (every block fails when no MongoDB is reachable), and so can another
+    test. These tests are about the recovery settings, so each starts from a process that recorded nothing, and
+    what was there is put back afterwards."""
+    saved = dict(runtime_state._index_blocks)
+    saved_started = (runtime_state._started_at_iso, runtime_state._started_monotonic)
+    saved_failures = dict(runtime_state._job_failures)
+    runtime_state.reset_for_tests()
+    try:
+        yield
+    finally:
+        runtime_state._index_blocks.update(saved)
+        runtime_state._started_at_iso, runtime_state._started_monotonic = saved_started
+        runtime_state._job_failures.clear()
+        runtime_state._job_failures.update(saved_failures)
 
 
 def _answer(path="/health/ready"):

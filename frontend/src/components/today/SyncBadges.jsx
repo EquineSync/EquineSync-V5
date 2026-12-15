@@ -34,7 +34,8 @@ export const SyncHeaderBadge = () => {
   const pending = q.filter((x) => x.state === "queued" || x.state === "syncing").length;
   const failed  = q.filter((x) => x.state === "failed").length;
   const held    = q.filter((x) => x.state === "held").length;
-  const retryable = q.filter((x) => x.state === "failed" && isRetryEligible(x)).length;
+  // "Retry now" also asks at once for the key of an outcome that is waiting for one: its row has no action of its own.
+  const retryable = q.filter((x) => (x.state === "failed" || x.keyWait) && isRetryEligible(x)).length;
   const hasTaskReceipt = q.some((item) => item.kind === "task_complete" && item.state === "synced");
   const visible = pending > 0 || failed > 0 || held > 0 || hasTaskReceipt;
 

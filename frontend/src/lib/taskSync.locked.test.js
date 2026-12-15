@@ -7,7 +7,7 @@ import {TextEncoder, TextDecoder} from "util";
 import {api} from "./api";
 import * as queue from "./writeQueue";
 import {enqueueComplete, getPendingForTask} from "./taskSync";
-import {UNSAVED_TASK} from "./taskCompletionProtection";
+import {UNSAVED_TASK, __setKeyRequestLimitForTests} from "./taskCompletionProtection";
 jest.mock("./api", () => ({api: {post: jest.fn()}}));
 Object.defineProperty(globalThis, "crypto", {value: webcrypto, configurable: true});
 globalThis.TextEncoder = TextEncoder;
@@ -38,6 +38,8 @@ const reopen = () => { queue.setWriteQueueContext(null); queue.setWriteQueueCont
 let keyFailure;
 let offline;
 let sent;
+let stalled;        // tasks whose key request is never answered: the connection is up but passes nothing
+let wrongBinding;   // what a key answer says differently from what was asked
 
 beforeEach(() => {
   localStorage.clear();
@@ -45,11 +47,14 @@ beforeEach(() => {
   keyFailure = null;
   offline = true;
   sent = [];
+  stalled = new Set();
+  wrongBinding = {};
   api.post.mockReset().mockImplementation(async (path, body, config) => {
     if (path === "/recovery-drafts/open") {
+      if (stalled.has(body.subject_id)) return new Promise(() => {});
       if (keyFailure) throw keyFailure();
       const binding = {...body, user_id: config._expectedUser, barn_id: config._expectedBarn,
-        subject_id: task, draft_id: "fixture-draft", record_id: null, schema_version: 1};
+        draft_id: body.draft_id || "fixture-draft", record_id: null, schema_version: 1, ...wrongBinding};
       return {data: {draft_id: binding.draft_id, binding, key_b64: Buffer.alloc(32, 47).toString("base64")}};
     }
     sent.push({path, body: JSON.parse(JSON.stringify(body))});
@@ -61,7 +66,10 @@ beforeEach(() => {
   });
   queue.setWriteQueueContext(user);
 });
-afterEach(() => { queue.setWriteQueueContext(null); jest.restoreAllMocks(); });
+afterEach(() => { queue.setWriteQueueContext(null); jest.restoreAllMocks(); jest.useRealTimers(); __setKeyRequestLimitForTests(); });
+const storedCommandKey = () => Object.keys(localStorage).find(name => name.startsWith(queue.__queueStorageKeyForTests())
+  && JSON.parse(localStorage.getItem(name)).type === "command");
+const CYCLE = queue.RETRY_DELAYS.reduce((sum, delay) => sum + delay, 0);
 
 // One outcome recorded with no connection, then the app reopened: stored, unsent and locked.
 // `due` puts its next attempt at once; without it the item still waits out its first retry delay.
@@ -309,6 +317,23 @@ test("a held turnout outcome that cannot be opened says why and can be dismissed
   expect(sent).toHaveLength(1);
 });
 
+test("a held turnout outcome whose key arrives after a reload is shown again as readable, with nothing sent", async () => {
+  await enqueueComplete(task, {...options, turnout: true});
+  await tick();
+  expect(queue.load()[0]).toMatchObject({id, state: "held"});
+  reopen();
+  // What a screen holds: the latest list the queue gave it.
+  let shown;
+  const stop = queue.subscribe(items => { shown = items; });
+  expect(shown[0]).toMatchObject({id, state: "held"});
+  expect(shown[0].body).toBeUndefined();
+  await tick();
+  await eventually(() => expect(shown[0]).toMatchObject({id, state: "held", body: {client_completion_id: id}, meta: {turnout: true}}));
+  stop();
+  expect(shown[0].keyWait || shown[0].keyRefused).toBeFalsy();
+  expect(sent).toHaveLength(1);
+});
+
 test("an outcome queued by the build before this one waits with its reason, then reads as not sent once its key is refused", async () => {
   const prefix = queue.__queueStorageKeyForTests();
   const item = {id, kind: "task_complete", method: "post", path: ROUTE,
@@ -396,6 +421,280 @@ test("an edited status record cannot redirect an outcome, change how it is sent 
   expect(sent).toEqual([original, original]);
   expect(original).toMatchObject({path: ROUTE, body: {client_completion_id: id, notes: options.notes}});
   expect(queue.load()[0]).toMatchObject({id, state: "synced"});
+});
+
+test("an edited command record that carries its own route and content is still read from its ciphertext", async () => {
+  const original = await storedAndLocked();
+  const key = storedCommandKey();
+  const record = JSON.parse(localStorage.getItem(key));
+  Object.assign(record.item, {method: "post", path: "/tasks/another-task/complete", body: {client_completion_id: id, notes: "replaced"}});
+  localStorage.setItem(key, JSON.stringify(record));
+  keyFailure = () => new Error("fixture no connection");
+  offline = false;
+  await tick();
+  // Without the key nothing goes, and the row is a locked one: the plain fields in the record count for nothing.
+  expect(sent).toEqual([original]);
+  expect(queue.load()[0]).toMatchObject({id, state: "queued", keyWait: true});
+  expect(queue.load()[0].body).toBeUndefined();
+  expect(queue.load()[0].path).toBeUndefined();
+  keyFailure = null;
+  queue.retryFailed();
+  await eventually(() => {
+    expect(sent).toEqual([original, original]);
+    expect(queue.load()[0]).toMatchObject({id, state: "synced"});
+  });
+});
+
+test("an edited status record cannot confirm an aged outcome", async () => {
+  await enqueueComplete(task, options);
+  await tick();
+  const original = sent[0];
+  const stored = queue.load()[0];
+  jest.spyOn(Date, "now").mockReturnValue(Date.parse(stored.enqueuedAt) + 14 * DAY + 1);
+  editStatus({state: "queued", attempts: stored.attempts, nextAttemptAt: 0, confirmedAttempt: stored.attempts + 1});
+  offline = false;
+  await tick();
+  expect(sent).toEqual([original]);
+  expect(queue.load()[0]).toMatchObject({id, state: "failed", tooOld: true});
+  // The person's own confirmation is what sends it, and it leaves nothing in storage that says so.
+  expect(queue.confirmAgedCompletion(id)).toBe(true);
+  await tick();
+  expect(sent).toEqual([original, original]);
+});
+
+test("a confirmation is kept in memory only: after a reload the aged outcome waits for the person again", async () => {
+  await enqueueComplete(task, options);
+  await tick();
+  jest.spyOn(Date, "now").mockReturnValue(Date.parse(queue.load()[0].enqueuedAt) + 14 * DAY + 1);
+  keyFailure = () => new Error("fixture no connection");
+  reopen();
+  await tick();
+  expect(queue.confirmAgedCompletion(id)).toBe(true);
+  await tick();
+  expect(JSON.stringify(localStorage)).not.toMatch(/(?<!un)confirmedAttempt/);   // "unconfirmedAttempt" is another field
+  reopen();
+  keyFailure = null;
+  offline = false;
+  await tick();
+  await eventually(() => expect(queue.load()[0].body).toBeDefined());
+  expect(queue.load()[0]).toMatchObject({id, state: "failed", tooOld: true});
+  expect(sent).toHaveLength(1);
+});
+
+test("an aged outcome whose key the server refused cannot be confirmed, and its key is not asked for again", async () => {
+  await storedAndLocked();
+  jest.spyOn(Date, "now").mockReturnValue(Date.parse(queue.load()[0].enqueuedAt) + 14 * DAY + 1);
+  keyFailure = () => refusal(403);
+  await tick();
+  expect(queue.load()[0]).toMatchObject({id, state: "failed", tooOld: true, keyRefused: true, keyStatus: 403});
+  const before = keyRequests();
+  expect(queue.confirmAgedCompletion(id)).toBe(false);
+  await tick();
+  expect(keyRequests()).toBe(before);
+  expect(queue.load()[0]).toMatchObject({id, state: "failed", tooOld: true, keyRefused: true, keyStatus: 403});
+  expect(sent).toHaveLength(1);
+  queue.dismiss(id);
+  expect(queue.load()).toEqual([]);
+  expect(getPendingForTask(task)).toEqual([]);
+});
+
+// No build stores a command like this one. It stands for an outcome kept by an earlier build
+// that this build's own check of the record turns down, before any key is asked for.
+test("an outcome queued by an earlier build that fails this build's check reads as unreadable and can be dismissed", async () => {
+  const item = {id, kind: "task_complete", method: "post", path: "/tasks/fixture-task/skip",
+    body: {client_completion_id: id, notes: "previously retained"}, meta: {task_id: task},
+    attempts: 0, state: "queued", nextAttemptAt: 0, enqueuedAt: new Date().toISOString()};
+  localStorage.setItem(queue.__queueStorageKeyForTests() + "legacy", JSON.stringify({id, type: "command", item, order: 1, eventId: "legacy"}));
+  offline = false;
+  await tick();
+  expect(queue.load()[0]).toMatchObject({id, state: "failed", keyRefused: true, keyStatus: null});
+  expect(keyRequests()).toBe(0);
+  expect(sent).toEqual([]);
+  expect(getPendingForTask(task)).toHaveLength(1);
+  queue.dismiss(id);
+  expect(queue.load()).toEqual([]);
+  expect(getPendingForTask(task)).toEqual([]);
+});
+
+test("an outcome that has waited more than a full retry cycle for its key can be dismissed, and then no longer blocks the task", async () => {
+  await storedAndLocked();
+  keyFailure = () => refusal(503);
+  const start = Date.now();
+  const clock = jest.spyOn(Date, "now").mockReturnValue(start);
+  await tick();
+  expect(queue.load()[0]).toMatchObject({id, state: "queued", keyWait: true, keyStatus: 503});
+  expect(queue.load()[0].keyOverdue).toBeFalsy();
+  clock.mockReturnValue(start + CYCLE);
+  await tick();
+  expect(queue.load()[0]).toMatchObject({id, state: "queued", keyWait: true});
+  expect(queue.load()[0].keyOverdue).toBeFalsy();
+  clock.mockReturnValue(start + CYCLE + 1);
+  expect(queue.load()[0]).toMatchObject({id, state: "queued", keyWait: true, keyOverdue: true});
+  // A retry asked for by the person does not start the wait again.
+  queue.retryFailed();
+  await tick();
+  expect(queue.load()[0]).toMatchObject({id, state: "queued", keyWait: true, keyOverdue: true});
+  expect(JSON.stringify(localStorage)).not.toMatch(/keyOverdue/);
+  expect(getPendingForTask(task)).toHaveLength(1);
+  queue.dismiss(id);
+  expect(queue.load()).toEqual([]);
+  expect(getPendingForTask(task)).toEqual([]);
+  await tick();
+  expect(sent).toHaveLength(1);
+});
+
+test("a key request that is never answered is given up after ten seconds, with the usual 'not saved'", async () => {
+  jest.useFakeTimers();
+  const turns = async () => { for (let turn = 0; turn < 50; turn++) await Promise.resolve(); };
+  stalled.add(task);
+  let answer;
+  enqueueComplete(task, options).catch(error => { answer = error.message; });
+  await turns();
+  jest.advanceTimersByTime(9999);
+  await turns();
+  expect(answer).toBeUndefined();
+  jest.advanceTimersByTime(1);
+  await turns();
+  expect(answer).toBe(UNSAVED_TASK);
+  expect(queue.load()).toEqual([]);
+});
+
+test("an answer that arrives after its request was given up is dropped, and the key in it is not kept", async () => {
+  __setKeyRequestLimitForTests(25);
+  let arrive;
+  const late = {data: {draft_id: "fixture-draft", key_b64: Buffer.alloc(32, 47).toString("base64")}};
+  api.post.mockImplementation((path, body, config) => new Promise(resolve => {
+    arrive = () => resolve({...late, data: Object.assign(late.data, {binding: {...body, user_id: config._expectedUser,
+      barn_id: config._expectedBarn, draft_id: "fixture-draft", record_id: null, schema_version: 1}})});
+  }));
+  await expect(enqueueComplete(task, options)).rejects.toThrow(UNSAVED_TASK);
+  // The request itself was told to stop, so the browser drops the connection.
+  expect(api.post.mock.calls[0][2].signal.aborted).toBe(true);
+  arrive();
+  await flush();
+  expect(late.data.key_b64).toBeUndefined();
+  expect(queue.load()).toEqual([]);
+  expect(Object.keys(localStorage)).toEqual([]);
+});
+
+test("after a key request that is never answered, a later save for a task whose key is in memory still stores", async () => {
+  __setKeyRequestLimitForTests(25);
+  const ready = "fixture-ready-task";
+  await queue.prepareTaskCompletions([{id: ready}]);
+  stalled.add(task);
+  const first = enqueueComplete(task, options);
+  const second = enqueueComplete(ready, {client_completion_id: "fixture-ready-completion", notes: "fictional-second-note"});
+  await expect(first).rejects.toThrow(UNSAVED_TASK);
+  await expect(second).resolves.toBe("fixture-ready-completion");
+  expect(queue.load().map(item => item.id)).toEqual(["fixture-ready-completion"]);
+  // The stalled request left nothing behind: the next save asks afresh and stores.
+  stalled.clear();
+  await expect(enqueueComplete(task, options)).resolves.toBe(id);
+  expect(queue.load().map(item => item.id).sort()).toEqual([id, "fixture-ready-completion"].sort());
+});
+
+test("a key request that is never answered for a stored outcome does not hold the other writes in the queue", async () => {
+  __setKeyRequestLimitForTests(25);
+  await storedAndLocked();
+  const stored = JSON.stringify(localStorage);
+  stalled.add(task);
+  offline = false;
+  await tick();
+  await eventually(() => expect(queue.load()[0]).toMatchObject({id, state: "queued", keyWait: true, keyStatus: null}));
+  expect(JSON.stringify(localStorage)).toBe(stored);
+  queue.enqueue("incident", {path: "/incidents", body: {client_write_id: "fixture-incident", summary: "fictional"}});
+  await eventually(() => expect(sent.map(row => row.path)).toEqual([ROUTE, "/incidents"]));
+  expect(queue.load().find(item => item.id === id)).toMatchObject({state: "queued", keyWait: true});
+});
+
+test("a refresh does not ask again for a listed task's key that got no usable answer, until its retry is due", async () => {
+  keyFailure = () => refusal(503);
+  const start = Date.now();
+  const clock = jest.spyOn(Date, "now").mockReturnValue(start);
+  await queue.prepareTaskCompletions([{id: task}]);
+  expect(keyRequests()).toBe(1);
+  await queue.prepareTaskCompletions([{id: task}]);
+  expect(keyRequests()).toBe(1);
+  clock.mockReturnValue(start + queue.RETRY_DELAYS[0]);
+  await queue.prepareTaskCompletions([{id: task}]);
+  expect(keyRequests()).toBe(2);
+  clock.mockReturnValue(start + queue.RETRY_DELAYS[0] + queue.RETRY_DELAYS[1] - 1);
+  await queue.prepareTaskCompletions([{id: task}]);
+  expect(keyRequests()).toBe(2);
+  keyFailure = null;
+  clock.mockReturnValue(start + queue.RETRY_DELAYS[0] + queue.RETRY_DELAYS[1]);
+  await queue.prepareTaskCompletions([{id: task}]);
+  expect(keyRequests()).toBe(3);
+  // The key is in memory now: recording the outcome asks for nothing.
+  await enqueueComplete(task, options);
+  expect(keyRequests()).toBe(3);
+});
+
+test.each([[403], [404], [409], [422]])("a listed task's key that the server refused with %s is never prefetched again, and a save still asks", async status => {
+  keyFailure = () => refusal(status);
+  const start = Date.now();
+  const clock = jest.spyOn(Date, "now").mockReturnValue(start);
+  await queue.prepareTaskCompletions([{id: task}]);
+  clock.mockReturnValue(start + CYCLE + 1);
+  await queue.prepareTaskCompletions([{id: task}]);
+  window.dispatchEvent(new Event("online"));
+  await queue.prepareTaskCompletions([{id: task}]);
+  expect(keyRequests()).toBe(1);
+  await expect(enqueueComplete(task, options)).rejects.toThrow(UNSAVED_TASK);
+  expect(keyRequests()).toBe(2);
+});
+
+test("an ended session is not a refusal: the listed task's key is prefetched again when its retry is due", async () => {
+  keyFailure = () => refusal(401);
+  const start = Date.now();
+  const clock = jest.spyOn(Date, "now").mockReturnValue(start);
+  await queue.prepareTaskCompletions([{id: task}]);
+  await queue.prepareTaskCompletions([{id: task}]);
+  expect(keyRequests()).toBe(1);
+  clock.mockReturnValue(start + queue.RETRY_DELAYS[0]);
+  await queue.prepareTaskCompletions([{id: task}]);
+  expect(keyRequests()).toBe(2);
+});
+
+test("when the connection returns, a listed task's key that got no answer is asked for at the next refresh", async () => {
+  keyFailure = () => new Error("fixture no connection");
+  jest.spyOn(Date, "now").mockReturnValue(Date.now());
+  await queue.prepareTaskCompletions([{id: task}]);
+  await queue.prepareTaskCompletions([{id: task}]);
+  expect(keyRequests()).toBe(1);
+  keyFailure = null;
+  window.dispatchEvent(new Event("online"));
+  await queue.prepareTaskCompletions([{id: task}]);
+  expect(keyRequests()).toBe(2);
+});
+
+test.each([
+  ["another person", {user_id: "another-user"}],
+  ["another barn", {barn_id: "another-barn"}],
+  ["another task", {subject_id: "another-task"}],
+  ["another kind of draft", {adapter: "another-adapter"}],
+  ["another source version", {source_version: "another-version"}],
+  ["a saved record", {record_id: "another-record"}],
+  ["another schema", {schema_version: 2}],
+])("a key answered for %s is refused: nothing is stored or sent", async (_whose, wrong) => {
+  wrongBinding = wrong;
+  offline = false;
+  await expect(enqueueComplete(task, options)).rejects.toThrow(UNSAVED_TASK);
+  await tick();
+  expect(queue.load()).toEqual([]);
+  expect(Object.keys(localStorage)).toEqual([]);
+  expect(sent).toEqual([]);
+});
+
+test("a stored outcome is not opened with a key answered for another draft", async () => {
+  await storedAndLocked();
+  wrongBinding = {draft_id: "another-draft"};
+  offline = false;
+  await tick();
+  await tick();
+  expect(queue.load()[0]).toMatchObject({id, state: "queued", keyWait: true});
+  expect(queue.load()[0].body).toBeUndefined();
+  expect(sent).toHaveLength(1);
 });
 
 test.each([

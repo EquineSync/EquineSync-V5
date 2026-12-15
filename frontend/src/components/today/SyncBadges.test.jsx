@@ -33,6 +33,26 @@ test("an ended session offers Retry now", () => {
   fireEvent.click(screen.getByTestId("sync-retry-now")); expect(retryFailed).toHaveBeenCalledTimes(1);
 });
 
+// A stored task outcome after a reload: encrypted, and waiting for its key (`keyWait`) or refused it (`keyRefused`).
+const lockedTask = (extra) => ({ id: "t", kind: "task_complete", state: "queued", meta: { task_id: "task-1" },
+  protectedBody: { draft_id: "draft-1", revision: 1, nonce_b64: "bm9uY2U=", ciphertext_b64: "Y2lwaGVy" }, enqueuedAt: "2026-12-01T09:30:00Z", ...extra });
+test("an outcome waiting for its key offers Retry now, the only way to ask for the key before its next try", () => {
+  feed([lockedTask({ keyWait: true, keyStatus: 503 })]);
+  render(<SyncHeaderBadge />);
+  expect(screen.getByTestId("sync-header-toggle")).toHaveTextContent("Waiting to sync 1");
+  fireEvent.click(screen.getByTestId("sync-retry-now")); expect(retryFailed).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+  ["an outcome waiting for a connection", lockedTask({ body: { client_completion_id: "t" } })],
+  ["a held outcome waiting for its key", lockedTask({ state: "held", keyWait: true, keyStatus: null })],
+  ["an aged outcome waiting for its key", lockedTask({ state: "failed", tooOld: true, keyWait: true, keyStatus: null })],
+])("%s does not offer Retry now", (_what, item) => {
+  feed([item]);
+  render(<SyncHeaderBadge />);
+  expect(screen.queryByTestId("sync-retry-now")).not.toBeInTheDocument();
+});
+
 test("a saved item never holds the badge up or adds to its count", () => {
   const saved = { id: "ok", kind: "incident", state: "synced", syncedAt: new Date().toISOString(), body: {}, meta: {} };
   feed([saved]);

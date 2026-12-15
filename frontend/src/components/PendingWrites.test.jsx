@@ -120,10 +120,12 @@ test("a refused key after a lost reply never claims the outcome was not sent", (
   expect(screen.getByText(/your current access no longer lets this device open it\. An earlier attempt may already have been saved/)).toBeInTheDocument();
   expect(screen.queryByText(/It was not sent/)).not.toBeInTheDocument();
 });
-test("an outcome waiting for its key says why it has not gone, with no action to press", () => {
-  subscribe.mockImplementation(fn => { fn([lockedRow({ keyWait: true, keyStatus: 503 })]); return () => {}; }); render(<PendingWrites />);
+test.each([[false], [true]])("an outcome waiting for its key says why it cannot go yet, with no action to press (earlier attempt unanswered: %s)", (unanswered) => {
+  subscribe.mockImplementation(fn => { fn([lockedRow({ keyWait: true, keyStatus: 503, ...(unanswered ? { unconfirmedAttempt: true } : {}) })]); return () => {}; }); render(<PendingWrites />);
   expect(screen.getByText("Waiting to sync")).toBeInTheDocument();
-  expect(screen.getByText(/its key could not be fetched yet, so it has not been sent\. It will be tried again/)).toBeInTheDocument();
+  expect(screen.getByText(/its key could not be fetched yet, so it cannot be sent for now\. It will be tried again/)).toBeInTheDocument();
+  // An earlier attempt whose reply was lost may have been saved, so the row never says the outcome was not sent.
+  expect(screen.queryByText(/not been sent|was not sent/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
 test("an aged outcome that cannot be opened keeps Confirm and Dismiss, with the reason", () => {
@@ -132,6 +134,20 @@ test("an aged outcome that cannot be opened keeps Confirm and Dismiss, with the 
   expect(screen.getByText(/its key could not be fetched yet/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Confirm and send" })); expect(confirmAgedCompletion).toHaveBeenCalledWith("saved-command");
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" })); expect(dismiss).toHaveBeenCalledWith("saved-command");
+});
+test("an aged outcome whose key the server refused offers Dismiss only", () => {
+  subscribe.mockImplementation(fn => { fn([lockedRow({ state: "failed", tooOld: true, keyRefused: true, keyStatus: 403 })]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText("Needs attention: too old to send")).toBeInTheDocument();
+  expect(screen.getByText(/your current access no longer lets this device open it/)).toBeInTheDocument();
+  expect(screen.getAllByRole("button").map(button => button.textContent)).toEqual(["Dismiss"]);
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" })); expect(dismiss).toHaveBeenCalledWith("saved-command");
+});
+test.each([["queued", "Waiting to sync"], ["held", "Needs review"]])("a %s outcome that has waited a full retry cycle for its key can be dismissed, with a plain warning", (state, label) => {
+  subscribe.mockImplementation(fn => { fn([lockedRow({ state, keyWait: true, keyStatus: 503, keyOverdue: true })]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText(label)).toBeInTheDocument();
+  expect(screen.getByText(/its key could not be fetched yet, so it cannot be sent for now\. It will be tried again\. If you dismiss it, it will not be sent/)).toBeInTheDocument();
+  expect(screen.getAllByRole("button").map(button => button.textContent)).toEqual(["Dismiss"]);
   fireEvent.click(screen.getByRole("button", { name: "Dismiss" })); expect(dismiss).toHaveBeenCalledWith("saved-command");
 });
 test("a held outcome that cannot be opened is not described as a matching record and cannot be acknowledged away", () => {

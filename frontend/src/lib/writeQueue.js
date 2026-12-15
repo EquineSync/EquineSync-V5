@@ -32,8 +32,11 @@
  * (`locks`), never in storage: a key request the server refuses (a final 4xx),
  * or a stored copy the key cannot read, shows the item as failed with its
  * reason, a Retry and a Dismiss, and is not asked again unless the person
- * retries. No answer, 401, 408, 429 or a 5xx leaves it waiting with its
- * reason, asked again on the retry ladder. Nothing is sent while locked.
+ * retries. No answer (a key request is given up after ten seconds), 401, 408,
+ * 429 or a 5xx leaves it waiting with its reason, asked again on the retry
+ * ladder; once it has waited longer than the whole ladder the person may
+ * dismiss it. Nothing is sent while locked. That the person confirmed an aged
+ * outcome is kept in memory too, so nothing in storage can stand in for it.
  */
 import { api } from "./api";
 import { registerRecoveryLifecycle } from "./recoveryLifecycle";
@@ -44,6 +47,7 @@ const MAX_TASK_AGE = 14 * 24 * 60 * 60 * 1000;
 export const QUEUE_KEY = "equine_write_queue_v1";
 
 export const RETRY_DELAYS = [1000, 5000, 15000, 60000, 5 * 60000, 30 * 60000];
+const RETRY_CYCLE = RETRY_DELAYS.reduce((sum, delay) => sum + delay, 0);
 export const SYNCED_TTL_MS = 60_000;
 export const WRITE_KINDS = Object.freeze([
   "task_complete", "task_skip", "task_bulk_complete", "daily_check", "daily_check_amend", "incident", "medication_log",
@@ -54,7 +58,10 @@ let storage = () => (typeof window !== "undefined" ? window.localStorage : null)
 let currentContext = null;
 // One person in one barn: their keys and decrypted outcomes (memory only), and
 // per item id why a stored outcome is still locked on this device.
-const openContext = (userId, barnId) => ({userId, barnId, protection: new TaskCompletionProtection(userId, barnId), locks: new Map()});
+// `waits` is when each first failed to open, `confirmed` which attempt of an aged outcome the person
+// approved, and `prefetch` what the key request for a listed task last answered. None of it is stored.
+const openContext = (userId, barnId) => ({userId, barnId, protection: new TaskCompletionProtection(userId, barnId),
+  locks: new Map(), waits: new Map(), confirmed: new Map(), prefetch: new Map()});
 const contextKey = (context) => context ? `${QUEUE_KEY}:${encodeURIComponent(context.userId)}:${encodeURIComponent(context.barnId)}` : null;
 export const setWriteQueueContext = (user) => {
   const barnId = user?.barn_id || user?.primary_barn_id;
@@ -80,10 +87,15 @@ registerRecoveryLifecycle({seal: async () => {
 export const prepareTaskCompletions = async tasks => {
   const context = currentContext;
   if (!context) return;
-  const pending = [...new Set(tasks.filter(task => task?.id && !["completed", "skipped", "cancelled"].includes(task.status)).map(task => task.id))];
+  // A key that got no answer is asked for again on the same ladder as a send, not at every
+  // refresh of the list. One the server refused is not prefetched again: a save still asks.
+  const due = id => { const seen = context.prefetch.get(id); return !seen || (!seen.refused && Date.now() >= seen.retryAt); };
+  const pending = [...new Set(tasks.filter(task => task?.id && !["completed", "skipped", "cancelled"].includes(task.status)).map(task => task.id))].filter(due);
   async function prepare() {
     while (pending.length && context === currentContext) {
-      try { await context.protection.key(pending.shift()); } catch { /* submission reports unsaved if still unavailable */ }
+      const id = pending.shift();
+      try { await context.protection.key(id); }
+      catch (error) { context.prefetch.set(id, keyFailure(context.prefetch.get(id), error)); /* submission reports unsaved if still unavailable */ }
     }
   }
   await Promise.all(Array.from({length: Math.min(3, pending.length)}, prepare));
@@ -168,17 +180,21 @@ export const load = (context = currentContext) => {
     const change = { ...(synced || held || events[events.length - 1])?.change };
     COMMAND_FIELDS.forEach((field) => { delete change[field]; });
     const result = { ...item, ...change };
+    // Nor can anything stored confirm an aged outcome: the person's confirmation is in memory.
+    const confirmed = context.confirmed.get(id) === (result.attempts || 0) + 1;
     // A lock counts only while a copy is in fact still closed (or still unencrypted).
     const closed = protectedTaskAction(item.kind) && commands.some((command) => !command.body || !command.protectedBody);
     const lock = closed ? context.locks.get(id) : undefined;
-    const locked = lock ? { [lock.refused ? "keyRefused" : "keyWait"]: true, keyStatus: lock.status } : null;
+    const locked = lock ? { [lock.refused ? "keyRefused" : "keyWait"]: true, keyStatus: lock.status,
+      // Waiting longer than the whole retry ladder: the person may give it up (the row then offers Dismiss).
+      ...(!lock.refused && Date.now() - context.waits.get(id) > RETRY_CYCLE ? { keyOverdue: true } : {}) } : null;
     if (new Set(commands.map(commandSignature)).size > 1) return { ...result, state: "held", error: "Separate inputs use this submission id. Review the retained copies before continuing.", commandCopies: commands, ...locked };
     const sendable = ["queued", "syncing"].includes(result.state);
     // A confirmation counts once the outcome can be opened: while it is locked the
     // item keeps its "too old" row, with Confirm and Dismiss, and is not stranded.
     if (protectedTaskAction(result.kind) && (sendable
         || (result.state === "failed" && isRetryEligible(result))) && Date.now() - Date.parse(result.enqueuedAt) > MAX_TASK_AGE
-        && (result.confirmedAttempt !== (result.attempts || 0) + 1 || locked)) {
+        && (!confirmed || locked)) {
       return {...result, state: "failed", tooOld: true, ...locked};
     }
     if (locked && sendable) return { ...result, ...locked, ...(lock.refused ? { state: "failed" } : {}) };
@@ -252,7 +268,7 @@ const saveAttempt = (item, context, { explicitRetry = false } = {}) => {
   // only a saved receipt or the person's explicit retry may replace it.
   if (current.state === "failed" && !current.tooOld && item.state !== "synced" && !explicitRetry) return false;
   const { body: _body, meta: _meta, protectedBody: _cipher, commandCopies: _copies, tooOld: _aged,
-    keyRefused: _refused, keyWait: _waiting, keyStatus: _keyStatus, ...change } = item;
+    keyRefused: _refused, keyWait: _waiting, keyStatus: _keyStatus, keyOverdue: _overdue, ...change } = item;
   if (item.protectedBody) {
     delete change.path;
     delete change.method;
@@ -265,19 +281,24 @@ const saveAttempt = (item, context, { explicitRetry = false } = {}) => {
   return true;
 };
 
+// Resolves true when a closed copy was decrypted into memory by this call.
 async function prepareStoredTask(id, context) {
   const target = storage();
+  let opened = false;
   for (const record of records(context).filter(row => row.type === "command" && row.id === id)) {
     const item = record.item;
     const action = protectedTaskAction(item.kind);
     if (!action) continue;
     if (item.protectedBody) {
-      await context.protection.unlock(item);
+      if (await context.protection.unlock(item)) opened = true;
     } else {
       // Historical, already accepted inputs may predate today's producer schema.
       // Seal the *original* body and replace only this immutable command record.
       const taskId = item.meta?.task_id;
-      if (!taskId || item.path !== `/tasks/${taskId}/${action.path}` || item.body?.client_completion_id !== id) throw new Error(UNSAVED_TASK);
+      // This device's own check of the record turned it down: no key can change that.
+      if (!taskId || item.path !== `/tasks/${taskId}/${action.path}` || item.body?.client_completion_id !== id) {
+        throw Object.assign(new Error(UNSAVED_TASK), { unreadable: true });
+      }
       const sealed = await context.protection.seal(item);
       if (currentContext !== context || target.getItem(record.key) == null) return;
       const {key, ...original} = record;
@@ -286,7 +307,18 @@ async function prepareStoredTask(id, context) {
       if (target.getItem(key) !== serialized) throw new Error(UNSAVED_TASK);
     }
   }
+  return opened;
 }
+
+// What one failed key request leaves in memory: whether that answer is final, and when to ask again.
+const keyFailure = (seen, error) => {
+  const status = error?.keyStatus || null;
+  const failures = (seen?.failures || 0) + 1;
+  return {
+    refused: Boolean(error?.unreadable) || (isNonRetryableStatus(status) && status !== SESSION_ENDED),
+    status, failures, retryAt: Date.now() + RETRY_DELAYS[Math.min(failures - 1, RETRY_DELAYS.length - 1)],
+  };
+};
 
 // Open one stored outcome: fetch its key and decrypt it into memory, or encrypt in
 // place a command stored before outcomes were encrypted. Why it failed is kept in
@@ -295,21 +327,20 @@ async function prepareStoredTask(id, context) {
 async function openStored(id, context, { explicit = false } = {}) {
   const seen = context.locks.get(id);
   if (seen && !explicit && (seen.refused || Date.now() < seen.retryAt)) return false;
+  let opened;
   try {
-    await prepareStoredTask(id, context);
+    opened = await prepareStoredTask(id, context);
   } catch (error) {
     if (!sameContext(context, currentContext)) return false;
-    const status = error?.keyStatus || null;
-    const failures = (seen?.failures || 0) + 1;
-    context.locks.set(id, {
-      refused: Boolean(error?.unreadable) || (isNonRetryableStatus(status) && status !== SESSION_ENDED),
-      status, failures, retryAt: Date.now() + RETRY_DELAYS[Math.min(failures - 1, RETRY_DELAYS.length - 1)],
-    });
+    if (!context.waits.has(id)) context.waits.set(id, Date.now());
+    context.locks.set(id, keyFailure(seen, error));
     notify(context);
     return false;
   }
   if (!sameContext(context, currentContext)) return false;
-  if (context.locks.delete(id)) notify(context);
+  // The outcome can be read again, or its lock is gone: a screen that shows it as
+  // locked gets the new list. A held outcome is not saved again, so nothing else would tell it.
+  if (context.locks.delete(id) || opened) notify(context);
   return true;
 }
 
@@ -414,6 +445,7 @@ if (typeof window !== "undefined") {
   window.addEventListener("online", () => {
     // The connection is back: ask at once for the keys that got no answer.
     currentContext?.locks.forEach((lock) => { if (!lock.refused) lock.retryAt = 0; });
+    currentContext?.prefetch.forEach((seen) => { if (!seen.refused) seen.retryAt = 0; });
     processQueue().catch(() => {});
   });
   window.addEventListener("storage", (event) => {
@@ -561,10 +593,11 @@ export const retryItem = (id) => {
 // uncertain failure still carries its original identity and needs review again.
 export const confirmAgedCompletion = id => {
   const item = load().find(entry => entry.id === id);
-  if (!item?.tooOld || item.commandCopies) return false;
-  const approved = {...item, state: "queued", nextAttemptAt: 0, confirmedAttempt: (item.attempts || 0) + 1};
+  // A key the server refused is not asked for again by a confirmation: that outcome can only be dismissed.
+  if (!item?.tooOld || item.commandCopies || item.keyRefused) return false;
+  currentContext.confirmed.set(id, (item.attempts || 0) + 1);
   currentContext.locks.delete(id);   // the person asked: fetch a locked outcome's key again now
-  if (!saveAttempt(approved, currentContext, {explicitRetry: true})) return false;
+  if (!saveAttempt({...item, state: "queued", nextAttemptAt: 0}, currentContext, {explicitRetry: true})) return false;
   processQueue().catch(() => {});
   return true;
 };

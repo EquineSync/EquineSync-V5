@@ -12,6 +12,11 @@ export const protectedTaskAction = kind => protectedActions.get(kind);
 const commandAAD = (binding, item) => ({
   ...binding, purpose: protectedTaskAction(item.kind).purpose, command_id: item.id, queued_at: item.enqueuedAt,
 });
+// How long one key request may take. A connection that is up but passes nothing
+// would otherwise hold every later save, and the whole queue, until the browser gives up.
+const KEY_REQUEST_LIMIT = 10000;
+let keyRequestLimit = KEY_REQUEST_LIMIT;
+export const __setKeyRequestLimitForTests = (ms = KEY_REQUEST_LIMIT) => { keyRequestLimit = ms; };
 // "Not saved", with why when the caller can use it: `keyStatus` is the HTTP status the
 // server answered the key request with (null when no answer came), and `unreadable`
 // marks a stored copy the right key cannot read, so asking again cannot help.
@@ -102,8 +107,20 @@ export class TaskCompletionProtection {
 
   async openKey(taskId, draftId) {
     const descriptor = {adapter: ADAPTER, subject_id: taskId, record_id: null, source_version: SOURCE};
-    const {data} = await api.post("/recovery-drafts/open", draftId ? {...descriptor, draft_id: draftId} : descriptor,
-      {_expectedUser: this.userId, _expectedBarn: this.barnId, headers: {"X-Active-Barn": this.barnId}});
+    // Past the limit the request is given up and counts as no answer. An answer that
+    // still arrives after that is dropped, and the key in it is not kept.
+    const stop = new AbortController();
+    let givenUp = false;
+    let timer;
+    const request = Promise.resolve(api.post("/recovery-drafts/open", draftId ? {...descriptor, draft_id: draftId} : descriptor,
+      {_expectedUser: this.userId, _expectedBarn: this.barnId, headers: {"X-Active-Barn": this.barnId}, signal: stop.signal}));
+    request.then(late => { if (givenUp) delete late?.data?.key_b64; }, () => {});
+    const limit = new Promise((_, reject) => {
+      timer = setTimeout(() => { givenUp = true; stop.abort(); reject(unavailable()); }, keyRequestLimit);
+    });
+    let data;
+    try { ({data} = await Promise.race([request, limit])); }
+    finally { clearTimeout(timer); }
     try {
       const binding = data.binding;
       if (this.closed || !data.draft_id || binding?.draft_id !== data.draft_id || (draftId && draftId !== data.draft_id)
@@ -134,14 +151,19 @@ export class TaskCompletionProtection {
     return JSON.stringify([item.kind, item.id, item.enqueuedAt, item.meta.task_id, item.protectedBody]);
   }
 
+  // What an encrypted outcome says, where it goes and how come from its decrypted
+  // copy alone. Plain fields of those names in a stored record are not read.
   view(item) {
-    return item.protectedBody ? {...item, ...this.plain.get(this.cacheKey(item))} : item;
+    if (!item.protectedBody) return item;
+    const {body: _body, path: _path, method: _method, ...stored} = item;
+    return {...stored, ...this.plain.get(this.cacheKey(item))};
   }
 
   forget(item) { this.plain.delete(this.cacheKey(item)); }
 
+  // Resolves true when this call decrypted the copy, false when it was already open.
   async unlock(item) {
-    if (this.plain.has(this.cacheKey(item))) return;
+    if (this.plain.has(this.cacheKey(item))) return false;
     const envelope = item.protectedBody;
     const {key, binding} = await this.key(item.meta.task_id, envelope.draft_id);
     let value;
@@ -149,5 +171,6 @@ export class TaskCompletionProtection {
     catch { throw unavailable({unreadable: true}); }
     if (this.closed || value.body?.client_completion_id !== item.id) throw unavailable();
     this.remember(item, value.body, value.turnout);
+    return true;
   }
 }
