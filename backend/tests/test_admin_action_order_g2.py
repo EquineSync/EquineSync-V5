@@ -208,3 +208,32 @@ def test_a_fault_before_the_effect_does_not_hold_the_key_until_the_lease_ends(en
     assert (claim["lease"], claim["lease_until"], claim["effect_started_at"]) == (None, None, None) and not env.effects
     env.store.on_update = None
     assert go(direct_run(env, key))["ok"] is True and len(env.effects) == 1
+
+
+def test_an_overtaken_write_whose_refused_row_is_lost_still_ends_in_refused(env):  # noqa: F811
+    """The write matched nothing because a later action landed, and the outcome row that says so
+    was lost: the claim is not closed until a resolution row says it."""
+    async def overtaken(attempt):
+        env.audit.refuse = True  # from here on the audit store is down
+        return False
+
+    with pytest.raises(HTTPException) as closed:
+        go(direct_run(env, "late-key-0005", effect=overtaken, landed=_answers(claims.Superseded)))
+    assert closed.value.detail["code"] == "admin_action_not_applied"
+    assert env.store.only()["state"] == claims.UNCERTAIN and env.store.only()["unresolved"]
+    env.audit.refuse = False
+    with pytest.raises(HTTPException) as again:
+        go(direct_run(env, "late-key-0005", landed=_answers(claims.Superseded)))
+    assert again.value.detail["code"] == "admin_action_not_applied"
+    assert env.store.only()["state"] == claims.SUPERSEDED
+    assert _phases(env)[-1] == ("resolution", "refused")
+
+
+def test_an_empty_plan_is_a_stored_plan(env):  # noqa: F811
+    async def nothing_to_plan():
+        return {}
+
+    with pytest.raises(HTTPException):
+        go(direct_run(env, "empty-key-0001", prepare=nothing_to_plan, effect=_lost))
+    assert env.store.only()["plan"] == {}
+    assert go(direct_run(env, "empty-key-0001", prepare=nothing_to_plan))["ok"] is True

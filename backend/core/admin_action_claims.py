@@ -573,7 +573,7 @@ def _mismatch(key):
 
 def _in_progress(claim, key):
     return HTTPException(409, _detail("admin_action_in_progress",
-                                      "This action is being applied by another attempt. Repeat it with the same "
+                                      "Another attempt may be applying this action. Repeat it with the same "
                                       "Idempotency-Key in a moment; it will not be applied twice.", claim, key))
 
 
@@ -880,7 +880,7 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
         # A failed read, say. Nothing was started by this attempt: let a retry in at once.
         await _release(store, claim, UNCERTAIN if prior_started else OPEN, no_effect=not prior_started)
         raise
-    if claim.get("plan"):
+    if claim.get("plan") is not None:
         attempt.plan = dict(claim["plan"])  # immutable: every attempt writes the first plan
     else:
         stored = _storable(plan)
@@ -892,6 +892,7 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
 
     intent = {**(attempt.plan.get("intent") or {}), "claim_id": claim_id, "idempotency_key_supplied": supplied,
               "attempt": int(claim.get("attempts") or 1)}
+    overtaken = False
     try:
         async with audit.required_action(action=action, user=user, request=request, resource_type=resource_type,
                                          resource_id=resource_id, metadata=intent,
@@ -915,7 +916,7 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
                 except Superseded:
                     act.no_effect()
                     act.note(superseded=True)
-                    await _close_superseded(store, claim)  # before the release below, which then matches nothing
+                    overtaken = True
                     raise _superseded(claim, key)
                 if found is None:
                     raise _Unproven()  # an earlier attempt may have landed: uncertain, never "nothing was applied"
@@ -938,6 +939,12 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
             sealed = await _seal(store, claim)
             if sealed is not None:
                 raise NotAppliedWitness(exc, witness_of(sealed)) from exc
+            raise
+        if overtaken:  # its "refused" outcome row is the closing one; if that was lost, a resolution row is
+            if attempt.handle.outcome_recorded is True:
+                await _close_superseded(store, claim)
+            else:
+                await _end_superseded(ctx, claim)
             raise
         if not started:  # the intent was refused, the holder was fenced, or nothing was applied
             await _release(store, claim, UNCERTAIN if prior_started else OPEN, attempt, no_effect=not prior_started)

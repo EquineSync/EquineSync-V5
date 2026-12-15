@@ -220,8 +220,9 @@ def test_an_older_note_that_arrives_after_a_newer_one_landed_is_not_applied(acto
     assert newer.status_code == 200, newer.text
     # the newer action settles siblings only when the older lease has ended: the other two ways never see it
     assert seen["state"] == (claims.UNCERTAIN if held_at == "write_lease_expired" else claims.RUNNING)
+    assert older.status_code == 409, older.text
     detail = older.json()["detail"]
-    assert older.status_code == 409 and detail["code"] == "admin_action_not_applied", older.text
+    assert detail["code"] == "admin_action_not_applied", older.text
     assert detail["message"] == ("Not applied. A later action on this record was saved first. Review the current "
                                  "record; to apply this one, send a new key.")
     assert _row(actor, oid)["operator_note"] == "newer" and _texts(actor, oid) == ["newer"]
@@ -233,6 +234,32 @@ def test_an_older_note_that_arrives_after_a_newer_one_landed_is_not_applied(acto
     assert repeat.status_code == 409 and repeat.json()["detail"]["code"] == "admin_action_not_applied"
     assert _texts(actor, oid) == ["newer"]
     assert _post(actor, url, _key("again"), "older").status_code == 200 and _texts(actor, oid) == ["newer", "older"]
+
+
+def test_a_first_write_that_arrives_after_its_own_retry_landed_adds_no_second_note(actor, monkeypatch):
+    """One key. While the first request holds the action a retry is told to wait; once its hold has
+    ended the retry applies the note, and the first write, arriving last, matches nothing."""
+    oid, url = _event(actor.db)
+    key = _key("same")
+
+    async def scenario(send):
+        hold = _writes("once")
+        _install(monkeypatch, [hold])
+        first = send(url, key, "once")
+        await _entered(hold, first)
+        early = await send(url, key, "once")
+        [claim] = actor.db[claims.COLLECTION].find({})
+        actor.db[claims.COLLECTION].update_one({"_id": claim["_id"]}, {"$set": {"lease_until": "2000-01-01T00:00:00.000000+00:00"}})
+        retry = await send(url, key, "once")
+        hold.go.set()
+        return early, retry, await first
+
+    early, retry, first = _overlap(actor, scenario)
+    assert early.status_code == 409 and early.json()["detail"]["code"] == "admin_action_in_progress", early.text
+    assert retry.status_code == 200 and first.status_code == 200, (retry.text, first.text)
+    assert retry.json()["audit_action_id"] == first.json()["audit_action_id"]
+    assert _texts(actor, oid) == ["once"] and len(_proofs(actor, oid)) == 1
+    assert _claim(actor, first.json()["audit_action_id"])["state"] == claims.COMPLETED
 
 
 def test_an_older_note_that_lands_while_the_newer_is_only_admitted_is_kept_once_and_the_newer_stays(actor, monkeypatch):
@@ -477,8 +504,9 @@ def test_success_is_answered_only_when_the_completion_is_confirmed(actor, monkey
         assert r.status_code == 200, r.text
         assert claim["state"] == claims.COMPLETED
     else:
+        assert r.status_code == 503, r.text
         detail = r.json()["detail"]
-        assert r.status_code == 503 and detail["code"] == "admin_action_uncertain", r.text
+        assert detail["code"] == "admin_action_uncertain", r.text
         # the outcome row was stored: the answer says so, and never calls it uncertain
         assert (detail["audit_outcome"], detail["audit_outcome_recorded"]) == ("success", True)
         assert detail["action_id"] == claim["action_id"] and detail["idempotency_key"] == key
@@ -515,9 +543,9 @@ def test_the_two_whole_row_billing_reads_return_the_note_and_never_the_action_pr
 
 
 def test_the_unsettled_claims_read_uses_its_partial_index(actor):
-    coll = actor.db[claims.COLLECTION]
-    info = coll.index_information()["unresolved_partial"]
-    assert info["partialFilterExpression"] == {"unresolved": {"$gt": ""}}
+    """What matters is the plan, so the filter's own text is not pinned: an index the planner
+    cannot use would still be listed."""
+    assert "partialFilterExpression" in actor.db[claims.COLLECTION].index_information()["unresolved_partial"]
     plan = actor.db.command("explain", {"find": claims.COLLECTION, "filter": {
         "unresolved": f"{ACTION}|billing_event|ae_x", "state": {"$in": [claims.UNCERTAIN, claims.RUNNING]}}},
         verbosity="queryPlanner")
