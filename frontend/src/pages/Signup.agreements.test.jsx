@@ -14,8 +14,8 @@ import Signup from "./Signup";
 import { api } from "../lib/api";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 import {
-  LEGAL_VERSIONS_CHANGED_IN_APP, LEGAL_VERSIONS_CHANGED_ON_WEB, SIGNUP_KEPT_KEY, SIGNUP_KEPT_MAX_AGE_MS, SIGNUP_KEPT_NOTE,
-  __forgetRefusalForTests,
+  LEGAL_VERSIONS_AHEAD_IN_APP, LEGAL_VERSIONS_AHEAD_ON_WEB, LEGAL_VERSIONS_CHANGED_IN_APP, LEGAL_VERSIONS_CHANGED_ON_WEB,
+  SIGNUP_KEPT_KEY, SIGNUP_KEPT_MAX_AGE_MS, SIGNUP_KEPT_NOTE, SIGNUP_KEPT_PASSWORD_NOTE, __forgetRefusalForTests,
 } from "./Signup";
 
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ setSession: jest.fn(), user: null }) }));
@@ -50,7 +50,13 @@ beforeEach(() => {
 // A horse owner (the first profile type, not a limited one) fills the account step, then every profile field.
 const PAGE = "/signup?role=horse_owner";
 const FACILITY = "/signup?profile_type=equine_facility_owner&role=barn_owner";
-const open = (path = PAGE) => render(<MemoryRouter initialEntries={[path]}><Signup /></MemoryRouter>);
+const open = (path = PAGE, { strict = false } = {}) => {
+  const page = <MemoryRouter initialEntries={[path]}><Signup /></MemoryRouter>;
+  return render(strict ? <React.StrictMode>{page}</React.StrictMode> : page);
+};
+// The clock the page reads, moved on by `ms` from here on (jest.restoreAllMocks puts it back).
+const realNow = Date.now.bind(Date);
+const clockAhead = (ms) => jest.spyOn(Date, "now").mockImplementation(() => realNow() + ms);
 
 const toTheBoxes = async (path = PAGE, profile = fillProfile) => {
   open(path);
@@ -116,6 +122,7 @@ test("on the web a version change clears both boxes, keeps the step and links to
   expect(screen.getByTestId("signup-accept-terms")).toBeDisabled();
   expect(screen.getByTestId("signup-accept-privacy")).toBeDisabled();
   expect(createButton()).toBeDisabled();
+  expect(createButton()).toHaveClass("disabled:opacity-40", "disabled:cursor-not-allowed");
 });
 
 test("in the native app a version change says to update the app, not to reload", async () => {
@@ -264,13 +271,15 @@ test("the same page opened again without a reload fills in what was typed but st
 test.each([
   ["the same bundle again (a cached page)", null],
   ["a bundle that shows the new Terms but the old Privacy Policy", { terms: "2027-01-01", privacy: PRIVACY_VERSION }],
-  ["a bundle newer than the server", { terms: "2028-01-01", privacy: "2028-01-01" }],
+  ["a bundle that shows newer Terms but the old Privacy Policy", { terms: "2028-01-01", privacy: PRIVACY_VERSION }],
 ])("a reload that loads %s fills in what was typed, says the versions are unconfirmed, and keeps it again", async (_l, bundle) => {
   await refusedOnce();
   reload(bundle);
   await screen.findByTestId("signup-step-account");
   expect(value("signup-first-name")).toBe("Ada");
-  expect(screen.queryByTestId("signup-kept-note")).toBeNull();
+  expect(value("signup-password")).toBe("");
+  expect(SIGNUP_KEPT_PASSWORD_NOTE).toBe("We kept what you typed, except your password. Type your password again.");
+  expect(screen.getByTestId("signup-kept-note")).toHaveTextContent(SIGNUP_KEPT_PASSWORD_NOTE);
   expect(screen.getByTestId("signup-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
   expect(screen.getByTestId("signup-error-next")).toHaveAttribute("href", PAGE);
   await waitFor(() => expect(keptRaw()).not.toBeNull());
@@ -293,6 +302,128 @@ test("a sign-up that succeeds after an unconfirmed reload leaves nothing kept an
   await waitFor(() => expect(screen.queryByTestId("signup-step-profile")).toBeNull());
   expect(keptRaw()).toBeNull();
   expect(screen.queryByTestId("signup-error")).toBeNull();
+});
+
+test("after an unconfirmed reload the page's own errors show in place of the versions warning", async () => {
+  await refusedOnce();
+  reload(null);
+  await screen.findByTestId("signup-step-account");
+  // Continue without the password: what to fix first is the password.
+  fireEvent.click(screen.getByTestId("signup-step-next"));
+  expect(screen.getByTestId("signup-error")).toHaveTextContent("Please complete: a password of at least 8 characters.");
+  expect(screen.queryByTestId("signup-error-next")).toBeNull();
+  await typePasswordAndContinue();
+  // Nothing else is wrong now, so the warning is back.
+  expect(screen.getByTestId("signup-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
+  createAccount();                                  // the boxes aren't ticked
+  expect(screen.getByTestId("signup-error"))
+    .toHaveTextContent("Please agree to the Terms of Service and the Privacy Policy to continue.");
+  expect(screen.queryByTestId("signup-error-next")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+  api.post.mockRejectedValue({ response: { status: 400, data: { detail: "Email already registered" } } });
+  fireEvent.click(screen.getByTestId("signup-accept-terms"));
+  fireEvent.click(screen.getByTestId("signup-accept-privacy"));
+  createAccount();
+  await waitFor(() => expect(screen.getByTestId("signup-error")).toHaveTextContent("Email already registered"));
+  expect(screen.getByTestId("signup-error")).not.toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
+});
+
+test("a reload that loads a bundle newer than the server fills in what was typed and asks for the password, without a warning", async () => {
+  await refusedOnce();
+  reload({ terms: "2028-01-01", privacy: "2028-01-01" });
+  expect(await screen.findByTestId("signup-kept-note")).toHaveTextContent(SIGNUP_KEPT_PASSWORD_NOTE);
+  expect(value("signup-first-name")).toBe("Ada");
+  expect(value("signup-password")).toBe("");
+  // This page shows newer versions than the server named, so another reload can't help, and it doesn't say to.
+  expect(screen.queryByTestId("signup-error")).toBeNull();
+  expect(keptRaw()).toBeNull();
+  await typePasswordAndContinue();
+  expect(screen.getByTestId("signup-consent")).toHaveTextContent("(version 2028-01-01)");
+  expect(screen.getByTestId("signup-accept-terms")).toBeEnabled();
+});
+
+test.each([
+  ["on the web, from a page newer in both", false, { terms: "2028-01-01", privacy: "2028-01-01" }],
+  ["on the web, from a page level in the Terms and newer in the Privacy Policy", false,
+    { terms: "2027-01-01", privacy: "2028-01-01" }],
+  ["in the native app, from an app newer in both", true, { terms: "2028-01-01", privacy: "2028-01-01" }],
+])("%s, a refusal says the server hasn't caught up, and the boxes stay as they were", async (_l, native, bundle) => {
+  mockNative.mockReturnValue(native);
+  mockBundle = bundle;
+  await refusedOnce();
+  const words = native ? LEGAL_VERSIONS_AHEAD_IN_APP : LEGAL_VERSIONS_AHEAD_ON_WEB;
+  expect(words).toMatch(/^This (page|app) shows a newer Terms of Service or Privacy Policy than our server has yet\. Try again later\.$/);
+  const error = screen.getByTestId("signup-error");
+  expect(error).toHaveTextContent(words);
+  expect(error).not.toHaveTextContent(/reload|update the app/i);
+  expect(screen.queryByTestId("signup-error-next")).toBeNull();
+  expect(screen.getByTestId("signup-accept-terms")).toBeChecked();
+  expect(screen.getByTestId("signup-accept-privacy")).toBeChecked();
+  expect(screen.getByTestId("signup-accept-terms")).toBeEnabled();
+  expect(createButton()).toBeEnabled();
+  expect(keptRaw()).toBeNull();
+});
+
+test.each([
+  ["newer Terms but an older Privacy Policy", { terms: "2028-01-01", privacy: PRIVACY_VERSION }],
+  ["older Terms but a newer Privacy Policy", { terms: TERMS_VERSION, privacy: "2028-01-01" }],
+])("a page with %s than the server's still says to reload, and stays shut", async (_l, bundle) => {
+  mockBundle = bundle;
+  await refusedOnce();
+  expect(screen.getByTestId("signup-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
+  expect(screen.getByTestId("signup-error-next")).toHaveAttribute("href", PAGE);
+  expect(screen.getByTestId("signup-accept-terms")).toBeDisabled();
+  expect(createButton()).toBeDisabled();
+  expect(kept().server).toEqual(SERVER);
+});
+
+test.each([["on the web", false], ["in the native app", true]])(
+  "%s a refused page opened again more than 15 minutes later asks afresh", async (_l, native) => {
+    mockNative.mockReturnValue(native);
+    await refusedOnce();
+    cleanup();
+    api.post.mockReset();
+    api.post.mockReturnValue(new Promise(() => {}));
+    clockAhead(SIGNUP_KEPT_MAX_AGE_MS + 1000);
+    try {
+      await toTheBoxes();                           // the same loaded page: only time has passed
+      expect(screen.queryByTestId("signup-error")).toBeNull();
+      expect(screen.getByTestId("signup-accept-terms")).toBeEnabled();
+      expect(screen.getByTestId("signup-accept-terms")).toBeChecked();
+      createAccount();
+      await waitFor(() => expect(api.post).toHaveBeenCalledWith("/auth/signup", expect.anything()));
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+
+test("what was kept lasts 15 minutes from the last change, not from the refusal", async () => {
+  await refusedOnce();
+  try {
+    clockAhead(14 * 60 * 1000);
+    fireEvent.click(screen.getByTestId("signup-step-back"));
+    fireEvent.change(screen.getByTestId("signup-phone"), { target: { value: "5555550199" } });
+    await waitFor(() => expect(kept().form.phone).toBe("5555550199"));
+    clockAhead(16 * 60 * 1000);
+    reload(NEWER);
+    expect(await screen.findByTestId("signup-kept-note")).toHaveTextContent(SIGNUP_KEPT_NOTE);
+    expect(value("signup-first-name")).toBe("Ada");
+    expect(value("signup-phone")).toBe("5555550199");
+  } finally {
+    jest.restoreAllMocks();
+  }
+});
+
+test("the same page opened again under React's StrictMode still fills in what was typed", async () => {
+  await refusedOnce();
+  cleanup();
+  api.post.mockReset();
+  open(PAGE, { strict: true });                   // effects run, are undone and run again, as in development
+  await screen.findByTestId("signup-step-account");
+  await waitFor(() => expect(kept().form.first_name).toBe("Ada"));
+  expect(value("signup-first-name")).toBe("Ada");
+  expect(value("signup-email")).toBe("ada@example.test");
+  expect(screen.getByTestId("signup-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
 });
 
 test("edits made after a refusal are kept for the reload", async () => {
