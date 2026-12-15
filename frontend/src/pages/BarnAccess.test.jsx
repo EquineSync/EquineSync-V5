@@ -68,6 +68,16 @@ test("management approves a request after confirming", async () => {
   await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("approve", {confirmed:true}));
 });
 
+test("a request from someone whose account was deleted is listed as withdrawn, with nothing left to answer", async () => {
+  // What core.barn_joining.forget_person leaves of a request that was waiting.
+  api.get.mockResolvedValue({ data: { pending: [], answered: [{ id: "r9", requester_name: "Deleted User", requester_email: null, message: null, role: "rider", status: "withdrawn", created_at: "2026-10-02T10:00:00Z", decided_at: "2026-12-15T10:00:00Z" }] } });
+  const { container } = render(<BarnJoinRequestsCard />);
+  expect(await screen.findByText(/^Deleted User · /)).toBeInTheDocument();
+  expect(container).toHaveTextContent(/withdrawn/i);
+  expect(container).not.toHaveTextContent(/undefined|null/);
+  expect(screen.queryByTestId("barn-join-approve-r9")).toBeNull();
+});
+
 test("a barn owner with no barn lands on the create-or-join page; an owner on their own does not", () => {
   expect(resolvePostLoginPath({ id: "u", role: "barn_owner", workspace: "private", email_verified: true })).toBe("/barn-access");
   expect(resolvePostLoginPath({ id: "u", role: "horse_owner", workspace: "private" })).not.toBe("/barn-access");

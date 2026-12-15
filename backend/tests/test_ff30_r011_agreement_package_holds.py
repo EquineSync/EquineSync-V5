@@ -225,7 +225,7 @@ def test_no_account_deletion_changes_a_package_collection():
     deletion changes a package collection. If one ever does, deletion_holds must look at the package first."""
     from core import account_lifecycle
     changed = (set(account_lifecycle.deletion_rows()) | set(account_lifecycle._derived_collections())
-               | {account_lifecycle._NOTICES})
+               | {account_lifecycle._NOTICES, account_lifecycle._VISITS})
     assert not changed & set(retention._PACKAGE_COLLECTIONS)
 
 
