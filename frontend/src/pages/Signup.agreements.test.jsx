@@ -1,20 +1,25 @@
 // #1587 PR 1: the sign-up page sends the Terms of Service and Privacy Policy versions it shows beside the two boxes,
-// and the server records those versions. When the server answers that they aren't the current ones, nothing was
-// created: the page says so in the server's words, clears both boxes and stays on the step that holds them.
+// and the server records those versions. When the server answers that they aren't the current ones (only with
+// IDENTITY_FEATURES=account_terms on), nothing was created: the page says so, clears both boxes and stays on the step
+// that holds them. On the web it shows the server's words ("Reload it"); in the native app, which bundles this page
+// and its versions, a reload changes nothing, so it says to update the app.
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Signup from "./Signup";
 import { api } from "../lib/api";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
+import { LEGAL_VERSIONS_CHANGED_IN_APP } from "./Signup";
 
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ setSession: jest.fn(), user: null }) }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, tokens: { set: jest.fn() } }));
-jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));
+const mockNative = jest.fn(() => false);
+jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => mockNative() }));
 
 const CHANGED = "We couldn't confirm this page shows the current Terms of Service and Privacy Policy. Reload it to read them, then agree again.";
 
 beforeEach(() => {
+  mockNative.mockReturnValue(false);
   api.get.mockReset();
   api.post.mockReset();
   api.get.mockImplementation((url) => Promise.resolve({
@@ -72,6 +77,21 @@ test("a version change clears both boxes, keeps the step and shows the server's 
   expect(screen.getByTestId("signup-accept-terms")).not.toBeChecked();
   expect(screen.getByTestId("signup-accept-privacy")).not.toBeChecked();
   expect(screen.getByTestId("signup-step-profile")).toBeInTheDocument();
+});
+
+test("in the native app a version change says to update the app, not to reload", async () => {
+  mockNative.mockReturnValue(true);
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: {
+    code: "legal_versions_changed", message: CHANGED, terms_version: "2027-01-01", privacy_version: "2027-01-01",
+  } } } });
+  await toTheBoxes();
+  createAccount();
+  const error = await screen.findByTestId("signup-error");
+  expect(error).toHaveTextContent(LEGAL_VERSIONS_CHANGED_IN_APP);
+  expect(error).not.toHaveTextContent("Reload");
+  expect(LEGAL_VERSIONS_CHANGED_IN_APP).toMatch(/update the app/i);
+  expect(screen.getByTestId("signup-accept-terms")).not.toBeChecked();
+  expect(screen.getByTestId("signup-accept-privacy")).not.toBeChecked();
 });
 
 test("any other refusal leaves the boxes as the person set them", async () => {
