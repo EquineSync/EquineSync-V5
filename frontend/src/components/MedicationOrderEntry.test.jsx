@@ -250,11 +250,9 @@ test.each([[404, "Horse not found"], [409, "Conflict"], [409, { code: "some_othe
 // The server's coded answers to a save under a request id that already made an order (core/medication_orders
 // _existing_for_request): the save the draft kept is settled, so it is never sent again.
 const REUSED = "This save had already made an order, so nothing new was saved. Check the medication list before entering it again.";
-// A move carries every order with the horse (core/horse_moves.carry_health_history): this barn already has this one.
-const OTHER_BARN = "This save had already made an order before the horse moved barns, so nothing new was saved. Check the medication list before entering it again.";
 const coded = (code) => ({ response: { status: 409, data: { detail: { code, message: "The server's own words" } } } });
 
-test.each([["medication_request_reused", REUSED], ["medication_request_other_barn", OTHER_BARN]])(
+test.each([["medication_request_reused", REUSED]])(
   "a retry the server says already made an order (%s) is settled: the draft is cleared, the form closes and says why",
   async (code, notice) => {
     answer(OPS);
@@ -415,3 +413,140 @@ test("the link opens nothing while the switch is off", async () => {
   expect(await screen.findByRole("button", { name: "New medication order" })).toBeInTheDocument();
   expect(screen.queryByTestId("med-order-form")).toBeNull();
 });
+
+// The user's answers of 15 Dec (#1700): a pending save can be given up on, after the person is told it may have been
+// made; and a save whose horse has since moved barns offers the copy the move carried, or a new order there.
+const STOP_WARNING = "This save may already have been made. If you stop waiting, nothing more is sent for it.";
+const STOPPED = "Stopped waiting for that save. It may already have been made: check the medication list before entering it again.";
+const MOVED = "This save had already made an order before the horse moved barns.";
+const SECOND_THERE = "Its new barn already has the copy the move carried, so saving it again makes a second order there.";
+const USED_COPY = "The order the move carried to its new barn is in the medication list. Nothing new was saved.";
+const moved = (copy) => ({ response: { status: 409, data: { detail: {
+  code: "medication_request_other_barn", message: "The server's own words", moved_copy: copy } } } });
+const pendingDraft = () => {
+  draft.restore = { form: { name: "Bute", dosage: "1 g", frequency: "daily", route: "", times: [] }, submission: PENDING };
+  draft.complete.mockImplementation(async () => { draft.restore = null; return true; });
+};
+const click = async (name) => act(async () => { fireEvent.click(screen.getByRole("button", { name })); });
+
+test("a retry the server refuses outright can be given up on, once the person is told it may have been made", async () => {
+  answer(OPS);
+  pendingDraft();
+  api.post.mockRejectedValue({ response: { status: 404, data: { detail: "Horse not found" } } });
+  const onCreated = mount();
+  await openForm();
+  await press();
+  expect(screen.getByLabelText("Medicine")).toBeDisabled();
+  await click("Stop waiting for this save");
+  expect(screen.getByText(STOP_WARNING)).toBeInTheDocument();
+  await click("Keep waiting");
+  expect(screen.queryByText(STOP_WARNING)).toBeNull();
+  expect(screen.getByLabelText("Medicine")).toBeDisabled();
+  expect(draft.complete).not.toHaveBeenCalled();
+  await click("Stop waiting for this save");
+  await click("Stop waiting");
+  expect(draft.complete).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId("med-order-form")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent(STOPPED);
+  expect(api.post).toHaveBeenCalledTimes(1);   // nothing more is sent for it
+  expect(onCreated).not.toHaveBeenCalled();
+  ids("fresh-request-0002");
+  await openForm();
+  expect(screen.getByLabelText("Medicine")).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Stop waiting for this save" })).toBeNull();
+});
+
+test("an unconfirmed save can be given up on too, and a form with nothing pending offers no such button", async () => {
+  answer(OPS);
+  ids(RID);
+  api.post.mockRejectedValue(offline);
+  mount();
+  await openForm();
+  expect(screen.queryByRole("button", { name: "Stop waiting for this save" })).toBeNull();
+  fill();
+  await press();
+  expect(screen.getByRole("button", { name: "Stop waiting for this save" })).toBeInTheDocument();
+});
+
+test("a save that can't be given up on just now stays, and says so", async () => {
+  answer(OPS);
+  pendingDraft();
+  draft.complete.mockRejectedValue(new Error("offline"));
+  api.post.mockRejectedValue({ response: { status: 404, data: { detail: "Horse not found" } } });
+  mount();
+  await openForm();
+  await press();
+  await click("Stop waiting for this save");
+  await click("Stop waiting");
+  expect(screen.getByTestId("med-order-form")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("This save couldn't be given up on just now. Try again.");
+  expect(screen.getByLabelText("Medicine")).toBeDisabled();
+});
+
+test("a retry whose horse moved, with a copy in its new barn, offers the copy or a second order there", async () => {
+  answer(OPS);
+  pendingDraft();
+  api.post.mockRejectedValue(moved(true));
+  const onCreated = mount();
+  await openForm();
+  await press();
+  expect(screen.getByText(MOVED)).toBeInTheDocument();
+  expect(screen.getByText(SECOND_THERE)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Save it again in its new barn" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Stop waiting for this save" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Save order" })).toBeDisabled();   // sending the same save again changes nothing
+  expect(draft.complete).not.toHaveBeenCalled();
+  await click("Use the copy in its new barn");
+  expect(draft.complete).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId("med-order-form")).toBeNull();
+  expect(screen.getByRole("status")).toHaveTextContent(USED_COPY);
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(onCreated).not.toHaveBeenCalled();
+});
+
+test("saving it again in the new barn keeps a new request first, then sends the same order under it", async () => {
+  answer(OPS);
+  pendingDraft();
+  ids("second-request-0002");
+  api.post.mockRejectedValueOnce(moved(true)).mockResolvedValueOnce({ data: { id: "m-2", name: "Bute" } });
+  const onCreated = mount();
+  await openForm();
+  await press();
+  await click("Save it again in its new barn");
+  const renewed = { state: "unknown", request_id: "second-request-0002", body: BODY };
+  expect(draft.preserve).toHaveBeenCalledWith({ form: { name: "Bute", dosage: "1 g", frequency: "daily", route: "", times: [] },
+    submission: renewed }, { accountAcknowledgement: true });
+  expect(api.post.mock.calls[1][1]).toEqual({ horse_id: "h-1", ...BODY, request_id: "second-request-0002" });
+  expect(draft.complete).toHaveBeenCalledTimes(1);
+  expect(onCreated).toHaveBeenCalledWith({ id: "m-2", name: "Bute" });
+  expect(screen.getByText("Bute saved as an order.")).toBeInTheDocument();
+});
+
+test("a retry whose horse moved with no copy in its new barn offers only to save it there", async () => {
+  answer(OPS);
+  pendingDraft();
+  api.post.mockRejectedValue(moved(false));
+  mount();
+  await openForm();
+  await press();
+  expect(screen.getByText(MOVED)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Use the copy in its new barn" })).toBeNull();
+  expect(screen.queryByText(SECOND_THERE)).toBeNull();
+  expect(screen.getByRole("button", { name: "Save it in its new barn" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Stop waiting for this save" })).toBeInTheDocument();
+});
+
+test("the leave dialog's save of a moved horse's order waits for the person's choice", async () => {
+  answer(OPS);
+  pendingDraft();
+  api.post.mockRejectedValue(moved(true));
+  mount();
+  await openForm();
+  const { onSubmit } = useProtectedDraft.mock.calls[useProtectedDraft.mock.calls.length - 1][0];
+  let settled;
+  await act(async () => { settled = await onSubmit(); });
+  expect(settled).toBe(false);
+  expect(draft.complete).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Use the copy in its new barn" })).toBeInTheDocument();
+});
+

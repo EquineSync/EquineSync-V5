@@ -206,7 +206,7 @@ def test_a_retry_after_the_horse_moved_barns_is_refused_not_repeated(client, ops
     ops.horses.update_one({"id": "h_adult"}, {"$set": {"barn_id": "barn_c103_b"}})
     refused = _post(client, "adult", "horse_owner")
     assert (refused.status_code, refused.json()["detail"]) == (
-        409, {"code": "medication_request_other_barn", "message": orders.REQUEST_OTHER_BARN})
+        409, {"code": "medication_request_other_barn", "message": orders.REQUEST_OTHER_BARN, "moved_copy": False})
     assert first.json()["id"] not in refused.text and ops.medications.count_documents({}) == 1
 
 
@@ -413,3 +413,128 @@ def test_the_draft_keeps_only_the_forms_own_fields(client, drafts, payload):
     opened = _open(client, "manager", "barn_manager").json()
     refused = _put(client, "manager", "barn_manager", opened, payload)
     assert refused.status_code == 422, refused.text
+
+
+# --- the user's answers of 15 Dec (#1700): a request's record outlives the order the old barn deletes, and a retry ---
+# --- after a move says whether the horse's new barn holds the copy the move carried, so the form can offer it.   ---
+DEST = "barn_c103_b"
+MOVE = "move_r010_pr1"
+NOW = "2026-12-15T12:00:00+00:00"
+
+
+def _run(db, work):
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await work(mongo[db.name])
+        finally:
+            mongo.close()
+    return asyncio.run(go())
+
+
+def _carry(db, source, destination):
+    """What a move does to the horse's orders (core/horse_moves.carry_health_history), then the horse is there."""
+    from core import horse_moves as hm
+    _run(db, lambda m: hm.carry_health_history(m, "h_adult", source, destination, now=NOW, stamp={"move_id": MOVE}))
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"barn_id": destination}})
+
+
+def _move(db, carry=True):
+    """The horse moves from BARN to DEST, as a completed facility move, so the old barn may delete what it kept."""
+    from core import horse_moves as hm
+    if carry:
+        _carry(db, BARN, DEST)
+    else:
+        db.horses.update_one({"id": "h_adult"}, {"$set": {"barn_id": DEST}})
+    db[hm.COLLECTION].insert_one({"id": MOVE, "kind": hm.KIND_FACILITY, "status": "completed", "horse_id": "h_adult",
+                                  "source_barn_id": BARN, "destination_barn_id": DEST, "initiated_by_user_id": "adult",
+                                  "owner_user_ids": ["adult"], "created_at": NOW})
+
+
+def _delete_retained(db):
+    """The old barn's management deletes what it kept about the horse (core/horse_moves.delete_retained)."""
+    from core import horse_moves as hm
+    return _run(db, lambda m: hm.delete_retained(m, MANAGER, MOVE))
+
+
+def test_a_retry_after_a_move_says_the_horses_new_barn_holds_the_copy_it_carried(client, ops):
+    assert _post(client, "adult", "horse_owner").status_code == 200
+    _move(ops)
+    again = _post(client, "adult", "horse_owner")
+    assert (again.status_code, again.json()["detail"]) == (
+        409, {"code": "medication_request_other_barn", "message": orders.REQUEST_OTHER_BARN, "moved_copy": True})
+    # The original, which the old barn keeps, and the copy the move carried: nothing new.
+    assert ops.medications.count_documents({}) == 2 and ops.medications.count_documents({"barn_id": DEST}) == 1
+    assert _audits(ops) == 1
+
+
+@pytest.mark.parametrize("carry", [True, False])
+def test_a_retry_after_the_old_barn_deleted_what_it_kept_is_never_saved_twice(client, ops, carry):
+    assert _post(client, "adult", "horse_owner").status_code == 200
+    _move(ops, carry=carry)
+    _delete_retained(ops)
+    assert ops.medications.count_documents({"barn_id": BARN}) == 0
+    again = _post(client, "adult", "horse_owner")
+    assert (again.status_code, again.json()["detail"]) == (
+        409, {"code": "medication_request_other_barn", "message": orders.REQUEST_OTHER_BARN, "moved_copy": carry}), again.text
+    assert ops.medications.count_documents({}) == (1 if carry else 0) and _audits(ops) == 1
+
+
+def test_another_order_under_a_request_id_whose_order_was_deleted_is_refused(client, ops):
+    assert _post(client, "adult", "horse_owner").status_code == 200
+    _move(ops)
+    _delete_retained(ops)
+    refused = _post(client, "adult", "horse_owner", dosage="2 g")
+    assert (refused.status_code, refused.json()["detail"]) == (
+        409, {"code": "medication_request_reused", "message": orders.REQUEST_REUSED}), refused.text
+    assert ops.medications.count_documents({}) == 1 and _audits(ops) == 1
+
+
+def test_a_retry_after_the_horse_came_back_is_answered_by_the_copy_it_brought(client, ops):
+    assert _post(client, "adult", "horse_owner").status_code == 200
+    _move(ops)
+    _delete_retained(ops)
+    _carry(ops, DEST, BARN)   # back again: the copy comes back with it, the original is gone
+    again = _post(client, "adult", "horse_owner")
+    assert (again.status_code, again.json()["detail"]) == (
+        409, {"code": "medication_request_other_barn", "message": orders.REQUEST_OTHER_BARN, "moved_copy": True}), again.text
+    assert ops.medications.count_documents({"barn_id": BARN}) == 1 and _audits(ops) == 1
+
+
+def test_a_requests_record_names_its_order_and_keeps_none_of_what_the_order_says(client, ops):
+    first = _post(client, "adult", "horse_owner")
+    assert first.status_code == 200
+    assert _post(client, "adult", "horse_owner").status_code == 200   # a retry adds no second record
+    records = list(ops[orders.REQUEST_RECORDS].find({}))
+    assert len(records) == 1
+    record = records[0]
+    assert set(record) == {"_id", "created_by_user_id", "request_id", "order_id", "horse_id", "barn_id", "fingerprint",
+                           "fingerprint_version", "created_at"}
+    assert (record["created_by_user_id"], record["request_id"], record["order_id"], record["horse_id"], record["barn_id"]) \
+        == ("adult", RID, first.json()["id"], "h_adult", BARN)
+    kept = json.dumps(record, default=str)
+    assert not [value for value in ORDER.values() if value in kept]
+
+
+def test_with_the_switch_off_no_requests_record_is_kept(client, barn):
+    assert _post(client, "adult", "horse_owner").status_code == 200
+    assert barn[orders.REQUEST_RECORDS].count_documents({}) == 0
+
+
+def test_a_record_missed_at_the_save_is_kept_before_the_old_barn_deletes_its_order(client, ops):
+    assert _post(client, "adult", "horse_owner").status_code == 200
+    ops[orders.REQUEST_RECORDS].delete_many({})   # the process stopped between the order and its record
+    _move(ops)
+    _delete_retained(ops)
+    assert ops[orders.REQUEST_RECORDS].count_documents({"created_by_user_id": "adult", "request_id": RID}) == 1
+    again = _post(client, "adult", "horse_owner")
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "medication_request_other_barn", again.text
+    assert _audits(ops) == 1
+
+
+def test_saving_it_again_after_a_move_makes_a_new_order_in_the_new_barn(client, ops):
+    assert _post(client, "adult", "horse_owner").status_code == 200
+    _move(ops)
+    again = _post(client, "adult", "horse_owner", request_id="order-retry-0002")   # the form's "Save it again": a new id
+    assert again.status_code == 200, again.text
+    assert ops.medications.count_documents({"barn_id": DEST}) == 2 and _audits(ops) == 2
