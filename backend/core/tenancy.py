@@ -243,14 +243,16 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
     # Horse continuity (FF-07-R007; lead 7 Nov, confirmed by the founder 8 Nov 22:29Z): sales between barns,
     # transfers for a minor owner and departures go ahead while the barn is read-only for nonpayment. Each route keeps
     # its own check of who may act; this only stops the barn's nonpayment refusing it. The editor routes are the same
-    # create and cancel, as the owner's page sends them.
+    # create and cancel, as the owner's page sends them, each with its withdraw: closing one that never arrived.
     ("POST", "/api/horse-transfers"),
     ("POST", "/api/horse-stays"),
     ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/create"),
+    ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/create/withdraw"),
     ("POST", "/api/horse-transfers/{transfer_id}/barn-approve"),
     ("POST", "/api/horse-transfers/{transfer_id}/accept"),
     ("POST", "/api/horse-transfers/{transfer_id}/cancel"),
     ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/cancel"),
+    ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/cancel/withdraw"),
     ("POST", "/api/horse-stays/{stay_id}/departure"),
     ("POST", "/api/horse-stays/{stay_id}/finish"),
     # The owner's page saves a private draft before it starts a transfer. routes/input_recovery.py opens these for the
@@ -323,6 +325,7 @@ SHARING_ROUTES = frozenset({
     ("GET", "/api/editor-sources/" + SHARING_ADAPTER),
     ("POST", "/api/editor-commands/" + SHARING_ADAPTER + "/save"),
     ("GET", "/api/editor-commands/" + SHARING_ADAPTER + "/save/{request_id}"),
+    ("POST", "/api/editor-commands/" + SHARING_ADAPTER + "/save/withdraw"),   # closing a save that never arrived
 })
 # Founder 21h, 14 Nov 2026 ("let them pay"; scope, lead 15 Nov 2026): an owner who has not paid EquineSync can still
 # pay a bill already issued to them, a barn's, a provider's or a trainer's, because that money is owed to someone else.
