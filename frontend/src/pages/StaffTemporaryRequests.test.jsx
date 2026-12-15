@@ -25,7 +25,7 @@ const row = { id: "req1", barn_id: "b1", horse_id: "fern", kind: "service", stat
 const path = id => "/horses/" + id + "/temporary-requests";
 const reply = items => ({ data: { items } });
 const page = () => <MemoryRouter><Horses /></MemoryRouter>;
-const panel = () => screen.findByRole("region", { name: "Temporary service requests" });
+const panel = () => screen.findByRole("region", { name: "Temporary requests" });
 const select = (region, id) => fireEvent.change(within(region).getByLabelText("Horse"), { target: { value: id } });
 const open = region => fireEvent.click(within(region).getByRole("button", { name: "View pending requests" }));
 const switchPath = "/temporary-requests/capabilities";
@@ -61,7 +61,7 @@ test.each(["barn_manager", "trainer", "groom"].flatMap(role => [
   expect(await screen.findByText("Synthetic Fern")).toBeInTheDocument();
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   expect(switchRead).toHaveBeenCalledTimes(1);
-  expect(screen.queryByRole("region", { name: "Temporary service requests" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Temporary requests" })).toBeNull();
   expect(screen.queryByText(/temporary (service )?requests?/i)).toBeNull();
   expect(read).not.toHaveBeenCalled();
 });
