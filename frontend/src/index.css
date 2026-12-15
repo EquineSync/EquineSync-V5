@@ -225,6 +225,12 @@
      logo's own "Sync" colour on light, #6E5A99 - 3.97:1 on lavender and more on
      the lighter grounds, which clears 3:1 for the large headline text it is used on. */
   .es-light .es-hero-accent { color: #6E5A99; }
+  /* The Logo's own tagline grey is 3.38:1 on lavender and its lavender focus ring
+     1.28:1, so on these pages both take Rich Charcoal. The tagline colour is an
+     inline style, hence !important. */
+  .es-light .es-tagline { color: #1E2128 !important; }
+  .es-light .es-logo:focus-visible,
+  .es-light .group\/logo:focus-visible { --tw-ring-color: #1E2128; }
 
   /* ============ Hero logo (components/landing/HeroLogo.jsx) ============
      One wave of light every 6s, as in the approved circuit pulse. The base
@@ -341,6 +347,29 @@
     width: 0;
     min-width: 100%;
   }
+  /* Stacked lockup tagline (founder, 13 Dec 2026, "option C"): three lines in
+     Libre Bodoni Italic at 1.2x the tagline size, "In Sync." bolder, each line
+     stepped right of the one above and the block centred under the wordmark,
+     as scripts/build_brand_logo_set.py draws lockup-stacked. The tagline box
+     is the wordmark's width, so as a container 50cqi is half the wordmark;
+     2.85em is half the widest line ("Every Horse.", 5.69em in the italic at
+     500). step = min(2.2em, half wordmark - half widest line), never below 0. */
+  .es-tagline--stepped {
+    container-type: inline-size;
+    font-family: var(--font-display);
+    font-size: calc(var(--es-tagline-size, 0.875rem) * 1.2);
+    font-style: italic;
+    font-weight: 500;
+    line-height: 1.22;
+  }
+  .es-tagline--stepped .es-tagline-line {
+    --es-tagline-step: max(0px, min(2.2em, 50cqi - 2.85em));
+    display: block;
+    width: max-content;
+    margin-inline: auto;
+  }
+  .es-tagline--stepped .es-tagline-line:first-child { transform: translateX(calc(-1 * var(--es-tagline-step))); }
+  .es-tagline--stepped .es-tagline-line--sync { font-weight: 700; transform: translateX(var(--es-tagline-step)); }
   /* Old compact callers request 16px text in a crowded header. Keep the
      accessible horse mark there until the owning page receives its layout pass. */
   .es-logo--constrained .es-logo-copy { display: none; }
