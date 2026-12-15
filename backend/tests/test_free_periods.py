@@ -255,7 +255,10 @@ def test_a_barn_plan_is_given_to_a_facility_until_its_end(on_mongo, tier):
             "id": "comp_facility", "barn_id": "facility", "owner_user_id": "mgr-1", "plan_tier_code": tier,
             "status": "active", "ends_at": stored(END), "state": "in_force", "comped_by": "sa-1",
             "comped_at": row["comped_at"], "comp_reason": WHY, "canceled_at": None, "comp_ended_by": None,
-            "comp_end_reason": None}
+            "comp_end_reason": None,
+            # Slice 1b: a barn not made by sign-up is one the payment gate does not cover, and the admin is told.
+            "payment_gate_covers": False,
+            "payment_gate_note": "Not covered by the payment gate: nothing changes when this free period ends."}
         ledger = await db.billing_actions.find_one({"action": "free_period.grant"}, {"_id": 0})
         assert ledger == body["action"]
         assert (ledger["subscription_id"], ledger["barn_id"], ledger["plan_tier_code"], ledger["previous_ends_at"],
