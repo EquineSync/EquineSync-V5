@@ -24,7 +24,7 @@ const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
 function refusal(error) {
   if (error?.notSent) return sentence(error.message);
   const detail = error?.response?.data?.detail;
-  const listed = Array.isArray(detail) ? detail.map((d) => d?.msg).filter(Boolean).join(". ") : "";
+  const listed = Array.isArray(detail) ? detail.map((d) => d?.msg).filter(Boolean).map(sentence).join(" ") : "";
   return sentence(listed || adminErrorText(error, "The request was refused."));
 }
 
@@ -52,11 +52,11 @@ export default function KycReviews({ account, name, detail, failed, entry, onEnt
   const outcomeField = useRef(null);
   const noteField = useRef(null);
   const sending = useRef(false);
-  const offered = useRef(false);
+  const offered = useRef(null);  // not known until the account is first read
   // The server says whether this reader may record one. While the account is being read again, or that read failed, the
   // form stays as it was last offered, so the keyboard is not moved out of it; nothing new can be sent.
   if (detail) offered.current = detail.review_enabled === true;
-  const allowed = detail ? offered.current : offered.current || Boolean(entry);
+  const allowed = detail ? offered.current : offered.current ?? Boolean(entry);
   // words that name the form or its button go when they do
   const said = allowed || !(kept.unknown || kept.tied) ? kept.said : null;
 
@@ -101,7 +101,7 @@ export default function KycReviews({ account, name, detail, failed, entry, onEnt
         onAnswer(account, { busy: false, unknown: true, said: unconfirmedText(error, wasUnknown) });
       } else {
         // the account, or what this reader may do, is not as it was shown: read it again
-        const changed = !needsCode(error) && [403, 404].includes(error?.response?.status);
+        const changed = !needsCode(error) && [403, 404, 409].includes(error?.response?.status);
         (changed ? onAnswer : onEntry)(account, { busy: false, said: refusedText(error), tied: needsCode(error) });
       }
     } finally {

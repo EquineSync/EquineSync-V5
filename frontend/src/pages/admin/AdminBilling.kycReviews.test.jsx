@@ -357,7 +357,7 @@ test("a new review is not sent while the account is being read again", async () 
   expect(button()).not.toHaveAttribute("aria-disabled");
 });
 
-test.each([[403, "Billing access required."], [404, "Account not found."]])(
+test.each([[403, "Billing access required."], [404, "Account not found."], [409, "Payout eligibility applies to providers and trainers."]])(
   "a %s refusal reads the account again, and its words stay when the form goes", async (status, words) => {
     await openCasey();
     fill();
@@ -370,6 +370,27 @@ test.each([[403, "Billing access required."], [404, "Account not found."]])(
     expect(reads(CASEY)).toBe(2);
     expect(notice().textContent).toBe(`Not recorded. ${words}`);
   });
+
+test("a form the server has withdrawn does not come back while the account is read again", async () => {
+  await openCasey();
+  fill();
+  api.post.mockImplementationOnce(() => {
+    accounts[CASEY] = { ...casey, review_enabled: false, resync_enabled: true };
+    return Promise.reject({ response: { status: 403, headers: {}, data: { detail: "Billing access required." } } });
+  });
+  await send();
+  await waitFor(() => expect(screen.queryByTestId(id("form"))).not.toBeInTheDocument());
+  const reading = deferred();
+  const before = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url === CASEY ? reading.promise : before(url)));
+  api.post.mockResolvedValueOnce({ data: { changed: false, previous_status: "eligible", status: "eligible" } });
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  await screen.findByTestId("admin-billing-kyc-reviews-unread");
+  expect(screen.queryByTestId(id("form"))).not.toBeInTheDocument();
+  await act(async () => { reading.reject(lost); });
+  expect(screen.queryByTestId(id("form"))).not.toBeInTheDocument();
+});
 
 test("a hold answered beside it leaves an untouched review form, and the keyboard in it", async () => {
   accounts[CASEY] = { ...casey, override_enabled: true };
