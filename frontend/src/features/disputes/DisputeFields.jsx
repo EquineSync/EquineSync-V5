@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { LINK_TYPES, MAX_LINKS, linkLabel } from "./disputeWords";
+import useFocusMoves from "./useFocusMoves";
 
 export const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-white px-3 py-2 text-[13px] text-equine-ink";
 
@@ -31,8 +32,9 @@ export function Links({ links }) {
   );
 }
 
-export const Opener = ({ label, onClick, busy, testid }) => (
-  <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={onClick} data-testid={testid}>{label}</button>
+// Opens the form named `opens`. data-opens: Cancel puts focus back on it (DisputeCaseView).
+export const Opener = ({ label, opens, setForm, busy, testid }) => (
+  <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => setForm(opens)} data-opens={opens} data-testid={testid}>{label}</button>
 );
 
 // Links a party asserts ({type, id}); the server keeps them as not verified.
@@ -95,23 +97,26 @@ export function TextStep({ label, hint, maxLength, button, busy, held = false, o
 // version: the case's version as shown. A step left asking once more goes back to its button once the case shown is
 // at a higher version (a read, or another step's answer), as an open form closes (DisputeCaseView), so it is asked
 // again about the case as it now stands. A case on screen never goes back to a lower version (useDisputes.newerThan).
+// Asking puts focus on the question, not on its answer: a key held down on the first button must not press the second.
 export function ConfirmStep({ label, question, confirm, busy, held = false, onConfirm, testid, primary = false, version }) {
   const [askedAt, setAskedAt] = useState(null);
   const asking = askedAt !== null && askedAt >= version;
+  const { root, move } = useFocusMoves();   // root: the button, or the question in its place
+  const ask = (at) => { move((shown) => shown); setAskedAt(at); };
   if (!asking) {
     return (
-      <button type="button" className={primary ? "btn-primary text-[12px]" : "btn-secondary text-[12px]"} disabled={busy || held}
-        onClick={() => setAskedAt(version)} data-testid={testid}>{label}</button>
+      <button ref={root} type="button" className={primary ? "btn-primary text-[12px]" : "btn-secondary text-[12px]"} disabled={busy || held}
+        onClick={() => ask(version)} data-testid={testid}>{label}</button>
     );
   }
   return (
     <span className="inline-flex flex-wrap items-center gap-2" data-testid={`${testid}-ask`}>
-      <span className="text-[12.5px] text-equine-ink">{question}</span>
+      <span ref={root} tabIndex={-1} className="text-[12.5px] text-equine-ink">{question}</span>
       <button type="button" className="btn-primary text-[12px]" disabled={busy || held}
         onClick={async () => { await onConfirm(); setAskedAt(null); }} data-testid={`${testid}-confirm`}>
         {busy ? "Sending..." : confirm}
       </button>
-      <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={() => setAskedAt(null)}>Not now</button>
+      <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={() => ask(null)}>Not now</button>
     </span>
   );
 }

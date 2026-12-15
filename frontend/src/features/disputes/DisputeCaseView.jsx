@@ -10,6 +10,7 @@ import {
   UNRECORDED, errorInPlaceOfAnswer, newOperationId, refusal, sentence, stageOf, statusOf, stepWords,
   carries, offeredWords, recordedWords, remediesOf, treatmentBlocked, when,
 } from "./disputeWords";
+import useFocusMoves, { into } from "./useFocusMoves";
 
 // FF-27-R008: one dispute case, with the steps this reader may take at its status.
 // viewpoint: "payer" (acts for the payer side), "provider" (the respondent), or
@@ -277,7 +278,7 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed, invoiceStatus 
       {status === "awaiting_information" && (form === "information"
         ? <TextStep label="Your answer" maxLength={2000} button="Send the answer" busy={busy} held={held} onTyped={typed} testid={t("information")}
             onSubmit={(text) => run("information", { text })} onCancel={() => setForm(null)} />
-        : <div><Opener label="Answer the question" busy={busy} onClick={() => setForm("information")} testid={t("information-open")} /></div>)}
+        : <div><Opener label="Answer the question" opens="information" setForm={setForm} busy={busy} testid={t("information-open")} /></div>)}
       {proposed && (
         <div className="grid gap-2" data-testid={t("proposal")}>
           <p className="text-[12.5px] text-equine-inkMuted">
@@ -286,7 +287,7 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed, invoiceStatus 
           <div className="flex flex-wrap gap-2">
             <ConfirmStep label="Accept" question="Accept this outcome as it stands now?" confirm="Yes, accept it" busy={busy} held={held} primary version={row.version}
               onConfirm={() => run("outcome/accept", undefined, named("proposal_at", row.outcome?.at))} testid={t("accept")} />
-            {form !== "appeal" && <Opener label="Appeal" busy={busy} onClick={() => setForm("appeal")} testid={t("appeal-open")} />}
+            {form !== "appeal" && <Opener label="Appeal" opens="appeal" setForm={setForm} busy={busy} testid={t("appeal-open")} />}
           </div>
           {form === "appeal" && <TextStep label="Why the proposed outcome is not accepted" maxLength={2000} button="Send the appeal" busy={busy} held={held} onTyped={typed}
             testid={t("appeal")} onSubmit={(text) => run("outcome/appeal", { text })} onCancel={() => setForm(null)} />}
@@ -298,7 +299,7 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed, invoiceStatus 
           <div className="flex flex-wrap gap-2">
             <ConfirmStep label="Confirm it was done" question="Confirm the correction was done? This closes the case." confirm="Yes, confirm" busy={busy} held={held} primary version={row.version}
               onConfirm={() => run("correction/confirm", undefined, named("correction_at", row.treatment?.recorded_at))} testid={t("confirm")} />
-            {form !== "reject" && <Opener label="It was not done" busy={busy} onClick={() => setForm("reject")} testid={t("reject-open")} />}
+            {form !== "reject" && <Opener label="It was not done" opens="reject" setForm={setForm} busy={busy} testid={t("reject-open")} />}
           </div>
           {form === "reject" && <TextStep label="What was not done" maxLength={2000} button="Send" busy={busy} held={held} onTyped={typed} testid={t("reject")}
             onSubmit={(text) => run("correction/reject", { text })} onCancel={() => setForm(null)} />}
@@ -312,13 +313,13 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed, invoiceStatus 
       {treatment === "awaiting_correction" && (form === "reopen"
         ? <TextStep label="Why the accepted outcome cannot be carried out" maxLength={2000} button="Reopen it" busy={busy} held={held} onTyped={typed} testid={t("reopen")}
             hint="Reopening puts the accepted outcome back under review; any hold stays on." onSubmit={(text) => run("outcome/reopen", { text })} onCancel={() => setForm(null)} />
-        : <div><Opener label="Reopen the accepted outcome" busy={busy} onClick={() => setForm("reopen")} testid={t("reopen-open")} /></div>)}
+        : <div><Opener label="Reopen the accepted outcome" opens="reopen" setForm={setForm} busy={busy} testid={t("reopen-open")} /></div>)}
       {row.kind === "service_complaint" && (
         <ClientRemedies row={row} invoiceStatus={invoiceStatus} busy={busy} held={held} form={form} setForm={setForm} run={run} typed={typed} />
       )}
       {open && (form === "evidence"
         ? <EvidenceForm busy={busy} held={held} onTyped={typed} testid={t("evidence")} onSubmit={(body) => run("evidence", body)} onCancel={() => setForm(null)} />
-        : <div><Opener label="Add evidence" busy={busy} onClick={() => setForm("evidence")} testid={t("evidence-open")} /></div>)}
+        : <div><Opener label="Add evidence" opens="evidence" setForm={setForm} busy={busy} testid={t("evidence-open")} /></div>)}
       {(status === "draft" || open) && (
         <div>
           <ConfirmStep label="Withdraw" question={withdrawWords(row)} confirm="Yes, withdraw"
@@ -349,10 +350,10 @@ function ProviderSteps({ row, busy, held, form, setForm, run, typed, invoiceStat
       )}
       {discussing && (
         <div className="flex flex-wrap gap-2">
-          {form !== "response" && <Opener label="Respond" busy={busy} onClick={() => setForm("response")} testid={t("response-open")} />}
-          {form !== "request" && <Opener label="Ask for information" busy={busy} onClick={() => setForm("request")} testid={t("request-open")} />}
+          {form !== "response" && <Opener label="Respond" opens="response" setForm={setForm} busy={busy} testid={t("response-open")} />}
+          {form !== "request" && <Opener label="Ask for information" opens="request" setForm={setForm} busy={busy} testid={t("request-open")} />}
           {status === "under_review" && !complaint && responded && form !== "outcome" && (
-            <Opener label="Propose an outcome" busy={busy} onClick={() => setForm("outcome")} testid={t("outcome-open")} />
+            <Opener label="Propose an outcome" opens="outcome" setForm={setForm} busy={busy} testid={t("outcome-open")} />
           )}
         </div>
       )}
@@ -378,11 +379,11 @@ function ProviderSteps({ row, busy, held, form, setForm, run, typed, invoiceStat
             ? <p className="text-[12.5px] text-equine-inkMuted" data-testid={t("correction-unrecorded")}>{CANNOT_RECORD[treatment.kind]}</p>
             : form === "correction"
               ? <CorrectionForm busy={busy} held={held} onTyped={typed} testid={t("correction")} onSubmit={(body) => run("correction", body)} onCancel={() => setForm(null)} />
-              : <div><Opener label="Record the correction" busy={busy} onClick={() => setForm("correction")} testid={t("correction-open")} /></div>}
+              : <div><Opener label="Record the correction" opens="correction" setForm={setForm} busy={busy} testid={t("correction-open")} /></div>}
           {treatmentBlocked(treatment.kind, invoiceStatus) && (form === "reopen"
             ? <TextStep label="Why the accepted outcome cannot be carried out" maxLength={2000} button="Reopen it" busy={busy} held={held} onTyped={typed} testid={t("reopen")}
                 hint="The invoice can no longer take this outcome, so it goes back under review." onSubmit={(text) => run("outcome/reopen", { text })} onCancel={() => setForm(null)} />
-            : <div><Opener label="Reopen the accepted outcome" busy={busy} onClick={() => setForm("reopen")} testid={t("reopen-open")} /></div>)}
+            : <div><Opener label="Reopen the accepted outcome" opens="reopen" setForm={setForm} busy={busy} testid={t("reopen-open")} /></div>)}
         </div>
       )}
       {treatment?.state === "awaiting_confirmation" && (
@@ -390,7 +391,7 @@ function ProviderSteps({ row, busy, held, form, setForm, run, typed, invoiceStat
       )}
       {OPEN.includes(status) && (form === "evidence"
         ? <EvidenceForm busy={busy} held={held} onTyped={typed} testid={t("evidence")} onSubmit={(body) => run("evidence", body)} onCancel={() => setForm(null)} />
-        : <div><Opener label="Add evidence" busy={busy} onClick={() => setForm("evidence")} testid={t("evidence-open")} /></div>)}
+        : <div><Opener label="Add evidence" opens="evidence" setForm={setForm} busy={busy} testid={t("evidence-open")} /></div>)}
     </div>
   );
 }
@@ -453,7 +454,11 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
   // here, so closing and reopening this view while a step is out neither forgets nor repeats it.
   const step = disputes.steps?.[row.id] || {};
   const busy = Boolean(step.busy);
-  const notice = step.notice || null;
+  // What was said of an answered step (said.at, in run: the case's version then) goes once the case is shown at a
+  // higher version: it has moved on, and "confirms it next" may no longer be so. A refusal stays until the next step.
+  const notice = !step.notice || step.notice.at < row.version ? null : step.notice;
+  const shown = useRef(row.version);
+  shown.current = row.version;
   // When the open form (above) is closed by a higher version with typed text in it, the case says so, once, naming the
   // form, after its notice: what was typed went with it (useDisputes.formClosed). Only the form's own step closes the
   // form itself (run's setForm: its answer, or its lost or errored answer read again at a higher version), and then
@@ -481,10 +486,32 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
   const reading = useRef(null);
   const [readingFor, setReadingFor] = useState(null);
   const readingNow = held && readingFor === notice.since;
+  // Where focus goes (useFocusMoves): into the form a button opens; from Cancel, back to that button, or to the words in
+  // its place; after a step is answered, to the notice; after "Read the case again", to the notice, or back to that
+  // button if the read failed; "Read your visits again" keeps it, or it goes to what took that button's place.
+  const { root, move } = useFocusMoves({ step: busy, read: readingNow, visits: visits?.status === "loading" });
+  const noticeAt = useRef(null);
+  const rereadAt = useRef(null);
+  const choose = (name) => {
+    const remedy = root.current.querySelector("form")?.closest("[role='group']");
+    move(name ? (view) => into(view.querySelector("form"))
+      : (view) => [...view.querySelectorAll("[data-opens]")].find((button) => button.dataset.opens === form) || into(remedy));
+    setForm(name);
+  };
+  const ownVisits = visits && {
+    ...visits,
+    read: (event) => {
+      const button = event.currentTarget;
+      const place = button.closest("[role='group']") || button.closest("form");
+      move(() => (button.isConnected ? button : into(place)), "visits");
+      visits.read();
+    },
+  };
   const readAgain = async () => {
     const since = notice?.since;
     if (reading.current === since) return;
     reading.current = since;
+    move(() => rereadAt.current || noticeAt.current, "read");
     setReadingFor(since);
     try {
       await disputes.refresh(row.id);   // answers null on a failed read: the notice and the hold stay as they are
@@ -501,6 +528,7 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
   const attempts = useRef({});
   const run = async (path, body, names) => {
     if (held || !disputes.claim(row.id)) return false;
+    move(() => noticeAt.current, "step");
     const current = disputes.capture();
     // The open form's own send: a form's step sends a body, a step with no form sends none (names, if any, say what a
     // one-click step confirms; they do not make it a form's). Only a form's step closes the open form itself, so
@@ -521,7 +549,7 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
       disputes.replace(data);
       if (fromForm) setForm(null);
       const done = (DONE[stepOf(path)] || (() => "Recorded."))(data || {}, sent || {}, path);
-      said = typeof done === "string" ? { ok: true, text: done } : done;
+      said = { ...(typeof done === "string" ? { ok: true, text: done } : done), at: Math.max(data?.version || 0, shown.current || 0) };
       return true;
     } catch (error) {
       if (!current()) return false;
@@ -577,7 +605,7 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
   };
 
   return (
-    <div className="mt-2 border-t border-equine-hairline pt-2" data-testid={`dispute-case-${row.id}`}>
+    <div ref={root} className="mt-2 border-t border-equine-hairline pt-2" data-testid={`dispute-case-${row.id}`}>
       <CaseDetails row={row} />
       {viewpoint === "reader" && (
         <p className="text-[12.5px] text-equine-inkMuted mt-3" data-testid={`dispute-reader-${row.id}`}>You can read this case. The payer acts on it.</p>
@@ -585,16 +613,16 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
       {(viewpoint === "payer" || viewpoint === "provider") && (
         <div className="mt-3" data-testid={`dispute-steps-${row.id}`}>
           {viewpoint === "payer"
-            ? <PayerSteps row={row} busy={busy} held={held} form={form} setForm={setForm} run={run} typed={typed} invoiceStatus={invoiceStatus} />
-            : <ProviderSteps row={row} busy={busy} held={held} form={form} setForm={setForm} run={run} typed={typed} invoiceStatus={invoiceStatus} visits={visits} />}
+            ? <PayerSteps row={row} busy={busy} held={held} form={form} setForm={choose} run={run} typed={typed} invoiceStatus={invoiceStatus} />
+            : <ProviderSteps row={row} busy={busy} held={held} form={form} setForm={choose} run={run} typed={typed} invoiceStatus={invoiceStatus} visits={ownVisits} />}
         </div>
       )}
       {(notice || step.formClosed) && (
-        <p role="status" className={`text-[12.5px] mt-2 ${notice?.ok && !step.formClosed ? "text-equine-ink" : "text-equine-clay"}`}
+        <p ref={noticeAt} tabIndex={-1} role="status" className={`text-[12.5px] mt-2 ${notice?.ok && !step.formClosed ? "text-equine-ink" : "text-equine-clay"}`}
           data-testid={`dispute-notice-${row.id}`}>{[notice?.text, step.formClosed].filter(Boolean).join(" ")}</p>
       )}
       {held && (
-        <button type="button" className="text-[12.5px] underline text-equine-inkMuted mt-1" disabled={readingNow}
+        <button ref={rereadAt} type="button" className="text-[12.5px] underline text-equine-inkMuted mt-1" disabled={readingNow}
           onClick={readAgain} data-testid={`dispute-reread-${row.id}`}>
           {readingNow ? "Reading the case..." : "Read the case again"}
         </button>

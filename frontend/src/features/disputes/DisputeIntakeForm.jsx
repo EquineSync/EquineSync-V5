@@ -2,6 +2,7 @@ import React, { useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { FIELD, LinksEditor, cleanLinks } from "./DisputeFields";
 import { LINE_KINDS, OPENABLE_KINDS, ROUTE, dollars, errorInPlaceOfAnswer, newOperationId, refusal } from "./disputeWords";
+import useFocusMoves from "./useFocusMoves";
 
 // FF-27-R008: the payer raises a dispute about one invoice (POST /disputes), or
 // saves it as a draft. The operation_id is the attempt's idempotency key: a retry
@@ -36,6 +37,8 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
   const [summary, setSummary] = useState("");
   const [links, setLinks] = useState([]);
   const [busy, setBusy] = useState(false);
+  // The form is turned off while it is sent. If it is still here after that, focus goes to the notice that says why.
+  const { root, move } = useFocusMoves({ send: busy });
   // Words, or, when it is not known whether the case was saved, { first, since, checking }: which first sentence, the
   // count of reads (of the list or of one case) sent when that answer came (disputes.stamp), and whether the form's
   // own read is still out. Its words are made as the form draws, from whether a list read sent since then is in place: so a
@@ -77,6 +80,7 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
     if (attempt.current.key !== key) attempt.current = { key, id: newOperationId(), unanswered: false };
     gate.current = true;
     const current = disputes.capture();
+    move((said) => said, "send");
     setBusy(true); setNotice(null);
     try {
       const { data } = await api.post(ROUTE, { ...body, draft, operation_id: attempt.current.id }, disputes.requestConfig);
@@ -151,7 +155,7 @@ export default function DisputeIntakeForm({ invoice, disputes, onDone, onCancel 
         <LinksEditor value={links} onChange={setLinks} disabled={busy} testid={t("links")} />
         <p className="text-[12px] text-equine-inkMuted mt-1">The invoice is linked for you. Records you link stay marked as not verified.</p>
       </div>
-      {noticeWords && <p role="alert" className="text-[12.5px] text-equine-clay" data-testid={t("notice")}>{noticeWords}</p>}
+      {noticeWords && <p ref={root} tabIndex={-1} role="alert" className="text-[12.5px] text-equine-clay" data-testid={t("notice")}>{noticeWords}</p>}
       <div className="flex flex-wrap gap-3 items-center">
         <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={t("send")}>{busy ? "Sending..." : "Send to the provider"}</button>
         <button type="button" className="btn-secondary text-[12px]" disabled={!ready} onClick={() => send(true)} data-testid={t("draft")}>Save as draft</button>

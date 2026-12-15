@@ -1,7 +1,8 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import DisputeCaseView, { CaseHeadline } from "./DisputeCaseView";
 import DisputeIntakeForm from "./DisputeIntakeForm";
 import { OPEN, dollars, payerActs, statusOf } from "./disputeWords";
+import useFocusMoves, { into } from "./useFocusMoves";
 
 // FF-27-R008, payer side, inside OwnerProviderInvoicesCard. Nothing here renders
 // until GET /disputes has answered (useDisputes). The payer is whoever the server
@@ -16,29 +17,33 @@ export const canRaise = (invoice) => Boolean(invoice?.id) && !["void", "draft"].
 export function InvoiceDisputeControl({ invoice, disputes }) {
   const [raising, setRaising] = useState(false);
   const [done, setDone] = useState(null);
+  // Focus goes into the form, back to its button on Cancel, and to what came of it once it is sent.
+  const { root, move } = useFocusMoves();
+  const button = useRef(null);
+  const said = useRef(null);
   if (!disputes.available) return null;
   const open = disputes.items.filter((row) => row.invoice_id === invoice.id && OPEN.includes(row.status)
     && row.respondent_user_id !== disputes.uid);
   const raise = canRaise(invoice);
   if (!raise && !open.length) return null;
   return (
-    <div className="mt-1.5" data-testid={`owner-provider-invoice-disputes-${invoice.id}`}>
+    <div ref={root} className="mt-1.5" data-testid={`owner-provider-invoice-disputes-${invoice.id}`}>
       {open.length > 0 && (
         <p className="text-[12.5px] text-equine-inkMuted" data-testid={`owner-provider-invoice-open-disputes-${invoice.id}`}>
           {open.length === 1 ? `A dispute on this invoice is open: ${statusOf(open[0])[1].toLowerCase()}.` : `${open.length} disputes on this invoice are open.`} See Disputes below.
         </p>
       )}
       {raise && !raising && (
-        <button type="button" className="text-[12.5px] underline text-equine-inkMuted" onClick={() => { setRaising(true); setDone(null); }}
+        <button ref={button} type="button" className="text-[12.5px] underline text-equine-inkMuted" onClick={() => { move(into); setRaising(true); setDone(null); }}
           data-testid={`owner-provider-invoice-raise-${invoice.id}`}>Raise a dispute</button>
       )}
       {raise && raising && (
-        <DisputeIntakeForm invoice={invoice} disputes={disputes} onCancel={() => setRaising(false)}
-          onDone={(row) => { setRaising(false); setDone(row?.status === "draft"
+        <DisputeIntakeForm invoice={invoice} disputes={disputes} onCancel={() => { move(() => button.current); setRaising(false); }}
+          onDone={(row) => { move(() => said.current); setRaising(false); setDone(row?.status === "draft"
             ? "Saved as a draft. Only you see it; send it from Disputes below."
             : "Sent. The provider sees it when they open their disputes."); }} />
       )}
-      {done && <p role="status" className="text-[12.5px] text-equine-ink mt-1" data-testid={`owner-provider-invoice-dispute-done-${invoice.id}`}>{done}</p>}
+      {done && <p ref={said} tabIndex={-1} role="status" className="text-[12.5px] text-equine-ink mt-1" data-testid={`owner-provider-invoice-dispute-done-${invoice.id}`}>{done}</p>}
     </div>
   );
 }

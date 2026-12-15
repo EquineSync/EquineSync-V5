@@ -127,6 +127,7 @@ async function openCase(row, rows = [INV]) {
 }
 const answered = (over) => Promise.resolve({ data: caseRow(over) });
 const type = (testid, value) => fireEvent.change(screen.getByTestId(testid), { target: { value } });
+const press = (control) => { control.focus(); fireEvent.click(control); };   // as a keyboard does: it has focus when it is pressed
 
 test("acknowledge, then start the review: no body", async () => {
   disputePost.mockReturnValueOnce(answered({ status: "received" })).mockReturnValueOnce(answered({ status: "under_review" }));
@@ -749,16 +750,159 @@ describe("remedies, as the provider", () => {
   });
 
   // core provider_visits.plan refuses a horse the provider holds no grant on now.
-  test("a horse no longer shared with the provider: rework is not offered, and the form does not send them to plan a visit", async () => {
+  test("a horse no longer shared with the provider: rework is not offered, and an accepted one has no button to record it, but says why", async () => {
     centerAnswer = () => Promise.resolve(center({ shared_horses: [{ id: "h2", name: "Duke" }] }));
     await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(REWORK)]));
     openOffer();
     expect(kinds()).toEqual(["apology", "credit"]);
     expect(screen.getByTestId("dispute-offer-not-shared-dsp-1")).toHaveTextContent("this horse is not shared with you now");
+    expect(screen.queryByTestId("dispute-remedy-record-open-rmd_w")).toBeNull();
+    expect(at("unrecorded-rmd_w").textContent).toBe("No visit can be used yet: it must be one you planned for this horse after the rework was accepted, not cancelled, and not used for another remedy. This horse is not shared with you now, so a visit can't be planned for it. The payer can release the rework. Read your visits again");
+    expect(within(at("unrecorded-rmd_w")).queryByRole("link")).toBeNull();
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(RELEASE_IT);
+  });
+
+  const RELEASE_IT = "Next: the payer, to release the accepted rework, which can't be recorded here now. Tell them in a response if you haven't.";
+  const notShared = () => { centerAnswer = () => Promise.resolve(center({ shared_horses: [] })); };
+
+  test("not shared: the headline and the reason stay as they are while the visits are read again, and after that read fails", async () => {
+    notShared();
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(REWORK)]));
+    let fail;
+    visitsAnswer = () => new Promise((_, reject) => { fail = reject; });
+    fireEvent.click(at("read-rmd_w"));
+    expect(at("read-rmd_w")).toHaveTextContent("Reading your visits...");
+    fireEvent.click(at("read-rmd_w"));   // still out
+    expect(visitReads()).toBe(2);        // the one when the case was opened, and this one
+    for (const failed of [false, true]) {
+      if (failed) await act(async () => { fail(new Error("Network Error")); });
+      expect(screen.queryByTestId("dispute-remedy-record-open-rmd_w")).toBeNull();
+      expect(at("unrecorded-rmd_w")).toHaveTextContent("The payer can release the rework.");
+      expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(RELEASE_IT);
+    }
+    expect(at("unrecorded-rmd_w")).toHaveTextContent("Your visits could not be read again. No visit can be used yet");
+    expect(at("read-rmd_w")).toHaveTextContent("Read your visits again");
+  });
+
+  test("a record form already open when no visit fits any more stays open with what was typed, and Cancel leads to the reason", async () => {
+    notShared();
+    await openCaseWith(() => Promise.resolve({ data: { items: [visit()] } }), complaintRow([accepted(REWORK)]));
     fireEvent.click(at("record-open-rmd_w"));
-    expect(at("record-rmd_w-visits")).toHaveTextContent("This horse is not shared with you now, so a visit can't be planned for it. The payer can release the rework.");
-    expect(within(at("record-rmd_w")).queryByRole("link")).toBeNull();
-    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("Next: the payer, to release the accepted rework, which can't be recorded here now. Tell them in a response if you haven't.");
+    type("dispute-remedy-record-rmd_w-note", "Re-shod both fronts");
+    visitsAre(visit({ status: "cancelled" }));
+    fireEvent.click(at("record-rmd_w-read"));
+    await waitFor(() => expect(at("record-rmd_w-visits")).toHaveTextContent("This horse is not shared with you now, so a visit can't be planned for it. The payer can release the rework."));
+    expect(at("record-rmd_w-note")).toHaveValue("Re-shod both fronts");
+    expect(screen.queryByTestId("dispute-remedy-unrecorded-rmd_w")).toBeNull();
+    press(within(at("record-rmd_w")).getByRole("button", { name: "Cancel" }));
+    expect(at("unrecorded-rmd_w")).toHaveFocus();
+  });
+
+  // ---- where focus goes: a pressed control that goes away, or is turned off, drops it to the page ----
+
+  test.each([
+    ["Offer a remedy", "dispute-offer-open-dsp-1", "dispute-offer-dsp-1", "dispute-offer-dsp-1-kind"],
+    ["Record the credit", "dispute-remedy-record-open-rmd_c", "dispute-remedy-record-rmd_c", "dispute-remedy-record-rmd_c-text"],
+    ["Record the rework, with no visit yet", "dispute-remedy-record-open-rmd_w", "dispute-remedy-record-rmd_w", "dispute-remedy-record-rmd_w-visits"],
+    ["Respond", "dispute-response-open-dsp-1", "dispute-response-dsp-1", "dispute-response-dsp-1-text"],
+  ])("%s: focus goes into the form, and Cancel puts it back on the button", async (_, opener, form, first) => {
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(CREDIT), accepted(REWORK)]));
+    press(screen.getByTestId(opener));
+    expect(screen.getByTestId(first)).toHaveFocus();
+    press(within(screen.getByTestId(form)).getByRole("button", { name: "Cancel" }));
+    expect(screen.getByTestId(opener)).toHaveFocus();
+  });
+
+  test("Read your visits again keeps focus while the read is out, and after it if it is still there", async () => {
+    notShared();
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(REWORK)]));
+    let answer;
+    visitsAnswer = () => new Promise((resolve) => { answer = resolve; });
+    press(at("read-rmd_w"));
+    expect(at("read-rmd_w")).toHaveAttribute("aria-disabled", "true");
+    expect(at("read-rmd_w")).toHaveFocus();
+    expect(at("read-rmd_w")).toBeEnabled();   // a disabled button would lose it
+    await act(async () => { answer({ data: { items: [] } }); });
+    expect(at("read-rmd_w")).toHaveFocus();
+    expect(at("read-rmd_w")).toHaveAttribute("aria-disabled", "false");
+  });
+
+  test("the visits read again bring one that fits: Record the rework takes the reason's place, with focus on it", async () => {
+    notShared();
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(CREDIT), accepted(REWORK)]));
+    visitsAre(visit());
+    press(at("read-rmd_w"));
+    await waitFor(() => expect(at("record-open-rmd_w")).toHaveFocus());
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("Next: you, to do what was accepted and record it.");
+  });
+
+  test("the visits read again are refused while the record form is open: focus goes to the reason", async () => {
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(REWORK)]));
+    press(at("record-open-rmd_w"));
+    visitsAnswer = () => Promise.reject(refused(403, "No visits on this plan"));
+    press(at("record-rmd_w-read"));
+    await waitFor(() => expect(at("unrecorded-rmd_w")).toHaveFocus());
+    expect(at("unrecorded-rmd_w")).toHaveTextContent("your visit list is not available");
+  });
+
+  test("the offer form's Try again goes once the visits are read: focus goes to the remedy to choose", async () => {
+    await openCaseWith(() => Promise.reject(new Error("Network Error")), complaintRow([]));
+    openOffer();
+    visitsAre();
+    press(screen.getByTestId("dispute-offer-read-visits-dsp-1"));
+    await waitFor(() => expect(screen.queryByTestId("dispute-offer-read-visits-dsp-1")).toBeNull());
+    expect(offer("kind")).toHaveFocus();
+  });
+
+  test("an offer refused: focus goes to the server's words, and what was typed stays", async () => {
+    disputePost.mockImplementationOnce(() => Promise.reject(refused(422, "Financial remedies together would exceed the invoice total.")));
+    await openCaseWith(visitsAnswer, complaintRow([]));
+    openOffer();
+    fireEvent.change(offer("kind"), { target: { value: "credit" } });
+    fireEvent.change(offer("amount"), { target: { value: "999999" } });
+    fireEvent.change(offer("detail"), { target: { value: "For the lost shoe" } });
+    press(offer("send"));
+    await waitFor(() => expect(notice()).toHaveFocus());
+    expect(notice()).toHaveTextContent("Financial remedies together would exceed the invoice total.");
+    expect(offer("amount")).toHaveValue("999999");
+  });
+
+  // ---- what was said of a step goes once the case has moved on from it ----
+
+  const reread = async (row) => {
+    disputesAnswer = () => Promise.resolve({ data: { items: [row], kinds: ["service_complaint"] } });
+    fireEvent.click(screen.getByTestId("provider-disputes-reload"));
+    await flush();
+  };
+
+  test("a record said not done since: \"The payer confirms it next\" goes when the list is read again, and not before", async () => {
+    const landed = complaintRow([recorded(CREDIT)], { version: 6 });
+    disputePost.mockImplementationOnce((_, body) => Promise.resolve({ data: { ...landed, remedies: [{ ...landed.remedies[0], fulfil_request_id: body.request_id }] } }));
+    await openCaseWith(visitsAnswer, complaintRow([accepted(CREDIT)]));
+    fireEvent.click(at("record-open-rmd_c"));
+    type("dispute-remedy-record-rmd_c-text", "Taken off invoice 77");
+    press(at("record-rmd_c-send"));
+    await waitFor(() => expect(notice()).toHaveTextContent("Recorded. The payer confirms it next."));
+    expect(notice()).toHaveFocus();
+    await reread(landed);
+    expect(notice()).toHaveTextContent("Recorded. The payer confirms it next.");
+    await reread(complaintRow([accepted(CREDIT)], { version: 7 }));
+    expect(screen.queryByTestId("dispute-notice-dsp-1")).toBeNull();
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("Next: you, to do what was accepted and record it.");
+  });
+
+  test("a step answered after a list read that already shows more: its words are still said, until the case moves again", async () => {
+    let answer;
+    disputePost.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    await openCaseWith(visitsAnswer, complaintRow([]));
+    openOffer();
+    fireEvent.change(offer("detail"), { target: { value: "I am sorry" } });
+    fireEvent.click(offer("send"));
+    await reread(complaintRow([{ ...APOLOGY, state: "done" }], { version: 7 }));
+    await act(async () => { answer({ data: complaintRow([APOLOGY], { version: 6 }) }); });
+    expect(notice()).toHaveTextContent("Remedy offered.");
+    await reread(complaintRow([{ ...APOLOGY, state: "done" }], { version: 8, status: "resolved" }));
+    expect(screen.queryByTestId("dispute-notice-dsp-1")).toBeNull();
   });
 
   test("a visit planned while the horse was still shared can still be recorded after it is not", async () => {

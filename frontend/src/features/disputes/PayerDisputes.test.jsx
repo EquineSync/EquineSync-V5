@@ -329,6 +329,7 @@ async function openCase(row, invoices = [INV]) {
   return screen.getByTestId(`dispute-case-${row.id}`);
 }
 const answered = (over) => ({ data: caseRow(over) });
+const press = (control) => { control.focus(); fireEvent.click(control); };   // as a keyboard does: it has focus when it is pressed
 
 test("a draft: send it (no body), or withdraw it after a second press", async () => {
   api.post.mockResolvedValueOnce(answered({ status: "submitted" }));
@@ -902,4 +903,103 @@ describe("remedies, as whoever raised the complaint", () => {
     fireEvent.click(at("accept-rmd_a-confirm"));
     await waitFor(() => expect(notice()).toHaveTextContent("Accepted. This case changed while your reason for releasing it was open, so it was closed and what was typed in it was not recorded."));
   });
+
+  // ---- where focus goes: a pressed control that goes away, or is turned off, drops it to the page ----
+
+  test("Decline: focus goes into its own form, and Cancel puts it back on that remedy's button", async () => {
+    await openCase(complaintRow([REWORK, APOLOGY]));
+    press(at("decline-open-rmd_a"));
+    expect(at("decline-rmd_a-text")).toHaveFocus();
+    press(within(at("decline-rmd_a")).getByRole("button", { name: "Cancel" }));
+    expect(at("decline-open-rmd_a")).toHaveFocus();
+  });
+
+  test("a step that asks once more: focus goes to the question, not to the button that answers it, and Not now puts it back", async () => {
+    await openCase(complaintRow([REWORK]));
+    press(at("accept-rmd_w"));
+    expect(screen.getByText("Accept this remedy? The provider then owes it to you.")).toHaveFocus();
+    press(within(at("accept-rmd_w-ask")).getByRole("button", { name: "Not now" }));
+    expect(at("accept-rmd_w")).toHaveFocus();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test("a step answered: focus goes to what came of it, once the answer is in", async () => {
+    const answer = deferred();
+    api.post.mockReturnValueOnce(answer.promise);
+    await openCase(complaintRow([REWORK, APOLOGY]));
+    press(at("accept-rmd_w"));
+    press(at("accept-rmd_w-confirm"));
+    expect(screen.queryByTestId("dispute-notice-dsp-1")).toBeNull();
+    await act(async () => { answer.resolve({ data: complaintRow([accepted(REWORK), APOLOGY], { version: 6 }) }); });
+    expect(notice()).toHaveTextContent("Accepted.");
+    expect(notice()).toHaveFocus();
+  });
+
+  test("a step answered after the reader went on to something else: focus stays where they put it", async () => {
+    const answer = deferred();
+    api.post.mockReturnValueOnce(answer.promise);
+    await openCase(complaintRow([REWORK]));
+    press(at("accept-rmd_w"));
+    press(at("accept-rmd_w-confirm"));
+    const elsewhere = screen.getByTestId("payer-dispute-toggle-dsp-1");
+    elsewhere.focus();
+    await act(async () => { answer.resolve({ data: complaintRow([accepted(REWORK)], { version: 6 }) }); });
+    expect(notice()).toHaveTextContent("Accepted.");
+    expect(elsewhere).toHaveFocus();
+  });
+
+  test("opening a case again moves no focus to what was said before", async () => {
+    api.post.mockResolvedValueOnce({ data: complaintRow([accepted(REWORK)], { version: 6 }) });
+    await openCase(complaintRow([REWORK]));
+    press(at("accept-rmd_w"));
+    press(at("accept-rmd_w-confirm"));
+    await waitFor(() => expect(notice()).toHaveFocus());
+    const toggle = screen.getByTestId("payer-dispute-toggle-dsp-1");
+    press(toggle);
+    press(toggle);
+    expect(notice()).toHaveTextContent("Accepted.");
+    expect(toggle).toHaveFocus();
+  });
+
+  test("Read the case again: focus is back on it if the read fails, and goes to the notice once it has been read", async () => {
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    caseAnswer = () => Promise.reject(new Error("Network Error"));
+    await openCase(complaintRow([accepted(REWORK)]));
+    press(at("release-open-rmd_w"));
+    fireEvent.change(at("release-rmd_w-text"), { target: { value: "Never came" } });
+    press(at("release-rmd_w-send"));
+    await waitFor(() => expect(notice()).toHaveFocus());
+    const again = () => screen.getByTestId("dispute-reread-dsp-1");
+    const read = deferred();
+    caseAnswer = () => read.promise;
+    press(again());
+    expect(again()).toBeDisabled();
+    await act(async () => { read.reject(new Error("Network Error")); });
+    expect(again()).toHaveFocus();
+    caseAnswer = () => Promise.resolve({ data: complaintRow([accepted(REWORK)]) });
+    press(again());
+    await waitFor(() => expect(notice()).toHaveFocus());
+    expect(screen.queryByTestId("dispute-reread-dsp-1")).toBeNull();
+    expect(at("release-rmd_w-text")).toHaveValue("Never came");
+  });
+});
+
+test("Raise a dispute: focus goes into the form, back to the button on Cancel, to a refusal, and to what came of it", async () => {
+  render(<OwnerProviderInvoicesCard />);
+  const raise = () => screen.getByTestId("owner-provider-invoice-raise-pinv-1");
+  await screen.findByTestId("owner-provider-invoice-raise-pinv-1");
+  press(raise());
+  expect(id("kind-invoice_dispute")).toHaveFocus();
+  press(within(id("form")).getByRole("button", { name: "Cancel" }));
+  expect(raise()).toHaveFocus();
+  press(raise());
+  fireEvent.click(id("kind-service_complaint"));
+  summary("The shoe came loose");
+  api.post.mockRejectedValueOnce(refused(422, "Say more about what happened."));
+  press(id("send"));
+  await waitFor(() => expect(id("notice")).toHaveFocus());
+  expect(id("notice")).toHaveTextContent("Say more about what happened.");
+  api.post.mockResolvedValueOnce({ data: SENT("service_complaint") });
+  press(id("send"));
+  await waitFor(() => expect(screen.getByTestId("owner-provider-invoice-dispute-done-pinv-1")).toHaveFocus());
 });

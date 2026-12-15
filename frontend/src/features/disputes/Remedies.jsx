@@ -61,7 +61,8 @@ function RemedyGroup({ row, remedy, children }) {
   );
 }
 
-const Muted = ({ children, testid }) => <p className="text-[12.5px] text-equine-inkMuted" data-testid={testid}>{children}</p>;
+// lands: words shown in place of a button or a field, so focus can land on them (useFocusMoves).
+const Muted = ({ children, testid, lands }) => <p className="text-[12.5px] text-equine-inkMuted" tabIndex={lands ? -1 : undefined} data-testid={testid}>{children}</p>;
 
 function ClientRemedy({ row, remedy, invoiceStatus, busy, held, form, setForm, run, typed }) {
   const path = `remedies/${remedy.id}`;
@@ -83,13 +84,13 @@ function ClientRemedy({ row, remedy, invoiceStatus, busy, held, form, setForm, r
             question={remedy.kind === "apology" ? "Accept this apology? That settles this remedy." : "Accept this remedy? The provider then owes it to you."}
             onConfirm={() => run(`${path}/decision`, undefined, { decision: "accept" })} />
         )}
-        {offered && form !== `decline:${remedy.id}` && <Opener label="Decline" busy={busy} onClick={() => setForm(`decline:${remedy.id}`)} testid={t("decline-open")} />}
+        {offered && form !== `decline:${remedy.id}` && <Opener label="Decline" opens={`decline:${remedy.id}`} setForm={setForm} busy={busy} testid={t("decline-open")} />}
         {recorded && !blocked && (
           <ConfirmStep label="Confirm it was done" question="Confirm this remedy was done?" confirm="Yes, confirm" busy={busy} held={held} primary version={version} testid={t("confirm")}
             onConfirm={() => run(`${path}/confirm`, undefined, { confirmed: true, ...named("fulfilled_at", remedy.fulfilled_at) })} />
         )}
-        {recorded && form !== `undone:${remedy.id}` && <Opener label="It was not done" busy={busy} onClick={() => setForm(`undone:${remedy.id}`)} testid={t("undone-open")} />}
-        {!offered && form !== `release:${remedy.id}` && <Opener label="Release it" busy={busy} onClick={() => setForm(`release:${remedy.id}`)} testid={t("release-open")} />}
+        {recorded && form !== `undone:${remedy.id}` && <Opener label="It was not done" opens={`undone:${remedy.id}`} setForm={setForm} busy={busy} testid={t("undone-open")} />}
+        {!offered && form !== `release:${remedy.id}` && <Opener label="Release it" opens={`release:${remedy.id}`} setForm={setForm} busy={busy} testid={t("release-open")} />}
       </div>
       {offered && form === `decline:${remedy.id}` && (
         <TextStep {...text} optional label="Why you are declining it (you can leave this blank)" maxLength={1000} button="Decline it" testid={t("decline")}
@@ -184,11 +185,12 @@ const visitsFor = (row, remedy, items) => {
 };
 // A visit is planned only for a horse shared with the provider now (core provider_visits.plan).
 const sharedNow = (row, visits) => !visits.horseIds || visits.horseIds.includes(row.horse_id);
-// Whether none of a case's accepted reworks can be recorded here now: the visit list is refused, or it was read, no
-// visit in it fits, and none can be planned.
-export const reworkStuck = (row, visits) => visits.status === "refused" || (visits.status === "read" && !sharedNow(row, visits)
-  && remediesOf(row).filter((remedy) => remedy.kind === "rework" && remedy.state === "accepted")
-    .every((remedy) => !visitsFor(row, remedy, visits.items).length));
+// Whether this accepted rework can't be recorded here now, by the last list that was read: no visit in it fits, and
+// none can be planned.
+const noVisitFor = (row, remedy, visits) => visits.ready && !sharedNow(row, visits) && !visitsFor(row, remedy, visits.items).length;
+// Whether none of a case's accepted reworks can be.
+export const reworkStuck = (row, visits) => visits.status === "refused" || (visits.ready
+  && remediesOf(row).filter((remedy) => remedy.kind === "rework" && remedy.state === "accepted").every((remedy) => noVisitFor(row, remedy, visits)));
 const visitLabel = (visit) => `${visit.service || CATEGORY_LABEL[visit.category] || "Visit"}, ${timingLabel(visit.timing)}`;
 
 const OFFER = {
@@ -221,7 +223,7 @@ function OfferForm({ kinds, client, notes, busy, held, onSubmit, onCancel, onTyp
         </select>
       </label>
       {credit && (
-        <label className="text-[12.5px] text-equine-inkMuted">Amount in dollars
+        <label className="text-[12.5px] text-equine-inkMuted">Amount in dollars and cents, above 0, such as 75.50
           <input className={FIELD} inputMode="decimal" value={amount} disabled={busy} onChange={(event) => setAmount(event.target.value)} placeholder="0.00" data-testid={`${testid}-amount`} />
         </label>
       )}
@@ -239,10 +241,22 @@ function OfferForm({ kinds, client, notes, busy, held, onSubmit, onCancel, onTyp
   );
 }
 
-const ReadVisits = ({ visits, label, testid }) => (
-  <button type="button" className="underline" disabled={visits.status === "loading"} onClick={visits.read} data-testid={testid}>
-    {visits.status === "loading" ? "Reading your visits..." : label}
-  </button>
+// aria-disabled, not disabled, while the read is out: a disabled button loses focus.
+const ReadVisits = ({ visits, label, testid }) => {
+  const reading = visits.status === "loading";
+  return (
+    <button type="button" className="underline" aria-disabled={reading} onClick={(event) => { if (!reading) visits.read(event); }} data-testid={testid}>
+      {reading ? "Reading your visits..." : label}
+    </button>
+  );
+};
+
+const NoVisit = ({ shared, client }) => (
+  <>
+    No visit can be used yet: it must be one you planned for this horse after the rework was accepted, not cancelled, and not used for another remedy.{" "}
+    {shared ? <><Link className="underline" to="/service-provider/visits">Plan a visit</Link>, and record the rework here once it is done. </>
+      : `This horse is not shared with you now, so a visit can't be planned for it. ${capital(client)} can release the rework. `}
+  </>
 );
 
 function ReworkForm({ fit, visits, shared, client, busy, held, onSubmit, onCancel, onTyped, testid }) {
@@ -263,16 +277,10 @@ function ReworkForm({ fit, visits, shared, client, busy, held, onSubmit, onCance
           </select>
         </label>
       )}
-      <Muted testid={`${testid}-visits`}>
+      <Muted testid={`${testid}-visits`} lands={!fit.length}>
         {visits.status === "failed" && "Your visits could not be read. "}
         {fit.length > 0 && "Only visits you planned for this horse after the rework was accepted are listed. Record it once the work is done, not when the visit is planned. "}
-        {visits.status === "read" && !fit.length && (
-          <>
-            No visit can be used yet: it must be one you planned for this horse after the rework was accepted, not cancelled, and not used for another remedy.{" "}
-            {shared ? <><Link className="underline" to="/service-provider/visits">Plan a visit</Link>, and record the rework here once it is done. </>
-              : `This horse is not shared with you now, so a visit can't be planned for it. ${capital(client)} can release the rework. `}
-          </>
-        )}
+        {visits.status === "read" && !fit.length && <NoVisit shared={shared} client={client} />}
         <ReadVisits visits={visits} label="Read your visits again" testid={`${testid}-read`} />
       </Muted>
       {(fit.length > 0 || note) && (
@@ -301,8 +309,17 @@ function ProviderRemedy({ row, remedy, client, visits, sharedHorse, invoiceStatu
   else if (remedyBlocked(remedy, invoiceStatus)) step = <Muted testid={t("unrecorded")}>{blockedWords(remedy, invoiceStatus)} {capital(client)} can release it.</Muted>;
   else if (remedy.state === "awaiting_confirmation") step = <Muted>You recorded this as done. {capital(client)} confirms it, or says it was not done and it comes back to you.</Muted>;
   else if (isRefund(remedy)) step = <Muted testid={t("unrecorded")}>{REFUND_UNRECORDED} {capital(client)} can release it.</Muted>;
-  else if (rework && visits.status === "refused") step = <Muted testid={t("unrecorded")}>A rework is recorded with a visit you planned, and your visit list is not available, so it can&apos;t be recorded here now. {capital(client)} can release it.</Muted>;
-  else if (form !== name) step = <div><Opener label={rework ? "Record the rework" : "Record the credit"} busy={busy} onClick={() => setForm(name)} testid={t("record-open")} /></div>;
+  else if (rework && visits.status === "refused") step = <Muted testid={t("unrecorded")} lands>A rework is recorded with a visit you planned, and your visit list is not available, so it can&apos;t be recorded here now. {capital(client)} can release it.</Muted>;
+  // No button then: the form behind it could not be sent. One already open stays, with what was typed and the same words.
+  else if (form !== name && rework && noVisitFor(row, remedy, visits)) {
+    step = (
+      <Muted testid={t("unrecorded")} lands>
+        {visits.status === "failed" && "Your visits could not be read again. "}
+        <NoVisit client={client} />
+        <ReadVisits visits={visits} label="Read your visits again" testid={t("read")} />
+      </Muted>
+    );
+  } else if (form !== name) step = <div><Opener label={rework ? "Record the rework" : "Record the credit"} opens={name} setForm={setForm} busy={busy} testid={t("record-open")} /></div>;
   else if (rework) step = <ReworkForm {...shared} fit={visitsFor(row, remedy, visits.items)} visits={visits} shared={sharedHorse} client={client} onSubmit={record} />;
   else {
     step = <TextStep {...shared} label="How the credit was given" maxLength={2000} button="Record the credit"
@@ -345,7 +362,7 @@ export function ProviderRemedies({ row, invoiceStatus, visits, ...steps }) {
         : form === "offer"
         ? <OfferForm kinds={kinds} client={client} notes={notes} busy={busy} held={held} onTyped={typed} testid={t("offer")}
             onSubmit={(body) => run("remedies", body)} onCancel={() => setForm(null)} />
-        : <div><Opener label="Offer a remedy" busy={busy} onClick={() => setForm("offer")} testid={t("offer-open")} /></div>}
+        : <div><Opener label="Offer a remedy" opens="offer" setForm={setForm} busy={busy} testid={t("offer-open")} /></div>}
     </div>
   );
 }
