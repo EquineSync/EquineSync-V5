@@ -3560,10 +3560,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         if not horse:
             raise HTTPException(404, "Not found.")
-        # FD-27 (#1772's review): the owner's requests on a horse are a read of that horse, which a custodian its owner
-        # removed no longer has, as the summary, the pulse and GET /service-requests leave them out.
-        if is_removed_custodian(user, horse):
-            raise HTTPException(404, "Not found.")
         role = (user.get("role") or "").strip().lower()
         if horse.get("barn_id") != user.get("barn_id"):
             raise HTTPException(404, "Not found.")
@@ -3579,7 +3575,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             q["owner_user_id"] = {"$in": await _request_owner_ids(user, horse)}
             owner_response = True
         elif role in {"admin", "barn_manager"}:
-            pass  # full barn-scoped view
+            # FD-27 (#1772's review): the barn's view of the owners' requests on a horse is a read of that horse, which
+            # a manager its owner removed no longer has, as the summary, the pulse and GET /service-requests leave
+            # them out. The owner side above keeps its own requests, fenced as it already is.
+            if is_removed_custodian(user, horse):
+                raise HTTPException(404, "Not found.")
         else:
             raise HTTPException(404, "Not found.")
         rows = await db.service_requests.find(q, {"_id": 0}) \
