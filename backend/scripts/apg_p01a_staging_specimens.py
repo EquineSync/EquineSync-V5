@@ -72,6 +72,7 @@ FORBIDDEN_RESPONSE_KEYS = frozenset({
     "stripe_secret_key", "stripe_webhook_secret", "client_secret", "api_key", "mfa_secret", "totp_secret",
     "reset_token", "verification_token", "subscription_id", "mfa_pending_secret", "mfa_recovery_hashes",
     "mfa_trusted_devices", "session_version", "password_reset_session_version", "hash", "_id", "_editor_command_proofs",
+    "_google_account_key", "_google_link_generation",
     "_privileged_session",  # P01-D (D-03): the per-request verdict is never serialised
     "provider_brought_in", "invited_via_grant_id",  # founder 21m: how a provider was brought in, kept server-side
 })

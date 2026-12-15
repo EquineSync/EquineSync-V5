@@ -3,7 +3,7 @@ from contextvars import ContextVar
 from fastapi import Depends,HTTPException,Response
 from pydantic import BaseModel,ConfigDict,Field
 from core.editor_commands import register_editor_command,version
-from core import recovery_notifications as recovery,barn_scope
+from core import recovery_notifications as recovery,barn_scope,service_request_fence
 from core.tenancy import barn_filter,resolve_barn_id
 from core.horse_scope import horse_read_filter
 from core.provider_lessee_reads import is_active_lessee
@@ -23,9 +23,13 @@ class Decision(BaseModel):
     reason:str=''
 async def request_source(db,user):
     extra={} if barn_scope.is_barn_lead(user) else {'$or':[{'requested_by':user['id']},{'owner_user_id':user['id']}]}
+    # FD-27 (lead, #1700): GET /service-requests's rule, through the same helper (core/service_request_fence): a request
+    # on a horse whose owner removed this reader only if they sent it, and as they sent it, so their review and
+    # source_version never carry what the barn did since on that horse.
+    extra,fenced=await service_request_fence.reader_scope(db,user,extra)
     rows=await db.service_requests.find(barn_filter(user,extra),{'_id':0}).sort('id',1).to_list(10001)
     if len(rows)>10000:raise HTTPException(409,'Service-request inventory requires a bounded review before editing')
-    return rows
+    return service_request_fence.as_the_reader_may_see(rows,fenced)
 async def authorize_horse(db,user,horse_id):
     horse=await db.horses.find_one(horse_read_filter(user,{'id':horse_id}))
     uid=user['id']
@@ -70,7 +74,8 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
             def handlers(action):
                 async def preflight(body,user,context,base):
                     await verify_source(db,user,base)
-                    row=await db.service_requests.find_one(barn_filter(user,{'id':body.target_id,'status':'pending'}))
+                    # FD-27 (lead, #1700, 29 Nov 01:38Z): a request on a fenced horse is answered as an id that does not exist.
+                    row=await db.service_requests.find_one(barn_filter(user,{'id':body.target_id,'status':'pending',**(await service_request_fence.decision_clause(db,user))}))
                     if not row:raise HTTPException(409,'This request is no longer pending')
                     if action=='approve' and row.get('type')=='arena_use':await check_arena_availability(db,row['barn_id'],arena_reservation_data(row))
                 async def execute(body,request,user,context,base,request_id):

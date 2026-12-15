@@ -6,6 +6,7 @@ import { CATEGORY_LABEL, OUTCOME_LABEL, dayLabel, newOperationId, refusal, timin
 import { StatusPill } from "./Primitives";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { visitBy } from "../lib/visitAttribution";
+import { AskForCorrection } from "./ClinicalCorrectionRequests";
 
 // FF-46-R008-F1: a horse's provider visits, and the owner side's choice to share what a provider wrote with the barn.
 // The server decides who may do what (word_share on each visit) and what each reader sees; this panel only shows it.
@@ -45,6 +46,8 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
           {result.follow_up_due && <div className="text-[12px] text-equine-inkMuted">Follow up by {dayLabel(result.follow_up_due)}</div>}
         </div>
       )}
+      {/* FF-06-R008-B: the owner side asks the provider to correct this result (drawn only where the server allows). */}
+      {result && <AskForCorrection row={visit} collection="provider_visits" resultVersion={result.version} />}
       {choice?.shared && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-shared-${visit.id}`}>Shared with the barn.</div>}
       {choice?.earlier_shown && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-earlier-${visit.id}`}>The barn's Care Ledger still shows the earlier version of these notes.</div>}
       {choice?.on_hold && choice?.can_withdraw && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-on-hold-${visit.id}`}>Sharing was approved on this visit, but it isn't on the barn's Care Ledger right now.</div>}
@@ -68,7 +71,13 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
   );
 }
 
-export default function OwnerProviderVisitsPanel({ horseId }) {
+// The providers on these visits, once each, for the service menus (FF-46-R002); never shown as an id.
+const providersOf = (items) => [...new Map(items.filter((visit) => visit.provider_user_id)
+  .map((visit) => [visit.provider_user_id, { id: visit.provider_user_id, name: visit.provider_name || visit.attribution?.name || null }])).values()];
+
+// ``onProviders``: told the providers on this horse's visits (none until the read answers, or while it is off), so the
+// owner side's service requests (FF-46-R002, their own section beside this one) can offer each one's menu.
+export default function OwnerProviderVisitsPanel({ horseId, onProviders }) {
   const [items, setItems] = useState(null);
   const [acting, setActing] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -93,6 +102,9 @@ export default function OwnerProviderVisitsPanel({ horseId }) {
   useEffect(() => { load(); }, [load, landing]);
 
   const ready = Boolean(items?.length);
+  const report = useRef(onProviders);
+  report.current = onProviders;
+  useEffect(() => { report.current?.(providersOf(items || [])); }, [items]);
   useEffect(() => { if (ready && landing !== null) panel.current?.scrollIntoView?.({ block: "start", behavior: "auto" }); }, [ready, landing]);
 
   const act = async (visit, send, done) => {

@@ -49,6 +49,7 @@ public class EquineSyncSessionPlugin: CAPPlugin, CAPBridgedPlugin {
 /// Registers the app's own plugins with the Capacitor bridge.
 class MainViewController: CAPBridgeViewController {
     override open func capacitorDidLoad() {
+        bridge?.registerPluginInstance(GoogleAccountSignInPlugin())
         bridge?.registerPluginInstance(EquineSyncSessionPlugin())
         bridge?.registerPluginInstance(EquineSyncDictationPlugin())
     }

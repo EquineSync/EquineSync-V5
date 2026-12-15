@@ -46,6 +46,32 @@ def test_quiet_hours_state_and_local_day_bounds_are_pure():
     assert zone_for("Not/AZone").key == "UTC"
 
 
+def test_the_23_hour_spring_day_in_us_central_has_both_bounds_as_utc_instants():
+    """The lead (issue #1749 item 5, 28 Nov 2026): "No test pins a 23-hour or a 25-hour day." and "the US Central
+    spring day (23 hours) and autumn day (25 hours), each asserting both bounds as UTC instants. They pin today's
+    behaviour". 9 March 2031: the clocks go forward at 2 am, so the day runs from midnight CST (06:00Z) to midnight
+    CDT (05:00Z on the 10th), read from before the change, from after it, and from the day's last minute."""
+    tz = zone_for("America/Chicago")
+    for anchor in (datetime(2031, 3, 9, 6, 30, tzinfo=timezone.utc), datetime(2031, 3, 9, 17, 0, tzinfo=timezone.utc),
+                   datetime(2031, 3, 10, 4, 59, tzinfo=timezone.utc)):
+        start, end = local_day_bounds(anchor, tz)
+        assert (start.isoformat(), end.isoformat()) == ("2031-03-09T06:00:00+00:00", "2031-03-10T05:00:00+00:00")
+        assert end - start == timedelta(hours=23)
+
+
+def test_the_25_hour_autumn_day_in_us_central_has_both_bounds_as_utc_instants():
+    """The lead (issue #1749 item 5, 28 Nov 2026): "the US Central spring day (23 hours) and autumn day (25 hours),
+    each asserting both bounds as UTC instants." 2 November 2031: the clocks go back at 2 am, so the day runs from
+    midnight CDT (05:00Z) to midnight CST (06:00Z on the 3rd), read from before the change, from inside the repeated
+    hour, and from the day's last minute."""
+    tz = zone_for("America/Chicago")
+    for anchor in (datetime(2031, 11, 2, 5, 30, tzinfo=timezone.utc), datetime(2031, 11, 2, 7, 30, tzinfo=timezone.utc),
+                   datetime(2031, 11, 3, 5, 59, tzinfo=timezone.utc)):
+        start, end = local_day_bounds(anchor, tz)
+        assert (start.isoformat(), end.isoformat()) == ("2031-11-02T05:00:00+00:00", "2031-11-03T06:00:00+00:00")
+        assert end - start == timedelta(hours=25)
+
+
 def test_barn_settings_validate_the_clock_and_today_uses_the_barn_day(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)

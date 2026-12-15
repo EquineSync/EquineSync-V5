@@ -25,6 +25,7 @@ from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
 
 MEMBERSHIPS = "account_memberships"
 ANY_ROLE = object()  # members(): everyone who holds a role here, whichever it is
+SCHEDULE_TRAINER_ROLES = frozenset({"trainer"})
 PERSON_PROJECTION = {**PRINCIPAL_STATUS_PROJECTION, "barn_id": 1, "role": 1}
 
 
@@ -90,9 +91,8 @@ async def members(db, barn_id: Any, roles: Any, only: Optional[Iterable[str]] = 
     return found
 
 
-async def member_rows(db, barn_id: Any, roles: Iterable[str], ids: Iterable[str], projection: dict) -> List[Dict[str, Any]]:
-    """The users rows, by ``projection``, of those among ``ids`` who are current members of ``barn_id`` holding one of
-    ``roles`` there. For a check on a named person: an ended membership doesn't count."""
+async def member_rows(db, barn_id: Any, roles: Iterable[str], ids: Optional[Iterable[str]], projection: dict) -> List[Dict[str, Any]]:
+    """Project current members holding a requested role here. Pass ids to check specific people, or None for all."""
     here = await members(db, barn_id, roles, only=ids)
     if not here:
         return []

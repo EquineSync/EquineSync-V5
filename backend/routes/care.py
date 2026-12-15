@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from pymongo.errors import DuplicateKeyError
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from core import field_reliability as _fr
 from pydantic import BaseModel, EmailStr, Field, FiniteFloat
@@ -30,7 +30,7 @@ from core.schedule_conflict import classify_schedule_conflict
 from core.authorship import AUTHOR_FIELDS, SNAPSHOT_FIELDS, author_snapshot, strip_snapshot, without_snapshot  # FF-06-R008, 14d
 from core.authorship import authors_for_the_owner_side
 from core.horse_scope import care_read_filter, fenced_horse_ids, horse_read_filter
-from core import dose_corrections, medication_orders
+from core import clinical_correction_requests, clinical_corrections, dose_corrections, medication_orders
 from core.medication_orders import MedicationIn  # moved to the one order path; kept importable here
 from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core import audit, barn_scope, billing_access, care_task_outcomes, health_module_fence, rider_access
@@ -75,6 +75,12 @@ class RiderIn(BaseModel):
     photo_url: Optional[str] = None
 
 
+class RiderProfileLinkIn(BaseModel):
+    student_profile_id: Optional[str] = Field(max_length=256)
+    expected_version: int = Field(ge=0)
+    request_id: str = Field(min_length=6, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+
+
 class RiderAgeIn(BaseModel):
     """F-25-1: record or correct a rider's age or date of birth. A correction (an age already on record) needs a
     reason (founder answer 23; core/barn_age_corrections)."""
@@ -107,6 +113,8 @@ class MedLogIn(BaseModel):
 
 
 MED_LOG_NOTE_LIMIT = 5000
+# A rider record's fields that only staff read (GET /riders): who made it (#1736).
+_STAFF_ONLY_RIDER_FIELDS = frozenset({"created_by"})
 
 
 class MedLogPatchIn(BaseModel):
@@ -140,6 +148,25 @@ class InjuryIn(BaseModel):
     severity: str = "mild"
     start_date: Optional[str] = None
     rehab_plan: Optional[str] = None
+
+
+class ClinicalCorrectionIn(BaseModel):
+    """FF-06-R008-A: a "typed wrong" correction of a vet record or an injury (core/clinical_corrections.py)."""
+    version: Any = None
+    changes: Dict[str, Any]
+    reason: Optional[str] = None
+    evidence_url: Optional[str] = None
+    evidence_on_file: bool = False
+    request_id: Optional[str] = None   # FF-06-R008-B: the owner side's request this answers
+
+
+class ClinicalMarkingIn(BaseModel):
+    """FF-06-R008-A: entered in error, a duplicate, or recorded on the wrong horse."""
+    version: Any = None
+    state: str
+    reason: Optional[str] = None
+    replaced_by: Any = None
+    request_id: Optional[str] = None   # FF-06-R008-B
 
 
 class WellnessIn(BaseModel):
@@ -437,13 +464,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def list_riders(user=Depends(get_current_user)):
         if is_provider_user(user):
             return []
-        # Safeguarding, 2 Oct 2026: staff see the barn's riders; every other
-        # account sees only the riders it may act for (core/rider_access.py).
-        # Phase 6C ordering kept: newest first.
-        if rider_access.is_rider_staff(user):
+        if user.get("role") in rider_access.RIDER_MANAGE_ROLES:
             rows = await db.riders.find(barn_filter(user), {"_id": 0}).sort("created_at", -1).to_list(length=500)
         else:
-            rows = await rider_access.riders_visible_to(db, user)
+            related = await rider_access.riders_visible_to(
+                db, user, guardian_authority_as_of=datetime.now(timezone.utc),
+            )
+            # The family projection withholds who created the rider record (#1736).
+            rows = [{k: v for k, v in r.items() if k not in _STAFF_ONLY_RIDER_FIELDS} for r in related]
         # F-25-1: older records may carry no age; staff see which ones need it.
         return [{**r, "needs_age": rider_access.rider_needs_age(r)} for r in rows]
 
@@ -543,6 +571,25 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                            resource_type="rider", resource_id=rider_id, metadata={"account_user_id": account_id})
         return result
 
+    @router.get("/rider-profile-links")
+    async def rider_profile_link_directory(after: Optional[str] = None, rider_id: Optional[str] = None,
+                                          limit: int = Query(50, ge=1, le=100),
+                                          user=Depends(get_current_user)):
+        from core import rider_profile_links
+        return await rider_profile_links.directory(db, user, after, limit, rider_id)
+
+    @router.get("/rider-profile-links/students")
+    async def rider_profile_link_students(after: Optional[str] = None, limit: int = Query(50, ge=1, le=100),
+                                         user=Depends(get_current_user)):
+        from core import rider_profile_links
+        return await rider_profile_links.students(db, user, after, limit)
+
+    @router.put("/rider-profile-links/{rider_id}")
+    async def change_rider_profile_link(rider_id: str, body: RiderProfileLinkIn, user=Depends(get_current_user)):
+        from core import rider_profile_links
+        return await rider_profile_links.write(db, user, rider_id, body.student_profile_id,
+                                              expected=body.expected_version, request_id=body.request_id)
+
     @router.post("/riders")
     async def create_rider(body: RiderIn, user=Depends(get_current_user)):
         if is_provider_user(user):
@@ -557,16 +604,25 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # silently refused on every payment path, because an unknown age fails
         # closed. The age or date of birth is required at creation.
         status = rider_access.minor_status_for_rider_fields(body.age, body.birthdate)
+        from core import student_profile_ties
         from core.quick_add_commands import refusal_writes_nothing
-        async with refusal_writes_nothing():  # a pure check of the form's own fields
+        async with refusal_writes_nothing():  # checks of the form's own fields, and one read; nothing is written yet
             if status == "unknown":
                 raise HTTPException(422, "Enter the rider's age or date of birth. It decides whether a guardian is needed before any payment.")
+            # #1736: the tie to a student profile is barn management's to write, to a current profile in this barn.
+            tie = await student_profile_ties.check(db, user, body.student_profile_id, record="rider record")
         doc = body.model_dump()
+        doc["student_profile_id"] = tie   # as checked: without surrounding spaces, or None
         doc["minor_status"] = status
         doc.update({"id": new_id(), "created_at": _iso(_now_utc()), "created_by": user.get("id")})
         stamp_barn(user, doc)
         from core.quick_add_commands import insert_record as insert_quick_record
-        await insert_quick_record(db,"riders",doc)
+        if tie:
+            from core import rider_profile_links
+            async with refusal_writes_nothing(also=(rider_profile_links.NoRiderInsert,)):
+                await rider_profile_links.write(db, user, doc["id"], tie, new_rider=doc)
+        else:
+            await insert_quick_record(db, "riders", doc)
         return clean(doc)
 
     async def _authors_for_readers(user, rows):
@@ -878,13 +934,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.get("/vet-records")
     async def list_vet(horse_id: Optional[str] = None, user=Depends(get_current_user)):
-        if is_provider_user(user):
-            return without_author(await list_collection("vet_records", await _care_scope(user, horse_id), sort_field="date"))
+        if is_provider_user(user):   # FF-06-R008-A condition 3: current values and the label only
+            return without_author(clinical_corrections.for_a_provider(
+                await list_collection("vet_records", await _care_scope(user, horse_id), sort_field="date")))
         # Phase 4B-7: read now barn-scoped — the task_engine completion hooks
         # stamp barn_id on engine-written vet_records (and the startup backfill
         # covers legacy rows), so barn_filter no longer hides engine-projected rows.
         extra = {"horse_id": horse_id} if horse_id else None
-        return await _authors_for_readers(user, without_snapshot(await list_collection("vet_records", await care_read_filter(db, user, extra), sort_field="date")))
+        rows = await _authors_for_readers(user, without_snapshot(await list_collection("vet_records", await care_read_filter(db, user, extra), sort_field="date")))
+        return await _clinical_for_readers(user, rows)
 
     @router.post("/vet-records")
     async def create_vet(body: VetRecordIn, user=Depends(get_current_user)):
@@ -919,11 +977,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.get("/injuries")
     async def list_injuries(horse_id: Optional[str] = None, user=Depends(get_current_user)):
-        if is_provider_user(user):
-            return without_author(await list_collection("injuries", await _care_scope(user, horse_id), sort_field="created_at"))
+        if is_provider_user(user):   # FF-06-R008-A condition 3: current values and the label only
+            return without_author(clinical_corrections.for_a_provider(
+                await list_collection("injuries", await _care_scope(user, horse_id), sort_field="created_at")))
         extra = {"horse_id": horse_id} if horse_id else {}
         # Phase 6C: deterministic newest-first ordering (created_at desc).
-        return await _authors_for_readers(user, without_snapshot(await list_collection("injuries", await care_read_filter(db, user, extra), sort_field="created_at")))
+        rows = await _authors_for_readers(user, without_snapshot(await list_collection("injuries", await care_read_filter(db, user, extra), sort_field="created_at")))
+        return await _clinical_for_readers(user, rows)
 
     @router.post("/injuries")
     async def create_injury(body: InjuryIn, user=Depends(get_current_user)):
@@ -935,6 +995,85 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc.update(await author_snapshot(db, user, barn_id=doc["barn_id"]))
         await db.injuries.insert_one(doc)
         return strip_snapshot(clean(doc))   # 14d: stored for the owner's history, not returned
+
+    # ---------------- Corrections of vet records and injuries (FF-06-R008-A) ----------------
+
+    async def _clinical_for_readers(user, rows):
+        """Staff read their barn's rows whole, with what they may do to each; anyone else reads them as
+        core/clinical_corrections.for_a_reader says (a wrong-horse row reads as removed)."""
+        return await clinical_corrections.with_can_correct(db, user, await clinical_corrections.for_a_reader(db, user, rows))
+
+    _CLINICAL_MODELS = {"vet_records": VetRecordIn, "injuries": InjuryIn}
+
+    async def _clinical_row(user, collection: str, record_id: str):
+        """The row and its horse, for someone who could read it here; behind the switch, as nothing at all."""
+        if not clinical_corrections.enabled():
+            raise HTTPException(404, "Not found")
+        _reject_provider_care_write(user)
+        row = await db[collection].find_one(await care_read_filter(db, user, {"id": record_id}), {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Record not found")
+        horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0}) if row.get("horse_id") else None
+        return row, horse
+
+    async def _clinical_answer(user, row):
+        return (await clinical_corrections.with_can_correct(db, user, [strip_snapshot(clean(row))]))[0]
+
+    async def _correct_clinical(collection: str, record_id: str, body: ClinicalCorrectionIn, user):
+        row, horse = await _clinical_row(user, collection, record_id)
+        fields = clinical_corrections.FIELDS[collection]
+        unknown = sorted(set(body.changes) - set(fields))
+        if unknown:
+            raise HTTPException(422, "Only these can be corrected: " + ", ".join(f.replace("_", " ") for f in fields)
+                                + ". A record on the wrong horse is marked instead.")
+        current = {f: row.get(f) for f in fields if row.get(f) is not None}
+        try:   # the store's own input rules, read on the record as it would stand
+            checked = _CLINICAL_MODELS[collection](horse_id=row.get("horse_id") or "", **{**current, **body.changes}).model_dump()
+        except ValueError as exc:
+            raise HTTPException(422, f"That correction can't be saved: {exc}") from None
+        now = _iso(_now_utc())
+        request = await _answering(user, collection, row, horse, body.request_id, now)
+        saved = await clinical_corrections.correct(
+            db, user, collection, row, horse, values={f: checked[f] for f in body.changes}, reason=body.reason,
+            evidence_url=body.evidence_url, evidence_on_file=body.evidence_on_file, expected_version=body.version,
+            now=now, request=request)
+        # FF-06-R008-B, once the change has committed (it never fails the saved change): the request it answered tells
+        # its requester, and the entry's other requests go stale.
+        await clinical_correction_requests.follow_up(db, collection, saved, answered=request, now=now)
+        return await _clinical_answer(user, saved)
+
+    async def _answering(user, collection, row, horse, request_id, now):
+        """FF-06-R008-B: the request a correction or marking answers, still waiting on the entry as it was."""
+        if request_id is None:
+            return None
+        return await clinical_correction_requests.to_apply(db, user, collection, row, horse, request_id, now=now)
+
+    async def _mark_clinical(collection: str, record_id: str, body: ClinicalMarkingIn, user):
+        row, horse = await _clinical_row(user, collection, record_id)
+        now = _iso(_now_utc())
+        request = await _answering(user, collection, row, horse, body.request_id, now)
+        saved = await clinical_corrections.mark(db, user, collection, row, horse, state=body.state, reason=body.reason,
+                                                replaced_by=body.replaced_by, expected_version=body.version,
+                                                now=now, request=request)
+        # As for a correction; a replacement's claim moved its version on too, so its requests go stale with it.
+        await clinical_correction_requests.follow_up(db, collection, saved, answered=request, now=now)
+        return await _clinical_answer(user, saved)
+
+    @router.post("/vet-records/{record_id}/correction")
+    async def correct_vet(record_id: str, body: ClinicalCorrectionIn, user=Depends(get_current_user)):
+        return await _correct_clinical("vet_records", record_id, body, user)
+
+    @router.post("/vet-records/{record_id}/marking")
+    async def mark_vet(record_id: str, body: ClinicalMarkingIn, user=Depends(get_current_user)):
+        return await _mark_clinical("vet_records", record_id, body, user)
+
+    @router.post("/injuries/{record_id}/correction")
+    async def correct_injury(record_id: str, body: ClinicalCorrectionIn, user=Depends(get_current_user)):
+        return await _correct_clinical("injuries", record_id, body, user)
+
+    @router.post("/injuries/{record_id}/marking")
+    async def mark_injury(record_id: str, body: ClinicalMarkingIn, user=Depends(get_current_user)):
+        return await _mark_clinical("injuries", record_id, body, user)
 
     # ---------------- Wellness ----------------
 

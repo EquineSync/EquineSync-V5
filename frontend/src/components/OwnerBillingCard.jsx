@@ -4,6 +4,7 @@ import { api, fmtDate, money } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { Wallet, ChevronDown, CreditCard } from "lucide-react";
 import { InvoiceLineItems } from "./InvoiceLineItems";
+import { InvoiceTaxDetails } from "./FacilityInvoiceTax";
 import { InvoiceBreakdown } from "./InvoiceBreakdown";
 import { normalizeInvoiceForDisplay, isPastDue, statusTone, pastDueTone, pastDueWord } from "../lib/invoices";
 import { useAuth } from "../context/AuthContext";
@@ -48,6 +49,15 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
   const payable = financial?.collectable === true && financial?.state === "payable" && ["open", "overdue"].includes(inv.status);
   const hold = financial?.collection_hold || (!financial ? "The current balance needs verification before payment." : null);
   const awaitingSettlement = inv.status !== "paid" && inv.payment_rail === "bank_transfer" && inv.settlement_status === "processing";
+
+  let statusLabel = pastDueWord(inv) || (inv.status === "overdue" ? "open" : inv.status);
+  if (awaitingSettlement) {
+    statusLabel = "awaiting bank transfer";
+  } else if (financial?.issuer_kind === "facility" && financial.state === "pending_confirmation" && ["open", "overdue"].includes(inv.status)) {
+    statusLabel = "Confirmation pending";
+  } else if (hold) {
+    statusLabel = "Needs review";
+  }
 
   const startPay = async () => {
     setNotice(null);
@@ -111,7 +121,7 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
             Due {inv.due_date ? fmtDate(inv.due_date) : "—"}{invoiceAgingText(inv) ? ` · ${invoiceAgingText(inv)}` : ""}
           </div>
         </div>
-        <StatusPill tone={pastDue ? pastDueTone(inv, Boolean(hold)) : statusTone(inv.status === "overdue" ? "open" : inv.status)}>{awaitingSettlement ? "awaiting bank transfer" : hold ? "Needs review" : pastDueWord(inv) || (inv.status === "overdue" ? "open" : inv.status)}</StatusPill>
+        <StatusPill tone={pastDue ? pastDueTone(inv, Boolean(hold)) : statusTone(inv.status === "overdue" ? "open" : inv.status)}>{statusLabel}</StatusPill>
       </button>
       {hold && <p className="pb-2 pl-7 text-[12.5px] text-equine-clay" data-testid={`owner-invoice-hold-${inv.id}`}>{hold}</p>}
       {payable && !awaitingSettlement && !paying && (
@@ -134,6 +144,7 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
         <div className="pb-3 pl-7 pr-1" data-testid={`owner-invoice-detail-${inv.id}`}>
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines} />
           <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel="Original invoice total" />
+          {inv.status !== "draft" && inv.created_by_role !== "trainer" && <InvoiceTaxDetails details={inv.tax_details} />}
           <InvoiceAttachments invoiceId={inv.id} attachments={inv.attachments} />
           <InvoiceDocumentActions invoiceId={inv.id} invoiceNumber={inv.invoice_number} />
           {financial && <dl className="mt-3 space-y-1.5 border-t border-equine-hairline pt-3 text-[13px]" data-testid={`owner-invoice-balance-${inv.id}`}>

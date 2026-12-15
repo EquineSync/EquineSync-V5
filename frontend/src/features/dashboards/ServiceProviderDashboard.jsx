@@ -10,7 +10,12 @@ import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import ProviderAccessPanel from "../../components/ProviderAccessPanel";
 import ProviderSuccessionPanel from "../../components/ProviderSuccessionPanel";
 import ProviderCredentialsCard from "./ProviderCredentialsCard";
+import ProviderServicesSection from "../providerServices/ProviderServicesSection";
 import ProviderVisitsPointer from "./ProviderVisitsPointer";
+import { ProviderCheckoutScope, ProviderPlanLink, showsPlanLink } from "../../components/ProviderPlanOffer";
+import ProviderVisitPrepCard from "./ProviderVisitPrepCard";
+import ProviderDocumentHandoffsCard from "./ProviderDocumentHandoffsCard";
+import ProviderLocationRoster from "../../components/ProviderLocationRoster";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
 import {useInputRecovery} from "../../context/InputRecoveryContext";
 import {useAuth} from "../../context/AuthContext";
@@ -22,6 +27,11 @@ import {openProtectedFile} from "../../lib/openProtectedFile";
 import HorseDocumentsSection from "../../components/HorseDocumentsSection";
 import DocumentRemovalConfirm from "../../components/DocumentRemovalConfirm";
 import { removedToast } from "../../lib/documentRemoval";
+import { readFailure } from "../../lib/readFailure";
+import ReadProblem, { ReadRows } from "../../components/ReadProblem";
+import SignInAgain from "../../components/SignInAgain";
+import { CorrectionLabel } from "../../components/ClinicalCorrection";
+import ProviderDirectoryListingCard from "../directory/ProviderDirectoryListingCard";
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
@@ -90,6 +100,7 @@ function ProviderWorkspace() {
   const isPremium = Boolean(entitlements.premium);
 
   return (
+    <ProviderCheckoutScope>
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="dashboard-service-provider">
       <PageHeader
         eyebrow={`Provider, ${providerName}`}
@@ -137,6 +148,8 @@ function ProviderWorkspace() {
           </div>
 
           <ProviderVisitsPointer />
+          {/* FF-26-R001: every horse shared with this provider, by where it is now (nothing shows where the switch is off). */}
+          <ProviderLocationRoster />
 
           <SectionEyebrow>Shared Context</SectionEyebrow>
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-10">
@@ -162,7 +175,8 @@ function ProviderWorkspace() {
               rows={data.recent_vet_records || []}
               render={(row) => (
                 <div>
-                  <div className="text-equine-ink font-display text-xl leading-tight">{row.title || "Vet record"}</div>
+                  {/* FF-06-R008-A condition 3: a provider sees the label, never the history's people or reasons. */}
+                  <div className="text-equine-ink font-display text-xl leading-tight">{row.title || "Vet record"}<CorrectionLabel row={row} /></div>
                   <div className="text-[12.5px] text-equine-inkMuted mt-1">{fmtDate(row.date)}{row.vet_name ? ` - ${row.vet_name}` : ""}</div>
                   {row.type && <div className="mt-2"><StatusPill tone="neutral">{labelFor(row.type)}</StatusPill></div>}
                 </div>
@@ -194,16 +208,26 @@ function ProviderWorkspace() {
               className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 mb-4 text-[13px] text-equine-inkMuted"
               data-testid="provider-notes-locked"
             >
-              Visit notes and client notes are part of the Provider plan. Upgrade from Billing to author notes on the horses you hold grants for; existing notes stay visible to the facility.
+              Visit notes and client notes are part of the Provider plan. Existing notes stay visible to the facility.
+              {showsPlanLink(capabilities.client_notes || "locked") && (
+                <ProviderPlanLink testid="provider-notes-plan-link" lead="Upgrade on Membership to author notes on the horses you hold grants for." />
+              )}
             </div>
           )}
           <ProviderReportsCard state={reportingState} />
 
           <ProviderDocumentsCard state={documentsState} horses={data.shared_horses || []} />
+          {/* FF-26-R006: handing documents to named people. Without the plan only handoffs already made show, to
+              withdraw them; nothing shows where the switch is off. */}
+          <ProviderDocumentHandoffsCard granted={documentsState === "granted"} messagingGranted={messagingState === "granted"}
+            horses={data.shared_horses || []} />
           <HorseCertificatesCard horses={data.shared_horses || []} />
           <ProviderCredentialsCard />
+          <ProviderServicesSection />
           <ProviderClientsCard state={clientInvitesState} />
           <ProviderCareRemindersCard state={careRemindersState} horses={data.shared_horses || []} />
+          {/* FF-26-R004: "Before the visit" lists (nothing shows without the plan, or where the switch is off). */}
+          <ProviderVisitPrepCard granted={notesGranted} messagingGranted={messagingState === "granted"} horses={data.shared_horses || []} />
           <Card hover={false} className="mb-10" data-testid="provider-recurring-invoices-pointer" data-recurring-invoices-state={recurringInvoicesState}>
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div>
@@ -215,6 +239,7 @@ function ProviderWorkspace() {
               <Link to="/service-provider/invoices" className="btn-secondary text-[12px]" data-testid="provider-recurring-invoices-link">Open invoices</Link>
             </div>
           </Card>
+          <ProviderDirectoryListingCard />
           <ProviderMessagesCard state={messagingState} horses={data.shared_horses || []} />
 
           <Panel
@@ -238,6 +263,7 @@ function ProviderWorkspace() {
         </>
       )}
     </div>
+    </ProviderCheckoutScope>
   );
 }
 
@@ -265,7 +291,8 @@ const filenameFromDisposition = (headers, fallback) => {
 
 const REPORTING_COPY = {
   granted: null,
-  locked: "Provider reports are a Service Provider Premium capability. Upgrade from Billing to download your invoices, visit notes, care records, and grants as Excel or PDF files.",
+  locked: "Provider reports are a Service Provider Premium capability.",
+  upgrade: "Upgrade on Membership to download your invoices, visit notes, care records, and grants as Excel or PDF files.",
   disabled_pending_verification: "Provider reports are not yet available.",
 };
 
@@ -275,14 +302,22 @@ export const ProviderReportsCard = ({ state }) => {
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const granted = state === "granted";
-  const {capture,requestConfig}=useOperationalContext(()=>setFamilies([]));
+  // FF-01-R006: "loading", "answered", or why the read didn't answer; a failure is never shown as loading for ever.
+  // FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 is "signedOut", the sign-in has ended. The card then says to
+  // sign in again, with no families, no "could not be loaded" and no Try again.
+  const [familiesRead, setFamiliesRead] = useState("loading");
+  const [familiesAttempt, setFamiliesAttempt] = useState(0);
+  const {capture,requestConfig}=useOperationalContext(()=>{setFamilies([]);setFamiliesRead("loading");});
 
   useEffect(() => {
+    let live=true;   // only the latest attempt's answer counts
     const current=capture();
+    setFamiliesRead("loading");
     api.get("/service-provider/reports",requestConfig)
-      .then((r) => {if(current())setFamilies(r.data?.items || []);})
-      .catch(() => {if(current())setFamilies([]);});
-  }, [capture,requestConfig]);
+      .then((r) => {if(live&&current()){setFamilies(r.data?.items || []);setFamiliesRead("answered");}})
+      .catch((err) => {if(live&&current()){setFamilies([]);setFamiliesRead(readFailure(err));}});
+    return () => { live=false; };
+  }, [capture,requestConfig,familiesAttempt]);
 
   const exportFamily = async (family, format) => {
     const current=capture();
@@ -328,6 +363,7 @@ export const ProviderReportsCard = ({ state }) => {
           data-testid="provider-reports-locked"
         >
           {REPORTING_COPY[state] || REPORTING_COPY.locked}
+          {showsPlanLink(state) && <ProviderPlanLink testid="provider-reports-plan-link" lead={REPORTING_COPY.upgrade} />}
         </div>
       )}
       {granted && (
@@ -346,7 +382,10 @@ export const ProviderReportsCard = ({ state }) => {
               </div>
             </div>
           ))}
-          {families.length === 0 && <div className="text-[13px] text-equine-inkMuted">Loading report families...</div>}
+          {familiesRead === "loading" && <div className="text-[13px] text-equine-inkMuted">Loading report families...</div>}
+          {(familiesRead === "failed" || familiesRead === "refused") && <ReadProblem kind={familiesRead} what="Report families" testid="provider-reports" onRetry={() => setFamiliesAttempt((n) => n + 1)} />}
+          {familiesRead === "signedOut" && <SignInAgain testid="provider-reports" />}
+          {familiesRead === "answered" && families.length === 0 && <div className="text-[13px] text-equine-inkMuted" data-testid="provider-reports-empty">No report families are available to you yet.</div>}
         </div>
       )}
     </Card>
@@ -361,7 +400,8 @@ export const ProviderReportsCard = ({ state }) => {
 // receipt-backed attachment creates the official provider document.
 const DOCUMENTS_COPY = {
   granted: null,
-  locked: "Provider document uploads are a Service Provider Premium capability. Upgrade from Billing to attach reports and results to the horses you hold grants for.",
+  locked: "Provider document uploads are a Service Provider Premium capability.",
+  upgrade: "Upgrade on Membership to attach reports and results to the horses you hold grants for.",
   disabled_pending_verification: "Provider document uploads are not yet available.",
 };
 
@@ -375,7 +415,8 @@ const DOCUMENT_KIND_LABEL = {
 // the barn's admin and managers; delivery is in-app until the founder enables
 // email or SMS, and the card says so.
 const MESSAGING_COPY = {
-  locked: "Messaging with a horse's owner and barn staff is a Service Provider Premium capability. Upgrade from Billing to write about the horses you hold grants for.",
+  locked: "Messaging with a horse's owner and barn staff is a Service Provider Premium capability.",
+  upgrade: "Upgrade on Membership to write about the horses you hold grants for.",
   disabled_pending_verification: "Provider messaging is not yet available.",
 };
 
@@ -385,19 +426,29 @@ const MESSAGING_COPY = {
 // P2 (lead, 12 Nov 2026): until the owner approves, a row shows only the address the provider typed. The server
 // sends no name, account or delivery result, so the row and the toast read the same for every address.
 const CLIENTS_COPY = {
-  locked: "Adding clients by email is part of the Provider plan. Upgrade from Billing to request access to a client's horses.",
+  locked: "Adding clients by email is part of the Provider plan.",
+  upgrade: "Upgrade on Membership to request access to a client's horses.",
   disabled_pending_verification: "Client invites are not yet available.",
 };
 const REQUEST_TONE = { pending: "warning", approved: "success", declined: "neutral", cancelled: "neutral", expired: "neutral" };
 
+// FF-01-R006: a list says what its read did. `answered` is true only once the server answered, so the empty line never
+// stands in for a failed or pending read. A failed refresh keeps the last rows (marked stale); a refusal takes them away.
+// Only the latest read counts (`latest`), so an older answer can't undo a newer refusal. Losing the capability, or a
+// context lock, forgets everything shown.
+// FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 means the sign-in has ended (`failed` is "signedOut"). Like a
+// refusal it takes the rows away; each card then says to sign in again where its list is, with no "could not be loaded"
+// and no Try again.
 function useProviderRows(granted,url,select=value=>value){
- const [items,setItems]=useState([]),scope=useOperationalContext(()=>setItems([]));const {capture,requestConfig}=scope;const selector=useRef(select);selector.current=select;
- const load=useCallback(async()=>{if(!granted)return;const current=capture();try{const {data}=await api.get(url,requestConfig);if(current())setItems(selector.current(data));}catch{if(current())setItems([]);}},[granted,url,capture,requestConfig]);
- useEffect(()=>{load();},[load]);return {items,load,scope};
+ const [items,setItems]=useState([]),[answered,setAnswered]=useState(false),[failed,setFailed]=useState(null),[pending,setPending]=useState(false);const latest=useRef(0);
+ const forget=useCallback(()=>{latest.current+=1;setItems([]);setAnswered(false);setFailed(null);setPending(false);},[]);
+ const scope=useOperationalContext(forget);const {capture,requestConfig}=scope;const selector=useRef(select);selector.current=select;
+ const load=useCallback(async()=>{if(!granted){forget();return;}const seq=++latest.current;const current=capture();const mine=()=>current()&&seq===latest.current;setPending(true);try{const {data}=await api.get(url,requestConfig);if(mine()){setItems(selector.current(data));setAnswered(true);setFailed(null);setPending(false);}}catch(err){if(!mine())return;const kind=readFailure(err);setFailed(kind);setPending(false);if(kind==="refused"||kind==="signedOut"){setItems([]);setAnswered(false);}}},[granted,url,capture,requestConfig,forget]);
+ useEffect(()=>{load();},[load]);return {items,answered,failed,pending,load,scope};
 }
 const ProviderClientsCard = ({ state }) => {
   const granted = state === "granted";
-  const {items,load,scope}=useProviderRows(granted,"/service-provider/client-requests",value=>Array.isArray(value)?value:[]);
+  const rows=useProviderRows(granted,"/service-provider/client-requests",value=>Array.isArray(value)?value:[]);const {items,load,scope}=rows;
   const [email, setEmail] = useState("");
   const [message, setMessage] = useState("");
   const editor=useWorkspaceEditor({adapter:"provider_client_editor",subjectId:"provider-dashboard",enabled:granted,form:{email,message},setForm:value=>{setEmail(value.email||"");setMessage(value.message||"");},emptyForm:{email:"",message:""},label:"Provider client request",onSuccess:()=>{toast.success("Request saved. Nothing is shared until the client approves.");load();}});
@@ -428,20 +479,23 @@ const ProviderClientsCard = ({ state }) => {
       {!granted && (
         <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-clients-locked">
           {CLIENTS_COPY[state] || CLIENTS_COPY.locked}
+          {showsPlanLink(state) && <ProviderPlanLink testid="provider-clients-plan-link" lead={CLIENTS_COPY.upgrade} />}
         </div>
       )}
       {granted && (
         <>
+          <OperationalRecoveryStatus editor={editor}/>{/* a pending action's receipt check stays, even when the list is refused */}
+          {rows.failed !== "refused" && <>{/* the server refuses the create as it refused the list */}
           <p className="text-[12.5px] text-equine-inkMuted mb-3">Add a client by the email they use on EquineSync. They choose which horses to share with you; nothing is shared until they approve.</p>
-          <OperationalRecoveryStatus editor={editor}/>{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}<fieldset disabled={editor.disabled}><form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4" data-testid="provider-client-request-form">
+          {editor.sourceError&&<p role="alert">{editor.sourceError}</p>}<fieldset disabled={editor.disabled}><form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4" data-testid="provider-client-request-form">
             <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Client's email" className="input-luxe" data-testid="provider-client-request-email" />
             <input value={message} onChange={(e) => setMessage(e.target.value)} placeholder="A note they will see (optional)" className="input-luxe" data-testid="provider-client-request-message" />
             <div><button type="submit" disabled={editor.disabled} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-client-request-send">{busy ? "Sending" : "Send request"}</button></div>
-          </form></fieldset>
+          </form></fieldset></>}
           {notice && <div className="text-[12.5px] text-equine-clay mb-3" role="status" data-testid="provider-client-request-notice">{notice}</div>}
-          {items.length === 0 ? (
-            <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-clients-empty">No client requests yet.</div>
-          ) : (
+          {rows.failed === "signedOut" ? <SignInAgain testid="provider-clients-list" /> : (
+          <ReadRows answered={rows.answered} failed={rows.failed} pending={rows.pending} what="Client requests" testid="provider-clients-list" onRetry={load} isEmpty={items.length === 0}
+            empty={<div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-clients-empty">No client requests yet.</div>}>
             <div className="space-y-2" data-testid="provider-client-requests">
               {items.map((row) => (
                 <div key={row.id} className="flex items-center justify-between gap-3 flex-wrap rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-2.5 text-[13px]" data-testid={`provider-client-request-${row.id}`}>
@@ -458,6 +512,7 @@ const ProviderClientsCard = ({ state }) => {
                 </div>
               ))}
             </div>
+          </ReadRows>
           )}
         </>
       )}
@@ -469,7 +524,8 @@ const ProviderClientsCard = ({ state }) => {
 // reminded under the provider's name seven days before and on the due date;
 // the provider sees their upcoming visits here.
 const REMINDER_COPY = {
-  locked: "Care reminders to your clients are part of the Provider plan. Upgrade from Billing to keep a schedule per horse and have owners reminded under your name.",
+  locked: "Care reminders to your clients are part of the Provider plan.",
+  upgrade: "Upgrade on Membership to keep a schedule per horse and have owners reminded under your name.",
   disabled_pending_verification: "Care reminders are not yet available.",
 };
 const KIND_OPTIONS = [["farrier", "Farrier visit"], ["vaccine", "Vaccination"], ["dental", "Dental check"], ["deworming", "Deworming"], ["bodywork", "Bodywork"], ["other", "Other"]];
@@ -477,7 +533,7 @@ const DEFAULT_INTERVAL = { farrier: 42, vaccine: 365, dental: 365, deworming: 90
 
 const ProviderCareRemindersCard = ({ state, horses }) => {
   const granted = state === "granted";
-  const {items,load,scope}=useProviderRows(granted,"/service-provider/care-schedules",value=>Array.isArray(value)?value:[]);
+  const rows=useProviderRows(granted,"/service-provider/care-schedules",value=>Array.isArray(value)?value:[]);const {items,load,scope}=rows;
   const [horseId, setHorseId] = useState("");
   const [kind, setKind] = useState("farrier");
   const [interval, setInterval] = useState(String(DEFAULT_INTERVAL.farrier));
@@ -512,12 +568,15 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
       {!granted && (
         <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-care-reminders-locked">
           {REMINDER_COPY[state] || REMINDER_COPY.locked}
+          {showsPlanLink(state) && <ProviderPlanLink testid="provider-care-reminders-plan-link" lead={REMINDER_COPY.upgrade} />}
         </div>
       )}
       {granted && (
         <>
+          <OperationalRecoveryStatus editor={editor}/>{/* a pending action's receipt check stays, even when the list is refused */}
+          {rows.failed !== "refused" && <>{/* the server refuses the create as it refused the list */}
           <p className="text-[12.5px] text-equine-inkMuted mb-3">Keep a schedule for each horse you look after. The owner is reminded under your name seven days before the due date and on the day; they can mute your reminders, which never changes what you can see.</p>
-          <OperationalRecoveryStatus editor={editor}/>{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}<fieldset disabled={editor.disabled}><form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="provider-care-schedule-form">
+          {editor.sourceError&&<p role="alert">{editor.sourceError}</p>}<fieldset disabled={editor.disabled}><form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="provider-care-schedule-form">
             <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-care-schedule-horse">
               <option value="">Horse</option>
               {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
@@ -528,10 +587,10 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
             <input type="number" min="1" max="730" value={interval} onChange={(e) => setInterval(e.target.value)} placeholder="Every N days" className="input-luxe" data-testid="provider-care-schedule-interval" />
             <input type="date" value={lastDate} onChange={(e) => setLastDate(e.target.value)} className="input-luxe" aria-label="Last service date" data-testid="provider-care-schedule-last" />
             <div className="md:col-span-4"><button type="submit" disabled={editor.disabled} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-care-schedule-save">{busy ? "Saving" : "Save schedule"}</button></div>
-          </form></fieldset>
-          {active.length === 0 ? (
-            <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-care-schedules-empty">No schedules yet.</div>
-          ) : (
+          </form></fieldset></>}
+          {rows.failed === "signedOut" ? <SignInAgain testid="provider-care-schedules-list" /> : (
+          <ReadRows answered={rows.answered} failed={rows.failed} pending={rows.pending} what="Care schedules" testid="provider-care-schedules-list" onRetry={load} isEmpty={active.length === 0}
+            empty={<div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-care-schedules-empty">No schedules yet.</div>}>
             <div className="space-y-2" data-testid="provider-care-schedules">
               {active.map((s) => (
                 <div key={s.id} className="flex items-center justify-between gap-3 flex-wrap rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-2.5 text-[13px]" data-testid={`provider-care-schedule-${s.id}`}>
@@ -546,6 +605,7 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
                 </div>
               ))}
             </div>
+          </ReadRows>
           )}
         </>
       )}
@@ -555,18 +615,29 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
 
 const ProviderMessagesCard = ({ state, horses }) => {
   const granted = state === "granted";
-  const {items,load,scope}=useProviderRows(granted,"/service-provider/messages",value=>value?.items||[]);
+  const rows=useProviderRows(granted,"/service-provider/messages",value=>value?.items||[]);const {items,load,scope}=rows;
   const [horseId, setHorseId] = useState("");
   const [recipients, setRecipients] = useState([]);
+  // FF-01-R006: "idle" (no horse chosen), "loading", "answered", or why the read didn't answer ("failed"/"refused").
+  // FF-01-R006 (R006-1c-2), the lead (27 Nov 2026): on a 401 "The recipients are cleared, the line under the picker
+  // becomes the sign-in line with its link, and the placeholder says the same words". So a 401 is "signedOut" here: no
+  // recipient is selectable, there is no Try again, and Send waits as it does for any read that has not answered.
+  const [recipientRead, setRecipientRead] = useState("idle");
+  const [recipientAttempt, setRecipientAttempt] = useState(0);
   const [toUserId, setToUserId] = useState("");
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const editor=useWorkspaceEditor({adapter:"provider_message_editor",subjectId:"provider-dashboard",enabled:granted,form:{horse_id:horseId,to_user_id:toUserId,subject,body},setForm:value=>{setHorseId(value.horse_id||"");setToUserId(value.to_user_id||"");setSubject(value.subject||"");setBody(value.body||"");},emptyForm:{horse_id:"",to_user_id:"",subject:"",body:""},label:"Provider message",onSuccess:()=>{toast.success("Message saved in the EquineSync inbox.");load();}});
   const busy=editor.busy;
   const {capture,requestConfig}=scope;
-  useEffect(()=>{if(!granted||!horseId){setRecipients([]);return;}let live=true;const current=capture();setRecipients([]);
-    api.get("/service-provider/messages/recipients",{...requestConfig,params:{horse_id:horseId}}).then(({data})=>{if(live&&current()){const list=data?.recipients||[];setRecipients(list);setToUserId(previous=>list.some(p=>p.user_id===previous)?previous:"");}}).catch(()=>{if(live&&current())setRecipients([]);});return()=>{live=false;};
-  },[granted,horseId,capture,requestConfig]);
+  useEffect(()=>{if(!granted||!horseId){setRecipients([]);setRecipientRead("idle");return;}let live=true;const current=capture();setRecipients([]);setRecipientRead("loading");
+    api.get("/service-provider/messages/recipients",{...requestConfig,params:{horse_id:horseId}}).then(({data})=>{if(live&&current()){const list=data?.recipients||[];setRecipients(list);setRecipientRead("answered");setToUserId(previous=>list.some(p=>p.user_id===previous)?previous:"");}}).catch(err=>{if(live&&current()){setRecipients([]);setRecipientRead(readFailure(err));}});
+    // On a failure the chosen recipient stays: Send waits for an answer that lists them. A late answer for the
+    // previous horse is dropped by this cleanup.
+    return()=>{live=false;};
+  },[granted,horseId,capture,requestConfig,recipientAttempt]);
+  const recipientWords={idle:"Choose a horse first",loading:"Loading recipients…",failed:"Recipients could not be loaded",refused:"Recipients aren't available to you",signedOut:"Sign in again to see this."}[recipientRead]
+    ||(recipients.length?"Choose recipient":"Nobody can receive messages about this horse");
   const send=async event=>{event.preventDefault();await editor.execute("send",{horse_id:horseId,to_user_id:toUserId,subject:subject.trim(),body:body.trim()});};
 
   return (
@@ -583,26 +654,31 @@ const ProviderMessagesCard = ({ state, horses }) => {
       {!granted && (
         <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-messages-locked">
           {MESSAGING_COPY[state] || MESSAGING_COPY.locked}
+          {showsPlanLink(state) && <ProviderPlanLink testid="provider-messages-plan-link" lead={MESSAGING_COPY.upgrade} />}
         </div>
       )}
       {granted && (
         <>
+          <OperationalRecoveryStatus editor={editor}/>{/* a pending action's receipt check stays, even when the list is refused */}
+          {rows.failed !== "refused" && <>{/* the server refuses the send as it refused the list */}
           <p className="text-[12.5px] text-equine-inkMuted mb-3">Write about a horse you hold a grant for, to its owner, trainer or the barn's admin and managers. Messages are delivered in EquineSync; email or text delivery is enabled by EquineSync separately.</p>
-          <OperationalRecoveryStatus editor={editor}/>{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}<fieldset disabled={editor.disabled}><form onSubmit={send} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4" data-testid="provider-message-form">
+          {editor.sourceError&&<p role="alert">{editor.sourceError}</p>}<fieldset disabled={editor.disabled}><form onSubmit={send} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4" data-testid="provider-message-form">
             <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-message-horse">
               <option value="">Horse</option>
               {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </select>
             <select value={toUserId} onChange={(e) => setToUserId(e.target.value)} className="input-luxe" data-testid="provider-message-to" disabled={!recipients.length}>
-              <option value="">{recipients.length?"Choose recipient":"Choose a horse first"}</option>{recipients.map((p) => <option key={p.user_id} value={p.user_id}>{p.name} · {labelFor(p.relation)}</option>)}
+              <option value="">{recipientWords}</option>{recipients.map((p) => <option key={p.user_id} value={p.user_id}>{p.name} · {labelFor(p.relation)}</option>)}
             </select>
+            {(recipientRead==="failed"||recipientRead==="refused")&&<div className="md:col-span-2"><ReadProblem kind={recipientRead} what="Recipients" testid="provider-message-recipients" onRetry={()=>setRecipientAttempt(n=>n+1)} /></div>}
+            {recipientRead==="signedOut"&&<div className="md:col-span-2"><SignInAgain testid="provider-message-recipients" /></div>}
             <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject" className="input-luxe md:col-span-2" data-testid="provider-message-subject" />
             <textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Message" rows={3} className="input-luxe md:col-span-2" data-testid="provider-message-body" />
-            <div><button type="submit" disabled={editor.disabled} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-message-send">{busy ? "Sending" : "Send"}</button></div>
-          </form></fieldset>
-          {items.length === 0 ? (
-            <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-messages-empty">No messages yet.</div>
-          ) : (
+            <div><button type="submit" disabled={editor.disabled||recipientRead!=="answered"||!recipients.some(p=>p.user_id===toUserId)} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-message-send">{busy ? "Sending" : "Send"}</button></div>
+          </form></fieldset></>}
+          {rows.failed === "signedOut" ? <SignInAgain testid="provider-messages-list" /> : (
+          <ReadRows answered={rows.answered} failed={rows.failed} pending={rows.pending} what="Messages" testid="provider-messages-list" onRetry={load} isEmpty={items.length === 0}
+            empty={<div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-messages-empty">No messages yet.</div>}>
             <ul className="space-y-2" data-testid="provider-messages-list">
               {items.map((m) => (
                 <li key={m.id} data-testid={`provider-message-${m.id}`} className="rounded border border-equine-hairline px-3 py-2 text-[13px]">
@@ -612,6 +688,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
                 </li>
               ))}
             </ul>
+          </ReadRows>
           )}
         </>
       )}
@@ -623,8 +700,10 @@ const ProviderMessagesCard = ({ state, horses }) => {
 // horse's own documents. Not a Premium capability; grant-scoped by the API.
 const HorseCertificatesCard = ({ horses }) => {
   const recovery=useInputRecovery();
-  const [horseId, setHorseId] = useState(horses[0]?.id || "");
-  useEffect(() => { if (!horseId && horses[0]?.id) setHorseId(horses[0].id); }, [horses, horseId]);
+  const [chosen, setHorseId] = useState(horses[0]?.id || "");
+  // FF-01-R006: a horse that drops out of the shared list (its grant ended) is never shown: the first one left is.
+  const horseId = horses.some((h) => h.id === chosen) ? chosen : (horses[0]?.id || "");
+  useEffect(() => { if (horseId !== chosen) setHorseId(horseId); }, [horseId, chosen]);
   if (horses.length === 0) return null;
   return (
     <Card hover={false} className="mb-10" data-testid="provider-horse-certificates">
@@ -645,7 +724,7 @@ const HorseCertificatesCard = ({ horses }) => {
 
 const ProviderDocumentsCard = ({ state, horses }) => {
   const granted = state === "granted";
-  const {items,load,scope}=useProviderRows(granted,"/service-provider/documents",value=>value?.items||[]);
+  const rows=useProviderRows(granted,"/service-provider/documents",value=>value?.items||[]);const {items,load,scope}=rows;
   const kinds=Object.keys(DOCUMENT_KIND_LABEL);
   const [horseId, setHorseId] = useState("");
   const [kind, setKind] = useState("vet_report");
@@ -696,11 +775,14 @@ const ProviderDocumentsCard = ({ state, horses }) => {
           data-testid="provider-documents-locked"
         >
           {DOCUMENTS_COPY[state] || DOCUMENTS_COPY.locked}
+          {showsPlanLink(state) && <ProviderPlanLink testid="provider-documents-plan-link" lead={DOCUMENTS_COPY.upgrade} />}
         </div>
       )}
       {granted && (
         <>
-          <OperationalRecoveryStatus editor={editor}/>{(editor.sourceError||files.error)&&<p role="alert">{editor.sourceError||files.error}</p>}<fieldset disabled={editor.disabled}><form onSubmit={upload} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="provider-document-form">
+          <OperationalRecoveryStatus editor={editor}/>{/* a pending action's receipt check stays, even when the list is refused */}
+          {rows.failed !== "refused" && <>{/* the server refuses the upload as it refused the list */}
+          {(editor.sourceError||files.error)&&<p role="alert">{editor.sourceError||files.error}</p>}<fieldset disabled={editor.disabled}><form onSubmit={upload} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="provider-document-form">
             <select value={horseId} onChange={(e) => setHorseId(e.target.value)} className="input-luxe" data-testid="provider-document-horse">
               <option value="">Horse</option>
               {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
@@ -716,11 +798,11 @@ const ProviderDocumentsCard = ({ state, horses }) => {
               </button>
             </div>
             <p id="provider-document-file-hint" className="md:col-span-4 text-[11px] text-equine-inkMuted" data-testid="provider-document-file-hint">{documentUploadHint}</p>
-          </form></fieldset>{files.files.map(retained=><div key={retained.attachment_id} className="text-sm">{retained.name} · {retained.state}<button type="button" className="underline ml-2" disabled={editor.disabled} onClick={()=>setFile(retained)}>Use this file</button><button type="button" className="underline ml-2" disabled={editor.disabled||files.busy} onClick={async()=>{const current=scope.capture();try{await files.remove(retained.attachment_id);if(current()&&file?.attachment_id===retained.attachment_id)setFile(null);}catch(error){if(current())toast.error(error.message);}}}>Discard private file</button></div>)}
+          </form></fieldset>{files.files.map(retained=><div key={retained.attachment_id} className="text-sm">{retained.name} · {retained.state}<button type="button" className="underline ml-2" disabled={editor.disabled} onClick={()=>setFile(retained)}>Use this file</button><button type="button" className="underline ml-2" disabled={editor.disabled||files.busy} onClick={async()=>{const current=scope.capture();try{await files.remove(retained.attachment_id);if(current()&&file?.attachment_id===retained.attachment_id)setFile(null);}catch(error){if(current())toast.error(error.message);}}}>Discard private file</button></div>)}</>}
           <div ref={documentsRef} tabIndex={-1} role="group" aria-label="Your documents" data-testid="provider-document-card-list">
-          {items.length === 0 ? (
-            <div className="text-[13px] text-equine-inkMuted">No documents yet. {documentUploadHint}, on the horses you hold grants for.</div>
-          ) : (
+          {rows.failed === "signedOut" ? <SignInAgain testid="provider-documents-list" /> : (
+          <ReadRows answered={rows.answered} failed={rows.failed} pending={rows.pending} what="Provider documents" testid="provider-documents-list" onRetry={load} isEmpty={items.length === 0}
+            empty={<div className="text-[13px] text-equine-inkMuted">No documents yet. {documentUploadHint}, on the horses you hold grants for.</div>}>
             <div className="space-y-2">
               {items.map((doc) => (
                 <div key={doc.id} className="flex items-center justify-between gap-3 rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-3" data-testid={`provider-document-${doc.id}`}>
@@ -740,6 +822,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
                   busy={archivingBusy} onConfirm={() => archive(archiving)} onCancel={() => setArchiving(null)} />
               )}
             </div>
+          </ReadRows>
           )}
           </div>
         </>

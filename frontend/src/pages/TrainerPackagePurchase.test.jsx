@@ -55,3 +55,25 @@ test("F-26-6: the headline follows the purchase state, not the query string", as
   expect(screen.getByText("Paid — your lesson credits are ready.")).toBeInTheDocument();
   expect(screen.queryByText("This purchase was not completed.")).toBeNull();
 });
+
+// #1775 (the lead's ruling, 29 Nov 2026): a bank account that failed microdeposit verification was never debited.
+// The purchase is cancelled with no fee, and the page says so in the words of the buyer's notice, never "returned".
+test("a bank account that could not be verified says no payment was taken and no fee applies", async () => {
+  show({ ...base, status: "failed", payment_rail: "bank_transfer", settlement_status: "verification_failed",
+    discount_cents: 321, amount_cents: 15729 }, "");
+  const failed = await screen.findByTestId("trainer-package-purchase-failed");
+  expect(failed.textContent).toBe("Your bank account could not be verified, so no payment was taken and no lesson "
+    + "credits were issued. No fee applies. You can buy the package again with a card or another bank account.");
+  expect(screen.getByText("Your bank account could not be verified; this purchase is cancelled.")).toBeInTheDocument();
+  expect(screen.queryByText(/returned/i)).toBeNull();
+  expect(screen.queryByText(/\$25\.00/)).toBeNull();
+});
+
+test("a returned transfer keeps its own words and fee, whatever else the row says", async () => {
+  show({ ...base, status: "failed", payment_rail: "bank_transfer", settlement_status: "returned",
+    returned_payment_fee_due_cents: 2500 }, "");
+  const failed = await screen.findByTestId("trainer-package-purchase-failed");
+  expect(failed).toHaveTextContent("Your bank transfer was returned unpaid.");
+  expect(failed).toHaveTextContent("$25.00 returned-payment fee");
+  expect(screen.getByText("Your bank transfer was returned; this purchase is cancelled.")).toBeInTheDocument();
+});

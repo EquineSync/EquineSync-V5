@@ -228,6 +228,23 @@ def new_agreement(subject: Subject, *, subject_id: str, offeror_id: str, accepto
             "created_at": _now(), "revision": 0}
 
 
+def agreed_baseline(subject: Subject, *, subject_id: str, offeror_id: str, acceptor_ids: List[str], terms: Any,
+                    effective_from: Any, agreed_by: str, agreed_at: str) -> Dict[str, Any]:
+    """An agreement already agreed elsewhere (a signed document, FF-30-R009), recorded as its accepted version 1, so
+    every later change to it is a proposal under QR-103. Its date may be past: it records what was agreed, it does not
+    agree anything now."""
+    acceptors = sorted({a for a in acceptor_ids or [] if isinstance(a, str) and a})
+    if not acceptors or offeror_id in acceptors:
+        raise HTTPException(422, "An agreement needs an acceptor other than the person offering it.")
+    agreement_id = f"agr_{uuid.uuid4().hex[:24]}"
+    first = _version(subject, agreement_id, number=1, by=offeror_id, terms=terms, effective_from=effective_from,
+                     ends_on=None, continuation=None, continuation_terms=None)
+    first.update(status=ACCEPTED, decided_by=agreed_by, decided_at=agreed_at)
+    return {"id": agreement_id, "subject_kind": subject.kind, "subject_id": subject_id, "offeror_id": offeror_id,
+            "acceptor_ids": acceptors, "versions": [first], "pauses": [], "end_decisions": [],
+            "created_at": _now(), "revision": 0}
+
+
 def _find(rows: List[Dict[str, Any]], key: str, value: Any, what: str) -> Dict[str, Any]:
     row = next((r for r in rows or [] if r.get(key) == value), None)
     if not row:

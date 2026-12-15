@@ -21,6 +21,11 @@ Behind ``FACILITY_FEATURES=locations``.
   elsewhere. V3.1: "Occupancy is temporal and must not overwrite prior
   assignments", so an occupying assignment is ended (with a reason) and a
   new one started, never edited into a different horse or stall.
+* **Horse merges (R006).** With ``locations`` enabled, a merge shares the
+  admission lock with stall writes and approved dated placements. Conflicting
+  open stalls must be reconciled by ending an assignment before merging.
+  With the switch off, the ordinary horse merge uses its existing ownership
+  and identity checks and skips Facilities admission and its lock.
 * **Versions (R010).** Stall-map and pasture writes name the version they
   read (routes/backlog.py ``_versions_required``).
 """
@@ -117,6 +122,18 @@ async def _ensure_indexes(db) -> None:
     _indexed.add(id(db))
 
 
+async def ensure_fence(db, barn_id):
+    try:
+        await db[FENCES].update_one(
+            {"_id": barn_id}, {"$setOnInsert": {"barn_id": barn_id, "revision": 0}}, upsert=True)
+    except DuplicateKeyError:
+        pass
+
+
+async def lock_fence(db, barn_id, session):
+    await db[FENCES].update_one({"_id": barn_id}, {"$inc": {"revision": 1}}, session=session)
+
+
 async def transaction(db, barn_id: str, callback):
     """A per-barn fence, as in core/arena_admission.py: every assignment and
     lifecycle change moves it, so concurrent checks cannot both pass."""
@@ -129,13 +146,10 @@ async def transaction(db, barn_id: str, callback):
             except OperationFailure as error:
                 if error.code != 48:
                     raise
-        try:
-            await db[FENCES].update_one({"_id": barn_id}, {"$setOnInsert": {"barn_id": barn_id, "revision": 0}}, upsert=True)
-        except DuplicateKeyError:
-            pass
+        await ensure_fence(db, barn_id)
 
         async def apply(session):
-            await db[FENCES].update_one({"_id": barn_id}, {"$inc": {"revision": 1}}, session=session)
+            await lock_fence(db, barn_id, session)
             return await callback(session)
 
         async with await db.client.start_session() as session:
@@ -288,8 +302,14 @@ async def update_location(db, user, location_id: str, body: Dict[str, Any]) -> D
         if "name_key" in fields and fields["name_key"] != current["name_key"] and using:
             # Assignments name their stall by text; a rename would split them from this place.
             raise HTTPException(409, {"code": "location_in_use", "message": "Assignments use this name. End them or add a new location."})
-        if fields.get("status") == "retired" and any(_occupying(r) for r in using):
-            raise HTTPException(409, {"code": "location_occupied", "message": "End the assignments here before retiring it."})
+        retiring = fields.get("status") == "retired"
+        proposed = {**current, **fields}
+        renamed = proposed["name_key"] != current["name_key"]
+        capacity = proposed.get("capacity")
+        if retiring or (capacity is not None and (renamed or capacity != current.get("capacity"))):
+            from core import facility_admission
+            await facility_admission.check_location_edit(
+                db, proposed, [row for row in rows if _occupying(row) and _on_location(row, proposed)], capacity, retiring, session)
         try:
             return await db[COLLECTION].find_one_and_update(
                 {"id": current["id"], "barn_id": barn_id, "version": version},
@@ -348,7 +368,7 @@ def _occupying(row: Dict[str, Any]) -> bool:
 
 def _on_location(row: Dict[str, Any], location: Dict[str, Any]) -> bool:
     data = row.get("data") or {}
-    return data.get("location_id") == location["id"] or name_key(data.get("stall_id")) == location["name_key"]
+    return data.get("location_id") == location["id"] or name_key(data.get("stall_id")) == (location.get("name_key") or name_key(location.get("name")))
 
 
 def _horse_key(data: Dict[str, Any]) -> Optional[str]:
@@ -389,7 +409,7 @@ async def _live_assignments(db, barn_id: str, session=None) -> List[Dict[str, An
 
 
 async def check_assignment(db, barn_id: str, data: Dict[str, Any], *, existing: Optional[Dict[str, Any]] = None,
-                           session=None) -> Dict[str, Any]:
+                           session=None, confirmed_horse_id=None) -> Dict[str, Any]:
     """R006: the checks before a stall-map assignment is saved. Returns the
     data with the location linked, or raises 409/422 with what is wrong."""
     out = dict(data)
@@ -442,6 +462,12 @@ async def check_assignment(db, barn_id: str, data: Dict[str, Any], *, existing: 
             raise HTTPException(409, {"code": "horse_already_housed",
                                       "message": f"This horse is already in {(elsewhere.get('data') or {}).get('stall_id') or 'another place'}. "
                                                  "End that assignment first.", "assignment_id": elsewhere.get("id")})
+    if session is not None:
+        from core import facility_admission
+        subject = dict(_compared(existing or {}, data))
+        if confirmed_horse_id:
+            subject["horse_id"] = confirmed_horse_id
+        await facility_admission.check_undated(db, barn_id, subject, location, rows, session)
     return out
 
 
@@ -456,7 +482,10 @@ def end_reason(request) -> str:
 async def save_assignment(db, barn_id: str, collection, doc: Dict[str, Any]) -> Dict[str, Any]:
     """Create an assignment after its checks, inside the fence."""
     async def apply(session):
-        doc["data"] = await check_assignment(db, barn_id, doc["data"], session=session)
+        doc["data"] = await check_assignment(db, barn_id, doc["data"], session=session,
+                                             confirmed_horse_id=doc.get("horse_id"))
+        if _occupying(doc):
+            doc["occupying_since"] = doc["created_at"]
         await collection.insert_one(doc, session=session)
         return doc
     return await transaction(db, barn_id, apply)
@@ -469,7 +498,11 @@ async def update_assignment(db, barn_id: str, collection, existing: Dict[str, An
             raise HTTPException(409, "The record changed while this action was being submitted.")
         saved = dict(fields)
         if "data" in saved:
-            saved["data"] = await check_assignment(db, barn_id, saved["data"], existing=existing, session=session)
+            saved["data"] = await check_assignment(db, barn_id, saved["data"], existing=existing, session=session,
+                                                   confirmed_horse_id=saved.get("horse_id", existing.get("horse_id")))
+        if "data" in saved and _occupying(saved) and not existing.get("occupying_since"):
+            known_since = existing.get("updated_at") or existing.get("created_at") if _occupying(existing) else None
+            saved["occupying_since"] = known_since or fields["updated_at"]
         changed = await collection.update_one({"id": existing["id"], "barn_id": barn_id, "updated_at": existing.get("updated_at")},
                                               {"$set": saved}, session=session)
         if changed.matched_count != 1:

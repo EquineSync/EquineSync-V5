@@ -8,6 +8,7 @@ import { useSearchParams } from "react-router-dom";
  */
 import React, { useEffect, useState } from "react";
 import { api, activeBarn, fmtDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { PLAN_ORDER } from "../../lib/subscriptionBilling";
@@ -77,7 +78,7 @@ function AdminFacilitiesBody() {
       })
       .catch((e) => {
         if (cancelled||!current()) return;
-        setErr(e?.response?.data?.detail || "Failed to load facilities.");
+        setErr(adminReadError(e, "Failed to load facilities."));
         setLoading(false);
       });
     return () => { cancelled = true; };
@@ -93,7 +94,7 @@ function AdminFacilitiesBody() {
         <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Facility roster</h1>
         <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
           Cross-facility visibility for every platform role. Open a row to edit profile
-          fields or soft-disable the facility (super_admin / platform_admin only).
+          fields or soft-disable the facility, where your platform role allows it.
           Subscription data is summary-only — drill-down lives in Admin-5.
         </p>
       </div>

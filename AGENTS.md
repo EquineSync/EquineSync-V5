@@ -1,0 +1,161 @@
+# EquineSync V5: notes for AI agents (ChatGPT / Codex)
+
+This repository is worked on by Claude and ChatGPT at the same time, under rules the founder approved on 21 Nov 2026. **Read [`docs/AGENT_WORKING_RULES.md`](docs/AGENT_WORKING_RULES.md) before starting any work**: it covers the board (GitHub issues), claiming an item, the handoff to the lead, and the test, copy, privacy and machine rules.
+
+The setup notes below follow `CLAUDE.md`, with three corrections checked on 21 Nov 2026: the `.env` file lives in `backend/`, the local MongoDB binds to localhost only, and the gate needs `--pytest-output`.
+
+---
+
+# EquineSync V5 — local development notes
+
+Everything below was checked against the files it cites. If a file changes,
+re-check the claim before trusting it.
+
+## Backend setup
+
+**Python 3.11.** CI pins `PYTHON_VERSION: '3.11'` in `.github/workflows/ci.yml`,
+and the known-failure baseline was generated on 3.11. Do not use Python 3.14:
+`backend/requirements.txt` pins `grpcio-status==1.71.2` while
+`google-api-core==2.30.3` requires `grpcio-status>=1.75.1` on 3.14, so the
+pinned set has no solution there (`uv pip compile --python-version 3.14
+backend/requirements-dev.txt` fails on exactly that conflict; 3.11, 3.12 and
+3.13 resolve).
+
+**Install from `backend/requirements-dev.txt`, not `requirements.txt`.**
+`requirements.txt` is runtime-only. `requirements-dev.txt` includes it via
+`-r requirements.txt` and adds `pytest==9.0.3` plus black, flake8, isort,
+mypy, pycodestyle and pyflakes. Installing only `requirements.txt` leaves you
+with no `pytest`. This matches what both CI backend jobs run.
+
+```bash
+# once
+python3.11 -m venv .venv
+source .venv/bin/activate
+pip install -r backend/requirements-dev.txt
+
+# every new shell session
+source .venv/bin/activate
+```
+
+**Environment.** `backend/server.py` calls `load_dotenv(ROOT_DIR / '.env')`
+before importing `core.db`, which reads `MONGO_URL` and `DB_NAME` from
+`os.environ` at import time (so both must be set or the app fails to import).
+Copy `backend/.env.example` to `backend/.env` (`server.py` loads the `.env` beside it) and set at minimum:
+
+```text
+MONGO_URL=mongodb://localhost:27017
+DB_NAME=equinesync_local
+JWT_SECRET=<any local value>
+```
+
+Run the API with `cd backend && uvicorn server:app` (the same start command
+`render.yaml` uses).
+
+## Local MongoDB
+
+Most backend tests need a real, reachable MongoDB. CI uses a `mongo:7`
+service container; locally, run the same image with Docker:
+
+```bash
+# first time
+docker run -d -p 127.0.0.1:27017:27017 --name mongo-dev mongo:7
+
+# subsequent runs (the container already exists)
+docker start mongo-dev
+```
+
+A container keeps the port binding it was created with. If `docker port mongo-dev`
+shows `0.0.0.0:27017`, recreate it with the localhost-only binding. Its data goes with
+it, so dump anything you need first (local test data usually isn't):
+
+```bash
+docker exec mongo-dev mongodump --archive > mongo-dev-backup.archive   # only if you need the data
+docker rm -f mongo-dev
+docker run -d -p 127.0.0.1:27017:27017 --name mongo-dev mongo:7
+docker exec -i mongo-dev mongorestore --archive < mongo-dev-backup.archive  # only if you dumped
+```
+
+With that running, `MONGO_URL=mongodb://localhost:27017` works for both the
+app and the test suite.
+
+## Running tests
+
+Run from the repository root (`pytest.ini` lives there). `backend/tests/README.md`
+is the authoritative description of markers and jobs.
+
+```bash
+# Collection guardrail: no MongoDB needed, should always be green.
+python -m pytest backend/tests --collect-only -q
+
+# The CI-runnable set. Needs MongoDB.
+python -m pytest backend/tests -m "not live" -q
+```
+
+`-m "not live"` deselects only the tests allowlisted in
+`backend/tests/live_test_allowlist.txt`, which need a separately deployed,
+seeded API. Tests whose fixtures depend on `_require_mongo` are skipped
+locally when MongoDB is unreachable, but fail the whole run in CI
+(`GITHUB_ACTIONS` or `CI` set). `conftest.py` applies test defaults
+(`APP_ENV=test`, `DB_NAME=equinesync_test`, rate limiting off) with
+`setdefault`, so explicit environment values win.
+
+### Known-failure gate
+
+CI does not fail the backend job on pytest's exit code. It runs the full
+non-live suite, then `backend/tests/ci_known_failure_gate.py` compares the
+JUnit output against the reviewed baseline in
+`backend/tests/ci_known_failure_baseline.json`. Known failures may remain;
+new failures, new errors, reduced collection, or inventory drift fail the job.
+
+The gate has six required arguments (`--baseline`, `--junit`,
+`--collect-log`, `--live-collect-log`, `--not-live-collect-log`,
+`--pytest-output`);
+`--pytest-exit-code-file` and `--summary-output` are optional. To reproduce
+CI's evaluation locally, produce the same inputs CI does, then run the gate:
+
+```bash
+python -m pytest backend/tests --collect-only -q 2>&1 | tee collect.log
+python -m pytest backend/tests -m live --collect-only -q 2>&1 | tee live-collect.txt
+python -m pytest backend/tests -m "not live" --collect-only -q 2>&1 | tee not-live-collect.txt
+python -m pytest backend/tests -m "not live" --junitxml=junit-backend.xml -rf -q 2>&1 | tee pytest-output.txt
+
+python backend/tests/ci_known_failure_gate.py \
+  --baseline backend/tests/ci_known_failure_baseline.json \
+  --junit junit-backend.xml \
+  --collect-log collect.log \
+  --live-collect-log live-collect.txt \
+  --not-live-collect-log not-live-collect.txt \
+  --pytest-output pytest-output.txt
+```
+
+**The baseline is stale.** `ci_known_failure_baseline.json` records
+`baseline_commit` `eebcc2d7784938f2dca1d2254f4ee067743a540c`, generated
+2026-09-01T22:10:17Z (1358 non-live selected, 298 failed, 0 errors). Since
+then `main` has moved on (44 commits as of 2026-09-07, changing 56 files
+under `backend/tests`), and the baseline file has only been adjusted by hand
+(see its `baseline_count_adjustments`). Expect a local gate run to report nodes as
+resolved since baseline or count drift that is not caused by your change.
+The baseline must never be expanded automatically; see the expansion policy
+in the JSON file and in `backend/tests/README.md`.
+
+### Sandbox without MongoDB: fixed ~215s startup cost
+
+If no MongoDB is reachable at all, the first test that touches the app pays a
+fixed cost of roughly 215 seconds, even a test with no Mongo dependency of
+its own. `conftest.py`'s autouse, session-scoped `app_client` /
+`keep_app_client_open` fixtures boot the real FastAPI app once per session,
+which runs `on_startup()` in `backend/core/lifespan.py`. Its independent
+index-creation and provisioning blocks each wait out Motor's default 30s
+server-selection timeout with no backoff (seven timeouts observed). This is
+documented as not fixed in `backend/tests/README.md`. With a reachable
+MongoDB the same calls finish in milliseconds and the cost does not appear.
+
+## Frontend
+
+`frontend/` must be installed with `npm ci --legacy-peer-deps` (React 19
+against packages still declaring React 18); CI's `frontend-build` job and the
+root `package.json` `build` script both do this. Node 24 per `NODE_VERSION`
+in `ci.yml` and `engines.node` in `frontend/package.json` (Vercel's root directory is
+`frontend/`, where `vercel.json` lives; Vercel retired Node 20 builds on 1 Oct
+2026 and reads `engines.node` from that package file). The root `package.json`
+carries the same pin for the repo-level build script.

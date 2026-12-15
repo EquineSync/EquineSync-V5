@@ -17,6 +17,9 @@ changed field as they read it):
   after ``RECEIPT_TTL_DAYS``.
 
 A caller that sends neither keeps the earlier behaviour (and still bumps ``profile_version``).
+
+Who may edit a horse's profile is decided here too (``require_profile_edit``, FU-HLC-01), so that another write to
+the profile can ask the rule PATCH /horses/{id} asks. PATCH is its only caller today.
 """
 from __future__ import annotations
 
@@ -27,12 +30,15 @@ import time
 import json
 import re
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any, Dict, Optional, Tuple
 
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError, OperationFailure, PyMongoError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
+
+from core.barn_scope import BARN_MANAGEMENT_ROLES
 
 RECEIPTS = "horse_profile_write_receipts"
 VERSION_FIELD = "profile_version"
@@ -45,6 +51,81 @@ _REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{8,128}$")
 _indexed = False
 logger = logging.getLogger(__name__)
 
+EDIT_REFUSED = "Only barn management, a trainer or the horse's owner can edit this horse"
+
+
+def edits_as_manager(user: Dict[str, Any]) -> bool:
+    """Barn management: on an edit, they alone set a horse's assignment fields. The stored role is matched as it is
+    written; ``barn_scope.is_barn_management`` trims and lower-cases it first, which PATCH never has."""
+    return user.get("role") in BARN_MANAGEMENT_ROLES
+
+
+def refuse_merged_profile(horse: Dict[str, Any]) -> None:
+    """FF-06-R005: a profile merged into another keeps its record as it was; nothing edits it afterwards. The refusal
+    routes/horses.py gives on an edit, a correction or other identity change, and a passport write.
+    ``horse_scope.refuse_merged`` is another one, async and in other words, for the records kept about a horse."""
+    if horse.get("lifecycle_state") == "merged":
+        raise HTTPException(409, {"code": "horse_merged",
+                                  "message": "This profile was merged into another horse. Edit that horse instead."})
+
+
+async def require_profile_edit(db, user: Dict[str, Any], horse: Dict[str, Any]) -> None:
+    """Refuses an edit of this horse's profile as PATCH /horses/{id} does (FU-HLC-01), or returns.
+
+    Barn management and a trainer edit by role, matched as written. Anyone else must pass
+    ``leasee_grants.require_owner_write``: an owner or co-owner (founder C91) it does not count as a minor (C103), or
+    a minor owner's verified guardian (C104); 403 otherwise. Then a merged profile is refused, 409: after the
+    person's own standing, so someone who may not edit is told that.
+
+    That is all it decides, and for a role it decides without looking at the barn. The caller has read ``horse``
+    through ``horse_read_filter`` for this person, so another barn's horse, or one they were removed from, is its 404
+    first; and the caller applies the facility gate and the limited trial window, as PATCH does.
+    """
+    if not (edits_as_manager(user) or user.get("role") == "trainer"):
+        # Imported when used: leasee_grants reads the database settings as it loads, and this module loads without them.
+        from core.leasee_grants import require_owner_write
+        await require_owner_write(db, user, horse, EDIT_REFUSED)
+    refuse_merged_profile(horse)
+
+
+
+# The request the facility gate judges may_edit_profile by: the profile's own edit, PATCH /horses/{id}, a write. Its
+# route is not one the gate lets past while a barn is read-only or unpaid.
+_PROFILE_EDIT = SimpleNamespace(method="PATCH", scope={"route": SimpleNamespace(path_format="/api/horses/{horse_id}")},
+                                path_params={})
+# What PATCH /horses/{id} refuses with before it reads a field: the facility gate or the paywall (402, 403), the limited
+# trial window (402), a horse the person cannot read (404), the rule (403) and a merged profile (409).
+_REFUSALS = frozenset({402, 403, 404, 409})
+
+
+async def editable_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
+    """The horse, read as PATCH /horses/{id} reads it for this person, once they may edit its profile; or PATCH's
+    refusal, in its order: the limited trial window (402), a horse they cannot read (404: another barn's, or one they
+    were removed from), then ``require_profile_edit`` (403, or 409 for a merged profile). The facility gate is the
+    caller's, as it is PATCH's dependency. Another write to the profile calls this, not its own copy (FU-HLC-01)."""
+    from core import limited_trial
+    from core.horse_scope import HORSE_NOT_FOUND, horse_read_filter
+    await limited_trial.require_write_allowed(db, user)
+    horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
+    if not horse:
+        raise HTTPException(404, HORSE_NOT_FOUND)
+    await require_profile_edit(db, user, horse)
+    return horse
+
+
+async def may_edit_profile(db, user: Dict[str, Any], horse_id: str) -> bool:
+    """Whether this person may edit this horse's profile now: PATCH /horses/{id}'s answer as yes or no, with its
+    facility gate judged as for that write. One of PATCH's own refusals is no; any other failure is raised, never read
+    as no. For a screen that offers the edit (the photo's ``can_edit``); a write still asks ``editable_horse``."""
+    from core.tenancy import make_require_active_facility
+    try:
+        await make_require_active_facility(db, lambda: None)(user=user, request=_PROFILE_EDIT)
+        await editable_horse(db, user, horse_id)
+    except HTTPException as refusal:
+        if refusal.status_code in _REFUSALS:
+            return False
+        raise
+    return True
 
 def _has_operator(value: Any) -> bool:
     if isinstance(value, dict):

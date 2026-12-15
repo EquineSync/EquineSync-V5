@@ -10,50 +10,22 @@
  * - Your rides, and one ride: plain numbers per part of the ride, and one heart-rate line whose numbers are always in
  *   words and in a table. Nothing is interpreted.
  * - Delete: by type, after a confirmation that says it cannot be undone.
+ * - One closed ride (PR C, RiderHealthRide.jsx): the draft built in code, the rider's corrections, what the device
+ *   reported it may read, each reading's device confidence, and the rider's private save.
  * Turning a type off stops collection; its readings stay, visible only to the rider, until they delete them (lead).
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { api, fmtDate, fmtTime } from "../lib/api";
+import { LABEL, TYPES, duration, gapWords, newRequestId, readingWords, secondsBetween } from "../lib/riderHealthWords";
+import { DevicePermissions, RideDraft, confidenceOf } from "./RiderHealthRide";
 
-const TYPES = [
-  { key: "workout", label: "Ride sessions", detail: "When a ride starts and stops, and any pauses." },
-  { key: "heart_rate", label: "Heart rate", detail: "Beats per minute during a ride." },
-  { key: "active_energy", label: "Active energy", detail: "Calories burned during a ride." },
-];
-const LABEL = Object.fromEntries(TYPES.map((t) => [t.key, t.label]));
 const LIST_LIMIT = 50; // GET /rider-health/sessions returns the newest 50 by default
-
-function newRequestId() {
-  try {
-    if (typeof crypto !== "undefined" && crypto.randomUUID) return crypto.randomUUID().replace(/-/g, "");
-  } catch { /* older browsers fall through */ }
-  return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`.padEnd(32, "0").slice(0, 32);
-}
 
 // Only an open ride, or an open part of an open ride, is still going. Closing a ride marks its open parts
 // "partial" and leaves their end empty (core/rider_health.close_session): those read "length not recorded".
 function lengthWords(item, rideOpen = true) {
   return item.duration_seconds == null && item.state === "open" && rideOpen ? "still recording" : duration(item.duration_seconds);
-}
-
-function duration(seconds) {
-  if (seconds == null) return "length not recorded";
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const s = seconds % 60;
-  if (h) return `${h} h ${m} min`;
-  if (m) return s ? `${m} min ${s} s` : `${m} min`;
-  return `${s} s`;
-}
-
-function gapWords(gap) {
-  const secs = Math.max(0, Math.round((new Date(gap.to) - new Date(gap.from)) / 1000));
-  return `${duration(secs)} not recorded`;
-}
-
-function readingWords(n) {
-  return `${n} ${n === 1 ? "reading" : "readings"}`;
 }
 
 function heartRateWords(summary) {
@@ -131,25 +103,34 @@ function HeartRateLine({ parts, words }) {
       </svg>
       {/* Hover detail for pointer users; the same numbers are in the summary and the table, so it is not announced. */}
       <figcaption className="text-[12.5px] text-equine-inkMuted mt-1 min-h-[1.25rem]" aria-hidden="true">
-        {hover ? `${fmtTime(hover.at)}: ${hover.value} beats per minute`
+        {hover ? `${fmtTime(hover.at)}: ${hover.value} beats per minute${hover.confidence != null ? `, device confidence ${hover.confidence}` : ""}`
           : geometry.loY === geometry.hiY ? "Every reading was the same." : "Lowest and highest heart rate are the two guide lines."}
       </figcaption>
     </figure>
   );
 }
 
-function RideDetail({ sessionId, refresh }) {
+function confidenceWords(found) {
+  return `${readingWords(found.count)} came with a confidence from your device; the lowest was ${found.lowest}.`;
+}
+
+function RideDetail({ sessionId, refresh, pending, onPageChanged, reads, rereadAfter, onWaitForReread, rereads, onReread }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [showTable, setShowTable] = useState(false);
+  // Reads are numbered as they start, from the page's one counter (``reads``), and ``landed`` is the number of the one
+  // shown. The draft waits while the page's wait for this ride (``rereadAfter``) is not passed.
+  const [landed, setLanded] = useState(0);
+  const readingBack = typeof rereadAfter === "number" && landed <= rereadAfter;
   useEffect(() => {
     let alive = true;
+    const n = ++reads.current;
     setError(null);
     api.get(`/rider-health/sessions/${encodeURIComponent(sessionId)}/readings`)
-      .then((r) => { if (alive) setData(r.data); })
+      .then((r) => { if (alive) { setData(r.data); setLanded(n); } })
       .catch(() => { if (alive) setError("This ride could not be loaded. Try again."); });
     return () => { alive = false; };
-  }, [sessionId, refresh]);
+  }, [sessionId, refresh, rereads, reads]);
   if (error) return <p className="text-sm text-equine-clay mt-4" role="alert">{error}</p>;
   if (!data) return <p className="text-sm text-equine-inkMuted mt-4">Loading the ride…</p>;
   const ride = data.session;
@@ -157,10 +138,15 @@ function RideDetail({ sessionId, refresh }) {
   const words = heartRateWords(ride.summary);
   const collecting = collectingNow(data.collecting || {});
   const stopped = TYPES.filter((t) => t.key !== "workout" && !collecting[t.key] && (ride.sample_counts?.[t.key] || 0) > 0);
+  const corrected = ride.effective?.corrected ? ride.effective : null;
+  const confidence = confidenceOf({ all: ride.segments.flatMap((s) => Object.values(s.readings || {}).flat()) });
+  const partConfidence = ride.segments.map((s) => confidenceOf(s.readings));
   return (
     <div className="mt-4" data-testid="rider-health-ride">
       <p className="text-[13.5px] text-equine-ink">
-        {fmtDate(ride.started_at)}, {fmtTime(ride.started_at)} · {lengthWords(ride)}
+        {corrected
+          ? <>{fmtDate(corrected.started_at)}, {fmtTime(corrected.started_at)} · {duration(secondsBetween(corrected.started_at, corrected.ended_at))} (with your corrections)</>
+          : <>{fmtDate(ride.started_at)}, {fmtTime(ride.started_at)} · {lengthWords(ride)}</>}
       </p>
       {stopped.length > 0 && (
         <p className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="rider-health-stopped-note">
@@ -178,6 +164,7 @@ function RideDetail({ sessionId, refresh }) {
         {words && <p>{words}</p>}
         {energyWords(ride.summary) && <p>{energyWords(ride.summary)}</p>}
         {!words && !energyWords(ride.summary) && <p className="text-equine-inkMuted">No heart rate or energy readings were saved for this ride.</p>}
+        {confidence && <p className="text-[12.5px] text-equine-inkMuted" data-testid="rider-health-confidence">{confidenceWords(confidence)}</p>}
       </div>
       {ride.missing_segments?.length > 0 && (
         <p className="text-[12.5px] text-equine-inkMuted mt-2">Gaps: {ride.missing_segments.map(gapWords).join("; ")}.</p>
@@ -192,7 +179,8 @@ function RideDetail({ sessionId, refresh }) {
               <th className="py-1 pr-3 font-medium">Part</th>
               <th className="py-1 pr-3 font-medium">Time</th>
               <th className="py-1 pr-3 font-medium">Heart rate (low / average / high)</th>
-              <th className="py-1 font-medium">Active energy</th>
+              <th className={`py-1 font-medium${confidence ? " pr-3" : ""}`}>Active energy</th>
+              {confidence && <th className="py-1 font-medium">Device confidence (lowest)</th>}
             </tr>
           </thead>
           <tbody>
@@ -201,11 +189,24 @@ function RideDetail({ sessionId, refresh }) {
                 <td className="py-1 pr-3">{i + 1}{s.readings_cut ? " (not all shown)" : ""}</td>
                 <td className="py-1 pr-3">{lengthWords(s, ride.state === "open")}</td>
                 <td className="py-1 pr-3">{s.summary?.heart_rate ? `${s.summary.heart_rate.min} / ${s.summary.heart_rate.mean} / ${s.summary.heart_rate.max}` : "—"}</td>
-                <td className="py-1">{s.summary?.active_energy ? `${s.summary.active_energy.total} kcal` : "—"}</td>
+                <td className={`py-1${confidence ? " pr-3" : ""}`}>{s.summary?.active_energy ? `${s.summary.active_energy.total} kcal` : "—"}</td>
+                {confidence && (
+                  <td className="py-1">{partConfidence[i] ? `${partConfidence[i].lowest} (${readingWords(partConfidence[i].count)})` : "—"}</td>
+                )}
               </tr>
             ))}
           </tbody>
         </table>
+      )}
+      <DevicePermissions ride={ride} />
+      {ride.state === "closed" && (
+        <RideDraft ride={ride} canChange={Boolean(collecting.workout)} pending={pending} readingBack={readingBack}
+          onWaitForReread={() => onWaitForReread(sessionId)}
+          onChanged={async () => {
+            // One reload: the page's reload reads this ride again through ``refresh``. Only if it fails, the page asks
+            // for one read of the open ride (``rereads``), which reaches it even if it was closed and opened since.
+            if (!(await onPageChanged())) onReread();
+          }} />
       )}
     </div>
   );
@@ -291,23 +292,43 @@ export default function RiderHealth() {
   const [refresh, setRefresh] = useState(0);
   const [notice, setNotice] = useState(null);
   const [turning, setTurning] = useState(null);
+  // Request ids of writes whose answer never came (ride id and kind): a retry of the same change reuses its id even
+  // after Cancel or closing the ride, so it is never made twice (FF-48-R005 PR C).
+  const pending = useRef(new Map());
+  // Each ride's wait for a read-back, after a saved correction, a refusal because the ride changed, or a correction with
+  // no clear answer: its "Correct the times" stays disabled until a read of that ride started after it has landed, so
+  // the form never pre-fills times from before (the server takes no baseline, so they could undo the change). Kept here,
+  // by ride, so it outlasts the ride's draft (a failed read hides it) and its detail (closing and opening the ride makes
+  // a new one). Reads of every ride are numbered from one counter as they start, so a read already on its way never
+  // counts, in any detail (CodeRabbit and the reviews at 5eec5ac3 and dc5cf231 on #1629).
+  const readsStarted = useRef(0);
+  const [rereadAfter, setRereadAfter] = useState({});
+  const waitForReread = useCallback((id) => setRereadAfter((m) => ({ ...m, [id]: readsStarted.current })), []);
+  // A read of the open ride after a page reload that failed, asked for here so it reaches the ride on screen (review at
+  // 76e20d29 on #1629): the detail that asked may have been closed and opened again since.
+  const [rereads, setRereads] = useState(0);
+  const reread = useCallback(() => setRereads((n) => n + 1), []);
 
   const latest = useRef(0); // only the newest load may write: an older one finishing late must not undo a change
+  // True once this load itself landed. False when it failed or a newer load overtook it: that one may still fail, so
+  // a caller that must have the ride read again does it itself (CodeRabbit on #1629).
   const load = useCallback(async () => {
     const mine = ++latest.current;
     try {
       const [, c, s] = await Promise.all([
         api.get("/rider-health/consent-text"), api.get("/rider-health/consents"), api.get("/rider-health/sessions")]);
-      if (mine !== latest.current) return;
+      if (mine !== latest.current) return false;
       setConsents(c.data?.consents || []);
       setSessions(s.data?.sessions || []);
       setLoadError(null);
       setAvailable(true);
       setRefresh((n) => n + 1);
+      return true;
     } catch (e) {
-      if (mine !== latest.current) return;
+      if (mine !== latest.current) return false;
       if (e?.response?.status === 404) setAvailable(false);  // the switch is off: every route answers 404
       else setLoadError("Rider health could not be loaded. Try again.");  // keep what was shown
+      return false;
     }
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -392,18 +413,21 @@ export default function RiderHealth() {
               <>
                 <ul className="mt-3 divide-y divide-equine-hairline" data-testid="rider-health-rides">
                   {sessions.map((s) => {
-                    const seconds = s.ended_at ? Math.max(0, Math.round((new Date(s.ended_at) - new Date(s.started_at)) / 1000)) : null;
+                    const times = s.effective?.corrected ? s.effective : s;  // the rider's corrections, where made
+                    const seconds = secondsBetween(times.started_at, times.ended_at);
                     return (
                       <li key={s.id} className="py-3">
                         <button type="button" className="w-full text-left" aria-expanded={open === s.id}
                           onClick={() => setOpen(open === s.id ? null : s.id)}>
-                          <span className="text-[14px] text-equine-ink">{fmtDate(s.started_at)}, {fmtTime(s.started_at)}</span>
-                          <span className="text-[12.5px] text-equine-inkMuted"> · {s.ended_at ? duration(seconds) : "still recording"} · {savedTypes(s.sample_counts)}</span>
+                          <span className="text-[14px] text-equine-ink">{fmtDate(times.started_at)}, {fmtTime(times.started_at)}</span>
+                          <span className="text-[12.5px] text-equine-inkMuted"> · {times.ended_at ? duration(seconds) : "still recording"} · {savedTypes(s.sample_counts)}</span>
                           {s.missing_segments?.length > 0 && (
                             <span className="text-[12.5px] text-equine-inkMuted"> · {s.missing_segments.map(gapWords).join("; ")}</span>
                           )}
                         </button>
-                        {open === s.id && <RideDetail sessionId={s.id} refresh={refresh} />}
+                        {open === s.id && <RideDetail sessionId={s.id} refresh={refresh} pending={pending.current} onPageChanged={load}
+                          reads={readsStarted} rereadAfter={rereadAfter[s.id]} onWaitForReread={waitForReread}
+                          rereads={rereads} onReread={reread} />}
                       </li>
                     );
                   })}

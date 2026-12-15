@@ -173,3 +173,11 @@ test('cancelled current row still offers receipt-only reconciliation for its ret
  await userEvent.click(screen.getByRole('button',{name:'Refresh status'}));
  expect(api.post).toHaveBeenCalledTimes(1);expect(screen.getByText('cancelled')).toBeVisible();
 });
+
+test('shows the returned fraction and original agreement version on the trainer lesson', async () => {
+  rows = [{...base, cancelled: true, allowance_uses: [{id: 'use-1', lesson_id: base.id,
+    agreement_id: 'agreement-1', version: 1, kind: 'late_cancel', unit_quarters: 2, state: 'returned'}]}];
+  mount();
+  expect(await screen.findByRole('list', {name: 'Agreement allowance history'}))
+    .toHaveTextContent('Late cancellation · 0.5 units returned · Agreement agreement-1, version 1');
+});

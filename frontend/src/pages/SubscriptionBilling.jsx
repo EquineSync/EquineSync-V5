@@ -15,6 +15,7 @@
 // Writes:
 //   POST /api/subscriptions/checkout         (change plan / resume)
 //   POST /api/subscriptions/customer-portal  (manage card / cancel)
+//   POST /api/subscriptions/reinstatement-fee/checkout  (the fee alone, no plan)
 //
 // FD-2026-09-11-03: inside the Capacitor shell the same page sells through
 // store billing (native/storeBilling.js: RevenueCat paywall, restore,
@@ -27,7 +28,7 @@
 // Soft-enforcement only. Usage meters change accent color past 80% / 100% but
 // never disable any CTA. All copy stays within the approved EquineSync brand
 // palette — no matte black, no champagne aesthetics, no new tokens.
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import {
@@ -42,12 +43,15 @@ import { isMinorAccount, riderAgeUnknown } from "../lib/billingAccess";
 import { canManageBilling } from "../lib/permissions";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import AddOnCatalogCard from "../components/AddOnCatalogCard";
+import PurchaseTerms from "../components/PurchaseTerms";
 import { isNativeShell, NATIVE_BILLING_NOTE, STORE_BILLING_UNAVAILABLE_NOTE, storeManagedNote } from "../lib/nativeShell";
 import {
   STORE_PROVIDERS, storeBillingAvailable, presentStorePaywall, restoreStorePurchases,
   openStoreCustomerCenter, waitForStoreSubscription,
 } from "../native/storeBilling";
 import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
+import SubscriptionDebtCard from "../components/SubscriptionDebtCard";
+import ProviderPlanOffer, { PROVIDER_PLAN, awaitingReview, checkoutOpen, providerPlanOffered } from "../components/ProviderPlanOffer";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
@@ -83,6 +87,8 @@ export default function SubscriptionBilling() {
 
 function SubscriptionBillingWorkspace() {
   const { user } = useAuth();
+  // #1754: the Resume card's renewal words, named by each cycle button that can start a Checkout.
+  const resumeTermsId = useId();
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState("");
   const [me, setMe] = useState(null);          // { barn_id, subscription, account }
@@ -137,7 +143,8 @@ function SubscriptionBillingWorkspace() {
       const { data } = await api.get("/subscriptions/me", { ...requestConfig, params: { scope: "own" } });
       if (current()) setOwnMe(data);
     } catch {
-      if (current()) setOwnMe(null);
+      // Not null: a read that failed is not "no account of their own", and what it may owe is unknown (#960).
+      if (current()) setOwnMe({ unread: true });
     }
   }, [capture, requestConfig, managesBilling, isHorseOwner]);
 
@@ -261,6 +268,25 @@ function SubscriptionBillingWorkspace() {
     launchStorePurchase(storeTierParam);
   }, [loading, storeTierParam, nativeShell, launchStorePurchase, setParams]);
 
+  // scope "own" pays the fee on a manager's own plan; with none the server picks the caller's account, as it does
+  // for the debt it showed them.
+  const payReinstatementFee = useCallback(async (scope) => {
+    const current = capture();
+    if (!current()) return;
+    setBusyAction(scope === "own" ? "reinstatement-fee:own" : "reinstatement-fee");
+    try {
+      const { data } = await api.post("/subscriptions/reinstatement-fee/checkout", {
+        origin_url: window.location.origin,
+        ...(scope === "own" ? { scope: "own" } : {}),
+      }, requestConfig);
+      if (current()) window.location.assign(data.url);
+    } catch (e) {
+      if (!current()) return;
+      toast.error(e?.response?.data?.detail || "Could not start checkout.");
+      setBusyAction("");
+    }
+  }, [capture, requestConfig]);
+
   // `expectedTrialDays`: the trial the pay card told the person this Checkout carries. Checkout refuses if that is
   // no longer so (another tab completed a trial since this page loaded), and the page then reads again.
   const launchCheckout = useCallback(async (tier, cycle, expectedTrialDays) => {
@@ -324,6 +350,20 @@ function SubscriptionBillingWorkspace() {
   // Someone reading their own account who is not a horse owner (a trainer, a provider, a rider): they see their own
   // plan and manage it in Stripe, with no barn usage and no plan grid. Horse owners keep the page they had.
   const ownOnly = me?.account?.scope === "own" && !isHorseOwner;
+  // #1618: a provider with no paid plan of their own is offered the Provider plan, below their plan's card. Whether it
+  // is offered is read from what the server said of the account (components/ProviderPlanOffer.jsx).
+  const providerOffer = providerPlanOffered({ user, me, ownOnly, nativeShell }) ? (
+    <ProviderPlanOffer
+      plan={plans.find((p) => p.tier_code === PROVIDER_PLAN) || null}
+      plansUnread={plansUnread}
+      nativeShell={nativeShell}
+      storeBilling={storeBilling}
+      checkoutOpen={checkoutOpen(me)}
+      heldForReview={awaitingReview(user)}
+      busyAction={busyAction}
+      onPay={launchCheckout}
+    />
+  ) : null;
   // Their read failed, so nothing is known about their account: the error alone, not the barn-management layout.
   if (!me && !managesBilling && !isHorseOwner) {
     return (
@@ -366,12 +406,12 @@ function SubscriptionBillingWorkspace() {
   const refusedTiers = new Set(me?.plan_in_force_tiers || []);
   // The one sentence (lib/subscriptionBilling.js), with its support address made a link.
   const inForceNote = PLAN_IN_FORCE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
-    ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-lavenderDeep underline">{SUPPORT_EMAIL}</a>, part]
+    ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-ink underline">{SUPPORT_EMAIL}</a>, part]
     : [part]));
   // 21g-a: the server marks the barn's billing view, for its management only, when the plan's buyer has deleted
   // their account (routes/subscriptions.py). The same link treatment as the sentence above.
   const buyerGoneNote = PLAN_BUYER_GONE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
-    ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-lavenderDeep underline">{SUPPORT_EMAIL}</a>, part]
+    ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-ink underline">{SUPPORT_EMAIL}</a>, part]
     : [part]));
   if (ownOnly && !sub) {
     return (
@@ -385,6 +425,17 @@ function SubscriptionBillingWorkspace() {
             </div>
           </Card>
         )}
+        {/* #960: a plan of their own that ended owing is theirs to see and pay. The one plan offered on this view is
+            the Provider plan, to a provider (#1618, below), so the fee line keeps "when you next choose a plan". */}
+        <SubscriptionDebtCard
+          debt={me.debt || null}
+          loaded
+          nativeShell={nativeShell}
+          busy={busyAction === "reinstatement-fee"}
+          returnedFromPayment={params.get("reinstatement") === "paid"}
+          onPayFee={() => payReinstatementFee()}
+          plansHere={false}
+        />
         {accountInForce ? (
           // The account has lost its pointer to a plan that is in force and billed: say so, never "no plan".
           <Card hover={false} className="mb-6" data-testid="subscription-own-plan-in-force">
@@ -405,12 +456,19 @@ function SubscriptionBillingWorkspace() {
           onPay={launchCheckout}
         />
         )}
+        {providerOffer}
       </div>
     );
   }
   // A manager's own plan, shown beside the barn's only when there is one and it is a different account. A barn owner
   // whose barn is their own workspace gets the same row from both reads: one plan, so one card.
-  const ownPlan = ownMe?.account?.scope === "own" && ownMe.barn_id !== me?.barn_id ? ownMe.subscription || null : null;
+  const ownIsAnotherAccount = ownMe?.account?.scope === "own" && ownMe.barn_id !== me?.barn_id;
+  const ownPlan = ownIsAnotherAccount ? ownMe.subscription || null : null;
+  // #960: what a manager's own ended plan still owes, shown and paid apart from the barn's.
+  const ownDebt = ownIsAnotherAccount ? ownMe.debt || null : null;
+  // Back from paying a fee: the return says which balance it was (scope "own" for a manager's own plan), so "paid"
+  // is said on that card and never on the other one.
+  const paidFee = params.get("reinstatement") === "paid" ? (params.get("scope") === "own" ? "own" : "barn") : null;
   // Gate 7: pilot/free and founder-managed (manual/comped) access is not a
   // Stripe subscription, so the Stripe portal is offered only for a paid one.
   const manualOrFreeSubscription = Boolean(
@@ -452,6 +510,9 @@ function SubscriptionBillingWorkspace() {
   // says Free, No plan yet or Your plan, and a bare "free" beside any of them says nothing true (R-1c).
   const status = sub?.status || null;
   const isResumable = sub && RESUMABLE_STATUSES.has(sub.status);
+  // #960: a barn that keeps its plan settles the old debt first; no plan button can stand in for that.
+  const debt = me?.debt || null;
+  const settleFirst = !nativeShell && Boolean(debt?.fee_only);
   const isTrialing = sub?.status === "trialing";
   const trialDays = isTrialing ? daysUntil(sub?.trial_end) : null;
 
@@ -506,6 +567,34 @@ function SubscriptionBillingWorkspace() {
 
       <BusinessReadinessPanel title="Plan and billing status" testid="subscription-business-readiness" />
 
+      <SubscriptionDebtCard
+        debt={debt}
+        loaded={Boolean(me)}
+        nativeShell={nativeShell}
+        busy={busyAction === "reinstatement-fee"}
+        returnedFromPayment={paidFee === "barn"}
+        onPayFee={() => payReinstatementFee()}
+        plansHere={!ownOnly}
+        nothingElseOwed={!ownDebt && !ownMe?.unread}
+        paidWords={ownIsAnotherAccount ? "The reinstatement fee on your barn's plan is paid." : undefined}
+      />
+      {/* Inside the app each card is the same one-line note, so one is enough when the barn's already shows. */}
+      {(ownDebt || (ownIsAnotherAccount && paidFee === "own")) && !(nativeShell && debt) && (
+        <div data-testid="subscription-own-debt">
+          <SubscriptionDebtCard
+            debt={ownDebt}
+            loaded
+            nativeShell={nativeShell}
+            busy={busyAction === "reinstatement-fee:own"}
+            returnedFromPayment={paidFee === "own"}
+            onPayFee={() => payReinstatementFee("own")}
+            title="Balance on your own previous plan"
+            plansHere={false}
+            nothingElseOwed={!debt}
+            paidWords="The reinstatement fee on your own plan is paid."
+          />
+        </div>
+      )}
       {/* The plan shown has ended while another plan is in force on the account: no Resume card (its buttons would be
           refused). A person reading only their own account has no plan section below to carry the note, and nobody
           has one while the plan list is unread, so it is said here; otherwise it is read where the plan grid is. */}
@@ -566,6 +655,11 @@ function SubscriptionBillingWorkspace() {
                     : " Pick a cycle below to restart with the same tier — or change plans anytime."}
               </p>
               )}
+              {/* Terms 4.8 (#1594): the cycle buttons beside this start a Checkout for a plan that renews, and a
+                  person who sees only their own plan has no plan list (and none of its words) on the page. Said
+                  here, before the buttons, exactly where the buttons are. Each button names its own cycle. */}
+              {cycleButtons && <PurchaseTerms here id={resumeTermsId} testid="subscription-resume-terms"
+                className="text-[12.5px] text-equine-inkMuted leading-relaxed mt-2" linkClassName="underline text-equine-ink" />}
             </div>
             <div className="flex flex-wrap gap-2">
               {nativeShell && webSourcedInShell && (
@@ -596,8 +690,11 @@ function SubscriptionBillingWorkspace() {
                       <button
                         key={c}
                         onClick={() => launchCheckout(planTier, c)}
-                        disabled={busyAction.startsWith("checkout:") || !ok}
+                        disabled={busyAction.startsWith("checkout:") || !ok || settleFirst}
                         data-testid={`subscription-resume-${planTier}-${c}`}
+                        // #1754: a cycle that can start a Checkout is described by the renewal words. One that
+                        // cannot keeps its title, which says why, as its description.
+                        aria-describedby={ok ? resumeTermsId : undefined}
                         className={
                           i === 0
                             ? "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
@@ -763,11 +860,13 @@ function SubscriptionBillingWorkspace() {
             </li>
             <li className="flex items-start gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 text-equine-lavenderDeep flex-shrink-0" />
-              <span>Barn invoices, physical payment tracking, and trainer charges are tracked separately on the <Link to="/billing" className="underline text-equine-lavenderDeep hover:text-equine-ink">Billing</Link> page.</span>
+              <span>Barn invoices, physical payment tracking, and trainer charges are tracked separately on the <Link to="/billing" className="underline text-equine-ink">Billing</Link> page.</span>
             </li>
           </ul>
         </Card>}
       </div>
+
+      {providerOffer}
 
       {ownPlan && (
         <OwnPlanCard
@@ -877,6 +976,10 @@ function SubscriptionBillingWorkspace() {
         Choosing a plan starts a Stripe Checkout. Six-month and annual cycles use the
         catalog price. Invited owner access stays separate from self-paid individual-owner memberships.
       </p>
+      {/* Terms 4.8 (#1594): said above the cards, before a plan is chosen. Each card has its own cycles. Only where
+          a card can start a Checkout: a plan sold by contract, or one with no cycle on sale, is not bought here. */}
+      {openPlans.some((plan) => isPlanCheckoutable(plan)) && <PurchaseTerms here testid="subscription-plan-grid-terms"
+        className="text-[13.5px] text-equine-inkMuted mb-5 max-w-2xl leading-relaxed" linkClassName="underline text-equine-ink" />}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5" data-testid="subscription-plan-grid">
         {openPlans
           .map((plan) => (
@@ -887,6 +990,7 @@ function SubscriptionBillingWorkspace() {
               currentCycle={sub?.billing_cycle}
               onCheckout={launchCheckout}
               busyAction={busyAction}
+              settleFirst={settleFirst}
             />
           ))}
       </div>
@@ -908,6 +1012,8 @@ function SubscriptionBillingWorkspace() {
 // on, each saying what that Checkout does today. Inside the app it is the store's own sheet, which states its price
 // and any trial itself, so the card claims neither.
 function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, restoring, onRestore, busyAction, onPay }) {
+  // #1754: each cycle's button is described by its words: today's charge, then the renewal and the way to cancel.
+  const describedBy = useId();
   const awaiting = account?.plan_awaiting_payment;
   const planName = plan?.name;
   const trialDays = account?.awaiting_trial_days;
@@ -958,13 +1064,17 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
                       onClick={() => onPay(awaiting, cycle, trialDays)}
                       disabled={Boolean(busyAction)}
                       data-testid={`subscription-own-pay-btn-${cycle}`}
+                      aria-describedby={`${describedBy}-words-${cycle} ${describedBy}-terms-${cycle}`}
                       className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
                     >
                       {busy ? "Opening…" : `Continue to ${CYCLE_SENTENCE[cycle]} payment`} <ArrowRight className="w-3.5 h-3.5" />
                     </button>
-                    <span className="text-[13px] text-equine-inkMuted" data-testid={`subscription-own-pay-words-${cycle}`}>
+                    <span id={`${describedBy}-words-${cycle}`} className="text-[13px] text-equine-inkMuted" data-testid={`subscription-own-pay-words-${cycle}`}>
                       {payWords(cycle)}
                     </span>
+                    {/* Terms 4.8 (#1594): beside each button, before it is pressed. */}
+                    <PurchaseTerms cycle={cycle} here id={`${describedBy}-terms-${cycle}`} testid={`subscription-own-pay-terms-${cycle}`}
+                      className="basis-full text-[12.5px] text-equine-inkMuted leading-relaxed" linkClassName="underline text-equine-ink" />
                   </div>
                 );
               })}
@@ -1109,7 +1219,7 @@ function UsageMeter({ label, used, limit, testid }) {
   );
 }
 
-function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyAction, storeMode = false }) {
+function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyAction, storeMode = false, settleFirst = false }) {
   // Phase 15.C — auto-snap the toggle to whichever cycle is actually
   // checkoutable so the user never lands on a disabled CTA by default. Falls
   // back to "monthly" for contact-sales plans (where the toggle is hidden).
@@ -1140,6 +1250,8 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
 
   const ctaCopy = contactSales
     ? "Contact sales"
+    : settleFirst
+    ? "Settle your balance first"
     : storeMode
     ? (isCurrent ? "Current plan" : busy ? "Opening…" : `Choose ${plan.name || "this plan"}`)
     : noCyclesAvailable
@@ -1154,7 +1266,9 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
     ? "Opening…"
     : `Switch to ${plan.name || "this plan"}`;
 
-  const ctaDisabled = storeMode ? (busy || isCurrent) : (busy || isCurrentCycle || (!contactSales && !checkoutable));
+  const ctaDisabled = storeMode
+    ? (busy || isCurrent)
+    : (busy || isCurrentCycle || (!contactSales && (settleFirst || !checkoutable)));
 
   return (
     <Card
@@ -1190,7 +1304,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
               >
                 {CYCLE_LABEL[c]}
                 {savings != null && (
-                  <span className="text-[10px] tracking-wider uppercase text-equine-lavenderDeep font-medium" data-testid={`plan-savings-${c}-${plan.tier_code}`}>
+                  <span className="text-[10px] tracking-wider uppercase text-equine-ink font-medium" data-testid={`plan-savings-${c}-${plan.tier_code}`}>
                     Save {savings}%
                   </span>
                 )}
@@ -1245,7 +1359,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
           isCurrentCycle
             ? "bg-equine-soft text-equine-inkMuted cursor-default"
             : isCurrent || contactSales
-            ? "border border-equine-lavenderDeep/50 text-equine-lavenderDeep hover:bg-equine-lavenderSoft/15 disabled:opacity-60 disabled:cursor-not-allowed"
+            ? "border border-equine-lavenderDeep/50 text-equine-ink hover:bg-equine-lavenderSoft/15 disabled:opacity-60 disabled:cursor-not-allowed"
             : "bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-60 disabled:cursor-not-allowed"
         }`}
       >

@@ -24,6 +24,9 @@ def partial_invoice(**changes):
 class Cursor:
     def __init__(self, rows): self.rows=rows
     async def to_list(self, length=None): return deepcopy(self.rows if length is None else self.rows[:length])
+    async def __aiter__(self):
+        # The summary reads the lesson starts as a stream (async for), with no row cap.
+        for row in deepcopy(self.rows): yield row
 
 
 class Collection:

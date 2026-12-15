@@ -116,10 +116,11 @@ async def fenced_horse_ids(db, user: Optional[Dict[str, Any]], barn_id: Optional
     user_id = (user or {}).get("id")
     if not user_id:
         return []
+    # Every such horse, never a capped page: a horse left off this list would be open to the person (CodeRabbit on #1705).
     rows = await db.horses.find(
         {REMOVED_FIELD: user_id},
         {"_id": 0, "id": 1, **{field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}},
-    ).to_list(1000)
+    ).to_list(None)
     return [row["id"] for row in rows if row.get("id") and not is_owner_of(user, row)]
 
 

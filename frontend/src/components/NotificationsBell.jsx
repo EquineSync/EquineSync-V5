@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import * as AlertDialog from "@radix-ui/react-alert-dialog";
 import { api, fmtTime, fmtDate, activeBarn } from "../lib/api";
 import { Bell, CheckCheck, Inbox, Check, X, MessageSquare } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
@@ -97,11 +98,21 @@ function NotificationsWorkspace() {
   // A notice from a barn the reader isn't working in opens that barn, when they belong to it.
   const otherBarn = (n) => n.barn_id && n.barn_id !== (activeBarn.get() || user?.barn_id) &&
     eligibleBarnContexts(user).some((barn) => barn.barn_id === n.barn_id);
-  const openInItsBarn = async (n, link) => {
+  // FF-01-R005 (Shell SHELL-REQ-003): a different barn is never entered from a click alone. The reader is asked,
+  // naming both barns; staying leaves everything as it was, with the notice unread (lead ruling, 22 Nov 2026).
+  const [switchAsk, setSwitchAsk] = useState(null);
+  const barnName = (barnId) => eligibleBarnContexts(user).find((barn) => barn.barn_id === barnId)?.name || null;
+  const openInItsBarn = (n, link) => {
     setOpen(false);
+    setSwitchAsk({ notice: n, link });
+  };
+  const confirmSwitch = async () => {
+    const ask = switchAsk;
+    setSwitchAsk(null);
+    if (!ask) return;
     // Switching reloads the page, which would cancel the read; a slow one doesn't hold the reader up.
-    await Promise.race([markOne(n.id), new Promise((resolve) => setTimeout(resolve, 1500))]);
-    try { await activateBarnContext(n.barn_id, link); }
+    await Promise.race([markOne(ask.notice.id), new Promise((resolve) => setTimeout(resolve, 1500))]);
+    try { await activateBarnContext(ask.notice.barn_id, ask.link); }
     catch { toast.error("Your unfinished work needs attention before switching workspaces."); }
   };
   const openNotification = (n) => {
@@ -128,6 +139,7 @@ function NotificationsWorkspace() {
   const scope=useOperationalContext(()=>{setData({items:[],unread:0});setPending([]);setOpen(false);setDeclineFor(null);setDeclineReason("");});
   const {capture,requestConfig}=scope;
   const ref = useRef(null);
+  const bellRef = useRef(null);
 
   const refresh = useCallback(() => {
     const current=capture();
@@ -221,6 +233,7 @@ function NotificationsWorkspace() {
   return (
     <div className="relative" ref={ref}>
       <button
+        ref={bellRef}
         data-testid="notifications-btn"
         onClick={() => open?guardLeave(()=>setOpen(false)):(setReadAnnouncement(""),setOpen(true))}
         aria-label="Notifications"
@@ -458,6 +471,42 @@ function NotificationsWorkspace() {
           </div>
         </div>
       )}
+      <SwitchBarnAsk ask={switchAsk} targetName={switchAsk ? barnName(switchAsk.notice.barn_id) : null}
+        currentName={barnName(activeBarn.get() || user?.barn_id) || (activeBarn.get() ? null : user?.barn_name) || null}
+        onStay={() => setSwitchAsk(null)} onSwitch={confirmSwitch} returnFocusTo={bellRef} />
     </div>
+  );
+}
+
+function SwitchBarnAsk({ ask, targetName, currentName, onStay, onSwitch, returnFocusTo }) {
+  const current = currentName || "your current barn";
+  const stayLabel = currentName ? `Stay in ${currentName}` : "Stay here";
+  return (
+    <AlertDialog.Root open={Boolean(ask)} onOpenChange={(next) => { if (!next) onStay(); }}>
+      <AlertDialog.Portal>
+        <AlertDialog.Overlay className="fixed inset-0 z-[110] bg-black/60" />
+        {/* The notice list has closed, so focus goes back to the bell that opened it, not the top of the page. */}
+        <AlertDialog.Content data-testid="notification-switch-ask"
+          onCloseAutoFocus={(event) => { event.preventDefault(); returnFocusTo?.current?.focus(); }}
+          className="fixed left-1/2 top-1/2 z-[111] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-xl bg-white p-5 text-equine-ink shadow-xl">
+          <AlertDialog.Title className="text-lg font-semibold">
+            {targetName ? `Switch to ${targetName}?` : "Switch barns to open this notice?"}
+          </AlertDialog.Title>
+          <AlertDialog.Description className="mt-2 text-sm text-equine-inkMuted">
+            You&apos;re working in {current}. This notice is about {targetName || "another barn you belong to"}, so it opens there.
+          </AlertDialog.Description>
+          <div className="mt-4 flex flex-wrap justify-end gap-2">
+            <AlertDialog.Cancel asChild>
+              <button type="button" className="btn-secondary tap-44">{stayLabel}</button>
+            </AlertDialog.Cancel>
+            <AlertDialog.Action asChild>
+              <button type="button" className="btn-primary tap-44" onClick={onSwitch}>
+                {targetName ? `Switch to ${targetName}` : "Switch barns"}
+              </button>
+            </AlertDialog.Action>
+          </div>
+        </AlertDialog.Content>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
   );
 }

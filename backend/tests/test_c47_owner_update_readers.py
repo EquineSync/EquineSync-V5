@@ -5,7 +5,9 @@ With COMMS_FEATURES=minor_sender_policy on:
   owner-facing care updates and the training updates published to the minor, with the child named;
 - a minor owner does not read an update whose author may not message minors (stamped at publish, an unstamped
   older one decided now), and each read that hides any leaves one ids-free audit row.
-With it off, every read is as before. Real Mongo, private database, the owner-update router in process.
+With it off, every read is as before. FF-11-R005: an owner or guardian reads an update's owner fields only, in
+the list and alone, never a reviewer's note or another staff field. Real Mongo, private database, the owner-update
+router in process.
 """
 import asyncio
 import os
@@ -322,11 +324,13 @@ def test_training_counts_every_ward_who_owns_the_horse_whatever_their_role_and_n
                 "author_may_reach_minors": True, "published_by_user_id": "tr"}
         await db[tpu.UPDATES].insert_many([{**base, "id": "to-kid", "work_id": "w1", "audience_user_ids": ["kid"]},
                                            {**base, "id": "to-rkid", "work_id": "w2", "audience_user_ids": ["rkid"]},
+                                           {**base, "id": "to-both", "work_id": "w4", "audience_user_ids": ["kid", "rkid"]},
                                            {**base, "id": "h5-sib", "work_id": "w3", "horse_id": "h5", "audience_user_ids": ["sib"]}])
         mom = {"id": "mom", "barn_id": BARN, **PEOPLE["mom"]}
         got = await tpu.owner_updates(db, mom, "h1")
-        assert sorted(i["id"] for i in got["items"]) == ["to-kid", "to-rkid"]
-        assert {i["for_child"] for i in got["items"]} == {"Tia and Rae"}
+        assert [(i["id"], i["for_child"]) for i in sorted(got["items"], key=lambda i: i["id"])] == [
+            ("to-both", "Tia and Rae"), ("to-kid", "Tia"), ("to-rkid", "Rae"),
+        ]
         with pytest.raises(HTTPException) as refused:
             await tpu.owner_updates(db, mom, "h5")            # sib only leases h5: training is owners only
         assert refused.value.status_code == 404
@@ -449,3 +453,84 @@ def test_a_rider_row_alone_never_makes_a_ward_of_someone_with_their_own_profile_
         update = await _publish(as_, "tr", horse="h7")
         assert (await as_("mom").get(f"/api/owner-updates/{update['id']}")).status_code == 403
     _scenario(check, seed=seed)
+
+
+# ---------------------------------------------------------------- FF-11-R005: what an owner reads of an update
+
+OWNER_COPY = {"id", "horse_id", "kind", "body", "visibility", "status", "published_at", "created_at"}
+NOTE = "Staff only: hold the farrier invoice until Friday."
+TEXT = "Shoes reset; sound on the lunge."
+
+
+async def _reviewed(as_, horse):
+    """A sensitive update a reviewer sent back with a note (by request, so a receipt is kept), then approved."""
+    made = (await as_("tr").post("/api/owner-updates", json={"horse_id": horse, "body": TEXT, "sensitive": True})).json()
+    sent = (await as_("tr").post(f"/api/owner-updates/{made['id']}/submit")).json()
+    back = await as_("mgr").post(f"/api/owner-updates/{made['id']}/request-changes",
+                                 json={"request_id": "rq-ff11", "source_version": sent["updated_at"], "review_note": NOTE})
+    assert back.status_code == 200 and back.json()["status"] == "draft", back.text
+    assert (await as_("tr").post(f"/api/owner-updates/{made['id']}/submit")).status_code == 200
+    approved = await as_("mgr").post(f"/api/owner-updates/{made['id']}/approve")
+    assert approved.status_code == 200, approved.text
+    stored = approved.json()
+    assert stored["review_note"] == NOTE and stored["reviewed_by"] == "mgr" and stored["author_user_id"] == "tr"
+    assert stored["sensitive"] is True and stored["recovery_receipts"] and "author_may_reach_minors" in stored
+    return stored
+
+
+@pytest.mark.parametrize("c47", [False, True])
+def test_an_owner_reads_the_reviewed_update_and_none_of_its_staff_fields(c47):
+    """FF-11-R005: an update published after a reviewer sent it back with a note reaches the owner as the reviewed
+    text only: not the note, who reviewed, wrote or published it, the sensitive flag, the receipt or the stamp.
+    Staff still read it whole."""
+    async def check(db, as_):
+        stored = await _reviewed(as_, "h2")
+        listed = (await as_("adult").get("/api/owner-updates")).json()
+        one = await as_("adult").get(f"/api/owner-updates/{stored['id']}")
+        assert [u["id"] for u in listed] == [stored["id"]] and one.status_code == 200
+        for got in (listed[0], one.json()):
+            assert set(got) == OWNER_COPY and got["body"] == TEXT and got["status"] == "published"
+        assert (await as_("mgr").get(f"/api/owner-updates/{stored['id']}")).json()["review_note"] == NOTE
+        staff = (await as_("tr").get("/api/owner-updates", params={"horse_id": "h2"})).json()
+        assert [(u["review_note"], u["reviewed_by"]) for u in staff] == [(NOTE, "mgr")]
+    _scenario(check, c47=c47)
+
+
+def test_a_guardian_and_a_minor_owner_read_the_same_copy():
+    """The same reviewed update on a minor's horse: the minor owner reads the owner's copy, and the guardian reads
+    it with the child named, in the list and alone."""
+    async def check(db, as_):
+        stored = await _reviewed(as_, "h1")
+        mine = await as_("kid").get(f"/api/owner-updates/{stored['id']}")
+        assert mine.status_code == 200 and set(mine.json()) == OWNER_COPY
+        assert [set(u) for u in (await as_("kid").get("/api/owner-updates")).json()] == [OWNER_COPY]
+        listed = (await as_("mom").get("/api/owner-updates")).json()
+        one = (await as_("mom").get(f"/api/owner-updates/{stored['id']}")).json()
+        assert [u["id"] for u in listed] == [stored["id"]]
+        for got in (listed[0], one):
+            assert set(got) == OWNER_COPY | {"for_child"} and got["body"] == f"For Tia: {TEXT}"
+    _scenario(check)
+
+
+def test_updates_from_a_care_plan_change_or_the_migration_reach_the_owner_as_the_same_copy():
+    """The other two writers: "tell the owner" on a care-plan change (routes/horse_ledger.py) records where the
+    update came from, and the launch migration keeps the legacy record's fields."""
+    async def check(db, as_):
+        from datetime import datetime, timezone
+        from core import launch_migrations as lm
+        legacy = lm.owner_update_from_legacy(
+            {"id": "omu-1", "barn_id": BARN, "created_by": "mgr", "created_at": "2026-10-01T10:00:00+00:00",
+             "data": {"caption": "Bath day", "media_url": "https://cdn.example/halo.jpg", "visibility": "owner_only"}},
+            "h2", datetime(2026, 11, 1, tzinfo=timezone.utc))
+        at = "2026-11-02T09:00:00+00:00"
+        care = {"id": "ou_care", "horse_id": "h2", "barn_id": BARN, "kind": "routine", "visibility": "owner_facing",
+                "body": "Care plan updated (feeding) from 2026-11-02: vet advised", "sensitive": False,
+                "author_user_id": "tr", "status": "published", "published_at": at, "published_by": "tr",
+                "reviewed_by": None, "review_note": None, "archived_at": None, "archived_by": None,
+                "source": {"kind": "care_plan_change", "id": "cpc-1"}, "created_at": at, "updated_at": at,
+                "author_may_reach_minors": True}
+        await db.owner_updates.insert_many([legacy, care])
+        listed = (await as_("adult").get("/api/owner-updates")).json()
+        assert sorted(u["id"] for u in listed) == sorted([legacy["id"], "ou_care"])
+        assert [set(u) for u in listed] == [OWNER_COPY, OWNER_COPY]
+    _scenario(check)

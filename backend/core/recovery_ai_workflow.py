@@ -48,8 +48,15 @@ def validate(payload):
         if s.get("attachment") is not None:
             obj(
                 s["attachment"],
-                {"name", "size", "type", "source_id", "sha256", "status"},
+                {"name", "size", "type", "source_id", "sha256", "status", "origin", "manualSourceId"},
             )
+            attachment = s["attachment"]
+            if "origin" in attachment and attachment["origin"] != "gmail":
+                invalid()
+            if "manualSourceId" in attachment and (attachment.get("origin") != "gmail"
+                    or not isinstance(attachment["manualSourceId"], str)
+                    or not re.fullmatch(r"ai_src_[A-Za-z0-9_-]{1,72}", attachment["manualSourceId"])):
+                invalid()
     edits = payload.get("edits") or {}
     if not isinstance(edits, dict) or len(edits) > 100:
         invalid()

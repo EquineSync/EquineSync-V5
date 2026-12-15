@@ -112,7 +112,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # human readability — FastAPI sorts routes internally; the route
     # map is identical regardless of register order.
     _dashboard_surface.register(router, ctx)
-    _users_surface.register(router, ctx)
+    async def release_reinstated_notices(actor, guardian_id, request):
+        # This follow-up owns its transaction after account reactivation has committed.
+        from core import rider_assessments
+        await rider_assessments.release_held_notices_for_guardian(db, actor, guardian_id, request=request)
+
+    _users_surface.register(router, ctx, release_reinstated_notices=release_reinstated_notices)
     _facilities_surface.register(router, ctx)
     _horses_surface.register(router, ctx)
     _subscriptions_surface.register(router, ctx)

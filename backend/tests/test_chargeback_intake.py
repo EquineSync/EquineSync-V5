@@ -8,12 +8,19 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import motor.motor_asyncio
+import pytest
 
 from core import chargeback_intake as C
 from routes import subscriptions_webhook_handlers as H
 
 NOW = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
 DUE = int((NOW + timedelta(days=7)).timestamp())
+
+
+@pytest.fixture(autouse=True)
+def _no_real_stripe(monkeypatch):
+    """A dispute that isn't a subscription's reads its payment intent for a reinstatement fee (#960): no network here."""
+    monkeypatch.setattr(H, "_read_fee_payment_intent", lambda pi_id: {"id": pi_id, "metadata": {}})
 
 
 def _scenario(callback, monkeypatch, *, on=True):

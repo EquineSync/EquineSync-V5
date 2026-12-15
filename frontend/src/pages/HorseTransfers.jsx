@@ -7,6 +7,7 @@ import TransferContinuity, { errorText, useAttemptId } from "../components/Trans
 import { Link, useSearchParams } from "react-router-dom";
 import BackLink from "../components/BackLink";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
+import UnavailableState from "../components/UnavailableState";
 
 const boundedOwnershipId = value => typeof value === "string" && value.length <= 256 && value.trim().length > 0;
 // Care Command IDs use only this alphabet and 6..128 characters. Do not
@@ -436,6 +437,7 @@ export default function HorseTransfers() {
     const epoch = ++readEpoch.current;
     setLoading(true);
     setError(null);
+    setItems([]);   // FF-07-R009: nothing of the last read (another horse's name, say) outlives it
     api.get("/horse-transfers/pending", horseId ? { params: { horse_id: horseId } } : undefined)
       .then((response) => {
         if (epoch !== readEpoch.current) return;
@@ -444,7 +446,10 @@ export default function HorseTransfers() {
       })
       .catch((e) => {
         if (epoch !== readEpoch.current) return;
-        setError(e?.response?.data?.detail || "Could not load transfers.");
+        // FF-07-R009: a refusal shows the safe unavailable state; a failure says so in words, never a raw reason.
+        const detail = e?.response?.data?.detail;
+        setError([401, 403, 404].includes(e?.response?.status) ? { refused: true }
+          : { text: typeof detail === "string" && detail ? detail : detail?.message || "Transfers couldn't be loaded." });
         setLoading(false);
       });
   };
@@ -478,7 +483,12 @@ export default function HorseTransfers() {
     return (
       <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="horse-transfers-page">
         {heading}
-        <div className="text-equine-ink" role="alert" data-testid="horse-transfers-error">{error}</div>
+        {error.refused
+          ? <UnavailableState testid="horse-transfers-unavailable" message="These transfers aren't available to you." />
+          : <div className="space-y-3">
+            <div className="text-equine-ink" role="alert" data-testid="horse-transfers-error">{error.text}</div>
+            <button type="button" className="btn-secondary min-h-11" onClick={refetch} data-testid="horse-transfers-retry">Try again</button>
+          </div>}
       </div>
     );
   }

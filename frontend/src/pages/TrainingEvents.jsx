@@ -1,10 +1,11 @@
+import { isMinorAccount, riderAgeUnknown } from "../lib/billingAccess";
 import React, { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
-import { api } from "../lib/api";
+import { activeBarn, api } from "../lib/api";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { useAuth } from "../context/AuthContext";
-import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
+import { useTrainingEventCapabilities, useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
 import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 import { CancelPanel, ReadinessPanel, RideTimesPanel } from "./TrainingEventPanels";
 
@@ -357,9 +358,17 @@ function Divisions({ event }) {
 }
 
 export function TrainingEventDetail() {
+  const { user } = useAuth();
+  const { eventId } = useParams();
+  const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
+  return <EventDetailWorkspace key={JSON.stringify([eventId, user?.id, barn, user?.role])} barn={barn} />;
+}
+
+function EventDetailWorkspace({ barn }) {
   const { eventId } = useParams();
   const { user } = useAuth();
-  const available = useTrainingEventsAvailable(true);
+  const switches = useTrainingEventCapabilities(true);
+  const available = switches === null ? null : switches.available;
   const [event, setEvent] = useState(null);
   const [error, setError] = useState("");
   // FF-01-R010: the event read's own outcome, apart from action errors: loading, ready, missing (404) or failed.
@@ -408,14 +417,24 @@ export function TrainingEventDetail() {
       {event && (
         <>
           <h2 className="text-xl font-semibold">{event.title}</h2>
+          {event.id === eventId && <nav className="flex flex-wrap gap-4" aria-label="Duties and results">
+            <Link className="underline" to={HOME + "/" + encodeURIComponent(event.id) + "/duties"}>Duties and attendance</Link>
+            {switches.results && <Link className="underline" to={HOME + "/" + encodeURIComponent(event.id) + "/results"}>Results and review</Link>}
+          </nav>}
           <p>{event.status}{event.start_date ? ` · ${event.start_date}` : ""}{event.end_date && event.end_date !== event.start_date ? ` to ${event.end_date}` : ""}{event.location ? ` · ${event.location}` : ""}</p>
           <Divisions event={event} />
+          {event.id === eventId && <nav className="flex flex-wrap gap-4" aria-label="Event planning">
+            <Link className="underline" to={HOME + "/" + encodeURIComponent(event.id) + "/transport"}>Transport and stabling</Link>
+            {!isMinorAccount(user) && !riderAgeUnknown(user) && <Link className="underline" to={HOME + "/" + encodeURIComponent(event.id) + "/costs"}>Event cost estimates</Link>}
+            <Link className="underline" to={HOME + "/" + encodeURIComponent(event.id) + "/itinerary"}>Event itinerary</Link>
+          </nav>}
           {event.can_manage ? (
             <>
               <div className="flex gap-2">
                 {(STATUS_ACTIONS[event.status] || []).map(([target, label]) => <button key={target} type="button" onClick={() => status(target)}>{label}</button>)}
               </div>
-              <CancelPanel event={event} onChanged={changed} />
+              <CancelPanel event={event} onChanged={changed} allocationScope={user?.role === "trainer"
+                ? { _expectedUser: user.id, _expectedBarn: barn } : undefined} />
               <p className="text-sm">Cancelling shows everything it touches first. It never refunds, reallocates or cancels transport by itself.</p>
               <p className="text-sm">Roster: {event.roster_visibility === "names_released" ? "names released to participants" : "participants see counts only"}.</p>
               {event.status === "open" && (event.divisions || []).length > 0 && <AddEntryForm event={event} onChanged={changed} reload={load} />}

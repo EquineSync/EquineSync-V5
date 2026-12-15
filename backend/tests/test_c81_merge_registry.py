@@ -47,7 +47,16 @@ NOT_HORSE_RECORDS = {
     "service_openings", "training_event_costs", "training_event_itinerary_acks", "training_event_ride_time_imports",
     "training_event_templates", "training_events", "training_programs", "turnout_plan_designees", "watch_acknowledgements",
     "notification_deliveries", "training_event_location_consents",
+    # Finance stores rider-party designations, versioned estimates and command receipts.
+    # Horse IDs from Training entries are used to calculate fees and omitted from the stored lines.
+    "event_estimate_designations", "event_estimate_shares", "event_estimate_commands",
     "owner_record_invitations",   # core/owner_record_links: keyed by the owner record, never by a horse
+    # core/facility_maintenance: its teams, routes, visits, contacts and memberships hold no horse; the module names a
+    # horse id only to fence the incident a ticket links to (FD-27, #1705).
+    "maintenance_teams", "maintenance_routes", "maintenance_visits", "facility_contacts", "account_memberships",
+    # core/contact_blocks (FF-28-R008): who blocked whom in a barn. It reads a horse only to find who is assigned to the
+    # blocker's horse; a block row holds no horse.
+    "contact_blocks",
 }
 
 

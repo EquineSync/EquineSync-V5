@@ -114,7 +114,7 @@ def test_unknown_command_is_refused():
         rd.main(["deploy"], env={"GITHUB_SHA": SHA}, stdin=io.StringIO(""))
 
 
-@pytest.mark.parametrize("invalid", ["", "843ffd55", "g" * 40])
+@pytest.mark.parametrize("invalid", ["", "f4d8c77d", "g" * 40])
 def test_invalid_selected_revision_never_falls_back_to_workflow_revision(invalid):
     with pytest.raises(SystemExit, match="EXPECTED_DEPLOY_SHA must be a full commit hash"):
         rd.main(["check-commit"], env={"GITHUB_SHA": SHA, "EXPECTED_DEPLOY_SHA": invalid},
@@ -247,7 +247,7 @@ def test_production_waits_for_www_and_staging_does_not():
     step = production[production.index("- name: Verify www serves this release"):]
     assert "EXPECTED_FRONTEND_SHA: ${{ needs.resolve-production-build.outputs.frontend_sha }}" in production
     assert 'frontend_check=check-frontend' in step
-    assert 'if [[ "$PRODUCTION_TARGET" == "production-rollback-843ffd55" ]]; then\n            frontend_check=check-rollback-frontend' in step
+    assert 'if [[ "$PRODUCTION_TARGET" == "production-rollback-f4d8c77d" ]]; then\n            frontend_check=check-rollback-frontend' in step
     assert 'EXPECTED_DEPLOY_SHA="$EXPECTED_FRONTEND_SHA" python3 backend/scripts/render_deploy.py "$frontend_check"' in step
     assert '0) exit 0 ;;' in step                                    # a match passes
     assert '3) wrong_branch=$((wrong_branch + 1)) ;;' in step and '-ge 8 ]' in step   # wrong branch: 8 in a row fails

@@ -13,8 +13,9 @@ export default function RiderHealthCard({ className = "" }) {
     let alive = true;
     api.get("/rider-health/consent-text")
       .then(() => { if (alive) setOn(true); })
-      // Only a 404 means the switch is off; any other failure still offers the page, which says what went wrong.
-      .catch((e) => { if (alive) setOn(e?.response?.status !== 404); });
+      // Shown only when the check succeeds (lead, 11 Nov 2026): a 404 means the switch is off, and a server error or
+      // no network is not "on" either. Someone who opens the page another way still sees it explain the error.
+      .catch(() => { if (alive) setOn(false); });
     return () => { alive = false; };
   }, []);
   if (!on) return null;

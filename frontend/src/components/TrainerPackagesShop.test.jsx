@@ -1,7 +1,7 @@
 // G1 close-out A6: the owner's package shop opens hosted Checkout and shows
 // the API's refusals verbatim, charging nothing.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -10,6 +10,7 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import TrainerPackagesShop from "./TrainerPackagesShop";
+import LessonPackages from "../pages/LessonPackages";
 
 // The API's `price` is the Package Price (proceeds plus the 7% platform
 // service fee, FD-2026-09-27-37); the shop shows that one figure and no fee line.
@@ -154,6 +155,25 @@ test("a pending bank-transfer purchase is labelled as awaiting the transfer", as
   expect(screen.getByTestId("shop-purchase-tpp_2")).toHaveTextContent("payment returned");
 });
 
+// #1775: a bank account that failed microdeposit verification was never debited; its purchase is not "payment returned".
+test("a purchase whose bank account could not be verified is labelled so, not as a returned payment", async () => {
+  api.get.mockImplementation((url) => {
+    if (url === "/trainer-packages") return Promise.resolve({ data: [pkg] });
+    if (url === "/trainer-package-purchases") return Promise.resolve({ data: [
+      { id: "tpp_3", package_name: "Ten lessons", price: 471.87, status: "failed", payment_rail: "bank_transfer",
+        settlement_status: "verification_failed", lesson_credits_total: 10, lesson_credits_remaining: 0 },
+      { id: "tpp_4", package_name: "Ten lessons", price: 471.87, status: "failed", payment_rail: "bank_transfer",
+        settlement_status: "returned", lesson_credits_total: 10, lesson_credits_remaining: 0 },
+    ] });
+    return Promise.resolve({ data: [] });
+  });
+  render(<TrainerPackagesShop />);
+  const unverified = await screen.findByTestId("shop-purchase-tpp_3");
+  expect(unverified).toHaveTextContent("bank account not verified");
+  expect(unverified).not.toHaveTextContent("payment returned");
+  expect(screen.getByTestId("shop-purchase-tpp_4")).toHaveTextContent("payment returned");
+});
+
 test("the buyer reads a package's expiry terms before buying, and each purchase's expiry", async () => {
   const expiring = { ...pkg, id: "tpkg_x", credit_expiry: { expires: true, expires_after_days: 60, at_expiry: "refund", refund_form: "cash", terms_version: 1 } };
   const bought = { id: "tpp_x", package_name: "Ten lessons", price: 481.5, status: "active", lesson_credits_total: 10, lesson_credits_remaining: 4, activated_at: "2025-11-02T12:00:00+00:00",
@@ -200,4 +220,14 @@ test("account credit with trainers is listed when the API offers it, and absent 
   await screen.findByTestId("shop-package-tpkg_1");
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/trainer-credit-wallets"));
   expect(screen.queryByTestId("shop-credit-wallets")).toBeNull();
+});
+
+test("the lesson packages page explains shared lesson credits once in its subtitle", async () => {
+  render(<LessonPackages />);
+  await screen.findByText("Ten lessons");
+  const rule = "When a package covers a lesson, one credit is used when that rider’s lesson with the trainer is completed. " +
+    "A rider's credits are shared: any of them can be used for the rider's lessons with that trainer, whoever bought them.";
+  const heading = screen.getByRole("heading", { level: 1, name: "Lesson packages" });
+  expect(within(heading.parentElement).getByText(rule, { exact: false })).toBeVisible();
+  expect(screen.getAllByText(rule, { exact: false })).toHaveLength(1);
 });

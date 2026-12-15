@@ -204,9 +204,14 @@ def test_the_periods_said_are_the_periods_the_code_keeps():
     for collection in ("horses", "users", "owners", "riders", "student_profiles", "invoices", "payments",
                        "subscriptions", "messages", "incidents"):
         assert collection not in removable, collection
+    # A deleted provider's licence checks are a legal record too (board #1708): kept seven years from the deletion,
+    # which core/provider_credentials stamps as retention_from.
+    checks = _line("kept", "If you are a provider, the record of each licence check")
+    assert checks.endswith("kept for at least seven years.")
+    assert retention.LEGAL_RECORD_COLLECTIONS["provider_credentials"] == "retention_from"
     for section in DELETION_PREVIEW:
         for line in section["items"]:
-            if line != audit:
+            if line not in (audit, checks):
                 assert not any(word in line for word in ("days", "year", "month")), line
     # The legal page's unbuilt promises never appear here (lead, 12 Nov 2026).
     text = " ".join(item for s in DELETION_PREVIEW for item in s["items"])
@@ -248,9 +253,11 @@ class _FailingLists:
 
 
 def test_a_failed_step_is_tried_again_until_it_is_done(monkeypatch):
-    """"If one of these steps fails, it is tried again automatically, and support finishes it if it keeps failing.\""""
-    assert _line("removed", "If one of these steps fails").startswith(
-        "If one of these steps fails, it is tried again automatically")
+    """"Once your account is deleted, any of these steps that failed is tried again automatically, and support finishes
+    it if it keeps failing." The barn contact step stops the deletion instead (test_account_deletion_barn_contact)."""
+    assert _line("removed", "Once your account is deleted") == (
+        "Once your account is deleted, any of these steps that failed is tried again automatically, and support "
+        "finishes it if it keeps failing.")
     job = next(j for j in background_jobs.JOBS if j.name == "deletion_removal_retry")
     assert job.on_when_unset and job.switch == "DISABLE_DELETION_REMOVAL_RETRY" and job.cadence.startswith("hourly")
 

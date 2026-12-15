@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import motor.motor_asyncio
+import pytest
 
 from core import subscription_payment_ledger as ledger
 from core.store_subscription_events import StoreEvent
@@ -13,6 +14,12 @@ from routes import store_subscriptions_webhook as store_hook
 from routes import subscriptions_webhook_handlers as H
 
 NOW = datetime(2026, 10, 27, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_stripe(monkeypatch):
+    """A dispute that isn't a subscription's reads its payment intent for a reinstatement fee (#960): no network here."""
+    monkeypatch.setattr(H, "_read_fee_payment_intent", lambda pi_id: {"id": pi_id, "metadata": {}})
 
 
 def _ago(days):
@@ -65,6 +72,46 @@ def test_a_refund_dispute_or_cancellation_restarts_the_clock():
             result = await ledger.retained_payment(db, account_id="barn_a", now=NOW)
             assert result["settled_since"] == _ago(20) and not result["eligible"]
         _scenario(check)
+
+
+def test_a_fee_payment_is_no_disruption():
+    """#960: a reinstatement fee isn't membership, so paying one leaves the run as it was, whatever its refs say."""
+    async def check(db):
+        await _sub(db)
+        await _fact(db, ledger.KIND_PAID, 70)
+        await _fact(db, ledger.KIND_FEE_PAID, 10)
+        result = await ledger.retained_payment(db, account_id="barn_a", now=NOW)
+        assert result["eligible"] and result["settled_since"] == _ago(70) and not result["reversed"]
+    _scenario(check)
+
+
+def test_two_tabs_share_one_stripe_customer_on_real_mongo():
+    """#960 round 14: the stamp's own query, where a fake can't prove it: a missing field and a null both take it."""
+    import threading
+    from types import SimpleNamespace
+
+    from routes.subscriptions import _ensure_stripe_customer
+
+    async def check(db):
+        for name, field in (("barn_missing", {}), ("barn_null", {"stripe_customer_id": None})):
+            await db.barns.insert_one({"id": name, **field})
+            both, made, deleted, lock = threading.Barrier(2, timeout=5), [], [], threading.Lock()
+
+            def create(params):
+                both.wait()
+                # The barrier lets both calls go at once; the lock gives each its own id. Without it one call could
+                # append and then read the other's id, both would return the same one, and nothing would be deleted.
+                with lock:
+                    customer_id = f"cus_{len(made) + 1}"
+                    made.append(customer_id)
+                return {"id": customer_id}
+
+            client = SimpleNamespace(v1=SimpleNamespace(customers=SimpleNamespace(create=create, delete=deleted.append)))
+            ids = await asyncio.gather(*[_ensure_stripe_customer(db, {"id": "owner-1"}, {"id": name}, client=client)
+                                         for _ in range(2)])
+            stored = (await db.barns.find_one({"id": name}))["stripe_customer_id"]
+            assert ids == [stored, stored] and len(deleted) == 1 and deleted[0] != stored
+    _scenario(check)
 
 
 def test_an_old_disruption_before_a_fresh_sixty_day_run_is_fine():

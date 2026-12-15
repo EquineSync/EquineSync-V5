@@ -8,10 +8,10 @@ import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 
 // value contains only the adapter's registered raw fields. onSubmit must
 // return true only after its own validation/confirmation and known outcome.
-export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, canSubmit = true, label = "This form", dirty: dirtyOverride, onDiscard, onLock }) {
+export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, draftId, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, canSubmit = true, label = "This form", dirty: dirtyOverride, onDiscard, onLock }) {
   const auth = useAuth();
   const user = auth?.user;
-  const context = useInputRecovery();
+  const { register, requestLeave, leaveDialogOpen, registerLeaveDialogContainer } = useInputRecovery() || {};
   const registrationId = useRef(null);
   if (!registrationId.current) registrationId.current = `draft-hook-${Math.random().toString(36).slice(2)}`;
   const session = useRef(null);
@@ -26,7 +26,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const [conflicts, setConflicts] = useState(null);
   const userId = user?.id || null;
   const barnId = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || null;
-  const identity = JSON.stringify([userId, barnId, adapter, subjectId, recordId, sourceVersion, enabled, resetToken, reviewCompletion]);
+  const identity = JSON.stringify([userId, barnId, adapter, subjectId, recordId, sourceVersion, draftId, enabled, resetToken, reviewCompletion]);
   const update = useCallback((next) => {
     if (session.current?.completed) { dirty.current = false; return Promise.resolve(false); }
     const serialized = JSON.stringify(next);
@@ -68,7 +68,8 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       if (alive && opened.current === current && current.key && !current.locked && !current.completed) current.retryMirror().catch(() => {});
     };
     window.addEventListener("online", reconnect);
-    current.open({ adapter, subject_id: subjectId, record_id: recordId, source_version: sourceVersion }, userId, barnId, { reviewCompletion }).then((result) => {
+    current.open({ adapter, subject_id: subjectId, record_id: recordId, source_version: sourceVersion,
+      ...(draftId ? { draft_id: draftId } : {}) }, userId, barnId, { reviewCompletion }).then((result) => {
       if (!alive || current.locked || current.sealing || !result || result.conflict || result.completed) return;
       setState((old) => ({ ...old, retainedCopies: Boolean(result.retainedCopies), ...(reviewCompletion ? { completionReviewed: result.completionReviewed === true } : {}) }));
       if (result.restored) {
@@ -90,7 +91,8 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       }
     }).catch((error) => {
       current.seal();
-      if (alive) setState({ status: error?.response?.status === 409 ? "conflict" : "unavailable", error: recoveryError(error), restored: false, ready: false });
+      if (alive) setState({ status: error?.response?.status === 409 ? "conflict" : "unavailable",
+        error: recoveryError(error), restored: false, ready: false, openFailed: true });
     });
     return () => { alive = false; participantHandoff.current = null; window.removeEventListener("online", reconnect); removeLifecycle(); current.seal(); if (session.current === current) session.current = null; };
     // Identity is deliberately primitive: callback/options changes cannot
@@ -159,13 +161,13 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     finally { participantHandoff.current = null; if (session.current) session.current.completed = true; dirty.current = false; }
   }, [adapter]);
   useEffect(() => {
-    if (!context || !enabled) return undefined;
-    return context.register(registrationId.current, { label, dirty: () => dirty.current,
+    if (!register || !enabled) return undefined;
+    return register(registrationId.current, { label, dirty: () => dirty.current,
       flush, discard, submit: () => callbacks.current.onSubmit?.(),
       canSubmit: () => typeof callbacks.current.canSubmit === "function" ? callbacks.current.canSubmit() !== false : callbacks.current.canSubmit !== false });
-  }, [context, enabled, label, flush, discard, canSubmit]);
-  const guardLeave = useCallback((action) => context?.requestLeave ? context.requestLeave(action) : action(), [context]);
-  const guardLocalLeave = useCallback((action) => context?.requestLeave ? context.requestLeave(action, registrationId.current) : action(), [context]);
+  }, [register, enabled, label, flush, discard, canSubmit]);
+  const guardLeave = useCallback((action) => requestLeave ? requestLeave(action) : action(), [requestLeave]);
+  const guardLocalLeave = useCallback((action) => requestLeave ? requestLeave(action, registrationId.current) : action(), [requestLeave]);
   const loadConflicts = useCallback(async () => {
     const current = session.current;
     const available = () => current && current === session.current && !current.locked && !current.sealing;
@@ -185,5 +187,5 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       setConflicts(null); setState((old) => ({ ...old, restored: true, ready: true, retainedCopies: true }));
     } catch (error) { if (available()) setState((old) => ({ ...old, error: error.message || "The retained copy could not be selected." })); }
   }, []);
-  return { ...state, update, preserve, flush, discard, complete, guardLeave, guardLocalLeave, inspectPreparedReply, dispatchPreparedReply, conflicts, loadConflicts, chooseConflict, dirty: dirty.current };
+  return { ...state, update, preserve, flush, discard, complete, guardLeave, guardLocalLeave, leaveDialogOpen, registerLeaveDialogContainer, inspectPreparedReply, dispatchPreparedReply, conflicts, loadConflicts, chooseConflict, dirty: dirty.current };
 }

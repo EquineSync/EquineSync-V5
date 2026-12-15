@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { api } from "../lib/api";
 import useProtectedDraft from "./useProtectedDraft";
 import { operationError, useOperationalContext } from "./useOperationalRecovery";
+import { RECEIPT_NOT_RETURNED, isAuditUnavailable } from "../lib/adminErrorText";
 
 export const REVIEW_REQUIRED = "review-required-after-rejected-payment";
 
@@ -27,7 +28,7 @@ const scopeHeld = "This action's original context is unavailable. Keep the saved
 
 // Only explicit, server-registered commands may mutate domain records. Recovery
 // reads receipts; it never repeats a write whose outcome is uncertain.
-export default function useRegisteredEditor({ adapter, subjectId, recordId = null,
+export default function useRegisteredEditor({ adapter, subjectId, recordId = null, recoveryDraftId,
   sourceVersion = "everyday-editor:v1", routePrefix = "", form, setForm, emptyForm = {},
   baseVersion = "new", setBaseVersion, enabled = true, label,
   onSuccess, onRestore, onLock, onDiscard, onRejected, retainOnSuccess, recoveryMetadata = {}, retainedSnapshot, dirty: dirtyOverride,
@@ -59,7 +60,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     setBusy(false); setPending(null); setRestored(false); setError(""); setForm(emptyForm);
     onLock?.();
   });
-  const identity = JSON.stringify([adapter, subjectId || scope.barnId, recordId, sourceVersion, routePrefix, domainProtocol]);
+  const identity = JSON.stringify([adapter, subjectId || scope.barnId, recordId, sourceVersion, routePrefix, domainProtocol, recoveryDraftId]);
   const initialIdentity = useRef(identity);
   const currentIdentity = useRef(identity); currentIdentity.current = identity;
   // Reused drawers must remount for a new subject. Seal immediately so an old
@@ -97,6 +98,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     }
   }
   const recovery = useProtectedDraft({ adapter, subjectId: subjectId || scope.barnId, recordId, sourceVersion,
+    ...(recoveryDraftId ? { draftId: recoveryDraftId } : {}),
     enabled: enabled && !locked, value: recoveryValue, resetToken: epoch, label,
     dirty: hasPending(pendingCreate) || restored || (dirtyOverride === undefined ? JSON.stringify(form) !== formBaseline.current : Boolean(dirtyOverride)),
     onRestore: saved => {
@@ -189,8 +191,11 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     // workspace_invite (R1, 13 Nov 2026): a create refused by the invitation mail limit before anything was written.
     // provider_client_editor: a client request refused before anything was written, by the mail limit, by its re-run
     // checks or its own (own address, plan, changed records), or by a duplicate key on its insert.
+    // provider_document_editor: a dashboard document attach refused before the document was written, by a 4xx from
+    // its re-run check (the file discarded, the plan's document uploads or the grant gone, the source changed) or by
+    // a write that found the file discarded after that check.
     if (receipt.state === "rejected" && (adapter === "workspace_module" || adapter === "workspace_invite" || adapter === "workspace_invite_action"
-        || adapter === "provider_client_editor")
+        || adapter === "provider_client_editor" || adapter === "provider_document_editor" || adapter === "paperwork_renewal")
         && receipt.rejection_code === "module_action_not_applied" && receipt.requires_source_review === true) {
       // The base stays the version the person last read: a stale one is refused before any claim, never written over.
       // The page's onRejected reads the version and then its rows again, so the two stay together. A review-required
@@ -271,7 +276,12 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       if (!current()) return null;
       return await finish(response.data, attempt, current, generation);
     } catch (failure) {
-      if (current() && (!domainProtocol || pendingRef.current === attempt)) setError(operationError(failure));
+      // A receipt check refused because its own record could not be saved (audit_unavailable) says
+      // nothing about the change. The server's sentence for that code is about actions ("so it was
+      // not performed"), which would read as the change having failed; the attempt stays held.
+      if (current() && (!domainProtocol || pendingRef.current === attempt)) {
+        setError(isAuditUnavailable(failure) ? RECEIPT_NOT_RETURNED : operationError(failure));
+      }
       return null;
     }
     finally { if (current()) { gate.current = false; setBusy(false); } }

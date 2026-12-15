@@ -83,8 +83,15 @@ async def purchase_for(db,user,lesson,session=None):
     usable=[row for row in rows if package_terms.usable_for(row,lesson.get('start_time'))]
     return min(usable,key=package_terms.selection_key) if usable else None
 
-async def needs_review(db,user,lesson,session=None):
-    """Potential coverage only; never units, weekly remaining or eligibility."""
+async def needs_review(db,user,lesson,session=None,*,decided=frozenset(),decision=None):
+    """Potential coverage only; never units, weekly remaining or eligibility. ``decided``: the beneficiary kinds
+    core.lesson_allowance decides for this lesson (FF-14-R002, switch on); every other check stands."""
+    if decision is not None:
+        from core import lesson_allowance as allowance
+        # An exhausted group allowance does not authorize a whole ordinary package credit.
+        if decision.state == 'none_left' and allowance.is_group(lesson):
+            return True
+        decided = allowance.decided_kinds(lesson)
     trainer=lesson.get('trainer_id') or lesson.get('trainer_user_id')
     rider=await db.riders.find_one(barn_filter(user,{'id':lesson.get('rider_id')}),{'_id':0},session=session)
     if not rider: return True
@@ -108,7 +115,10 @@ async def needs_review(db,user,lesson,session=None):
         for v in versions:
             if not isinstance(v,dict): return True
             state=v.get('status')
-            # Current proposal/response writers emit only these statuses.
+            if state == 'withdrawn':
+                from core.trainer_agreement_changes import recorded_withdrawal
+                if recorded_withdrawal(row, v):
+                    continue
             # An unresolved legacy value can conceal prior accepted evidence;
             # it cannot prove that contract coverage is absent.
             if not isinstance(state,str) or state not in {'pending','accepted','declined'}: return True
@@ -123,8 +133,11 @@ async def needs_review(db,user,lesson,session=None):
         if sum((v['effective_from'],v['version'])==(latest['effective_from'],latest['version']) for v in accepted)!=1: return True
         if latest.get('effective_through') and latest['effective_through'] < on: continue
         beneficiary=latest.get('beneficiary')
-        if not isinstance(beneficiary,dict) or beneficiary.get('kind') not in {'rider','student','horse'} or not beneficiary.get('id'): return True
+        if not isinstance(beneficiary,dict) or beneficiary.get('kind') not in {'rider','student','horse'}: return True
+        if beneficiary['kind']=='horse' and 'horse' in decided: continue  # FF-14-R002 AQ7: out of coverage, whatever its id
+        if not beneficiary.get('id'): return True
         if (beneficiary['kind'],beneficiary['id']) not in subjects: continue
+        if beneficiary['kind'] in decided: continue
         prog=next((p for p in programs if p['id']==row.get('program_id')),None)
         if not prog or prog.get('status')!='active' or row.get('trainer_user_id')!=trainer: return True
         if (not latest.get('source_hash') or latest.get('accepted_source_hash')!=latest.get('source_hash')
@@ -202,12 +215,16 @@ async def status(db,user,lesson):
     except PyMongoError:
         return _safety_hold(unavailable=True)
     try:
-        purchase=await purchase_for(db,user,lesson)
+        from core import lesson_allowance as allowance
+        # FF-14-R002: the allowance is decided first; the package checks are for a credit the lesson will use.
+        decision=await allowance.decide(db,user,lesson) if allowance.on() else None
+        if decision is not None and decision.state=='review': return allowance.review()
+        purchase=await purchase_for(db,user,lesson) if allowance.package_used(decision) else None
         if purchase:
             if not protocol_ready(): return protocol_review()
             if package_hold(purchase):
                 return {'code':'lesson_package_review_required','message':'Completion not recorded — package status needs review.','effect':'not_recorded'}
-            if await needs_review(db,user,lesson): return review()
+            if await needs_review(db,user,lesson,decision=decision): return review()
     except PyMongoError:
         return {'code':'lesson_coverage_status_unavailable','message':'Coverage status is unavailable. Refresh status before recording completion.','effect':'not_recorded'}
     return None
@@ -257,8 +274,11 @@ class _SessionDB:
     def __getitem__(self,name): return _SessionCollection(self.db[name],self.session)
     def __getattr__(self,name): return self[name]
 
-async def bind_authority(db,user,lesson,session):
+async def bind_authority(db,user,lesson,session,*,check_safety=True):
     """Positive authority docs are written, not merely read in a snapshot.
+
+    ``check_safety=False``: returning an allowance unit a late cancel used (FF-14-R002) restores, as undo does, so a
+    stop raised since doesn't prevent it.
 
     Existing current-home identity and explicit other-barn membership semantics
     are reused. These metadata increments conflict with role, membership,
@@ -328,7 +348,7 @@ async def bind_authority(db,user,lesson,session):
         subjects.append(await one('horses',barn_filter(user,{'id':lesson['horse_id']})))
     # Undo binds the same authority for an already delivered lesson. A newly
     # raised stop must not prevent correcting that delivery or restoring credit.
-    if not lesson.get('completed'):
+    if check_safety and not lesson.get('completed'):
         safety = await _current_safety(db, user, subjects, session)
         if safety: raise HTTPException(409, safety)
     for collection,row in rows:

@@ -400,6 +400,8 @@ def test_checkout_pays_the_practice_with_its_own_tier_and_block_rule(monkeypatch
     assert params["payment_intent_data"]["transfer_data"]["destination"] == "acct_prac"
     assert params["payment_intent_data"]["application_fee_amount"] == 600  # FD-2026-09-28-39: one rate, the practice's tier is retired
     assert params["payment_intent_data"]["metadata"] == {"provider_invoice_id": through["id"], "payee_kind": "practice"}
+    # FF-33-R001 (Q35 on #1670): the session names the account it pays, the practice's, for the checkout lookup.
+    assert params["metadata"]["provider_connect_account_id"] == "acct_prac"
     assert params["line_items"][0]["price_data"]["product_data"]["name"] == f"{PRACTICE_NAME} — Bella"
     row = next(i for i in db.provider_invoices.rows if i["id"] == through["id"])
     assert row["payee_connect_account_id"] == "acct_prac" and row["platform_fee_cents"] == 600

@@ -26,6 +26,20 @@ const ADD_FIELDS = [
 
 const timeValue = (s) => String(s || "99:99");
 
+function RecordedMoves({ history }) {
+  const moves = (Array.isArray(history) ? history : []).filter(move =>
+    ["active", "complete"].includes(move?.to) && typeof move.at === "string" &&
+    /(?:Z|[+-]\d{2}:\d{2})$/i.test(move.at) && Number.isFinite(Date.parse(move.at)));
+  return <div className="mt-2 text-sm text-equine-inkMuted">
+    {moves.length === 0 ? <p>No dated turnout start or finish recorded.</p> :
+      <details><summary>Recorded turnout moves ({moves.length})</summary>
+        <ul>{moves.map((move, i) => <li key={i}>
+          {move.to === "active" ? "Turnout started" : "Turnout finished"} · {typeof move.pasture === "string" && move.pasture.trim() ? move.pasture : "Pasture unrecorded"} · {typeof move.by_name === "string" && move.by_name.trim() ? move.by_name : "Recorder unrecorded"} · <time dateTime={move.at}>{new Date(move.at).toLocaleString()}</time>
+        </li>)}</ul>
+      </details>}
+  </div>;
+}
+
 export default function PastureSchedule() {
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -153,6 +167,7 @@ export default function PastureSchedule() {
                       </div>
                       <div className="text-[13px] text-equine-inkMuted">{data.group_name || "Group TBD"}</div>
                       {data.horse_names && <div className="text-[13px] text-equine-ink mt-1">{data.horse_names}</div>}
+                      <RecordedMoves history={record.move_history} />
                       {data.weather_rule && (
                         <div className="mt-2 inline-flex items-start gap-2 text-[12px] text-equine-inkMuted bg-equine-card border border-equine-hairline rounded-lg px-3 py-2">
                           <CloudSun className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />

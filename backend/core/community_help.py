@@ -419,13 +419,17 @@ def horse_in_scope(scope: Dict[str, Any], horse_id: str) -> bool:
 
 async def board_tasks(db, barn_id: str, scope: Dict[str, Any], now: Optional[datetime] = None) -> List[Dict[str, Any]]:
     """Eligible, in-scope, non-terminal tasks for today plus any overdue
-    carry-over — the same window the staff Today view uses, filtered down
-    to routine husbandry the member may report on."""
+    carry-over: everything scheduled before the end of the barn's own day
+    (core.barn_clock: the barn's zone, or the default zone for a barn with
+    none), the day GET /tasks/today serves with the same carry-over, not
+    the UTC day. Filtered down to routine husbandry the member may report
+    on."""
     if not scope_is_active(scope):
         return []
-    current = now or now_utc()
-    start = current.replace(hour=0, minute=0, second=0, microsecond=0)
-    end = start + timedelta(days=1)
+    # FF-01-R003 (#1749): by the UTC day a barn in US Central had tomorrow's work on its board from 6 pm, and a barn
+    # ahead of UTC lacked the afternoon's in the morning. Imported at call time, as the dashboard's summary does.
+    from core.barn_clock import barn_zone, local_day_bounds
+    _start, end = local_day_bounds(now or now_utc(), await barn_zone(db, barn_id))
     rows = await db.tasks.find(
         {"barn_id": barn_id, "scheduled_at": {"$lt": iso(end)},
          "status": {"$nin": sorted(TERMINAL_TASK_STATUSES)}},

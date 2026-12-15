@@ -6,3 +6,9 @@ import "@testing-library/jest-dom";
 
 if (typeof globalThis.TextEncoder === "undefined") globalThis.TextEncoder = TextEncoder;
 if (typeof globalThis.TextDecoder === "undefined") globalThis.TextDecoder = TextDecoder;
+
+// FF-01-R004: the search query kept for a return lives as long as the page does. In a browser that is one
+// page; in a test file it would carry from one test to the next, so each test ends without one.
+afterEach(() => {
+  try { require("./lib/searchReturn").forgetSearchForReturn(); } catch { /* a test's own module mocks */ }
+});

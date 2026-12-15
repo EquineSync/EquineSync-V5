@@ -656,6 +656,17 @@ def _strip_comments(body: str) -> str:
         return re.sub(r"(?m)(^\s*#.*$|\s+#.*$)", "", body)
 
 
+def _statement_block(text: str, pos: int) -> str:
+    """The smallest statement holding `pos`, as Python reads it: the whole statement, its else and elif branches
+    included, and comments and layout left out (ast.unparse)."""
+    import ast
+    line_start = text.rfind("\n", 0, pos) + 1
+    at = (text.count("\n", 0, pos) + 1, len(text[line_start:pos].encode()))  # ast columns count UTF-8 bytes
+    holding = [node for node in ast.walk(ast.parse(text)) if isinstance(node, ast.stmt)
+               and (node.lineno, node.col_offset) <= at < (node.end_lineno, node.end_col_offset)]
+    return ast.unparse(max(holding, key=lambda node: (node.lineno, node.col_offset)))
+
+
 def _handler_body(src: dict, method: str, route: str):
     """The source of the one handler whose decorator names `route` (full
     mounted path minus /api, or the suffix a prefixed router declares), cut
@@ -688,15 +699,35 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
     gate = perms[perms.index("def require_platform_role"):]
     assert "privileged_session.enforce(user)" in gate and "privileged_session.touch_activity(user)" in gate
     # Every other platform-role check, in every mounted module, goes through enforce / ok / evaluate.
-    offenders = []
+    from collections import Counter
+    # A check that only refuses platform staff (it raises, and the route's own checks still follow it) opens nothing,
+    # so it needs no session. Each one is named here by its path under backend/, with its reason, and pinned to the
+    # code of the statement holding it (as ast.unparse gives it, else and elif branches included), so a second one, or
+    # any change to that statement's code, is reviewed. Where the statement sits is the route's own tests' to hold.
+    platform_refusals = {
+        "routes/manager_pulse.py": (
+            "if platform_role(user) in PLATFORM_ROLES and user.get('barn_id') == user.get('home_barn_id'):\n"
+            "    row = await db.users.find_one({'id': user.get('id')}, {'_id': 0, 'barn_id': 1})\n"
+            "    if not str((row or {}).get('barn_id') or '').strip():\n"
+            "        raise HTTPException(404, 'Not found')",
+            "a platform account with no barn of its own and none chosen gets 404, not the legacy primary barn's pulse "
+            "(FF-29-R005); the route's barn-management check follows it"),
+    }
+    offenders, refusing = [], {}
     for p, text in src.items():
         if p.name in ("permissions.py", "privileged_session.py", "audit_route.py"):
             continue
         for m in re.finditer(r"has_platform_role\(|platform_role\(user\) in PLATFORM_ROLES|_platform_role\(user\) in PLATFORM_ROLES|platform_role in PLATFORM_ROLES", text):
             window = text[m.start(): m.start() + 700]
             if not re.search(r"privileged_session\.(enforce|enforce_step_up|ok|evaluate)\(|_privileged\(user\)|_privileged_ok\(user\)|not in PLATFORM_ROLES", window):
-                offenders.append(f"{p.name}:{text[:m.start()].count(chr(10)) + 1}")
+                where, line = p.relative_to(BACKEND).as_posix(), text[:m.start()].count(chr(10)) + 1
+                if where in platform_refusals:
+                    refusing.setdefault(where, []).append((line, _statement_block(text, m.start())))
+                else:
+                    offenders.append(f"{p.name}:{line}")
     assert not offenders, offenders
+    assert {where: [block for _line, block in found] for where, found in refusing.items()} == {
+        where: [block] for where, (block, _why) in platform_refusals.items()}, refusing
     # A check that an account is NOT platform staff is an exemption for staff, never a grant, and the spellings above
     # (which look for "in") do not see it. Each one is named here with its reason, so a new one is reviewed.
     # Counted per file, so a second exemption in a named file is reviewed too.
@@ -704,7 +735,6 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
         "paywall_gate.py": (1, "platform staff are never sent to billing (lead, 11 Nov 2026): a 402 would hide the "
                                "route's own no_session / step_up_required refusal; it opens nothing a route would refuse"),
     }
-    from collections import Counter
     exempting = Counter(
         p.name
         for p, text in src.items() if p.name not in ("permissions.py", "privileged_session.py", "audit_route.py")
@@ -754,8 +784,20 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
     # The inventory is a superset of the D-08 fail-closed actions (money,
     # messaging, critical) and of every D-08a fail-closed action whose Founder
     # note names the D-03 step-up.
-    for method, path in audit_policy.FAIL_CLOSED_ACTIONS:
+    # D-03 (4) binds the step-up to money, messaging and critical actions, so the rule covers
+    # P01-E's set and the D-08a subtypes that are sensitive in the permission matrix. An
+    # administrative mutation (a billing note) does not take it.
+    step_up_subtypes = {"access_change", "financial_configuration", "eligibility_override",
+                        "financial_reconciliation", "cryptographic_custody", "destructive_maintenance"}
+    for method, path in audit_policy._P01E_FAIL_CLOSED_ACTIONS:
         assert (method, path) in ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS, f"D-08 {method} {path}"
+    for (method, path), subtype in audit_policy._D08A_ACTION_SUBTYPE.items():
+        if subtype in step_up_subtypes:
+            assert (method, path) in ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS, f"D-08a {subtype} {method} {path}"
+        else:
+            assert subtype == "administrative_mutation", (method, path, subtype)
+    assert audit_policy.FAIL_CLOSED_ACTIONS == (
+        audit_policy._P01E_FAIL_CLOSED_ACTIONS | set(audit_policy._D08A_ACTION_SUBTYPE))
     import csv
     approved = ROOT / "docs" / "admin_portal" / "decisions" / "founder_decisions_2026-10-18" / "audit_route_classifications_approved.csv"
     with approved.open(encoding="utf-8-sig", newline="") as fh:
@@ -797,15 +839,25 @@ _INVENTORY_REQUESTS = {
     "/api/admin/review-queue/{user_id}/approve": ("TARGET", {}),
     "/api/admin/review-queue/{user_id}/reject": ("TARGET", {"reason": "p01d"}),
     "/api/admin/provider-credentials/{credential_id}/decision": ("cred_p01d", {"action": "reject", "expected_revision": 0, "reason": "p01d"}),
+    "/api/admin/provider-credentials/{credential_id}/reopen": ("cred_p01d", {"reason": "p01d reopen reason", "expected_revision": 0}),
     "/api/admin/billing/providers/{user_id}/fee-tier": ("TARGET", {"tier": "standard", "reason": "p01d"}),
     "/api/admin/billing/practices/{practice_id}/fee-tier": ("prac_p01d", {"tier": "standard", "reason": "p01d"}),
     "/api/admin/billing/barns/{barn_id}/platform-fee": ("barn_p01d", {"mode": "default", "reason": "p01d"}),
     "/api/admin/billing/comps": (None, {"plan_tier_code": "starter_barn", "barn_id": "barn_p01d", "reason": "p01d comp reason"}),
     "/api/admin/billing/comps/{subscription_id}/end": ("comp_p01d", {"reason": "p01d end reason"}),
+    "/api/admin/billing/free-periods": (None, {"plan_tier_code": "starter_barn", "barn_id": "barn_p01d", "ends_at": "2027-03-01T17:00:00Z", "reason": "p01d free period reason"}),
+    "/api/admin/billing/free-periods/{subscription_id}/end-date": ("comp_p01d", {"ends_at": "2027-03-01T17:00:00Z", "reason": "p01d end date reason"}),
+    "/api/admin/billing/free-periods/{subscription_id}/end": ("comp_p01d", {"reason": "p01d end reason"}),
     "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override": ("provider/TARGET", {"action": "hold", "reason": "p01d hold"}),
     "/api/admin/billing/resync": (None, {"kind": "subscription", "stripe_id": "sub_p01d"}),
     "/api/admin/billing/subscriptions/{subscription_id}/resync": ("sub_p01d", {}),
     "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync": ("provider/TARGET", {"reason": "p01d resync"}),
+    "/api/admin/billing/invoices/{invoice_id}/checkout-lookup": ("inv_p01d", {"reason": "p01d lookup"}),
+    "/api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup": ("pinv_p01d", {"reason": "p01d lookup"}),
+    "/api/admin/billing/invoices/{invoice_id}/checkout-settle": ("inv_p01d", {"reason": "p01d settle"}),
+    "/api/admin/billing/provider-invoices/{invoice_id}/checkout-settle": ("pinv_p01d", {"reason": "p01d settle"}),
+    "/api/admin/billing/invoices/{invoice_id}/checkout-release": ("inv_p01d", {"reason": "p01d release"}),
+    "/api/admin/billing/provider-invoices/{invoice_id}/checkout-release": ("pinv_p01d", {"reason": "p01d release"}),
     "/api/admin/billing/barn-credit/applications/{entry_id}/give-back": ("bce_p01d", {"reason": "p01d give back", "evidence_reference": "p01d-ref"}),
     "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync": ("tpp_p01d", {}),
     "/api/admin/billing/payouts/backfill": (None, {"account_id": "acct_p01d_123456"}),
@@ -900,7 +952,7 @@ def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effe
     assert r.status_code == 200, r.text
     assert db.users.find_one({"id": target})["account_status"] == "active"
     # The whole inventory is what the packet says it is.
-    assert len(ps.STEP_UP_ACTIONS) == 47 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
+    assert len(ps.STEP_UP_ACTIONS) == 57 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
 
 
 # ---------------------------------------------------------------------------

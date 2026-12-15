@@ -51,4 +51,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                      {"status": row["status"], "version": row["version"], "notified": row.get("notified")})
         return row
 
+    @router.post(f"{root}/placements")
+    async def save_new_placement(body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _require_on()
+        from core import facility_placements
+        return await facility_placements.save(db, user, body)
+
+    @router.put(f"{root}/placements/{{placement_id}}")
+    async def revise_placement(placement_id: str, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _require_on()
+        from core import facility_placements
+        return await facility_placements.save(db, user, body, placement_id)
+
     return router

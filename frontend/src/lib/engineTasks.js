@@ -61,7 +61,7 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false, withEar
   const { capture, requestConfig, locked } = scope;
   // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off), and the
   // same client hold Today applies. The server enforces it whatever this says.
-  const reviews = useInstructionReviewHold();
+  const reviews = useInstructionReviewHold(!locked);
   const reloadReviews = reviews.reload;
 
   const reload = useCallback(async () => {
@@ -189,6 +189,7 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false, withEar
     syncStateForTask,
     checkTurnout: reconcileTurnoutForTask,
     instructionReviews: reviews.byHorse,
+    instructionReviewCheck: locked ? null : reviews,
   };
 };
 

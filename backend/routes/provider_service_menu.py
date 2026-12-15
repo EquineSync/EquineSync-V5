@@ -16,6 +16,7 @@ Client (a horse's adult owner):
   GET  /provider-menus/{provider_user_id}                  active services and the custom request
   POST /provider-menus/{provider_user_id}/requests         request a service, or a custom request
   GET  /me/provider-service-requests
+  GET  /me/provider-service-requests/eligibility?horse_id=   whether a request for this horse would be accepted
   POST /me/provider-service-requests/{id}/withdraw
 """
 from __future__ import annotations
@@ -119,6 +120,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/me/provider-service-requests", dependencies=gated)
     async def mine(user=Depends(get_current_user)):
         return {"items": await menu.my_requests(db, user)}
+
+    # Read-only: the request route's own checks (menu.request_eligibility), so a screen offers the form only where
+    # a request would be accepted. A refusal has the request's status and words.
+    @router.get("/me/provider-service-requests/eligibility", dependencies=gated)
+    async def eligibility(horse_id: str = Query(..., min_length=1, max_length=120), user=Depends(get_current_user)):
+        return await menu.request_eligibility(db, user, horse_id)
 
     @router.post("/me/provider-service-requests/{request_id}/withdraw", dependencies=gated)
     async def withdraw(request_id: str, request: Request, user=Depends(get_current_user)):

@@ -59,6 +59,8 @@ Facility readiness must show status without implying release authority. Current 
 
 Readiness statuses are intentionally constrained to `complete`, `in_progress`, `pending`, `provider_required`, `gated`, and `planned`.
 
+Built since: FF-01-R003 part 2b (the lead's rulings of 2026-11-22). The panel no longer shows these setup statuses as readiness. Billing, Documents and Permissions each say what their own source says (`GET /api/dashboard/readiness`, `backend/core/facility_readiness.py`): Configured, Awaiting review, Unavailable or Unknown, in words, with the source and its as-of time. Green is used for Configured only. Horses, Staff, Owners, Schedules and Emergency Contacts are counts with an as-of time, never a readiness state; the setup checklist's own status is a plain line beside them. `readinessStatusFor` and the statuses above remain in `frontend/src/lib/operationalProof.js` for that line. The registry CSVs keep their approved text. Note added 2026-11-22.
+
 ## Stop Rules
 
 Stop before release if:

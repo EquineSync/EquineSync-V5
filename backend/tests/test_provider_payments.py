@@ -568,6 +568,66 @@ def test_bank_transfer_checkout_prices_the_discount_out_of_the_fee(monkeypatch):
     assert row["discount_cents"] == 636 and row["buyer_price_cents"] == 31800
 
 
+# The Stripe request each rail made before FF-33-R001's metadata PR, written out rather than built from the code under
+# test, so that the one new field is the only change (Q34 point 4 and Q35 on #1670: it runs live, with no switch).
+_REQUEST_BEFORE_THE_METADATA = {
+    "card": {
+        "mode": "payment", "payment_method_types": ["card"],
+        "line_items": [{"price_data": {"currency": "usd", "product_data": {"name": "Dr. Vet — Bella"}, "unit_amount": 10600},
+                        "quantity": 1}],
+        "payment_intent_data": {"application_fee_amount": 600, "transfer_data": {"destination": "acct_1"},
+                                "metadata": {"provider_invoice_id": "pinv-1", "payee_kind": "individual"}},
+        "metadata": {"provider_invoice_id": "pinv-1"},
+        "success_url": "http://localhost:3000/billing/provider-invoices/pinv-1?paid=1",
+        "cancel_url": "http://localhost:3000/billing/provider-invoices/pinv-1",
+    },
+    "bank_transfer": {
+        "mode": "payment", "payment_method_types": ["us_bank_account"],
+        "line_items": [{"price_data": {"currency": "usd", "product_data": {"name": "Dr. Vet — Bella"}, "unit_amount": 10388},
+                        "quantity": 1}],
+        "payment_intent_data": {"application_fee_amount": 388, "transfer_data": {"destination": "acct_1"},
+                                "metadata": {"provider_invoice_id": "pinv-1", "payee_kind": "individual"}},
+        "metadata": {"provider_invoice_id": "pinv-1"},
+        "success_url": "http://localhost:3000/billing/provider-invoices/pinv-1?paid=1",
+        "cancel_url": "http://localhost:3000/billing/provider-invoices/pinv-1",
+        "custom_text": {"submit": {"message": "This payment is complete once your bank transfer settles, usually within 4 "
+                                              "business days. A transfer returned unpaid cancels it and carries a $25.00 "
+                                              "returned-payment fee."}},
+        "payment_method_options": {"us_bank_account": {"verification_method": "instant"}},
+    },
+}
+
+
+@pytest.mark.parametrize("rail", ["card", "bank_transfer"])
+def test_the_checkout_names_its_destination_in_the_session_metadata_and_nothing_else_changes(monkeypatch, rail):
+    """FF-33-R001's metadata PR (Q34 point 4 and Q35 on #1670): the session's own metadata names the account the
+    destination charge pays, under `provider_connect_account_id`, the key the checkout lookup reads
+    (core/provider_checkout_lookup.METADATA_KEY), so a session whose reply is lost is compared directly rather than
+    by inference. The key is written out here because it is what Stripe stores. Every other field of the request,
+    on both rails, is as it was before: this runs live, with no switch."""
+    import copy
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_provider_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.service_provider_payments.stripe_client", lambda api_key=None: _FakeStripeClient(calls))
+    db = _FakeDB()
+    db.users.rows.append(_provider(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
+    db.provider_invoices.rows.append({
+        "id": "pinv-1", "barn_id": "barn-1", "owner_id": "owner-1", "provider_user_id": "vet-1",
+        "provider_name": "Dr. Vet", "horse_name": "Bella", "total": 100.0, "status": "open",
+    })
+    client, _ = _client(_owner(), db)
+
+    r = client.post("/api/provider-invoices/pinv-1/checkout", json={"payment_rail": rail})
+
+    assert r.status_code == 200, r.text
+    params = calls[0]["params"]
+    assert params["metadata"]["provider_connect_account_id"] == "acct_1"
+    assert params["metadata"]["provider_connect_account_id"] == params["payment_intent_data"]["transfer_data"]["destination"]
+    expected = copy.deepcopy(_REQUEST_BEFORE_THE_METADATA[rail])
+    expected["metadata"]["provider_connect_account_id"] = "acct_1"
+    assert params == expected
+
+
 def test_bank_transfer_refused_when_its_live_flag_is_off(monkeypatch):
     monkeypatch.setenv("STRIPE_API_KEY", "sk_live_provider")
     monkeypatch.setenv("STRIPE_LIVE_PROVIDER_PAYMENTS_ENABLED", "true")

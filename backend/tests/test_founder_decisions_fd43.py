@@ -178,7 +178,9 @@ def test_the_plan_reader_rule():
         resolve({**MANAGER, "minor_status": "minor_13_to_17"})
     assert refused.value.status_code == 403
     src = (BACKEND / "routes" / "subscriptions.py").read_text()
-    assert src.count("await _billing_account(db, user, ") == 3     # plan, usage and the portal
+    # The plan, usage and the portal; and (#960) the reinstatement-fee checkout, which pays the debt the plan read shows.
+    assert src.count("await _billing_account(db, user, ") == 4
+    assert "barn, _subscription, _own = await _billing_account(db, user, body.scope)" in src
     # The scope is judged inside the resolver, after the minor refusal: a minor learns nothing from a mistyped scope.
     with pytest.raises(Exception) as mistyped:
         resolve(MANAGER, "barn")

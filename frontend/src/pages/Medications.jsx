@@ -3,9 +3,11 @@ import { api, fmtTime } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Pill, Check, CheckCircle2, AlertTriangle, Clock } from "lucide-react";
 import { useEngineTasksToday, horseLabel } from "../lib/engineTasks";
+import HeldInstructionsCheck from "../components/HeldInstructionsCheck";
 import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
 import { amountMatcher, localNow, plannedAmount, useDoseOutcomes, withZone } from "../lib/doseOutcomes";
-import { failureKind } from "../lib/readFailure";
+import { readFailure } from "../lib/readFailure";
+import SignInAgain from "../components/SignInAgain";
 
 const capitalised = (word) => word.charAt(0).toUpperCase() + word.slice(1);
 // The queue's states in words, as Today's badges say them (components/today/SyncBadges.jsx). Held and failed records
@@ -188,7 +190,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
 };
 
 export default function Medications() {
-  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews, earlierError, readError } =
+  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews, instructionReviewCheck, earlierError, readError } =
     useEngineTasksToday(["medication"], { withEarlierOpen: true });
   const { rules, confirmOff } = useDoseOutcomes();
   const [activeTemplates, setActiveTemplates] = useState(undefined);
@@ -202,7 +204,9 @@ export default function Medications() {
       .get("/task-templates?category=medication&active=true")
       .then((r) => { if (live) setActiveTemplates(r.data.items || []); })
       // FF-10-R009: a failed read says so; it is never "No active medication templates."
-      .catch((err) => { if (live) setTemplatesFailed(failureKind(err)); });
+      // FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 is "signedOut", the sign-in has ended. The card then says
+      // to sign in again in place of its rows, with no "could not be loaded" and no Try again.
+      .catch((err) => { if (live) setTemplatesFailed(readFailure(err)); });
     return () => { live = false; };
   }, [templatesAttempt]);
 
@@ -220,6 +224,7 @@ export default function Medications() {
           </StatusPill>
         }
       />
+      <HeldInstructionsCheck reviews={instructionReviewCheck} />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card data-testid="med-today-card">
@@ -260,6 +265,8 @@ export default function Medications() {
             <div role="status" className="text-equine-inkMuted text-[13px] py-4" data-testid="med-prescriptions-refused">
               Active prescriptions aren't available to you.
             </div>
+          ) : templatesFailed === "signedOut" ? (
+            <SignInAgain testid="med-prescriptions" />
           ) : templatesFailed ? (
             <div role="alert" className="text-equine-clay text-[13px] py-4 flex items-center gap-3 flex-wrap" data-testid="med-prescriptions-failed">
               Active prescriptions could not be loaded. Check your connection before assuming there are none.

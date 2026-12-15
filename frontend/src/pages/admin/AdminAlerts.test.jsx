@@ -87,3 +87,18 @@ test("a checkout with no plan confirmed is said to be completed, not paid", asyn
   expect(within(group).getByText(/A person completed checkout and their plan is not confirmed/)).toBeInTheDocument();
   expect(within(group).queryByText(/has paid/)).not.toBeInTheDocument();
 });
+
+// #960: a debt left on a person's own account holds the barn they created. The alert names the barn that is still
+// restricted and, beside it, the account the debt is filed on; a debt on its own barn names one account.
+test("a paid barn still restricted names the barn and the account its debt is filed on", async () => {
+  api.get.mockResolvedValue({ data: { items: [
+    { ...row("moved", "critical"), key: "paid_barn_still_restricted", facility_id: "barn_they_created", debt_account_id: "acct_owner_someone" },
+    { ...row("own", "critical"), key: "paid_barn_still_restricted", facility_id: "barn_own", debt_account_id: null },
+  ] } });
+  render(<AdminAlerts />);
+  await screen.findByTestId("admin-alerts-group-paid_barn_still_restricted");
+  const moved = screen.getByTestId("admin-alerts-row-moved");
+  expect(within(moved).getByText("barn_they_created")).toBeInTheDocument();
+  expect(within(moved).getByText(/debt filed on acct_owner_someone/)).toBeInTheDocument();
+  expect(within(screen.getByTestId("admin-alerts-row-own")).queryByText(/debt filed on/)).not.toBeInTheDocument();
+});

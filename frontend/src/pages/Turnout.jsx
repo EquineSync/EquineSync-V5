@@ -9,6 +9,7 @@ import { getPendingForTask, newClientCompletionId } from "../lib/taskSync";
 import { useEngineTasksToday, horseLabel } from "../lib/engineTasks";
 import { Link, useLocation } from "react-router-dom";
 import OwnerReadsHint from "../components/OwnerReadsHint";
+import HeldInstructionsCheck from "../components/HeldInstructionsCheck";
 import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
 import { HOLD_SENTENCE, urgentHeldHorses } from "../lib/instructionReviews";
 
@@ -190,7 +191,7 @@ export default function Turnout() {
   const location = useLocation();
   const recoveryLink = new URLSearchParams(location.search);
   const recoveryTask = recoveryLink.get("recoverTask"), recoverySource = recoveryLink.get("recoverSource");
-  const { tasks, horses, loading, complete, skip, syncStateForTask, error, readError, locked, reload, checkTurnout, instructionReviews } = useEngineTasksToday(["turnout_out", "turnout_in"], { confirmedOnly: true });
+  const { tasks, horses, loading, complete, skip, syncStateForTask, error, readError, locked, reload, checkTurnout, instructionReviews, instructionReviewCheck } = useEngineTasksToday(["turnout_out", "turnout_in"], { confirmedOnly: true });
   if (locked) return <p>Turnout is locked. Reopen after signing in or changing workspace.</p>;
   const completed = tasks.filter(task => completedMove(task) && !syncStateForTask(task.id)).length;
   const exceptions = tasks.filter(task => exceptionRecorded(task) && !syncStateForTask(task.id)).length;
@@ -199,6 +200,7 @@ export default function Turnout() {
   const groups = [{ key: "out", label: "Turnout out", items: tasks.filter(task => task.category === "turnout_out"), icon: Sunrise }, { key: "in", label: "Bring in", items: tasks.filter(task => task.category === "turnout_in"), icon: Sunset }];
   return <div data-testid="turnout-page" className="pb-20 lg:pb-8">
     <PageHeader eyebrow="Turnout & Pastures" title="Today's Turnout" subtitle="Follow the assigned turnout plan, then record each actual move or exception." action={<Link to="/today" data-testid="turnout-open-today" className="inline-flex items-center gap-1 text-sm">Open Today <ChevronRight className="w-4 h-4" /></Link>} />
+    <HeldInstructionsCheck reviews={instructionReviewCheck} />
     {recoveryTask && <TurnoutRecoveryEntry key={`${recoveryTask}:${recoverySource}`} taskId={recoveryTask} sourceVersion={recoverySource} horses={horses} onComplete={complete} onSkip={skip} reviews={instructionReviews} />}
     <Card className="mb-6 flex items-center justify-between flex-wrap gap-3" data-testid="turnout-summary">
       <div className="flex items-center gap-3"><Trees aria-hidden="true" className="w-5 h-5" /><div><div className="text-sm">{completed} of {tasks.length} moves confirmed</div><p className="text-sm">{exceptions} {exceptions === 1 ? "exception" : "exceptions"} · {remaining} remaining{cancelled > 0 && ` · ${cancelled} cancelled`}</p></div></div>

@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import { CorrectionHistory, CorrectionLabel } from "../components/ClinicalCorrection";
 
 const FARrier_FIELDS = [
   { key: "horse_name", label: "Horse", required: true, placeholder: "Horse name" },
@@ -72,10 +73,17 @@ const fmt = (value) => {
   return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 };
 
+// FF-06-R008-A: what an injury case's history names its fields.
+const CASE_FIELDS = [["horse_name", "Horse"], ["case_title", "Case"], ["severity", "Severity"], ["observed_at", "Observed"],
+  ["status", "Status"], ["care_plan", "Care plan"], ["notes", "Notes"]];
+
 export default function HealthCareLogs() {
   const [farrier, setFarrier] = useState([]);
   const [meds, setMeds] = useState([]);
   const [injuries, setInjuries] = useState([]);
+  // FF-06-R008-A (lead ruling L4): with clinical corrections on, the server sends corrections_enabled. A case's change
+  // is then a correction by whoever may make it (can_correct on each record), with a reason, from the version seen.
+  const [injuryCorrections, setInjuryCorrections] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [sheet, setSheet] = useState(null);
@@ -93,6 +101,7 @@ export default function HealthCareLogs() {
       setFarrier(farrierRes.data.records || []);
       setMeds(medsRes.data.records || []);
       setInjuries(injuryRes.data.records || []);
+      setInjuryCorrections(injuryRes.data.corrections_enabled === true);
     } catch (err) {
       setError(err?.response?.data?.detail || "Could not load health care logs.");
     } finally {
@@ -116,6 +125,18 @@ export default function HealthCareLogs() {
       load();
     } catch (err) {
       toast.error(refusalText(err, "Could not update health log"));
+    }
+  };
+
+  const resolveCase = async (record, reason) => {
+    try {
+      await api.patch(`/feature-modules/injury-tracking/records/${record.id}`,
+        { data: { status: "resolved" }, reason, seen_updated_at: record.updated_at });
+      toast.success("Case resolved. The earlier version is kept in its history.");
+      setPending(null);
+      load();
+    } catch (err) {
+      toast.error(refusalText(err, "Could not update the case"));
     }
   };
 
@@ -266,6 +287,9 @@ export default function HealthCareLogs() {
             render={(record) => {
               const data = record.data || {};
               const status = data.status || "open";
+              const resolving = pending === `resolve:${record.id}`;
+              const resolve = !injuryCorrections ? () => updateStatus("injury-tracking", record, "resolved")
+                : record.can_correct && status !== "resolved" ? () => setPending(`resolve:${record.id}`) : null;
               return (
                 <LogCard
                   key={record.id}
@@ -275,9 +299,25 @@ export default function HealthCareLogs() {
                   status={status}
                   urgent={data.severity === "urgent" && status !== "resolved"}
                   notes={data.care_plan || data.notes}
-                  onPrimary={() => updateStatus("injury-tracking", record, "resolved")}
+                  onPrimary={resolve}
                   primaryLabel="Resolve"
                   onArchive={() => archiveRecord("injury-tracking", record)}
+                  extra={(
+                    <>
+                      <CorrectionLabel row={record} />
+                      <CorrectionHistory row={record} fields={CASE_FIELDS} />
+                      {resolving && (
+                        <CorrectionReason
+                          recordId={record.id}
+                          question="Why is this case being resolved?"
+                          note="The case keeps its earlier version, with your reason. Whoever recorded it, barn management or the horse's trainer may change it."
+                          action="Resolve case"
+                          onCancel={() => setPending(null)}
+                          onSubmit={(reason) => resolveCase(record, reason)}
+                        />
+                      )}
+                    </>
+                  )}
                 />
               );
             }}
@@ -389,7 +429,9 @@ const DoseCorrections = ({ record }) => {
   );
 };
 
-const CorrectionReason = ({ recordId, onSubmit, onCancel }) => {
+const CorrectionReason = ({ recordId, onSubmit, onCancel, question = "Why is this dose record being archived?",
+  note = "The record is kept with your reason. The person who recorded it may archive it within 24 hours; barn management may any time. A dose given later is a new entry.",
+  action = "Archive record" }) => {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const submit = async (event) => {
@@ -401,16 +443,14 @@ const CorrectionReason = ({ recordId, onSubmit, onCancel }) => {
   return (
     <form onSubmit={submit} className="mt-3 space-y-2" data-testid={`dose-correction-form-${recordId}`}>
       <label className="block text-[12px] text-equine-ink">
-        Why is this dose record being archived?
+        {question}
         <input value={reason} maxLength={500} disabled={busy} onChange={(e) => setReason(e.target.value)}
           className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
       </label>
-      <p className="text-[12px] text-equine-inkMuted">
-        The record is kept with your reason. The person who recorded it may archive it within 24 hours; barn management may any time. A dose given later is a new entry.
-      </p>
+      <p className="text-[12px] text-equine-inkMuted">{note}</p>
       <div className="flex gap-2">
         <button className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-50" disabled={busy || !reason.trim()}>
-          Archive record
+          {action}
         </button>
         <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>

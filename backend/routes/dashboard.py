@@ -10,10 +10,11 @@ from __future__ import annotations
 from datetime import date, datetime, timezone, timedelta
 import math
 from typing import Any, Dict, Optional
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, HTTPException, Response
 
 from core import barn_scope, billing_access, invoice_aging
 from core.account_route_context import resolve_read_facility_barn_id
+from core.barn_clock import barn_zone, local_day_bounds
 from core.billing_projection import MAX_CENTS, enrich_invoices
 from core.trainer_billing_authority import program_bound
 
@@ -110,31 +111,49 @@ _NOT_AUTHORIZED_BILLING = {"status": "not_authorized", "currency": "USD", "outst
                            "review_required_count": 0}
 
 
-async def _withheld_summary(db, barn_id: str, visibility: Dict[str, Any]) -> Dict[str, Any]:
+async def _withheld_summary(db, user, barn_id: str, visibility: Dict[str, Any]) -> Dict[str, Any]:
     """The summary for a role outside the barn's staff: every key kept, every barn-wide figure null except the horse
-    count when the policy shares it. Nothing else is read. Billing reads not authorized, as before."""
-    total = await db.horses.count_documents({"barn_id": barn_id}) if visibility.get("total_horses") else None
+    count when the policy shares it. Nothing else is read but the barn's zone, named as it is for staff (a zone name
+    says nothing about a horse). Billing reads not authorized, as before. FD-27: the shared count leaves out a horse
+    whose owner removed the reader."""
+    from core.horse_scope import fence_clause
+    total = (await db.horses.count_documents({"barn_id": barn_id, **await fence_clause(db, user, "id", barn_id)})
+             if visibility.get("total_horses") else None)
     return {
         "total_horses": total, "feed_pending": None, "feed_today_total": None, "meds_due": None, "meds_missed": None,
         "stall_rest": None, "active_injuries": None, "billing_summary": dict(_NOT_AUTHORIZED_BILLING),
         "overdue_invoices": 0, "overdue_amount": 0.0, "pending_service_requests": None, "open_incidents": None,
-        "lessons_today": None, "avg_wellness": None, "wellness_summary": None, "visibility": visibility,
-        "_source": "engine",
+        "lessons_today": None, "avg_wellness": None, "wellness_summary": None,
+        "timezone": str((await barn_zone(db, barn_id)).key), "visibility": visibility, "_source": "engine",
     }
 
 
 def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
     router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
+    @router.get("/readiness")
+    async def readiness(account_id: Optional[str] = None, user=Depends(get_current_user)):
+        """FF-01-R003 (R003-2b): readiness by area, each from its own source, for the barn's setup roles."""
+        from core import facility_readiness
+        from core.permissions import require_setup_role
+        require_setup_role(user)
+        barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
+        # As the summary: a person whose place in this barn ended, was suspended or was rejected reads nothing of it,
+        # whatever role the account still carries (routes/pulse._left_this_barn). No row at all is not that.
+        from routes import pulse
+        if await pulse._left_this_barn(db, user, barn_id):
+            from core.account_context import resolve_active_context
+            context = await resolve_active_context(db, user, requested_account_id=barn_id)
+            if not context.get("active_context"):
+                raise HTTPException(403, "Readiness is not available to you")
+        from core.billing_access import is_minor_account
+        return await facility_readiness.readiness(db, barn_id, minor=is_minor_account(user))
+
     @router.get("/summary")
     async def dashboard(account_id: Optional[str] = None, as_of_date: Optional[date] = None, user=Depends(get_current_user)):
         """Engine-derived dashboard counts. Feed/meds/lesson counts come from
         the unified Task Engine (Phase-A migration, Feb 19 2026).
         """
-        today_start = _now_utc().replace(hour=0, minute=0, second=0, microsecond=0)
-        today_end = today_start + timedelta(days=1)
-        today_start_iso = today_start.isoformat()
-        today_end_iso = today_end.isoformat()
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
         # The lead's ruling (14 Nov 2026): the summary follows the barn's visibility policy, decided by the pulse's own
         # rule, by the person's role in this barn. The barn's staff read it as before; an owner-safe role (horse owner,
@@ -150,24 +169,42 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
             from core.account_context import resolve_active_context
             context = await resolve_active_context(db, user, requested_account_id=barn_id)
             if not context.get("active_context"):
-                return await _withheld_summary(db, barn_id, {"scope": "left"})
+                return await _withheld_summary(db, user, barn_id, {"scope": "left"})
         visibility = await pulse.summary_visibility(db, barn_id, user.get("role"))
         if visibility["scope"] != "staff":
-            return await _withheld_summary(db, barn_id, visibility)
+            return await _withheld_summary(db, user, barn_id, visibility)
 
-        total_horses = await db.horses.count_documents({"barn_id": barn_id})
-        from core.horse_scope import fence_clause   # FD-27: a horse whose owner removed the reader is not counted
+        # FD-27 (lead, #1700, 28 Nov 22:37Z): every count below of horse records leaves out a horse whose owner removed
+        # the reader, as the barn board's lists do. The fenced ids are read once; for everyone the fence doesn't reach
+        # the list is empty and every query is unchanged.
+        from core.horse_scope import fenced_horse_ids
+        fenced = await fenced_horse_ids(db, user, barn_id)
+
+        def fence(field):   # core.horse_scope.fence_clause's clause, on the ids read above
+            return {field: {"$nin": fenced}} if fenced else {}
+
+        total_horses = await db.horses.count_documents({"barn_id": barn_id, **fence("id")})
         stall_rest = await db.horses.count_documents({"barn_id": barn_id, "status": {"$in": ["stall_rest", "rehab"]},
-                                                      **await fence_clause(db, user, "id", barn_id)})
-        active_injuries = await db.injuries.count_documents({"barn_id": barn_id, "status": {"$in": ["active", "monitoring", "improving"]}})
+                                                      **fence("id")})
+        from core.clinical_corrections import NOT_MARKED   # FF-06-R008-A: an injury marked as never real isn't counted
+        active_injuries = await db.injuries.count_documents({"barn_id": barn_id, "status": {"$in": ["active", "monitoring", "improving"]},
+                                                             **NOT_MARKED, **fence("horse_id")})
+
+        # FF-01-R003 (the lead, 28 Nov 2026): the summary's day is the barn's own day, the day GET /tasks/today serves
+        # (core/barn_clock: the barn's zone, or the default zone for a barn with none), not the UTC day. For a barn in
+        # US Central the UTC day turned over at 6 pm: that evening's feed dropped out and tomorrow morning's came in.
+        zone = await barn_zone(db, barn_id)
+        today_start, today_end = local_day_bounds(_now_utc(), zone)
+        today_start_iso = today_start.isoformat()
+        today_end_iso = today_end.isoformat()
 
         feed_q = {"tenant_id": tenant_id, "barn_id": barn_id, "category": "feed",
-                  "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}}
+                  "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}, **fence("linked_horse_ids")}
         feed_today_total = await db.tasks.count_documents(feed_q)
         feed_pending = await db.tasks.count_documents({**feed_q, "status": {"$nin": ["completed", "skipped", "cancelled"]}})
 
         med_q = {"tenant_id": tenant_id, "barn_id": barn_id, "category": "medication",
-                 "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}}
+                 "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}, **fence("linked_horse_ids")}
         meds_due = await db.tasks.count_documents({**med_q, "status": {"$nin": ["completed", "skipped", "cancelled"]}})
         # Doses refused or not given that were recorded today, whatever day they were scheduled (an evening dose may
         # be recorded after midnight); only medication counts (it counted every category's refusals and skips).
@@ -179,11 +216,29 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         missed_ids = sorted({r["task_id"] for r in missed_rows if isinstance(r.get("task_id"), str)})
         meds_missed = await db.tasks.count_documents({
             "tenant_id": tenant_id, "barn_id": barn_id, "category": "medication", "id": {"$in": missed_ids},
+            **fence("linked_horse_ids"),
         }) if missed_ids else 0
 
-        pending_sr = await db.service_requests.count_documents({"barn_id": barn_id, "status": "pending"})
-        open_incidents = await db.incidents.count_documents({"barn_id": barn_id, "status": {"$ne": "closed"}})
-        lessons_today = await db.lessons.count_documents({"barn_id": barn_id, "start_time": {"$regex": f"^{_now_utc().date().isoformat()}"}})
+        pending_sr = await db.service_requests.count_documents({"barn_id": barn_id, "status": "pending", **fence("horse_id")})
+        open_incidents = await db.incidents.count_documents({"barn_id": barn_id, "status": {"$ne": "closed"},
+                                                             **fence("horse_id")})
+        # Lessons today, on the barn's own day too (it matched the written date against the UTC date). A lesson's start
+        # is stored as it was sent: a UTC instant from the Lessons form, the barn's wall time with or without its
+        # offset from elsewhere. So its written date can be a day off the barn's: the read takes a few days either side
+        # by the written date and each start's own barn-local day decides, as the staff list of a day's lessons
+        # (GET /lessons?day=) does: this barn's, whatever status, leaving out a lesson on a fenced horse in any of its
+        # horse fields, with that list's own clause (operations.lesson_horse_fence).
+        # One read with that list (#1749): its window and its day check, routes/operations._day_window and
+        # _on_local_day, so a start in ISO's basic form or with a space after it is counted here as it is listed
+        # there. Every start in the window is read, as a stream and with no row cap: the count stopped at 5,000 rows.
+        from routes import operations
+        local_day = today_start.astimezone(zone).date()
+        lessons_today = 0
+        async for row in db.lessons.find({"barn_id": barn_id, **operations._day_window(local_day),
+                                          **operations.lesson_horse_fence(fenced)},
+                                         {"_id": 0, "start_time": 1}):
+            if operations._on_local_day(row.get("start_time"), local_day, zone):
+                lessons_today += 1
 
         # FD-2026-10-02-41: billing figures are for the barn's staff. Every other
         # account, a rider's or a minor's included, reads zero here. Resolve the
@@ -199,7 +254,7 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         overdue_invoices = billing["overdue_invoice_count"]
         overdue_amount = None if billing["overdue_cents"] is None else billing["overdue_cents"] / 100
 
-        wellness_list = await db.horses.find({"barn_id": barn_id}, {"_id": 0, "wellness_score": 1}).to_list(1001)
+        wellness_list = await db.horses.find({"barn_id": barn_id, **fence("id")}, {"_id": 0, "wellness_score": 1}).to_list(1001)
         avg_wellness, wellness_summary = _wellness_summary(wellness_list, total_horses)
 
         return {
@@ -218,6 +273,8 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
             "lessons_today": lessons_today,
             "avg_wellness": avg_wellness,
             "wellness_summary": wellness_summary,
+            # FF-01-R006: the zone these figures are counted on, so the overview's badge tells its time on that clock.
+            "timezone": str(zone.key),
             "visibility": visibility,
             "_source": "engine",
         }

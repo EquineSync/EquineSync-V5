@@ -874,6 +874,16 @@ async def ensure_lessee_on_horse(db, grant_row: Dict[str, Any]) -> None:
         await _add_to_horse(db, grant_row["horse_id"], grant_row["grantee_user_id"])
 
 
+async def lessee_missing_from_horse(db, grant_row: Dict[str, Any]) -> bool:
+    """True exactly when ensure_lessee_on_horse would put someone on a horse that exists: the lease is stored active,
+    has a lessee, and its horse does not list them. That is what a start stopped between its two writes leaves
+    (FF-30-R006: the signed-copy follow-up asks before it marks a copy done). Reads only."""
+    if grant_row.get("status") != STATUS_ACTIVE or not grant_row.get("grantee_user_id"):
+        return False
+    horse = await db.horses.find_one({"id": grant_row["horse_id"]}, {"_id": 0, HORSE_FIELD: 1})
+    return horse is not None and grant_row["grantee_user_id"] not in (horse.get(HORSE_FIELD) or [])
+
+
 class AgreementConflict(ValueError):
     """The grant is not awaiting an agreement (already started, revoked or ended)."""
 

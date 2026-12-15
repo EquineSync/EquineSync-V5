@@ -421,15 +421,11 @@ def test_access_report_without_recipients_has_final_canonical_proof(_require_mon
 
 
 @pytest.mark.requires_mongo
-def test_a_lead_restores_a_withheld_guardian_through_the_editor_command(_require_mongo, monkeypatch):
+def test_a_lead_restores_a_withheld_guardian_through_the_editor_command(_require_mongo):
     """C48: the restore through the access editor (access_report_close / restore),
     end to end, with its ids-only audit row."""
-    from core import audit
-    captured = []
-
-    async def record(**kwargs):
-        captured.append(kwargs)
-    monkeypatch.setattr(audit, 'record', record)
+    from bson import ObjectId
+    from uuid import UUID
 
     async def check(db):
         await access_seed(db)
@@ -445,14 +441,19 @@ def test_a_lead_restores_a_withheld_guardian_through_the_editor_command(_require
             assert source.status_code == 200, source.text
             body = {'request_id': 'access-restore-command', 'context': {'subject_id': 'report', 'record_id': None, 'source_version': SOURCE_VERSION},
                     'base_version': source.json()['source_version'], 'data': {}}
-            response = await client.post('/editor-commands/' + adapter + '/restore', json=body)
+            path = '/editor-commands/' + adapter + '/restore'
+            response = await client.post(path, json=body)
             assert response.status_code == 200 and response.json()['state'] == 'completed', response.text
             assert 'Synthetic' not in str(response.json())
+            query = {'action': 'safeguarding.guardian_restored', 'resource_id': 'report'}
+            entry, = await db.audit_log.find(query).to_list(2)
+            assert isinstance(entry['_id'], ObjectId) and str(UUID(entry['id'])) == entry['id']
+            assert (entry['actor_user_id'], entry['barn_id'], entry['metadata']) == ('manager', 'barn', {})
+            assert not any(private in str(entry) for private in ('Synthetic', 'parent', 'student'))
+            assert (await client.get(path + '/' + body['request_id'])).json() == response.json()
+            assert (await client.post(path, json=body)).json() == response.json()
+            assert await db.audit_log.find(query).to_list(2) == [entry]
         row = await db.safeguarding_reports.find_one({'id': 'report'})
-        assert row['guardian_restored_at'] and row['guardian_restored_by_user_id'] == 'manager'
+        assert row['guardian_restored_at'] == entry['ts'] and row['guardian_restored_by_user_id'] == 'manager'
         assert 'parent' not in await guardian_notice_exceptions(db, 'student')
-        rows = [c for c in captured if c.get('action') == 'safeguarding.guardian_restored']
-        assert len(rows) == 1 and rows[0]['resource_id'] == 'report'
-        assert rows[0]['metadata'] == {}   # the report id is the resource; no guardian or student id
-        assert 'Synthetic' not in str(rows[0].get('metadata'))
     run_db(check)

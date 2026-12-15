@@ -60,15 +60,23 @@ def test_register_carries_the_decided_retention_table_and_slas():
         "| Deleted-user private-draft export | 30 days after closure",
         "Account records are not exported after deletion",
         "| Soft-delete recovery | 30 days",
-        "| Routine backups | 30 days, unless the provider's default is longer",
         "| Legal and audit records", "| 7 years |",
-        "| Irreversible deletion | completed within 90 days of the request, unless a legal hold applies",
+        "Complete within 90 days of the request unless a legal hold applies",
         "## 3. Archival and deletion SLAs",
-        "Irreversible deletion complete | within 90 days of the request (legal hold excepted)",
+        "| Irreversible deletion | 90-day target, subject to legal hold |",
         "Legal hold |",
         "Provider offboarding |",
     ):
         assert needle in text, needle
+    # L26: production Atlas snapshots have different retention periods by frequency.
+    backup = next(line for line in text.splitlines() if line.startswith("| Routine backups |"))
+    for interval in ("every 6 hours for 7 days", "daily for 7 days", "weekly for 4 weeks",
+                     "monthly for 12 months", "yearly for 1 year"):
+        assert interval in backup, interval
+    for qualification in ("Observed 13 Dec 2026", "30 days unless provider defaults require longer", "a 7-day restore window",
+                          "existing snapshots expire on their original schedules"):
+        assert qualification in backup, qualification
+    assert "a snapshot can still contain the record after 90 days" in text
     # Founder 31-2 (14 Nov 2026): no export of account records after deletion; only frozen private drafts by code.
     assert "Deleted-user export window" not in text and "within the 30-day export window" not in text
     # Honest about what is built: the retention job exists and is dry run
@@ -86,6 +94,19 @@ def test_rf14_reads_the_register_and_the_decision_docs_point_to_it():
     assert "Accepted by FD-2026-09-09-20" in rf14
     cutover = _read(ROOT / "docs" / "V5_PRODUCTION_CUTOVER_PLAN.md")
     assert "docs/SERVICE_PROVIDER_REGISTER.md" in cutover
+    retention_job = next(line for line in cutover.splitlines() if line.startswith("| Retention and deletion job"))
+    guide = _read(ROOT / "docs" / "DATA_RETENTION_JOB.md")
+    staged_activation = guide.split("## 4. Staged automation at cutover", 1)[1].split("## 5.", 1)[0]
+    register = _read(REGISTER)
+    implementation = register.split("## 4. Where the code stands today", 1)[1].split("\n## ", 1)[0]
+    admin_apply = next(line for line in implementation.splitlines() if "POST /admin/retention/run" in line)
+    assert "the irreversible-deletion SLA is met" not in admin_apply
+    assert "beyond the 90-day target" in admin_apply
+    for instruction in (admin_apply, retention_job, staged_activation):
+        assert "meets the deletion SLA" not in instruction
+        assert "the SLAs in the register's section 3 are met" not in instruction
+        assert "eligible live records and objects" in instruction
+        assert "Atlas snapshots expire independently" in instruction
     decisions = _read(DECISIONS)
     fd20 = next(line for line in decisions.splitlines() if line.startswith("| FD-2026-09-09-20 |"))
     assert "docs/SERVICE_PROVIDER_REGISTER.md" in fd20 and "Recorded" in fd20
@@ -191,7 +212,10 @@ def test_repository_holds_no_stead_component():
                # brand animations with Stead (founder, 17 Nov 2026: "Yes, build all"): marketing
                # videos cut from the accessioned V0.3.1 strips, never the app or its surfaces
                "scripts/build_brand_animations.py", "scripts/tests/test_brand_animations.py",
-               "docs/brand/marketing/animation/README.md", "docs/brand/marketing/animation/contrast.json"}
+               "docs/brand/marketing/animation/README.md", "docs/brand/marketing/animation/contrast.json",
+               # the same marketing art in the colour-scheme kit and the brand book's Stead sheet
+               "scripts/build_brand_scheme_kit.py", "scripts/build_brand_book.py",
+               "scripts/tests/test_brand_book_web_motion.py"}
     assert set(hits) <= allowed, sorted(set(hits) - allowed)
     # the latest accession record (1.1.0) covers exactly the component
     # directory, by exact bytes; the 1.0.0 files it grew from are unchanged

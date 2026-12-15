@@ -12,6 +12,7 @@ variables from this module and the HTTP client.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -501,7 +502,8 @@ def _clean_date(value: Optional[str]) -> Optional[date]:
 
 
 def build_query(*, senders: Optional[List[str]] = None, after: Optional[str] = None, before: Optional[str] = None,
-                has_attachment: bool = False, subject_contains: Optional[str] = None) -> str:
+                has_attachment: bool = False, subject_contains: Optional[str] = None,
+                allow_unfiltered: bool = False) -> str:
     """A Gmail query from structured filters only; free-form Gmail syntax is never accepted."""
     terms: List[str] = []
     senders = [s.strip().lower() for s in (senders or []) if s and s.strip()]
@@ -524,7 +526,9 @@ def build_query(*, senders: Optional[List[str]] = None, after: Optional[str] = N
     words = re.sub(r"[^\w\s.\-]", " ", (subject_contains or ""))[:MAX_SUBJECT].split()
     if words:
         terms.append('subject:("' + " ".join(words) + '")')
-    if not terms:
+    if not terms and (subject_contains or "").strip():
+        raise HTTPException(422, "Enter a word to filter by subject")
+    if not terms and not allow_unfiltered:
         raise HTTPException(422, "Choose at least one filter")
     return " ".join(terms)
 
@@ -591,11 +595,29 @@ async def _structure(token: str, message_id: str) -> Dict[str, Any]:
 
 async def search(db, cfg: InboxConfig, user: Dict[str, Any], barn_id: str, query: str) -> List[Dict[str, Any]]:
     conn = await current_connection(db, user)
+
+    async def check_unfiltered_access():
+        if query:
+            return
+        from core.ai_workflows import current_actor
+        actor = await current_actor(db, user)
+        current = await current_connection(db, actor)
+        if resolve_barn_id(actor) != barn_id or current["id"] != conn["id"] or current.get("scope") != SCOPE:
+            raise _reconnect("This search needs your current read-only Gmail connection.")
+
+    await check_unfiltered_access()
     token = await access_token(db, cfg, conn)
     try:
-        listing = await _gmail(token, "/messages", {"q": query, "maxResults": MAX_RESULTS})
-        messages = [await _structure(token, ref["id"]) for ref in (listing.get("messages") or [])[:MAX_RESULTS]
-                    if MESSAGE_ID.match(str(ref.get("id") or ""))]
+        await check_unfiltered_access()
+        params = {"maxResults": MAX_RESULTS}
+        if query:
+            params["q"] = query
+        listing = await _gmail(token, "/messages", params)
+        messages = []
+        for ref in (listing.get("messages") or [])[:MAX_RESULTS]:
+            if MESSAGE_ID.match(str(ref.get("id") or "")):
+                await check_unfiltered_access()
+                messages.append(await _structure(token, ref["id"]))
     except GoogleRefused:
         raise _provider_down("Gmail did not answer. Try the search again.") from None
     done = {(row["message_id"], row["part_id"]): row.get("source_id") async for row in db[IMPORTS].find(
@@ -606,6 +628,7 @@ async def search(db, cfg: InboxConfig, user: Dict[str, Any], barn_id: str, query
         for part in summary["parts"]:
             part["imported_source_id"] = done.get((summary["message_id"], part["part_id"]))
         results.append(summary)
+    await check_unfiltered_access()
     return results
 
 
@@ -637,6 +660,70 @@ async def fetch_part(db, cfg: InboxConfig, conn: Dict[str, Any], message_id: str
     if not data or len(data) > MAX_PART_BYTES:
         raise HTTPException(422, "This part is empty or too large to import")
     return message_summary(structure), meta, data
+
+
+# --- opening an imported PDF (FF-40-R002) ----------------------------------------
+
+SOURCES = "ai_draft_sources"   # routes.ai_assistant.AI_SOURCE_COLLECTION, where import_part writes the source
+ORIGINAL_UNAVAILABLE = {"code": "inbox_gmail_original_unavailable",
+                        "message": "This imported file isn't available to you here."}
+
+
+def _original_unavailable(status: int = 404):
+    from core.ai_original_sources import PRIVATE_HEADERS
+    raise HTTPException(status, dict(ORIGINAL_UNAVAILABLE), headers=dict(PRIVATE_HEADERS))
+
+
+def _retained_pdf(source: Optional[Dict[str, Any]]) -> bool:
+    """A PDF that came from a Gmail import, whose private copy was stored and is still kept."""
+    if not source or source.get("deleted_at") or source.get("discarded_at") or source.get("status") != "uploaded":
+        return False
+    size, digest, key = source.get("byte_size"), source.get("sha256"), source.get("storage_key")
+    return ((source.get("origin") or {}).get("kind") == "gmail" and source.get("mime_type") == "application/pdf"
+            and isinstance(key, str) and bool(key) and isinstance(size, int) and 0 < size <= MAX_PART_BYTES
+            and isinstance(digest, str) and len(digest) == 64)
+
+
+async def _stored_copy(storage, source: Dict[str, Any]) -> Optional[bytes]:
+    """Return the stored bytes if they have a PDF header and match the import's recorded size and digest."""
+    try:
+        data = (await asyncio.to_thread(storage.read_bytes, key=source["storage_key"],
+                                        mime_type=source["mime_type"], max_bytes=source["byte_size"])).bytes_value
+    except Exception:   # an unreachable store, or an object longer than recorded; the error goes no further
+        return None
+    if (not isinstance(data, bytes) or len(data) != source["byte_size"] or not data.startswith(b"%PDF-")
+            or hashlib.sha256(data).hexdigest() != source["sha256"]):
+        return None
+    return data
+
+
+async def imported_original(db, storage, actor: Dict[str, Any], source_id: str) -> bytes:
+    """FF-40-R002: the exact PDF a Gmail import kept, for the person who imported it, in the barn it was imported
+    into, with or without a draft (docs/INBOX_GMAIL_IMPORT.md, "Opening an imported PDF"). A read of the stored
+    private copy: it writes nothing and contacts neither Google nor an AI provider.
+
+    Authority is the current one, read fresh as the original-source reader reads it (core.ai_workflows.current_actor):
+    account and session, membership and AI-draft role in the active barn, and that barn's facility. The lookup is
+    scoped to that person and that barn, so anyone else, and the importer working in another barn, finds nothing.
+    The source row and the authority are read again after the fetch: access withdrawn, or the source removed,
+    replaced or drafted from, while the file was being fetched releases nothing. As there, the rechecks cannot lock
+    every account writer against the HTTP delivery itself. A refusal says nothing about the file.
+    """
+    from core.ai_workflows import current_actor
+    user = await current_actor(db, actor)
+    query = {"id": source_id, "barn_id": resolve_barn_id(user), "user_id": user["id"]}
+    source = await db[SOURCES].find_one(query, {"_id": 0})
+    if not _retained_pdf(source):
+        _original_unavailable()
+    if not storage.configured():
+        _original_unavailable(503)
+    data = await _stored_copy(storage, source)
+    if data is None:
+        _original_unavailable(503)
+    if await db[SOURCES].find_one(query, {"_id": 0}) != source:
+        _original_unavailable(409)
+    await current_actor(db, actor)
+    return data
 
 
 # --- recurrence ----------------------------------------------------------------

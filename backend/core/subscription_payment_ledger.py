@@ -7,8 +7,9 @@ cancellation" (founder row B19, 27 Oct 2026) had nothing to read. Each fact is
 recorded once under a stable key, so a webhook replay or a resync records
 nothing new:
 
-- Stripe: ``invoice.paid`` with money collected is ``paid``;
-  ``charge.refunded`` is ``refunded``; ``charge.dispute.created`` is
+- Stripe: ``invoice.paid`` with money collected is ``paid``; a reinstatement
+  fee paid on a Checkout of its own is ``fee_paid`` (a fee is not membership,
+  so ``retained_payment`` reads past it); ``charge.refunded`` is ``refunded``; ``charge.dispute.created`` is
   ``disputed`` and ``charge.dispute.closed`` is ``dispute_closed``; a
   cancellation (scheduled or immediate) is ``canceled``.
 - Store (RevenueCat): a purchase or renewal outside a trial is ``paid``; a
@@ -28,6 +29,7 @@ COLLECTION = 'subscription_payment_ledger'
 SOURCE_STRIPE = 'stripe'
 SOURCE_STORE = 'store'
 KIND_PAID = 'paid'
+KIND_FEE_PAID = 'fee_paid'
 KIND_REFUNDED = 'refunded'
 KIND_DISPUTED = 'disputed'
 KIND_DISPUTE_CLOSED = 'dispute_closed'
@@ -84,7 +86,10 @@ async def retained_payment(db, *, account_id: str, min_days: int = DEFAULT_MIN_D
     membership carries on; a prepaid six-month or annual plan does not wait
     for its next renewal. Eligible needs the run to be at least ``min_days``
     long and the subscription to be active and not ending now. ``reversed``
-    is True when a disruption falls inside the last ``min_days``."""
+    is True when a disruption falls inside the last ``min_days``. A refund or
+    chargeback of a reinstatement fee (``dunning_fee_for`` in its refs) is none: a
+    fee isn't membership, so reversing one says nothing about it (#960, lead
+    ruling; the founder may change it)."""
     now = now or datetime.now(timezone.utc)
     rows = await getattr(db, COLLECTION).find({'account_id': account_id}, {'_id': 0, 'kind': 1, 'at': 1, 'source': 1, 'refs': 1}
                                               ).sort('at', 1).to_list(length=None)
@@ -92,7 +97,8 @@ async def retained_payment(db, *, account_id: str, min_days: int = DEFAULT_MIN_D
     # an unpaid lapse, or a store refund that ends access at once.
     ended = max((r['at'] for r in rows if (r.get('refs') or {}).get('terminal')), default=None)
     first = next((r for r in rows if r['kind'] == KIND_PAID and (ended is None or r['at'] > ended)), None)
-    last_disruption = max((r['at'] for r in rows if r['kind'] in DISRUPTIONS), default=None)
+    last_disruption = max((r['at'] for r in rows if r['kind'] in DISRUPTIONS
+                           and not (r.get('refs') or {}).get('dunning_fee_for')), default=None)
     settled_since = None
     if first:
         settled_since = max(first['at'], last_disruption) if last_disruption else first['at']

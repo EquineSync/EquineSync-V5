@@ -72,7 +72,10 @@ from notifications import (
 )
 from routes.notification_reads import build_router as build_notification_reads_router
 from routes.broadcast_audiences import build_router as build_broadcast_audiences_router
+from routes.manager_pulse import build_router as build_manager_pulse_router
+from routes.messages_views import build_router as build_messages_views_router
 from routes.broadcasts import build_router as build_broadcasts_router
+from routes.message_summary import build_router as build_message_summary_router
 from routes.public_leads import build_router as build_public_leads_router
 from routes.auth import build_router as build_auth_router
 from routes.dashboard import build_router as build_dashboard_router
@@ -82,6 +85,7 @@ from routes.invites import build_router as build_invites_router
 from routes.onboarding import build_router as build_onboarding_router, ONBOARDING_STEPS
 from routes.care import build_router as build_care_router
 from routes.horses import build_router as build_horses_router
+from routes.horse_photos import build_router as build_horse_photos_router
 from routes.leasee_grants import build_router as build_leasee_grants_router
 from routes.planned_rides import build_router as build_planned_rides_router
 from routes.show_approvals import build_router as build_show_approvals_router
@@ -126,6 +130,7 @@ from routes.document_signatures import build_webhook_router as build_docusign_we
 from routes.paperwork_review import build_router as build_paperwork_review_router
 from routes.agreement_texts import build_router as build_agreement_texts_router
 from routes.docusign_sending import build_router as build_docusign_sending_router
+from routes.agreement_amendments import build_router as build_agreement_amendments_router
 from routes.docusign_sending import build_platform_router as build_docusign_platform_router
 from routes.rider_profile import build_router as build_rider_profile_router
 from routes.own_lessons import build_router as build_own_lessons_router
@@ -173,6 +178,7 @@ from routes.provider_practices import build_router as build_provider_practices_r
 from routes.provider_service_menu import build_router as build_provider_service_menu_router
 from routes.dispute_cases import build_router as build_dispute_cases_router
 from routes.provider_directory import build_router as build_provider_directory_router
+from routes.provider_booking_requests import build_router as build_provider_booking_requests_router
 from routes.provider_visit_requests import build_router as build_provider_visit_requests_router
 from routes.provider_service_plans import build_router as build_provider_service_plans_router
 from routes.provider_referrals import build_router as build_provider_referrals_router
@@ -371,6 +377,13 @@ api_router.include_router(build_horse_moves_router(
     get_current_user=get_current_user,
 ), dependencies=PAYWALL_DEPS)
 
+# FF-06-R008-B: the owner side asks for a clinical correction, behind HLC_FEATURES=clinical_corrections.
+from routes.clinical_correction_requests import build_router as build_clinical_correction_requests_router  # noqa: E402
+api_router.include_router(build_clinical_correction_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-13: training programs and horse enrollment, behind TRAINING_FEATURES=programs.
 from routes.training_programs import build_router as build_training_programs_router  # noqa: E402
 api_router.include_router(build_training_programs_router(
@@ -453,12 +466,21 @@ api_router.include_router(build_horse_stays_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+from routes.google_calendar_sync import build_router as build_google_calendar_sync_router  # noqa: E402
+api_router.include_router(build_google_calendar_sync_router(
+    db=db, get_current_user=get_current_user, require_active_facility=require_active_facility,
+))
+
 # FF-05-R009: optional Gmail inbox import, behind HLC_FEATURES=inbox_gmail.
 from routes.inbox_gmail import build_router as build_inbox_gmail_router  # noqa: E402
 api_router.include_router(build_inbox_gmail_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+
+from routes.event_estimate_reviews import build_router as build_event_estimate_reviews_router
+api_router.include_router(build_event_estimate_reviews_router(db=db, get_current_user=get_current_user),
+                          dependencies=PRODUCT_FACILITY_DEPS)
 
 # FF-17-R006: event cost estimates and an optional private adult budget.
 from routes.training_event_costs import build_router as build_training_event_costs_router  # noqa: E402
@@ -656,6 +678,21 @@ api_router.include_router(
     build_broadcasts_router(db, get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
+# FF-29-R005 PR 1: barn management's pulse of current exceptions, dormant (COMMS_FEATURES=manager_pulse).
+api_router.include_router(
+    build_manager_pulse_router(db, get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+# FF-28-R001 PR 1: which Messages views the side menu offers, dormant (COMMS_FEATURES=messages_navigation).
+api_router.include_router(
+    build_messages_views_router(get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
+# FF-01-R003 (R003-3): the operating center's messages to you not yet acknowledged.
+api_router.include_router(
+    build_message_summary_router(db, get_current_user),
+    dependencies=PRODUCT_FACILITY_DEPS,
+)
 
 # Dashboard (routes/dashboard.py)
 api_router.include_router(
@@ -776,6 +813,14 @@ api_router.include_router(build_horses_router(
     require_active_facility=require_active_facility,
 ), dependencies=PAYWALL_DEPS)
 
+# A horse's profile photo (routes/horse_photos.py; FU-HLC-01 slice 1, dormant behind HLC_FEATURES=horse_profile_photo).
+# No include-level dependencies: the router puts its switch before the facility gate, so off it is 404 to anyone.
+api_router.include_router(build_horse_photos_router(
+    db=db,
+    get_current_user=get_current_user,
+    require_active_facility=require_active_facility,
+))
+
 # Care records (routes/care.py)
 api_router.include_router(build_care_router(
     db=db,
@@ -830,6 +875,21 @@ api_router.include_router(build_owner_record_links_router(
 
 # Operations (routes/operations.py; built above, beside the lesson openings that book through it)
 api_router.include_router(operations_router, dependencies=PRODUCT_FACILITY_DEPS)
+# FF-28-R008 PR 2: block and unblock (core/contact_block_routes.py), dormant behind COMMS_FEATURES=contact_blocks. Its
+# switch is read ahead of the facility gate, so while it's off nothing there answers but 404, signed in or not.
+from core.contact_block_routes import build_router as build_contact_block_router, switched_on as contact_blocks_on
+api_router.include_router(build_contact_block_router(db=db, get_current_user=get_current_user),
+                          dependencies=[_Depends(contact_blocks_on), *PRODUCT_FACILITY_DEPS])
+# FF-28-R009 PR 1: a person's first open of each wording of a message (core/message_opens.py), dormant behind
+# COMMS_FEATURES=opened_state. Its switch is read ahead of the facility gate too.
+from core.message_opens import build_router as build_message_opens_router, switched_on as message_opens_on
+api_router.include_router(build_message_opens_router(db=db, get_current_user=get_current_user),
+                          dependencies=[_Depends(message_opens_on), *PRODUCT_FACILITY_DEPS])
+# FF-28-R001 Unread, section 2: Mark all as read (core/message_unread.py), dormant behind COMMS_FEATURES=messages_navigation
+# with opened_state. Its switches are read ahead of the facility gate too.
+from core.message_unread import build_router as build_mark_all_read_router, switched_on as unread_on
+api_router.include_router(build_mark_all_read_router(db=db, get_current_user=get_current_user),
+                          dependencies=[_Depends(unread_on), *PRODUCT_FACILITY_DEPS])
 
 # FF-41-R005 specialist incident reports (routes/specialist_incidents.py):
 # biosecurity, fire, weather and evacuation facts on an ordinary incident.
@@ -1162,6 +1222,14 @@ api_router.include_router(build_provider_directory_router(
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# FF-27-R009 — booking requests from the directory, first part (core/provider_booking_requests.py): opt-in,
+# request, decline, expiry and lapse; availability unknown and nothing granted or booked. Behind
+# PROVIDER_FEATURES=directory_bookings together with directory (every route is 404 while either is off).
+api_router.include_router(build_provider_booking_requests_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
 # FF-26-R003 — service-visit requests with preferred timing and a response deadline
 # (core/provider_visit_requests.py), behind PROVIDER_FEATURES=visit_requests (404 while off).
 api_router.include_router(build_provider_visit_requests_router(
@@ -1303,9 +1371,10 @@ api_router.include_router(build_admin_billing_router(
 
 # Platform-admin refund/void/credit authority (FD-OPS-024, platform tier) —
 # routes/admin_billing_actions.py. Deliberately a separate router/file from
-# routes/admin_billing.py: that one is read-only observability gated by the
-# barn-scoped `admin:access` capability; this one moves real money and is
-# gated by the platform-role system instead (see that module's docstring).
+# routes/admin_billing.py: that one is read-only observability gated by a
+# platform role and, while IDENTITY_FEATURES=platform_role_matrix is off, the
+# barn-scoped `admin:access` capability too; this one moves real money and is
+# gated by the platform-role system alone (see that module's docstring).
 api_router.include_router(build_admin_billing_actions_router(
     db=db,
     get_current_user=get_current_user,
@@ -1461,6 +1530,14 @@ api_router.include_router(
     build_docusign_sending_router(db=db, get_current_user=get_current_user),
     dependencies=PRODUCT_FACILITY_DEPS,
 )
+# FF-30-R009 PR A — amendments of a signed agreement (core/agreement_amendments.py), behind
+# COMMS_FEATURES=agreement_amendments: its switch is read ahead of the facility gate, so off every route is 404 before
+# anything is read.
+from core.agreement_amendments import switched_on as amendments_on  # noqa: E402
+api_router.include_router(
+    build_agreement_amendments_router(db=db, get_current_user=get_current_user),
+    dependencies=[_Depends(amendments_on), *PRODUCT_FACILITY_DEPS],
+)
 # The DocuSign sign-in check (super admin with a fresh step-up, audited,
 # read-only), without the facility gate, as break-glass is mounted.
 api_router.include_router(build_docusign_platform_router(db=db, get_current_user=get_current_user))
@@ -1514,7 +1591,8 @@ app.add_middleware(
     # P01-D (R-465-06): the admin shell on its own origin reads the refusal
     # code off this response header; a browser hides non-safelisted response
     # headers unless they are exposed. Origin and credential rules unchanged.
-    expose_headers=["X-Privileged-Session", "X-Request-ID", "Content-Disposition", "Retry-After"],   # FF-03-R007: the wait a 429 names
+    # FF-03-R007: the wait a 429 names. FF-28-R001 Unread: when a list read as Unread was read (Mark all as read).
+    expose_headers=["X-Privileged-Session", "X-Request-ID", "Content-Disposition", "Retry-After", "X-Unread-As-Of"],
 )
 app.add_middleware(SecurityHeadersMiddleware)
 # Siri voice actions: refused unless VOICE_FEATURES names siri (core/voice_features.py).

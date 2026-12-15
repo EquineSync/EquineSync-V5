@@ -43,13 +43,45 @@ def switched_on(db, monkeypatch):  # noqa: F811 (after db, which sets the same v
     monkeypatch.setenv("TRAINING_FEATURES", ON)
 
 
-def test_an_adult_rider_cancels_at_once_and_it_isn_t_late(client, db):  # noqa: F811
+def test_an_adult_rider_cancels_at_once_and_it_isn_t_late(client, db, monkeypatch):  # noqa: F811
+    from core import lesson_client_cancel
+
+    authorize = lesson_client_cancel._family_lesson
+    authorized_statuses = []
+
+    async def record_authorized_lesson(database, user, lesson_id):
+        row = await authorize(database, user, lesson_id)
+        authorized_statuses.append(row["status"])
+        return row
+
+    monkeypatch.setattr(lesson_client_cancel, "_family_lesson", record_authorized_lesson)
     lesson(db, hours=72)
     view = ok(cancel(client))
     assert view["status"] == "cancelled" and view["late"] is False
+    assert view["rider_id"] == "r_a"
+    assert authorized_statuses == ["scheduled", "cancelled"]
     row = stored(db)
     assert row["cancelled"] is True and row["cancelled_by_user_id"] == "rider_br" and row["cancel_late"] is False
     assert "attendance" not in row and "actuals_history" not in row
+    assert titles(db, "trainer_br") == ["Lesson cancelled"]
+
+
+@pytest.mark.parametrize("changed_rider", [{"rider_id": "r_b"}, {"substitute_rider_id": "r_b"}])
+def test_cancellation_receipt_refuses_changed_rider(client, db, monkeypatch, changed_rider):
+    from core import lesson_client_cancel
+
+    authorize = lesson_client_cancel._family_lesson
+
+    async def authorized_snapshot(database, user, lesson_id):
+        row = await authorize(database, user, lesson_id)
+        return {**row, **changed_rider} if row["status"] == "cancelled" else row
+
+    monkeypatch.setattr(lesson_client_cancel, "_family_lesson", authorized_snapshot)
+    lesson(db, hours=72)
+    response = cancel(client)
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Lesson not found"}
+    assert stored(db)["status"] == "cancelled"
     assert titles(db, "trainer_br") == ["Lesson cancelled"]
 
 

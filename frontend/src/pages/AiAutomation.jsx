@@ -834,6 +834,8 @@ function AiWorkspace({ recoveryUser }) {
           source_confidence: display.source_confidence ?? display.confidence ?? null,
           review_status: Object.keys(edits).length || display.review_status === "corrected" ? "corrected" : "reviewed",
           notes: arrayValue(display.notes),
+          // FF-05-R007: the server keeps a current quantity from a receipt, photo or walk only when this is true.
+          ...(isObservedInventorySource(job.source_type) ? { current_quantity_verified: Boolean(quantityAcknowledged[row.key]) } : {}),
         };
       }).filter(Boolean);
     }

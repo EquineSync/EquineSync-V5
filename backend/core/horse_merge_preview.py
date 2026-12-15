@@ -132,6 +132,28 @@ async def _moving(db, collection: str, barn_id: str, horse_id: str, now: Optiona
     return await (db[collection].count_documents(query) if scope.get("no_barn") else _count(db, collection, barn_id, query))
 
 
+def _hold_query(hold: Dict[str, Any], barn_id: Optional[str], source_id: str) -> Dict[str, Any]:
+    barn_field = hold.get("barn", "barn_id")   # None: matched by the horse alone (FF-06-R008-B)
+    return {**({barn_field: barn_id} if barn_field else {}), hold.get("field", "horse_id"): source_id, **hold["open"]}
+
+
+def _hold_refusal(collection: str, hold: Dict[str, Any]) -> Dict[str, str]:
+    """A hold that names its switch (``switch``, ``while_off``) can be ended by nobody while that switch is off, so
+    its refusal says that then and never to end it first. A hold that names none reads as it always has."""
+    off = bool(hold.get("switch")) and not hlc_features.enabled(hold["switch"])
+    then = f"Keep that profile instead: {hold['while_off']}" if off else "Keep that profile instead, or end it first."
+    return {"code": f"open_{collection}", "message": f"{hold['message']}. {then}"}
+
+
+async def hold_now(db, collection: str, *, target: Dict[str, Any], source: Dict[str, Any],
+                   session=None) -> Optional[Dict[str, str]]:
+    """One of the register's holds, read again in the merge's own transaction: what ``refusals`` says of it, or None."""
+    hold = registry.HOLDS[collection]
+    found = await db[collection].find_one(_hold_query(hold, target.get("barn_id"), source["id"]), {"_id": 1},
+                                          session=session)
+    return _hold_refusal(collection, hold) if found else None
+
+
 async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> List[Dict[str, str]]:
     """What stops this merge: authority or an open process on the duplicate, or a clash a person has to settle."""
     from core.horse_owner_needed import a_minor_would_come_across, owners_differ
@@ -145,9 +167,8 @@ async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Lis
     if await db.horse_merge_runs.count_documents({"target_horse_id": source_id, "state": "running"}):
         refused.append({"code": "records_still_moving", "message": "Records are still moving onto this profile from an earlier merge. Try again when that has finished."})
     for collection, hold in registry.HOLDS.items():
-        query = {hold.get("barn", "barn_id"): barn_id, hold.get("field", "horse_id"): source_id, **hold["open"]}
-        if await db[collection].count_documents(query):
-            refused.append({"code": f"open_{collection}", "message": f"{hold['message']}. Keep that profile instead, or end it first."})
+        if await db[collection].count_documents(_hold_query(hold, barn_id, source_id)):
+            refused.append(_hold_refusal(collection, hold))
     if source.get("transfer_state") in registry.OPEN_TRANSFER_STATES:
         refused.append({"code": "open_transfer_state", "message": "This profile has an open transfer. Keep that profile instead, or end it first."})
     for collection, (message, open_filter) in registry.ACTIVE_ON_BOTH.items():
@@ -355,7 +376,13 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any], user: Opt
         # for the tick (urgent_change_read).
         "other_urgent_change": await other_urgent_change(db, plan["dup_plan"] and plan["kept_plan"], source),
     }
-    stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.SHOWN_STAYING.items()] if n}
+    from core import rider_ride_entries  # FF-48-R005 PR D: counted as its training log shows it (CodeRabbit on #1641)
+
+    async def staying(c, field):
+        if c == rider_ride_entries.COLLECTION:
+            return await rider_ride_entries.count_on_log(db, barn_id, source_id)
+        return await _count(db, c, barn_id, {field: source_id})
+    stays = {c: n for c, n in [(c, await staying(c, field)) for c, field in registry.SHOWN_STAYING.items()] if n}
     running = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.RUNNING_MONEY.items()] if n}
     differences = [f for f in IDENTITY_FIELDS if source.get(f) not in (None, "", []) and source.get(f) != target.get(f)]
     medicines = await db.medications.find({"barn_id": barn_id, "horse_id": {"$in": [source_id, target_id]}, "status": "active"},

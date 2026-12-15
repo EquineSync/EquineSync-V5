@@ -120,31 +120,58 @@ async def _notify(db, *, user_ids: List[str], parent: Dict[str, Any], event: str
             "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)
 
 
-async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: List[str], countersigner: Optional[Dict[str, str]],
-                  title: str, text_row: Dict[str, Any], send_mode: str, extra_update: Dict[str, Any],
-                  env: Optional[Mapping[str, str]] = None) -> Dict[str, Any]:
-    """Send one envelope per guardian (each idempotent through
-    docusign_envelopes.send). Returns {"sent": [...], "refused": {gid: code}}."""
-    if parent.get(CONSENT_FIELD):
-        raise envelopes.SendRefused(409, "already_signed", "A guardian has already signed this agreement.")
+async def ended(db, *, collection: str, parent: Dict[str, Any]) -> Optional[envelopes.SendRefused]:
+    """Why a guardian request can't be sent again: a guardian signed it, or every copy has ended. None otherwise."""
+    if parent.get(CONSENT_FIELD) or parent.get("local_status") == "completed":
+        # Completed with no consent only while a signed guardian copy is being checked (FF-30-R006 F1b).
+        return envelopes.SendRefused(409, "already_signed", "A guardian has already signed this agreement.")
     live = await db[collection].count_documents({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"],
                                                  "local_status": {"$nin": sorted(TERMINAL)}})
     if parent.get(FANOUT_FIELD) and (parent.get("guardian_attention") or parent.get("local_status") in TERMINAL
                                      or (not live and await db[collection].count_documents(
                                          {PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"]}))):
-        raise envelopes.SendRefused(409, "copies_ended",
-                                    "Every guardian's copy has ended without a signature that counts. "
-                                    "Create a new request to send it again.")
-    rows, sent, new, raced, refused, errors, missing = [], [], [], [], {}, {}, []
+        return envelopes.SendRefused(409, "copies_ended",
+                                     "Every guardian's copy has ended without a signature that counts. "
+                                     "Create a new request to send it again.")
+    return None
+
+
+async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: List[str], countersigner: Optional[Dict[str, str]],
+                  title: str, text_row: Dict[str, Any], send_mode: str, extra_update: Dict[str, Any],
+                  env: Optional[Mapping[str, str]] = None,
+                  new_envelope_refused: Optional[envelopes.SendRefused] = None) -> Dict[str, Any]:
+    """Send one envelope per guardian (each idempotent through
+    docusign_envelopes.send). Returns {"sent": [...], "refused": {gid: code}}.
+
+    With ``new_envelope_refused`` (FF-30-R001 PR A) no new copy is made: only a guardian whose copy an earlier attempt
+    may already have sent is looked for (docusign_envelopes.send), and nobody else is given a copy row. A copy that
+    went and has since ended is then neither sent again nor counted as sent: nothing is caught up from it."""
+    refusal = await ended(db, collection=collection, parent=parent)
+    if refusal:
+        raise refusal
+    rows, sent, new, raced, refused, errors, missing, went_ended = [], [], [], [], {}, {}, [], []
     for gid in guardians:
         # A guardian whose copy already went counts as sent, however their account has changed since: their copy
         # is never sent again, so checking them again could only miscount it as not sent.
         earlier = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
-                                                {"_id": 0, "provider_envelope_id": 1})
+                                                {"_id": 0, "provider_envelope_id": 1, "local_status": 1})
         if (earlier or {}).get("provider_envelope_id"):
-            sent.append(gid)
+            if new_envelope_refused is None or earlier.get("local_status") not in TERMINAL:
+                sent.append(gid)
+            else:
+                # It went, but has ended: nothing to catch up from, though once the request is written it is recorded
+                # (and counted) as having gone, never as not sent.
+                went_ended.append(gid)
         else:
             missing.append(gid)
+    if new_envelope_refused is not None:
+        for gid in list(missing):
+            earlier = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
+                                                    {"_id": 0, f"{envelopes.SEND_FIELD}.uncertain": 1})
+            if not ((earlier or {}).get(envelopes.SEND_FIELD) or {}).get("uncertain"):
+                missing.remove(gid)
+                refused[gid] = new_envelope_refused.code
+                errors[gid] = new_envelope_refused
     # Copies that already went say what this agreement is: their mode and text (each copy records both when sent),
     # even when the request's own record never got written (a send that stopped before recording itself), and
     # whoever they went to, including a guardian who no longer passes the guardian check.
@@ -154,9 +181,10 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                                      {"_id": 0, receipts.ENVELOPE_FIELD: 1, envelopes.SEND_FIELD: 1}).to_list(None)
     went_modes = {((row.get(envelopes.SEND_FIELD) or {}).get("sent") or {}).get("mode") for row in went} - {None}
     agreement_mode = (parent.get(FANOUT_FIELD) or {}).get("mode") or (sorted(went_modes)[0] if went_modes else None)
-    if missing and went:
+    if missing and went and new_envelope_refused is None:
         # Sending the rest of one agreement's copies keeps to what the first ones were: never test and live copies
-        # of one agreement, and never a different text from the one the other guardians were sent.
+        # of one agreement, and never a different text from the one the other guardians were sent. (With new copies
+        # refused, nothing new is sent: a copy found is recorded with what its own attempt sent.)
         if (went_modes | ({agreement_mode} if agreement_mode else set())) - {send_mode}:
             raise envelopes.SendRefused(409, "send_mode_changed",
                                         "This agreement's copies were sent in another mode (test or live), so the "
@@ -186,7 +214,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             continue
         try:
             await envelopes.send(db, collection=collection, doc=child, title=title, text_row=text_row, signers=signers,
-                                 send_mode=send_mode, extra_update={}, env=env)
+                                 send_mode=send_mode, extra_update={}, env=env, new_envelope_refused=new_envelope_refused)
             sent.append(gid)
             new.append(gid)
         except envelopes.SendRefused as refusal:
@@ -198,7 +226,9 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     # the request's record is behind (an earlier send went but stopped before recording it): then it is caught up.
     recorded = {str(g) for g in (parent.get(FANOUT_FIELD) or {}).get("sent_user_ids") or []}
     behind = [g for g in sent if str(g) not in recorded]
-    sent_nothing_new = bool(parent.get(FANOUT_FIELD) and refused and not new and not raced and not behind)
+    # With new copies refused (FF-30-R001 PR A), a retry that found and recorded nothing is the same: nothing changes.
+    sent_nothing_new = bool(parent.get(FANOUT_FIELD) and (refused or new_envelope_refused is not None)
+                            and not new and not raced and not behind)
     # The first send's mode is the agreement's: a later send never changes it (copies of one agreement stay test or
     # live), even one that found nothing missing.
     mode = agreement_mode or send_mode
@@ -206,21 +236,41 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         await db[collection].update_one(
             {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False}},
             {"$set": {f"{FANOUT_FIELD}.guardian_user_ids": guardians,
-                      f"{FANOUT_FIELD}.mode": mode, f"{FANOUT_FIELD}.updated_at": now,
-                      "status": "sent", "local_status": "sent", "provider_status": "sent", "updated_at": now,
+                      f"{FANOUT_FIELD}.mode": mode, f"{FANOUT_FIELD}.updated_at": now, "updated_at": now,
                       **extra_update},
              # Added to, never replaced: a concurrent send that saw a copy still being sent must not undo it.
-             "$addToSet": {f"{FANOUT_FIELD}.sent_user_ids": {"$each": sent}}})
-        await _notify(db, user_ids=sent, parent=parent, event="guardian_copies_sent",
+             "$addToSet": {f"{FANOUT_FIELD}.sent_user_ids": {"$each": sent + went_ended}}})
+        # Sent, unless a guardian signed meanwhile: with signed copies on, a request reads completed before its
+        # consent counts, and a send still going out must not set it back (CodeRabbit on #1690). Off, a request is
+        # completed only with its consent, which the filter above already excludes.
+        await db[collection].update_one(
+            {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False},
+             "local_status": {"$ne": "completed"}},
+            {"$set": {"status": "sent", "local_status": "sent", "provider_status": "sent"}})
+        # A copy found has the status DocuSign reports for it, which may already be signed or ended, and no webhook for
+        # it will come again (it had no envelope id when one came). Its guardian isn't told it was sent to sign, and the
+        # request is settled from it below.
+        found_ended = []
+        if new_envelope_refused is not None:
+            for gid in new:
+                found = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
+                                                      {"_id": 0})
+                if (found or {}).get("local_status") in TERMINAL:
+                    found_ended.append(found)
+        ended_ids = {str(found.get("guardian_user_id")) for found in found_ended}
+        await _notify(db, user_ids=[g for g in sent if str(g) not in ended_ids], parent=parent, event="guardian_copies_sent",
                       title=f"{title}: sent to each guardian",
                       summary="Each of the child's guardians has been sent this agreement to sign. "
                               "The first signature completes it and the other copies are cancelled.")
+        for found in found_ended:
+            await settle(db, collection=collection, child=found, env=env)
         # A guardian may have signed while later copies were still being sent:
         # settle again so a copy sent after the first signature is voided.
         current = await db[collection].find_one({"id": parent["id"], "barn_id": parent["barn_id"]}, {"_id": 0, CONSENT_FIELD: 1})
         if (current or {}).get(CONSENT_FIELD):
             any_copy = await db[collection].find_one({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"]}, {"_id": 0})
             await settle(db, collection=collection, child=any_copy, env=env)
+        sent = sent + went_ended
     return {"sent": sent, "new": new, "raced": raced, "sent_nothing_new": sent_nothing_new, "mode": mode,
             "refused": refused, "errors": errors}
 
@@ -278,6 +328,12 @@ async def _still_verified(db, parent: Dict[str, Any], guardian_user_id: Optional
         policy_version=parent.get("guardian_guard_policy_version") or f"{parent.get('document_type')}-v1",
         require_guardian_participant=True, action="document_request.guardian_copy_completed")
     return gate["decision"] == DECISION_ALLOW and guardian_user_id in [str(q) for q in gate.get("qualifying_guardian_user_ids") or []]
+
+
+async def still_verified(db, parent: Dict[str, Any], guardian_user_id: Optional[str]) -> bool:
+    """The same guard, by a public name, for whoever must know at read time whether a guardian still qualifies
+    (FF-30-R006 F1c: opening a minor's stored signed copy)."""
+    return await _still_verified(db, parent, guardian_user_id)
 
 
 async def _void(db, collection: str, row: Dict[str, Any], env: Mapping[str, str]) -> None:
@@ -339,15 +395,38 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
     rows = await db[collection].find({PARENT_FIELD: parent_id, "barn_id": barn_id}, {"_id": 0}).to_list(50)
     not_counted = {r["id"] for r in rows if r.get("local_status") == "completed"
                    and not await _still_verified(db, parent, r.get("guardian_user_id"))}
-    completed = sorted((r for r in rows if r.get("local_status") == "completed" and r["id"] not in not_counted),
-                       key=_completion_key)
+    # FF-30-R006 F1b (lead FQ-1): with the signed-copies switch on, a copy counts only once its own signed copy is
+    # verified. One that cannot be verified never counts, and it isn't its guardian's doing, so they aren't told.
+    from core import docusign_signed_copies as copies
+    gated = copies.enabled(env)
+    unverifiable = {r["id"] for r in rows if gated and r.get("local_status") == "completed" and r["id"] not in not_counted
+                    and (r.get(copies.FIELD) or {}).get("state") in (copies.FAILED, copies.MISMATCH)}
+    completed = sorted((r for r in rows if r.get("local_status") == "completed" and r["id"] not in not_counted
+                        and r["id"] not in unverifiable), key=_completion_key)
+    awaiting = bool(gated and completed)
+    if gated:
+        # The first in completion order counts once verified; while it is still being checked none counts yet, so
+        # the consent never moves to a later copy and back.
+        completed = completed[:1] if completed and (completed[0].get(copies.FIELD) or {}).get("state") == copies.VERIFIED \
+            else []
+        awaiting = awaiting and not completed
+        if (awaiting or unverifiable) and parent.get("local_status") != "completed":
+            # Lead FQ-1 (22 Nov 2026): "the status still reads completed at once". A guardian signed; only the consent
+            # (and the lease it starts) waits for a verified copy.
+            await db[collection].update_one(
+                {"id": parent_id, "barn_id": barn_id, "local_status": {"$ne": "completed"}},
+                {"$set": {"status": "completed", "local_status": "completed", "provider_status": "completed",
+                          # As an adult's completed request reads until its copy is verified, so paperwork review
+                          # shows the uncertainty (review at 60bcb20d); the counted consent replaces it.
+                          "provider_completion_evidence": "callback_only", "updated_at": _now()}})
     if completed:
         first = completed[0]
         key = _completion_key(first)
         consent = {"guardian_user_id": first.get("guardian_user_id"), "row_id": first["id"],
                    "completed_at": first.get("provider_event_at") or first.get("provider_status_changed_at"), "order_key": key, "recorded_at": _now()}
         update = {CONSENT_FIELD: consent, "status": "completed", "local_status": "completed", "provider_status": "completed",
-                  "provider_completion_evidence": "callback_only", "updated_at": consent["recorded_at"]}
+                  "provider_completion_evidence": copies.EVIDENCE if gated else "callback_only",
+                  "updated_at": consent["recorded_at"]}
         if first.get(receipts.ENVELOPE_FIELD):
             update[receipts.ENVELOPE_FIELD] = first[receipts.ENVELOPE_FIELD]
         # Only ever towards an earlier completion: concurrent settles agree.
@@ -357,9 +436,18 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
             {"$set": update})
         parent = await db[collection].find_one({"id": parent_id, "barn_id": barn_id}, {"_id": 0}) or {}
     winner = (parent.get(CONSENT_FIELD) or {}).get("row_id")
+    counted = next((r for r in rows if r["id"] == winner), None)
+    if gated and counted and (counted.get(copies.FIELD) or {}).get("state") == copies.VERIFIED \
+            and parent.get("provider_completion_evidence") != copies.EVIDENCE:
+        # The counted copy is verified, whenever it counted (before the switch went on, or while an earlier copy is
+        # still being checked): the consent stays as it is and now rests on a verified copy (CodeRabbit on #1690).
+        await db[collection].update_one(
+            {"id": parent_id, "barn_id": barn_id, f"{CONSENT_FIELD}.row_id": winner,
+             "provider_completion_evidence": {"$ne": copies.EVIDENCE}},
+            {"$set": {"provider_completion_evidence": copies.EVIDENCE}})
     for row in rows:
-        role = COUNTED if row["id"] == winner else NOT_COUNTED if row["id"] in not_counted else \
-            SUPERSEDED if row.get("local_status") == "completed" else \
+        role = COUNTED if row["id"] == winner else NOT_COUNTED if row["id"] in not_counted | unverifiable else \
+            (SUPERSEDED if winner or not gated else OPEN) if row.get("local_status") == "completed" else \
             VOIDED if row.get("local_status") in TERMINAL else OPEN
         fields = {ROLE_FIELD: role} if row.get(ROLE_FIELD) != role else {}
         if row.get("local_status") in TERMINAL and (row.get(VOID_FIELD) or {}).get("state") not in (None, *FINAL_VOID_STATES):
@@ -374,11 +462,15 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
                       summary="You signed this agreement, but you are not currently a verified guardian for the child, "
                               "so the barn cannot count your signature. The barn has been told.")
     if not winner:
-        if rows and all(r.get("local_status") in TERMINAL for r in rows):
+        # A copy whose signed copy is still being checked may yet count: nothing is concluded while one is.
+        if rows and all(r.get("local_status") in TERMINAL for r in rows) and not awaiting:
             if not_counted:
                 # A guardian signed, but not as a current verified guardian: staff decide.
                 update = {"provider_attention": True, "guardian_attention": "signed_without_current_guardian_link",
                           "updated_at": _now()}
+            elif unverifiable:
+                # Signed, but no signed copy could be verified: staff, never the guardian's own page (F1b).
+                update = {"guardian_attention": "signed_copy_not_verified", "updated_at": _now()}
             else:
                 statuses = {r.get("local_status") for r in rows}
                 outcome = "declined" if "declined" in statuses else "expired" if "expired" in statuses else "voided"

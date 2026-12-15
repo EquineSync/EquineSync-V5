@@ -21,16 +21,27 @@ linked), ``owner_inactive`` (the only accounts reached aren't active), ``no_deci
 the barn to decide) or ``delivery_failed`` (the notice wasn't written). A request that wasn't notified still stands,
 and its requester may try again, which reuses the saved request (``notify_decider``).
 
+FF-06-R007: the decision's own notice to the person who asked is kept the same way, apart from the decision
+(``outcome_notice``: ``sending`` from the decision's own write until it is told, then ``notified``, or ``not_notified``
+with ``delivery_failed`` or ``requester_unreachable``). A failure never undoes the decision; whoever decided, or decides
+for the horse now, may try again, which reuses it (``tell_the_requester``, ``may_retry_outcome_notice``,
+``outcome_notice_retryable``). A request keeps the operation id it was sent with
+(``operation_id``: sent again, it is the saved request) and the profile version it was asked against
+(``base_profile_version``), checked in the transaction that saves it (``create``, ``bump_serial``).
+
 Behind ``HLC_FEATURES=identity_authority``.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import uuid
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from core import barn_scope, horse_identity_authority as authority
 
@@ -41,6 +52,10 @@ NO_GUARDIAN, OWNER_INACTIVE, NO_DECIDER = "no_guardian", "owner_inactive", "no_d
 ENDED_ACCOUNTS = frozenset({"deleted", "disabled", "suspended", "closed", "inactive"})
 log = logging.getLogger(__name__)
 PENDING, ACCEPTED, DECLINED, WITHDRAWN, STALE = "pending", "accepted", "declined", "withdrawn", "stale"
+DECIDED = frozenset({ACCEPTED, DECLINED, STALE})   # the outcomes the person who asked is told of
+REQUESTER_UNREACHABLE = "requester_unreachable"   # the decision's notice found nobody to give it to
+SENDING = "sending"   # the decision is saved and its notice is being sent; left so, the send never kept its state
+NEVER_KEPT = "never_kept"   # a waiting request whose first send never kept whether the owner was told
 LIST_LIMIT = 100
 RECEIPT_LIMIT = 200
 MY_REQUESTS = "/my-requests"
@@ -52,27 +67,203 @@ def _value_of(horse: Dict[str, Any], field: str) -> Any:
     return authority.stated_birth(horse) if field == "date_of_birth" else authority.as_stored(horse.get(field))
 
 
+def _asked(horse_id: str, updates: Dict[str, Any], reason: Any) -> str:
+    """What a request was sent with, so the same operation id sent again is recognised as the same request."""
+    body = json.dumps({"horse_id": horse_id, "updates": updates, "reason": reason}, sort_keys=True, default=str)
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
+async def _replayed(db, user: Dict[str, Any], horse: Dict[str, Any], operation_id: str,
+                    asked: str, session=None) -> Optional[Dict[str, Any]]:
+    """FF-06-R007: a request sent again with its operation id (a retry after a lost answer) is the saved request, as it
+    stands now. The same id with a different body, or for the horse at another barn than the one it was asked at, is
+    refused, never read as the first: the whole saved request is shown only where it was asked (as ``mine`` does).
+    Outside a transaction it reads with majority concern, so a save a failover could still roll back is never answered
+    as saved; inside one, at the transaction's own snapshot."""
+    from pymongo.read_concern import ReadConcern
+    saved = db[COLLECTION] if session is not None else db[COLLECTION].with_options(read_concern=ReadConcern("majority"))
+    prior = await saved.find_one({"requester_user_id": user.get("id"), "operation_id": operation_id}, {"_id": 0},
+                                 session=session)
+    if not prior:
+        return None
+    if prior.get("asked_sha256") != asked or prior.get("horse_id") != horse.get("id") \
+            or prior.get("barn_id") != horse.get("barn_id"):
+        raise HTTPException(409, {"code": "operation_id_reused",
+                                  "message": "This was already sent as a different request, or for this horse at another "
+                                             "barn. Reload the horse and ask again."})
+    return {**prior, "replayed": True}
+
+
+REPLAY_TELLS_AFTER = timedelta(seconds=30)   # a first send still telling is not a send that never kept it
+
+
+def _past_the_grace(since: Any, now: str) -> bool:
+    try:
+        made = datetime.fromisoformat(str(since).replace("Z", "+00:00"))
+        at = datetime.fromisoformat(str(now).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return at - made >= REPLAY_TELLS_AFTER
+
+
+def notice_never_kept(row: Dict[str, Any], now: str) -> bool:
+    """A pending request saved long enough ago that its first send should have kept whether anyone was told, and
+    didn't (a restart, a lost write). A resend tells then; within the grace the first send may still be telling."""
+    if row.get("status") != PENDING or (row.get("notification") or {}).get("state"):
+        return False
+    return _past_the_grace(row.get("created_at"), now)
+
+
+def outcome_notice_retryable(row: Dict[str, Any], now: str) -> bool:
+    """The decision's notice to the person who asked wasn't confirmed: it failed or reached nobody, or it was still
+    being sent long enough ago that the send stopped before keeping its state (a restart, a lost write). A request
+    decided before notices were kept says nothing either way, so it isn't offered."""
+    notice = row.get("outcome_notice") or {}
+    if notice.get("state") == NOT_NOTIFIED:
+        return True
+    return notice.get("state") == SENDING and _past_the_grace(notice.get("at"), now)
+
+
+def sending_outcome(now: str) -> Dict[str, Any]:
+    """Written with the decision itself, so a decision whose notice never kept its state still says so."""
+    return {"state": SENDING, "at": now}
+
+
+def profile_version(horse: Optional[Dict[str, Any]]) -> int:
+    from core.horse_profile_writes import VERSION_FIELD
+    try:   # a version written by older code as something other than a number counts from zero
+        return int((horse or {}).get(VERSION_FIELD) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _horse_changed() -> HTTPException:
+    return HTTPException(409, {"code": "horse_changed", "message": "This horse changed while you were asking. "
+                                                                   "Reload it and ask again."})
+
+
+async def _ensure_operation_index(db) -> None:
+    await db[COLLECTION].create_index([("requester_user_id", 1), ("operation_id", 1)], unique=True,
+                                      partialFilterExpression={"operation_id": {"$type": "string"}},
+                                      name="uniq_identity_request_operation")
+
+
+SERIALS = "horse_identity_serials"   # one per horse: an identity change and a request save each bump it, in their transactions
+
+
+async def ensure_serial(db, horse_id: str) -> None:
+    """Outside any transaction: the horse's serial exists, so the transactions below only update it."""
+    try:
+        await db[SERIALS].update_one({"_id": horse_id}, {"$setOnInsert": {"n": 0}}, upsert=True)
+    except DuplicateKeyError:   # two first writes at once: the other made it
+        pass
+
+
+async def bump_serial(db, horse_id: str, session) -> None:
+    """Inside the transaction that saves a request or changes the horse's identity. Two such transactions on one horse
+    both write this document, so they can't commit past each other: the later one is retried and reads what the other
+    did (an edit sees the request and stales it; a request sees the edit's version and is refused)."""
+    await db[SERIALS].update_one({"_id": horse_id}, {"$inc": {"n": 1}}, session=session)
+
+
 async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Dict[str, Any], reason: Any,
-                 now: str, today: date, source: str = "request") -> Dict[str, Any]:
+                 now: str, today: date, source: str = "request", operation_id: Optional[str] = None,
+                 base_version: Optional[int] = None, current_version: Optional[int] = None) -> Dict[str, Any]:
+    """Saves the request. ``operation_id`` is the sender's operation id; ``base_version`` the horse's profile version it
+    was asked against. A row marked ``replayed`` is one saved earlier, sent again: nothing new is saved or told.
+
+    The version check and the save are one transaction, with the horse's serial bumped in it (``bump_serial``): only a
+    request checked against the horse as it was saved is ever visible, to a replay or anyone else, and an identity
+    change committing at the same time either sees it or makes it be read again and refused."""
+    from pymongo.errors import PyMongoError
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    from core.horse_profile_writes import VERSION_FIELD
+    asked = _asked(horse["id"], updates, reason) if operation_id else None
+    if operation_id:
+        prior = await _replayed(db, user, horse, operation_id, asked)
+        if prior:
+            return prior
+        await _ensure_operation_index(db)
+    if base_version is not None and current_version is not None and base_version != current_version:
+        # Asked against details that have changed since: the request would record values the person never saw.
+        raise _horse_changed()
     note = authority.clean_note(reason)
     if not note:
         raise HTTPException(422, {"code": "identity_reason_required", "message": "Say why the owner should make this change."})
-    wanted, birth = authority.clean_updates(updates, today=today)
-    changes, also = authority.changed(horse, wanted, birth)
-    if not changes:
-        raise HTTPException(422, "Nothing has changed.")
-    fields = sorted(changes)
-    mine = await db[COLLECTION].find_one({"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": PENDING,
-                                          "requester_user_id": user.get("id"), "fields": {"$in": fields}}, {"_id": 0, "id": 1})
-    if mine:
-        raise HTTPException(409, {"code": "identity_request_open", "message": "You already asked about this. Withdraw that "
-                                                                              "request to change it."})
-    row = {"id": f"hir_{uuid.uuid4().hex[:24]}", "barn_id": horse.get("barn_id"), "horse_id": horse["id"], "status": PENDING,
-           "fields": fields, "updates": changes, "also": also, "previous": {f: _value_of(horse, f) for f in fields},
-           "reason": note, "source": source, "requester_user_id": user.get("id"), "requester_name": user.get("full_name"),
-           "requester_role": barn_scope.role_of(user), "horse_name": horse.get("name"), "created_at": now}
-    await db[COLLECTION].insert_one(dict(row))
-    return row
+    # The version the request is checked against: what the person read, else what the caller read the horse at (a
+    # passport upload sends neither), so every save compares with the horse as it is saved.
+    expected = base_version if base_version is not None else current_version if current_version is not None \
+        else profile_version(horse)
+    rid = f"hir_{uuid.uuid4().hex[:24]}"   # before the transaction: a commit whose answer is lost can be read back by it
+
+    async def save(session):
+        # Sent twice at once, the other send may have saved this very request since the check above: it is that
+        # request, whatever has changed on the horse since.
+        if operation_id:
+            prior = await _replayed(db, user, horse, operation_id, asked, session=session)
+            if prior:
+                return prior
+        # The horse as this transaction reads it: a change since the caller read it refuses the request, and so does
+        # a merge (a request on the merged profile could never be decided or withdrawn there).
+        now_at = await db.horses.find_one({"id": horse["id"], "lifecycle_state": {"$ne": "merged"}},
+                                          {"_id": 0, VERSION_FIELD: 1}, session=session)
+        if not now_at or profile_version(now_at) != expected:
+            raise _horse_changed()
+        wanted, birth = authority.clean_updates(updates, today=today)
+        changes, also = authority.changed(horse, wanted, birth)
+        if not changes:
+            raise HTTPException(422, "Nothing has changed.")
+        fields = sorted(changes)
+        mine = await db[COLLECTION].find_one({"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": PENDING,
+                                              "requester_user_id": user.get("id"), "fields": {"$in": fields}},
+                                             {"_id": 0, "id": 1}, session=session)
+        if mine:
+            raise HTTPException(409, {"code": "identity_request_open", "message": "You already asked about this. Withdraw "
+                                                                                  "that request to change it."})
+        row = {"id": rid, "barn_id": horse.get("barn_id"), "horse_id": horse["id"],
+               "status": PENDING, "fields": fields, "updates": changes, "also": also,
+               "previous": {f: _value_of(horse, f) for f in fields}, "reason": note, "source": source,
+               "requester_user_id": user.get("id"), "requester_name": user.get("full_name"),
+               "requester_role": barn_scope.role_of(user), "horse_name": horse.get("name"), "created_at": now,
+               "base_profile_version": expected}
+        if operation_id:
+            row.update(operation_id=operation_id, asked_sha256=asked)
+        await db[COLLECTION].insert_one(dict(row), session=session)
+        await bump_serial(db, horse["id"], session)
+        return row
+
+    try:
+        await ensure_serial(db, horse["id"])   # outside the transaction; failing, nothing was saved
+        async with await db.client.start_session() as session:
+            return await session.with_transaction(save, read_concern=ReadConcern("snapshot"),
+                                                  write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+    except DuplicateKeyError:
+        try:   # the same request, sent twice at once
+            prior = await _replayed(db, user, horse, operation_id, asked) if operation_id else None
+        except PyMongoError:
+            prior = None   # not readable: not known to be saved
+        if prior:
+            return prior
+        # The other send's save isn't yet held by a majority (it may still be rolled back), or couldn't be read: not
+        # known to be saved.
+        raise HTTPException(409, {"code": "identity_request_unknown", "message": "The request may or may not have been "
+                                  "saved. Send it again: it won't be asked twice."}) from None
+    except PyMongoError as exc:
+        if exc.has_error_label("UnknownTransactionCommitResult"):
+            # The driver's own retries ended without knowing whether the commit landed: read the request back. Saved,
+            # it is the saved request, told as any other; not there (or not readable), the person sends it again.
+            try:   # majority: never a write that could still be rolled back
+                saved = await db[COLLECTION].with_options(read_concern=ReadConcern("majority")).find_one({"id": rid},
+                                                                                                          {"_id": 0})
+            except PyMongoError:
+                saved = None
+            if saved:
+                return saved
+            raise HTTPException(409, {"code": "identity_request_unknown", "message": "The request may or may not have been "
+                                      "saved. Send it again: it won't be asked twice."}) from None
+        raise HTTPException(409, {"code": "identity_request_retry",
+                                  "message": "The request was not saved. Try again."}) from None
 
 
 # Stored names that are the date of birth a request asks about (horse_identity_authority.clean_updates).
@@ -108,7 +299,8 @@ async def stale_on_change(db, horse: Dict[str, Any], changed: Iterable[str], *, 
             continue
         closed = await db[COLLECTION].update_one(
             {"id": row["id"], "status": PENDING},
-            {"$set": {"status": STALE, "decided_at": now, "decided_by_user_id": by_user_id, "stale_fields": hit}},
+            {"$set": {"status": STALE, "decided_at": now, "decided_by_user_id": by_user_id, "stale_fields": hit,
+                      "outcome_notice": sending_outcome(now)}},
             session=session)
         if closed.modified_count:
             staled.append({**row, "status": STALE, "stale_fields": hit})
@@ -134,20 +326,28 @@ async def open_fields(db, horse: Dict[str, Any]) -> List[str]:
     return sorted({field for row in rows for field in row.get("fields") or []})
 
 
-def public(row: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: row.get(k) for k in ("id", "status", "fields", "updates", "previous", "reason", "requester_user_id",
-                                    "requester_name", "requester_role", "created_at", "decided_at", "decision_note",
-                                    "notification", "last_reminded_at")}
+def public(row: Dict[str, Any], now: Optional[str] = None) -> Dict[str, Any]:
+    out = {k: row.get(k) for k in ("id", "status", "fields", "updates", "previous", "reason", "requester_user_id",
+                                   "requester_name", "requester_role", "created_at", "decided_at", "decision_note",
+                                   "notification", "last_reminded_at", "outcome_notice", "operation_id",
+                                   "base_profile_version")}
+    # FF-06-R007: a waiting request whose first send never kept whether the owner was told (a commit whose answer was
+    # lost, a restart) reads as not told once that send has had time, so its requester is offered the retry.
+    if notice_never_kept(row, now or datetime.now(timezone.utc).isoformat()):
+        out["notification"] = {"state": NOT_NOTIFIED, "reason": NEVER_KEPT}
+    return out
 
 
-async def history_for(db, horse: Dict[str, Any], *, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
+async def history_for(db, horse: Dict[str, Any], *, user_id: Optional[str] = None,
+                      stored: bool = False) -> List[Dict[str, Any]]:
     """The horse's decided requests, newest first: accepted, declined, withdrawn or stale. ``user_id`` keeps to one
-    requester's own, for someone who sees only what they asked."""
+    requester's own, for someone who sees only what they asked. ``stored`` returns the rows as kept, for a check that
+    reads more than the public view (who decided), before the caller makes them public."""
     query = {"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": {"$ne": PENDING}}
     if user_id:
         query["requester_user_id"] = user_id
     rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(LIST_LIMIT)
-    return [public(row) for row in rows]
+    return rows if stored else [public(row) for row in rows]
 
 
 LIMITED = ("id", "status", "fields", "updates", "reason", "created_at", "decided_at", "horse_name", "notification",
@@ -275,11 +475,12 @@ def _reference(row: Dict[str, Any]) -> str:
 
 async def notify_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> Dict[str, Any]:
     """Tell whoever decides, and keep on the request whether they were told. A failure leaves the request standing and
-    says why; trying again tells only who wasn't told (each notice is written once per person)."""
-    current = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0, "status": 1, "notification": 1})
-    if current and current.get("status") != PENDING:   # decided meanwhile: nothing left to tell anyone about
-        return current.get("notification") or {}
+    says why; trying again tells only who wasn't told (each notice is written once per person). The request is saved
+    before this runs, so nothing here, the first read included, turns into an error answer."""
     try:
+        current = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0, "status": 1, "notification": 1})
+        if current and current.get("status") != PENDING:   # decided meanwhile: nothing left to tell anyone about
+            return current.get("notification") or {}
         told = await tell_the_decider(db, row, horse, now=now)
         state = {"state": NOTIFIED, "at": now} if await _any_active(db, told) else \
             {"state": NOT_NOTIFIED, "reason": await _why_not(db, row, horse, told), "at": now}
@@ -290,9 +491,15 @@ async def notify_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now:
     except Exception:  # noqa: BLE001 - the request is saved; the person is told it wasn't sent
         log.exception("horse identity request notice failed")
         state = {"state": NOT_NOTIFIED, "reason": DELIVERY_FAILED, "at": now}
+    keep = {"id": row["id"], "status": PENDING}
+    if state["state"] != NOTIFIED:   # an owner told stays told: a slower send that failed never says otherwise
+        keep["notification.state"] = {"$ne": NOTIFIED}
     try:
-        await db[COLLECTION].update_one({"id": row["id"], "status": PENDING},
-                                        {"$set": {"notification": state}, "$inc": {"notify_attempts": 1}})
+        written = await db[COLLECTION].update_one(keep, {"$set": {"notification": state}, "$inc": {"notify_attempts": 1}})
+        if state["state"] != NOTIFIED and not getattr(written, "matched_count", 1):
+            kept = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0, "notification": 1})
+            if ((kept or {}).get("notification") or {}).get("state") == NOTIFIED:
+                return kept["notification"]
     except Exception:  # noqa: BLE001 - the answer still says what happened; the next read shows the last state kept
         log.exception("horse identity request notice state not kept")
     return state
@@ -449,11 +656,48 @@ async def tell_the_decider_it_was_withdrawn(db, row: Dict[str, Any], horse: Dict
                 minor_text=(f"A change to {horse.get('name') or 'your horse'} was withdrawn", "Nothing changes."))
 
 
-async def tell_the_requester(db, row: Dict[str, Any], horse: Dict[str, Any], *, outcome: str, now: str) -> None:
-    await _tell(db, barn_id=row["barn_id"], user_ids=[row.get("requester_user_id")], exclude=[], key=f"identity_request:{row['id']}:{outcome}",
-                event=f"horse_identity.{outcome}", title=f"Your change to {horse.get('name') or 'a horse'} was {OUTCOMES[outcome]}",
-                summary=f"The change to {_named(row)} was {OUTCOMES[outcome]}.{_reference(row)}", horse_id=horse["id"], now=now,
-                link=f"{MY_REQUESTS}?request={row['id']}")   # founder 14b: the notice opens the durable receipt
+async def tell_the_requester(db, row: Dict[str, Any], horse: Dict[str, Any], *, outcome: str, now: str) -> Dict[str, Any]:
+    """FF-06-R007: the decision's own notice to the person who asked. Whether it reached them is kept on the request
+    (``outcome_notice``), apart from the decision: a failure never undoes or hides the decision, and whoever decided
+    may try again, which reuses it (``may_retry_outcome_notice``). The notice is written once per person and outcome."""
+    try:
+        told = await _tell(db, barn_id=row["barn_id"], user_ids=[row.get("requester_user_id")], exclude=[],
+                           key=f"identity_request:{row['id']}:{outcome}", event=f"horse_identity.{outcome}",
+                           title=f"Your change to {horse.get('name') or 'a horse'} was {OUTCOMES[outcome]}",
+                           summary=f"The change to {_named(row)} was {OUTCOMES[outcome]}.{_reference(row)}",
+                           horse_id=horse["id"], now=now,
+                           link=f"{MY_REQUESTS}?request={row['id']}")   # founder 14b: the notice opens the durable receipt
+        # Told means an active account was reached, as for the decider (a disabled or deleted inbox reads nothing).
+        state = {"state": NOTIFIED, "at": now} if await _any_active(db, told) else \
+            {"state": NOT_NOTIFIED, "reason": REQUESTER_UNREACHABLE, "at": now}
+    except Exception:  # noqa: BLE001 - the decision stands; the request says its notice wasn't written
+        log.exception("horse identity outcome notice failed")
+        state = {"state": NOT_NOTIFIED, "reason": DELIVERY_FAILED, "at": now}
+    state["outcome"] = outcome
+    keep = {"id": row["id"]}
+    if state["state"] != NOTIFIED:   # a person told stays told: a slower send that failed never says otherwise
+        keep["outcome_notice.state"] = {"$ne": NOTIFIED}
+    try:
+        written = await db[COLLECTION].update_one(keep, {"$set": {"outcome_notice": state},
+                                                         "$inc": {"outcome_notice_attempts": 1}})
+        if not written.matched_count and state["state"] != NOTIFIED:
+            told = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0, "outcome_notice": 1})
+            return (told or {}).get("outcome_notice") or state
+    except Exception:  # noqa: BLE001 - the answer still says what happened
+        log.exception("horse identity outcome notice state not kept")
+    return state
+
+
+async def may_retry_outcome_notice(db, user: Dict[str, Any], horse: Dict[str, Any], row: Dict[str, Any],
+                                   acting: Optional[str]) -> bool:
+    """Who may try the decision's notice again: whoever decided it, or anyone who decides for this horse now (the owner
+    side, management while no owner is on file, the profile's manager while the owner can't be reached). Never the
+    person who asked, and only once it is decided."""
+    if row.get("status") not in DECIDED or row.get("requester_user_id") == user.get("id"):
+        return False
+    if acting or row.get("decided_by_user_id") == user.get("id"):
+        return True
+    return await decides_for_unreachable_owner(db, user, horse, row)
 
 
 def _named(row: Dict[str, Any]) -> str:

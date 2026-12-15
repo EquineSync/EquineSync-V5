@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 let mockActor;
 let mockQueueListener;
@@ -106,7 +106,11 @@ test("only a refreshed server completion produces the completed count", async ()
 });
 test("a failed plan read is an error rather than an empty turnout plan", async () => {
   api.get.mockRejectedValue(new Error("Offline")); render(view());
-  expect(await screen.findByRole("alert")).toHaveTextContent("Turnout plan could not be refreshed");
+  const planAlert = (await screen.findByText(/Turnout plan could not be refreshed/)).closest('[role="alert"]');
+  const reviewAlert = (await screen.findByText("Held instructions could not be checked.")).closest('[role="alert"]');
+  expect(planAlert).not.toBe(reviewAlert);
+  expect(within(planAlert).getByRole("button", { name: "Try again" })).toBeEnabled();
+  expect(within(reviewAlert).getByRole("button", { name: "Try again" })).toBeEnabled();
   expect(screen.queryByText("No turnout moves scheduled for today.")).not.toBeInTheDocument();
 });
 test("context changes lock old rows and ignore a late previous-context response", async () => {

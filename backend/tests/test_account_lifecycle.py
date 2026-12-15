@@ -141,11 +141,13 @@ class _FakeDB:
         self.refresh_tokens = _Collection([])
         self.subscriptions = _Collection([])
         self.barns = _Collection([])   # the personal workspace's Stripe customer (routes/account.py reads it)
+        self.barn = _Collection([])    # the older barn record: a deletion blanks the person's address in both
         self.store_billing_events = _Collection([])
         self.account_memberships = _Collection([])
         self.owner_tack_items = _Collection([])
         self.recurring_orders = _Collection([])
         self.report_settings = _Collection([])   # FF-37-R002: exported and deleted with the account
+        self.provider_credentials = _Collection([])   # board #1708: a provider's licence checks are exported
         self.safeguarding_reports = _Collection([])   # C48: the export hides a case's rows from its parties
         self.legal_holds = _Collection([])   # 21f: every deletion reads the active holds first
 
@@ -504,7 +506,7 @@ def test_export_preserves_envelope_records_and_repeated_request_audit(fake_db):
         assert body["cut_off"] == dict.fromkeys(["owners", "riders", "invoices", "student_profiles", "guardian_links",
                                                  "guardian_workflow_consents", "incidents", "horses_owned_reference",
                                                  "audit_log_about_me", "subscription_history", "owner_tack",
-                                                 "recurring_orders", "report_settings"], False)
+                                                 "recurring_orders", "report_settings", "provider_credentials"], False)
         assert body["account"] == user
         assert body["owners"] == [owner]
         assert body["horses_owned_reference"] == [{"id": "horse-1", "name": "Synthetic Horse"}]

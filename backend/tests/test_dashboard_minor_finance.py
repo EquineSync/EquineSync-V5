@@ -1,5 +1,6 @@
 """Provider-free route regression for the dashboard's FD41 financial boundary."""
 import asyncio
+from datetime import date, timedelta
 
 import httpx
 import pytest
@@ -14,6 +15,11 @@ class Cursor:
 
     async def to_list(self, *args, **kwargs):
         return self.rows
+
+    async def __aiter__(self):
+        # The summary reads the lesson starts as a stream (async for), with no row cap.
+        for row in self.rows:
+            yield row
 
 
 class Collection:
@@ -41,6 +47,19 @@ class Collection:
             # Nobody is removed in this fixture.
             return Cursor([])
         assert query["barn_id"] == "barn-a"
+        if self.name == "lessons":
+            # FF-01-R003: the summary reads the lesson starts from two days before the barn's day to three after, by
+            # the written date, and counts those on the day. One lesson: noon, barn time, on the day it asked about.
+            # The window is the one GET /lessons?day= reads (#1749): the same five days as dashed dates and, for ISO's
+            # basic form, as compact dates of text.
+            assert projection == {"_id": 0, "start_time": 1}
+            assert set(query) == {"barn_id", "$or"}
+            dashed, basic = (branch["start_time"] for branch in query["$or"])
+            day = date.fromisoformat(dashed["$gte"]) + timedelta(days=2)
+            first, last = day - timedelta(days=2), day + timedelta(days=3)
+            assert dashed == {"$gte": first.isoformat(), "$lt": last.isoformat()}
+            assert basic == {"$type": "string", "$gte": first.strftime("%Y%m%d"), "$lt": last.strftime("%Y%m%d")}
+            return Cursor([{"start_time": f"{day.isoformat()}T12:00:00"}])
         if self.name == "invoices":
             if "credit_for_invoice_id" in query:
                 assert query["status"] == "credit"

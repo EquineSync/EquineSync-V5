@@ -1,9 +1,10 @@
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import MyProfile from "./MyProfile";
 import Account from "./Account";
+import { activeBarn, api } from "../lib/api";
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
 jest.mock("../components/SessionsCard", () => () => <div data-testid="sessions-card">Sessions</div>);
 jest.mock("../components/MfaCard", () => () => <div data-testid="mfa-card">MFA</div>);
@@ -56,4 +57,26 @@ test.each(["minor_13_to_17", "under_13", "unknown"])("%s cannot see subscription
   show(<Account />, { ...person, role: "horse_owner", minor_status });
   expect(screen.queryByTestId("account-subscription")).not.toBeInTheDocument();
   expect(screen.getByTestId("sessions-card")).toBeInTheDocument();
+});
+
+test("Calendar cleanup follows the selected barn without unmounting the separate Google sign-in control", async () => {
+  const get = jest.spyOn(api, "get").mockImplementation(async (url, config) => {
+    if (url === "/auth/google/link") return {data: {linked: true}};
+    if (url === "/calendar-sync/google/connection") return {data: {available: false,
+      connection: config._expectedBarn === "home" ? {id: "owned", status: "connected"} : null}};
+    return {data: {}};
+  });
+  try {
+    activeBarn.set("home");
+    show(<Account />, {...person, id: "owner", barn_id: "home"});
+    await screen.findByRole("button", {name: "Disconnect Google Calendar"});
+    const signIn = await screen.findByRole("button", {name: "Unlink Google account"});
+    act(() => activeBarn.set("visiting"));
+    await waitFor(() => expect(get).toHaveBeenCalledWith("/calendar-sync/google/connection",
+      expect.objectContaining({_expectedUser: "owner", _expectedBarn: "visiting"})));
+    expect(screen.queryByRole("button", {name: "Disconnect Google Calendar"})).not.toBeInTheDocument();
+    expect(screen.getByRole("button", {name: "Unlink Google account"})).toBe(signIn);
+    act(() => activeBarn.set("home"));
+    await screen.findByRole("button", {name: "Disconnect Google Calendar"});
+  } finally { act(() => activeBarn.clear()); get.mockRestore(); }
 });

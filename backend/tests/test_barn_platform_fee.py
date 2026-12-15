@@ -198,7 +198,10 @@ def test_refund_audit_uses_memory_without_entering_router_capture(monkeypatch, _
 
     monkeypatch.setattr(sys.modules[__name__], "_capture_audit", capture)
     test_test_mode_collection_and_refund_land_in_the_test_bucket_end_to_end(monkeypatch)
-    assert [row["action"] for row in _audit_store.audit_log.rows] == ["invoice.checkout_created", "invoice.refunded"]
+    # the revenue report the end-to-end test reads last is a fail-closed read (G1c): its access row is
+    # acknowledged by the same in-memory store
+    assert [row["action"] for row in _audit_store.audit_log.rows] == [
+        "invoice.checkout_created", "invoice.refunded", "admin.read.access"]
     assert captures == [[]]
     assert audit.record is real_record
 

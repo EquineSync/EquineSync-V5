@@ -21,7 +21,7 @@ export const Field = ({ label, value, onChange, placeholder, type = "text", inpu
 );
 
 /** Shadcn-backed select with the same eyebrow shell. */
-export const Select = ({ label, value, onChange, options, testid }) => (
+export const Select = ({ label, value, onChange, options, testid, contentClassName }) => (
   <label className="block">
     <div className="label-eyebrow mb-1.5">{label}</div>
     <ShadSelect value={value || ""} onValueChange={(v) => onChange(v)}>
@@ -31,7 +31,7 @@ export const Select = ({ label, value, onChange, options, testid }) => (
       >
         <SelectValue placeholder="Choose…" />
       </SelectTrigger>
-      <SelectContent className="bg-equine-card border-equine-graphite/60 text-equine-ivory">
+      <SelectContent className={`bg-equine-card border-equine-graphite/60 text-equine-ivory ${contentClassName || ""}`}>
         {options.map((o) => (
           <SelectItem
             key={o.v}

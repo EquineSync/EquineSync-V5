@@ -4,7 +4,7 @@ import inspect,json
 from copy import deepcopy
 from typing import get_type_hints
 from fastapi import Depends,HTTPException,Request,Response
-from core import audit
+from core import audit, platform_authority
 from core.declared_routes import declared_route,endpoint_parameters
 from core import recovery_admin_editors as recovery
 from core.editor_commands import AUDIT_RECEIPT_FIELDS,register_editor_command,version,identity
@@ -47,6 +47,17 @@ def _specs():
     return specs
 SPECS=_specs()
 
+def command_roles(adapter,action):
+    """The roles a command's own gate checks (FF-42-R001 H2, rule 8): for a command row the switch decides, its row's,
+    which records the canonical handler's roles (F-PM-2); with the switch off, or for any other command, the adapter's.
+
+    It is asked in the command's preflight, the first check only a new command runs, before its claim is written. A
+    request id the actor already used is answered from its stored receipt before preflight, as the receipt read is,
+    with the adapter's roles: a replay runs nothing again."""
+    key='POST /api/editor-commands/'+adapter+'/'+action
+    if key not in platform_authority.ENFORCED:return None
+    return platform_authority.roles(key,sorted(recovery.ADAPTER_ROLES[adapter]))
+
 def install(router,db,get_current_user):
     sources=set()
     for adapter,action,method,path,target_param,fields in SPECS:
@@ -72,7 +83,7 @@ def install(router,db,get_current_user):
         def bind(adapter,action,route,target_param,fields):
             callback=route.endpoint; hints=get_type_hints(callback);model=hints.get('body')
             async def preflight(data,user,context,base):
-                await recovery.authorize(db,user,context)
+                await recovery.authorize(db,user,context,roles=command_roles(adapter,action))
                 expected_record=({'notes':'note','assign':'assignment','status':'status'}[action] if adapter=='admin_support_editor' else action if adapter in {'admin_user_action_editor','admin_facility_status_editor'} else None)
                 if context.get('record_id')!=expected_record:raise HTTPException(422,'This action does not match the administration editor.')
                 _,_,row=await recovery.target(db,context)

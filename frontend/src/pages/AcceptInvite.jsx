@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, tokens, fmtDate } from "../lib/api";
@@ -15,18 +15,36 @@ export default function AcceptInvite() {
   const token = params.get("token");
   const [invite, setInvite] = useState(null);
   const [error, setError] = useState("");
+  // FF-04-R001: a link that was valid once (revoked, accepted, expired) tells the invitee how to go on.
+  const [askAgain, setAskAgain] = useState(false);
   const [fullName, setFullName] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [birthdate, setBirthdate] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const { setSession } = useAuth();
+  // FF-04-R001: each opening of a link on this page is numbered, and ends (before the next is painted) when the link
+  // changes or the page is left, so an answer that comes back for an earlier opening (even of the same link) is that
+  // opening's, and is ignored.
+  const opening = useRef(0);
+  useLayoutEffect(() => {   // each link starts clean, before it is painted
+    setInvite(null); setError(""); setAskAgain(false);
+    setSubmitting(false); setPassword(""); setConfirm(""); setBirthdate("");
+    return () => { opening.current += 1; };
+  }, [token]);
 
   useEffect(() => {
-    if (!token) { setError("Missing invitation token"); return; }
+    // FF-04-R001: a late answer for a link no longer open here is ignored.
+    let current = true;
+    if (!token) { setError("Missing invitation token"); return undefined; }
     api.get(`/invites/verify?token=${encodeURIComponent(token)}`)
-      .then((r) => { setInvite(r.data); setFullName(r.data.full_name || ""); })
-      .catch((e) => setError(e?.response?.data?.detail || "This invitation link is no longer valid."));
+      .then((r) => { if (current) { setInvite(r.data); setFullName(r.data.full_name || ""); } })
+      .catch((e) => {
+        if (!current) return;
+        setAskAgain(e?.response?.status === 410);
+        setError(e?.response?.data?.detail || "This invitation link is no longer valid.");
+      });
+    return () => { current = false; };
   }, [token]);
 
   const isRider = invite?.role === "rider";
@@ -38,10 +56,12 @@ export default function AcceptInvite() {
     if (password.length < 8) return toast.error("Password must be at least 8 characters");
     if (password !== confirm) return toast.error("Passwords don't match");
     setSubmitting(true);
+    const submittedIn = opening.current;
     try {
       // FF-04-R008: a rider invitation records the rider's date of birth.
       const body = { token, password, full_name: fullName, ...(asksBirthdate && birthdate ? { birthdate } : {}) };
       const r = await api.post("/invites/accept", body);
+      if (opening.current !== submittedIn) return;   // FF-04-R001: accepted for an earlier opening; this page moved on
       tokens.set({ token: r.data.token, refresh_token: r.data.refresh_token });
       if (setSession) setSession(r.data.user);
       toast.success("Welcome to the barn");
@@ -51,9 +71,14 @@ export default function AcceptInvite() {
         navigate("/", { replace: true });
       }
     } catch (e) {
+      // FF-04-R001: a link was opened here since this was sent: the answer was that earlier opening's.
+      if (opening.current !== submittedIn) return;
+      // Revoked (or claimed by another attempt) while the form was open: the form gives way to the answer.
+      if (e?.response?.data?.detail?.code === "invitation_no_longer_valid") { setError(e.response.data.detail.message); return; }
+
       const detail = e?.response?.data?.detail;
       toast.error(detail?.message || (typeof detail === "string" ? detail : "") || "Could not accept invitation");
-    } finally { setSubmitting(false); }
+    } finally { if (opening.current === submittedIn) setSubmitting(false); }
   };
 
   return (
@@ -89,6 +114,11 @@ export default function AcceptInvite() {
               <AlertTriangle className="mx-auto text-equine-clay mb-3" />
               <h2 className="font-display text-2xl text-equine-ivory mb-2">Invitation unavailable</h2>
               <p className="text-equine-inkMuted text-[14px]">{error}</p>
+              {askAgain && (
+                <p className="mt-3 text-equine-inkMuted text-[14px]" data-testid="invite-ask-again">
+                  If you've already joined, sign in. If not, ask the person who invited you to send a new invitation.
+                </p>
+              )}
               <button onClick={() => navigate("/login")} className="btn-secondary mt-6">Go to sign in</button>
             </div>
           )}

@@ -302,6 +302,9 @@ ALLOWED = {
     "frontend/src/components/StaffReviewsCard.jsx", "frontend/src/components/StaffReviewsCard.test.jsx",
     "frontend/src/pages/StaffScheduling.jsx", "frontend/src/pages/MyWork.jsx",
     "frontend/src/features/dashboards/TrainerDashboard.jsx",
+    # The three pages' own tests of what the card says when a read fails (FF-01-R006, R006-1c-5).
+    "frontend/src/features/dashboards/TrainerDashboard.readStates.test.jsx",
+    "frontend/src/pages/MyWork.staffReviews.test.jsx", "frontend/src/pages/StaffScheduling.staffReviews.test.jsx",
 }
 
 

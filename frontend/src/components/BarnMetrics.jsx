@@ -9,6 +9,11 @@ const NOT_RECORDED = "Not recorded";
 const SHOWN_AT_FIRST = 8;
 
 const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+// The horses the Capacity card shows anywhere (in, held, or in restricted places): a note about telling horses apart
+// applies only when there is one.
+const horsesShown = (result) => ["occupied", "held", "in_restricted_places"].reduce(
+  (n, name) => n + Object.values(result[name] || {}).reduce((m, cell) => m + (Number(cell && cell.value) || 0), 0), 0);
 const minutes = value => {
   const hours = Math.floor(value / 60), rest = value % 60;
   if (!hours) return `${rest} min`;
@@ -131,9 +136,71 @@ function Setup({ result }) {
   );
 }
 
+// FF-37-R003. Kinds as core/facility_locations.KINDS names them.
+const KIND_LABELS = { barn: "Barns", wing: "Wings", stall: "Stalls", paddock: "Paddocks", pasture: "Pastures", arena: "Arenas",
+  wash_rack: "Wash racks", area: "Other areas" };
+// Rounded down, so a place still free never reads as 100% (each place counts up to its capacity, never more).
+const percent = value => `${Math.floor(value * 100 + 1e-9)}%`;
+// The barn's calendar date for a moment, in the barn's zone (the viewer's own clock may be a day apart).
+const barnDay = (value, zone) => {
+  if (!value || !zone) return fmtDate(value);
+  try {
+    return new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric", year: "numeric" })
+      .format(new Date(value));
+  } catch {
+    return fmtDate(value);
+  }
+};
+
+function Capacity({ result }) {
+  const ids = keyed(result.usable_capacity) ? Object.keys(result.usable_capacity) : [];
+  const label = id => KIND_LABELS[id] || id;
+  ids.sort((a, b) => label(a).localeCompare(label(b)));
+  const missing = id => result.places_without_capacity?.[id]?.value || 0;
+  // A total or rate left out says why: some places have no capacity set, or none of this kind is in use.
+  const usable = id => (result.usable_capacity?.[id]?.value !== null && result.usable_capacity?.[id]?.value !== undefined
+    ? plain(result.usable_capacity[id].value)
+    : missing(id) ? `Unknown: ${count(missing(id), "place has", "places have")} no capacity set` : "No usable places");
+  const rate = id => (result.occupancy_rate?.[id]?.value !== null && result.occupancy_rate?.[id]?.value !== undefined
+    ? percent(result.occupancy_rate[id].value) : missing(id) ? "Not shown: capacity unknown" : "No usable places");
+  const over = ids.reduce((n, id) => n + (result.over_capacity?.[id]?.value || 0), 0);
+  return (
+    <>
+      <p className="text-sm mt-1">
+        Now{result.as_of ? `, as of ${barnDay(result.as_of, result.time_zone)}` : ""}{result.time_zone ? ` (${result.time_zone})` : ""}. Where horses live, not turnout. A hold counts as taken; planned placements don't.
+      </p>
+      {!ids.length && <p className="mt-3">No places are set up yet. Add them on Stalls &amp; Locations.</p>}
+      {ids.length > 0 && <Rows testId="metric-capacity" ids={ids} label={label} result={result} columns={[
+        ["usable_capacity", "Usable capacity", plain, usable],
+        ["occupancy_rate", "Taken", plain, rate],
+        ["occupied", "Horses in", plain],
+        ["held", "Held", plain],
+        ["restricted_capacity", "Restricted or quarantined capacity", plain],
+        ["in_restricted_places", "Horses in or held in restricted or quarantined places", plain],
+      ]} />}
+      <Notes notes={[
+        // The stays' notes never count places: two stays may be on one place.
+        result.unplaced_assignments > 0 && (result.unplaced_assignments === 1
+          ? "1 stay isn't counted: it names a place that isn't set up."
+          : `${result.unplaced_assignments} stays aren't counted: each names a place that isn't set up.`),
+        result.unidentified_assignments > 0 && `${count(result.unidentified_assignments, "stay names", "stays name")} no horse, so ${result.unidentified_assignments === 1 ? "it is" : "each is"} counted as one horse.`,
+        result.assignments_on_unavailable_places > 0 && (result.assignments_on_unavailable_places === 1
+          ? "1 stay isn't counted: it's on a place marked unavailable."
+          : `${result.assignments_on_unavailable_places} stays aren't counted: each is on a place marked unavailable.`),
+        result.unavailable_places > 0 && `${count(result.unavailable_places, "place is", "places are")} unavailable and not counted as capacity.`,
+        // Only the total is known, not how many places hold them, so the words never count places; and a kind's
+        // Taken may itself be "Not shown", so the note doesn't point at it.
+        over > 0 && `${count(over, "horse is", "horses are")} over capacity. A place counts as full, never more.`,
+        result.horse_index_unreadable === true && horsesShown(result) > 0 && "Some horse records can't be read, so a horse may be counted twice.",
+      ]} />
+    </>
+  );
+}
+
 const VIEWS = {
   "trainer.coaching_time": { title: "Trainer coaching time", Body: Coaching },
   "facility.turnout_intervals": { title: "Turnout", Body: Turnout },
+  "facility.capacity_snapshot": { title: "Capacity", Body: Capacity },
   "adoption.barn_setup_progress": { title: "Barn setup progress", Body: Setup },
 };
 

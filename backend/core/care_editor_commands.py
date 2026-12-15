@@ -1,6 +1,7 @@
 """Binding of explicit care editor commands to existing domain handlers."""
 import hashlib
 import json
+from contextlib import contextmanager
 from fastapi import Depends, HTTPException, Response
 from core import recovery_care_editors as recovery
 from core.tenancy import resolve_barn_id
@@ -153,6 +154,16 @@ from pymongo.errors import DuplicateKeyError
 _guard = ContextVar('care_editor_source_guard', default=None)
 
 
+@contextmanager
+def postcommit_assessment_sources():
+    """The guardian command has committed. Its assessment follow-up fences the current source rows."""
+    token = _guard.set(None)
+    try:
+        yield
+    finally:
+        _guard.reset(token)
+
+
 def snapshot_filter(query, before, updates):
     keys = set(before or {}) - {'_id'}
     for operation in ('$set', '$unset', '$inc', '$push', '$pull', '$addToSet'):
@@ -248,7 +259,9 @@ async def _care_exception_preflight(db, user, incident_id, task_id):
     from task_engine import TERMINAL_TASK_STATUSES
     import re
     barn_scope.require_barn_staff(user)
-    incident = await db.incidents.find_one(barn_filter(user, {"id": incident_id}), {"_id": 0, "horse_id": 1, "status": 1})
+    from core.horse_scope import fence_clause  # FD-27, as the route's own read of the incident
+    fence = await fence_clause(db, user, "horse_id")
+    incident = await db.incidents.find_one(barn_filter(user, {"id": incident_id, **fence}), {"_id": 0, "horse_id": 1, "status": 1})
     if not incident:
         raise HTTPException(404, "Incident not found")
     task = await db.tasks.find_one(barn_filter(user, {"id": task_id}), {"_id": 0})

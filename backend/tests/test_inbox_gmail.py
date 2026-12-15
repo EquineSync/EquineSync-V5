@@ -93,7 +93,7 @@ class FakeGoogle:
         if path == "/messages":
             if self.network_down:
                 raise httpx.ConnectError("down", request=request)
-            self.queries.append(request.url.params["q"])
+            self.queries.append(request.url.params.get("q"))
             return httpx.Response(200, json={"messages": [{"id": m} for m in self.messages]})
         if path.startswith("/messages/") and "/attachments/" in path:
             return httpx.Response(200, json={"data": _b64(PDF), "size": len(PDF)})
@@ -110,6 +110,9 @@ class FakeStorage:
     def configured(self):
         return True
 
+    def presigned_put(self, *, key, mime_type):
+        return "https://storage.invalid/" + key
+
     def put_bytes(self, *, key, data, mime_type):
         if self.fail:
             raise RuntimeError("storage refused " + data[:8].decode("latin-1"))
@@ -117,6 +120,14 @@ class FakeStorage:
 
     def delete_key(self, *, key):
         self.deleted.append(key)
+
+    def read_bytes(self, *, key, mime_type, max_bytes=None):   # FF-40-R002: the importer opening what was stored
+        data = next(stored for k, stored, _ in reversed(self.puts) if k == key)
+
+        class Stored:
+            bytes_value = data
+        Stored.mime_type = mime_type
+        return Stored()
 
 
 USERS = {
@@ -126,7 +137,7 @@ USERS = {
 }
 
 
-def _run(callback, monkeypatch, *, env=ENV):
+def _run(callback, monkeypatch, *, env=ENV, include_ai=False):
     url = os.getenv("HLC_TEST_MONGO_URL") or os.getenv("PAYER_TEST_MONGO_URL")
     if not url:
         pytest.skip("Set HLC_TEST_MONGO_URL to an isolated loopback Mongo")
@@ -160,6 +171,11 @@ def _run(callback, monkeypatch, *, env=ENV):
 
         app = FastAPI()
         app.include_router(routes.build_router(db=db, get_current_user=current, storage_client=storage), prefix="/api")
+        if include_ai:
+            from routes.ai_assistant import build_router as ai_router
+            from test_ai_draft_pipeline import FakeExtractor
+            app.include_router(ai_router(db=db, get_current_user=current, extractor=FakeExtractor(),
+                                         storage_client=storage, audit_record=AsyncMock()), prefix="/api")
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
                 def as_user(uid):
@@ -263,8 +279,10 @@ def test_search_builds_a_structured_query_and_returns_no_bodies(monkeypatch):
         await _connect(as_user)
         bad = await as_user("mgr").post("/api/inbox/gmail/search", json={"senders": ["x@y.example OR in:anywhere"]})
         assert bad.status_code == 422
-        none = await as_user("mgr").post("/api/inbox/gmail/search", json={})
-        assert none.status_code == 422
+        invalid = await as_user("mgr").post("/api/inbox/gmail/search", json={"subject_contains": "!!!"})
+        assert invalid.status_code == 422 and not google.queries
+        unknown = await as_user("mgr").post("/api/inbox/gmail/search", json={"q": "from:billing@hayco.example"})
+        assert unknown.status_code == 422 and not google.queries
         resp = await as_user("mgr").post("/api/inbox/gmail/search", json={
             "senders": ["Billing@HayCo.example", "@feedstore.example"], "after": "2026-10-01",
             "has_attachment": True, "subject_contains": 'invoice") OR (label:all'})
@@ -277,6 +295,66 @@ def test_search_builds_a_structured_query_and_returns_no_bodies(monkeypatch):
         parts = {p["part_id"]: p for p in body["messages"][0]["parts"]}
         assert parts["0"]["kind"] == "body" and parts["1"]["importable"] and not parts["2"]["importable"]
         assert BODY_TEXT.decode() not in resp.text and "rt-1" not in resp.text and "at-2" not in resp.text
+    _run(check, monkeypatch)
+
+
+def test_explicit_unfiltered_search_is_bounded_private_and_one_time(monkeypatch):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        google.messages = [f"m{i}" for i in range(inbox.MAX_RESULTS + 2)]
+        path = "/api/inbox/gmail/search"
+        assert not google.queries
+        response = await as_user("mgr").post(path, json={})
+        assert response.status_code == 200, response.text
+        assert google.queries == [None] and len(google.message_params) == inbox.MAX_RESULTS
+        assert len(response.json()["messages"]) == response.json()["limit"] == inbox.MAX_RESULTS
+        assert all(params["fields"] == inbox._STRUCTURE for params in google.message_params)
+        assert BODY_TEXT.decode() not in response.text
+        assert (await as_user("other").post(path, json={})).status_code == 404
+        assert google.queries == [None]
+        assert (await as_user("mgr").put("/api/inbox/gmail/recurrence", json={"enabled": True})).status_code == 422
+        assert not (await db[inbox.CONNECTIONS].find_one({"user_id": "mgr"}))["recurrence"]["enabled"]
+        for collection in (inbox.IMPORTS, inbox.CANDIDATES, inbox.SOURCES):
+            assert await db[collection].count_documents({}) == 0
+        assert (await as_user("mgr").delete("/api/inbox/gmail/connection")).status_code == 200
+        assert (await as_user("mgr").post(path, json={})).status_code == 404
+        assert google.queries == [None]
+    _run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("withdrawal", ["account", "barn", "scope", "provider"])
+def test_unfiltered_search_requires_current_authority_before_listing(monkeypatch, withdrawal):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        if withdrawal == "account":
+            await db.users.update_one({"id": "mgr"}, {"$set": {"disabled": True}})
+        elif withdrawal == "barn":
+            monkeypatch.setitem(USERS, "mgr", {**USERS["mgr"], "barn_id": "unrelated-barn"})
+        elif withdrawal == "scope":
+            await db[inbox.CONNECTIONS].update_one({"user_id": "mgr"}, {"$set": {"scope": ""}})
+        else:
+            google.refresh_ok = False
+        response = await as_user("mgr").post("/api/inbox/gmail/search", json={})
+        assert response.status_code == (403 if withdrawal in {"account", "barn"} else 409), response.text
+        assert "messages" not in response.json() and google.queries == [] and google.message_params == []
+    _run(check, monkeypatch)
+
+
+@pytest.mark.parametrize("at", ["after_listing", "after_last_structure"])
+def test_unfiltered_search_withholds_results_after_consent_is_revoked(monkeypatch, at):
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        google.messages = ["m1"]
+        provider = inbox._gmail
+        async def read_then_revoke(token, path, params=None):
+            data = await provider(token, path, params)
+            if path == ("/messages" if at == "after_listing" else "/messages/m1"):
+                await inbox.revoke_for_user(db, "mgr")
+            return data
+        monkeypatch.setattr(inbox, "_gmail", read_then_revoke)
+        response = await as_user("mgr").post("/api/inbox/gmail/search", json={})
+        assert response.status_code == 409 and "messages" not in response.json()
+        assert google.queries == [None] and len(google.message_params) == (0 if at == "after_listing" else 1)
     _run(check, monkeypatch)
 
 
@@ -310,6 +388,39 @@ def test_import_creates_one_private_source_and_dedupes(monkeypatch):
         assert zipped.status_code == 422
         assert await db[inbox.IMPORTS].count_documents({"part_id": "2"}) == 0
     _run(check, monkeypatch)
+
+
+def test_the_importer_opens_the_imported_pdf_before_any_draft(monkeypatch):
+    """FF-40-R002 end to end on Mongo: the import's own source row and stored copy, opened by the importer only
+    (the five access cases are in test_inbox_gmail_original_pdf)."""
+    async def check(as_user, db, google, storage):
+        await _connect(as_user)
+        req = {"request_id": "imp-0001", "message_id": "m1", "part_id": "1", "source_type": "invoice"}
+        src = (await as_user("mgr").post("/api/inbox/gmail/import", json=req)).json()["source"]
+        url = f"/api/inbox/gmail/imports/{src['id']}/original"
+        rows_before = {name: await db[name].count_documents({}) for name in await db.list_collection_names()}
+        opened = await as_user("mgr").get(url)
+        assert opened.status_code == 200, opened.text
+        assert opened.content == PDF and opened.headers.get("content-type", "") == "application/pdf"
+        assert "no-store" in opened.headers.get("cache-control", "")
+        refused = await as_user("other").get(url)   # another manager in the same barn
+        assert refused.status_code == 404 and PDF not in refused.content
+        assert refused.json()["detail"]["code"] == "inbox_gmail_original_unavailable"
+        text = await as_user("mgr").post("/api/inbox/gmail/import", json={**req, "request_id": "imp-0002", "part_id": "0"})
+        body_url = f"/api/inbox/gmail/imports/{text.json()['source']['id']}/original"
+        assert (await as_user("mgr").get(body_url)).status_code == 404   # a text body is not a PDF to open
+        rows_after = {name: await db[name].count_documents({}) for name in await db.list_collection_names()}
+        # Only the second import wrote anything: one source row and one ledger row. No draft job.
+        assert rows_after == {**rows_before, "ai_draft_sources": rows_before["ai_draft_sources"] + 1,
+                              inbox.IMPORTS: rows_before[inbox.IMPORTS] + 1}
+        assert await db.ai_draft_jobs.count_documents({}) == 0
+    _run(check, monkeypatch)
+
+
+def test_switched_off_the_imported_pdf_route_is_not_there(monkeypatch):
+    async def check(as_user, db, google, storage):
+        assert (await as_user("mgr").get("/api/inbox/gmail/imports/ai_src_x/original")).status_code == 404
+    _run(check, monkeypatch, env={})
 
 
 def test_recurrence_is_a_separate_opt_in_that_lists_candidates_only(monkeypatch):
@@ -499,7 +610,7 @@ def test_monitoring_drops_frame_variables_for_inbox_and_http_client_frames():
     out = _before_send(event, {})
     for section in ("exception", "threads"):
         kept = [f["module"] for f in out[section]["values"][0]["stacktrace"]["frames"] if "vars" in f]
-        assert kept == ["core.other"]
+        assert kept == []          # core.other too: no frame keeps its variables
     assert "rt-1" not in repr(inbox.config({**ENV}))
 
 
@@ -576,7 +687,7 @@ def test_monitoring_strips_google_queries_from_breadcrumbs_spans_and_events():
     assert crumb["data"] == {"url": url.split("?")[0], "http.query": "[Filtered]"}
     txn = _before_send_transaction({"spans": [{"data": {"url": url, "http.query": "q=x"}},
                                               {"data": {"url": "https://api.stripe.com/v1/x?a=1", "http.query": "a=1"}}]}, {})
-    assert txn["spans"][0]["data"]["http.query"] == "[Filtered]" and txn["spans"][1]["data"]["http.query"] == "a=1"
+    assert txn["spans"][0]["data"]["http.query"] == "[Filtered]" and txn["spans"][1]["data"]["http.query"] == "[Filtered]"
     event = _before_send({"breadcrumbs": {"values": [{"data": {"url": url, "http.query": "q=x"}}]}}, {})
     assert "vet" not in json.dumps(event)
 

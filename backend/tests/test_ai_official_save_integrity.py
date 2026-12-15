@@ -31,7 +31,8 @@ def payload(job):
         "expected_output_version": job["output_version"],
         "idempotency_key": "confirmed-intent-1", "lane": "inventory_supply",
         "items": [
-            {"name": "Feed", "category": "feed", "quantity": 2, "source_confidence": 0.9, "review_status": "reviewed"},
+            {"name": "Feed", "category": "feed", "quantity": 2, "source_confidence": 0.9, "review_status": "reviewed",
+             "current_quantity_verified": True},   # FF-05-R007: the reviewer counted it
             {"name": "Broom", "category": "tools", "quantity": None, "source_confidence": None, "review_status": "corrected"},
         ],
     }

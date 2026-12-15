@@ -46,7 +46,7 @@ test("a corrected message says so in text and shows the original on request", as
   expect(within(lineage).getByRole("button", { name: "Hide earlier versions" })).toHaveAttribute("aria-expanded", "true");
   expect(within(lineage).getByText("Lesson moves to 10am.")).toBeInTheDocument();
   expect(within(lineage).getByText("Original · at 2026-10-27T09:00")).toBeInTheDocument();
-  expect(screen.getByTestId("message-read-by-m1")).toHaveTextContent("Read by Owner (an earlier version)");
+  expect(screen.getByTestId("message-read-by-m1")).toHaveTextContent("Acknowledged by Owner (an earlier version)");
 });
 
 test("a reader who acknowledged the earlier wording can acknowledge the correction", async () => {
@@ -57,7 +57,7 @@ test("a reader who acknowledged the earlier wording can acknowledge the correcti
   expect(screen.queryByTestId("message-acked-m1")).not.toBeInTheDocument();
   expect(screen.queryByTestId("message-ack-m2")).not.toBeInTheDocument();
   expect(screen.getByTestId("message-acked-m2")).toBeInTheDocument();
-  expect(screen.getByTestId("message-read-by-m2")).toHaveTextContent("Read by Trainer (an earlier version), Trainer");
+  expect(screen.getByTestId("message-read-by-m2")).toHaveTextContent("Acknowledged by Trainer (an earlier version), Trainer");
 });
 
 test("staff acknowledge the wording on screen, and a newer correction is refused and re-read", async () => {

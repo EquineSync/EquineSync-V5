@@ -2,6 +2,15 @@
   "installCommand": "npm ci --legacy-peer-deps --include=dev --no-audit --no-fund",
   "buildCommand": "npm run build",
   "outputDirectory": "build",
+  "headers": [
+    {
+      "source": "/lessons/calendar-sync/google/callback",
+      "headers": [
+        { "key": "Referrer-Policy", "value": "no-referrer" },
+        { "key": "Cache-Control", "value": "no-store" }
+      ]
+    }
+  ],
   "rewrites": [
     {
       "source": "/(.*)",

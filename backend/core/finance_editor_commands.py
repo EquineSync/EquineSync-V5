@@ -223,6 +223,15 @@ def _register_action(router, db, get_current_user, adapter, action, route):
             # Only for a lesson this user may change: another trainer's lesson is the route's 404, never a refusal.
             if selected and await lesson_substitution_guard.in_scope(router, user, selected['id']):
                 await lesson_substitution_guard.check(router, user, selected, parsed.payload)
+        from core import lesson_reach
+        if adapter == 'training_action' and action == 'substitute' and lesson_reach.asked(user):
+            # #1780: a horse out of a delegate's reach is a rejected command too, never one left pending
+            # (core/lesson_substitution_guard.py). Asked only of a delegate with the switch on (whose scope is the whole
+            # barn), so everyone else's command is as before; the session's own checks stay the route's.
+            from core import lesson_substitution_guard
+            selected = next((row for row in expected.get('training', []) if row.get('id') == parsed.target_id), None)
+            if selected:
+                await lesson_substitution_guard.check_training_reach(router, user, selected, parsed.payload)
         if adapter == 'lesson_completion' and action == 'complete':
             from core import lesson_coverage_safety as coverage
             selected = next((row for row in expected.get('lessons', []) if row.get('id') == parsed.target_id), None)
@@ -374,7 +383,11 @@ def _register_action(router, db, get_current_user, adapter, action, route):
         collection = 'trainer_package_purchases' if adapter == 'trainer_package_refund' else 'provider_invoices' if adapter == 'provider_finance' and action in {'refund', 'void'} else None
         if not collection: return None
         owner = 'trainer_user_id' if collection == 'trainer_package_purchases' else 'provider_user_id'
-        row = await db[collection].find_one({owner: user['id'], 'financial_effects': {'$elemMatch': {'request_id': request_id, 'actor_id': user['id'], 'kind': action, 'state': 'completed'}}}, {'_id': 0, 'id': 1, 'status': 1})
+        # #1768: a trainer-package refund command is settled only by its own purchase's effect. Its record_id is
+        # that purchase: the screens send it, and recovery_finance.authorize refuses the command without it. The
+        # provider-invoice commands carry no invoice id yet (one editor per page), so they keep today's match.
+        scope = {'id': context['record_id']} if collection == 'trainer_package_purchases' else {}
+        row = await db[collection].find_one({owner: user['id'], **scope, 'financial_effects': {'$elemMatch': {'request_id': request_id, 'actor_id': user['id'], 'kind': action, 'state': 'completed'}}}, {'_id': 0, 'id': 1, 'status': 1})
         if row: return {'state': 'completed', 'result': {'ok': True, 'id': row['id'], 'status': row.get('status')}}
         return None
     register_editor_command(router, db=db, get_current_user=get_current_user, adapter=adapter, action=action, model=model,

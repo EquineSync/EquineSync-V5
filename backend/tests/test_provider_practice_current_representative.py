@@ -22,6 +22,14 @@ from core import provider_practices as practices
 from routes.admin_billing_actions import build_router as build_admin_router
 from routes.provider_practices import build_router as build_practice_router
 from routes.service_provider_payments import build_router as build_provider_router
+from audit_test_support import fake_audit_store
+
+
+@pytest.fixture(autouse=True)
+def _acknowledging_audit_store(monkeypatch):
+    """D-08a (G1c): the KYC roster and account reads are fail-closed reads; their access row must be acknowledged before the answer leaves, so the fake
+    app gets an in-memory acknowledging audit store. The read is refused with 503 otherwise."""
+    return fake_audit_store(monkeypatch)
 
 NOT_CURRENT = [{"account_status": "suspended"}, {"disabled": True}, {"account_status": "deleted"},
                {"status": "suspended"}, {"role_status": "pending_review"}]

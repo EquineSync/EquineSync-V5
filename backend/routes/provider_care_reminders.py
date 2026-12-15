@@ -29,6 +29,7 @@ from core import audit
 from core.audit_route import AuditedRoute, remember_user
 from core import provider_care_reminders as pcr
 from core.minor_communication import resolve_delivery_recipients
+from core import platform_authority
 from core import privileged_session
 from core.permissions import has_platform_role
 from core.provider_access import is_provider_user, require_provider_horse_access
@@ -224,7 +225,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/admin/care-reminders/run")
     async def run_now(request: Request, user=Depends(get_current_user)):
-        if not has_platform_role(user, "super_admin", "platform_admin", "billing_admin", "ops_admin"):
+        # FF-42-R001 H3: today's set while IDENTITY_FEATURES=platform_role_matrix is off (ops_admin is no platform
+        # role and never matches); SA PA while it is on.
+        if not has_platform_role(user, *platform_authority.roles(
+                "POST /api/admin/care-reminders/run", ("super_admin", "platform_admin", "billing_admin", "ops_admin"))):
             raise HTTPException(403, "Platform authority required.")
         privileged_session.enforce_step_up(user)  # P01-D (D-03): messaging action, step-up
         privileged_session.touch_activity(user)

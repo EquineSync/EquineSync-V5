@@ -25,7 +25,21 @@ jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));
 const openMenu = () => document.querySelectorAll('button[aria-controls^="nav-section-"][aria-expanded="false"]').forEach(button => fireEvent.click(button));
 const Location = () => <output data-testid="location">{useLocation().pathname}</output>;
 const shell = () => <MemoryRouter initialEntries={["/dashboard/manager"]}><AppShell /><Location /></MemoryRouter>;
-beforeEach(() => { jest.clearAllMocks(); activeBarn.clear(); api.get.mockResolvedValue({ data: [] }); });
+// R004-2: the search reads that answer an object, each with its real empty shape (a list there is malformed, and a
+// malformed answer never establishes that there are no matches).
+const EMPTY_OBJECTS = {
+  "/tasks/today": { groups: {} },
+  "/my-lessons": { riders: [], lessons: [], allowances: [] },
+  "/feature-modules/health-documents": { records: [] },
+  "/feature-modules/forms-signatures": { records: [] },
+  "/document-signatures/requests": { requests: [] },
+  "/owner-portal/documents": { documents: [] },
+};
+beforeEach(() => {
+  jest.clearAllMocks();
+  activeBarn.clear();
+  api.get.mockImplementation((path) => Promise.resolve({ data: path in EMPTY_OBJECTS ? EMPTY_OBJECTS[path] : [] }));
+});
 
 test.each(["admin", "barn_owner", "barn_manager", "trainer"])("existing %s writer can use ordinary menu and matching feature search", async role => {
   mockActor = { id: "writer", role, barn_id: "barn-a", minor_status: "adult" };

@@ -1,6 +1,9 @@
 """Phase 15.E — Platform-admin Billing Dashboard backend.
 
-Gated by the narrowest existing admin capability (`admin:access` = ``{"admin"}``).
+Gated by a platform role, and also by the narrowest existing admin capability
+(`admin:access` = ``{"admin"}``) while ``IDENTITY_FEATURES=platform_role_matrix``
+is off. With it on, the platform role the APG-01 matrix names decides alone
+(FF-42-R001 H1, ``core/platform_authority.py``).
 All endpoints are read-only operational/observability surfaces over the existing
 Phase 15.A–D collections (`subscriptions`, `subscription_invoices`,
 `billing_events`, `subscription_email_log`). The role-elevation write that
@@ -19,14 +22,18 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from core import audit
+from core.audit_route import AuditedRoute, remember_user
 
 from core.recurring_revenue import (  # P01-F
     CATALOG_CURRENCY, CONTRACT_VERSION, PROVISIONAL_LABEL,
     classify_subscription, compute_recurring_revenue, headline_cents, load_plans_by_tier, load_subscriptions,
 )
 from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
-from core.permissions import require, require_capability, require_platform_role
+from core import platform_authority
+from core.admin_action_claims import PROOF_FIELD as _ACTION_PROOFS  # internal; on no answer
+from core.permissions import require_platform_role
 
 # Statuses that imply revenue-committed subscriptions (committed MRR).
 # P01-F (D-06): the recurring-value definition both admin surfaces report.
@@ -168,8 +175,14 @@ _PLATFORM_BILLING_READ = ("super_admin", "platform_admin", "billing_admin", "sup
 
 
 def build_router(*, db, get_current_user):
+    # G1e: the route class writes the access row of the reads core/audit_policy classifies (the
+    # fail-closed reads and the routine overview); it needs the user on request.state.
+    get_current_user = remember_user(get_current_user)
+    # FF-42-R001 H1: the barn-role gate stands in front of these routes only while
+    # IDENTITY_FEATURES=platform_role_matrix is off.
     router = APIRouter(
-        dependencies=[Depends(require_capability("admin:access", get_current_user))]
+        dependencies=[Depends(platform_authority.barn_role_double_gate(get_current_user))],
+        route_class=AuditedRoute,
     )
 
     # =====================================================================
@@ -177,7 +190,7 @@ def build_router(*, db, get_current_user):
     # =====================================================================
     @router.get("/admin/billing/overview")
     async def overview(user=Depends(get_current_user)):
-        require_platform_role(user, *_PLATFORM_BILLING_READ)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/billing/overview", _PLATFORM_BILLING_READ))  # FF-42-R001 H1
         plans_by_tier = await _load_plans_by_tier(db)
         # Aggregate counts by status — single pass over subscriptions.
         # NOTE (round-2 blocker #2): project plan_tier_code + billing_cycle
@@ -264,7 +277,7 @@ def build_router(*, db, get_current_user):
         page_size: int = Query(25, ge=1, le=100),
         user=Depends(get_current_user),
     ):
-        require_platform_role(user, *_PLATFORM_BILLING_READ)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/billing/subscriptions", _PLATFORM_BILLING_READ))  # FF-42-R001 H1
         plans_by_tier = await _load_plans_by_tier(db)
 
         # Round-2 should-fix #4: cap + escape the regex before any Mongo
@@ -331,7 +344,7 @@ def build_router(*, db, get_current_user):
     @router.get("/admin/billing/subscriptions/{subscription_id}")
     async def subscription_detail(subscription_id: str,
                                   user=Depends(get_current_user)):
-        require_platform_role(user, *_PLATFORM_BILLING_READ)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/billing/subscriptions/{subscription_id}", _PLATFORM_BILLING_READ))  # FF-42-R001 H1
         plans_by_tier = await _load_plans_by_tier(db)
         sub = await db.subscriptions.find_one(
             {"stripe_subscription_id": subscription_id}, {"_id": 0})
@@ -385,7 +398,7 @@ def build_router(*, db, get_current_user):
             ]
         }
         events = await db.billing_events.find(
-            events_filter, {"_id": 0},
+            events_filter, {"_id": 0, _ACTION_PROOFS: 0},
         ).sort([("created_at", -1)]).limit(10).to_list(length=10)
 
         # Last 10 email log rows.
@@ -407,14 +420,14 @@ def build_router(*, db, get_current_user):
     # =====================================================================
     @router.get("/admin/billing/stuck-events")
     async def stuck_events(user=Depends(get_current_user)):
-        require_platform_role(user, *_PLATFORM_BILLING_READ)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/billing/stuck-events", _PLATFORM_BILLING_READ))  # FF-42-R001 H1
         threshold = _stuck_threshold_minutes()
         threshold_iso = (datetime.now(timezone.utc)
                          - timedelta(minutes=threshold)).isoformat()
         rows = await db.billing_events.find(
             {"processing_status": {"$in": list(RETRY_STATUSES)},
              "updated_at": {"$lt": threshold_iso}},
-            {"_id": 0},
+            {"_id": 0, _ACTION_PROOFS: 0},
         ).sort([("updated_at", 1)]).limit(100).to_list(length=100)
         return {"threshold_minutes": threshold, "items": rows}
 
@@ -423,7 +436,7 @@ def build_router(*, db, get_current_user):
     # =====================================================================
     @router.get("/admin/billing/stuck-emails")
     async def stuck_emails(user=Depends(get_current_user)):
-        require_platform_role(user, *_PLATFORM_BILLING_READ)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/billing/stuck-emails", _PLATFORM_BILLING_READ))  # FF-42-R001 H1
         rows = await db.subscription_email_log.find(
             {"status": PERMANENT_FAIL_STATUS}, {"_id": 0},
         ).sort([("updated_at", -1)]).limit(50).to_list(length=50)
@@ -433,12 +446,17 @@ def build_router(*, db, get_current_user):
     # F. Barn list (id and name only)
     # =====================================================================
     @router.get("/admin/barns")
-    async def list_barns(q: Optional[str] = Query(None, max_length=SEARCH_MAX_LEN),
+    async def list_barns(request: Request, q: Optional[str] = Query(None, max_length=SEARCH_MAX_LEN),
                          user=Depends(get_current_user)):
         """Tiny admin-only barn list (it fed the retired 'Grant facility access'
-        picker). Read-only; returns up to 200 barns with id+name only. No PII.
+        picker). Read-only; returns up to 200 barns with id+name only.
+
+        A fail-closed read (G1f): the route class stores the access row before the
+        names leave, or answers 503. The row written here adds how many were
+        returned and whether a search was used, never a name, an id or the search
+        text; it is fail-open, and filed with the platform as the access row is.
         """
-        require_platform_role(user, *_PLATFORM_BILLING_READ)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/barns", _PLATFORM_BILLING_READ))  # FF-42-R001 H1
         flt: Dict[str, Any] = {}
         safe_q = _safe_regex(q)
         if safe_q is not None:
@@ -449,6 +467,13 @@ def build_router(*, db, get_current_user):
         rows = await db.barns.find(
             flt, {"_id": 0, "id": 1, "name": 1},
         ).sort([("name", 1)]).limit(200).to_list(length=200)
+        await audit.record(
+            action="admin.portal.read.barns", user=user, request=request,
+            barn_id=audit.PLATFORM_AUDIT_BARN_ID,
+            resource_type="admin_portal", resource_id="barns",
+            outcome="success", status_code=200,
+            metadata={"count": len(rows), "searched": safe_q is not None},
+        )
         return {"items": rows}
 
     return router

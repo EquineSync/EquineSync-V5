@@ -303,6 +303,8 @@ ACKNOWLEDGEMENT_REQUIRED_FIELDS = (
 
 PRIVATE_DOCUMENT_FIELDS = {
     "_id",
+    # FF-30-R002 PR B: the offered text and the receipt (who offered and answered, and how): lists carry only a summary.
+    "acknowledgement",
     "legal_text",
     "signed_document_body",
     "signed_document_url",
@@ -320,6 +322,10 @@ PRIVATE_DOCUMENT_FIELDS = {
     "signed_user_ids",
     # FF-30-R006 (core/docusign_envelopes.py): attempt ids, signer ids and hashes.
     "docusign_send",
+    "boarding_term",
+    "accepted_boarding_term",
+    # FF-30-R006 F1 (core/docusign_signed_copies.py): storage keys, hashes, signing times and error codes.
+    "signed_copy",
     # FF-30-R006 (core/guardian_envelopes.py): which guardians were sent a copy and who consented.
     "guardian_fanout",
     "guardian_consent",

@@ -54,6 +54,19 @@ const OutcomePill = ({ outcome, status }) => {
       </span>
     );
   }
+  // A lookup that found no such record (Assist writes outcome not_found
+  // with a 404) is not a read that was served: say so, in the failure
+  // pill's calm style, rather than show it like one.
+  if (outcome === "not_found" || status === 404) {
+    return (
+      <span
+        className="px-2 py-0.5 rounded-full text-[10px] tracking-wide uppercase bg-equinesync-lilac/40 text-equinesync-graphite border border-equinesync-slate/30"
+        data-tone="not-found"
+      >
+        Not found
+      </span>
+    );
+  }
   return null;
 };
 
@@ -138,7 +151,7 @@ export default function AdminActivityFeed({ items, loading, error }) {
       )}
       {error && (
         <div className="text-[13px] text-equinesync-graphite/70" data-testid="admin-activity-error">
-          Could not load activity feed.
+          {typeof error === "string" ? error : "Could not load activity feed."}
         </div>
       )}
       {!loading && items && items.length === 0 && (

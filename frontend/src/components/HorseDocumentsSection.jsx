@@ -16,6 +16,9 @@ import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
 import { CERTIFICATE_DOCUMENT_KIND } from "./CertificateVetName";
 import DocumentRemovalConfirm from "./DocumentRemovalConfirm";
 import { removedToast } from "../lib/documentRemoval";
+import { readFailure } from "../lib/readFailure";
+import ReadProblem from "./ReadProblem";
+import SignInAgain from "./SignInAgain";
 
 
 // FF-10-R007 slice 3 (CARE_DOCUMENT_REVIEW_ENABLED): where a document stands, as the API reports it. A document from
@@ -61,6 +64,7 @@ export default function HorseDocumentsSection(props) {
 function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = "Horse documents" }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
+  const [pending, setPending] = useState(Boolean(horseId));   // a read is in flight: the first says loading, a retry says so
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState({ kind: "coggins_eia", title: "", issued_at: "", expires_at: "", issuer: "", expiry: "", certificate_job_id: "" });
   const [accepting, setAccepting] = useState(null);   // the id of the document being accepted
@@ -77,7 +81,9 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const [askNote, setAskNote] = useState("");
   const [askDue, setAskDue] = useState("");
 
-  const scope=useOperationalContext(()=>{setData(null);setFile(null);setBusy(false);setAccepting(null);setReasonFor(null);setReason("");setCorrecting(null);setCorrectionReason("");setAskNote("");setAskDue("");setRemoving(null);setRemovingBusy(false);});
+  // Every open question that names a document: closed when the documents can no longer be shown.
+  const closeOpen=useCallback(()=>{setAccepting(null);setReasonFor(null);setReason("");setCorrecting(null);setCorrectionReason("");setRemoving(null);setRemovingBusy(false);},[]);
+  const scope=useOperationalContext(()=>{setData(null);setError(null);setPending(false);setFile(null);setBusy(false);closeOpen();setAskNote("");setAskDue("");});
   const files=usePrivateAttachments({adapter:"document_editor_upload",subjectId:horseId,sourceVersion:"everyday-editor:v1",enabled:Boolean(data?.can_upload)});
   const {expiry,certificate_job_id,...plainForm}=form;   // "expiry" goes only where review is on and it is stated: elsewhere it is refused, and a blank one would mark the form edited
   // A correction keeps the document's kind, whatever the form last held (the server refuses any other).
@@ -100,17 +106,30 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   },[data,captureScope,scopedRequestConfig]);
   const offered=typedNames.filter(row=>row.job_id!==form.certificate_job_id&&(!correcting||CERTIFICATE_DOCUMENT_KIND[row.certificate_type]===correcting.kind));
   const pickTypedName=row=>setForm(value=>({...value,kind:CERTIFICATE_DOCUMENT_KIND[row.certificate_type]||value.kind,issuer:row.veterinarian_name,certificate_job_id:row.job_id}));
+  // FF-01-R006: `error` is why the last read didn't answer ("failed" or "refused"). Only the latest read counts. A 404
+  // still hides the section (the viewer may not see this horse). A refusal takes the rows away and closes every open
+  // question that names a document. A failure keeps the rows, marked stale. One horse per workspace (its key names the
+  // horse), so another horse's rows are never shown here.
+  // FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 means the sign-in has ended (`error` is "signedOut"). Like a
+  // refusal it takes the rows away and closes every open question; the section then says to sign in again, with no
+  // "could not be loaded" and no Try again.
+  const latest = useRef(0);
   const load = useCallback(() => {
     if (!horseId) return;
+    const seq = ++latest.current;
     const current=captureScope();
+    const mine = () => current() && seq === latest.current;
+    setPending(true);
     api.get(`/horses/${horseId}/documents`,scopedRequestConfig)
-      .then((r) => { if(current()){setData(r.data);setError(null);} })
+      .then((r) => { if(mine()){setData(r.data);setError(null);setPending(false);} })
       .catch((e) => {
-        if(!current())return;
-        if (e?.response?.status === 404) setData(null);
-        else setError(e?.response?.data?.detail || "Could not load documents.");
+        if(!mine())return;
+        setPending(false);
+        const kind = e?.response?.status === 404 ? "hidden" : readFailure(e);
+        if (kind !== "failed") { setData(null); closeOpen(); }
+        setError(kind === "hidden" ? null : kind);
       });
-  }, [horseId,scopedRequestConfig,captureScope]);
+  }, [horseId,scopedRequestConfig,captureScope,closeOpen]);
 
   useEffect(() => { load(); }, [load]);
   // A link to this section (the document review queue's) lands on it once it has loaded.
@@ -192,7 +211,10 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const ask=async e=>{e.preventDefault();const result=await requestEditor.execute("request",{kind:askKind,note:askNote,due_date:askDue});if(result)toast.success("Document request recorded.");};
   const cancelAsk=r=>{setReasonFor({id:r.id,action:"cancel"});setReason("");};
 
-  if (!data && !error) return null;
+  if (!data && !error) {
+    // The first read is still out (a 404 that answers later hides the section, as before).
+    return pending ? <div role="status" className="text-[12.5px] text-equine-inkMuted py-2" data-testid={`${testid}-loading`}>Loading documents…</div> : null;
+  }
   const items = data?.items || [];
   const labels = data?.kind_labels || {};
   const expired = (d) => d.expiry_state === "expired" || (d.expires_at && new Date(d.expires_at) < new Date());
@@ -218,7 +240,8 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
       {data?.can_request && <OperationalRecoveryStatus editor={requestEditor} />}
       {reasonFor && <OperationalRecoveryStatus editor={reasonEditor} />}
       {files.error && <p role="alert">{files.error}</p>}
-      {error && <div role="alert" className="text-[12px] text-equine-clay mb-2">{error}</div>}
+      {error === "signedOut" && <SignInAgain testid={testid} />}
+      {error && error !== "signedOut" && <ReadProblem kind={error} what="Documents" testid={testid} stale={error === "failed" && Boolean(data)} onRetry={load} retrying={pending} />}
 
       {openRequests.length > 0 && (
         <div className="mb-3 rounded-lg border border-equine-amber/30 bg-equine-amber/5 p-3" data-testid={`${testid}-requests`}>
@@ -276,7 +299,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
       )}
 
       {files.files.length>0&&<div className="text-sm" data-testid={`${testid}-held-files`}>{files.files.map((item,index)=><div key={item.attachment_id}>{item.name} · {item.state==="ready"?"Privately preserved":"Device copy; synchronization pending"}{(file?file.attachment_id===item.attachment_id:index===0)?<span className="ml-2" data-testid={`${testid}-file-to-add`}>Add will use this file</span>:<button type="button" className="ml-2 underline" onClick={()=>setFile(item)}>Use this file</button>}</div>)}</div>}
-      {items.length === 0 ? (
+      {!data ? null : items.length === 0 ? (
         <div className="text-[12.5px] text-equine-inkMuted italic" data-testid={`${testid}-empty`}>No documents on file.</div>
       ) : (
         <ul className="space-y-1.5">

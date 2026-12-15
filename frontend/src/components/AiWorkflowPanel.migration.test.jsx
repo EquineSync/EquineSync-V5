@@ -22,11 +22,12 @@ beforeEach(() => { jest.clearAllMocks(); current = workflow(); mockPreserve.mock
   api.get.mockImplementation(async path => ({ data: path === "/ai/workflows" ? { workflows: [current] } : { workflow: current } }));
   api.post.mockImplementation(async (_path, body) => result(body, { ...current, revision: 2 })); });
 
-test("guided entry states formats and inbox boundary without requests, then creates only a private two-source workspace", async () => {
+test("guided entry states formats and inbox boundary with only the capabilities read, then creates only a private two-source workspace", async () => {
   render(<AiWorkflowPanel guidedMigration />);
   expect(screen.getByText(/Inbox search is unavailable here/)).toHaveTextContent("requires a separately authorized connection");
   expect(screen.queryByRole("button", { name: /connect.*inbox/i })).not.toBeInTheDocument();
-  expect(api.get).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled();
+  // FF-05-R005: the guide asks the server once whether inbox search can be offered; nothing else is read or sent.
+  expect(api.get.mock.calls).toEqual([["/inbox/gmail/capabilities"]]); expect(api.post).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Open private workflows")); fireEvent.click(await screen.findByText("New workflow"));
   expect(screen.getAllByLabelText("Source label").map(node => node.value)).toEqual(["Handwritten feed board", "Care spreadsheet"]);
   fireEvent.change(screen.getByLabelText("Workflow name"), { target: { value: "Bring in care records" } });

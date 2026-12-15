@@ -59,7 +59,7 @@ export default function ProtectedReportCard({ className = "" }) {
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
           <div className="label-eyebrow mb-1 flex items-center gap-2"><ShieldAlert className="w-3.5 h-3.5 text-equine-clay" /> Protected reporting</div>
-          <div className="text-[13px] text-equine-inkMuted max-w-2xl">A concern about an adult at the barn. Only the barn's safeguarding leads read it, never the person it is about and never a guardian. While it is open, that guardian is not copied on messages to the student, and after a substantiated or referred close they stay off until a safeguarding lead lets them back in.</div>
+          <div className="text-[13px] text-equine-inkMuted max-w-2xl">A concern about an adult at the barn. Only the barn's safeguarding leads read it, never the person it is about and never a guardian. A report about a current guardian withholds messages and notices about the student. If the person becomes the guardian later, it withholds rider profile link notices. After a substantiated or referred close, a safeguarding lead must restore the affected notices.</div>
         </div>
         {!open && <button type="button" onClick={() => setOpen(true)} data-testid="protected-report-open" className="btn-secondary text-[12px] !py-2 !px-3">Report a concern</button>}
       </div>
@@ -91,7 +91,8 @@ export default function ProtectedReportCard({ className = "" }) {
           {reports.reports.length === 0 ? <div className="text-[12.5px] text-equine-inkMuted">None open.</div> : reports.reports.map((r) => (
             <div key={r.id} className="py-2 hairline" data-testid={`protected-report-${r.id}`}>
               <div className="text-[13px] text-equine-ivory">{r.details}</div>
-              <div className="text-[12px] text-equine-inkMuted">{fmtDate(r.created_at)} · {r.anonymous ? "reporter withheld" : `by ${r.reported_by_name}`}{r.about_description ? ` · about ${r.about_description}` : r.about_role ? ` · about a ${String(r.about_role).replace(/_/g, " ")}` : ""}{r.guardian_notice_exception ? " · guardian-notice exception in force" : ""}</div>
+              <div className="text-[12px] text-equine-inkMuted">{fmtDate(r.created_at)} · {r.anonymous ? "reporter withheld" : `by ${r.reported_by_name}`}{r.about_description ? ` · about ${r.about_description}` : r.about_role ? ` · about a ${String(r.about_role).replace(/_/g, " ")}` : ""}{!(r.reported_by_user_id && r.reported_by_user_id === user?.id) && (r.guardian_notice_scope === "rider_link"
+                ? " · rider profile link notices withheld" : (r.guardian_notice_scope === "all" || r.guardian_notice_exception) ? " · guardian-notice exception in force" : "")}</div>
               {r.reported_by_user_id && r.reported_by_user_id === user?.id ? (
                 <div className="text-[12px] text-equine-inkMuted mt-2" data-testid={`protected-report-own-${r.id}`}>You filed this report, so another safeguarding lead closes it.</div>
               ) : closing !== r.id ? (
@@ -108,7 +109,9 @@ export default function ProtectedReportCard({ className = "" }) {
                 <div key={r.id} className="py-2 hairline" data-testid={`protected-report-withheld-${r.id}`}>
                   <div className="text-[13px] text-equine-ivory">{r.guardian_name}, guardian of {r.student_name}</div>
                   <div className="text-[12px] text-equine-inkMuted">{fmtDate(r.closed_at)} · closed {String(r.outcome).replace(/_/g, " ")}{r.closed_by_name ? ` by ${r.closed_by_name}` : ""}{r.about_description ? ` · about ${r.about_description}` : ""}</div>
-                  <div className="text-[12.5px] text-equine-inkMuted">{r.guardian_name} gets no messages or notices about {r.student_name} until a safeguarding lead lets them back in.</div>
+                  <div className="text-[12.5px] text-equine-inkMuted">{r.guardian_notice_scope === "rider_link"
+                    ? `${r.guardian_name} does not receive rider profile link notices about ${r.student_name} until a safeguarding lead restores them.`
+                    : `${r.guardian_name} gets no messages or notices about ${r.student_name} until a safeguarding lead lets them back in.`}</div>
                   <ProtectedReportRestore report={r} onSaved={load} />
                 </div>
               ))}
@@ -131,17 +134,32 @@ function ProtectedReportCloseForm({ report, onSaved, onClose }) {
   </div>;
 }
 
+function restoredNoticeMessage(result, report) {
+  switch (result?.guardian_notice_scope) {
+    case "rider_link":
+      return "Another report still withholds rider profile link notices.";
+    case "all":
+      return "Another report still keeps this guardian off the student's messages and notices.";
+    case "none":
+      return report.guardian_notice_scope === "rider_link" ? "Rider profile link notices are restored for this guardian."
+        : "The guardian is back on the student's messages and notices";
+    default:
+      return result?.guardian_withheld === true
+        ? "Restored on this report. Another report still keeps this guardian off some notices. Check the current safeguarding list."
+        : "Restored on this report. Check the current safeguarding list for any remaining holds.";
+  }
+}
+
 function ProtectedReportRestore({ report, onSaved }) {
   const [confirming, setConfirming] = useState(false);
-  const editor = useCareEditor({ name: "access_report_close", subjectId: report.id, form: {}, setForm: () => {}, label: "Let the guardian back in", onSuccess: onSaved });
-  const restore = async () => {
-    if (editor.disabled) return;
-    const done = await editor.execute("restore", {});
-    if (!done) return;
-    const still = done.data?.guardian_withheld ?? done.data?.result?.guardian_withheld;
-    toast.success(still ? "Restored on this report. Another report still keeps this guardian off the student's messages and notices."
-      : "The guardian is back on the student's messages and notices");
-  };
+  const editor = useCareEditor({ name: "access_report_close", subjectId: report.id, form: {}, setForm: () => {},
+    label: "Let the guardian back in", onSuccess: (receipt, action) => {
+      // A confirmed save or receipt check can remove this row when the list reloads.
+      if (action === "restore") toast.success(restoredNoticeMessage(receipt?.result ?? receipt, report));
+      if (action === "close") toast.success("Report closed");
+      return onSaved();
+    } });
+  const restore = () => { if (!editor.disabled) return editor.execute("restore", {}); };
   return <div className="mt-2 flex flex-wrap gap-2 items-center"><CareEditorStatus editor={editor} />
     {!confirming
       ? <button type="button" onClick={() => setConfirming(true)} data-testid={`protected-report-restore-${report.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Let the guardian back in</button>

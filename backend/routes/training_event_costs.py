@@ -10,6 +10,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from core import audit, training_features
 from core import training_event_costs as costs
+from core import training_shared_allocations as allocations
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -42,5 +43,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            resource_id=event_id, outcome="success", status_code=200,
                            metadata={"rider_id": body.get("rider_id"), "shared": bool(body.get("share_with_trainer"))}, _db=db)
         return result
+
+    @router.post("/training-events/{event_id}/shared-allocations/preview")
+    async def preview_split(event_id: str, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        return await allocations.preview(db, user, event_id, body)
+
+    @router.post("/training-events/{event_id}/shared-allocations/approve")
+    async def approve_split(event_id: str, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        return await allocations.approve(db, user, event_id, body)
+
+    @router.get("/training-events/{event_id}/shared-allocations/{allocation_id}")
+    async def read_split(event_id: str, allocation_id: str, user=Depends(get_current_user)):
+        return await allocations.read(db, user, event_id, allocation_id)
 
     return router

@@ -45,6 +45,11 @@ def _quiet_audit(monkeypatch):
     monkeypatch.setattr("core.audit.record", record)
     monkeypatch.setattr("core.audit.record_denial", lambda *a, **k: None)
 
+    # G1e: the admin billing reads write a required access row; these tests are about role scoping
+    async def record_required(**kwargs):
+        return {"id": "audit-1", **kwargs}
+    monkeypatch.setattr("core.audit.record_required", record_required)
+
 
 def _client(user: Dict[str, Any], db=None) -> TestClient:
     db = db or _FakeDB()

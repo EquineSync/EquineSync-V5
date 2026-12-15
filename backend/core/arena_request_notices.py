@@ -42,6 +42,9 @@ async def notify_decision(db, row: Dict[str, Any], decision: str) -> str:
                                             {**PRINCIPAL_STATUS_PROJECTION, "barn_id": 1})
         if not requester or not principal_is_current(requester) or requester.get("barn_id") != row.get("barn_id"):
             return "not_sent"
+        from core import service_request_fence  # FD-27 (lead, #1700, 29 Nov 01:38Z): never an author the owner removed
+        if await service_request_fence.author_is_fenced(db, requester, row):
+            return "not_sent"
         nid = notice_id(row["id"], decision)
         declined = decision == "declined"
         reason = (row.get("decline_reason") or "").strip()

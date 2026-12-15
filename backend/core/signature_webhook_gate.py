@@ -95,13 +95,48 @@ def status_changed_at(payload: Dict[str, Any]) -> Optional[str]:
     return str(value).strip() if value else None
 
 
+def envelope_status_time(summary, status):
+    """The provider's time for this envelope state. A notification generation time can be later."""
+    for key in (f"{status}DateTime", "statusChangedDateTime"):
+        value = summary.get(key)
+        if isinstance(value, str) and _instant(value):
+            return value.strip()
+    return None
+
+
 def event_time(payload: Dict[str, Any]) -> Optional[str]:
     """When this Connect event was generated, if it is a valid timezone-aware time."""
     value = (payload or {}).get("generatedDateTime")
     return str(value).strip() if isinstance(value, str) and _instant(value) else None
 
 
-def decide(doc: Dict[str, Any], *, local_status: str, changed_at: Optional[str], event: str = "") -> str:
+def boarding_observation(payload):
+    """The envelope transition and its own provider time on a dated offer."""
+    from core.document_signing import DOCUSIGN_ENVELOPE_EVENT_STATUS, docusign_webhook_status
+    event = str(payload.get("event") or "").strip().lower()
+    # A recipient notice describes that signer. Only a decline ends the envelope.
+    if event in NO_STATUS_EVENTS or (event.startswith("recipient-") and event != "recipient-declined"):
+        return event, None
+    summary = (payload.get("data") or {}).get("envelopeSummary") or {}
+    status = DOCUSIGN_ENVELOPE_EVENT_STATUS.get(event) or docusign_webhook_status(payload)
+    if summary.get("status") and str(summary["status"]).strip().lower() != status:
+        if status in TERMINAL:
+            return None, None
+        return status, None
+    return status, envelope_status_time(summary, status)
+
+
+def current_observation_time(doc):
+    applied = doc.get("webhook_last_applied") or {}
+    if doc.get("local_status") in {"sent", "viewed"} and applied.get("status") == doc["local_status"]:
+        # Earlier gated rows kept the previous ordering bound in the top-level
+        # field when the applied event arrived without a provider timestamp.
+        return applied.get("changed_at")
+    return doc.get("provider_status_changed_at")
+
+
+def decide(doc: Dict[str, Any], *, local_status: str, changed_at: Optional[str], event: str = "",
+           ordering_time: Optional[str] = None) -> str:
     """The outcome for one verified event on one local request.
 
     ``changed_at`` must be the envelope status-change time (status_changed_at)."""
@@ -115,7 +150,7 @@ def decide(doc: Dict[str, Any], *, local_status: str, changed_at: Optional[str],
             return NO_STATUS_CHANGE
         return TERMINAL_CONFLICT if current in TERMINAL else UNKNOWN_STATUS
     recorded = doc.get("provider_status_changed_at") if doc.get("provider_status_changed_basis") == CHANGED_AT_BASIS else None
-    incoming_at, recorded_at = _instant(changed_at), _instant(recorded)
+    incoming_at, recorded_at = _instant(changed_at), _instant(ordering_time or recorded)
     if current == local_status:
         return DUPLICATE
     if incoming_at and recorded_at and incoming_at < recorded_at:
@@ -127,18 +162,50 @@ def decide(doc: Dict[str, Any], *, local_status: str, changed_at: Optional[str],
     return APPLY
 
 
-def quarantine_key(envelope_id: str, provider_status: str, changed_at: Optional[str]) -> str:
-    raw = "\x1f".join((envelope_id, provider_status, changed_at or ""))
+def quarantine_key(envelope_id: str, provider_status: str, changed_at: Optional[str], account: Optional[str] = None) -> str:
+    parts = [envelope_id, provider_status, changed_at or ""]
+    if account:
+        parts.append(account)
+    raw = "\x1f".join(parts)
     return "dsq_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:40]
 
 
-async def quarantine(db, *, envelope_id: str, provider_status: str, changed_at: Optional[str], now: str) -> None:
+async def quarantine(db, *, envelope_id: str, provider_status: str, changed_at: Optional[str], now: str,
+                     completion_account: Optional[str] = None) -> None:
     """Record an event for an envelope with no local request. Idempotent."""
+    key = quarantine_key(envelope_id, provider_status, changed_at, completion_account)
+    record = {"envelope_id": envelope_id, "provider_status": provider_status, "provider_status_changed_at": changed_at,
+              "reason": "unknown_envelope", "first_received_at": now}
+    if completion_account:
+        record["completion_account"] = completion_account
     await db[QUARANTINE_COLLECTION].update_one(
-        {"_id": quarantine_key(envelope_id, provider_status, changed_at)},
-        {"$setOnInsert": {"envelope_id": envelope_id, "provider_status": provider_status,
-                          "provider_status_changed_at": changed_at, "reason": "unknown_envelope",
-                          "first_received_at": now},
+        {"_id": key},
+        {"$setOnInsert": record,
          "$set": {"last_received_at": now}, "$inc": {"count": 1}},
         upsert=True,
     )
+
+
+async def observed_completion(db, envelope_id, account, *, lookup_completed_at=None):
+    """Only a completion observed by Connect in this envelope's account."""
+    if not account:
+        return None
+    match = {"envelope_id": envelope_id, "provider_status": "completed", "completion_account": account}
+    projection = {"_id": 0, "provider_status_changed_at": 1, "first_received_at": 1}
+    events = db[QUARANTINE_COLLECTION]
+    row = await events.find_one(match, projection, sort=[("first_received_at", 1)])
+    if not row:
+        return None
+    received = row["first_received_at"]
+    changed = row.get("provider_status_changed_at")
+    if not _instant(changed):
+        timed = await events.find_one({**match, "provider_status_changed_at": {"$type": "string", "$ne": ""}},
+                                      projection, sort=[("first_received_at", 1)])
+        changed = (timed or {}).get("provider_status_changed_at")
+        if not _instant(changed):
+            changed = None
+    completed_at = changed or lookup_completed_at
+    return {"status": "completed", "local_status": "completed", "provider_status": "completed",
+            "provider_completion_evidence": "callback_only", "provider_event_at": changed or received,
+            "provider_status_changed_at": completed_at, "provider_status_changed_basis": CHANGED_AT_BASIS if completed_at else None,
+            "webhook_last_applied": {"status": "completed", "changed_at": changed, "at": received}}
