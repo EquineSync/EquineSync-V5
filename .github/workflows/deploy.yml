@@ -7,21 +7,79 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: Deployment target
+        description: Deploy a release or verify the Promotion 80 rollback without deploying
         required: true
         type: choice
         options:
           - gate-d-app-development
           - production
+          - production-rollback-843ffd55
+          - verify-rollback-843ffd55
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.target || 'gate-d-app-development' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}-${{ inputs.target == 'production-rollback-843ffd55' && 'production' || inputs.target || 'gate-d-app-development' }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  resolve-production-build:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      (inputs.target == 'verify-rollback-843ffd55' || inputs.target == 'production' ||
+       inputs.target == 'production-rollback-843ffd55')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend_sha: ${{ steps.build.outputs.backend_sha }}
+      frontend_sha: ${{ steps.build.outputs.frontend_sha }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Resolve production build
+        id: build
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          if [[ "$TARGET" != "verify-rollback-843ffd55" && "$GITHUB_REF" != "refs/heads/release/production" ]]; then
+            echo "Production dispatch requires release/production." >&2
+            exit 1
+          fi
+          case "$TARGET" in
+            production)
+              backend="$GITHUB_SHA"
+              frontend="$GITHUB_SHA"
+              ;;
+            production-rollback-843ffd55|verify-rollback-843ffd55)
+              backend=843ffd55f90237af53d28d307f0c84b905271a5e
+              frontend=8cc75e5dea9758a9ade4b1f85c820a2bde251b19
+              ref=refs/tags/rollback/promotion-80-843ffd55
+              published="$(git ls-remote --exit-code origin "$ref")"
+              if [[ "$published" != "$backend"$'\t'"$ref" ]]; then
+                echo "The published rollback tag does not match the rehearsed backend." >&2
+                exit 1
+              fi
+              ;;
+            *) exit 1 ;;
+          esac
+          echo "backend_sha=$backend" >> "$GITHUB_OUTPUT"
+          echo "frontend_sha=$frontend" >> "$GITHUB_OUTPUT"
+          printf 'Selected backend `%s` and frontend `%s`.\n' "$backend" "$frontend" >> "$GITHUB_STEP_SUMMARY"
+
+  verify-rollback:
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'verify-rollback-843ffd55'
+    needs: resolve-production-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Exercise the actual deployment steps with local provider fixtures
+        run: python3 -m unittest discover -s scripts/tests -p test_deploy_production_readiness.py
+
   gate-d-app-development:
     name: Deploy Gate D app-development
     if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'gate-d-app-development')
@@ -182,8 +240,11 @@ jobs:
           exit 1
 
   production:
-    name: Deploy production
-    if: github.event_name == 'workflow_dispatch' && inputs.target == 'production'
+    name: Production approval · ${{ inputs.target }}
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/release/production' &&
+      (inputs.target == 'production' || inputs.target == 'production-rollback-843ffd55')
+    needs: resolve-production-build
     runs-on: ubuntu-latest
     # Lookups (1 min) + backend wait (10 min) + health (3 min) + www (40 x (10 s + 15 s)
     # = 17 min), with room for the failure message.
@@ -191,6 +252,9 @@ jobs:
     environment:
       name: production
     env:
+      EXPECTED_DEPLOY_SHA: ${{ needs.resolve-production-build.outputs.backend_sha }}
+      EXPECTED_FRONTEND_SHA: ${{ needs.resolve-production-build.outputs.frontend_sha }}
+      PRODUCTION_TARGET: ${{ inputs.target }}
       RENDER_SERVICE_ID: ${{ secrets.PRODUCTION_RENDER_SERVICE_ID }}
       RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
       HEALTH_URL: ${{ vars.PRODUCTION_HEALTH_URL }}
@@ -207,6 +271,24 @@ jobs:
             exit 1
           fi
 
+      - name: Verify rollback prerequisites
+        if: inputs.target == 'production-rollback-843ffd55'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RENDER_SERVICE_ID" != "srv-d8uc4eraml3c73dd2mng" ||
+                "$HEALTH_URL" != "https://api.equine-sync.com/api/health/ready" ||
+                "${FRONTEND_URL%/}" != "https://www.equine-sync.com" ]]; then
+            echo "Rollback requires the rehearsed production service and website." >&2
+            exit 1
+          fi
+          curl --fail --silent --show-error --max-time 15 \
+            --request GET --url "https://api.render.com/v1/services/${RENDER_SERVICE_ID}/env-vars/TRAINING_FEATURES" \
+            --header "authorization: Bearer ${RENDER_API_KEY}" \
+            | python3 backend/scripts/render_deploy.py check-rollback-features
+          curl --fail --silent --show-error --max-time 15 "${FRONTEND_URL%/}/version.json" \
+            | EXPECTED_DEPLOY_SHA="$EXPECTED_FRONTEND_SHA" python3 backend/scripts/render_deploy.py check-rollback-frontend
+
       - name: Trigger Render production deploy
         id: deploy
         shell: bash
@@ -218,6 +300,11 @@ jobs:
           fi
           if [ -z "${RENDER_API_KEY}" ]; then
             echo "RENDER_API_KEY secret is required." >&2
+            exit 1
+          fi
+
+          if [[ ! "$EXPECTED_DEPLOY_SHA" =~ ^[0-9a-f]{40}$ || ! "$EXPECTED_FRONTEND_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "The selected backend and frontend must each have a full commit ID." >&2
             exit 1
           fi
 
@@ -238,7 +325,7 @@ jobs:
               --header "accept: application/json" \
               --header "authorization: Bearer ${RENDER_API_KEY}" \
               --header "content-type: application/json" \
-              --data "{\"commitId\":\"${GITHUB_SHA}\",\"clearCache\":\"do_not_clear\"}"
+              --data "{\"commitId\":\"${EXPECTED_DEPLOY_SHA}\",\"clearCache\":\"do_not_clear\"}"
           )"
           deploy_id="$(jq -r '.id // .deploy.id // empty' <<<"${response}")"
           if [ -z "${deploy_id}" ]; then
@@ -265,7 +352,7 @@ jobs:
             done
           fi
           if [ -z "${deploy_id}" ]; then
-            echo "Render deploy response did not include a deploy id, and no deploy of ${GITHUB_SHA} was found." >&2
+            echo "Render deploy response did not include a deploy id, and no deploy of ${EXPECTED_DEPLOY_SHA} was found." >&2
             echo "${response}" | jq .
             exit 1
           fi
@@ -344,7 +431,7 @@ jobs:
             sleep 10
           done
           if [ -n "${wrong_commit}" ]; then
-            echo "Timed out: new instances answered, but never on ${GITHUB_SHA} (see the attempts above)." >&2
+            echo "Timed out: new instances answered, but never on ${EXPECTED_DEPLOY_SHA} (see the attempts above)." >&2
           else
             echo "Timed out waiting for a readiness response from the new instance." >&2
           fi
@@ -357,34 +444,38 @@ jobs:
           set -euo pipefail
           # FF-44-R001 (31 Oct 2026): the step above proves the backend's commit;
           # this proves www's. Vercel builds release/production on its own, so
-          # wait for www's /version.json to report GITHUB_SHA. A build from another
+          # wait for www's /version.json to report the selected frontend commit. A build from another
           # branch (30-31 Oct: Vercel's production branch was main) fails after
           # eight answers in a row, about 2 minutes, so a promoted preview that is
           # about to be replaced does not fail a good release.
           frontend="${FRONTEND_URL%/}"
           if [[ ! "${frontend}" =~ ^https://[A-Za-z0-9.-]+$ ]]; then
-            echo "PRODUCTION_FRONTEND_URL must be an https:// origin; the backend is live on ${GITHUB_SHA}." >&2
+            echo "PRODUCTION_FRONTEND_URL must be an https:// origin; the backend is live on ${EXPECTED_DEPLOY_SHA}." >&2
             exit 1
+          fi
+          frontend_check=check-frontend
+          if [[ "$PRODUCTION_TARGET" == "production-rollback-843ffd55" ]]; then
+            frontend_check=check-rollback-frontend
           fi
           wrong_branch=0
           for attempt in $(seq 1 40); do
             body="$(curl --silent --show-error --location --max-redirs 3 --max-time 10 \
               "${frontend}/version.json" || true)"
             code=0
-            python3 backend/scripts/render_deploy.py check-frontend <<<"${body}" || code=$?
+            EXPECTED_DEPLOY_SHA="$EXPECTED_FRONTEND_SHA" python3 backend/scripts/render_deploy.py "$frontend_check" <<<"${body}" || code=$?
             case "${code}" in
               0) exit 0 ;;
               3) wrong_branch=$((wrong_branch + 1)) ;;
               *) wrong_branch=0 ;;
             esac
             if [ "${wrong_branch}" -ge 8 ]; then
-              echo "The backend is live on ${GITHUB_SHA}, but www serves a build from another branch; check Vercel's production branch (release/production)." >&2
+              echo "The backend is live on ${EXPECTED_DEPLOY_SHA}, but www serves a build from another branch; check Vercel's production branch (release/production)." >&2
               exit 1
             fi
-            echo "Attempt ${attempt}: waiting for www to serve ${GITHUB_SHA}."
+            echo "Attempt ${attempt}: waiting for www to serve ${EXPECTED_FRONTEND_SHA}."
             if [ "${attempt}" != "40" ]; then
               sleep 15
             fi
           done
-          echo "Timed out: the backend is live on ${GITHUB_SHA}, but www never served it; check Vercel's build of release/production." >&2
+          echo "Timed out: the backend is live on ${EXPECTED_DEPLOY_SHA}, but www never served ${EXPECTED_FRONTEND_SHA}; check Vercel's build of release/production." >&2
           exit 1
