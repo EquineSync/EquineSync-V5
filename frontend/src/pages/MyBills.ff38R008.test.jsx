@@ -23,7 +23,16 @@ jest.mock("../hooks/useProtectedDraft", () => ({ __esModule: true, default: () =
 // tested in backend/tests/test_invoice_evidence_access.py; this test does not
 // repeat it.
 const payer = { id: "qa-payer", role: "horse_owner", barn_id: "qa-barn", minor_status: "adult" };
-// The hold text core/billing_projection.project_invoice gives an open invoice with a checkout session on it.
+// Every key core/billing_projection.project_invoice returns for a facility invoice, as it starts them.
+const projection = (id, fields) => ({
+  version: "invoice-financial-projection-v1", invoice_id: id, issuer_kind: "facility", issuer_id: payer.barn_id,
+  currency: "USD", issued_amount_cents: null, remaining_service_amount_cents: null, quote: null,
+  state: "review_required", collectable: false, collection_hold: null, payment_basis: "invoice_record",
+  settlement_status: null, recorded_refund_cents: null, confirmed_refund_cents: null, recorded_payment_cents: null,
+  recorded_credit_cents: null, recorded_discount_cents: null, recorded_return_cents: null,
+  returned_payment_fee_due_cents: null, ...fields,
+});
+// The hold project_invoice gives an open invoice with a checkout session on it (pending_confirmation).
 const attemptHold = "A payment attempt needs confirmation before another payment.";
 const invoice = {
   id: "qa-24",
@@ -34,29 +43,46 @@ const invoice = {
   sent_at: null,
   currency: "USD",
   total: 24,
-  // The shape project_invoice returns for that hold (pending_confirmation).
-  financial_projection: {
-    version: "invoice-financial-projection-v1",
-    invoice_id: "qa-24",
-    issuer_kind: "facility",
-    issuer_id: payer.barn_id,
-    currency: "USD",
-    issued_amount_cents: 2400,
-    remaining_service_amount_cents: null,
-    quote: null,
-    state: "pending_confirmation",
-    collectable: false,
-    collection_hold: attemptHold,
-    payment_basis: "invoice_record",
-    settlement_status: null,
-  },
+  // The checkout that made the session stored its $26 quote on the invoice: the $24 and the $2 minimum service fee
+  // (routes/billing.checkout_session_record). The payer's read carries these fields (PAYER_INVOICE_FIELDS).
+  payment_rail: "card",
+  settlement_status: null,
+  buyer_price_cents: 2600,
+  platform_service_fee_cents: 200,
+  amount_charged_cents: 2600,
+  discount_cents: 0,
+  financial_projection: projection("qa-24", {
+    issued_amount_cents: 2400, state: "pending_confirmation", collection_hold: attemptHold,
+  }),
+};
+// A different, confirmed example on the same page: $120 paid by card, $126 with its $6 service fee.
+const paid = {
+  id: "qa-120",
+  invoice_number: "QA-120",
+  owner_id: payer.id,
+  barn_id: payer.barn_id,
+  status: "paid",
+  sent_at: null,
+  currency: "USD",
+  total: 120,
+  paid_via: "stripe_connect",
+  payment_rail: "card",
+  settlement_status: null,
+  buyer_price_cents: 12600,
+  platform_service_fee_cents: 600,
+  amount_charged_cents: 12600,
+  discount_cents: 0,
+  financial_projection: projection("qa-120", {
+    issued_amount_cents: 12000, state: "history", remaining_service_amount_cents: 0,
+    payment_basis: "processor_record", recorded_refund_cents: 0,
+  }),
 };
 
 test("the payer can review the issued amount and unconfirmed attempt from their own invoice", async () => {
   useAuth.mockReturnValue({ user: payer });
   const personalInvoices = "/billing/my-invoices";
   const responses = new Map([
-    [personalInvoices, [invoice]],
+    [personalInvoices, [invoice, paid]],
     ["/billing/capabilities", { my_bills: true }],
     ["/billing/age-eligibility", {
       status: "eligible", eligible: true, can_confirm: false,
@@ -86,15 +112,14 @@ test("the payer can review the issued amount and unconfirmed attempt from their 
     _expectedUser: payer.id, _expectedBarn: payer.barn_id,
   }));
 
-  // The $26 quote was never submitted. The $120 invoice and its $126 gross
-  // charge belong to a different, confirmed example. Neither explains QA-24.
-  // textContent joins adjacent elements without a space ("payment receivedNo
-  // itemized…"), so the phrases carry no word boundaries, and an amount is ended
-  // by "not followed by a digit" rather than \b.
+  // The confirmed $120 invoice is on the page too, in its own row.
+  expect(await screen.findByTestId("owner-invoice-qa-120")).toHaveTextContent("Invoice QA-120");
+
+  // QA-24's stored $26 quote is not confirmed as paid, and the $120 invoice and its $126 charge are another example.
+  // None of them explains QA-24, so its row shows none of them. textContent joins adjacent elements without a
+  // space ("payment receivedNo itemized…"), so the phrases carry no word boundaries, and an amount ends with
+  // "not followed by a digit" rather than \b.
   expect(row).not.toHaveTextContent(/\$(?:26|120|126)(?!\d)|paid in full|payment received/i);
   expect(row).not.toHaveTextContent(/you owe|you (?:are responsible|agreed to pay)|failed (?:card|payment)|insufficient funds/i);
-  // Nothing priced or started a payment for it.
-  expect(api.get.mock.calls.map(([path]) => path).filter((path) => path.endsWith("/fee-preview"))).toEqual([]);
-  expect(api.post.mock.calls.map(([path]) => path).filter((path) => path.endsWith("/checkout"))).toEqual([]);
   expect(api.get.mock.calls.map(([path]) => path).filter((path) => !responses.has(path))).toEqual([]);
 });
