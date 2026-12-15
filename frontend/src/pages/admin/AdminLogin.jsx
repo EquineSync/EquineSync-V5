@@ -31,6 +31,7 @@ import { useAuth } from "../../context/AuthContext";
 import { isPlatformAdmin } from "../../lib/permissions";
 import { signInAgainText } from "../../lib/privilegedSession";
 import AdminForbidden from "./AdminForbidden";
+import { PasswordInput } from "../../components/PasswordInput";
 
 export const ADMIN_HOME = "/admin/portal/dashboard";
 const ADMIN_LOGIN = "/admin/portal/login";
@@ -225,9 +226,9 @@ export default function AdminLogin() {
                 >
                   Password
                 </label>
-                <input
+                <PasswordInput
                   id="admin-login-password"
-                  type="password"
+                  toggleClassName="text-equinesync-frost/70 hover:text-equinesync-frost"
                   required
                   autoComplete="current-password"
                   value={password}

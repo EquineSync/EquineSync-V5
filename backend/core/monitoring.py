@@ -82,6 +82,7 @@ def _redact_mapping(value: Any) -> Any:
 # database error, whose text can name a host; its error logs carry the stack, so they drop their variables too, and,
 # since they run in the request's scope, its request body (_NO_BODY_LOGGERS).
 _NO_LOCALS_MODULES = ("core.inbox_gmail", "routes.inbox_gmail", "core.attio_leads", "routes.public_leads",
+                      "core.attio_barns",
                       "httpx", "httpcore", "core.rider_health", "routes.rider_health",
                       "core.provider_messaging", "core.communication_commands")
 # Requests whose body or working data can carry rider-health readings: no request body and no frame variables are

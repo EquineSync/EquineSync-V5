@@ -5,7 +5,7 @@ import { Logo } from "../components/Logo";
 import { Check, ArrowRight } from "lucide-react";
 import HeroLogo from "../components/landing/HeroLogo";
 import {
-  BILLING_CYCLES, CYCLE_LABEL, CYCLE_SUFFIX, availableCycles, cycleSavingsPct, effectiveCycle, formatCents,
+  BILLING_CYCLES, CONTACT_SALES_MAILTO, CYCLE_LABEL, CYCLE_SUFFIX, availableCycles, cycleSavingsPct, effectiveCycle, formatCents,
   planOffersCycle, priceCentsForCycle, sortPlans,
 } from "../lib/subscriptionBilling";
 import { api } from "../lib/api";
@@ -140,7 +140,6 @@ const HIDDEN_LANDING_PRICING_TIERS = new Set([
   "professional",
 ]);
 
-const CONTACT_SALES_MAILTO = "mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry";
 // FD-2026-09-09-30: role links open the first profile type that creates the role.
 const LANDING_ROLE_SIGNUP_PATHS = {
   horse_owner: "/signup?profile_type=horse_owner&role=horse_owner",
