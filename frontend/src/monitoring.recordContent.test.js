@@ -76,7 +76,7 @@ test("an error keeps its type, its stack and its route, and none of its words", 
   expect(everything()).not.toContain(MARK);
 });
 
-test("no word leaves in a line of the message that looks like a stack frame", async () => {
+test("a line of the message that looks like a stack frame leaves no word but a web address's host", async () => {
   const { sentry } = start();
   const script = `${SITE}/static/js/main.3f2c1a90.js`;
   const error = new Error("x");

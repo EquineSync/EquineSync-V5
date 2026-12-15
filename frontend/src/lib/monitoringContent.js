@@ -136,12 +136,12 @@ export const cleanSpan = (span) => {
 };
 
 /* A browser's stack text begins with the error's message, and the SDK reads a later line of that message as a frame if
-   it looks like one. So a frame is kept only when its file is a placeholder, a web address or a built file of ours.
+   it looks like one. So a frame that names a file is kept only when that is a placeholder, an address or a built file of ours.
    The phone shell shortens our files to /static/... on Android and app:///static/... on iOS, and any other file of
    those two shapes may be words from a message. The function's name stays only beside a built script of ours. */
 const SCRIPT = /^(?:(?:https?|capacitor|app):\/\/[^/]*)?\/static\/js\/[\w.-]+$/;
 const CODE_NAME = /^(?:(?:new|async|get|set) )?[\w$.<>/#*]{1,120}(?: \[as [\w$]{1,60}\])?$/;
-const SHORTENED = /^app:\/\/|^(?![a-z-]+:)/;
+const SHORTENED = /^app:|^(?![a-z-]+:)/;
 const PLACEHOLDER = /^(?:<anonymous>|\[native code\]|native)$/;
 const cleanFile = (file) => {
   if (PLACEHOLDER.test(file)) return file;

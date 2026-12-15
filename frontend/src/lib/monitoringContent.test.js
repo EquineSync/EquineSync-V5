@@ -93,7 +93,7 @@ test.each([
   expect(frameOf({ filename, function: name, lineno: 3 })).toEqual({ filename: kept, function: "?", lineno: 3 });
 });
 
-test.each(["/paddock/bella", "app:///paddock/bella", "lame on left fore", "Bella: lame", ""])(
+test.each(["/paddock/bella", "app:///paddock/bella", "app:/paddock/bella", "lame on left fore", "Bella: lame", ""])(
   "a frame whose file is %p is not one of ours and is left out", (filename) => {
     const raised = (frames) => cleanEvent({ exception: { values: [{ type: "Error", stacktrace: { frames } }] } }).exception.values[0];
     expect(raised([{ filename, function: "Bella" }, { filename: SCRIPT, function: "save" }]).stacktrace.frames)

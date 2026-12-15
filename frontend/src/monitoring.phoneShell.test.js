@@ -76,7 +76,7 @@ test.each([
   const error = new Error("x");
   error.stack = ["Error: Could not save", `${MARK} Smith /paddock/${MARK.toLowerCase()}`, `    at saveNote (${server}/static/js/main.3f2c1a90.js:1:2042)`].join("\n");
   window.WEBVIEW_SERVER_URL = server;
-  // the build notes each script's id under a stack of its own
+  // a build that uploads source maps notes each script's id under a stack of its own
   globalThis._sentryDebugIds = { [`Error\n    at ${server}/static/js/main.3f2c1a90.js:1:1`]: debugId };
   try {
     const { sentry } = await load();
