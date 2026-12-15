@@ -45,6 +45,7 @@ test("the horse owner's profile step offers a breed list with crosses and an age
   fireEvent.change(screen.getByTestId("signup-phone"), { target: { value: "5555550100" } });
   fireEvent.change(screen.getByTestId("signup-state"), { target: { value: "Missouri" } });
   fireEvent.change(screen.getByTestId("signup-password"), { target: { value: "securepass1" } });
+  fireEvent.change(screen.getByTestId("signup-password-confirm"), { target: { value: "securepass1" } });
   fireEvent.click(screen.getByTestId("signup-step-next"));
   const breed = await screen.findByTestId("signup-profile-horse_breed");
   expect(breed.tagName).toBe("SELECT");
