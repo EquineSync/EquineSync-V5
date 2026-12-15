@@ -770,6 +770,22 @@ describe("remedies, as the provider", () => {
     expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("Next: you, to do what was accepted and record it.");
   });
 
+  test("a horse no longer shared: the headline names the provider until the visits are read, and while one of two reworks can be recorded", async () => {
+    const later = { ...accepted(REWORK), id: "rmd_l", decided_at: "2026-12-05T10:00:00Z" };   // after the visit was planned
+    centerAnswer = () => Promise.resolve(center({ shared_horses: [] }));
+    serve({ items: [complaintRow([accepted(REWORK), later])] });
+    visitsAre(visit());
+    renderPage();
+    const next = await screen.findByTestId("dispute-next-dsp-1");
+    await flush();
+    expect(visitReads()).toBe(0);
+    expect(next).toHaveTextContent("Next: you, to do what was accepted and record it.");
+    fireEvent.click(screen.getByTestId("provider-dispute-toggle-dsp-1"));
+    await waitFor(() => expect(visitReads()).toBe(1));
+    await flush();
+    expect(next).toHaveTextContent("Next: you, to do what was accepted and record it.");
+  });
+
   test("the record form says nothing about visits it has not read: while the first read is out, and after it fails", async () => {
     let fail;
     await openCaseWith(() => new Promise((_, reject) => { fail = reject; }), complaintRow([accepted(REWORK)]));
