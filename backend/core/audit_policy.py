@@ -206,6 +206,11 @@ _P01E_ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in
 # UNRESOLVED below.
 _D08A_ACTION_SUBTYPE = {
     ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"): "administrative_mutation",
+    ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"): "financial_configuration",
+    ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"): "financial_configuration",
+    ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"): "financial_configuration",
+    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"): "administrative_mutation",
+    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"): "eligibility_override",
 }
 FAIL_CLOSED_ACTIONS = _P01E_FAIL_CLOSED_ACTIONS | frozenset(_D08A_ACTION_SUBTYPE)
 ACTION_CLASS = {**_P01E_ACTION_CLASS, **_D08A_ACTION_SUBTYPE}
@@ -244,10 +249,6 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/billing/payouts/backfill"),
     ("POST", "/api/admin/billing/resync"),
     ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"),
-    ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"),
-    ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"),
-    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"),
-    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
     # FF-33-R001: barn invoices (PR 1, FINANCE_FEATURES=checkout_lookup) and provider invoices (PR 3, its own switch,
     # FINANCE_FEATURES=provider_checkout_lookup).
@@ -270,7 +271,6 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-release"),
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05, FINANCE_FEATURES=barn_credit
     # (A free period's two reads are G1e fail-closed reads, above, as the subscription reads beside them are.)
-    ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"),            # configuration (barn fee override / waiver)
     # added by #406 (merged 15 Oct, outside P01-E): private-recovery key rewrap (its inventory
     # read is a fail-closed read now, G1c); rewrap is a critical-action candidate for the Founder to classify
     ("POST", "/api/admin/retention/recovery/rewrap"),

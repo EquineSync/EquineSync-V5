@@ -693,6 +693,18 @@ def lift_hold(elig: Dict[str, Any], *, reason: str, actor_id: str, action_id: st
     return out
 
 
+def override_change(updated: Dict[str, Any]) -> Dict[str, Any]:
+    """What ``place_hold`` or ``lift_hold`` changed, and nothing else it copied: Stripe's
+    fields may move between an override's read and its write, and stay as they are."""
+    return {k: updated[k] for k in ("admin_hold", "status", "last_admin_action_id")} | {"entry": updated["history"][-1]}
+
+
+def override_update(change: Dict[str, Any]) -> Dict[str, Any]:
+    """The MongoDB update that writes an ``override_change`` onto an existing eligibility object."""
+    return {"$set": {f"payout_eligibility.{k}": change[k] for k in ("admin_hold", "status", "last_admin_action_id")},
+            "$push": {"payout_eligibility.history": {"$each": [change["entry"]], "$slice": -HISTORY_LIMIT}}}
+
+
 # --- reminders ------------------------------------------------------------------------------
 
 async def run_provider_kyc_reminder_tick(db, *, now: Optional[datetime] = None,

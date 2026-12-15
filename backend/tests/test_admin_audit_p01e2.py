@@ -71,7 +71,7 @@ def _table():
 # ---------------------------------------------------------------------------
 # AE-1: the policy module against the approved table.
 
-def test_ae1_the_approved_reads_and_the_webhook_note_have_their_class_and_no_other_approved_route_has_changed():
+def test_ae1_the_approved_reads_and_the_implemented_actions_have_their_class_and_no_other_approved_route_has_changed():
     table = _table()
     assert len(table) == 77
     reads = {k for k, r in table.items() if r["approved_audit_class"] == "FAIL_CLOSED_READ"}
@@ -103,13 +103,20 @@ def test_ae1_the_approved_reads_and_the_webhook_note_have_their_class_and_no_oth
     assert ap._G1E_ROUTINE_READS == G1E_ROUTINE and ap.ROUTINE_ACCESS_ROWS == routine | G1E_ROUTINE
     for k in routine | G1E_ROUTINE:
         assert ap.classify(*k) == "routine_read", k
-    # Implemented (G2): the first approved action, with the table's own subtype.
-    note = ("POST", "/api/admin/billing/webhook-events/{admin_ref}/note")
-    assert ap._D08A_ACTION_SUBTYPE == {note: table[note]["action_subtype"]}
-    assert ap.classify(*note) == "fail_closed_action:administrative_mutation"
-    # Not implemented yet: the other 28 approved fail-closed actions keep P01-E's class and behaviour.
-    waiting = actions - {note}
-    assert len(waiting) == 28 and waiting <= ap.UNRESOLVED
+    # Implemented, each with the table's own subtype: the webhook-event note (G2), and the three fee
+    # assignments and the two payout-account actions (G3).
+    done = {("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"): "administrative_mutation",
+            ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"): "financial_configuration",
+            ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"): "financial_configuration",
+            ("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee"): "financial_configuration",
+            ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"): "administrative_mutation",
+            ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"): "eligibility_override"}
+    assert ap._D08A_ACTION_SUBTYPE == done == {k: table[k]["action_subtype"] for k in done}
+    for k, subtype in done.items():
+        assert ap.classify(*k) == f"fail_closed_action:{subtype}", k
+    # Not implemented yet: the other 23 approved fail-closed actions keep P01-E's class and behaviour.
+    waiting = actions - set(done)
+    assert len(waiting) == 23 and waiting <= ap.UNRESOLVED
     for k in waiting:
         assert ap.classify(*k) == "unresolved", k
     # P01-E's own classes are untouched and the sets stay disjoint.

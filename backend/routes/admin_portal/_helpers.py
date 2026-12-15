@@ -157,12 +157,13 @@ _METADATA_SCRUB_KEYS = {
 # ----------------------------------------------------------------------
 # Codex round-1 fix:
 #   * adds `pi_` (payment_intent) and `ch_` (charge) prefixes
+#     (`acct_`, a connected payout account, since its id is in the KYC audit details)
 #   * scrubs EMBEDDED Stripe IDs inside longer strings, not just
 #     whole-string matches
 # Real Stripe IDs are `<prefix>_<14-32 base62 chars>` (no underscores
 # inside the body). The 14-char minimum keeps the regex from matching
 # legitimate snake_case words like `in_progress`, `branch_alpha`, etc.
-_STRIPE_VALUE_PATTERNS = ("sub", "evt", "in", "cus", "price", "pi", "ch")
+_STRIPE_VALUE_PATTERNS = ("sub", "evt", "in", "cus", "price", "pi", "ch", "acct")
 _STRIPE_EMBEDDED_RE = _re_module.compile(
     r"\b(?:" + "|".join(_STRIPE_VALUE_PATTERNS) + r")_[A-Za-z0-9]{14,}\b"
 )
