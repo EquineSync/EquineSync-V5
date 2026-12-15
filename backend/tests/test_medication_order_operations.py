@@ -550,3 +550,29 @@ def test_a_record_from_an_earlier_fingerprint_version_is_matched_on_its_horse(cl
     assert again.status_code == 409 and again.json()["detail"]["code"] == "medication_request_other_barn", again.text
     assert _audits(ops) == 1
 
+
+# The independent review of 02b80a0b.
+def test_a_duplicate_merge_moves_a_requests_record_with_its_order():
+    from core import horse_merge_registry as registry
+    assert registry.MOVES.get(orders.REQUEST_RECORDS) == registry.MOVES["medications"] == ("care", ("horse_id",))
+
+
+def test_a_requests_record_keeps_a_keyed_fingerprint_that_cannot_be_checked_by_hashing_a_guess(client, ops):
+    assert _post(client, "adult", "horse_owner").status_code == 200
+    record = ops[orders.REQUEST_RECORDS].find_one({})
+    stored = ops.medications.find_one({"request_id": RID}, {"_id": 0})
+    assert record["fingerprint"] != orders._fingerprint(stored)   # the plain hash of what the order says
+    assert record["fingerprint"] == orders._record_fingerprint(stored)
+    assert record["fingerprint_version"] == orders._record_fingerprint_version()
+
+
+def test_a_record_kept_under_another_server_key_is_matched_on_its_horse(client, ops, monkeypatch):
+    assert _post(client, "adult", "horse_owner").status_code == 200
+    _move(ops)
+    _delete_retained(ops)
+    from core import config
+    monkeypatch.setattr(config, "JWT_SECRET", "a-rotated-secret-for-this-test")
+    again = _post(client, "adult", "horse_owner")
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "medication_request_other_barn", again.text
+    assert _audits(ops) == 1
+
