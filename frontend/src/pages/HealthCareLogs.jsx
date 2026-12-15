@@ -230,6 +230,9 @@ export default function HealthCareLogs() {
   };
 
   const write = (moduleKey, record, attempt) => once(record.id, async () => {
+    // An archive held on this row, whose answer was lost, may be what archived it. Read before sending: a reload while
+    // this write is in flight can end that hold.
+    const archiveHeld = heldRef.current[record.id]?.method === "delete";
     try {
       await send(attempt);
     } catch (err) {
@@ -250,7 +253,6 @@ export default function HealthCareLogs() {
         load({ quiet: true }); // still held, unless the entry now shows it changed
         return;
       }
-      const wasHeld = heldRef.current[record.id]?.requestId === attempt.requestId;
       answered(record.id, attempt);
       if (attempt.requestId && status === 409 && code === "record_request_unconfirmed") {
         // It may have been saved: the entry as it is now is shown, and it is not called someone else's change.
@@ -259,9 +261,8 @@ export default function HealthCareLogs() {
         return;
       }
       if (attempt.requestId && status === 404) {
-        // The entry is gone or no longer shown: say so and show the list now. Only a held archive, whose first answer
-        // was lost, may be what archived it.
-        const gone = wasHeld
+        // The entry is gone or no longer shown: say so and show the list now.
+        const gone = archiveHeld
           ? "This entry is no longer in the list. It may have been archived by this change."
           : "This entry is no longer in the list.";
         toast.error(attempt.method === "delete" ? gone : refusalText(err, attempt.fallback));
