@@ -1,5 +1,5 @@
 // FF-46-R002: the service requests a provider has received, against the shapes GET /service-provider/service-requests
-// and POST .../decision return (core.provider_service_menu.provider_view: the request without barn_id or operation_id).
+// and POST .../decision return (core.provider_service_menu.provider_view: no barn_id and none of _NEVER_SHOWN).
 import React from "react";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import ProviderServiceRequestsCard from "./ProviderServiceRequestsCard";
@@ -119,6 +119,18 @@ test("a request decided or withdrawn meanwhile shows the server's words and what
   fireEvent.click(accept);
   expect(await screen.findByTestId("provider-service-request-notice-psr_1")).toHaveTextContent("This request has already been decided or withdrawn.");
   await waitFor(() => expect(screen.getByTestId("provider-service-request-psr_1")).toHaveTextContent("Withdrawn"));
+});
+
+test("a request that closed before the provider answered says so, and can't be answered", async () => {
+  serve([request()]);
+  api.post.mockRejectedValue(refused(409, "This request has closed, so it can't be answered."));
+  render(<ProviderServiceRequestsCard />);
+  expect(await screen.findByTestId("provider-service-requests")).toHaveTextContent("Requests from horse owners, or a minor owner's guardian, for a service on your menu, or a custom request.");
+  serve([request({ status: "closed", revision: 2 })]);
+  fireEvent.click(screen.getByTestId("provider-service-request-accept-psr_1"));
+  expect(await screen.findByTestId("provider-service-request-notice-psr_1")).toHaveTextContent("This request has closed, so it can't be answered.");
+  await waitFor(() => expect(screen.getByTestId("provider-service-request-psr_1")).toHaveTextContent("Closed without an answer"));
+  expect(screen.queryByTestId("provider-service-request-answer-psr_1")).toBeNull();
 });
 
 test("an unclear answer is never sent again on its own: the list reloads and the provider is asked to check", async () => {
