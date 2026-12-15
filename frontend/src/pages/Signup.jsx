@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useState } from "react";
-import { useNavigate, useSearchParams, Link } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams, Link } from "react-router-dom";
 import { GUARDIAN_SIGNUP, selfSignupRefusal } from "../lib/signupBirthdate";
 import { useAuth } from "../context/AuthContext";
 import { api, tokens } from "../lib/api";
@@ -265,7 +265,10 @@ const SIGNUP_FIELD_LABELS = {
 
 const isFieldRequired = (f, profileValues) => !!f.required || (typeof f.requiredWhen === "function" && f.requiredWhen(profileValues));
 
-// #1587: the native app bundles this page and its versions, so a reload shows the same ones; only an update can help.
+// #1587: on the web a reload fetches the current page and its versions; re-ticking the boxes would send the same ones.
+export const LEGAL_VERSIONS_CHANGED_ON_WEB =
+  "We couldn't confirm this page shows the current Terms of Service and Privacy Policy. Reload it to read them, then agree again.";
+// The native app bundles this page and its versions, so a reload shows the same ones; only an update can help.
 export const LEGAL_VERSIONS_CHANGED_IN_APP =
   "We couldn't confirm this app shows the current Terms of Service and Privacy Policy. Update the app to read them, then agree again.";
 
@@ -304,6 +307,7 @@ export default function Signup() {
   // #1754: the renewal words above the plan list, named by the button that starts the trial's Checkout.
   const purchaseTermsId = useId();
   const [params] = useSearchParams();
+  const here = useLocation();
   const { setSession, refreshMe } = useAuth();
   // FD-2026-09-11-03: inside the native shell paid tiers are bought through store billing.
   const nativeShell = isNativeShell();
@@ -478,16 +482,20 @@ export default function Signup() {
       return data;
     } catch (e) {
       const detail = e?.response?.data?.detail;
-      setErr(detail?.code === "legal_versions_changed" && nativeShell
-        ? LEGAL_VERSIONS_CHANGED_IN_APP : describeSignupError(detail));
+      const versionsChanged = detail?.code === "legal_versions_changed";
+      const versionsWords = nativeShell ? LEGAL_VERSIONS_CHANGED_IN_APP : LEGAL_VERSIONS_CHANGED_ON_WEB;
+      setErr(versionsChanged ? versionsWords : describeSignupError(detail));
       const next = detail?.next;
-      setErrNext(next && typeof next.path === "string" && next.path.startsWith("/signup?")
-        ? { ...next, forErr: describeSignupError(detail) } : null);
+      // #1587: on the web the way on is a reload of this page (a plain link, so the browser fetches it again).
+      setErrNext(versionsChanged
+        ? (nativeShell ? null : { path: `${here.pathname}${here.search}`, label: "Reload this page", forErr: versionsWords })
+        : next && typeof next.path === "string" && next.path.startsWith("/signup?")
+          ? { ...next, forErr: describeSignupError(detail) } : null);
       // The catalog read can fail; the server still asks for the date, so show the field when it says so.
       if (Array.isArray(detail?.missing) && detail.missing.includes("birthdate")) setBirthdateRequired(true);
       // #1587: the documents shown aren't the current ones (IDENTITY_FEATURES=account_terms), so nothing was created;
-      // both boxes are asked again.
-      if (detail?.code === "legal_versions_changed") setForm((f) => ({ ...f, accept_terms: false, accept_privacy: false }));
+      // both boxes are cleared until the current documents are shown.
+      if (versionsChanged) setForm((f) => ({ ...f, accept_terms: false, accept_privacy: false }));
       throw e;
     } finally {
       setSubmitting(false);

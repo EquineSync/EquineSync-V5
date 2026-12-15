@@ -38,7 +38,6 @@ category.
 from __future__ import annotations
 
 import os
-import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from core import signup_profile_types as profile_types
@@ -48,13 +47,15 @@ DECIDED_PATH_ROLES = ("horse_owner", "trainer", "barn_owner", "service_provider"
 
 TERMS_VERSION = "2026-09-14"
 PRIVACY_VERSION = "2026-09-14"
+# #1587: every version each document has been published at, oldest first. A version change adds the new date here and
+# keeps the earlier ones, so a page or app still showing an earlier version is recorded as having shown it.
+PUBLISHED_TERMS_VERSIONS: Tuple[str, ...] = ("2026-09-14",)
+PUBLISHED_PRIVACY_VERSIONS: Tuple[str, ...] = ("2026-09-14",)
 
 # #1587: with this switch on, a sign-up whose versions aren't the current ones, or that sends none, is refused, and a
 # role-only rider or parent agrees to both documents. Off is the earlier behaviour: no sign-up is refused over versions.
 # Either way the receipt records the versions the form showed.
 ACCOUNT_TERMS_SWITCH = "account_terms"
-# A version is the date a document took effect. Anything else a client sends is not recorded as a version shown.
-_VERSION_SHAPE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def account_terms_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -222,10 +223,13 @@ def missing_agreements(body: Dict[str, Any]) -> List[str]:
 
 
 def presented_versions(body: Dict[str, Any]) -> Optional[Tuple[str, str]]:
-    """The (terms, privacy) pair the form says it showed, or None unless it sent both, each shaped as a version."""
-    pair = (body.get("terms_version"), body.get("privacy_version"))
-    if all(isinstance(v, str) and _VERSION_SHAPE.fullmatch(v) for v in pair):
-        return pair
+    """The (terms, privacy) pair the form says it showed, or None unless it sent both and each is a published version.
+
+    Anything else a client sends (a date never published, any other text, a number) is not recorded as a version."""
+    terms, privacy = body.get("terms_version"), body.get("privacy_version")
+    if (isinstance(terms, str) and terms in PUBLISHED_TERMS_VERSIONS
+            and isinstance(privacy, str) and privacy in PUBLISHED_PRIVACY_VERSIONS):
+        return terms, privacy
     return None
 
 
@@ -238,8 +242,10 @@ def versions_refusal(body: Dict[str, Any], *, required: bool) -> Optional[Dict[s
         return None
     return {
         "code": "legal_versions_changed",
-        "message": ("We couldn't confirm this page shows the current Terms of Service and Privacy Policy. "
-                    "Reload it to read them, then agree again."),
+        # An installed app that predates this answer shows these words as they are, so they fit both a page that can
+        # reload and an app that must update (the sign-up page shows its own words for each).
+        "message": ("We couldn't confirm you were shown the current Terms of Service and Privacy Policy. "
+                    "Reload the page, or update the app, to read them, then agree again."),
         "terms_version": TERMS_VERSION,
         "privacy_version": PRIVACY_VERSION,
     }
@@ -250,7 +256,7 @@ def consent_record(body: Dict[str, Any], *, now_iso: str, ip: Optional[str],
     """What the user row keeps about the agreement, or None when either box was not ticked.
 
     The versions recorded are the ones the form showed, current or not (``versions_presented`` True). When the form
-    didn't send both, each shaped as a version, the current versions are recorded with ``versions_presented``
+    didn't send both, each a published version, the current versions are recorded with ``versions_presented``
     False: the receipt says the form did not confirm what it showed."""
     if missing_agreements(body):
         return None

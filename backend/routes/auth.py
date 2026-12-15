@@ -9,7 +9,7 @@ import logging
 import html as html_lib
 import os
 from datetime import datetime, timezone, timedelta
-from typing import Optional
+from typing import Any, Optional
 
 import bcrypt
 import jwt as pyjwt
@@ -446,9 +446,10 @@ class MarketplaceSignupBody(BaseModel):
     accept_terms: Optional[bool] = None
     accept_privacy: Optional[bool] = None
     # #1587: the Terms of Service and Privacy Policy versions the form showed beside the two boxes. They are recorded,
-    # and with IDENTITY_FEATURES=account_terms checked against the current ones (core/signup_requirements.py).
-    terms_version: Optional[str] = None
-    privacy_version: Optional[str] = None
+    # and with IDENTITY_FEATURES=account_terms checked against the current ones (core/signup_requirements.py). Any
+    # type is taken: a value that isn't a published version is recorded as unconfirmed, never refused by the model.
+    terms_version: Any = None
+    privacy_version: Any = None
     enrollment_path: Optional[str] = None
     # FD-2026-09-09-30: one of core/signup_profile_types.py's ordered types.
     # When present it decides the role, the enrollment path, the fixed
