@@ -176,6 +176,28 @@ test("a complaint withdrawn after it was sent is not still said to be with the p
   expect(screen.queryByTestId("owner-visit-complaint-done-pv-1")).toBeNull();
 });
 
+test("a draft whose answer was lost, withdrawn above, is not said to be sent when the form is sent again", async () => {
+  await show();
+  press(raise());
+  write("The shoe came loose");
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  disputesAnswer = listed([complaint({ status: "draft" })]);
+  press(field("draft"));
+  fireEvent.click(await screen.findByTestId("payer-dispute-toggle-dsp-1"));
+  const gone = complaint({ status: "withdrawn", version: 2, closed_at: "2026-12-03T10:00:00Z" });
+  fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-1"));
+  api.post.mockResolvedValueOnce({ data: gone });
+  fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-1-confirm"));
+  await waitFor(() => expect(screen.getByTestId("payer-dispute-dsp-1")).toHaveTextContent("Withdrawn"));
+  // the server answers the same attempt with the case it made, as it stands now (core _replay_if_party)
+  api.post.mockResolvedValueOnce({ data: gone });
+  await waitFor(() => expect(field("send")).not.toBeDisabled());
+  press(field("send"));
+  const said = await screen.findByTestId("owner-visit-complaint-done-pv-1");
+  expect(said).toHaveTextContent("This complaint was already withdrawn, so nothing changed. Raise another if you still need to.");
+  expect(said).not.toHaveTextContent("The provider sees it");
+});
+
 test("a double press sends one complaint", async () => {
   const answer = deferred();
   await show();
@@ -183,8 +205,7 @@ test("a double press sends one complaint", async () => {
   write("The shoe came loose");
   api.post.mockReturnValueOnce(answer.promise);
   const send = field("send");
-  fireEvent.click(send);
-  fireEvent.click(send);
+  act(() => { send.click(); send.click(); });   // both before the form is drawn again with its button turned off
   fireEvent.submit(field("form"));
   await act(async () => { answer.resolve({ data: complaint() }); });
   expect(api.post).toHaveBeenCalledTimes(1);

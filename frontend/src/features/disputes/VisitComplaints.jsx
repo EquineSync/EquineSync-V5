@@ -3,11 +3,18 @@ import DisputeIntakeForm from "./DisputeIntakeForm";
 import { CaseItem } from "./PayerDisputes";
 import useFocusMoves, { into } from "./useFocusMoves";
 
+const CAME_OF_IT = {
+  draft: "Saved as a draft. Only you see it; open it above to send it.",
+  // A try with no answer may have saved it; withdrawn above, it is what the same form is answered with if sent again.
+  withdrawn: "This complaint was already withdrawn, so nothing changed. Raise another if you still need to.",
+};
+const SENT = "Sent. The provider sees it when they open their disputes.";
+
 // FF-46-R010: service complaints about one horse's part of a provider's visit, on the visit itself
-// (OwnerProviderVisitsPanel). They are raised, followed and answered here: My bills lists disputes too, but only to
-// someone with billing access, which whoever raises one may not have. `visit` is a row of
-// GET /horses/{id}/provider-visits: its `can_complain` is the server's word on whether this reader can raise one
-// (core offer_visit_complaints), and is absent while disputes are off.
+// (OwnerProviderVisitsPanel), raised, followed and answered where the visit is. The Owner Portal and My bills list
+// disputes too, but only to a horse-owner account and to someone with billing access: a horse's owner with another role
+// may see neither. `visit` is a row of GET /horses/{id}/provider-visits: its `can_complain` is the server's word on
+// whether this reader can raise one (core offer_visit_complaints), and is absent while disputes are off.
 export default function VisitComplaints({ visit, disputes }) {
   const [raising, setRaising] = useState(false);
   const [done, setDone] = useState(null);   // the case just raised, as it was answered
@@ -46,7 +53,7 @@ export default function VisitComplaints({ visit, disputes }) {
         )}
         {stands && (
           <p ref={said} tabIndex={-1} role="status" className="text-[12.5px] text-equine-ink mt-1" data-testid={`owner-visit-complaint-done-${visit.id}`}>
-            {done.status === "draft" ? "Saved as a draft. Only you see it; open it above to send it." : "Sent. The provider sees it when they open their disputes."}
+            {CAME_OF_IT[done.status] || SENT}
           </p>
         )}
       </div>
