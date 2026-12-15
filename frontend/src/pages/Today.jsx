@@ -123,6 +123,9 @@ export default function Today() {
   // no pulse, nor the boundary of one that failed to draw (whose Try again would read again after the seal: for the new
   // account, after a change of account), stays up.
   const [pulseOn, setPulseOn] = useState(false);
+  // FF-29-R005 section 2: counts the misses Care has acknowledged here, so the manager pulse reads again after each.
+  const [careVersion, setCareVersion] = useState(0);
+  const careChanged = useCallback(() => setCareVersion((n) => n + 1), []);
   const [horses, setHorses] = useState({});
   // Restore last-used filter from sessionStorage so a phone-lock/reopen
   // mid-feed-round doesn't wipe the current staff filter. Per OPERATIONAL_SIMULATION
@@ -559,10 +562,11 @@ export default function Today() {
               once, like the cards above, so a 401 removes it too. It is mounted only while this page's latest answered
               read says the pulse is on (the lead, #1701 comment 7667143793), so with the switch off, or before that read
               answers, no pulse read is sent and nothing is drawn. A card already up when a refresh fails stays as it
-              was; Today's refreshes read it no more. The card itself draws only for barn management. */}
+              was; Today's refreshes read it no more. The card itself draws only for barn management. It reads again on
+              its own when the window regains focus, and when Care below acknowledges a miss (careVersion). */}
           {pulseOn && (
             <WidgetBoundary name="ManagerPulse" what="Manager pulse" testid="manager-pulse-boundary">
-              <ManagerPulse className="mb-6" timezone={data?.timezone} />
+              <ManagerPulse className="mb-6" timezone={data?.timezone} careVersion={careVersion} />
             </WidgetBoundary>
           )}
         </>
@@ -570,7 +574,7 @@ export default function Today() {
       {/* G1 WS-E: missed care to acknowledge, horses on stall rest */}
       {/* FF-29-R005 PR 1: the address as the router has it, so a link to /today?missId= followed within the app opens the
           acknowledge form at once (window.location changed under the router, but nothing re-read it until the next refresh). */}
-      <CareWatch recoveryMissId={new URLSearchParams(location.search).get("missId")} />
+      <CareWatch recoveryMissId={new URLSearchParams(location.search).get("missId")} onAcknowledged={careChanged} />
       <LegacyNotesReview />
       {/* FF-01-R006 (R006-1b), the lead (23 Nov 2026): a held-instruction check that could not run is said, with Try
           again. Completion still goes ahead: the server enforces the hold. */}

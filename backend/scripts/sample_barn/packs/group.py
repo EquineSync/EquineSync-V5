@@ -50,6 +50,11 @@ LOOK_AHEAD_DAYS = 14
 FULL = "group_full"
 
 
+def weekday(anchor) -> int:
+    """The opening's day of the week (0 is Monday): the anchor's ``DAYS_ON`` days on."""
+    return anchor.day(DAYS_ON).weekday()
+
+
 def families_needed() -> int:
     """How many families a full date with one rider waitlisted takes."""
     return GROUP_CAPACITY + 1
@@ -109,7 +114,7 @@ def build(run) -> None:
     trainer = run.driver.as_(teacher.key)
     opening = trainer.post("/lesson-openings", {
         "request_id": _request_id(), "trainer_user_id": run.made["people"][teacher.key],
-        "weekday": run.anchor.day(DAYS_ON).weekday(), "start": START, "duration_min": MINUTES,
+        "weekday": weekday(run.anchor), "start": START, "duration_min": MINUTES,
         "valid_from": run.anchor.history_start().isoformat(), "group": True, "capacity": GROUP_CAPACITY,
         "eligible": [{"rider_id": riders[rider.key]} for _, rider in families[:families_needed()]],
         "show_names": True})

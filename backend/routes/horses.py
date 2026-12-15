@@ -23,7 +23,7 @@ from core import limited_trial
 from core.permissions import require, require_capability
 from core.provider_access import grant_horse_filter, is_provider_user, provider_grants, provider_horse_view
 from core.horse_scope import NOT_MERGED, account_horse_read_filter, horse_read_filter
-from core import audit, barn_scope, hlc_features, horse_sharing
+from core import audit, barn_scope, hlc_features, horse_photo, horse_sharing
 from core.horse_ledger_grants import decides_as_owner
 from core.leasee_grants import is_owner_of, may_write_as_owner, refuse_a_minor, refuse_naming_a_minor, require_owner_write
 from core.tenancy import barn_filter, stamp_barn
@@ -338,11 +338,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if is_provider_user(user):
             grants = await provider_grants(db, user)
             rows = await list_collection("horses", {**grant_horse_filter(grants), **live})
-            return [provider_horse_view(h, grants) for h in rows]  # FD-27 redactions, no barn access lists
+            return [provider_horse_view(h, grants) for h in await horse_photo.apply_list(db, user, rows)]  # FD-27 redactions, no barn access lists
         # Read scope is the request's active barn (core.account_route_context.active_read_account: a named account
         # that is not it answers 404); writes remain legacy-scoped.
         rows = await list_collection("horses", await account_horse_read_filter(db, user, account_id=account_id, extra=dict(live)))
-        return await _for_reader(user, rows)
+        return await _for_reader(user, await horse_photo.apply_list(db, user, rows))
 
     def _identity_stays_out(existing: Dict[str, Any], updates: Dict[str, Any]) -> Dict[str, Any]:
         """Founder C83, C84: with the switch on, a changed identity value goes through the owner's edit or a change
@@ -443,12 +443,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             h = await db.horses.find_one(grant_horse_filter(grants, horse_id), {"_id": 0})
             if not h:
                 raise HTTPException(404, "Horse not found")
-            return provider_horse_view(h, grants)  # FD-27 redactions, no barn access lists
+            return provider_horse_view(await horse_photo.apply_single(db, user, h), grants)  # FD-27 redactions, no barn access lists
         # Scope is the request's active barn (core.account_route_context.active_read_account: a named account that is not it answers 404).
         h = await db.horses.find_one(await account_horse_read_filter(db, user, account_id=account_id, extra={"id": horse_id}), {"_id": 0})
         if not h:
             raise HTTPException(404, "Horse not found")
-        return (await _for_reader(user, [h]))[0]
+        return (await _for_reader(user, [await horse_photo.apply_single(db, user, h)]))[0]
 
     @router.patch("/horses/{horse_id}")
     async def update_horse(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user), _active=Depends(enforce_active_facility)):

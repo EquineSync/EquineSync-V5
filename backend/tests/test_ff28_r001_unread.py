@@ -254,10 +254,10 @@ def test_a_conversation_is_unread_while_any_reply_it_shows_names_the_reader_unop
         {"id": "reply-2", "barn_id": BARN, "participant_reply_v1": True, "inbox_root_id": "root", "from_user_id": "owner",
          "to_user_id": "rider"},
     ])
-    unread = lambda: run(mongo_url, db, lambda adb: message_unread.thread_unread(adb, BARN, "owner", root))
-    assert unread() is True
+    unread = lambda: run(mongo_url, db, lambda adb: message_unread.unread_conversations(adb, BARN, "owner", [root]))
+    assert unread() == {"root"}
     db.message_opens.insert_one({"_id": message_opens._key(BARN, "reply-1", "owner", 1)})
-    assert unread() is False
+    assert unread() == set()
 
 
 def test_a_row_under_the_root_that_the_conversation_doesnt_show_is_not_counted(db, mongo_url):
@@ -265,7 +265,7 @@ def test_a_row_under_the_root_that_the_conversation_doesnt_show_is_not_counted(d
     root = {"id": "root2", "barn_id": BARN, "from_user_id": "owner", "to_user_id": "trainer"}
     db.messages.insert_many([dict(root), {"id": "stray", "barn_id": BARN, "inbox_root_id": "root2", "from_user_id": "rider",
                                           "to_user_id": "owner"}])
-    assert run(mongo_url, db, lambda adb: message_unread.thread_unread(adb, BARN, "owner", root)) is False
+    assert run(mongo_url, db, lambda adb: message_unread.unread_conversations(adb, BARN, "owner", [root])) == set()
 
 
 def test_a_corrected_message_is_unread_again_until_its_new_wording_is_opened(db, mongo_url):

@@ -2,15 +2,18 @@
 
 One fixture runs the seed twice and leaves the second run's barn in place for the tests to read:
 
-1. anchored at a month end, every switch the packs name on. What only this run can show (the facility map, and
-   where the horses that live outdoors are placed) is read before the second run replaces it;
+1. anchored at a month end, every switch the packs name on but the office's: the vet's recommendations, the
+   arrival checklist and the broadcast page, which ``test_sample_barn_office.py`` turns on. What only this run can
+   show (the facility map, and where the horses that live outdoors are placed) is read before the second run
+   replaces it;
 2. anchored at a clock-change day, from a cast with extra unknown keys, with the facility map's switch off.
 
 The training switches the lesson, group lesson and show packs name are on in both runs.
 
 Then each test looks at one thing: every row is tagged, no row the seed did not make was written to, nothing was
-sent, each sample person signs in and their screens hold what the cast says, a second run replaces the first, and
-the teardown puts every collection back as it was while look-alike rows survive.
+sent, each sample person signs in and their screens hold what the cast says, a second run replaces the first but
+the barn makers' accounts and barns, which its refresh keeps, and the full teardown (``everything``) puts every
+collection back as it was while look-alike rows survive.
 
 Expectations are read from the cast fixture (``tests/fixtures/sample_barn_cast.json``); nothing about it is counted
 here. No person, horse or barn is named in a test id.
@@ -29,10 +32,10 @@ from types import SimpleNamespace
 import pytest
 
 from scripts.sample_barn import cast as casting
-from scripts.sample_barn import clock, gaps, layout, locks, screens, sends, settings, tags, teardown
+from scripts.sample_barn import clock, gaps, kept, layout, locks, screens, sends, settings, tags, teardown
 from scripts.sample_barn import run as running
 from scripts.sample_barn.driver import Driver
-from scripts.sample_barn.packs import all_packs, grounds, herd, outdoors, people, places, quirks
+from scripts.sample_barn.packs import all_packs, grounds, herd, intake, orders, outdoors, people, places, quirks
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "sample_barn_cast.json"
 
@@ -53,6 +56,18 @@ TRAINING_ON = ",".join(sorted({switch.feature for pack in all_packs() for switch
 HOLD_POLICY = "minor_sender_policy"           # COMMS_FEATURES: invitations are mailed after the route answers
 
 SERVER_ROWS = "rows_a_server_stored_by_itself"   # a collection of this test's own (see the fixture)
+SERVER_TASK = "a-task-a-server-stored-by-itself"
+
+#: The office's packs whose switches this module leaves off, and the switches of the office's reads: the vet's
+#: recommendations, the arrival checklist and the broadcast page (``test_sample_barn_office.py`` turns them on).
+OFFICE_OFF = (orders, intake)
+OFFICE_SWITCHES = (screens.RECOMMENDATIONS_SWITCH, screens.ARRIVALS_SWITCH, screens.BROADCASTS_SWITCH)
+
+
+def _office_off():
+    """What a run's report says of the office packs this module leaves off: each with its switches."""
+    return {pack.NAME: [str(switch) for switch in pack.SWITCHES] for pack in OFFICE_OFF}
+
 
 MONTH_END = dt.date(2027, 1, 31)
 CLOCK_CHANGE_DAY = dt.date(2027, 3, 14)      # clocks go forward at the barn
@@ -118,6 +133,11 @@ def seeded(app_client, mongo_client):
         patch.setenv(TRAINING_SETTING, TRAINING_ON)
         # The app's staff-notes routes are off in both runs, whatever the shell says: care quirks are not recorded.
         patch.delenv(quirks.SETTING, raising=False)
+        # The vet's order's routes are off too, whatever the shell says (the intake's are off by the setting above).
+        for switch in orders.SWITCHES:
+            patch.delenv(switch.setting, raising=False)
+        # The broadcast page too, whatever the shell says.
+        patch.delenv(screens.BROADCASTS_SWITCH.setting, raising=False)
         _emptied(database)                               # rows earlier tests left, a barn of an interrupted run
         for name, rows in LOOK_ALIKES.items():
             database[name].insert_many([dict(row) for row in rows])
@@ -128,6 +148,9 @@ def seeded(app_client, mongo_client):
         first_cast = casting.build(sheet)
         first = running.seed(app_client, database, env, first_cast, clock.Anchor(MONTH_END))
         after_first = SimpleNamespace(untagged=_untagged(database), rows=dict(first.rows))
+        after_first.lesson_notices = list(database.notifications.find({"event_type": {"$regex": "^lesson\\."}},
+                                                                      {"_id": 0}))
+        after_first.user_ids = {row["id"] for row in database.users.find(tags.TAG_FILTER, {"id": 1})}
         # Read now what the second run (the switch off) will not have.
         first_hands = Driver(app_client, first_cast.private_words())
         with tags.tagging(database.name):                # each sign-in stores a session row: tagged, so removed
@@ -144,12 +167,16 @@ def seeded(app_client, mongo_client):
         # those along with the seed's.
         after_first.untagged = _untagged(database)
         after_first.rows = teardown.count_tagged(database)
+        after_first.barns = sorted(row["id"] for row in database.barns.find(tags.TAG_FILTER, {"id": 1}))
 
         # A server that ran against the first barn would have stored rows of its own for it. Three rows stand in
-        # for them, with no tag, in a collection of this test's own: one names the first barn, one names one of
-        # its accounts, one names another barn. They are taken away again once the second run has counted them.
-        database[SERVER_ROWS].insert_many([{"barn_id": database.barns.find_one(tags.TAG_FILTER)["id"]},
-                                           {"user_id": database.users.find_one(tags.TAG_FILTER)["id"]},
+        # for them, with no tag. A task in the first barn, which a refresh keeps: the sweep takes it, and the
+        # second run then finds the barn empty. In a collection of this test's own, outside the sweep: one row
+        # that names one of the barn's accounts and one that names another barn. They are taken away again once
+        # the second run has counted them.
+        first_barn = kept.makers(database)["first"].barn_id
+        database.tasks.insert_one({"id": SERVER_TASK, "barn_id": first_barn, "title": "A server's own task"})
+        database[SERVER_ROWS].insert_many([{"user_id": database.users.find_one(tags.TAG_FILTER)["id"]},
                                            {"barn_id": "barn_lookalike"}])
 
         env_off = {key: value for key, value in env.items() if key != "FACILITY_FEATURES"}
@@ -158,7 +185,8 @@ def seeded(app_client, mongo_client):
         patch.setenv("COMMS_FEATURES", HOLD_POLICY)
         cast = casting.build(second_sheet)
         second = running.seed(app_client, database, env_off, cast, clock.Anchor(CLOCK_CHANGE_DAY))
-        assert database[SERVER_ROWS].count_documents({}) == 3, "the seed removed none of them"
+        assert database[SERVER_ROWS].count_documents({}) == 2, "the seed removed none of them"
+        assert database.tasks.count_documents({"id": SERVER_TASK}) == 0, "the sweep took the server's task"
         database[SERVER_ROWS].drop()
 
         state = SimpleNamespace(database=database, before=before, first=first, after_first=after_first,
@@ -166,7 +194,7 @@ def seeded(app_client, mongo_client):
 
         def remove():
             if state.removed is None:
-                state.removed = running.remove(database, env_off)
+                state.removed = running.remove(database, env_off, everything=True)
             return state.removed
         state.remove = remove
         try:
@@ -193,9 +221,11 @@ def _as(hands, seeded, role):
 # ---- the tag ---------------------------------------------------------------------------------------------
 
 def test_every_pack_was_built_by_the_first_run(seeded):
-    """Every pack but the one behind the app's staff-notes routes, which are off in this module."""
-    assert seeded.first.built == [pack.NAME for pack in all_packs() if pack is not quirks]
-    assert seeded.first.off == {quirks.NAME: [quirks.SETTING]} and seeded.first.rows_off == []
+    """Every pack but the one behind the app's staff-notes routes, which are off in this module, and the office's
+    two whose switches this module leaves off."""
+    assert seeded.first.built == [pack.NAME for pack in all_packs() if pack not in (quirks, *OFFICE_OFF)]
+    assert seeded.first.off == {quirks.NAME: [quirks.SETTING], **_office_off()}
+    assert seeded.first.rows_off == sorted({row for pack in OFFICE_OFF for row in pack.ROWS})
 
 
 def test_every_row_the_seed_stored_carries_the_tag(seeded):
@@ -237,6 +267,16 @@ def test_no_notice_of_the_seeds_is_left_for_a_server_to_deliver(seeded):
                 for channel in row.get("dispatched_channels") or []}
     assert channels <= {"inbox"}
     assert seeded.second.notices_settled == events.count_documents(tags.TAG_FILTER)
+
+
+def test_with_lesson_notices_on_the_app_writes_in_app_lesson_notices_to_sample_people_only(seeded):
+    """``lesson_notices`` is on in this run: the app wrote its in-app notices for the lessons the seed booked, each
+    to a sample person, each tagged, and the seed sent nothing with them (``test_the_seed_sent_nothing``)."""
+    assert LESSON_NOTICES in TRAINING_ON.split(",")
+    written = seeded.after_first.lesson_notices
+    assert written, "no lesson notice was written with lesson_notices on"
+    assert {row.get("user_id") for row in written} <= seeded.after_first.user_ids
+    assert all(row.get(tags.TAG_FIELD) is True for row in written)
 
 
 def test_every_sample_person_has_mail_push_and_text_notices_off(seeded):
@@ -357,15 +397,23 @@ def test_the_reads_behind_each_supplied_screen_hold_what_it_shows(seeded, hands)
     and holds what it shows. With the facility map's switch off (the second run) its reads are listed as not made, and the rest still
     hold. The app's staff-notes routes are off in both runs, so the one read of a horse's staff notes is listed as
     not made in both."""
-    assert screens.supplied_rows() == [1, 2, 3, 4, 5, 12]
+    assert screens.supplied_rows() == [1, 2, 3, 4, 5, 12, 13, 15, 19, 20]
     notes_off = [f"row 4: barn_manager GET /horses/{{horse}}/staff-notes: off or missing in this environment: "
                  f"{quirks.SETTING}"]
-    assert seeded.after_first.problems == [] and seeded.after_first.reads_off == notes_off
+    office_off = [f"{label}: {read.role} GET {read.path}: off or missing in this environment: "
+                  f"{', '.join(str(switch) for switch in read.needs)}"
+                  for label, read in screens.row_reads([13, 15, 19]) if set(read.needs) & set(OFFICE_SWITCHES)]
+    assert office_off, "the office's rows have reads behind its switches"
+    # The run's report lists such reads only for rows a built pack supplies: rows 13 and 19 are gaps whole.
+    built_off = [line for line in office_off if int(line.split(":")[0].split()[1]) not in seeded.first.rows_off]
+    assert built_off and len(built_off) < len(office_off)
+    assert seeded.after_first.problems == [] and seeded.after_first.reads_off == notes_off + built_off
     reads = screens.row_reads(screens.supplied_rows())
     with tags.tagging(seeded.database.name):
         found = screens.problems(hands, seeded.cast, lambda key: PASSWORD, reads, seeded.env, today=False)
     assert found == []
-    assert len(screens.reads_off(reads, seeded.env)) == len(screens.screen(12).reads) + len(notes_off)
+    assert len(screens.reads_off(reads, seeded.env)) == (len(screens.screen(12).reads) + len(notes_off)
+                                                         + len(office_off))
 
 
 def test_each_sign_in_holds_the_app_role_its_cast_role_means(seeded, hands):
@@ -681,14 +729,19 @@ def test_with_the_switch_off_an_outdoor_horse_is_placed_nowhere_and_is_never_put
 
 # ---- the second run --------------------------------------------------------------------------------------
 
-def test_a_second_run_counts_the_untagged_rows_that_named_the_barn_it_removed(seeded):
-    """Rows a running server stored for the first barn carry no tag and stay. The run that replaces the barn
-    counts those that name it or one of its accounts, by collection, and says nothing else of them."""
-    assert seeded.first.left_first == {}
-    assert seeded.second.left_first == {SERVER_ROWS: 2}
-    said = [line for line in seeded.second.lines() if "the previous sample barn or one of its accounts" in line]
-    assert len(said) == 1 and said[0].endswith("not removed: 2 in 1 collections.")
-    assert f"  {SERVER_ROWS}: 2" in seeded.second.lines()
+def test_a_second_run_sweeps_the_servers_task_from_the_kept_barn_and_counts_the_rows_it_leaves(seeded):
+    """Rows a running server stored for the first barn carry no tag. The refresh the second run starts with sweeps
+    the server's task from the barn it keeps, and the run then finds that barn holding nothing of its own and fills
+    it. Of the rest, it counts those that name a sample barn or account, by collection, and says nothing else of
+    them; the row that names another barn is not counted."""
+    assert seeded.first.left_first == {} and seeded.first.swept_first == {}
+    assert seeded.second.swept_first == {"tasks": 1}
+    assert seeded.second.left_first == {SERVER_ROWS: 1}
+    lines = seeded.second.lines()
+    said = [line for line in lines if "the previous sample barn or one of its accounts" in line]
+    assert len(said) == 2
+    assert said[0].endswith("removed with it: 1 in 1 collections.") and "  tasks: 1" in lines
+    assert said[1].endswith("not removed: 1 in 1 collections.") and f"  {SERVER_ROWS}: 1" in lines
 
 
 def test_the_run_says_which_of_a_horses_details_it_did_not_record(seeded):
@@ -720,8 +773,24 @@ def test_the_run_says_which_of_a_horses_details_it_did_not_record(seeded):
             assert found is None, f"a detail the seed does not record is in a row of {name}"
 
 
-def test_a_second_run_removes_the_first_and_builds_the_barn_again(seeded):
-    assert seeded.second.removed_first == seeded.after_first.rows
+def test_a_second_run_removes_the_first_but_the_barn_makers_and_builds_the_barn_again(seeded):
+    """The refresh the second run starts with removes every tagged row of the first but what it keeps: each barn
+    maker's account, the barn they made, their membership of it, the audit row of its creation (with no plan, none
+    moved onto it), and the seed's record of them. The barns are the first run's, and every other row is made
+    again."""
+    removed, kept_rows = seeded.second.removed_first, seeded.second.kept_first
+    assert {name: removed.get(name, 0) + kept_rows.get(name, 0) for name in seeded.after_first.rows} \
+        == seeded.after_first.rows
+    makers = len(people.MAKERS)
+    assert kept_rows == {"account_memberships": makers, "audit_log": makers, "barns": makers, kept.COLLECTION: makers,
+                         "users": makers}
+    assert seeded.database.audit_log.count_documents({**tags.TAG_FILTER, "action": kept.MADE_AUDIT[0],
+                                                      "barn_id": {"$in": seeded.after_first.barns}}) == makers
+    assert sorted(row["id"] for row in seeded.database.barns.find(tags.TAG_FILTER, {"id": 1})) \
+        == seeded.after_first.barns
+    assert any(line.startswith("The barn makers' accounts and barns, kept for the next run") and
+               line.endswith(f"{sum(kept_rows.values())} rows in {len(kept_rows)} collections.")
+               for line in seeded.second.lines())
     assert seeded.database.horses.count_documents(tags.TAG_FILTER) == len(seeded.cast.horses)
     assert seeded.database.users.count_documents(tags.TAG_FILTER) == len(seeded.cast.sign_ins())
 
@@ -735,8 +804,8 @@ def test_a_pack_whose_switch_is_off_is_not_built_and_its_rows_are_gaps(seeded):
     assert seeded.first.rows.get("facility_locations", 0) > 0
     switch = [str(switch) for switch in places.SWITCHES]
     assert seeded.second.off == {places.NAME: switch, outdoors.NAME: switch + [f"pack {places.NAME}"],
-                                 quirks.NAME: [quirks.SETTING]}
-    assert seeded.second.rows_off == list(places.ROWS)
+                                 quirks.NAME: [quirks.SETTING], **_office_off()}
+    assert seeded.second.rows_off == sorted({*places.ROWS, *(row for pack in OFFICE_OFF for row in pack.ROWS)})
     assert places.NAME not in seeded.second.built and outdoors.NAME not in seeded.second.built
     assert seeded.database.facility_locations.count_documents(tags.TAG_FILTER) == 0
     for name in (places.NAME, outdoors.NAME):
@@ -747,7 +816,7 @@ def test_a_cast_with_keys_the_seed_does_not_know_still_seeds(seeded):
     """The second run's cast carried an unknown top-level key, an unknown field on a person and on a horse, and
     one beside a horse's hooves and inside its feed and turnout."""
     assert seeded.second.built == [pack.NAME for pack in all_packs()
-                                   if pack.NAME not in (places.NAME, outdoors.NAME, quirks.NAME)]
+                                   if pack not in (places, outdoors, quirks, *OFFICE_OFF)]
 
 
 def test_the_seed_gets_through_the_invitations_with_the_apps_hold_policy_on(seeded):

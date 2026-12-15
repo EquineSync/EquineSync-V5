@@ -32,7 +32,10 @@ every read:
 * the provider has not withdrawn the handoff and the document is not archived.
 
 The provider's own later grant change does not erase what was already handed
-off (the attributable history stays), but the provider can withdraw it.
+off (the attributable history stays), but the provider can withdraw it: the
+provider's list keeps such a handoff, answered from what it stored when it was
+made (``ended_view``), with nothing read now about the horse, its documents or
+its people, and no id of any of them.
 """
 from __future__ import annotations
 
@@ -75,10 +78,34 @@ def _has_stored_file(row: Dict[str, Any]) -> bool:
     return bool(row.get("storage_key")) or row.get("storage_provider") == "protected_recovery"
 
 
-def provider_view(row: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: row.get(k) for k in ("id", "horse_id", "horse_name", "barn_id", "purpose", "purpose_note",
+def provider_view(row: Dict[str, Any], openable: Optional[int] = None) -> Dict[str, Any]:
+    """The provider's own row. ``openable_documents`` is how many of its documents still meet their own conditions
+    (``_sendable``: same horse, barn and provider, uploaded, not archived, not an invoice attachment, a stored file
+    recorded). It does not cover whether the horse is still at the handoff's barn, whether each recipient is still
+    connected to it, or whether the file's bytes are still there, so it bounds what can be opened from above.
+    Only an active handoff carries it: nothing is opened through a withdrawn one."""
+    view = {k: row.get(k) for k in ("id", "horse_id", "horse_name", "barn_id", "purpose", "purpose_note",
                                     "document_ids", "recipient_user_ids", "status", "created_at",
                                     "withdrawn_at")}
+    view["openable_documents"] = openable if row.get("status") == STATUS_ACTIVE else None
+    return view
+
+
+# What a row on a horse the provider no longer holds a grant for carries: the handoff's own stored fields, counts of
+# its stored lists, and the mark. A field added to provider_view does not reach it.
+ENDED_FIELDS = ("id", "horse_name", "purpose", "purpose_note", "status", "created_at", "withdrawn_at")
+
+
+def ended_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The provider's own row once their grant on its horse has ended. It is kept so they can withdraw it (its
+    recipients keep reading it until then), and it is answered from the stored row alone: the horse's name as stored
+    when it was handed off, and how many documents and recipients it named. No id of the horse, its barn, its
+    documents or its people leaves here, and nothing about them is read now."""
+    view = {k: row.get(k) for k in ENDED_FIELDS}
+    view["document_count"] = len(row.get("document_ids") or [])
+    view["recipient_count"] = len(row.get("recipient_user_ids") or [])
+    view["access_ended"] = True
+    return view
 
 
 async def create(db, user: Dict[str, Any], *, horse_id: str, document_ids: List[str], recipient_user_ids: List[str],
@@ -102,7 +129,9 @@ async def create(db, user: Dict[str, Any], *, horse_id: str, document_ids: List[
     if {p["id"] for p in people if principal_is_current(p)} != set(to_ids):
         raise HTTPException(409, "A recipient's account is not active.")
     if await resolve_minor_recipients(db, barn_id=horse.get("barn_id"), user_ids=to_ids):
-        raise HTTPException(422, "Documents are not handed to a minor.")
+        # resolve_minor_recipients lists a student whose age is not recorded with the minors (unknown age fails
+        # closed), so the refusal is worded to be true of either.
+        raise HTTPException(422, "Documents are not handed to a minor or to a student whose age is not recorded.")
     rows = await db[pdocs.COLLECTION].find({"id": {"$in": doc_ids}}, {"_id": 0}).to_list(len(doc_ids))
     by_id = {r["id"]: r for r in rows}
     for did in doc_ids:
@@ -132,17 +161,31 @@ async def create(db, user: Dict[str, Any], *, horse_id: str, document_ids: List[
 
 
 async def list_for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The provider's own handoffs, for horses they still hold a grant for
-    (a revoked grant hides them, as it hides the documents themselves)."""
+    """The provider's own handoffs. A row on a horse they no longer hold a grant for stays, so they can still
+    withdraw it, and is answered from what it stored (``ended_view``); the others as ``provider_view``."""
     from core.provider_access import provider_granted_horse_ids
     granted = set(await provider_granted_horse_ids(db, user))
     rows = await db[COLLECTION].find({"provider_user_id": user.get("id")}, {"_id": 0}) \
         .sort("created_at", -1).to_list(200)
-    return [provider_view(r) for r in rows if r.get("horse_id") in granted]
+    # One read for the documents of every active row whose grant holds, then each row counted against its own horse
+    # and barn. Nothing is read for a row whose grant has ended.
+    wanted = sorted({did for r in rows if r.get("status") == STATUS_ACTIVE and r.get("horse_id") in granted
+                     for did in r.get("document_ids") or []})
+    docs: Dict[str, Dict[str, Any]] = {}
+    if wanted:
+        found = await db[pdocs.COLLECTION].find({"id": {"$in": wanted}, "provider_user_id": user.get("id")},
+                                                {"_id": 0}).to_list(len(wanted))
+        docs = {d["id"]: d for d in found}
+    return [provider_view(r, sum(1 for did in r.get("document_ids") or [] if _sendable(docs.get(did), r)))
+            if r.get("horse_id") in granted else ended_view(r) for r in rows]
 
 
 async def withdraw(db, user: Dict[str, Any], handoff_id: str):
-    """Returns (view, changed); a repeat withdraw changes nothing."""
+    """Returns (view, changed); a repeat withdraw changes nothing. Withdrawing needs no grant; the provider's grants
+    are read first only to choose the answer's shape (a row on a horse no longer granted answers as the list shows it),
+    so a failed read withdraws nothing and the route owes no audit row."""
+    from core.provider_access import provider_granted_horse_ids
+    granted = set(await provider_granted_horse_ids(db, user))
     ts = _now()
     result = await db[COLLECTION].update_one(
         {"id": handoff_id, "provider_user_id": user.get("id"), "status": STATUS_ACTIVE},
@@ -153,7 +196,7 @@ async def withdraw(db, user: Dict[str, Any], handoff_id: str):
         raise HTTPException(404, "Handoff not found")
     if result.matched_count != 1 and row.get("status") != STATUS_WITHDRAWN:
         raise HTTPException(409, "This handoff changed. Reload it and try again.")
-    return provider_view(row), result.matched_count == 1
+    return (provider_view(row) if row.get("horse_id") in granted else ended_view(row)), result.matched_count == 1
 
 
 async def _connected(db, recipient: Dict[str, Any], handoff: Dict[str, Any]) -> bool:
@@ -176,13 +219,21 @@ async def _connected(db, recipient: Dict[str, Any], handoff: Dict[str, Any]) -> 
     return me.get("barn_id") == horse.get("barn_id") and me.get("role") in pm.RECIPIENT_ROLES
 
 
+def _sendable(doc: Optional[Dict[str, Any]], handoff: Dict[str, Any]) -> bool:
+    """Whether a document row is still one this handoff sends a recipient: the provider's own upload on the handoff's
+    horse and barn, uploaded, not archived, not an invoice attachment, with a stored file. The recipient's list and
+    download and the provider's count all ask this one question."""
+    return bool(doc) and all(doc.get(k) == handoff.get(k) for k in ("horse_id", "barn_id", "provider_user_id")) \
+        and doc.get("status") == pdocs.STATUS_UPLOADED and not doc.get("archived_at") \
+        and doc.get("kind") not in EXCLUDED_KINDS and _has_stored_file(doc)
+
+
 async def _documents(db, handoff: Dict[str, Any]) -> List[Dict[str, Any]]:
     rows = await db[pdocs.COLLECTION].find(
         {"id": {"$in": handoff.get("document_ids") or []}, "horse_id": handoff.get("horse_id"),
          "barn_id": handoff.get("barn_id"), "provider_user_id": handoff.get("provider_user_id"),
          "status": pdocs.STATUS_UPLOADED}, {"_id": 0}).to_list(MAX_DOCUMENTS)
-    return [r for r in rows if not r.get("archived_at") and r.get("kind") not in EXCLUDED_KINDS
-            and _has_stored_file(r)]
+    return [r for r in rows if _sendable(r, handoff)]
 
 
 def recipient_view(row: Dict[str, Any], documents: List[Dict[str, Any]]) -> Dict[str, Any]:

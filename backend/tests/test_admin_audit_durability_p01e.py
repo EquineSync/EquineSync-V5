@@ -90,6 +90,7 @@ from core import audit  # noqa: E402
 from core import audit_policy as policy  # noqa: E402
 from core import platform_assist as assist_core  # noqa: E402
 from routes import admin as admin_routes  # noqa: E402
+from routes import admin_billing as legacy_billing  # noqa: E402
 from routes import admin_billing_actions as billing  # noqa: E402
 from routes import provider_care_reminders as care  # noqa: E402
 from routes import retention as retention_routes  # noqa: E402
@@ -499,6 +500,11 @@ def test_ad18_intent_and_outcome_metadata_are_redacted(store):
     assert outcome["metadata"]["api_key"] == "[redacted]" and outcome["metadata"]["amount_cents"] == 5
 
 
+# Privileged routes the inventory sees that no ruling has classified yet, each with why. A new one fails
+# ad19 until it is classified or named here.
+AWAITING_CLASS = {}
+
+
 def test_ad19_the_classification_is_disjoint_and_names_real_routes():
     assert len(policy.FAIL_CLOSED_READS) + len(policy.FAIL_CLOSED_ACTIONS) + len(policy.ROUTINE_READS) \
         + len(policy.UNRESOLVED) == len(policy.ALL_CLASSIFIED)
@@ -517,27 +523,60 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
         return dict(SA)
     portal = {(m, "/api" + r.path) for r in build_router(db=_db(), get_current_user=_u).routes
               for m in (getattr(r, "methods", None) or ()) if m not in ("HEAD", "OPTIONS")}
+    # G1e: routes/admin_billing.py (the billing overview, subscriptions and stuck lists) is in the
+    # inventory too, its barn list included (G1f).
+    mounted |= {(m, "/api" + r.path) for r in legacy_billing.build_router(db=_db(), get_current_user=_u).routes
+                for m in (getattr(r, "methods", None) or ()) if m not in ("HEAD", "OPTIONS")}
     privileged = portal | {k for k in mounted if k[1].startswith("/api/admin/") or k[1] == "/api/seed"}
     missing = sorted(policy.ALL_CLASSIFIED - mounted)
     assert missing == [], f"classified paths that no router mounts: {missing}"
     unclassified = sorted(privileged - policy.ALL_CLASSIFIED)
-    assert unclassified == [], f"privileged routes with no explicit classification: {unclassified}"
+    assert unclassified == sorted(AWAITING_CLASS), f"privileged routes with no explicit classification: {unclassified}"
+    assert all(reason.strip() for reason in AWAITING_CLASS.values())
     editor = {k for k in portal if k[1].startswith("/api/editor-")}
     assert len(editor) == 26 and editor <= policy.ALL_CLASSIFIED  # an editor URL does not evade the inventory
     assert policy.classify("POST", "/api/editor-commands/admin_user_action_editor/suspend") == "fail_closed_action:critical"
     assert policy.classify("POST", "/api/editor-commands/admin_facility_status_editor/disable") == "fail_closed_action:critical"
-    assert policy.classify("GET", "/api/editor-sources/admin_user_action_editor") == "unresolved"
+    # G1b (D-08a, Founder 18 Oct 2026): the four admin editor sources are fail-closed reads.
+    for adapter in ("admin_facility_editor", "admin_facility_status_editor", "admin_support_editor", "admin_user_action_editor"):
+        assert policy.classify("GET", "/api/editor-sources/" + adapter) == "fail_closed_read", adapter
     assert policy.classify("GET", "/api/admin/portal/assist/accounts/{user_id}") == "fail_closed_read"
     assert policy.classify("POST", "/api/admin/billing/dunning/tick") == "fail_closed_action:money"
     assert policy.classify("POST", "/api/admin/billing/operations/{operation_id}/reconcile") == "fail_closed_action:critical"
     # D-08a (Founder, 18 Oct 2026): the portal reads that return per-customer rows or the audit
-    # trail are fail-closed reads. The editor source above is one too in the Founder's table, and
-    # stays "unresolved" (P01-E's behaviour) until the change that implements it.
+    # trail are fail-closed reads, as are the editor sources above (G1b).
     assert policy.classify("GET", "/api/admin/portal/users") == "fail_closed_read"
     assert policy.classify("GET", "/api/admin/portal/alerts") == "fail_closed_read"  # R-420-05, then D-08a
-    assert len(policy.GENERIC_ACCESS_ROWS) == 19 and policy.GENERIC_ACCESS_ROWS < policy.FAIL_CLOSED_READS
-    assert all(path.startswith("/api/admin/portal/") for _, path in policy.GENERIC_ACCESS_ROWS)
-    assert not (policy.GENERIC_ACCESS_ROWS & policy.UNRESOLVED) and policy._D08A_ROUTINE_READS == frozenset()
+    # G1c: the billing and retention reads are fail-closed reads, and the three configuration reads are
+    # routine reads with a fail-open access row; the writes on the same paths keep their class.
+    assert policy.classify("GET", "/api/admin/billing/kyc/accounts/{kind}/{account_id}") == "fail_closed_read"
+    assert policy.classify("GET", "/api/admin/retention/recovery/inventory") == "fail_closed_read"
+    assert policy.classify("GET", "/api/admin/billing/fee-tiers") == "routine_read"
+    assert policy.classify("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee") == "unresolved"
+    # G1d: the 11 admin editor-command receipts are fail-closed reads; their commands keep their class.
+    assert policy.classify("GET", "/api/editor-commands/admin_user_action_editor/suspend/{request_id}") == "fail_closed_read"
+    assert policy.classify("GET", "/api/editor-commands/admin_support_editor/notes/{request_id}") == "fail_closed_read"
+    assert policy.classify("POST", "/api/editor-commands/admin_support_editor/notes") == "unresolved"
+    # G1e (approved 14 Dec 2026): six admin billing reads main added after the table are fail-closed
+    # reads and the billing overview a routine read; the writes on the same paths keep their class.
+    for path in ("/api/admin/billing/subscriptions", "/api/admin/billing/subscriptions/{subscription_id}",
+                 "/api/admin/billing/stuck-events", "/api/admin/billing/stuck-emails",
+                 "/api/admin/billing/free-periods", "/api/admin/billing/free-periods/{subscription_id}"):
+        assert policy.classify("GET", path) == "fail_closed_read", path
+    assert policy.classify("GET", "/api/admin/billing/overview") == "routine_read"
+    assert policy.classify("POST", "/api/admin/billing/free-periods").startswith("fail_closed_action")
+    assert policy.classify("POST", "/api/admin/billing/subscriptions/{subscription_id}/refund").startswith("fail_closed_action")
+    assert policy.classify("GET", "/api/admin/barns") == "fail_closed_read"   # G1f (approved 15 Dec 2026)
+    assert len(policy.GENERIC_ACCESS_ROWS) == 52 and policy.GENERIC_ACCESS_ROWS < policy.FAIL_CLOSED_READS
+    assert all(path.startswith(("/api/admin/portal/", "/api/editor-sources/admin_", "/api/admin/billing/",
+                                "/api/admin/retention/", "/api/editor-commands/admin_"))
+               for _, path in policy.GENERIC_ACCESS_ROWS - {("GET", "/api/admin/barns")})
+    assert all(method == "GET" for method, _ in policy.GENERIC_ACCESS_ROWS)
+    assert not (policy.GENERIC_ACCESS_ROWS & policy.UNRESOLVED)
+    assert policy._D08A_ROUTINE_READS == {("GET", "/api/admin/billing/barn-platform-fee"),
+                                          ("GET", "/api/admin/billing/fee-tiers"), ("GET", "/api/admin/retention/policy")}
+    assert policy._D08A_ROUTINE_READS < policy.ROUTINE_READS and not (policy.ROUTINE_READS & policy.UNRESOLVED)
+    assert policy.ROUTINE_ACCESS_ROWS == policy._D08A_ROUTINE_READS | {("GET", "/api/admin/billing/overview")}
 
 
 # ---------------------------------------------------------------------------

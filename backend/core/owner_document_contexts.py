@@ -15,7 +15,8 @@ On:
   says how many were, without naming them. So the combined view shows nothing a switch of barn wouldn't. Rows are
   never merged or reused across barns.
 * Opening something on a card from another barn names that barn (``?barn_id=``), and the read is scoped to it only
-  after the same membership check (:func:`read_barn`).
+  after the same membership check (:func:`read_barn`). Answering it there (an acknowledgement decision) also puts
+  that barn to the gate with the answer's own request, so its write rules (read-only) apply as they would inside it.
 """
 from __future__ import annotations
 
@@ -138,24 +139,47 @@ async def owner_barn_list(db, user: Dict[str, Any], roles: Iterable[str]) -> Tup
     return [{"barn_id": active, "name": active_name, "active": True}, *out], withheld
 
 
-async def read_barn(db, user: Dict[str, Any], requested: Optional[str], roles: Iterable[str]) -> Optional[str]:
-    """The barn a single-document read is scoped to: the active barn when none (or it) is named; another barn only
-    with contexts on, only where the person holds one of ``roles`` and only where the facility gate would let them
-    in; else None (the caller answers not found)."""
+async def read_barn(db, user: Dict[str, Any], requested: Optional[str], roles: Iterable[str],
+                    write: Optional[Any] = None) -> Optional[str]:
+    """:func:`read_barn_and_role`'s barn."""
+    return (await read_barn_and_role(db, user, requested, roles, write=write))[0]
+
+
+async def read_barn_and_role(db, user: Dict[str, Any], requested: Optional[str], roles: Iterable[str],
+                             write: Optional[Any] = None) -> Tuple[Optional[str], Optional[str]]:
+    """(barn, the role it was admitted by). The barn a single-document read is scoped to: the active barn when none
+    (or it) is named; another barn only with contexts on, only where the person holds one of ``roles`` and only where
+    the facility gate would let them in; else None (the caller answers not found).
+
+    ``write``: the request of a write made in that barn. The facility gate has judged the write only in the active
+    barn, so another barn is put to it once more with the write's own request, as the same write made inside that barn
+    would be (its read-only rule). Its refusal is raised as the gate says it; a check inside it that can't be read
+    refuses as the read's own check does (None). The role is the one held in that barn: the person's own in the active
+    barn, the membership's in another."""
     from core.tenancy import resolve_barn_id
     active = resolve_barn_id(user)
     requested = str(requested or "").strip()
     if not requested or requested == active:
-        return active
+        return active, user.get("role")
     if not enabled():
-        return None
+        return None, None
     try:
         entry = (await _other_entries(db, user, roles)).get(requested)
         if not entry or await _gate_refuses(db, user, requested, entry.get("role")):
-            return None
+            return None, None
     except Exception:
-        return None  # a membership or barn check that cannot be read refuses
-    return requested
+        return None, None  # a membership or barn check that cannot be read refuses
+    if write is not None:
+        from fastapi import HTTPException
+        from core.tenancy import make_require_active_facility
+        try:
+            await make_require_active_facility(db, lambda: None)(user=_as_switched_to(user, requested, entry.get("role")),
+                                                                 request=write)
+        except HTTPException:
+            raise
+        except Exception:
+            return None, None
+    return requested, entry.get("role")
 
 
 async def requester_names(db, rows: Iterable[Dict[str, Any]]) -> Dict[str, str]:

@@ -48,18 +48,20 @@ test("an offered acknowledgement says so, shows the exact text with its version 
   expect(screen.queryByRole("button", { name: "I accept this acknowledgement" })).toBeNull();
 });
 
-test("refusing asks first, can say why, and is recorded as refused", async () => {
+// Lead's review of #1950: no reason is asked for or sent (the row names none, and nobody who would read one).
+test("refusing asks first, asks no reason, and is recorded as refused", async () => {
   wire("offered");
   await show();
   await openText();
   fireEvent.click(screen.getByRole("button", { name: "Refuse" }));
   expect(api.post).not.toHaveBeenCalled();
-  fireEvent.change(screen.getByLabelText("Why (optional)"), { target: { value: "Rule 2 doesn't fit my horse." } });
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.getByText("Refusing records that you don't accept this version.")).toBeInTheDocument();
   api.post.mockResolvedValue({ data: { request_id: "r1", receipt: { decision: "refuse", version: 1 } } });
   listed = [doc("refused")];
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refuse this acknowledgement" })); });
   expect(api.post).toHaveBeenCalledWith("/owner-portal/documents/r1/acknowledgement",
-    { decision: "refuse", version_id: "v1", sha256: SHA, reason: "Rule 2 doesn't fit my horse." });
+    { decision: "refuse", version_id: "v1", sha256: SHA });
   expect(within(card()).getByText("You refused version 1 in the app.")).toHaveAttribute("role", "status");
 });
 
@@ -146,12 +148,17 @@ test("an answer already given elsewhere moves focus to where it now stands", asy
   expect(within(card()).getByText("You refused version 1 in the app.")).toHaveFocus();
 });
 
-test("Refuse moves focus to the reason, and Cancel back to Refuse", async () => {
+// Review 2 of the follow-up: focus goes to what refusing means, never onto the button that refuses (a repeated Enter
+// would refuse at once), and that button names what it means too.
+test("Refuse moves focus to what refusing means, and Cancel back to Refuse", async () => {
   wire("offered");
   await show();
   await openText();
   fireEvent.click(screen.getByRole("button", { name: "Refuse" }));
-  expect(screen.getByLabelText("Why (optional)")).toHaveFocus();
+  const meaning = screen.getByText("Refusing records that you don't accept this version.");
+  expect(meaning).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Refuse this acknowledgement" })).toHaveAccessibleDescription(
+    "Refusing records that you don't accept this version.");
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.getByRole("button", { name: "Refuse" })).toHaveFocus();
 });
@@ -591,7 +598,7 @@ test("a swipe that starts outside the card while an answer is out counts as leav
 });
 
 // Review 14: a lone modifier is no move of its own, but pressed inside the card it still says where the person is: one
-// who went back into the reason box (Shift+Tab lands its keydown where focus was) and then pressed Ctrl is in the card.
+// who went back into the text (Shift+Tab lands its keydown where focus was) and then pressed Ctrl is in the card.
 test("someone back in the card who presses a lone modifier there gets the answer focused", async () => {
   wire("offered");
   await show();
@@ -602,10 +609,11 @@ test("someone back in the card who presses a lone modifier there gets the answer
   listed = [doc("refused")];
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refuse this acknowledgement" })); });
   document.activeElement.blur();
-  const box = screen.getByLabelText("Why (optional)");
-  box.focus();                                                   // back in the reason box
+  const box = screen.getByLabelText("Acknowledgement text");
+  box.focus();                                                   // back in the text
   fireEvent.wheel(document.body);                                // the wheel outside: gone on
-  fireEvent.keyDown(box, { key: "Control" });                     // a lone Ctrl in the box: here again
+  fireEvent.keyDown(box, { key: "Control" });                     // a lone Ctrl in the text: here again
+  box.blur();                                                    // focus left nowhere, as a control that went leaves it
   await act(async () => { answer({ data: { request_id: "r1", receipt: { decision: "refuse", version: 1 } } }); });
   expect(within(card()).getByText("You refused version 1 in the app.")).toHaveFocus();
 });
@@ -627,7 +635,7 @@ test("someone who went on and then presses a lone modifier outside is never pull
   expect(within(card()).getByText("You accepted version 1 in the app. This isn't a legal signature.")).not.toHaveFocus();
 });
 
-// Review 15: focus coming back into the card (Shift+Tab into the reason box, whose keydown landed on the page) says the
+// Review 15: focus coming back into the card (Shift+Tab into the text, whose keydown landed on the page) says the
 // person is here, with no other key after it.
 test("someone whose focus comes back into the card gets the answer focused", async () => {
   wire("offered");
@@ -640,13 +648,14 @@ test("someone whose focus comes back into the card gets the answer focused", asy
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Refuse this acknowledgement" })); });
   document.activeElement.blur();
   fireEvent.keyDown(document.body, { key: "Tab", shiftKey: true });
-  screen.getByLabelText("Why (optional)").focus();
+  screen.getByLabelText("Acknowledgement text").focus();
+  document.activeElement.blur();                                 // focus left nowhere, as a control that went leaves it
   await act(async () => { answer({ data: { request_id: "r1", receipt: { decision: "refuse", version: 1 } } }); });
   expect(within(card()).getByText("You refused version 1 in the app.")).toHaveFocus();
 });
 
 // Review 16: focus that goes to another card counts as leaving this one. Two refusals out at once; the person Shift+Tabs
-// from card 2 into card 1's reason box (the keydown lands in card 2, the focus in card 1). Card 1's answer lands first
+// from card 2 into card 1's text (the keydown lands in card 2, the focus in card 1). Card 1's answer lands first
 // and takes focus; card 2's lands after, and never takes it back.
 test("someone whose focus goes into another card is never pulled back by this one", async () => {
   const second = { ...doc("offered"), id: "r2", display_name: "Barn rules" };
@@ -670,7 +679,8 @@ test("someone whose focus goes into another card is never pulled back by this on
   const toggle2 = within(cardOf("r2")).getByRole("button", { name: "Hide the acknowledgement" });
   toggle2.focus();
   fireEvent.keyDown(toggle2, { key: "Tab", shiftKey: true });
-  within(cardOf("r1")).getByLabelText("Why (optional)").focus();
+  within(cardOf("r1")).getByLabelText("Acknowledgement text").focus();
+  document.activeElement.blur();                                 // focus left nowhere, as a control that went leaves it
   await act(async () => { answers.r1({ data: { request_id: "r1", receipt: { decision: "refuse", version: 1 } } }); });
   await act(async () => { answers.r2({ data: { request_id: "r2", receipt: { decision: "refuse", version: 1 } } }); });
   expect(within(cardOf("r1")).getByText("You refused version 1 in the app.")).toHaveFocus();

@@ -16,7 +16,7 @@ const PEOPLE = "/service-provider/messages/recipients";
 const HORSES = [{ id: "h1", name: "Comet" }, { id: "h2", name: "Dart" }];
 const handoff = (over = {}) => ({ id: "pdh1", horse_id: "h1", horse_name: "Comet", barn_id: "b1", purpose: "visit_results",
   purpose_note: null, document_ids: ["d1", "d4"], recipient_user_ids: ["o1"], status: "active",
-  created_at: "2026-12-08T10:00:00+00:00", withdrawn_at: null, ...over });
+  created_at: "2026-12-08T10:00:00+00:00", withdrawn_at: null, openable_documents: 2, ...over });
 const doc = (id, over = {}) => ({ id, horse_id: "h1", horse_name: "Comet", barn_id: "b1", provider_user_id: "p1", provider_name: "Dr Avery",
   kind: "vet_report", title: `Report ${id}`, filename: `${id}.pdf`, mime_type: "application/pdf", byte_size: 48213, status: "uploaded",
   sha256: "9f2c".repeat(16), created_at: "2026-12-08T09:00:00+00:00", uploaded_at: "2026-12-08T09:01:00+00:00", archived_at: null, ...over });
@@ -49,11 +49,14 @@ const show = (props = {}) => render(<ProviderDocumentHandoffsCard granted messag
 beforeEach(() => { jest.clearAllMocks(); });
 
 describe("where the plan or the switch leaves it off, nothing new shows", () => {
-  test("without the document uploads capability nothing is asked for", async () => {
-    serve();
+  // A provider keeps the handoffs already made when the account stops granting document uploads, so the list is read
+  // either way (ProviderDocumentHandoffsCard.withoutCapability.test.jsx has the case with handoffs in it).
+  test("without the document uploads capability the handoffs are read once and, with none, nothing shows", async () => {
+    serve({ handoffs: [] });
     const { container } = show({ granted: false });
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith(HANDOFFS, {}));
     await settle();
-    expect(api.get).not.toHaveBeenCalled();
+    expect(api.get).toHaveBeenCalledTimes(1);
     expect(container).toBeEmptyDOMElement();
   });
 
@@ -75,11 +78,12 @@ describe("where the plan or the switch leaves it off, nothing new shows", () => 
 
 test("the card lists handoffs with words for their status, and reads no documents until a horse is chosen", async () => {
   serve({ handoffs: [handoff(), handoff({ id: "pdh2", horse_id: "h2", horse_name: "Dart", purpose: "other", purpose_note: "Insurance form",
-    document_ids: ["d9"], recipient_user_ids: ["o1", "t1"], status: "withdrawn", withdrawn_at: "2026-12-09T10:00:00+00:00" })] });
+    document_ids: ["d9"], recipient_user_ids: ["o1", "t1"], status: "withdrawn", withdrawn_at: "2026-12-09T10:00:00+00:00",
+    openable_documents: null })] });
   show();
   const card = await screen.findByTestId("provider-document-handoffs");
   expect(card).toHaveTextContent("Nobody is notified.");
-  expect(card).toHaveTextContent("If your access to a horse ends, its handoffs leave this list and can no longer be withdrawn here, but their recipients keep them: withdraw one first if they should not.");
+  expect(card).toHaveTextContent("If your access to a horse ends, its handoffs stay in this list so you can still withdraw them; until you do, their recipients keep them.");
   const active = within(card).getByTestId("provider-document-handoff-pdh1");
   expect(active).toHaveTextContent("Comet · Visit results");
   expect(active).toHaveTextContent("2 documents · to 1 person");
@@ -192,7 +196,7 @@ test("a refused handoff shows the server's words; one with no answer reads the c
 // nobody the form does not offer: a guardian cannot be chosen here.
 test("a minor chosen as a recipient is refused in the server's words, which point to nobody the form does not offer", async () => {
   serve({ handoffs: [] });
-  api.post.mockRejectedValueOnce(refused(422, "Documents are not handed to a minor."));
+  api.post.mockRejectedValueOnce(refused(422, "Documents are not handed to a minor or to a student whose age is not recorded."));
   show();
   const form = await screen.findByTestId("provider-document-handoff-form");
   fireEvent.change(within(form).getByLabelText("Horse"), { target: { value: "h1" } });
@@ -201,14 +205,14 @@ test("a minor chosen as a recipient is refused in the server's words, which poin
   fireEvent.change(within(form).getByLabelText("What they are for"), { target: { value: "certificate" } });
   fireEvent.click(within(form).getByTestId("provider-document-handoff-submit"));
   const error = await within(form).findByTestId("provider-document-handoff-error");
-  expect(error.textContent).toBe("Documents are not handed to a minor.");
+  expect(error.textContent).toBe("Documents are not handed to a minor or to a student whose age is not recorded.");
   expect(within(form).queryByRole("checkbox", { name: /Gail Guardian/ })).toBeNull();
   expect(within(form).getByRole("checkbox", { name: "Olive Owner (owner)" })).toBeChecked();   // the choices are kept
 });
 
 test("withdrawing asks first, then shows the handoff as withdrawn", async () => {
   serve();
-  api.post.mockResolvedValueOnce({ data: handoff({ status: "withdrawn", withdrawn_at: "2026-12-09T10:00:00+00:00" }) });
+  api.post.mockResolvedValueOnce({ data: handoff({ status: "withdrawn", withdrawn_at: "2026-12-09T10:00:00+00:00", openable_documents: null }) });
   show();
   fireEvent.click(await screen.findByTestId("provider-document-handoff-withdraw-pdh1"));
   const confirm = screen.getByTestId("provider-document-handoff-confirm-pdh1");

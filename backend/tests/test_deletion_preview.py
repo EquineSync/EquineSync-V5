@@ -253,9 +253,11 @@ class _FailingLists:
 
 
 def test_a_failed_step_is_tried_again_until_it_is_done(monkeypatch):
-    """"If one of these steps fails, it is tried again automatically, and support finishes it if it keeps failing.\""""
-    assert _line("removed", "If one of these steps fails").startswith(
-        "If one of these steps fails, it is tried again automatically")
+    """"Once your account is deleted, any of these steps that failed is tried again automatically, and support finishes
+    it if it keeps failing." The barn contact step stops the deletion instead (test_account_deletion_barn_contact)."""
+    assert _line("removed", "Once your account is deleted") == (
+        "Once your account is deleted, any of these steps that failed is tried again automatically, and support "
+        "finishes it if it keeps failing.")
     job = next(j for j in background_jobs.JOBS if j.name == "deletion_removal_retry")
     assert job.on_when_unset and job.switch == "DISABLE_DELETION_REMOVAL_RETRY" and job.cadence.startswith("hourly")
 

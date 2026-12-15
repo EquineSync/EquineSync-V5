@@ -3,7 +3,7 @@ marketing screenshots.
 
     python backend/scripts/seed_sample_barn.py seed --cast PATH
     python backend/scripts/seed_sample_barn.py check --cast PATH
-    python backend/scripts/seed_sample_barn.py teardown [--dry-run]
+    python backend/scripts/seed_sample_barn.py teardown [--all] [--dry-run]
     python backend/scripts/seed_sample_barn.py status
 
 This is not ``seed_demo_account.py`` and shares nothing with it.
@@ -30,13 +30,33 @@ Nothing is printed about a person, a password or a connection.
 
 ``seed`` removes the previous sample barn and builds it again around today's
 date at the barn, so a re-run moves every date to the new day. ``teardown``
-removes every row the seed tagged and the files those rows name, and nothing
-else. ``status`` counts the tagged rows. Both also count, by collection, the
-rows without the tag that name a sample barn or a sample account: rows a
-running server stored by itself, which stay. ``check`` signs in as each sample
-person and calls the read routes behind each screen and each home; it writes
-only what a sign-in writes, and names a role and a route where an answer is
-an error, an empty list or a missing value.
+removes every row the seed tagged and the files those rows name, but the two
+barn makers' accounts and the barns they made, which a refresh keeps (the
+seed's own removal does the same): where the target asks for payment before
+access, those accounts get their plan from a platform administrator, outside
+the seed, and the plan lives on the barn. ``teardown --all`` removes those
+too; neither ever removes a row of a plan or a comp that the seed did not
+write. Both then sweep, from a fixed list of collections, the rows without
+the tag that a running server stored for a barn the seed made. ``status``
+counts the tagged rows. Both also count, by collection, the rows without the
+tag that name a sample barn or a sample account and stay, the rows of a plan
+or a comp apart. ``check`` signs in as each sample person and calls the read
+routes behind each screen and each home; it writes only what a sign-in
+writes, and names a role and a route where an answer is an error, an empty
+list or a missing value.
+
+Where the target asks for payment before access, the first ``seed`` signs the
+two barn makers up, meets the refusal at each barn's creation and stops there,
+having written nothing else: it names, by slot and role, the barn makers who wait
+for a plan, and exits with status 3. Once a platform administrator has given
+each a plan, the same command signs them in and carries on.
+
+A run can stop after the app made a barn and before the seed recorded it.
+``seed`` and ``teardown`` then record that barn and keep it, where the barn
+maker's account and one tagged barn agree on it; ``teardown --dry-run`` and
+``status`` only count it as kept. Where they do not agree, each of the four
+stops before removing or writing anything, names the slot and how many barns
+name the account as their creator, and exits with status 1.
 
 Run it with the same feature switches the target service runs with: a pack
 whose switch is off here is not built, and is reported as a gap.
@@ -55,10 +75,16 @@ if str(BACKEND) not in sys.path:
 
 from scripts.sample_barn import cast as cast_file     # noqa: E402  (none of these imports the app)
 from scripts.sample_barn.driver import StepFailed     # noqa: E402
-from scripts.sample_barn.run import FILES_LEFT_HINT, NotRemoved, foreign_lines, left_lines        # noqa: E402
+from scripts.sample_barn.kept import Unverified       # noqa: E402
+from scripts.sample_barn.run import (FILES_LEFT_HINT, KeptNotEmpty, NotRemoved, foreign_lines,  # noqa: E402
+                                     left_lines, swept_lines)
 from scripts.sample_barn import clock, gaps, locks, sends, settings   # noqa: E402
+from scripts.sample_barn.packs.people import NotKept   # noqa: E402
 
 REFUSED, FAILED = 2, 1
+#: A seed that stopped at the barns' creation, as it should where the target asks for payment before access: not a
+#: failure, and not a barn either.
+WAITING = 3
 PAYMENT_ASKED = 402      # the app's answer where payment comes before access
 
 
@@ -69,7 +95,10 @@ def _arguments(argv):
     seed.add_argument("--cast", help="the cast file (JSON): the people and horses to build the barn from")
     check = commands.add_parser("check", help="sign in as each sample person and call the read routes behind each screen")
     check.add_argument("--cast", help="the cast file the barn was seeded from")
-    teardown = commands.add_parser("teardown", help="remove every tagged row and the files those rows name")
+    teardown = commands.add_parser("teardown", help="remove every tagged row and the files those rows name, but the "
+                                                    "barn makers' accounts and barns")
+    teardown.add_argument("--all", action="store_true", dest="everything",
+                          help="remove the barn makers' accounts and barns too")
     teardown.add_argument("--dry-run", action="store_true", help="count what would be removed; remove nothing")
     commands.add_parser("status", help="count the tagged rows now in the database")
     return parser.parse_args(argv)
@@ -121,6 +150,8 @@ def _seed(env, cast_path) -> int:
         report = run.seed(client, database, env, cast, clock.anchor_now(), delete_file=run.app_file_remover())
     for line in report.lines():
         print(line)
+    if report.waiting:
+        return WAITING
     print("Gaps: what the app cannot produce, so the sample barn does not show it.")
     for line in gaps.lines():
         print(f"  {line}")
@@ -176,15 +207,22 @@ def _check(env, cast_path) -> int:
     return FAILED if found else 0
 
 
-def _teardown(env, dry_run: bool) -> int:
+def _teardown(env, dry_run: bool, everything: bool = False) -> int:
     from scripts.sample_barn import run
-    removed = run.remove(_database(env), env, delete_file=run.app_file_remover(), dry_run=dry_run)
+    removed = run.remove(_database(env), env, delete_file=run.app_file_remover(), dry_run=dry_run,
+                         everything=everything)
     verb = "Would remove" if dry_run else "Removed"
     print(f"{verb} {sum(removed['rows'].values())} rows in {len(removed['rows'])} collections "
           f"and {removed['files']} files.")
     for name, count in sorted(removed["rows"].items()):
         print(f"  {name}: {count}")
+    for line in run.swept_lines(removed["swept"], would=dry_run):
+        print(line)
+    for line in run.kept_lines(removed["kept"], would=dry_run):
+        print(line)
     for line in run.left_lines(removed["left"]):
+        print(line)
+    for line in run.plans_lines(removed["plans"], everything=everything, would=dry_run):
         print(line)
     if removed["files_failed"]:
         print(f"{removed['files_failed']} files could not be removed; their rows were kept. {run.FILES_LEFT_HINT}")
@@ -193,13 +231,23 @@ def _teardown(env, dry_run: bool) -> int:
 
 
 def _status(env) -> int:
-    from scripts.sample_barn import run, teardown
+    from scripts.sample_barn import kept, run, teardown
     database = _database(env)
     counts = teardown.count_tagged(database)
     print(f"Tagged rows: {sum(counts.values())} in {len(counts)} collections.")
     for name, count in sorted(counts.items()):
         print(f"  {name}: {count}")
-    for line in run.left_lines(teardown.count_left(database)):
+    # What a refresh would sweep and what it would leave, counted as a dry run counts them: nothing is removed.
+    try:
+        would = teardown.teardown(database, dry_run=True)
+    except kept.Unverified as unverified:
+        for line in unverified.lines(would=True):
+            print(line)
+        return FAILED
+    for line in (run.kept_lines(would["kept"], would=True) + run.swept_lines(would["swept"], would=True)
+                 + run.left_lines(would["left"])):
+        print(line)
+    for line in run.plans_lines(would["plans"], everything=False):
         print(line)
     return 0
 
@@ -214,24 +262,40 @@ def main(argv=None) -> int:
         print(f"Refused: {refused}. Nothing was read or written.")
         return REFUSED
     try:
+        if arguments.command != "status":
+            settings.require_none_retired(env)
         if arguments.command == "seed":
             return _seed(env, arguments.cast)
         if arguments.command == "check":
             return _check(env, arguments.cast)
         if arguments.command == "teardown":
-            return _teardown(env, arguments.dry_run)
+            return _teardown(env, arguments.dry_run, arguments.everything)
         return _status(env)
     except locks.Refused as refused:
         # Past the environment's locks. The server has been asked which databases it holds, and nothing else.
         print(f"Refused: {refused}. Nothing was written.")
         return REFUSED
-    except settings.MissingSetting as missing:
+    except (settings.MissingSetting, settings.RetiredSetting) as missing:
         print(f"Stopped before writing anything: {missing}.")
         return REFUSED
+    except NotKept as wrong:
+        print(f"Stopped at the barns' creation: {wrong}. Every row the seed made so far is tagged. To start again "
+              f"from new accounts, run teardown --all: each barn maker then needs a new plan where payment comes "
+              f"before access.")
+        return FAILED
+    except KeptNotEmpty as held:
+        for line in held.lines():
+            print(line)
+        return FAILED
+    except Unverified as unverified:
+        for line in unverified.lines():
+            print(line)
+        return FAILED
     except NotRemoved as left:
         print(f"Stopped before building anything: {left}. {FILES_LEFT_HINT}")
         print(f"The rest of the previous sample barn was removed first: {sum(left.removed.values())} rows.")
-        for line in left_lines(left.left, "the previous sample barn"):
+        whose = "the previous sample barn"
+        for line in swept_lines(left.swept, whose) + left_lines(left.left, whose):
             print(line)
         return FAILED
     except StepFailed as failed:
