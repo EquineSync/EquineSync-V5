@@ -317,7 +317,7 @@ api_router.include_router(build_provider_client_requests_router(
 
 # FF-46-R003 / FF-46-R004 — service-specific openings, interest queues and
 # accountable offers (core/service_openings.py), behind
-# PROVIDER_FEATURES=service_openings (every route is 404 while it is off).
+# PROVIDER_FEATURES=service_openings (every route but capabilities is 404 while it is off).
 api_router.include_router(build_service_openings_router(
     db=db,
     get_current_user=get_current_user,
@@ -1336,8 +1336,8 @@ api_router.include_router(build_provider_access_requests_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 
 # FF-46-R005 — guided temporary requests (core/temporary_requests.py, founder
-# decision QR-077), behind PROVIDER_FEATURES=temporary_requests (every route is
-# 404 while it is off).
+# decision QR-077), behind PROVIDER_FEATURES=temporary_requests (every route but
+# capabilities is 404 while it is off).
 api_router.include_router(build_temporary_requests_router(
     db=db,
     get_current_user=get_current_user,
