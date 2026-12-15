@@ -139,8 +139,9 @@ def test_a_customer_barn_becomes_a_company_on_the_list_with_only_the_named_field
         assert attio.entries == [{"parent_record_id": "co-1", "parent_object": "companies",
                                   "entry_values": {"stage": ["Onboarding"]}}]
         assert "SECRET" not in json.dumps(attio.calls)
-        assert not any(k.startswith("stripe") for k in ab._PLAN_FIELDS) and {"phone", "address", "notes"}.isdisjoint(
-            ab._BARN_FIELDS)
+        # What is not sent is not read either.
+        why, sub = await ab._standing(db, await db.barns.find_one({"id": "barn-1"}), set())
+        assert why == "send" and sub["status"] == "active" and "SECRET" not in json.dumps(sub, default=str)
         assert (stats["sent"], stats["failed"], stats["started_by"], stats["outcome"]) == (1, 0, "test", "done")
         # Neither what we keep nor what we report holds a name or an address.
         kept = json.dumps([await db[ab.ROWS].find().to_list(9), stats], default=str).lower()
@@ -242,6 +243,9 @@ def test_a_deleted_account_takes_the_contact_back_and_it_is_never_sent_again(wor
         await db.barns.update_one({"id": "barn-1"}, {"$set": {"name": "Rivers Stables"}})
         assert (await sync())["sent"] == 1
         assert attio.companies["co-1"]["name"] == ["Rivers Stables"] and attio.companies["co-1"][ab.CONTACT] == []
+        attio.calls.clear()
+        await sync()
+        assert attio.calls == []                             # settled: not cleared and sent again in turns
     world(scenario)
 
 
@@ -314,7 +318,11 @@ def test_a_deleted_contact_is_taken_back_even_when_every_send_is_refused(world):
         await db.barns.update_one({"id": "barn-1"}, {"$set": {"name": "Rivers Stables"}})
         assert (await sync())["duplicates"] == 1
         await delete_account(db)
-        assert (await sync())["contacts_cleared"] == 1
+        attio.answer = lambda m, p, b: httpx.Response(503, json={}) if m == "PUT" else None
+        for _ in range(3):
+            assert (await sync())["failed"] == 1
+        attio.answer = lambda m, p, b: None
+        assert (await sync())["contacts_cleared"] == 1       # the next pass, however many tries failed
         assert [c[ab.CONTACT] for c in attio.companies.values()] == [[], []]
     world(scenario)
 
@@ -484,8 +492,7 @@ def test_a_field_attio_did_not_clear_stays_owed(world, left):
         row = await db[ab.ROWS].find_one({"_id": "barn-1"})
         assert (row["owed"], row["state"], row["last_error"]) == ("clear", "sent", "company_write:not_cleared")
         attio.answer = lambda m, p, b: None
-        await due(db)
-        assert (await sync())["cleared"] == 1
+        assert (await sync())["cleared"] == 1                # the next pass: taking back does not wait longer each time
     world(scenario)
 
 

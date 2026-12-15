@@ -403,8 +403,8 @@ async def _one(db, attio: _Attio, barn_id: str, barn: Optional[Dict[str, Any]], 
     if not work:
         return
     row, now = work["row"], _now()
-    # A try that failed waits longer each time, but work of a new kind does not wait for the old one's turn.
-    if row.get("owed") == work["do"] and row.get("next_attempt_at") and _utc(row["next_attempt_at"]) > now:
+    # A send that failed waits longer each time. Taking something back never waits: it is tried on every pass.
+    if work["do"] == row.get("owed") == "send" and row.get("next_attempt_at") and _utc(row["next_attempt_at"]) > now:
         stats["waiting"] += 1
         return
     tries = int(row.get("attempts") or 0) + 1 if row.get("owed") == work["do"] else 1

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core import background_jobs
+from .test_background_jobs_registry import _all_off, _preflight
 from .test_dunning_test_environment import _Probe
 
 LOOP = "_attio_barn_loop"
@@ -81,6 +81,8 @@ def test_a_pass_leaves_its_row_and_a_failure_shows_on_readiness(stats, raises, r
     asyncio.run(go())
 
 
-def test_a_restored_copy_is_refused_while_the_key_is_present():
+def test_a_restored_copy_is_refused_while_the_key_is_present(tmp_path):
     """The job can run with its switch off, so the key itself has to be part of the restore check."""
-    assert background_jobs.credentials_present({"ATTIO_API_KEY": "x"})["ATTIO_API_KEY"] is True
+    refused = _preflight("--env-file", str(_all_off(tmp_path, ["ATTIO_API_KEY=not-a-real-key"])))
+    assert refused.returncode == 1 and "ATTIO_API_KEY" in refused.stdout.split("refusing:")[1]
+    assert "not-a-real-key" not in refused.stdout
