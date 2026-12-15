@@ -586,7 +586,8 @@ def test_admin_hold_blocks_checkout_and_lift_restores_the_stripe_state(monkeypat
     assert _actions(captured)[-1] == "admin.billing.kyc.override.hold"
 
     blocked = _checkout(db, monkeypatch)
-    assert blocked.status_code == 409 and "on hold pending EquineSync review" in blocked.json()["detail"]
+    assert blocked.status_code == 409 and blocked.json()["detail"] == \
+        "This provider can't take new payments while EquineSync reviews the account."
 
     # A Stripe update during the hold keeps the hold.
     _apply(db, _account())
@@ -792,7 +793,8 @@ def test_trainer_purchase_uses_the_same_block_rule_before_any_stripe_call():
     held = {"stripe_connect_account_id": "acct_t", "stripe_connect_status": "active",
             "payout_eligibility": kyc.place_hold(kyc.build_eligibility(_account(id="acct_t"), now=NOW), reason="r",
                                                  actor_id="a", action_id="x", expires_at=None, now=NOW)}
-    assert "on hold" in kyc.checkout_block_reason(held)
+    assert kyc.checkout_block_reason(held) == \
+        "This provider can't take new payments while EquineSync reviews the account."
     assert kyc.checkout_block_reason({"stripe_connect_account_id": "acct_t", "stripe_connect_status": "active",
                                       "payout_eligibility": kyc.build_eligibility(_account(id="acct_t"), now=NOW)}) is None
     assert kyc.checkout_block_reason({}) is not None

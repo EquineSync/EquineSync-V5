@@ -1839,6 +1839,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "resync_enabled": finance_features.enabled(finance_features.CONNECT_RESYNC) and platform_role(user) in
             platform_authority.roles("POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync",
                                      _BILLING_PLATFORM_ROLES),
+            # The same for "Hold on new payments": true only for a reader who passes the override's own gate.
+            "override_enabled": platform_role(user) in platform_authority.roles(
+                "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override", _BILLING_PLATFORM_ROLES),
         }
         if kind == "practice":
             memberships = await db.provider_practice_memberships.find(
