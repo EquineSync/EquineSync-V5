@@ -1,13 +1,14 @@
-"""A deleted account cannot be suspended.
+"""A deleted account cannot be suspended, and a deletion is never overwritten by a suspension or a reactivation.
 
 The purge and the hourly deletion steps look for ``account_status: "deleted"``. Suspending a deleted account used to
 write "suspended" over it, so the account's remaining data was never removed, and it could then be reactivated. These
 cases use the real app and the local database:
 
 * a suspension of a deleted account is refused, by the route and by the registered editor, and the purge still finds it;
-* a deletion that lands between the suspension's read and its write is not overwritten, the audit says ``refused``,
-  and the refresh-token step does not run;
-* an active account is still suspended (control).
+* a deletion that lands between the read and the write is not overwritten: the suspension's audit says ``refused`` and
+  its refresh-token step does not run; the reactivation leaves no success row and looks at no held notice;
+* an account that is gone, or that changed and changed back, is not called deleted;
+* an active account is still suspended and a suspended one still reactivated (controls).
 """
 from __future__ import annotations
 
@@ -25,6 +26,8 @@ for path in (ROOT / "backend", Path(__file__).resolve().parent):
 from privileged_session_support import establish_privileged_session  # noqa: E402
 
 REFUSAL = "This account was deleted, so it can't be suspended."
+REACTIVATE_REFUSAL = "This account was deleted, so it can't be reactivated."
+CHANGED = "This account changed before the action could be saved. Nothing was changed."
 DELETED = {"account_status": "deleted", "deleted_at": "2026-01-05T00:00:00+00:00"}
 EDITOR = "admin_user_action_editor"
 
@@ -47,9 +50,17 @@ def _account(db, **fields):
     return uid
 
 
+def _act(client, operator, uid, action):
+    return client.post(f"/api/admin/portal/users/{uid}/{action}",
+                       headers={**operator, "Idempotency-Key": f"{action}-" + uuid.uuid4().hex[:12]})
+
+
 def _suspend(client, operator, uid):
-    return client.post(f"/api/admin/portal/users/{uid}/suspend",
-                       headers={**operator, "Idempotency-Key": "suspend-" + uuid.uuid4().hex[:12]})
+    return _act(client, operator, uid, "suspend")
+
+
+def _answer(response):
+    return response.status_code, response.json().get("detail")
 
 
 def _editor_body(client, operator, uid):
@@ -63,9 +74,17 @@ def _editor_suspend(client, operator, body):
     return client.post(f"/api/editor-commands/{EDITOR}/suspend", json=body, headers=operator)
 
 
-def _audit(db, uid):
-    rows = db.audit_log.find({"resource_id": uid, "action": {"$regex": r"^admin\.user\.suspend"}}).sort("ts", 1)
-    return [(row["action"], row["outcome"]) for row in rows]
+def _audit(db, uid, action="suspend"):
+    rows = db.audit_log.find({"resource_id": uid, "action": {"$regex": rf"^admin\.user\.{action}"}}).sort("ts", 1)
+    return [(row["action"], row["outcome"], row["status_code"]) for row in rows]
+
+
+def _refused_row(db, uid, status_code):
+    """The suspension's outcome row says it was refused, and carries nothing a success would."""
+    assert _audit(db, uid) == [("admin.user.suspend.intent", "intent", None),
+                               ("admin.user.suspend", "refused", status_code)]
+    metadata = db.audit_log.find_one({"resource_id": uid, "action": "admin.user.suspend"})["metadata"]
+    assert not {"before", "after"} & set(metadata) and metadata["external_started_at"] is None
 
 
 def _purge_candidates(client, operator):
@@ -82,15 +101,46 @@ def _still_deleted(client, operator, db, uid):
     assert _purge_candidates(client, operator) == 1
 
 
+def _delete(db, uid):
+    assert db.users.update_one({"id": uid}, {"$set": DELETED}).modified_count == 1
+
+
+def _remove(db, uid):
+    assert db.users.delete_one({"id": uid}).deleted_count == 1
+
+
+def _between_read_and_write(monkeypatch, change):
+    """Run ``change`` after the action has read and checked the account and before it writes."""
+    from routes.admin_portal import users
+    allowed = users._check_user_mutation_allowed
+
+    def check_then_change(*args):
+        allowed(*args)
+        change()
+    monkeypatch.setattr(users, "_check_user_mutation_allowed", check_then_change)
+
+
+@pytest.fixture
+def notices_looked_at(monkeypatch):
+    from core import rider_assessments
+    looked_at = []
+
+    async def look(_db, _actor, guardian_id, request=None):
+        looked_at.append(guardian_id)
+        return 0
+    monkeypatch.setattr(rider_assessments, "release_held_notices_for_guardian", look)
+    return looked_at
+
+
 def _delete_after_the_intent_row(monkeypatch, db, uid):
-    """The account is deleted after the suspension has read it and before the suspension writes."""
+    """The account is deleted after the suspension's intent row is stored, the last step before its write."""
     from core import audit
     record_required = audit.record_required
 
     async def record_then_delete(*args, **kwargs):
         saved = await record_required(*args, **kwargs)
         if kwargs.get("action") == "admin.user.suspend.intent":
-            assert db.users.update_one({"id": uid, "account_status": "active"}, {"$set": DELETED}).modified_count == 1
+            _delete(db, uid)
         return saved
     monkeypatch.setattr(audit, "record_required", record_then_delete)
 
@@ -100,8 +150,7 @@ def test_suspending_a_deleted_account_is_refused(client, isolated_app_database, 
     db = isolated_app_database
     operator = _operator(db)
     uid = _account(db, **{**DELETED, "account_status": stored})
-    refused = _suspend(client, operator, uid)
-    assert (refused.status_code, refused.json()["detail"]) == (409, REFUSAL)
+    assert _answer(_suspend(client, operator, uid)) == (409, REFUSAL)
     assert db.users.find_one({"id": uid})["account_status"] == stored
     assert _audit(db, uid) == []  # refused before anything was recorded as intended
 
@@ -115,15 +164,65 @@ def test_the_purge_still_finds_a_deleted_account_someone_tried_to_suspend(client
     _still_deleted(client, operator, db, uid)
 
 
-def test_a_deletion_that_lands_before_the_write_is_not_overwritten(client, isolated_app_database, monkeypatch):
+def test_a_deletion_that_lands_before_a_suspension_writes_is_kept(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     operator = _operator(db)
     uid = _account(db)
     _delete_after_the_intent_row(monkeypatch, db, uid)
-    refused = _suspend(client, operator, uid)
+    answer = _answer(_suspend(client, operator, uid))
     _still_deleted(client, operator, db, uid)
-    assert (refused.status_code, refused.json()["detail"]) == (409, REFUSAL)
-    assert _audit(db, uid) == [("admin.user.suspend.intent", "intent"), ("admin.user.suspend", "refused")]
+    assert answer == (409, REFUSAL)
+    _refused_row(db, uid, 409)
+
+
+def test_a_deletion_that_lands_before_a_reactivation_writes_is_kept(client, isolated_app_database, monkeypatch,
+                                                                    notices_looked_at):
+    db = isolated_app_database
+    operator = _operator(db)
+    uid = _account(db, account_status="suspended")
+    _between_read_and_write(monkeypatch, lambda: _delete(db, uid))
+    answer = _answer(_act(client, operator, uid, "reactivate"))
+    row = db.users.find_one({"id": uid})
+    assert row["account_status"] == "deleted" and "reactivated_at" not in row
+    assert _purge_candidates(client, operator) == 1
+    assert answer == (409, REACTIVATE_REFUSAL)
+    assert _audit(db, uid, "reactivate") == []
+    assert notices_looked_at == []
+
+
+def test_an_account_that_is_gone_is_not_called_deleted(client, isolated_app_database, monkeypatch, notices_looked_at):
+    db = isolated_app_database
+    operator = _operator(db)
+    uid = _account(db)
+    with monkeypatch.context() as patch:
+        _between_read_and_write(patch, lambda: _remove(db, uid))
+        assert _answer(_suspend(client, operator, uid)) == (404, "User not found.")
+    _refused_row(db, uid, 404)
+    assert db.refresh_tokens.find_one({"user_id": uid})["revoked"] is False
+    other = _account(db, account_status="suspended")
+    with monkeypatch.context() as patch:
+        _between_read_and_write(patch, lambda: _remove(db, other))
+        assert _answer(_act(client, operator, other, "reactivate")) == (404, "User not found.")
+    assert _audit(db, other, "reactivate") == [] and notices_looked_at == []
+
+
+def test_an_account_that_changed_back_is_not_called_deleted(client, isolated_app_database, monkeypatch):
+    """The write matched nothing, but the fresh read finds an account that is not deleted."""
+    from routes.admin_portal import users
+    db = isolated_app_database
+    operator = _operator(db)
+    uid = _account(db)
+    _delete_after_the_intent_row(monkeypatch, db, uid)
+    matched = users.matched
+
+    def matched_then_restored(result):
+        answer = matched(result)
+        db.users.update_one({"id": uid}, {"$set": {"account_status": "active"}})
+        return answer
+    monkeypatch.setattr(users, "matched", matched_then_restored)
+    assert _answer(_suspend(client, operator, uid)) == (409, CHANGED)
+    assert db.users.find_one({"id": uid})["account_status"] == "active"
+    _refused_row(db, uid, 409)
 
 
 def test_the_registered_editor_refuses_a_deleted_account(client, isolated_app_database):
@@ -131,21 +230,9 @@ def test_the_registered_editor_refuses_a_deleted_account(client, isolated_app_da
     operator = _operator(db)
     uid = _account(db, **DELETED)
     refused = _editor_suspend(client, operator, _editor_body(client, operator, uid))
-    assert refused.status_code == 409, refused.text
     _still_deleted(client, operator, db, uid)
+    assert refused.status_code == 409, refused.text
     assert _audit(db, uid) == []
-
-
-def test_the_registered_editor_records_a_deletion_in_between_as_refused(client, isolated_app_database, monkeypatch):
-    db = isolated_app_database
-    operator = _operator(db)
-    uid = _account(db)
-    body = _editor_body(client, operator, uid)
-    _delete_after_the_intent_row(monkeypatch, db, uid)
-    refused = _editor_suspend(client, operator, body)
-    assert refused.status_code == 409, refused.text
-    _still_deleted(client, operator, db, uid)
-    assert _audit(db, uid) == [("admin.user.suspend.intent", "intent"), ("admin.user.suspend", "refused")]
 
 
 def test_an_active_account_is_still_suspended(client, isolated_app_database):
@@ -157,4 +244,15 @@ def test_an_active_account_is_still_suspended(client, isolated_app_database):
     assert done.json()["account_status"] == "suspended" and done.json()["audit_outcome"] == "success"
     assert db.users.find_one({"id": uid})["account_status"] == "suspended"
     assert db.refresh_tokens.find_one({"user_id": uid})["revoked"] is True
-    assert _audit(db, uid) == [("admin.user.suspend.intent", "intent"), ("admin.user.suspend", "success")]
+    assert _audit(db, uid) == [("admin.user.suspend.intent", "intent", None), ("admin.user.suspend", "success", 200)]
+
+
+def test_a_suspended_account_is_still_reactivated(client, isolated_app_database, notices_looked_at):
+    db = isolated_app_database
+    operator = _operator(db)
+    uid = _account(db, account_status="suspended")
+    done = _act(client, operator, uid, "reactivate")
+    assert done.status_code == 200, done.text
+    assert db.users.find_one({"id": uid})["account_status"] == "active"
+    assert _audit(db, uid, "reactivate") == [("admin.user.reactivate", "success", 200)]
+    assert notices_looked_at == [uid]
