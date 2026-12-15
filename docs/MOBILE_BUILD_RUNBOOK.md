@@ -170,6 +170,8 @@ ls app/build/outputs/bundle/release/app-release.aab
 
 The shell delivers push through **Firebase Cloud Messaging on both platforms** (`@capacitor-firebase/messaging`, which returns an FCM token on iOS and Android) and reports native crashes through the **Sentry Capacitor SDK**. Both packages are in `frontend/package.json`; `npm ci --legacy-peer-deps` installs them and `npx cap sync` adds the native code.
 
+What a report may contain is set in `frontend/src/lib/monitoringContent.js`, for the website and the shell alike: the error's type, its stack, the route, the kind and time of each step before it, and the device model, system and app version. Error text, element labels, query strings and other typed words are dropped. Screen recordings are off for sessions and for errors (`REACT_APP_SENTRY_REPLAY_SESSION_SAMPLE_RATE` and `REACT_APP_SENTRY_REPLAY_ON_ERROR_SAMPLE_RATE`, both 0 when unset); those rules do not reach inside a recording, so leave both unset unless a privacy review approves one. A crash in the native code itself is reported by the native SDK without passing that file; the steps it carries from the web code were cleaned when they were recorded.
+
 Firebase files, from the vault, never committed (both paths are ignored by git):
 
 - `frontend/android/app/google-services.json`

@@ -2,6 +2,7 @@ import { CALLBACK_PATH } from "./lib/googleCalendarReturn";
 import * as Sentry from "@sentry/react";
 import * as SentryCapacitor from "@sentry/capacitor";
 import { isNativeShell, nativePlatform } from "./lib/nativeShell";
+import { PROOF_MESSAGES, cleanBreadcrumb, cleanEvent, cleanSpan, emptyEvent, safely } from "./lib/monitoringContent";
 
 const dsn = process.env.REACT_APP_SENTRY_DSN;
 const environment = process.env.REACT_APP_SENTRY_ENVIRONMENT || process.env.NODE_ENV || "production";
@@ -12,35 +13,49 @@ const apiUrl = process.env.REACT_APP_BACKEND_URL;
 export const sentryEnabled = Boolean(dsn) && globalThis.location?.pathname !== CALLBACK_PATH;
 export const sentryProofEnabled = process.env.REACT_APP_SENTRY_PROOF_ENABLED === "true";
 
-const sensitiveKeyPattern = /(authorization|cookie|credential|nonce|password|token|secret|api[_-]?key|stripe|docusign|storage)/i;
-
-const scrub = (value) => {
-  if (Array.isArray(value)) return value.map(scrub);
-  if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value).map(([key, inner]) => [
-      key,
-      sensitiveKeyPattern.test(key) ? "[Filtered]" : scrub(inner),
-    ]),
-  );
-};
-
-// FF-05-R009: the Gmail sign-in callback carries a one-time code and state in its
-// address; they never leave in events, breadcrumbs or transactions.
-export const redactOAuthUrl = (value) => (typeof value === "string" && (value.includes("/inbox/gmail/callback") || value.includes("/calendar-sync/google/callback") || value.startsWith("https://accounts.google.com/o/oauth2/"))
-  ? value.split("?")[0] : value);
 // Calendar import requests and errors can contain a provider credential or a private calendar file.
 const googleSignInRequest = value => typeof value === "string" && (
   value.includes("/auth/google/") || value.includes("accounts.google.com/gsi/")
 );
 const privateRequest = value => googleSignInRequest(value) || (typeof value === "string" && (value.includes("/calendar-import/") || value.includes("/calendar-sync/google/")));
-const redactCrumb = (crumb) => {
-  if (privateRequest(crumb?.data?.url)) return null;
-  if (crumb?.data) {
-    ["from", "to", "url"].forEach((key) => { if (key in crumb.data) crumb.data[key] = redactOAuthUrl(crumb.data[key]); });
-  }
-  return crumb;
+
+// Every report passes lib/monitoringContent.js, which keeps what failed and where and nothing a person wrote. The
+// requests above are dropped whole.
+const nothing = () => null;
+const keepEvent = safely((event, hint) => {
+  if ([event.request?.url, event.transaction, hint?.originalException?.config?.url].some(privateRequest)) return null;
+  if (event.spans) event.spans = event.spans.filter(span =>
+    ![span.description, span.data?.url, span.data?.["url.full"]].some(privateRequest));
+  return cleanEvent(event);
+}, nothing);
+const keepBreadcrumb = safely((crumb) => (privateRequest(crumb?.data?.url) ? null : cleanBreadcrumb(crumb)), nothing);
+// The SDK sends the span it was given when this hook answers null, so a failure keeps only the span's ids and times.
+const keepSpan = safely(cleanSpan, (span) => ({
+  trace_id: span?.trace_id, span_id: span?.span_id, parent_span_id: span?.parent_span_id,
+  start_timestamp: span?.start_timestamp, timestamp: span?.timestamp, data: {},
+}));
+// The report the SDK makes about its own failure skips beforeSend and every event processor. This is the last point
+// every event passes before it is packed; nothing can be stopped here, so a failure leaves only the event's id.
+const recordContentIntegration = () => ({
+  name: "RecordContent",
+  setup: (client) => { client.on("beforeSendEvent", safely(cleanEvent, emptyEvent)); },
+});
+
+// A recording shows the screen and lists the page addresses, and none of the rules above reach it. So recordings are
+// off for every session and every error unless a build asks for a rate, which needs its own privacy review first.
+// Without a rate the recorder is not loaded at all.
+const replayRates = {
+  replaysSessionSampleRate: Number(process.env.REACT_APP_SENTRY_REPLAY_SESSION_SAMPLE_RATE || 0),
+  replaysOnErrorSampleRate: Number(process.env.REACT_APP_SENTRY_REPLAY_ON_ERROR_SAMPLE_RATE || 0),
 };
+const replayIntegrations = () => (Object.values(replayRates).some((rate) => rate > 0) ? [
+  Sentry.replayIntegration({
+    maskAllText: true,
+    blockAllMedia: true,
+    // Replay network and resource entries are independent of tracing and breadcrumbs.
+    beforeAddRecordingEvent: event => googleSignInRequest(event.data?.payload?.description) ? null : event,
+  }),
+] : []);
 
 const sampleTrace = (context) => {
   const name = context?.name || "";
@@ -59,14 +74,11 @@ if (sentryEnabled) {
     dsn,
     environment,
     release,
+    sendDefaultPii: false,
     integrations: [
       Sentry.browserTracingIntegration(),
-      Sentry.replayIntegration({
-        maskAllText: true,
-        blockAllMedia: true,
-        // Replay network and resource entries are independent of tracing and breadcrumbs.
-        beforeAddRecordingEvent: event => googleSignInRequest(event.data?.payload?.description) ? null : event,
-      }),
+      ...replayIntegrations(),
+      recordContentIntegration(),
     ],
     tracesSampler: sampleTrace,
     tracePropagationTargets: [
@@ -74,24 +86,11 @@ if (sentryEnabled) {
       /^https:\/\/api\.equine-sync\.com\/api/,
       ...(apiUrl ? [apiUrl] : []),
     ],
-    replaysSessionSampleRate: Number(process.env.REACT_APP_SENTRY_REPLAY_SESSION_SAMPLE_RATE || 0),
-    replaysOnErrorSampleRate: Number(process.env.REACT_APP_SENTRY_REPLAY_ON_ERROR_SAMPLE_RATE || 1.0),
-    beforeSend(event, hint) {
-      if (privateRequest(event.request?.url) || privateRequest(hint?.originalException?.config?.url)) return null;
-      event.extra = scrub(event.extra || {});
-      event.contexts = scrub(event.contexts || {});
-      if (event.request?.url) event.request.url = redactOAuthUrl(event.request.url);
-      if (event.breadcrumbs) event.breadcrumbs = event.breadcrumbs.map(redactCrumb).filter(Boolean);
-      return event;
-    },
-    beforeBreadcrumb: redactCrumb,
-    beforeSendTransaction(event) {
-      if (privateRequest(event.request?.url) || privateRequest(event.transaction)) return null;
-      if (event.spans) event.spans = event.spans.filter(span =>
-        ![span.description, span.data?.url, span.data?.["url.full"]].some(privateRequest));
-      if (event.request?.url) event.request.url = redactOAuthUrl(event.request.url);
-      return event;
-    },
+    ...replayRates,
+    beforeSend: keepEvent,
+    beforeSendTransaction: keepEvent,
+    beforeBreadcrumb: keepBreadcrumb,
+    beforeSendSpan: keepSpan,
   });
   Sentry.setTag("service", isNativeShell() ? "equinesync-shell" : "equinesync-web");
   if (isNativeShell()) Sentry.setTag("platform", nativePlatform());
@@ -114,7 +113,7 @@ export const captureWebMonitoringProof = ({ proofHash, triggeredBy = "platform-a
     if (native) scope.setTag("platform", nativePlatform());
     scope.setLevel("info");
     // The same proof the retired Expo harness sent, now from the shell.
-    Sentry.captureMessage(native ? "EquineSync native Sentry proof event" : "EquineSync web Sentry proof event");
+    Sentry.captureMessage(native ? PROOF_MESSAGES.native : PROOF_MESSAGES.web);
   });
 
   return { sent: true, proofHash: safeProofHash };

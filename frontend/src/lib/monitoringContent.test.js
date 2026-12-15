@@ -1,0 +1,118 @@
+import { cleanEvent, cleanSpan, cleanUrl, emptyEvent, safely } from "./monitoringContent";
+
+const ID = "0f8fad5bd9cb469fa16570867728950e";
+const UUID = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+test.each([
+  // ids and fixed route words stay
+  [`/horses/${ID}/ledger-view`, `/horses/${ID}/ledger-view`],
+  [`/training-events/${UUID}/results`, `/training-events/${UUID}/results`],
+  [`/api/horse-documents/hdoc_${ID}`, `/api/horse-documents/hdoc_${ID}`],
+  ["/api/document-signatures/requests/12", "/api/document-signatures/requests/12"],
+  // nothing after the path, ever
+  ["/reset-password?token=abc#frag", "/reset-password"],
+  ["/accept-invite#token=abc", "/accept-invite"],
+  // what a person typed or named
+  ["/api/people/someone@example.test", "/api/people/:value"],
+  ["/api/files/Coggins%20test.pdf", "/api/files/:value"],
+  ["/api/search/Bella", "/api/search/:value"],
+  ["/api/calls/5550142233", "/api/calls/:value"],
+  // the two parents whose next part is never a fixed word
+  ["/api/shared-horse-document/plainword", "/api/shared-horse-document/:value"],
+  [`/api/shared-horse-document/${ID}`, "/api/shared-horse-document/:value"],
+  [`/api//Shared-Horse-Document//${ID}`, "/api//:value//:value"],
+  [`/api/training-events/${ID}/documents/coggins/accept`, `/api/training-events/${ID}/documents/:value/accept`],
+  [`/api/horses/${ID}/documents/${ID}`, `/api/horses/${ID}/documents/${ID}`],
+  // hosts
+  [`https://www.equine-sync.com/horses/${ID}?a=b`, `https://www.equine-sync.com/horses/${ID}`],
+  ["https://someone:secret@api.equine-sync.com/api/lessons", "https://api.equine-sync.com/api/lessons"],
+  ["https://files.example.test/barn/bella.jpg?signature=x", "https://files.example.test"],
+  ["https://equine-sync.com.example.test/bella", "https://equine-sync.com.example.test"],
+  ["https://notequine-sync.com/bella", "https://notequine-sync.com"],
+  ["//files.example.test/bella", "[Filtered]"],
+  ["data:text/plain,Bella", "data:"],
+  ["Bella is lame", "[Filtered]"],
+  // built files keep their names, which the source maps need
+  ["https://www.equine-sync.com/static/js/main.3f2c1a90.js", "https://www.equine-sync.com/static/js/main.3f2c1a90.js"],
+  ["app:///static/js/main.3f2c1a90.js", "app:///static/js/main.3f2c1a90.js"],
+  ["app:///Bella.js", "app:///:value"],
+])("the address %s leaves as %s", (value, expected) => {
+  expect(cleanUrl(value)).toBe(expected);
+  expect(cleanUrl(expected)).toBe(expected === "[Filtered]" ? "[Filtered]" : expected);
+});
+
+test.each([undefined, null, "", 5, {}])("%p is not an address", (value) => {
+  expect(cleanUrl(value)).toBeUndefined();
+});
+
+test("this build's own API address counts as ours", () => {
+  const saved = process.env.REACT_APP_BACKEND_URL;
+  try {
+    process.env.REACT_APP_BACKEND_URL = "https://api.staging.example.test";
+    expect(cleanUrl("https://api.staging.example.test/api/lessons?q=Bella")).toBe("https://api.staging.example.test/api/lessons");
+  } finally {
+    if (saved === undefined) delete process.env.REACT_APP_BACKEND_URL; else process.env.REACT_APP_BACKEND_URL = saved;
+  }
+});
+
+test("a frame named after the page is cleaned, and a placeholder stays", () => {
+  const event = cleanEvent({ exception: { values: [{ type: "Error", stacktrace: { frames: [
+    { filename: "https://www.equine-sync.com/reset-password?token=abc", function: "?", lineno: 1, vars: { name: "Bella" }, context_line: "Bella" },
+    { filename: "<anonymous>", function: "Array.map" },
+  ] } }] } });
+  expect(event.exception.values[0].stacktrace.frames).toEqual([
+    { filename: "https://www.equine-sync.com/reset-password", function: "?", lineno: 1 },
+    { filename: "<anonymous>", function: "Array.map" },
+  ]);
+});
+
+test.each([["TypeError", "TypeError"], ["React ErrorBoundary TypeError", "React ErrorBoundary TypeError"],
+  ["Bella is lame", "Error"], [undefined, "Error"]])("the error type %p leaves as %p", (type, expected) => {
+  expect(cleanEvent({ exception: { values: [{ type }] } }).exception.values[0].type).toBe(expected);
+});
+
+test("a request keeps its address and browser, and loses its referrer, cookies, body and query", () => {
+  expect(cleanEvent({ request: { url: "https://www.equine-sync.com/lessons?q=Bella", query_string: "q=Bella", cookies: "a=b", data: "Bella",
+    headers: { "User-Agent": "Browser/1", Referer: "https://www.equine-sync.com/reset-password?token=abc" } } }).request)
+    .toEqual({ url: "https://www.equine-sync.com/lessons", headers: { "User-Agent": "Browser/1" } });
+});
+
+test("fields no rule names are dropped, at every level", () => {
+  const event = cleanEvent({ event_id: "1", extra: { a: 1 }, user: { id: "2" }, logentry: { message: "Bella" }, fingerprint: ["Bella"],
+    server_name: "Bella", modules: {}, tags: { service: "equinesync-web", "DOMException.code": "Bella" },
+    contexts: { state: { name: "Bella" }, trace: { trace_id: "t", span_id: "s", links: ["Bella"], status: "Bella said no", data: { "lcp.url": "Bella" } } },
+    debug_meta: { images: [{ type: "sourcemap", debug_id: "d", code_file: "https://www.equine-sync.com/static/js/main.1.js?x=Bella", other: "Bella" }] } });
+  expect(event).toEqual({ event_id: "1", tags: { service: "equinesync-web" }, contexts: { trace: { trace_id: "t", span_id: "s", data: {} } },
+    debug_meta: { images: [{ type: "sourcemap", debug_id: "d", code_file: "https://www.equine-sync.com/static/js/main.1.js" }] } });
+});
+
+test("a kept field holding an object instead of plain text is dropped", () => {
+  expect(cleanSpan({ op: "http.client", span_id: "s", data: { method: { note: "Bella" }, status_code: 200 } }))
+    .toEqual({ op: "http.client", span_id: "s", data: { status_code: 200 } });
+});
+
+test.each([
+  [{ op: "http.client", description: "GET /api/lessons?q=Bella" }, "GET /api/lessons"],
+  [{ op: "http.client", description: "Bella /api/lessons" }, undefined],
+  [{ op: "navigation.redirect", description: "/lessons?q=Bella" }, "/lessons"],
+  [{ op: "mark", description: "Bella" }, undefined],
+  [{ description: "Bella" }, undefined],
+])("the span %j is described as %p", (span, expected) => {
+  expect(cleanSpan(span).description).toBe(expected);
+});
+
+test("a timing's measurements and plain status stay", () => {
+  const measurements = { inp: { value: 120, unit: "millisecond" } };
+  expect(cleanSpan({ op: "ui.interaction.click", status: "ok", measurements })).toEqual({ op: "ui.interaction.click", status: "ok", measurements, data: {} });
+  expect(cleanSpan({ status: "Bella said no" })).toEqual({ data: {} });
+});
+
+test("an event that cannot be stopped keeps only its id and kind", () => {
+  expect(emptyEvent({ event_id: "1", type: "transaction", message: "Bella", extra: {} })).toEqual({ event_id: "1", type: "transaction" });
+});
+
+test("safely answers the fallback instead of throwing", () => {
+  const clean = safely(() => { throw new Error("x"); }, (value) => ({ id: value.id }));
+  expect(clean({ id: 1, note: "Bella" })).toEqual({ id: 1 });
+  expect(safely((value) => value + 1, () => null)(1)).toBe(2);
+});
