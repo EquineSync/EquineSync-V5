@@ -27,6 +27,7 @@ from pymongo.errors import DuplicateKeyError
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core import health_module_fence as health_fence
 from core import module_reach
+from core import care_record_receipts
 from core import barn_scope, billing_access, facility_locations, invoice_aging, payroll_rules, tack_loans, turnout_plans
 from core.training_projection import owner_plan_summary, owner_ride_summary, owner_show_summary, owner_training_summary
 from storage import build_key, get_provider, validate_upload
@@ -2284,8 +2285,41 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         )
         return clean
 
+    # FF-10-R010 (B11): with CARE_RECORD_VERSIONS_ENABLED, a Health Care Logs write that carries X-Editor-Request-ID
+    # is saved at most once; the same request sent again after its answer was lost is answered from its receipt
+    # (core/care_record_receipts). The workspace editor's command calls _update_record and _archive_record directly,
+    # under its own receipt.
+    def _care_receipted(module_key: str, request: Request) -> bool:
+        return (module_key in CARE_RECORD_VERSION_MODULES and _care_record_versions_on()
+                and care_record_receipts.requested(request))
+
+    async def _care_record_answered_again(user, mod, record_id: str) -> Dict[str, Any]:
+        # The entry as it is now, behind the checks a refused stale write passes before it shows the entry.
+        barn_id = user.get("barn_id") or DEFAULT_BARN_ID
+        current = await db[mod["collection"]].find_one({"id": record_id, "barn_id": barn_id}, {"_id": 0})
+        fence = await health_fence.for_store(db, user, mod["collection"], barn_id)
+        if not current or (fence and fence.hides(current)):
+            raise HTTPException(404, "Current record not found")
+        _require_module_permission(user, mod)
+        barn_scope.require_barn_staff(user, "Permission denied")
+        await module_reach.require_reach(db, user, mod, current["barn_id"], current)
+        return current
+
     @router.patch("/feature-modules/{module_key}/records/{record_id}")
-    async def update_record(module_key: str, record_id: str, body: FeatureRecordIn, request: Request, user=Depends(get_current_user)):
+    async def update_record(module_key: str, record_id: str, body: FeatureRecordIn, request: Request,
+                            user=Depends(get_current_user)):
+        if not _care_receipted(module_key, request):
+            return await _update_record(module_key, record_id, body, request, user)
+        mod = _module_for(module_key)
+        _require_module_permission(user, mod, "write")
+
+        async def replay(_result):
+            return await _care_record_answered_again(user, mod, record_id)
+        return await care_record_receipts.run(
+            db, user, module_key=module_key, record_id=record_id, action="update", request=request,
+            write=lambda: _update_record(module_key, record_id, body, request, user), replay=replay)
+
+    async def _update_record(module_key: str, record_id: str, body: FeatureRecordIn, request: Request, user):
         mod = _module_for(module_key)
         _require_module_permission(user, mod, "write")
         source_query = {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID}
@@ -2463,6 +2497,19 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.delete("/feature-modules/{module_key}/records/{record_id}")
     async def archive_record(module_key: str, record_id: str, request: Request, user=Depends(get_current_user),
                              body: Optional[FeatureArchiveIn] = None):
+        if not _care_receipted(module_key, request):
+            return await _archive_record(module_key, record_id, request, user, body)
+        mod = _module_for(module_key)
+        _require_module_permission(user, mod, "write")
+
+        async def replay(result):
+            return {"ok": result["ok"], "archived": result["archived"]}
+        return await care_record_receipts.run(
+            db, user, module_key=module_key, record_id=record_id, action="archive", request=request,
+            write=lambda: _archive_record(module_key, record_id, request, user, body), replay=replay)
+
+    async def _archive_record(module_key: str, record_id: str, request: Request, user,
+                              body: Optional[FeatureArchiveIn] = None):
         mod = _module_for(module_key)
         _require_module_permission(user, mod, "write")
         source_query = {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID}
@@ -4199,8 +4246,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             if parsed.data.get("end_reason"): request.state.editor_end_reason = str(parsed.data["end_reason"]).strip()[:500]
             request.state.editor_write_started = False
             try:
-                if action == "update": await update_record(context["subject_id"], parsed.target_id, FeatureRecordIn(data=parsed.data), request, user)
-                else: await archive_record(context["subject_id"], parsed.target_id, request, user)
+                if action == "update": await _update_record(context["subject_id"], parsed.target_id, FeatureRecordIn(data=parsed.data), request, user)
+                else: await _archive_record(context["subject_id"], parsed.target_id, request, user)
             except HTTPException as refusal:
                 # Only where every step before the write is known to read, and only while the save says it hasn't begun.
                 if (400 <= refusal.status_code < 500 and context["subject_id"] in SAVES_THAT_MARK_THEIR_WRITE

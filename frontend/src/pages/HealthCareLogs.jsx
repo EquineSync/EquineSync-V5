@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AlertTriangle, CalendarClock, HeartPulse, Pill, Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
-import { versionConfig } from "../lib/recordWrites";
+import { newRequestId, versionConfig } from "../lib/recordWrites";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import { CorrectionHistory, CorrectionLabel } from "../components/ClinicalCorrection";
@@ -181,50 +181,79 @@ export default function HealthCareLogs() {
     }
   };
 
-  const resolveCase = (record, reason) => once(record.id, async () => {
-    const url = `/feature-modules/injury-tracking/records/${record.id}`;
-    const body = { data: { status: "resolved" }, reason, seen_updated_at: record.updated_at };
-    const config = versionConfig(record);
-    try {
-      await (config ? api.patch(url, body, config) : api.patch(url, body));
-      toast.success("Case resolved. The earlier version is kept in its history.");
-      setPending(null);
-      settle(record.id);
-      load();
-    } catch (err) {
-      refused("injury-tracking", record, err, "Could not update the case");
+  // FF-10-R010: a versioned write carries a request id. If its answer is lost on the way back, the write is held on
+  // its row, not confirmed, and sent again exactly as it was, under the same id, so the server saves it at most once.
+  const heldRef = useRef({}); // record id -> the write whose answer was lost
+  const [held, setHeld] = useState({});
+  const keepHeld = (recordId, attempt) => {
+    const next = { ...heldRef.current };
+    if (attempt) next[recordId] = attempt;
+    else delete next[recordId];
+    heldRef.current = next;
+    setHeld(next);
+  };
+
+  // The same action on the same version of a row whose answer was lost is the held write itself: same id.
+  const attemptFor = (record, method, url, body, done, fallback) => {
+    const version = versionConfig(record);
+    if (!version) return { method, url, body, done, fallback }; // no version from the server: the call is as it always was
+    const prior = heldRef.current[record.id];
+    const same = prior && prior.method === method && prior.url === url && prior.ifMatch === record.record_version
+      && JSON.stringify(prior.body ?? null) === JSON.stringify(body ?? null);
+    const requestId = same ? prior.requestId : newRequestId();
+    return { method, url, body, done, fallback, ifMatch: record.record_version, requestId,
+      headers: { ...version.headers, "X-Editor-Request-ID": requestId } };
+  };
+
+  const send = (attempt) => {
+    if (attempt.method === "patch") {
+      return attempt.headers ? api.patch(attempt.url, attempt.body, { headers: attempt.headers }) : api.patch(attempt.url, attempt.body);
     }
+    const config = { ...(attempt.headers ? { headers: attempt.headers } : {}), ...(attempt.body ? { data: attempt.body } : {}) };
+    return api.delete(attempt.url, Object.keys(config).length ? config : undefined);
+  };
+
+  const write = (moduleKey, record, attempt) => once(record.id, async () => {
+    try {
+      await send(attempt);
+    } catch (err) {
+      if (attempt.requestId && !err?.response) {
+        keepHeld(record.id, attempt); // no answer: it may be saved, so nothing reloads and the same write is kept
+        return;
+      }
+      const detail = err?.response?.data?.detail;
+      if (attempt.requestId && err?.response?.status === 409 && detail?.code === "record_request_pending") {
+        toast.error(refusalText(err, "This change is not confirmed yet. Check again in a moment."));
+        return; // still held
+      }
+      keepHeld(record.id, null); // answered: this write was refused, so nothing is held
+      refused(moduleKey, record, err, attempt.fallback);
+      return;
+    }
+    keepHeld(record.id, null);
+    toast.success(attempt.done);
+    setPending(null);
+    settle(record.id);
+    load();
   });
 
-  const updateStatus = (moduleKey, record, status) => once(record.id, async () => {
-    try {
-      const url = `/feature-modules/${moduleKey}/records/${record.id}`;
-      const config = versionConfig(record); // none while the server sends no version: the call is as it always was
-      await (config ? api.patch(url, { data: { status } }, config) : api.patch(url, { data: { status } }));
-      toast.success("Health log updated");
-      setPending(null);
-      settle(record.id);
-      load();
-    } catch (err) {
-      refused(moduleKey, record, err, "Could not update health log");
-    }
-  });
+  const recordUrl = (moduleKey, record) => `/feature-modules/${moduleKey}/records/${record.id}`;
 
-  const archiveRecord = (moduleKey, record, reason) => once(record.id, async () => {
-    const config = { ...(versionConfig(record) || {}), ...(reason ? { data: { reason } } : {}) };
-    try {
-      await api.delete(`/feature-modules/${moduleKey}/records/${record.id}`, Object.keys(config).length ? config : undefined);
-      toast.success("Archived");
-      setPending(null);
-      settle(record.id);
-      load();
-    } catch (err) {
-      refused(moduleKey, record, err, "Could not archive health log");
-    }
-  });
+  const resolveCase = (record, reason) => write("injury-tracking", record, attemptFor(record, "patch",
+    recordUrl("injury-tracking", record), { data: { status: "resolved" }, reason, seen_updated_at: record.updated_at },
+    "Case resolved. The earlier version is kept in its history.", "Could not update the case"));
+
+  const updateStatus = (moduleKey, record, status) => write(moduleKey, record, attemptFor(record, "patch",
+    recordUrl(moduleKey, record), { data: { status } }, "Health log updated", "Could not update health log"));
+
+  const archiveRecord = (moduleKey, record, reason) => write(moduleKey, record, attemptFor(record, "delete",
+    recordUrl(moduleKey, record), reason ? { reason } : undefined, "Archived", "Could not archive health log"));
 
   const conflictFor = (record) => (record.id in conflicts
     ? { fields: conflicts[record.id], onDismiss: () => settle(record.id) } : undefined);
+
+  const heldFor = (moduleKey, record) => (held[record.id]
+    ? { onCheck: () => write(moduleKey, record, heldRef.current[record.id]) } : undefined);
 
   const sheetConfig = {
     farrier: {
@@ -308,6 +337,7 @@ export default function HealthCareLogs() {
                   primaryLabel="Complete"
                   onArchive={() => archiveRecord("farrier-history", record)}
                   conflict={conflictFor(record)}
+                  held={heldFor("farrier-history", record)}
                   busy={busyIds.has(record.id)}
                 />
               );
@@ -340,6 +370,7 @@ export default function HealthCareLogs() {
                     ? setPending(record.id)
                     : archiveRecord("medication-logs", record))}
                   conflict={conflictFor(record)}
+                  held={heldFor("medication-logs", record)}
                   busy={busyIds.has(record.id)}
                   extra={(
                     <>
@@ -398,6 +429,7 @@ export default function HealthCareLogs() {
                     </>
                   )}
                   conflict={conflictFor(record)}
+                  held={heldFor("injury-tracking", record)}
                   busy={busyIds.has(record.id)}
                 />
               );
@@ -454,7 +486,7 @@ const LogColumn = ({ title, icon: Icon, records, emptyText, onAdd, render }) => 
 );
 
 // `tone` overrides the shared status map for one column; `urgent` adds a solid label for an urgent, unresolved case.
-const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary, primaryLabel, onArchive, extra, conflict, busy }) => (
+const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary, primaryLabel, onArchive, extra, conflict, held, busy }) => (
   <div className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4">
     <div className="flex items-start justify-between gap-3 mb-2">
       <div className="min-w-0">
@@ -470,10 +502,24 @@ const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary
     {notes && <div className="text-[13px] text-equine-inkMuted mt-2">{notes}</div>}
     {extra}
     {conflict && <ChangedSinceOpened {...conflict} />}
+    {held && <NotConfirmed {...held} busy={busy} />}
     <div className="hairline mt-3 pt-3 flex items-center gap-2">
       {onPrimary && <button type="button" onClick={onPrimary} disabled={busy} className="btn-primary text-[12px] py-2 px-4 disabled:opacity-50">{primaryLabel}</button>}
       <button type="button" onClick={onArchive} disabled={busy} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink disabled:opacity-50">Archive</button>
     </div>
+  </div>
+);
+
+// FF-10-R010: the answer to a write was lost on its way back. Check again sends the same write under the same request
+// id: the server answers it as the first if it was saved, and saves it if it was not.
+const NotConfirmed = ({ onCheck, busy }) => (
+  <div role="status" className="mt-3 flex items-start gap-2 rounded-lg border border-equine-hairline bg-white p-3 text-[12.5px] text-equine-ink">
+    <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-equine-clay" aria-hidden="true" />
+    <div className="min-w-0 flex-1">
+      Not confirmed. The connection dropped before the answer came back, so this change may already be saved. Check again
+      sends the same change; it is never saved twice.
+    </div>
+    <button type="button" onClick={onCheck} disabled={busy} className="underline min-h-11 sm:min-h-0 disabled:opacity-50">Check again</button>
   </div>
 );
 
