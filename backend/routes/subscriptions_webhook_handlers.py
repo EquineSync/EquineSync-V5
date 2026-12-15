@@ -2322,15 +2322,23 @@ async def _h_charge_dispute(db, event):
     return barn_id, (kind, obj.get("id"), obj.get("status"))
 
 
-async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> dict:
+async def resync_subscription_from_stripe(db, stripe_subscription_id: str, *, started=None) -> dict:
     """Operator repair path (Directive 23, 24 Sep 2026): read the subscription
     from Stripe now and write the local row through the same code a
     `customer.subscription.updated` webhook uses, bypassing the event
     dedupe. Needed when an event processed successfully but an older handler
     mapped it wrongly: Stripe's resend is (correctly) answered as already
-    handled, so the row never changes. Raises HTTPException: 404 when Stripe
-    has no such subscription or it cannot be tied to a barn, 502 on a Stripe
-    failure.
+    handled, so the row never changes.
+
+    It only reads Stripe, with one exception the webhook has too: a plan whose
+    owner deleted their account is cancelled there.
+
+    ``started`` is called once the object is read, just before the handler runs.
+    Before it, nothing was written: HTTPException 404 when Stripe has no such
+    subscription, 502 when it cannot be read. After it, some of the work may be
+    done whatever is raised: 409 when the subscription cannot be tied to a barn,
+    or Stripe cannot be read after an earlier cancel that was not confirmed, and
+    ``_TransientStripeError`` when a cancel made here cannot be confirmed.
     """
     if not stripe_subscription_id:
         raise HTTPException(status_code=404, detail="Subscription not found.")
@@ -2342,6 +2350,8 @@ async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> di
         raise HTTPException(status_code=404, detail="Subscription not found at Stripe.")
     synthetic = {"type": "customer.subscription.updated", "data": {"object": obj}}
     before = await _resolve_subscription_local(db, stripe_subscription_id) or {}
+    if started is not None:
+        started()
     try:
         barn_id, summary = await _h_subscription_updated(db, synthetic)
     except _MetadataMissing as ex:
@@ -2370,16 +2380,21 @@ async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> di
 RESYNC_KINDS = ("subscription", "invoice", "payment_intent")
 
 
-async def resync_from_stripe(db, kind: str, stripe_id: str) -> dict:
+async def resync_from_stripe(db, kind: str, stripe_id: str, *, started=None) -> dict:
     """Operator repair path, generalised (FD-2026-09-24-33): read one Stripe
     object now and write the local row through the same handler its webhook
     would run, bypassing the event dedupe. `kind` is subscription, invoice or
-    payment_intent. Stripe is only read. Raises HTTPException: 422 for an
-    unknown kind, 404 when Stripe has no such object, 409 when it cannot be
-    tied to a barn or is not in a settled state, 502 on a Stripe failure.
+    payment_intent. Stripe is only read, except that a subscription can be
+    cancelled there (see resync_subscription_from_stripe).
+
+    ``started`` is called just before the handler runs. Before it, nothing was
+    written: HTTPException 422 for an unknown kind, 404 when Stripe has no such
+    object, 409 for a payment intent that is not settled, 502 when Stripe cannot
+    be read. After it, some of the work may be done whatever is raised: 409 when
+    the object cannot be tied to a barn.
     """
     if kind == "subscription":
-        return await resync_subscription_from_stripe(db, stripe_id)
+        return await resync_subscription_from_stripe(db, stripe_id, started=started)
     if kind not in RESYNC_KINDS:
         raise HTTPException(status_code=422, detail=f"kind must be one of {', '.join(RESYNC_KINDS)}.")
     if not stripe_id:
@@ -2403,6 +2418,8 @@ async def resync_from_stripe(db, kind: str, stripe_id: str) -> dict:
         else:
             raise HTTPException(status_code=409, detail=f"Payment intent is {status or 'unsettled'}; only a succeeded or failed intent can be resynced.")
     synthetic = {"type": event_type, "data": {"object": obj}}
+    if started is not None:
+        started()
     try:
         barn_id, summary = await _HANDLERS[event_type](db, synthetic)
     except _MetadataMissing as ex:
