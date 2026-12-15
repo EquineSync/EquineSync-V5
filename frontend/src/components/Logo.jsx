@@ -19,7 +19,10 @@ import horseDarkSquare from "../assets/brand/icon_horse_dark_square.png";
  *
  * 'stacked' is the Primary Logo of the brand guide's Logo Usage System: the
  * horse mark with the wordmark beneath it and the tagline beneath that, for
- * the website hero. 'horizontal' remains the Secondary Compact Lockup used by
+ * the website hero. Its tagline is three stepped lines in Libre Bodoni Italic
+ * ending in a bolder "In Sync." in the wordmark's "Sync" colour (founder,
+ * 13 Dec 2026), matching the stacked lockup files in public/brand.
+ * 'horizontal' remains the Secondary Compact Lockup used by
  * dashboard nav, mobile headers and footers, and is unchanged.
  */
 export const Logo = ({
@@ -96,13 +99,20 @@ export const Logo = ({
         </div>
         {withTagline && (
           <div
-            className="es-tagline"
+            className={stacked ? "es-tagline es-tagline--stepped" : "es-tagline"}
             data-testid="logo-tagline"
-            style={{ color: taglineColor, textTransform: "none", fontStyle: "normal" }}
+            style={{ color: taglineColor, textTransform: "none", fontStyle: stacked ? "italic" : "normal" }}
           >
-            <span className="whitespace-nowrap">Every Horse.</span>{" "}
-            <span className="whitespace-nowrap">Every Task.</span>{" "}
-            <span className="whitespace-nowrap">In Sync.</span>
+            {/* Stacked: three stepped lines (index.css). The spaces keep the text
+                "Every Horse. Every Task. In Sync." for copy and assistive technology. */}
+            <span className="es-tagline-line whitespace-nowrap">Every Horse.</span>{" "}
+            <span className="es-tagline-line whitespace-nowrap">Every Task.</span>{" "}
+            <span
+              className="es-tagline-line es-tagline-line--sync whitespace-nowrap"
+              style={stacked ? { color: syncColor } : undefined}
+            >
+              In Sync.
+            </span>
           </div>
         )}
       </div>

@@ -8,6 +8,7 @@ import HorseSharingCard from "../components/HorseSharingCard";
 import BarnJoinRequestsCard from "../components/BarnJoinRequestsCard";
 import GuardianAuthorityPanel from "../components/GuardianAuthorityPanel";
 import QuietHoursCard from "../components/QuietHoursCard";
+import NotificationDeliveriesCard from "../components/NotificationDeliveriesCard";
 import PaperworkRenewalCard from "../components/PaperworkRenewalCard";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { activeBarn, api } from "../lib/api";
@@ -20,6 +21,7 @@ import OwnerUpdateEmailCard from "../components/OwnerUpdateEmailCard";
 import SmsProofCard from "../components/SmsProofCard";
 import PushProofCard from "../components/PushProofCard";
 import RiderHealthCard from "../components/RiderHealthCard";
+import TestimonialConsentsCard from "../components/TestimonialConsentsCard";
 import { SETUP_ROUTE } from "../lib/roleLanding";
 import { canSetBarnClock } from "../lib/barnZones";
 
@@ -133,6 +135,8 @@ export default function Settings() {
           <Link to="/settings/your-data" className="underline" data-testid="settings-delete-account">Delete account</Link>
         </div>
       </Card>
+      {/* FF-45-R005: the reader's own testimonial consents (and a guardian's for a minor); shows nothing while the switch is off */}
+      <TestimonialConsentsCard className="mt-6" />
 
       <Card className="mt-6">
         <div className="flex items-start justify-between gap-4 flex-wrap">
@@ -169,6 +173,8 @@ export default function Settings() {
       {["admin", "barn_manager", "trainer"].includes(user?.role) && <GuardianAuthorityPanel className="mt-6" />}
       {/* G1 WS-E: barn time zone and quiet hours */}
       {canSetBarnClock(user) && <QuietHoursCard className="mt-6" />}
+      {/* FF-29-R004 / R011 (B30): what each channel did with the barn's task notices; shows only once its read answers */}
+      {canSetBarnClock(user) && <NotificationDeliveriesCard className="mt-6" />}
       {(canSetBarnClock(user) || Boolean(activeBarn?.get?.())) && <PaperworkRenewalCard className="mt-6" />}
       {/* FF-48-R005: shown only while the rider-health switch is on (AI owns this entry, lead 9 Nov 2026). */}
       <RiderHealthCard className="mt-6" />

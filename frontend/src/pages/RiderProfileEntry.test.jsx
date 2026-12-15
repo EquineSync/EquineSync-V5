@@ -18,7 +18,8 @@ beforeEach(() => { jest.clearAllMocks(); resetRiderPracticeAvailable(); });
 
 test.each([true, false])("FF-16-R001 family finds only its linked rider when practice is available (%s)", async offered => {
   useAuth.mockReturnValue({ user: { id: "reader", role: "parent", barn_id: "b" } });
-  api.get.mockResolvedValue({ data: { riders: [rider], lessons: [], allowances: [], practice_available: offered } });
+  api.get.mockImplementation(async url => ({ data: url === "/my-practice-photo-consents" ? []
+    : { riders: [rider], lessons: [], allowances: [], practice_available: offered } }));
   render(<MemoryRouter><MyLessons /></MemoryRouter>);
   await screen.findByRole("heading", { name: rider.name });
   const link = screen.queryByRole("link", { name: /rider profile/i });

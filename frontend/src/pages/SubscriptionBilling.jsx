@@ -51,13 +51,14 @@ import {
 } from "../native/storeBilling";
 import BusinessReadinessPanel from "../components/BusinessReadinessPanel";
 import SubscriptionDebtCard from "../components/SubscriptionDebtCard";
+import ProviderPlanOffer, { PROVIDER_PLAN, awaitingReview, checkoutOpen, providerPlanOffered } from "../components/ProviderPlanOffer";
 import { Card, PageHeader, SectionEyebrow, StatusPill } from "../components/Primitives";
 import { BrandLoader } from "../components/BrandLoader";
 import {
   STATUS_LABEL, STATUS_TONE, RESUMABLE_STATUSES, PLAN_IN_FORCE_NOTE, PLAN_BUYER_GONE_NOTE, SUPPORT_EMAIL, NO_PLAN_NAME, FREE_PLAN_NAME, NO_PLAN_YET,
   SUBSCRIBABLE_TIERS, sortPlans, formatCents, daysUntil,
   isPlanCheckoutable, checkoutableCycles, firstAvailableCycle, planCycles, storeCycles, priceCentsForCycle, cycleSavingsPct,
-  CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
+  CONTACT_SALES_MAILTO, CYCLE_LABEL, CYCLE_SENTENCE, CYCLE_SUFFIX, CYCLE_TITLE,
 } from "../lib/subscriptionBilling";
 
 // Gate 7: manual/free access tiers never go through Stripe. Mirrors the
@@ -349,6 +350,20 @@ function SubscriptionBillingWorkspace() {
   // Someone reading their own account who is not a horse owner (a trainer, a provider, a rider): they see their own
   // plan and manage it in Stripe, with no barn usage and no plan grid. Horse owners keep the page they had.
   const ownOnly = me?.account?.scope === "own" && !isHorseOwner;
+  // #1618: a provider with no paid plan of their own is offered the Provider plan, below their plan's card. Whether it
+  // is offered is read from what the server said of the account (components/ProviderPlanOffer.jsx).
+  const providerOffer = providerPlanOffered({ user, me, ownOnly, nativeShell }) ? (
+    <ProviderPlanOffer
+      plan={plans.find((p) => p.tier_code === PROVIDER_PLAN) || null}
+      plansUnread={plansUnread}
+      nativeShell={nativeShell}
+      storeBilling={storeBilling}
+      checkoutOpen={checkoutOpen(me)}
+      heldForReview={awaitingReview(user)}
+      busyAction={busyAction}
+      onPay={launchCheckout}
+    />
+  ) : null;
   // Their read failed, so nothing is known about their account: the error alone, not the barn-management layout.
   if (!me && !managesBilling && !isHorseOwner) {
     return (
@@ -410,7 +425,8 @@ function SubscriptionBillingWorkspace() {
             </div>
           </Card>
         )}
-        {/* #960: a plan of their own that ended owing is theirs to see and pay. No plan is offered on this view. */}
+        {/* #960: a plan of their own that ended owing is theirs to see and pay. The one plan offered on this view is
+            the Provider plan, to a provider (#1618, below), so the fee line keeps "when you next choose a plan". */}
         <SubscriptionDebtCard
           debt={me.debt || null}
           loaded
@@ -440,6 +456,7 @@ function SubscriptionBillingWorkspace() {
           onPay={launchCheckout}
         />
         )}
+        {providerOffer}
       </div>
     );
   }
@@ -527,7 +544,7 @@ function SubscriptionBillingWorkspace() {
           {buyerGoneNote}
         </p>
       )}
-      {user?.payment_required === true && user?.barn_plan_required === true && (
+      {(user?.payment_required === true || user?.free_period_read_only === true) && user?.barn_plan_required === true && (
         <p className="mb-6 text-[13.5px] text-equine-inkMuted" data-testid="subscription-barn-plan-note">
           This barn needs its own barn plan. Choose one below to keep using it.
         </p>
@@ -848,6 +865,8 @@ function SubscriptionBillingWorkspace() {
           </ul>
         </Card>}
       </div>
+
+      {providerOffer}
 
       {ownPlan && (
         <OwnPlanCard
@@ -1222,7 +1241,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
 
   const handleClick = () => {
     if (contactSales) {
-      window.location.assign("mailto:sales@equinesync.com?subject=EquineSync%20custom%20plan%20enquiry");
+      window.location.assign(CONTACT_SALES_MAILTO);
       return;
     }
     if (!checkoutable) return; // safety — CTA is disabled in this state

@@ -117,7 +117,7 @@ def test_removed_is_what_deletion_removes(client, deleted):
     row = db.users.find_one({"id": uid}, {"_id": 0})
     # "Your name, email address, phone number and photo on your account, and your password: you can no longer sign in."
     assert "name, email address, phone number and photo on your account, and your password" in \
-        _line("removed", "Your name")
+        _line("removed", "Your name, email address, phone number")
     assert row["full_name"] == "Deleted User" and row["email"] != email and row["email"].startswith("deleted-")
     assert row["phone"] is None and row["photo_url"] is None and row["password_hash"].startswith("!")
     assert client.post("/api/auth/login", json={"email": email, "password": "securepass1"}).status_code in (401, 403)
@@ -209,9 +209,14 @@ def test_the_periods_said_are_the_periods_the_code_keeps():
     checks = _line("kept", "If you are a provider, the record of each licence check")
     assert checks.endswith("kept for at least seven years.")
     assert retention.LEGAL_RECORD_COLLECTIONS["provider_credentials"] == "retention_from"
+    # So is each review of a payee's payout account (lead, 15 Dec 2026), from the day it was recorded.
+    reviews = _line("kept", "If you take payments, each review EquineSync records of your payout account")
+    assert reviews == ("If you take payments, each review EquineSync records of your payout account (its outcome, its "
+                       "date and the reviewer's note): kept for at least seven years.")
+    assert retention.LEGAL_RECORD_COLLECTIONS["provider_kyc_reviews"] == "created_at"
     for section in DELETION_PREVIEW:
         for line in section["items"]:
-            if line not in (audit, checks):
+            if line not in (audit, checks, reviews):
                 assert not any(word in line for word in ("days", "year", "month")), line
     # The legal page's unbuilt promises never appear here (lead, 12 Nov 2026).
     text = " ".join(item for s in DELETION_PREVIEW for item in s["items"])
@@ -253,9 +258,11 @@ class _FailingLists:
 
 
 def test_a_failed_step_is_tried_again_until_it_is_done(monkeypatch):
-    """"If one of these steps fails, it is tried again automatically, and support finishes it if it keeps failing.\""""
-    assert _line("removed", "If one of these steps fails").startswith(
-        "If one of these steps fails, it is tried again automatically")
+    """"Once your account is deleted, any of these steps that failed is tried again automatically, and support finishes
+    it if it keeps failing." The barn contact step stops the deletion instead (test_account_deletion_barn_contact)."""
+    assert _line("removed", "Once your account is deleted") == (
+        "Once your account is deleted, any of these steps that failed is tried again automatically, and support "
+        "finishes it if it keeps failing.")
     job = next(j for j in background_jobs.JOBS if j.name == "deletion_removal_retry")
     assert job.on_when_unset and job.switch == "DISABLE_DELETION_REMOVAL_RETRY" and job.cadence.startswith("hourly")
 

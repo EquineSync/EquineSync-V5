@@ -95,6 +95,24 @@ def test_validate_production_requires_jwt_secret_present():
         validate_config(env)
 
 
+@pytest.mark.parametrize("secret", [None, "", "   ", "Bearer", "bEArer   "])
+def test_enabled_revenuecat_webhook_requires_a_usable_secret(secret):
+    env = {**BASE_ENV, "REVENUECAT_WEBHOOK_ENABLED": "true"}
+    if secret is not None:
+        env["REVENUECAT_WEBHOOK_SECRET"] = secret
+    with pytest.raises(ConfigError, match="REVENUECAT_WEBHOOK_SECRET"):
+        validate_config(env)
+
+
+def test_revenuecat_webhook_rejects_unknown_enablement_values():
+    with pytest.raises(ConfigError, match="REVENUECAT_WEBHOOK_ENABLED"):
+        validate_config({**BASE_ENV, "REVENUECAT_WEBHOOK_ENABLED": "typo"})
+
+
+def test_disabled_revenuecat_webhook_allows_startup_without_secret():
+    validate_config({**BASE_ENV, "REVENUECAT_WEBHOOK_ENABLED": "false"})
+
+
 # ---------------- CORS ----------------
 
 def test_cors_dev_defaults_to_wildcard():

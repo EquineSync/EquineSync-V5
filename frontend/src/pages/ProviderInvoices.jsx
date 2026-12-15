@@ -7,7 +7,10 @@ import useFinanceEditor from "../hooks/useFinanceEditor";
 import usePrivateAttachments from "../hooks/usePrivateAttachments";
 import FinanceRecovery from "../components/FinanceRecovery";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
+import { ProviderCheckoutScope, ProviderPlanLink, showsPlanLink } from "../components/ProviderPlanOffer";
 import { statusTone } from "../lib/invoices";
+import useDisputes from "../features/disputes/useDisputes";
+import ProviderDisputesSection from "../features/disputes/ProviderDisputes";
 
 // Provider invoicing (routes/service_provider_payments.py) with the KYC-3
 // payee choice (FD-2026-09-09-10): a practice member bills either
@@ -40,10 +43,20 @@ export default function ProviderInvoices() {
   const [actionFor, setActionFor] = useState(null);
   const [actionReason, setActionReason] = useState("");
   const [refundCents, setRefundCents] = useState("");
+  // FF-27-R008: disputes about this provider's invoices, shown only once GET /disputes answers.
+  const disputes = useDisputes();
   // FD-2026-09-28-38 item 5: recurring invoices, a Provider plan capability.
   const [recurringState, setRecurringState] = useState("locked");
   // FD-2026-09-28-38 item 6: branded invoices, a Provider plan capability.
   const [brandingState, setBrandingState] = useState("locked");
+  // #1618: the plan links show only once the center has said which capabilities are locked (a failed read keeps the
+  // locked wording, but sends no one who may hold the plan to choose it).
+  const [centerRead, setCenterRead] = useState(false);
+  // FF-46-R010: what the center says about visits, which a rework remedy is recorded with: whether the plan has them
+  // (client_notes) and which horses are shared now (null: not known; the center lists at most 500). Taken from the
+  // center's own answer, whatever the other reads do: without the capability the visit list is never asked for, since
+  // each refusal writes a denied audit row.
+  const [visitAccess, setVisitAccess] = useState({ reading: true });
   const [brandingForm, setBrandingForm] = useState({ business_name: "", tagline: "", footer: "" });
   const [logoUrl, setLogoUrl] = useState(null);
   const [logoBusy, setLogoBusy] = useState(false);
@@ -58,7 +71,7 @@ export default function ProviderInvoices() {
     emptyForm: { invoice: { horse_id: "", due_date: "", notes: "", discount: "", tax_rate: "" }, lines: [emptyLine()], payee: "", branding: { business_name: "", tagline: "", footer: "" }, recurring: { horse_id: "", description: "", amount: "", cadence: "monthly", day_of_month: "1", weekday: "monday", start_date: "", due_days: "14" }, actionFor: null, actionReason: "", refundCents: "", logoAttachment: null },
     setForm: value => { setForm(value.invoice); setLines(value.lines); setPayee(value.payee); setBrandingForm(value.branding); setRecForm(value.recurring); setActionFor(value.actionFor); setActionReason(value.actionReason); setRefundCents(value.refundCents); setLogoAttachment(value.logoAttachment); },
     label: "Provider invoicing", retainOnSuccess: () => true, onRestore: () => { restored.current = true; setChoiceRequired(false); },
-    onLock: () => { setHorses([]); setInvoices([]); setPayeeOptions(null); setLogoUrl(null); setRecurring([]); }, onSuccess: (result,action) => {if(action==="confirm_logo")setLogoAttachment(null);return load(false);} });
+    onLock: () => { setHorses([]); setInvoices([]); setPayeeOptions(null); setLogoUrl(null); setRecurring([]); setCenterRead(false); setVisitAccess((was) => ({ ...was, horseIds: null })); }, onSuccess: (result,action) => {if(action==="confirm_logo")setLogoAttachment(null);return load(false);} });
   const { capture, requestConfig, setError: setRecoveryError } = editor;
   const privateFiles = usePrivateAttachments({ adapter: "provider_finance", subjectId: "provider-invoices", sourceVersion: "everyday-editor:v1" });
 
@@ -68,7 +81,15 @@ export default function ProviderInvoices() {
     setError(null);
     try {
       const [center, list, options] = await Promise.all([
-        api.get("/service-provider/operating-center", requestConfig),
+        api.get("/service-provider/operating-center", requestConfig).then((answer) => {
+          const listed = answer.data?.shared_horses || [];
+          if (current()) setVisitAccess({ reading: false, capability: answer.data?.entitlements?.capabilities?.client_notes,
+            horseIds: listed.length < 500 ? listed.map((horse) => horse.id) : null });
+          return answer;
+        }, (err) => {
+          if (current()) setVisitAccess((was) => ({ ...was, reading: false }));
+          throw err;
+        }),
         api.get("/service-provider/invoices", requestConfig),
         api.get("/service-provider/payee-options", requestConfig),
       ]);
@@ -87,6 +108,7 @@ export default function ProviderInvoices() {
         }).catch(() => {});
       }
       setRecurringState(recState);
+      setCenterRead(true);
       if (recState === "granted") {
         api.get("/service-provider/recurring-invoices", requestConfig).then((r) => { if (current()) setRecurring(Array.isArray(r.data) ? r.data : []); }).catch(() => { if(current()) setRecurring([]); });
       }
@@ -272,6 +294,7 @@ export default function ProviderInvoices() {
 
   if (editor.locked) return <p>Protected provider inputs are locked. Reopen after signing in.</p>;
   return (
+    <ProviderCheckoutScope>
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="provider-invoices-page">
       <Link to="/dashboard/service-provider" className="inline-flex items-center gap-2 text-equine-inkMuted hover:text-equine-ink mb-6 text-[13px]">
         <ArrowLeft className="w-4 h-4" /> Provider center
@@ -385,6 +408,7 @@ export default function ProviderInvoices() {
             {brandingState !== "granted" ? (
               <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-branding-locked">
                 Your business name, tagline, footer and logo on every invoice and receipt are part of the Provider plan.
+                {centerRead && showsPlanLink(brandingState) && <ProviderPlanLink testid="provider-branding-plan-link" />}
               </div>
             ) : (
               <form onSubmit={saveBranding} className="grid grid-cols-1 md:grid-cols-3 gap-3" data-testid="provider-branding-form">
@@ -413,7 +437,10 @@ export default function ProviderInvoices() {
             </div>
             {recurringState !== "granted" ? (
               <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-recurring-locked">
-                Recurring invoices and automatic payment reminders are part of the Provider plan. Upgrade from Billing to bill a client on a schedule and have unpaid invoices reminded under your name.
+                Recurring invoices and automatic payment reminders are part of the Provider plan.
+                {centerRead && showsPlanLink(recurringState) && (
+                  <ProviderPlanLink testid="provider-recurring-plan-link" lead="Upgrade on Membership to bill a client on a schedule and have unpaid invoices reminded under your name." />
+                )}
               </div>
             ) : (
               <>
@@ -514,6 +541,8 @@ export default function ProviderInvoices() {
         </div>
       )}
       </fieldset>
+      <ProviderDisputesSection disputes={disputes} invoices={invoices} visitAccess={visitAccess} />
     </div>
+    </ProviderCheckoutScope>
   );
 }

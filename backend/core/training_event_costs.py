@@ -20,7 +20,11 @@ Money is shown only to adults: the adult rider's own account, or a minor
 rider's guardian. A minor's own login never sees an amount.
 
 An adult may set a private maximum budget for their rider's party. Only that
-adult sees it, unless they choose to share it with the trainer.
+adult sees it, unless they choose to share it with the rider's own trainer
+(FF-36-R006, lead 9 Dec: trainers_who_see, the rule in
+core/barn_age_corrections.rider_trainer_ids kept to current trainers of the
+rider's barn), and only when the rider has one. Sharing is a disclosure only: it authorises no spending
+and sets no cap.
 """
 from __future__ import annotations
 
@@ -176,12 +180,60 @@ async def estimate_view(db, user, event_id: str) -> Dict[str, Any]:
     if staff:
         if show_allocations:
             base.update(await allocations.cost_surface(db, event, roster))
-        return {**base, "items": record["items"], "parties": estimates,
-                "shared_budgets": {rid: b["max_cents"] for rid, b in (record.get("budgets") or {}).items() if b.get("share_with_trainer")}}
+        return {**base, "items": record["items"], "parties": estimates, "shared_budgets": await shared_with_me(db, user, record)}
     mine = await adult_payer_riders(db, user, event["id"])
     budgets = record.get("budgets") or {}
     return {**base, "parties": {rid: estimates[rid] for rid in mine if rid in estimates},
-            "my_budgets": {rid: {k: budgets[rid].get(k) for k in ("max_cents", "share_with_trainer", "at")} for rid in mine if rid in budgets}}
+            "my_budgets": {rid: {k: budgets[rid].get(k) for k in ("max_cents", "share_with_trainer", "at")} for rid in mine if rid in budgets},
+            "trainer_linked": await riders_with_a_trainer(db, user, mine)}
+
+
+async def _riders(db, user, rider_ids) -> List[Dict[str, Any]]:
+    from core.tenancy import barn_filter
+    ids = sorted({str(rid) for rid in rider_ids})
+    if not ids:
+        return []
+    return await db.riders.find(barn_filter(user, {"id": {"$in": ids}}), {"_id": 0}).to_list(len(ids))
+
+
+async def trainers_who_see(db, rider) -> set:
+    """FF-36-R006 (lead, 9 Dec): who sees this rider's shared limit. The rider's own trainers by the one rule in
+    core/barn_age_corrections.rider_trainer_ids, kept only while each is a current member of the rider's barn whose
+    role there is trainer (as core/trainer_clients.attached_horse_ids keeps a trainer's clients). The staff read and
+    the offer to share both ask this, so a family is never told a limit is shared with someone who cannot see it."""
+    from core.barn_age_corrections import rider_trainer_ids
+    from core.facility_maintenance import barn_principals
+    ids = await rider_trainer_ids(db, rider)
+    if not ids or not rider.get("barn_id"):
+        return set()
+    people = await barn_principals(db, rider["barn_id"], sorted(ids))
+    return {uid for uid, person in people.items() if (person.get("role") or "").strip().lower() == "trainer"}
+
+
+async def shared_with_me(db, user, record) -> Dict[str, int]:
+    """A shared limit is seen only by that rider's own trainer (trainers_who_see). Barn managers, administrators and
+    anyone given training management see none, whatever their link to the rider, and a limit that is not shared is
+    never returned."""
+    uid = str(user.get("id") or "")
+    shared = {rid: b["max_cents"] for rid, b in (record.get("budgets") or {}).items() if b.get("share_with_trainer")}
+    if not uid or not shared or (user.get("role") or "").strip().lower() != "trainer":
+        return {}
+    out = {}
+    for rider in await _riders(db, user, shared):
+        if uid in await trainers_who_see(db, rider):
+            out[rider["id"]] = shared[rider["id"]]
+    return out
+
+
+async def riders_with_a_trainer(db, user, rider_ids) -> List[str]:
+    """Which of these riders have a trainer who would see a shared limit (trainers_who_see). A family is offered
+    sharing, and a new share is accepted, only for them: sharing with no one to see it would promise something that
+    does not happen."""
+    out = []
+    for rider in await _riders(db, user, rider_ids):
+        if await trainers_who_see(db, rider):
+            out.append(rider["id"])
+    return sorted(out)
 
 
 async def set_items(db, user, event_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -218,6 +270,10 @@ async def set_budget(db, user, event_id: str, body: Dict[str, Any]) -> Dict[str,
         if max_cents is None:
             budgets.pop(rider_id, None)
         else:
+            # A share already made stays until the family stops it; a new one needs a trainer to see it.
+            kept = (budgets.get(rider_id) or {}).get("share_with_trainer") is True
+            if share and not kept and not await riders_with_a_trainer(db, user, [rider_id]):
+                raise te._changed("no_rider_trainer", "This rider has no trainer at this barn yet, so the limit can't be shared.")
             budgets[rider_id] = {"max_cents": max_cents, "share_with_trainer": share, "set_by_user_id": user.get("id"), "at": te._now()}
         return {"budgets": budgets}
     return await _step(db, user, event_id, body, f"budget:{rider_id}", change)

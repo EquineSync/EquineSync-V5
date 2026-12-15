@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from copy import deepcopy
 import hashlib
 import json
+import logging
 
 from fastapi import Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -24,6 +25,7 @@ from core.minor_safety import minor_status_for_student
 from core.message_recipients import current_facility_memberships
 
 ACTION = 'participant_reply'
+logger = logging.getLogger(__name__)
 MARKER = 'participant_reply_v1'
 MAX_REPLIES = 200
 SERIAL = 'participant_reply_authority_revision'
@@ -185,9 +187,91 @@ async def transact(db,callback):
         raise HTTPException(503,{'code':'participant_reply_unknown','message':'The reply outcome needs confirmation. Check the original receipt; do not submit another reply.'},headers=inbox.PRIVATE_HEADERS) from None
 
 
+STORED_ONLY = {'status':'not_emitted','reason':'participant_reply_stored_only'}
+# FF-28-R001 PR 3: written with the reply while participant_reply_notices is on, until notify() has decided.
+PENDING = {'status':'pending'}
+
+
 def public_receipt(claim,*,replayed=False):
+    # FF-28-R001 PR 3: what notify() decided for this reply, kept on its send command; stored only otherwise. One still
+    # pending (its request ended before deciding, it failed before its event was queued, whether its event was queued
+    # couldn't be read, or the decision couldn't be kept) may yet be sent by a later read of this receipt.
+    notification=claim.get('notification') if isinstance(claim.get('notification'),dict) else STORED_ONLY
+    if notification==PENDING:
+        notification={'status':'not_emitted','reason':'notice_pending'}
     return {'state':'completed','result':{'id':claim['resource_id'],'conversation_id':claim['root_id'],'parent_message_id':claim['parent_id']},
-            'replayed':replayed,'outcome':'stored_in_app','notification':{'status':'not_emitted','reason':'participant_reply_stored_only'},'external_channels':'not_requested'}
+            'replayed':replayed,'outcome':'stored_in_app','notification':dict(notification),'external_channels':'not_requested'}
+
+
+async def notify(db,user,root_id,key,message_id):
+    """FF-28-R001 PR 3 (COMMS_FEATURES=participant_reply_notices): a new reply tells the conversation's other readers
+    in the app, through the one message notice path (core/message_notices.emit): one event per reply, readers asked of
+    the read paths (the reply names everyone on the conversation but its sender), the bell only, and the bell opens the
+    conversation. The decision is kept on the send command, so a replayed receipt says the same. It never undoes the
+    stored reply. A failure raised before the event is queued (a read, or emit's own write) decides nothing: the notice
+    stays pending (the receipt says notice_pending), and the next read of this reply's receipt tries again (section 2
+    of #1701 comment 7667143793). The send reads its own receipt once more, so it tries twice; then the composer marks
+    the reply's recovery draft complete, and the conversation's recovery listing (core/input_recovery), read on that
+    page's next load and every later open, reads the receipt again. Retries have no cap: a failure that recurs is
+    tried on each of those reads. A reader dropped by a read that swallows its own error is not a failure here.
+    """
+    from core import message_notices
+    failed=False
+    try:
+        reply=await db.messages.find_one({'id':message_id,MARKER:True,'inbox_root_id':root_id},{'_id':0})
+        sender=await db.users.find_one({'id':user['id']},{'_id':0,'full_name':1}) or {}
+        queued=await message_notices.emit(db,reply,sender,conversation_id=root_id) if reply else None
+    except Exception:
+        logger.exception('participant reply notice not sent at once for %s',message_id)
+        queued,failed=None,True
+    if not queued:
+        # Queued earlier (emit saves the event first, and a request can end before its decision is kept), or queued
+        # here but not dispatched at once: either way the dispatcher's own passes deliver it.
+        queued=await already_queued(db,message_id)
+        if queued is None or (failed and not queued):
+            # Unknown, or failed before queueing: left pending, so a later settle decides (emit adds nothing twice).
+            return
+    unsent={'status':'not_emitted','reason':'no_other_reader'}
+    await keep(db,key,{'status':'emitted'} if queued else unsent,message_id)
+
+
+async def already_queued(db,message_id):
+    """Whether this reply's notice event exists. None when that can't be told."""
+    from core import message_notices
+    try:
+        return bool(await db.task_events.find_one({'id':message_notices.event_id(message_id)},{'_id':0,'id':1}))
+    except PyMongoError:
+        logger.exception('participant reply notice queue not checked for %s',message_id)
+        return None
+
+
+async def keep(db,key,notification,message_id):
+    """The notice decision, written only over pending, so the first one stands."""
+    try:
+        await db.message_send_commands.update_one({'_id':key,'notification':PENDING},{'$set':{'notification':notification}})
+    except PyMongoError:
+        # Left pending: the next replay or receipt read settles it again (emit adds nothing twice).
+        logger.exception('participant reply notice decision not kept for %s',message_id)
+
+
+async def settle(db,user,root_id,key):
+    """A reply whose notice is still pending is told now: its request ended after the reply committed, it failed before
+    its event was queued, whether its event was queued couldn't be read, or the decision couldn't be kept. get_receipt
+    runs it, so on every send, replay and receipt read of a reply, and on the conversation's recovery listing, which
+    reads a completed reply's receipt (core/input_recovery). It does nothing once notify() has decided or when the
+    reply was stored with the switch off. With the switch off by then, the reply is kept as stored only, for good: the
+    switch stops every notice not yet sent."""
+    from core import comms_features
+    claim=await db.message_send_commands.find_one({'_id':key})
+    if not claim or claim.get('notification')!=PENDING:
+        return
+    if not comms_features.enabled(comms_features.PARTICIPANT_REPLY_NOTICES):
+        # A notice already queued (its request ended before keeping the decision) is delivered all the same.
+        queued=await already_queued(db,claim['resource_id'])
+        if queued is not None:
+            await keep(db,key,{'status':'emitted'} if queued else dict(STORED_ONLY),claim['resource_id'])
+        return
+    await notify(db,user,root_id,key,claim['resource_id'])
 
 
 async def send(db,user,root_id,payload):
@@ -195,9 +279,16 @@ async def send(db,user,root_id,payload):
     if not payload['body'].strip() or any(not x or len(x)>256 for x in payload['attachment_ids']) or len(payload['attachment_ids'])!=len(set(payload['attachment_ids'])):
         raise HTTPException(422,'Review the reply text and attachment selection.',headers=inbox.PRIVATE_HEADERS)
     key=request_key(user,payload['request_id'],ACTION)
+    # FF-28-R001 PR 3: with the switch on, the reply is stored with its notice pending (settle() decides it).
+    from core import comms_features
+    notices=comms_features.enabled(comms_features.PARTICIPANT_REPLY_NOTICES)
     digest=fingerprint({'root_id':root_id,**payload})
     message_id='reply_'+key[:32]
     timestamp=datetime.now(timezone.utc).isoformat()
+    # FF-28-R001 Unread (the lead, #1978 comment 7689191370): committed later than its stamp, so no mark covers it until
+    # it is marked visible after the transaction (core/message_unread.mark_visible).
+    from core import message_unread
+    visibility=message_unread.pending_visibility()
     # Preflight denied calls have no command, domain or asset effect.
     context,root,dto=await state(db,user,root_id)
     await authority(db,user,context,root)
@@ -233,18 +324,23 @@ async def send(db,user,root_id,payload):
         if not recipient:held()
         # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): a new reply that would reach someone who has blocked
         # the sender gets the neutral refusal, and the transaction writes nothing. A completed reply still replays.
+        # PR 2 (the acting lead's Cedar decision, #1817): the reply writes every participant's contact gate and reads
+        # the block inside this transaction. A block committed after it began makes it retry and refuse; one that
+        # comes after it waits on the gate.
         from core import contact_blocks
-        await contact_blocks.refuse_if_blocked(db,barn_id=context['barn_id'],sender_id=user['id'],recipient_ids=people)
+        await contact_blocks.gate_send(db,barn_id=context['barn_id'],user_ids=people,session=session)
+        await contact_blocks.refuse_if_blocked(db,barn_id=context['barn_id'],sender_id=user['id'],recipient_ids=people,session=session)
         sender=next(row for collection,row in authority_rows if collection=='users' and row['id']==user['id'])
         claim={'_id':key,'action':ACTION,'barn_id':context['barn_id'],'actor_id':user['id'],'root_id':root_id,
                'parent_id':payload['parent_message_id'],'source_version':payload['expected_context_version'],
-               'fingerprint':digest,'request_id':payload['request_id'],'state':'completed','resource_id':message_id,'created_at':timestamp}
+               'fingerprint':digest,'request_id':payload['request_id'],'state':'completed','resource_id':message_id,'created_at':timestamp,
+               **({'notification':dict(PENDING)} if notices else {})}
         doc={'_id':message_id,'id':message_id,'barn_id':context['barn_id'],'from_user_id':user['id'],'from_name':inbox.safe_name(sender.get('full_name')),'to_user_id':recipient,
              'participant_user_ids':sorted(people),'subject':current['subject'],'body':payload['body'],'visibility':'direct',
              'communication_class':'ordinary_addressed','created_at':timestamp,'read':False,'read_by':[],
              MARKER:True,'inbox_root_id':root_id,'inbox_parent_id':payload['parent_message_id'],'send_command_key':key,
              'attachments':[{k:r[k] for k in ('id','filename','mime_type','byte_size')} for r in attachments],
-             'in_app_state':'stored','external_channels':'not_requested'}
+             'in_app_state':'stored','external_channels':'not_requested',**visibility}
         await db.message_send_commands.insert_one(deepcopy(claim),session=session)
         await db.messages.insert_one(deepcopy(doc),session=session)
         for row in attachments:
@@ -258,7 +354,17 @@ async def send(db,user,root_id,payload):
                 held()
             await accept_attachment(db,user,row,message_id,session)
         return public_receipt(claim)
+    # FF-28-R008 PR 2 (dormant, COMMS_FEATURES=contact_blocks): the contact gate's index is made before the
+    # transaction that writes gates (nothing while the switch is off; 503 if it can't be).
+    from core import contact_blocks
+    await contact_blocks.prepare(db)
     result=await transact(db,apply)
+    await message_unread.mark_visible(db,{'send_command_key':key,MARKER:True},visibility)
+    # FF-28-R001 PR 3: settled before the receipt is read, so a sender who loses access in between (the receipt read
+    # refused) still leaves the others told. With the switch off nothing is read here, as before; a replay of a reply
+    # still pending from earlier is settled by get_receipt, which reads its command anyway.
+    if notices:
+        await settle(db,user,root_id,key)
     # A read-only completed-command replay performs no conflicting writes.
     # Even a new reply can lose actor access after commit. Revalidate outside
     # that historical transaction snapshot before releasing any result IDs.
@@ -304,6 +410,11 @@ async def get_receipt(db,user,root_id,request_id):
     if claim.get('state')!='completed' or not row:
         await state(db,user,root_id)
         return {'state':'unknown','request_id':request_id}
+    # FF-28-R001 PR 3: a pending notice is settled first, so the access checks below come after any wait it has
+    # (the others are told even if this reader is then refused).
+    if claim.get('notification')==PENDING:
+        await settle(db,user,root_id,key)
+        claim=await db.message_send_commands.find_one({'_id':key}) or claim
     await inbox.authorize_row(db,user,context,row)
     _,_,current=await state(db,user,root_id)
     if claim['resource_id'] not in {message['id'] for message in current['messages']}:inbox.deny()

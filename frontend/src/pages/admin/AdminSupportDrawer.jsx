@@ -10,6 +10,7 @@ import CareEditorStatus from "../../components/CareEditorStatus";
 import React, { useEffect, useState } from "react";
 import { X, History, Mail, MessageSquare, UserPlus } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
 
 const STATUSES = ["new", "in_progress", "waiting", "resolved"];
@@ -41,7 +42,7 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
     setLoading(true);
     api.get(`/admin/portal/support/${ticketRef}`,requestConfig)
       .then((r) => { if(current()){setData(r.data); setErr(null);} })
-      .catch((e) => {if(current())setErr(e?.response?.data?.detail || "Could not load ticket.");})
+      .catch((e) => {if(current())setErr(adminReadError(e, "Could not load ticket."));})
       .finally(() => {if(current())setLoading(false);});
   };
 
@@ -50,7 +51,7 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
     let cancelled = false;const current=capture();
     api.get(`/admin/portal/support/${ticketRef}`,requestConfig)
       .then((r) => { if (!cancelled && current()) { setData(r.data); setErr(null); } })
-      .catch((e) => { if (!cancelled && current()) setErr(e?.response?.data?.detail || "Could not load ticket."); })
+      .catch((e) => { if (!cancelled && current()) setErr(adminReadError(e, "Could not load ticket.")); })
       .finally(() => { if (!cancelled && current()) setLoading(false); });
     return () => { cancelled = true; };
   }, [open, ticketRef, capture, requestConfig]);

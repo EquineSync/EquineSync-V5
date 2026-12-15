@@ -35,9 +35,11 @@ from notifications import (
 from core.auth_tokens import ensure_auth_token_indexes
 from core.privileged_session import ensure_indexes as ensure_privileged_session_indexes  # P01-D
 from core import audit
+from core.admin_action_claims import COLLECTION as ADMIN_ACTION_CLAIMS
 from core.audit import ensure_audit_indexes
 from core.provider_documents import ensure_provider_document_indexes
 from core.horse_documents import ensure_horse_document_indexes
+from core.media_attachments import ensure_indexes as ensure_media_attachment_indexes
 from core.account_memberships import (
     ensure_account_membership_indexes,
     backfill_account_memberships_from_users,
@@ -217,6 +219,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             await ensure_audit_indexes(db)
             await ensure_provider_document_indexes(db)
             await ensure_horse_document_indexes(db)
+            await ensure_media_attachment_indexes(db)
             # Codex backlog foundations: module records, location sharing, upload
             # intents, export manifests, and integration readiness collections.
             await ensure_backlog_indexes(db)
@@ -374,6 +377,16 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             # guarded horse write of an unconverted limited-trial account. Not unique; created only if no index on
             # those keys exists under any name (_ensure_index_on_keys), so one made by hand cannot stop a start.
             await _ensure_index_on_keys(db.payments, [("barn_id", 1), ("status", 1)])
+            # core/admin_action_claims: every new admin action looks for unsettled ones on the same record. Only an
+            # unsettled claim holds a string here. The filter is a comparison, not {"$type": "string"}: MongoDB uses a
+            # partial index only when it can prove the query falls inside the filter, and it proves nothing from $type.
+            # Its own step: a failure costs only speed.
+            try:
+                await db[ADMIN_ACTION_CLAIMS].create_index(
+                    "unresolved", name="unresolved_partial",
+                    partialFilterExpression={"unresolved": {"$gt": ""}})
+            except Exception:
+                logger.exception("admin action claims index creation failed; the runner stays correct, only slower")
             # FF-01-R010: one open pending purchase per buyer, package and rider, so
             # two clicks that race reuse one row and one Checkout Session.
             await db.trainer_package_purchases.create_index(
@@ -400,11 +413,14 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             except Exception:
                 logger.exception("plan-history index creation failed; Checkout stays correct, only slower")
             # FF-31-R009 (F5a-1): an owner's reads walk the horse's recorded changes of hands (core/ownership_period:
-            # by horse_id) and find the last one by id. Each index its own step: a failure costs only speed.
+            # by horse_id) and find the last one by id. The emergency vet record's walk (core/emergency_vet_record)
+            # also reads the profiles merged into a horse, by merged_into_horse_id. Each index its own step: a
+            # failure costs only speed.
             for coll, keys in ((db.horse_transfer_requests, [("horse_id", 1), ("status", 1)]),
                                (db.horse_transfer_requests, [("id", 1)]),
                                (db.horse_transfers, [("horse_id", 1), ("status", 1)]),
-                               (db.horse_transfers, [("id", 1)])):
+                               (db.horse_transfers, [("id", 1)]),
+                               (db.horses, [("merged_into_horse_id", 1)])):
                 try:
                     await _ensure_index_on_keys(coll, keys)
                 except Exception:
@@ -991,7 +1007,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             asyncio.create_task(_docusign_signed_copy_retry_loop())
 
         # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders, saved report settings or a Gmail
-        # connection that a deletion could not remove is finished on the next hourly pass.
+        # connection that a deletion could not remove is finished on the next hourly pass, and so is an interest in a
+        # barn's opening linked to the person meanwhile.
         async def _deletion_removal_retry_loop():
             await asyncio.sleep(11 * 60)
             while True:
@@ -999,7 +1016,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     from core.account_lifecycle import finish_removals_of_deleted_accounts
                     removal_counts = await finish_removals_of_deleted_accounts(db)
                     if (removal_counts.get("removed") or removal_counts.get("gmail_revoked")
-                            or removal_counts.get("credentials_closed")):
+                            or removal_counts.get("credentials_closed") or removal_counts.get("interests_cleared")):
                         logger.info("Deletion removal retry sweep: %s", removal_counts)
                     if removal_counts.get("failed"):
                         runtime_state.mark_job_failure("deletion_removal_retry")
@@ -1415,6 +1432,36 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
         if os.environ.get("ENABLE_INBOX_RECURRENCE", "false").lower() in ("1", "true", "yes"):
             asyncio.create_task(_inbox_recurrence_loop())
+
+        # Barn accounts to Attio (core/attio_barns.py); default-off opt-in. Switched off after barns were sent, it
+        # still runs to take back what it owes (a closed barn, a deleted contact), and starts no new send.
+        async def _attio_barn_loop():
+            await asyncio.sleep(17 * 60)
+            while True:
+                try:
+                    from core import attio_barns as barns
+                    stats = await audit.job_pass("attio_barn_sync", barns.run_pass(db, started_by="schedule"))
+                    if stats["failed"] or stats["include_problems"]:
+                        runtime_state.mark_job_failure("attio_barn_sync")
+                except Exception:
+                    logger.exception("Attio barn pass failed")
+                    runtime_state.mark_job_failure("attio_barn_sync")
+                await asyncio.sleep(3600)
+
+        attio_barns = False
+        if os.environ.get("ENABLE_ATTIO_BARN_SYNC", "false").lower() in ("1", "true", "yes"):
+            attio_barns = True
+        elif (os.environ.get("ATTIO_API_KEY") or "").strip():
+            try:
+                attio_barns = bool(await db.attio_barns.find_one({"reached": True}, {"_id": 1}))
+            except Exception:
+                logger.exception("Attio barn rows could not be read; the job starts and looks again")
+                attio_barns = True
+            if attio_barns:
+                # The job line at the end of startup reads only the switch, so it says attio_barn_sync=off.
+                logger.info("attio_barn_sync is off and its job is running, only to take back what was sent before")
+        if attio_barns:
+            asyncio.create_task(_attio_barn_loop())
 
         # FF-44-R006: database watchdog behind /api/health/live, so the
         # platform restarts an instance whose database connection is stuck

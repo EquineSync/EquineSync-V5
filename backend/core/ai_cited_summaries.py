@@ -62,6 +62,11 @@ class Spec:
     # without that filter still holds what it hid, so for them it is stale: never served or listed, the next ask
     # rebuilds it. Nothing is swept, and anyone else keeps theirs.
     reader_filtered: Optional[Callable[[Any, Dict[str, Any]], Awaitable[bool]]] = None
+    # The rule that picks this kind's sources, named when a change to it takes something away from what a reader gets
+    # (FF-11-R005: only updates published to them). A stored summary built under another rule, or before the rule was
+    # named, may hold what the reader no longer gets, so it is stale for everyone: never served or listed, and the
+    # next ask rebuilds it. Nothing is swept.
+    source_rule: Optional[str] = None
     # Source kinds the reader chooses, one record at a time: only those they pick are sent (FF-16-R003).
     selectable: frozenset = frozenset()
     # At most this many points are shown; the rest are counted as left out.
@@ -79,6 +84,7 @@ def fail(message, status=409):
 
 
 FILTERED = "reader_filtered"
+SOURCE_RULE = "source_rule"
 
 
 async def _filtered(spec: Spec, db, actor) -> bool:
@@ -86,7 +92,10 @@ async def _filtered(spec: Spec, db, actor) -> bool:
 
 
 async def _refuse_stale(spec: Spec, db, actor, job: Dict[str, Any]) -> None:
-    if not (job.get(CONTEXT_KEY) or {}).get(FILTERED) and await _filtered(spec, db, actor):
+    stored = job.get(CONTEXT_KEY) or {}
+    if spec.source_rule and stored.get(SOURCE_RULE) != spec.source_rule:
+        fail("This summary is out of date. Ask for a new one.")
+    if not stored.get(FILTERED) and await _filtered(spec, db, actor):
         fail("This summary is out of date. Ask for a new one.")
 
 
@@ -203,6 +212,8 @@ class Summaries:
             metadata["selected"] = sorted(set(body.selected or []))
         if await _filtered(spec, self.db, actor):
             metadata[FILTERED] = True
+        if spec.source_rule:
+            metadata[SOURCE_RULE] = spec.source_rule
         response = await self.create_job(DraftJobCreateIn(
             idempotency_key=body.request_id, source_type=SOURCE_TYPE, requested_output=OUTPUT,
             source_text=source_text, prompt=spec.prompt + COMMON_PROMPT), request, actor, summary_context=metadata)
@@ -269,6 +280,8 @@ class Summaries:
             query[CONTEXT_KEY + ".subject"] = subject
         if await _filtered(spec, self.db, actor):
             query[CONTEXT_KEY + "." + FILTERED] = True
+        if spec.source_rule:
+            query[CONTEXT_KEY + "." + SOURCE_RULE] = spec.source_rule
         rows = await self.db.ai_draft_jobs.find(query,
                                                 {"_id": 0, "id": 1, "created_at": 1, "status": 1}).sort("created_at", -1).limit(20).to_list(20)
         return {"jobs": rows}

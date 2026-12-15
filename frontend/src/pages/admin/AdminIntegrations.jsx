@@ -13,6 +13,7 @@ import {
   Plug, RefreshCcw, AlertOctagon, CheckCircle2, Pause, AlertTriangle,
 } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import AdminIntegrationDrawer from "./AdminIntegrationDrawer";
 
 const STATUS_TONE = {
@@ -172,7 +173,7 @@ export default function AdminIntegrations() {
       })
       .catch((e) => {
         if (cancelled) return;
-        setErr(e?.response?.data?.detail || "Failed to load integrations.");
+        setErr(adminReadError(e, "Failed to load integrations."));
         setLoading(false);
       });
     return () => { cancelled = true; };

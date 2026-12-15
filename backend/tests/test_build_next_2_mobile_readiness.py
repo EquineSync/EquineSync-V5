@@ -125,7 +125,7 @@ def test_signup_step3_mobile_contract_is_pinned():
         'data-testid="signup-step-membership"',
         'data-testid="signup-cycle-toggle"',
         'data-testid="signup-plan-grid"',
-        "grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4",
+        "grid grid-cols-1 sm:grid-cols-2 gap-4",  # two across at most: the form is 42rem wide
         "14-day free trial",
         'data-testid="signup-start-trial"',
         'data-testid="signup-billing-setup-pending"',

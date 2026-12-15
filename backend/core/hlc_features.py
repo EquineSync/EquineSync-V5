@@ -54,6 +54,9 @@ SERVICE_ENDING_LINKS = "service_ending_links"
 # vet record, an injury, or an Injury & lameness or Health documents record it entered, keeping every earlier version
 # (core/clinical_corrections.py). Off: create-only as before, and the modules' PATCH overwrites in place.
 CLINICAL_CORRECTIONS = "clinical_corrections"
+# FU-HLC-01 slice 1: a horse's profile photo is uploaded and kept by EquineSync (core/horse_photo.py, through
+# core/media_attachments.py). Off: the photo routes answer 404 and both horse reads return the stored rows as before.
+HORSE_PROFILE_PHOTO = "horse_profile_photo"
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
     raw = (env if env is not None else os.environ).get(ENV_VAR) or ""

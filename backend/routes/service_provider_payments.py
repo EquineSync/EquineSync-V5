@@ -56,6 +56,7 @@ from core import platform_authority
 from core import privileged_session
 from core.permissions import has_platform_role
 from core import connect_webhook_ledger as ledger
+from core import finance_features
 from core import platform_service_fee as psf
 from core import provider_recurring_invoices as prec
 from core import dispute_cases
@@ -393,6 +394,75 @@ async def mark_provider_invoice_paid(db, invoice_id: str, obj: Dict[str, Any], *
     return ledger.STATUS_FAILED, f"invoice_changed_during_settlement {invoice_id}", invoice_id
 
 
+async def expire_provider_checkout(db, invoice_id: str, obj: Dict[str, Any]):
+    """FF-33-R001 PR 4: Stripe expired the provider invoice's Checkout Session `obj` unpaid, so the hold its recorded
+    session puts on the invoice (`project_provider_invoice`: "A prior payment attempt needs confirmation.") is released,
+    as the barn webhook releases a barn invoice's. Only exactly the recorded session, for the amount and currency the
+    invoice was charged, on an open or overdue invoice holding no other change and recording nothing authorised,
+    returned, settled or paid. The session is cleared, its expiry recorded and the expired attempt's payer removed
+    (the fourth review); every other field stays as it was, written only to the invoice as read. Returns (ledger
+    status, summary, invoice id). A replay of the expiry last applied is answered as applied and writes nothing, and so
+    is a delivery that a concurrent delivery of the same expiry beat to the write; a replay of an earlier session's
+    expiry, once a later one's is recorded, is answered as failed and also writes nothing (the second review): the
+    invoice records only the last expiry, so it cannot tell an earlier one that applied from one that never matched,
+    and asks for a look. Anything recorded as failed is answered 200, so Stripe does
+    not retry it by itself: a resend processes it again. The webhook calls it only with
+    FINANCE_FEATURES=provider_checkout_lookup on.
+
+    Unlike the barn webhook, which clears a recorded PaymentIntent with the session, this refuses an invoice that
+    records one: the provider webhook records a PaymentIntent only once the session's payment was made, authorised or
+    returned (a card paid; a bank transfer `processing`, settled or `returned`), and Stripe expires only a session never
+    completed, so a recorded one is not this session's expiry to clear."""
+    existing = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
+    if existing is None:
+        return ledger.STATUS_FAILED, f"invoice_missing {invoice_id}", invoice_id
+    if obj.get("status") != "expired" or obj.get("payment_status") != "unpaid":
+        return ledger.STATUS_FAILED, f"invoice_expiry_requires_reconciliation {invoice_id}", invoice_id
+    if _provider_expiry_applied(existing, obj):
+        return ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
+    if not provider_expiry_applies(existing, obj):
+        return ledger.STATUS_FAILED, f"invoice_expiry_requires_reconciliation {invoice_id}", invoice_id
+    changed = await db.provider_invoices.update_one(_provider_event_scope(existing), provider_expiry_update(obj))
+    if changed.matched_count != 1:
+        # The ledger lets a delivery still processing be delivered again (the first review): one whose write matched
+        # nothing because the other delivery of this expiry wrote first is applied, not failed.
+        again = await db.provider_invoices.find_one({"id": invoice_id}, {"_id": 0})
+        if again is not None and _provider_expiry_applied(again, obj):
+            return ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
+        return ledger.STATUS_FAILED, f"invoice_changed_during_expiry {invoice_id}", invoice_id
+    return ledger.STATUS_OK, f"invoice_checkout_expired {invoice_id}", invoice_id
+
+
+def provider_expiry_applies(existing: Dict[str, Any], obj: Dict[str, Any]) -> bool:
+    """Whether the session `obj`'s expiry releases this provider invoice: exactly the recorded session, for the amount
+    and currency it was charged, on an open or overdue invoice holding no other change and recording nothing authorised,
+    returned, settled or paid. The webhook's rule, which the checkout release step (FF-33-R001 PR 5) applies to a session
+    Stripe reports expired and unpaid, read fresh. A bank transfer's session records `awaiting_authorization` until the
+    payer authorises it; Stripe expires only a session never completed, so an authorised (`processing`) or later state
+    is not this session's expiry."""
+    return bool(_provider_session_matches(existing, obj) and existing.get("status") in {"open", "overdue"}
+                and existing.get("settlement_status") in (None, "awaiting_authorization")
+                and not existing.get("stripe_payment_intent_id"))
+
+
+def provider_expiry_update(obj: Dict[str, Any]) -> Dict[str, Any]:
+    """What an expiry writes: the session cleared and its expiry recorded, as the barn webhook records it."""
+    return {"$set": {
+        "stripe_checkout_session_id": None, "settlement_status": None, "payment_attempt_status": "expired",
+        "last_expired_checkout_session_id": obj["id"],
+    }, "$unset": {
+        # Who opened the expired attempt (FF-27-R010): a later checkout records its own payer only with payer
+        # designation on, so a later attempt's returned transfer must not reach this one's (the fourth review).
+        "checkout_payer": "",
+    }}
+
+
+def _provider_expiry_applied(row, obj) -> bool:
+    """Whether the invoice already records this session's expiry, and no longer holds the session."""
+    return bool(obj.get("id") and row.get("last_expired_checkout_session_id") == obj["id"]
+                and row.get("stripe_checkout_session_id") != obj["id"])
+
+
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["service-provider-payments"])
 
@@ -410,6 +480,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
 
         account_id = user.get("stripe_connect_account_id")
+        holder, unused = user, None
         if not account_id:
             try:
                 account = client.v1.accounts.create(params={
@@ -427,23 +498,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(503, "Payout onboarding is not available yet: EquineSync's Stripe Connect platform setup is incomplete. Nothing was changed on your account; contact support.")
             account_obj = account if isinstance(account, dict) else account.to_dict()
             account_id = account_obj.get("id")
-            await db.users.update_one(
-                {"id": user["id"]},
-                {"$set": {
-                    "stripe_connect_account_id": account_id,
-                    "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
-                    "stripe_connect_business_type": body.business_type,
-                    "stripe_connect_created_at": _iso(_now()),
-                    "payout_eligibility": kyc.initial_eligibility(_now()),
-                }},
-            )
+            holder, unused = await kyc.save_new_account(db.users, user["id"], account_id, {
+                "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
+                "stripe_connect_business_type": body.business_type,
+                "stripe_connect_created_at": _iso(_now()),
+                "payout_eligibility": kyc.initial_eligibility(_now()),
+            })
+            account_id = holder["stripe_connect_account_id"]
 
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
         # KYC-1: account_onboarding until Stripe has the details, then
         # account_update for step-up verification (architecture §3.4).
         link = client.v1.account_links.create(params={
             "account": account_id,
-            "type": kyc.onboarding_link_type(user),
+            "type": kyc.onboarding_link_type(holder),
             "refresh_url": f"{base_url}/service-provider/connect/refresh",
             "return_url": f"{base_url}/service-provider/connect/complete",
         })
@@ -452,7 +520,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(
             action="provider.connect.onboarding_link_created", user=user, request=request,
             resource_type="stripe_connect_account", resource_id=account_id,
-            metadata={"is_live": is_live},
+            metadata={"is_live": is_live, **({"unused_stripe_account_id": unused} if unused else {})},
         )
         return {"url": link_obj.get("url"), "stripe_connect_account_id": account_id}
 
@@ -1360,12 +1428,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 else:
                     summary = "checkout_without_invoice_metadata"
 
+            elif (event_type == "checkout.session.expired"
+                  and finance_features.enabled(finance_features.PROVIDER_CHECKOUT_LOOKUP)):
+                # FF-33-R001 PR 4: the recorded session's unpaid expiry releases the invoice's hold, behind the provider
+                # lookup's switch (Q36 on #1714). Switched off, the event is ignored as before.
+                invoice_id = (obj.get("metadata") or {}).get("provider_invoice_id")
+                if invoice_id:
+                    outcome, summary, resource_id = await expire_provider_checkout(db, invoice_id, obj)
+                else:
+                    # Ignored, as this endpoint answers its other checkout events with no provider invoice named:
+                    # the platform's other checkout sessions reach it too (the barn webhook records its own failed).
+                    summary = "checkout_without_invoice_metadata"
+
             elif event_type == "account.updated":
                 # KYC-1: writes the seven-state payout_eligibility object plus the
                 # legacy four-value status, and handles step-up notification.
                 if obj.get("id"):
-                    await kyc.apply_account_update(db, obj, request=request)
-                    outcome, summary, resource_id = ledger.STATUS_OK, f"account_synced {obj.get('id')}", obj.get("id")
+                    elig = await kyc.apply_account_update(db, obj, request=request)
+                    summary = f"account_{'ignored' if elig is None else 'synced'} {obj['id']}"  # ignored: no row is its owner
+                    outcome, resource_id = ledger.STATUS_OK, obj["id"]
 
             elif payouts.is_payout_event(event_type):
                 # FD-2026-09-19-01 slot (d) and its tripwire: Stripe reports the

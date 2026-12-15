@@ -31,6 +31,7 @@ invented fresh:
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
@@ -949,7 +950,8 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
     report settings (FF-37-R002), how owners and barns brought a provider in (founder 21m, by provider_user_id, and a
     share's mark on the user row), all
     personal data with no ledger role, and the Gmail connection
-    (revoke_gmail_of_deleted_accounts). Selected: any deleted account that still owns tack items, recurring orders or
+    (revoke_gmail_of_deleted_accounts), and their interests in a barn's openings (clear_interests_of_deleted_accounts).
+    Selected: any deleted account that still owns tack items, recurring orders or
     report settings, whether or not its deletion recorded the step,
     so rows written by a request racing the deletion go too. A success clears the step from
     deletion_cleanup_incomplete; a failure is logged, counted and left for the next pass. Dry run with
@@ -1006,6 +1008,40 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
     gmail = await revoke_gmail_of_deleted_accounts(db, apply=apply)
     counts["gmail_open"], counts["gmail_revoked"] = gmail["open_connections"], gmail["revoked"]
     counts["failed"] += gmail["failed"]
+    interests = await clear_interests_of_deleted_accounts(db, deleted, apply=apply)
+    counts["interests_open"], counts["interests_cleared"] = interests["open"], interests["cleared"]
+    if interests["held"]:
+        counts["interests_held"] = interests["held"]
+    counts["failed"] += interests["failed"]
+    return counts
+
+
+async def clear_interests_of_deleted_accounts(db, deleted: List[str], *, apply: bool = True) -> Dict[str, int]:
+    """Clear an interest in a barn's opening that was linked to a person while their account was being deleted. Only
+    linked ones: the deleted account no longer has the address an unlinked one gives. An account a legal hold covers
+    for these rows waits. ``open`` counts the rows still to clear, ``cleared`` the rows this pass cleared, ``held`` the
+    accounts left alone; a dry run (``apply=False``) changes nothing."""
+    from core import service_openings as so
+    counts = {"open": 0, "cleared": 0, "held": 0, "failed": 0}
+    uncleared = {"$or": [{field: {"$ne": value}} for field, value in so.CLEARED.items()]}
+    due = set()
+    for start in range(0, len(deleted), 500):
+        rows = {"user_id": {"$in": deleted[start:start + 500]}, **uncleared}
+        counts["open"] += await db[so.INTERESTS].count_documents(rows)
+        due.update(await db[so.INTERESTS].distinct("user_id", rows))
+    if not due:
+        return counts
+    held = await held_account_ids(db, due, collections=[so.INTERESTS])
+    counts["held"] = len(held)
+    if not apply:
+        return counts
+    for uid in sorted(due - held):
+        try:
+            done = await db[so.INTERESTS].update_many({"user_id": uid, **uncleared}, {"$set": so.CLEARED})
+            counts["cleared"] += done.modified_count
+        except Exception:
+            logger.exception("account deletion: interests in openings for %s not cleared", uid)
+            counts["failed"] += 1
     return counts
 
 
@@ -1061,10 +1097,15 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
     {"kind": "removed", "title": "Removed when you delete", "items": [
         "Your name, email address, phone number and photo on your account, and your password: you can no longer "
         "sign in.",
+        "Your email address wherever a barn lists it as its contact email. That barn's contact email is left blank.",
+        "Your name, your email address and the needs written on the entry, where a barn has you down as interested in "
+        "one of its openings and the entry is linked to your account or gives your email address. Its dates and the "
+        "barn's own notes stay with the barn.",
         "Your rider health records, your tack list, your recurring orders and the report settings you saved.",
         "Your Gmail connection, if you connected one.",
         "If you are a provider, the record of how owners and barns brought you in.",
-        "If one of these steps fails, it is tried again automatically, and support finishes it if it keeps failing.",
+        "Once your account is deleted, any of these steps that failed is tried again automatically, and support "
+        "finishes it if it keeps failing.",
     ]},
     {"kind": "ended", "title": "Ended now, kept as history", "items": [
         "Horse sharing and leases, delegations, trainer access, trainer-client links and trainer-program billing "
@@ -1085,6 +1126,8 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "If you are a provider, the record of each licence check: your licence number, who issued it, and each "
         "decision with its date and reason. A check still waiting is withdrawn, and only EquineSync's reviewers can "
         "see the record: kept for at least seven years.",
+        "If you take payments, each review EquineSync records of your payout account (its outcome, its date and the "
+        "reviewer's note): kept for at least seven years.",
         "The record of who did what and when (the audit trail), which shows your email address as it was, billing "
         "set-up records and your rider health consent choices: kept for at least seven years.",
     ]},
@@ -1129,8 +1172,8 @@ def deletion_rows() -> Dict[str, tuple]:
     rides and show approvals) and the grants addressed to the person's email. The rider-health consent revoke events
     the deletion inserts are new rows; the existing events it stamps and the state it rewrites are here."""
     from core import (barn_grants, care_health_review_grant, care_review_delegation, delegation, inbox_gmail,
-                      leasee_grants, rider_health, rider_ride_entries, trainer_authority, trainer_billing_authority,
-                      trainer_clients)
+                      leasee_grants, rider_health, rider_ride_entries, service_openings, trainer_authority,
+                      trainer_billing_authority, trainer_clients)
     return {
         "users": ("id",),
         "guardian_links": ("guardian_user_id",),
@@ -1163,6 +1206,7 @@ def deletion_rows() -> Dict[str, tuple]:
         "provider_booking_requests": ("provider_user_id",),   # core.provider_credentials.BOOKING_REQUESTS
         inbox_gmail.CONNECTIONS: ("user_id",),
         inbox_gmail.CANDIDATES: ("user_id",),
+        service_openings.INTERESTS: ("user_id",),   # and by address: deletion_targets
     }
 
 
@@ -1174,13 +1218,31 @@ def _derived_collections() -> tuple:
     return (planned_rides.COLLECTION, show_approvals.COLLECTION)
 
 
+# A barn's one record, and the older one its profile may still be in (core.tenancy.find_barn_doc).
+_BARN_RECORDS = ("barns", "barn")
+
+
+def _address_as_typed(user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """A filter for this person's address as someone typed it: any capitals, and spaces around it. None when the
+    account has no address to look for."""
+    email = (user.get("email") or "").strip()
+    return {"$regex": rf"^\s*{re.escape(email)}\s*$", "$options": "i"} if email else None
+
+
+def _barns_naming_as_contact(user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The barn records whose contact email is this person's address. They can be at home in another barn."""
+    address = _address_as_typed(user)
+    return {"contact_email": address} if address else None
+
+
 async def deletion_targets(db, user: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     """Collection -> a filter for the rows this account's deletion would change. Beyond deletion_rows: a lease or
     ledger grant addressed to the person's email before they claimed it (the deletion's own email filter), and, for the
     open grants the deletion revokes (each module's revoke, review of #1492), the horse rows it rewrites (the lessee
     or ledger-viewer list, whichever side the person is on), the planned rides it ends and the show approvals it closes
-    (both by lease id)."""
-    from core import leasee_grants
+    (both by lease id). And any barn's record, or interest in a barn's opening, that gives the person's address as its
+    contact email."""
+    from core import leasee_grants, service_openings
     uid = user["id"]
     targets = {name: {"$or": [{field: uid} for field in fields]} for name, fields in deletion_rows().items()}
     email = (user.get("email") or "").strip().lower()
@@ -1203,6 +1265,10 @@ async def deletion_targets(db, user: Dict[str, Any]) -> Dict[str, Dict[str, Any]
     notices = await provider_booking_requests.notices_a_deletion_rewrites(db, uid)
     if notices:
         targets[_NOTICES] = notices
+    named = _barns_naming_as_contact(user)
+    if named:
+        targets.update({name: named for name in _BARN_RECORDS})
+        targets[service_openings.INTERESTS]["$or"].append(named)
     return targets
 
 
@@ -1249,6 +1315,9 @@ async def deletion_holds(db, user: Dict[str, Any], *, collections: Optional[Iter
             # Everything else by effect. The user row carries the home barn, so a hold on it is found here.
             for name, rows in ({only: targets[only]} if only else targets).items():
                 clauses = retention.hold_clauses(name, [hold])
+                if (name in _BARN_RECORDS and scope.get("barn_id")
+                        and not (scope.get("record_id") or scope.get("user_id"))):
+                    clauses = [*clauses, {"id": scope["barn_id"]}]   # a barn's own record names the barn by ``id``
                 if (clauses and name in ("provider_brought_in_records", "provider_credential_answers")
                         and scope.get("record_id")):
                     # A record there written before core/provider_brought_in stored its key as ``id`` has only
@@ -1304,6 +1373,17 @@ async def anonymize_and_deactivate_user(
     now = _now_iso()
     tombstone_email = f"deleted-{uid}@{_TOMBSTONE_DOMAIN}"
     unusable_hash = "!" + secrets.token_hex(32)  # never a valid bcrypt hash — login becomes impossible
+
+    # First, while the account still has its address: afterwards nothing says which barns gave it as their contact, so
+    # no later pass could finish this. It is therefore not a _step: a failure here stops the deletion, and the person
+    # can try again. Not in the result either: a barn's manager reads that, and the barns can be other people's.
+    named = _barns_naming_as_contact(user)
+    if named:
+        for name in _BARN_RECORDS:
+            await db[name].update_many(named, {"$set": {"contact_email": ""}})
+    # The same for a barn's interest queue: an interest linked to no account is found only by the address.
+    from core import service_openings
+    await service_openings.forget_person(db, uid, _address_as_typed(user))
 
     await db.users.update_one(
         {"id": uid},

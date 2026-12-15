@@ -29,6 +29,7 @@ from typing import Any, Dict, List, Optional, Set
 from fastapi import HTTPException
 
 from core.community_help import notify_users
+from core import emergency_vet_record
 
 REPORTS_COLLECTION = "safeguarding_reports"
 LEAD_ROLES = {"admin", "barn_manager"}
@@ -432,8 +433,7 @@ AUTHORIZATION_FIELDS = ("authorized", "max_amount", "currency", "call_owner_firs
 
 
 # FF-10-R008 (emergency authority, slice 1): the authorization says who set it and in what capacity (the owner, or a
-# minor owner's verified guardian, the only two ways to write it), and that it was set before the horse's latest change
-# of owner, when it was. What staff may see in an emergency, and whether it lapses on a sale, wait for founder C5.
+# minor owner's verified guardian). The ownership boundary applies with either setting of the provenance switch.
 EMERGENCY_AUTHORITY_ENV = "CARE_EMERGENCY_AUTHORITY_ENABLED"
 SET_AS = ("owner", "guardian")
 
@@ -442,28 +442,19 @@ def emergency_authority_enabled() -> bool:
     return str(os.environ.get(EMERGENCY_AUTHORITY_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _moment(value: Any) -> Optional[datetime]:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
-
-
 def authorization_view(horse: Dict[str, Any]) -> Dict[str, Any]:
-    row = horse.get("emergency_vet_authorization") or {}
+    row, lapsed = emergency_vet_record.current_record(horse)
     view = {"set": bool(row), **{k: row.get(k) for k in AUTHORIZATION_FIELDS},
             "updated_at": row.get("updated_at"), "updated_by_name": row.get("updated_by_name")}
-    if not emergency_authority_enabled():
+    if lapsed:
+        view["state"] = "lapsed"
+        period = emergency_vet_record.ownership_period(horse)
+        if horse.get(emergency_vet_record.RECORD) is None and period.get("ended_record") is True and period.get("owner_change_confirmed") is True:
+            view.update({"owner_change_confirmed": True, "owner_changed_at": period.get("at")})
         return view
-    view["set_as"] = row.get("set_as") if row.get("set_as") in SET_AS else None   # rows set before slice 1 don't say
-    view["state"] = "set" if row else "not_set"
-    set_at, owner_changed_at = _moment(row.get("updated_at")), _moment(horse.get("ownership_transfer_last_at"))
-    if row and owner_changed_at and (set_at is None or set_at < owner_changed_at):
-        view["state"] = "set_before_owner_change"   # shown as it stands: whether it still holds is founder C5
-        view["owner_changed_at"] = horse.get("ownership_transfer_last_at")
+    if emergency_authority_enabled():
+        view["set_as"] = row.get("set_as") if row.get("set_as") in SET_AS else None
+        view["state"] = "set" if row else "not_set"
     return view
 
 

@@ -327,12 +327,12 @@ def register(router, ctx) -> None:
             for p in _ACTIVITY_PREFIXES
         ]
         # Codex round-1 (Admin-2) blocker fix: subtract dashboard-self
-        # reads so the curated feed doesn't bury real admin events.
-        exclude_or = [
-            {"action": {"$regex": f"^{p}", "$options": "i"}}
-            for p in _ACTIVITY_EXCLUDE_PREFIXES
-        ]
-        query = {"$and": [{"$or": prefix_or}, {"$nor": exclude_or}]}
+        # reads so the curated feed doesn't bury real admin events. The
+        # reads left out are the ones that were served, by the same clause
+        # as the recent lists on the detail pages: a refused or missing-id
+        # Assist read (outcome denied / not_found) stays in the feed, and
+        # `admin.portal.me` is one whole action, not a prefix.
+        query = {"$and": [{"$or": prefix_or}, audit.not_a_served_read()]}
 
         items: List[Dict[str, Any]] = []
         try:

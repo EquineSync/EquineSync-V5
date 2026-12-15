@@ -15,6 +15,11 @@ Founder CM-02r and the lead's rulings (#1701, 24 Nov 2026):
 * The guardian-to-minor rule (FD-2026-09-20-02) stays separate.
 * Cedar interface A (#1817): ``contact_allowed(barn_id, sender_id, recipient_id)``. A block affects new contact only:
   messages already sent stay readable and reportable.
+* PR 2, the acting lead's Cedar decision (#1817, 7 Dec 2026):
+  - ``block`` and ``unblock`` change the row inside the caller's transaction, and write both people's contact gates
+    (core/contact_gates.py);
+  - the check takes a send's ``session`` and reads every fact through it (``reads_in``);
+  - the routes are in core/contact_block_routes.py.
 
 The stored facts (proposed on #1701, 6 Dec 2026, for the lead's confirmation):
 
@@ -55,7 +60,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 from fastapi import HTTPException
 
-from core import comms_features
+from core import comms_features, contact_gates
 
 GATE = "contact_blocks"
 BLOCKS = "contact_blocks"
@@ -81,18 +86,191 @@ def _ids(values: Iterable[Any]) -> List[str]:
     return sorted({v for v in (values or []) if _id(v)})
 
 
-async def record_block(db, *, barn_id: str, blocker_user_id: str, blocked_user_id: str,
-                       at: Optional[str] = None) -> str:
-    """Store that ``blocker_user_id`` blocks ``blocked_user_id`` in ``barn_id``: who and where, never why. One row per
-    barn, blocker and blocked person; recording it again returns the same row. PR 2 adds the routes that call this."""
+def _who(barn_id: Any, blocker_user_id: Any, blocked_user_id: Any):
     barn, blocker, blocked = _id(barn_id), _id(blocker_user_id), _id(blocked_user_id)
     if not (barn and blocker and blocked) or blocker == blocked:
         raise HTTPException(422, "Choose someone else to block.")
+    return barn, blocker, blocked
+
+
+INDEX_NAME = "contact_blocks_once"
+
+
+async def ensure_indexes(db) -> None:
+    """The gate's index and the block record's (one row per barn, blocker and blocked person), made before any
+    transaction that writes either (review 1). Nothing is remembered (review 2), so a collection dropped since is made
+    again here, with its index. Raises ``GateUnavailable`` if they can't be made."""
+    await contact_gates.ensure_indexes(db)
+    try:
+        await db[BLOCKS].create_index([("barn_id", 1), ("blocker_user_id", 1), ("blocked_user_id", 1)], unique=True,
+                                      name=INDEX_NAME)
+    except Exception as error:  # noqa: BLE001 - no index means no writer; the caller answers unavailable
+        raise contact_gates.GateUnavailable("The block record's index isn't available.") from error
+
+
+UNAVAILABLE = {"code": "CONTACT_UNAVAILABLE", "message": "This can't be sent right now. Nothing was sent."}
+
+
+async def prepare(db) -> None:
+    """For a send path that writes contact gates in its own transaction: try to prepare the store before that
+    transaction starts. Nothing while the switch is off. It never refuses by itself (review 2), so a completed send
+    still replays: the send's own gate write (``gate_send``) refuses when the store isn't ready."""
+    if not enabled():
+        return
+    try:
+        await ensure_indexes(db)
+    except contact_gates.GateUnavailable:
+        pass
+
+
+async def block(db, *, barn_id: Any, blocker_user_id: Any, blocked_user_id: Any, session,
+                at: Optional[str] = None) -> Dict[str, Any]:
+    """PR 2: store that ``blocker_user_id`` blocks ``blocked_user_id`` in ``barn_id``, inside the caller's transaction.
+    It writes both people's contact gates first (core/contact_gates.py), then the row: who and where, never why. There is
+    one row per barn, blocker and blocked person, and recording it again keeps the first."""
+    contact_gates.require_transaction(session)
+    barn, blocker, blocked = _who(barn_id, blocker_user_id, blocked_user_id)
     key = {"barn_id": barn, "blocker_user_id": blocker, "blocked_user_id": blocked}
+    await db[BLOCKS].find_one(key, {"_id": 1}, session=session)      # hold the collection first, as touch does
+    if not await contact_gates.has_unique_index(db[BLOCKS], INDEX_NAME):
+        raise contact_gates.GateUnavailable("Prepare the store (ensure_indexes) before starting the transaction.")
+    await contact_gates.touch(db, barn, [blocker, blocked], session=session)
     await db[BLOCKS].update_one(key, {"$setOnInsert": {
-        "id": f"cb_{uuid.uuid4().hex}", "created_at": at or datetime.now(timezone.utc).isoformat()}}, upsert=True)
-    row = await db[BLOCKS].find_one(key, {"_id": 0, "id": 1}, sort=[("_id", 1)])
+        "id": f"cb_{uuid.uuid4().hex}", "created_at": at or datetime.now(timezone.utc).isoformat()}},
+        upsert=True, session=session)
+    return await db[BLOCKS].find_one(key, {"_id": 0}, session=session)
+
+
+async def unblock(db, *, barn_id: Any, blocker_user_id: Any, block_id: Any, session) -> bool:
+    """PR 2: remove the blocker's own block in this barn, by its id, inside the caller's transaction. It writes both
+    people's gates, then deletes the row. False, with nothing written, when this blocker has no such block here."""
+    contact_gates.require_transaction(session)
+    barn, blocker, ident = _id(barn_id), _id(blocker_user_id), _id(block_id)
+    if not (barn and blocker and ident):
+        return False
+    key = {"id": ident, "barn_id": barn, "blocker_user_id": blocker}
+    row = await db[BLOCKS].find_one(key, {"_id": 0, "blocked_user_id": 1}, session=session)
+    blocked = _id((row or {}).get("blocked_user_id"))
+    if not blocked:
+        return False
+    await contact_gates.touch(db, barn, [blocker, blocked], session=session)
+    return (await db[BLOCKS].delete_one(key, session=session)).deleted_count == 1
+
+
+_RETRY_SECONDS = 120          # as pymongo's with_transaction
+
+
+async def in_transaction(db, work):
+    """Run ``work(session)`` as one transaction, after preparing the store. A transient error, the gate's conflict
+    included, retries it whole, at the commit too. Motor 3.3.1's ``with_transaction`` commits inside its context
+    manager, so a transient error at commit escapes it (review 1); this loop is pymongo's rule, written out."""
+    import time
+    from pymongo.client_session import _max_time_expired_error
+    from pymongo.errors import PyMongoError
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    await ensure_indexes(db)
+    started = time.monotonic()
+
+    def again(error) -> bool:
+        return (isinstance(error, PyMongoError) and error.has_error_label("TransientTransactionError")
+                and time.monotonic() - started < _RETRY_SECONDS)
+    async with await db.client.start_session() as session:
+        while True:
+            session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
+                                      max_commit_time_ms=10000)
+            try:
+                result = await work(session)
+            except Exception as error:
+                if session.in_transaction:
+                    await session.abort_transaction()
+                if again(error):
+                    continue
+                raise
+            while True:
+                try:
+                    await session.commit_transaction()
+                    return result
+                except PyMongoError as error:
+                    if (error.has_error_label("UnknownTransactionCommitResult")
+                            and time.monotonic() - started < _RETRY_SECONDS
+                            and not _max_time_expired_error(error)):          # pymongo's rule (review 2)
+                        continue
+                    if session.in_transaction:
+                        await session.abort_transaction()
+                    if again(error):
+                        break
+                    raise
+
+
+async def record_block(db, *, barn_id: str, blocker_user_id: str, blocked_user_id: str,
+                       at: Optional[str] = None) -> str:
+    """The internal writer the tests use: ``block`` in a transaction of its own, so it goes through the gate too."""
+    barn, blocker, blocked = _who(barn_id, blocker_user_id, blocked_user_id)
+    row = await in_transaction(db, lambda session: block(db, barn_id=barn, blocker_user_id=blocker,
+                                                         blocked_user_id=blocked, session=session, at=at))
     return row["id"]
+
+
+async def gate_send(db, *, barn_id: Any, user_ids: Iterable[Any], session) -> None:
+    """A send's share of the Cedar ordering, for a send path that already runs in one transaction. It writes the gate
+    of everyone the send reaches, matched the way the check matches them (trimmed). A block of any of them then
+    conflicts with the send. Nothing is written while the switch is off."""
+    if not enabled():
+        return
+    people = _ids(v.strip() for v in (user_ids or []) if isinstance(v, str))
+    if not _id(barn_id) or not people:
+        return                    # a barn id that can't be a block's barn has no blocks, so no gate (review 1)
+    try:
+        await contact_gates.touch(db, barn_id, people, session=session)
+    except contact_gates.GateUnavailable:
+        # No gate, no new send: the same answer for every sender, so it says nothing about any block. A completed
+        # send replays before it gets here (review 2).
+        raise HTTPException(503, dict(UNAVAILABLE)) from None
+
+
+# ---------------------------------------------------------------- reading inside the send's transaction
+
+_READS = frozenset({"find", "find_one", "aggregate", "count_documents", "distinct"})
+
+
+class _CollectionReads:
+    __slots__ = ("_collection", "_session")
+
+    def __init__(self, collection, session):
+        self._collection, self._session = collection, session
+
+    def __getattr__(self, name):
+        if name not in _READS:
+            raise RuntimeError(f"The contact check only reads ({name}).")
+        method, session = getattr(self._collection, name), self._session
+
+        def read(*args, **kwargs):
+            kwargs["session"] = session
+            return method(*args, **kwargs)
+        return read
+
+
+class _ReadsIn:
+    __slots__ = ("_db", "_session")
+
+    def __init__(self, db, session):
+        self._db, self._session = db, session
+
+    def __getitem__(self, name):
+        return _CollectionReads(self._db[name], self._session)
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return self[name]
+
+
+def reads_in(db, session) -> _ReadsIn:
+    """The database as ``session``'s transaction reads it. Every read the check makes passes the session, including
+    the reads of the shared helpers it calls (billing, leases, grants, roles), so they all see one snapshot. This is
+    the pattern ``participant_replies`` uses. Anything but a read raises."""
+    return _ReadsIn(db, session)
 
 
 # ---------------------------------------------------------------- who can never be blocked
@@ -378,11 +556,16 @@ async def unblockable(db, *, barn_id: str, sender_id: str, recipient_id: str) ->
 
 # ---------------------------------------------------------------- the check at send
 
-async def blocked_among(db, *, barn_id: Any, sender_id: Any, recipient_ids: Iterable[Any]) -> List[str]:
+async def blocked_among(db, *, barn_id: Any, sender_id: Any, recipient_ids: Iterable[Any],
+                        session=None) -> List[str]:
     """Of these recipients, those who have blocked this sender in this barn, where the block applies now. Empty, with
-    nothing read, while the switch is off."""
+    nothing read, while the switch is off. Given the send's ``session`` (PR 2, the Cedar decision), every read goes
+    through its transaction, and a session outside a transaction is refused."""
     if not enabled():
         return []
+    if session is not None:
+        contact_gates.require_transaction(session)
+        db = reads_in(db, session)
     barn, sender = _id(barn_id), _id(sender_id)
     # A recipient is matched by its trimmed form (no stored id has surrounding spaces), so a caller that trims an id
     # after asking can't get past a block; the caller gets back the spelling it gave.
@@ -397,13 +580,15 @@ async def blocked_among(db, *, barn_id: Any, sender_id: Any, recipient_ids: Iter
     return [v for v in given if v.strip() in applies]
 
 
-async def contact_allowed(db, *, barn_id: str, sender_id: str, recipient_id: str) -> bool:
+async def contact_allowed(db, *, barn_id: str, sender_id: str, recipient_id: str, session=None) -> bool:
     """Cedar interface A: may this sender start new conversational contact with this recipient in this barn now?
     While the switch is on, an id this can't read (see ``_id``) is never allowed, so a caller that trims an id after
-    asking can't reach a blocker through it."""
+    asking can't reach a blocker through it. A send passes its ``session`` after writing both people's gates
+    (core/contact_gates.py), so the answer is read inside its transaction."""
     if enabled() and not (_id(barn_id) and _id(sender_id) and _id(recipient_id)):
         return False
-    return not await blocked_among(db, barn_id=barn_id, sender_id=sender_id, recipient_ids=[recipient_id])
+    return not await blocked_among(db, barn_id=barn_id, sender_id=sender_id, recipient_ids=[recipient_id],
+                                   session=session)
 
 
 def refusal() -> HTTPException:
@@ -412,7 +597,8 @@ def refusal() -> HTTPException:
     return HTTPException(status_code=422, detail=dict(NO_ELIGIBLE_RECIPIENT))
 
 
-async def refuse_if_blocked(db, *, barn_id: Any, sender_id: Any, recipient_ids: Iterable[Any]) -> None:
+async def refuse_if_blocked(db, *, barn_id: Any, sender_id: Any, recipient_ids: Iterable[Any],
+                            session=None) -> None:
     """Refuse a send that would reach anyone who has blocked the sender. The check only reads."""
-    if await blocked_among(db, barn_id=barn_id, sender_id=sender_id, recipient_ids=recipient_ids):
+    if await blocked_among(db, barn_id=barn_id, sender_id=sender_id, recipient_ids=recipient_ids, session=session):
         raise refusal()

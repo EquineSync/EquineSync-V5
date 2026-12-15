@@ -42,8 +42,11 @@ def setup_module(module):
 
     # A horse genuinely owned by the OWNER user (owner_id == user id), barn primary.
     hid = "ou7a_owned_" + uuid.uuid4().hex
+    trainer = DB.users.find_one({"email": TRAINER["email"]}, {"_id": 0, "id": 1})
+    assert trainer, "trainer demo account missing"
     DB.horses.insert_one({
-        "id": hid, "barn_id": "primary", "owner_id": owner_id,
+        # FF-11-R005, FF11-2: the demo trainer is this horse's own trainer, so they may approve its updates.
+        "id": hid, "barn_id": "primary", "owner_id": owner_id, "trainer_id": trainer["id"],
         "name": "OwnedHorse7A", "breed": "T", "age": 8, "created_at": _iso(),
     })
     STATE["horse_owned"] = hid
@@ -63,6 +66,19 @@ def teardown_module(module):
     DB.horses.delete_many({"id": STATE["horse_other"]})
     DB.audit_log.delete_many({"resource_type": "owner_update",
                               "resource_id": {"$in": STATE["updates"]}})
+
+
+def _reviewed(update_id, headers):
+    """FF-11-R005: publish or approve with what the publication preview showed, as the screens do. An update with no
+    preview (already published, say) sends its stored copy and version, so the route's own refusal is what is seen."""
+    shown = requests.get(f"{API}/owner-updates/{update_id}/publication-preview", headers=headers, timeout=30)
+    if shown.status_code == 200:
+        s = shown.json()
+        return {"request_id": uuid.uuid4().hex, "reviewed_version": s["reviewed_version"], "body": s["body"],
+                "audience_user_ids": s["audience_user_ids"]}
+    doc = DB.owner_updates.find_one({"id": update_id}, {"_id": 0}) or {}
+    return {"request_id": uuid.uuid4().hex, "reviewed_version": doc.get("updated_at") or "unknown",
+            "body": doc.get("body") or "unknown", "audience_user_ids": []}
 
 
 def _create(headers, horse_id, **kw):
@@ -87,13 +103,13 @@ def test_staff_lifecycle_and_state_guards():
     assert a0.status_code == 409, a0.text
 
     # publish (draft -> published)
-    p = requests.post(f"{API}/owner-updates/{upd['id']}/publish", headers=ADMIN_H, timeout=30)
+    p = requests.post(f"{API}/owner-updates/{upd['id']}/publish", headers=ADMIN_H, json=_reviewed(upd['id'], ADMIN_H), timeout=30)
     assert p.status_code == 200, p.text
     pub = p.json()
     assert pub["status"] == "published" and pub["published_at"] and pub["published_by"]
 
     # re-publish -> 409 (only draft can publish)
-    p2 = requests.post(f"{API}/owner-updates/{upd['id']}/publish", headers=ADMIN_H, timeout=30)
+    p2 = requests.post(f"{API}/owner-updates/{upd['id']}/publish", headers=ADMIN_H, json=_reviewed(upd['id'], ADMIN_H), timeout=30)
     assert p2.status_code == 409
 
     # archive (published -> archived, soft — row still present)
@@ -110,7 +126,7 @@ def test_edit_only_when_draft():
                        json={"body": "edited"}, timeout=30)
     assert e.status_code == 200 and e.json()["body"] == "edited"
 
-    requests.post(f"{API}/owner-updates/{upd['id']}/publish", headers=ADMIN_H, timeout=30)
+    requests.post(f"{API}/owner-updates/{upd['id']}/publish", headers=ADMIN_H, json=_reviewed(upd['id'], ADMIN_H), timeout=30)
     e2 = requests.patch(f"{API}/owner-updates/{upd['id']}", headers=ADMIN_H,
                         json={"body": "nope"}, timeout=30)
     assert e2.status_code == 409  # only draft can be edited
@@ -146,7 +162,7 @@ def test_owner_sees_only_published_owner_facing_for_own_horses():
     # published owner-facing on OWNED horse -> visible
     v = _create(ADMIN_H, STATE["horse_owned"], visibility="owner_facing").json()
     STATE["updates"].append(v["id"])
-    requests.post(f"{API}/owner-updates/{v['id']}/publish", headers=ADMIN_H, timeout=30)
+    requests.post(f"{API}/owner-updates/{v['id']}/publish", headers=ADMIN_H, json=_reviewed(v['id'], ADMIN_H), timeout=30)
 
     # draft on owned horse -> hidden
     d = _create(ADMIN_H, STATE["horse_owned"]).json()
@@ -155,12 +171,12 @@ def test_owner_sees_only_published_owner_facing_for_own_horses():
     # internal published on owned horse -> hidden
     i = _create(ADMIN_H, STATE["horse_owned"], visibility="internal").json()
     STATE["updates"].append(i["id"])
-    requests.post(f"{API}/owner-updates/{i['id']}/publish", headers=ADMIN_H, timeout=30)
+    requests.post(f"{API}/owner-updates/{i['id']}/publish", headers=ADMIN_H, json=_reviewed(i['id'], ADMIN_H), timeout=30)
 
     # published owner-facing on a NOT-owned horse -> hidden
     n = _create(ADMIN_H, STATE["horse_other"], visibility="owner_facing").json()
     STATE["updates"].append(n["id"])
-    requests.post(f"{API}/owner-updates/{n['id']}/publish", headers=ADMIN_H, timeout=30)
+    requests.post(f"{API}/owner-updates/{n['id']}/publish", headers=ADMIN_H, json=_reviewed(n['id'], ADMIN_H), timeout=30)
 
     lst = requests.get(f"{API}/owner-updates", headers=OWNER_H, timeout=30)
     assert lst.status_code == 200
@@ -206,7 +222,7 @@ def test_sensitive_draft_cannot_be_published_in_7a():
     STATE["updates"].append(upd["id"])
     assert upd["sensitive"] is True and upd["status"] == "draft"
 
-    p = requests.post(f"{API}/owner-updates/{upd['id']}/publish", headers=ADMIN_H, timeout=30)
+    p = requests.post(f"{API}/owner-updates/{upd['id']}/publish", headers=ADMIN_H, json=_reviewed(upd['id'], ADMIN_H), timeout=30)
     assert p.status_code == 409
     assert p.json()["detail"] == "Sensitive updates require review"
 
@@ -243,7 +259,7 @@ def test_7b_sensitive_review_happy_path_with_four_eyes():
     uid = upd["id"]
 
     # sensitive cannot be published directly (still 409 from 7A)
-    assert requests.post(f"{API}/owner-updates/{uid}/publish", headers=ADMIN_H, timeout=30).status_code == 409
+    assert requests.post(f"{API}/owner-updates/{uid}/publish", headers=ADMIN_H, json=_reviewed(uid, ADMIN_H), timeout=30).status_code == 409
 
     # submit (author, create cap) -> pending_review
     s = requests.post(f"{API}/owner-updates/{uid}/submit", headers=ADMIN_H, timeout=30)
@@ -255,12 +271,12 @@ def test_7b_sensitive_review_happy_path_with_four_eyes():
     assert requests.get(f"{API}/owner-updates/{uid}", headers=OWNER_H, timeout=30).status_code == 404
 
     # four-eyes: the author cannot approve their own sensitive update
-    fe = requests.post(f"{API}/owner-updates/{uid}/approve", headers=ADMIN_H, timeout=30)
+    fe = requests.post(f"{API}/owner-updates/{uid}/approve", headers=ADMIN_H, json=_reviewed(uid, ADMIN_H), timeout=30)
     assert fe.status_code == 403 and fe.json()["detail"] == "Author cannot approve their own sensitive update"
     assert DB.owner_updates.find_one({"id": uid}, {"_id": 0})["status"] == "pending_review"
 
     # a different reviewer (trainer) approves -> published
-    ap = requests.post(f"{API}/owner-updates/{uid}/approve", headers=TRAINER_H, timeout=30)
+    ap = requests.post(f"{API}/owner-updates/{uid}/approve", headers=TRAINER_H, json=_reviewed(uid, TRAINER_H), timeout=30)
     assert ap.status_code == 200
     body = ap.json()
     assert body["status"] == "published" and body["reviewed_by"] == trainer["id"]
@@ -304,7 +320,7 @@ def test_7b_state_guards_and_role_gates():
     # approve / request-changes only valid from pending_review
     d = _create(ADMIN_H, STATE["horse_owned"]).json()
     STATE["updates"].append(d["id"])
-    assert requests.post(f"{API}/owner-updates/{d['id']}/approve", headers=TRAINER_H, timeout=30).status_code == 409
+    assert requests.post(f"{API}/owner-updates/{d['id']}/approve", headers=TRAINER_H, json=_reviewed(d['id'], TRAINER_H), timeout=30).status_code == 409
     assert requests.post(f"{API}/owner-updates/{d['id']}/request-changes", headers=TRAINER_H,
                          json={}, timeout=30).status_code == 409
 
@@ -317,7 +333,7 @@ def test_7b_state_guards_and_role_gates():
     STATE["updates"].append(g["id"])
     assert requests.post(f"{API}/owner-updates/{g['id']}/submit", headers=GROOM_H, timeout=30).status_code == 403
     requests.post(f"{API}/owner-updates/{g['id']}/submit", headers=ADMIN_H, timeout=30)
-    ow = requests.post(f"{API}/owner-updates/{g['id']}/approve", headers=OWNER_H, timeout=30)
+    ow = requests.post(f"{API}/owner-updates/{g['id']}/approve", headers=OWNER_H, json=_reviewed(g['id'], OWNER_H), timeout=30)
     assert ow.status_code == 403 and "review owner updates" in ow.json()["detail"]
 
 
@@ -328,7 +344,7 @@ def test_7b_non_sensitive_can_be_submitted_and_self_approved():
     STATE["updates"].append(upd["id"])
     uid = upd["id"]
     assert requests.post(f"{API}/owner-updates/{uid}/submit", headers=ADMIN_H, timeout=30).status_code == 200
-    ap = requests.post(f"{API}/owner-updates/{uid}/approve", headers=ADMIN_H, timeout=30)
+    ap = requests.post(f"{API}/owner-updates/{uid}/approve", headers=ADMIN_H, json=_reviewed(uid, ADMIN_H), timeout=30)
     assert ap.status_code == 200 and ap.json()["status"] == "published"
 
 
@@ -338,7 +354,7 @@ def test_7b_non_sensitive_can_be_submitted_and_self_approved():
 def test_publish_and_archive_emit_minimal_audit():
     upd = _create(ADMIN_H, STATE["horse_owned"], kind="training", visibility="owner_facing").json()
     STATE["updates"].append(upd["id"])
-    requests.post(f"{API}/owner-updates/{upd['id']}/publish", headers=ADMIN_H, timeout=30)
+    requests.post(f"{API}/owner-updates/{upd['id']}/publish", headers=ADMIN_H, json=_reviewed(upd['id'], ADMIN_H), timeout=30)
     requests.post(f"{API}/owner-updates/{upd['id']}/archive", headers=ADMIN_H, timeout=30)
 
     rows = list(DB.audit_log.find(

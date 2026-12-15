@@ -1,4 +1,4 @@
-"""FF-42-R001 H3 (APG-01 P01-H, design note #1673): the 25 rows the matrix's money-action, financial-repair,
+"""FF-42-R001 H3 (APG-01 P01-H, design note #1673): the 27 rows the matrix's money-action, financial-repair,
 financial-policy-and-batch and KYC-and-reminder groups record, decided by `core/platform_authority.py` behind
 ``IDENTITY_FEATURES=platform_role_matrix``.
 
@@ -21,6 +21,7 @@ import csv
 import importlib
 import re
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -62,6 +63,8 @@ REPAIR = (
     "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup",  # FF-33-R001 PR 3 (#1714), born enforced
     "POST /api/admin/billing/invoices/{invoice_id}/checkout-settle",  # FF-33-R001, Q33 on #1670: born enforced
     "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-settle",  # FF-33-R001, Q33 on #1670: born enforced
+    "POST /api/admin/billing/invoices/{invoice_id}/checkout-release",  # FF-33-R001 PR 5, Q4 on #1670: born enforced
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-release",  # FF-33-R001 PR 5, Q4: born enforced
     "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back",
     "POST /api/admin/provider-invoices/run",
     "POST /api/admin/billing/trainer-package-purchases/{purchase_id}/resync",
@@ -90,6 +93,7 @@ CARE_REMINDERS_RUN = "POST /api/admin/care-reminders/run"
 TRAINER_RESYNC = "POST /api/admin/billing/trainer-package-purchases/{purchase_id}/resync"
 KYC_REVIEW = "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/review"
 KYC_RESYNC = "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"
+KYC_OVERRIDE = "POST /api/admin/billing/kyc/accounts/{kind}/{account_id}/override"
 
 # The batches whose pass the test stands in for, so a run is counted and nothing is sent.
 PASSES = {
@@ -117,6 +121,8 @@ BODIES: Dict[str, Optional[Dict[str, Any]]] = {
     "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-lookup": {"reason": "FF-42-R001 H3 test"},
     "POST /api/admin/billing/invoices/{invoice_id}/checkout-settle": {"reason": "FF-42-R001 H3 test"},
     "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-settle": {"reason": "FF-42-R001 H3 test"},
+    "POST /api/admin/billing/invoices/{invoice_id}/checkout-release": {"reason": "FF-42-R001 H3 test"},
+    "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-release": {"reason": "FF-42-R001 H3 test"},
     "POST /api/admin/billing/barn-credit/applications/{entry_id}/give-back":
         {"reason": "FF-42-R001 H3 test", "evidence_reference": "H3-evidence"},
     "PUT /api/admin/billing/providers/{user_id}/fee-tier": {"tier": "standard", "reason": "FF-42-R001 H3 test"},
@@ -150,9 +156,9 @@ def _codes(text: str) -> frozenset:
 # ---------------------------------------------------------------- the table
 
 
-def test_h3_enforces_exactly_its_25_rows():
+def test_h3_enforces_exactly_its_27_rows():
     pa = _pa()
-    assert len(H3) == 25 and len(set(H3)) == 25
+    assert len(H3) == 27 and len(set(H3)) == 27
     assert set(pa.H3) == set(H3) and not set(H3) & (set(H1) | set(H2))
     assert set(pa.ENFORCED) == set(H1) | set(H2) | set(H3)  # H1, H2 and H3 together
     # ... they are the companion document's money, repair, policy-and-batch and KYC-and-reminder groups ...
@@ -175,13 +181,13 @@ def test_h3_enforces_exactly_its_25_rows():
             groups[cells[1]] = routes
     assert len(groups) == 4
     assert set().union(*groups.values()) == set(H3)
-    # ... and with them the switch decides every one of the change table's 65 rows.
-    assert len(every) == 65 and every == set(pa.ENFORCED)
+    # ... and with them the switch decides every one of the change table's 69 rows.
+    assert len(every) == 69 and every == set(pa.ENFORCED)
 
 
 def test_an_eligible_role_runs_nothing_until_a_delegation_exists(monkeypatch):
-    """D-04: billing admins are eligible on the money actions, and platform and billing admins on eight repairs (the
-    two billing resyncs, the KYC resync, both checkout lookups, both checkout settles and the barn-credit give-back),
+    """D-04: billing admins are eligible on the money actions, and platform and billing admins on ten repairs (the
+    two billing resyncs, the KYC resync, both checkout lookups, settles and releases, and the barn-credit give-back),
     for a later recorded delegation (ADM-031). No delegation exists, so with the switch on none of them runs the
     route."""
     pa = _pa()
@@ -190,9 +196,11 @@ def test_an_eligible_role_runs_nothing_until_a_delegation_exists(monkeypatch):
         assert pa.AUTHORITY[key].execute == frozenset({"super_admin"}), key
         assert "billing_admin" in pa.AUTHORITY[key].eligible, key
     repairs = {key for key in H3 if {"platform_admin", "billing_admin"} <= set(pa.AUTHORITY[key].eligible)}
-    assert len(repairs) == 8 and {
+    assert len(repairs) == 10 and {
         "POST /api/admin/billing/invoices/{invoice_id}/checkout-settle",
-        "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-settle"} <= repairs, sorted(repairs)
+        "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-settle",
+        "POST /api/admin/billing/invoices/{invoice_id}/checkout-release",
+        "POST /api/admin/billing/provider-invoices/{invoice_id}/checkout-release"} <= repairs, sorted(repairs)
     for key in H3:
         entry = pa.AUTHORITY[key]
         assert pa.roles(key, BILLING_GATE) == tuple(sorted(entry.execute)), key
@@ -301,7 +309,8 @@ async def _call(c, key: str, ids: Optional[Dict[str, str]] = None, body: Any = "
     method = key.split(" ", 1)[0]
     if body == "default":
         body = BODIES.get(key)
-    return await c.request(method, _path(key, ids), json=body)
+    # a key of its own for each call: the fee and KYC writes need one (core/admin_action_claims.py); the rest ignore it
+    return await c.request(method, _path(key, ids), json=body, headers={"Idempotency-Key": f"h3-{uuid.uuid4().hex}"})
 
 
 def _detail(response):
@@ -536,6 +545,73 @@ def test_the_kyc_detail_offers_the_resync_only_to_a_reader_who_may_run_it(_requi
     assert not wrong, wrong
 
 
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("on", [False, True], ids=["switch_off", "switch_on"])
+def test_the_kyc_detail_offers_a_hold_only_to_a_reader_who_may_place_one(_require_mongo, monkeypatch, on):
+    """The detail's `override_enabled` is what the billing page reads to show "Hold on new payments". It is true only
+    for a reader who passes the override's own gate, whatever the resync's switch says, so nobody is offered a hold or
+    a lift the server refuses."""
+    _switch(monkeypatch, on)
+    seen = {"records": [], "denials": [], "step_ups": [], "passes": []}
+    _patch(monkeypatch, seen)
+    pa = _pa()
+    may_hold = pa.AUTHORITY[KYC_OVERRIDE].execute if on else frozenset(BILLING_GATE)
+    readers = pa.AUTHORITY["GET /api/admin/billing/kyc/accounts/{kind}/{account_id}"].execute if on \
+        else frozenset(BILLING_GATE)
+    assert not on or readers - may_hold, "with the switch on, some readers may not place a hold"
+    answers = {}
+
+    async def check(db):
+        who = _Who()
+        ids = await _seed(db, KYC_OVERRIDE, 0)
+        path = _path("GET /api/admin/billing/kyc/accounts/{kind}/{account_id}", ids)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(db, who)), base_url="http://test") as c:
+            for feature in ("connect_resync", ""):
+                monkeypatch.setenv("FINANCE_FEATURES", feature)
+                for n, role in enumerate(sorted(readers), start=1):
+                    who.user = _user(role, barn_admin=False, n=n)
+                    r = await c.get(path)
+                    answers[role, feature] = r.json().get("override_enabled") if r.status_code == 200 else r.text[:200]
+
+    run_db(check)
+    assert answers == {(role, feature): role in may_hold for role in readers for feature in ("connect_resync", "")}
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("on", [False, True], ids=["switch_off", "switch_on"])
+def test_what_the_kyc_detail_offers_is_what_the_override_route_does(_require_mongo, monkeypatch, on):
+    """Every platform role that can read the detail then sends a hold itself. The flag must match what the route
+    answered, whatever the table says, so the two cannot come to ask different rules."""
+    _switch(monkeypatch, on)
+    seen = {"records": [], "denials": [], "step_ups": [], "passes": []}
+    _patch(monkeypatch, seen)
+    detail, offered, did = "GET /api/admin/billing/kyc/accounts/{kind}/{account_id}", {}, {}
+
+    async def check(db):
+        who = _Who()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_app(db, who)), base_url="http://test") as c:
+            for n, (role, barn_admin, _) in enumerate(_cases(KYC_OVERRIDE, on), start=1):
+                if role in (None, "nobody"):
+                    continue
+                who.user = _user(role, barn_admin=barn_admin, n=n)
+                await db.users.insert_one(dict(who.user))
+                ids = await _seed(db, KYC_OVERRIDE, n)
+                read = await c.get(_path(detail, ids))
+                if read.status_code != 200:
+                    continue
+                r = await _call(c, KYC_OVERRIDE, ids)
+                held = await _state(db, KYC_OVERRIDE, ids)
+                offered[role, barn_admin] = read.json().get("override_enabled")
+                did[role, barn_admin] = (r.status_code, bool(held))
+
+    run_db(check)
+    readers = _pa().AUTHORITY[detail].execute if on else frozenset(BILLING_GATE)
+    assert {role for role, _ in offered} == set(readers), "a role that reads the detail was not compared"
+    assert True in offered.values(), "no reader is offered a hold, so this compares nothing"
+    assert did == {who_: (200, True) if offer is True else (403, False) for who_, offer in offered.items()}
+    assert not on or False in offered.values(), "with the switch on, some readers may not place a hold"
+
+
 # ---------------------------------------------------------------- the session, the keys and the minor check
 
 
@@ -589,8 +665,10 @@ def test_each_h3_gate_still_asks_for_the_privileged_session(_require_mongo, monk
 
 ROUTE_FILES = ("routes/admin_billing_actions.py", "routes/service_provider_payments.py",
                "routes/trainer_billing_packages.py", "routes/provider_care_reminders.py")
-# The one H3 key a handler other than its own asks: the KYC detail's resync_enabled asks the resync's gate.
-OTHER_ASKERS = {KYC_RESYNC: {"GET /api/admin/billing/kyc/accounts/{kind}/{account_id}"}}
+# The H3 keys a handler other than their own asks: the KYC detail's resync_enabled asks the resync's gate, and its
+# override_enabled the override's.
+OTHER_ASKERS = {KYC_RESYNC: {"GET /api/admin/billing/kyc/accounts/{kind}/{account_id}"},
+                KYC_OVERRIDE: {"GET /api/admin/billing/kyc/accounts/{kind}/{account_id}"}}
 
 
 def _asked_keys(handler) -> set:

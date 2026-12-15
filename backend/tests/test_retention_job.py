@@ -128,9 +128,10 @@ def test_collection_lists_match_the_feature_module_registry_and_keep_legal_recor
     # Every soft-delete collection is a registry collection, owner updates, or
     # one of the document classes outside the backlog registry (the provider
     # document uploads of core/provider_documents.py and the owner horse
-    # documents of core/horse_documents.py, G1 A9), and every registry
-    # collection lands in exactly one of the two lists.
-    assert soft - registry == {"owner_updates", "provider_documents", "horse_documents"}
+    # documents of core/horse_documents.py, G1 A9), or the stored photos of
+    # core/media_attachments.py (FU-HLC-01), and every registry collection
+    # lands in exactly one of the two lists.
+    assert soft - registry == {"owner_updates", "provider_documents", "horse_documents", "media_attachments"}
     assert registry <= (soft | legal), sorted(registry - soft - legal)
     assert not (soft & legal)
     # The legal list carries the financial and signed registry collections

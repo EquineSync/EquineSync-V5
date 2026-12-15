@@ -381,8 +381,12 @@ def test_a_read_only_barn_still_refuses_a_service_ending_whoever_opens_it(monkey
         await _seed_engagements(db)
 
         async def read_only(_db, _user):
-            return True
-        monkeypatch.setattr("routes.horse_stays.read_only_for", read_only)
+            # The handler asks core.tenancy.read_only_refusal (free period slice 1b): dunning's refusal, as a barn
+            # read-only for nonpayment gets it.
+            from fastapi import HTTPException
+            from core.tenancy import READ_ONLY_DETAIL
+            return HTTPException(403, READ_ONLY_DETAIL)
+        monkeypatch.setattr("routes.horse_stays.read_only_refusal", read_only)
         own = {"kind": "training_enrollment", "id": "ten-tb"}
         assert (await _plan(as_user, uid="tb", **_ending(engagement=own))).status_code == 403
         assert (await _plan(as_user, uid="mgr", rid="plan-00095", **_ending())).status_code == 403

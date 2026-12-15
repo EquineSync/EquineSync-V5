@@ -30,6 +30,7 @@ const toPlanStep = async (path) => {
   fireEvent.change(screen.getByTestId("signup-phone"), { target: { value: "5555550100" } });
   fireEvent.change(screen.getByTestId("signup-state"), { target: { value: "Missouri" } });
   fireEvent.change(screen.getByTestId("signup-password"), { target: { value: "securepass1" } });
+  fireEvent.change(screen.getByTestId("signup-password-confirm"), { target: { value: "securepass1" } });
   fireEvent.click(screen.getByTestId("signup-step-next"));
   fireEvent.change(await screen.findByTestId("signup-profile-horse_name"), { target: { value: "Hay" } });
   fireEvent.change(screen.getByTestId("signup-profile-horse_relationship"), { target: { value: "owner" } });
@@ -97,6 +98,7 @@ const toPlanStepAs = async (role, fields, { paymentRequired }) => {
   fireEvent.change(screen.getByTestId("signup-phone"), { target: { value: "5555550100" } });
   fireEvent.change(screen.getByTestId("signup-state"), { target: { value: "Missouri" } });
   fireEvent.change(screen.getByTestId("signup-password"), { target: { value: "securepass1" } });
+  fireEvent.change(screen.getByTestId("signup-password-confirm"), { target: { value: "securepass1" } });
   fireEvent.click(screen.getByTestId("signup-step-next"));
   await screen.findByTestId("signup-step-profile");
   for (const [field, value] of Object.entries(fields)) {

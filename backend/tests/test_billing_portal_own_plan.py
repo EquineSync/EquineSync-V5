@@ -452,7 +452,7 @@ def test_subscriptions_me_and_usage_show_a_facility_trainers_own_plan_never_the_
         mine, usage = await w.me(trainer), await w.usage(trainer)
         assert mine.status_code == 200 and usage.status_code == 200
         assert mine.json() == {"barn_id": w.workspace(trainer), "subscription": None, "stripe_plan_in_force": False, "plan_in_force_tiers": [],
-                               "account": {"scope": "own", "in_barn": True, "plan_awaiting_payment": None}}
+                               "checkout_open": True, "account": {"scope": "own", "in_barn": True, "plan_awaiting_payment": None}}
         assert usage.json()["plan_tier_code"] == "free"
         assert await w.db.barns.count_documents({"id": w.workspace(trainer)}) == 0     # a read creates no row
         await w.buy(trainer, tier)
@@ -844,4 +844,34 @@ def test_a_minor_is_refused_before_a_mistyped_scope_is_judged(monkeypatch, scope
         assert refused.status_code == 403 and refused.json()["detail"] == billing_access.REFUSAL and customer is None
         for read in (await w.me(minor, scope=scope), await w.usage(minor, scope=scope)):
             assert read.status_code == 403 and read.json()["detail"] == billing_access.REFUSAL
+    _scenario(check, monkeypatch)
+
+
+def test_subscriptions_me_says_whether_a_web_checkout_would_open(monkeypatch):
+    """#1618, lead's ruling of 9 Dec 2026: GET /subscriptions/me carries ``checkout_open``, asked of the predicate the
+    checkout guard asks, so no screen offers a web purchase that POST /subscriptions/checkout refuses."""
+    provider, tier = PEOPLE["solo provider"]
+
+    async def open_(w):
+        body = (await w.me(provider)).json()
+        assert "checkout_open" in body
+        return body["checkout_open"]
+
+    async def check(w):
+        assert await open_(w) is True                                    # a test key: Checkout opens
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("STRIPE_API_KEY", "sk_live_never_called")
+            patch.delenv("STRIPE_LIVE_CHECKOUT_ENABLED", raising=False)
+            assert await open_(w) is False                               # a live key with the switch off
+            w.actor = provider
+            before = len(w.stripe.sessions)
+            refused = await w.c.post("/api/subscriptions/checkout",
+                                     json={"plan_tier_code": tier, "billing_cycle": "monthly", **ORIGIN})
+            assert refused.status_code == 503, refused.text              # and the purchase is refused, as it says
+            assert refused.json()["detail"] == "Live checkout requires founder readiness approval before it can be enabled."
+            assert len(w.stripe.sessions) == before
+            patch.setenv("STRIPE_LIVE_CHECKOUT_ENABLED", "true")
+            assert await open_(w) is True                                # a live key with the switch on
+        assert (await w.me(MANAGER)).json()["checkout_open"] is True     # a barn's page says it too
+
     _scenario(check, monkeypatch)
