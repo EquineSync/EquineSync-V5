@@ -323,7 +323,7 @@ def test_an_ineligible_practice_never_becomes_the_payee(monkeypatch):
     # Eligible after attestation, account, and Stripe's say-so...
     _attest(db, pid)
     _onboard(db, pid, monkeypatch)
-    _apply(db, _practice_account(pid))
+    _apply(db, _practice_account(pid, id="acct_new"))
     assert _payee_of(_invoice(db, VET))["payee_kind"] == "practice"
     # ...and back to individual the moment the last representative is gone
     # (restricted) or an admin holds the practice.

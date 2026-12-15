@@ -385,6 +385,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
 
         account_id = user.get("stripe_connect_account_id")
+        holder, unused = user, None
         if not account_id:
             try:
                 account = client.v1.accounts.create(params={
@@ -404,23 +405,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(503, "Payout onboarding is not available yet: EquineSync's Stripe Connect platform setup is incomplete. Nothing was changed on your account; contact support.")
             account_obj = account if isinstance(account, dict) else account.to_dict()
             account_id = account_obj.get("id")
-            await db.users.update_one(
-                {"id": user["id"]},
-                {"$set": {
-                    "stripe_connect_account_id": account_id,
-                    "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
-                    "stripe_connect_business_type": body.business_type,
-                    "stripe_connect_created_at": _iso(_now()),
-                    "payout_eligibility": kyc.initial_eligibility(_now()),
-                }},
-            )
+            holder, unused = await kyc.save_new_account(db.users, user["id"], account_id, {
+                "stripe_connect_status": CONNECT_STATUS_NOT_STARTED,
+                "stripe_connect_business_type": body.business_type,
+                "stripe_connect_created_at": _iso(_now()),
+                "payout_eligibility": kyc.initial_eligibility(_now()),
+            })
+            account_id = holder["stripe_connect_account_id"]
 
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
         # KYC-1: account_onboarding until Stripe has the details, then
         # account_update for step-up verification (architecture §3.4).
         link = client.v1.account_links.create(params={
             "account": account_id,
-            "type": kyc.onboarding_link_type(user),
+            "type": kyc.onboarding_link_type(holder),
             "refresh_url": f"{base_url}/trainer/connect/refresh",
             "return_url": f"{base_url}/trainer/connect/complete",
         })
@@ -429,7 +427,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(
             action="trainer.connect.onboarding_link_created", user=user, request=request,
             resource_type="stripe_connect_account", resource_id=account_id,
-            metadata={"is_live": is_live},
+            metadata={"is_live": is_live, **({"unused_stripe_account_id": unused} if unused else {})},
         )
         return {"url": link_obj.get("url"), "stripe_connect_account_id": account_id}
 

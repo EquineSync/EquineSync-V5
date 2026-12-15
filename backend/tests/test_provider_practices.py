@@ -256,7 +256,7 @@ def test_attestation_is_required_before_the_account_can_be_created(monkeypatch):
                                         "business_type": "company", "authorized_representative_user_id": "vet-1"}
 
     # A second link reuses the account; after details are submitted it is an account_update link.
-    _apply(db, _practice_account(pid, charges_enabled=False, payouts_enabled=False))
+    _apply(db, _practice_account(pid, id="acct_new", charges_enabled=False, payouts_enabled=False))
     r, calls = _onboard(db, pid, monkeypatch)
     assert r.status_code == 200 and [c_["kind"] for c_ in calls] == ["account_link"]
     assert calls[0]["params"]["type"] == "account_update"
@@ -305,7 +305,7 @@ def test_last_representative_rule_freezes_the_practice_to_restricted(monkeypatch
     assert _invite(db, pid, VET2).status_code == 200 and _accept(db, pid, VET2).status_code == 200
     _attest(db, pid, user=VET2, full_name="Dr. Locum", title="Partner")
     _onboard(db, pid, monkeypatch, user=VET2)
-    _apply(db, _practice_account(pid))
+    _apply(db, _practice_account(pid, id="acct_new"))
     row = _practice_row(db)
     assert practices.practice_status(row) == kyc.ELIGIBLE
     assert practices.checkout_block_reason(row) is None
@@ -342,7 +342,7 @@ def test_last_representative_rule_freezes_the_practice_to_restricted(monkeypatch
     assert r.json()["authorized_representative"] is None
     assert practices.practice_status(_practice_row(db)) == kyc.RESTRICTED
     # An admin hold or a closed account is never masked by the overlay.
-    _apply(db, _practice_account(pid, charges_enabled=False, payouts_enabled=False,
+    _apply(db, _practice_account(pid, id="acct_new", charges_enabled=False, payouts_enabled=False,
                                  requirements={"disabled_reason": "rejected.fraud"}))
     assert practices.practice_status(_practice_row(db)) == kyc.DISABLED
 
