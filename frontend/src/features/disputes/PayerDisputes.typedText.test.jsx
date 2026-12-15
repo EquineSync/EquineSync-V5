@@ -399,9 +399,11 @@ describe("Read the case again, after a lost answer whose re-read failed too", ()
 // when that step is offered, how the step is sent, and the control that must then be off.
 describe("every payer step is held after its own lost answer, with the case not readable again", () => {
   const PROPOSED = caseRow({ status: "under_review", version: 5,
-    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine" } });
+    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine",
+      by: "prov-1", at: "2026-12-05T10:00:00.111111+00:00" } });
   const CONFIRMING = caseRow({ status: "under_review", version: 7, outcome: { state: "accepted" },
-    treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [] } });
+    treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [],
+      recorded_by: "prov-1", recorded_at: "2026-12-05T12:00:00.654321+00:00" } });
   const CORRECTING = caseRow({ status: "under_review", version: 6, outcome: { state: "accepted" }, treatment: { state: "awaiting_correction", kind: "credit" } });
   const DRAFT = caseRow({ status: "draft", version: 1 });
   const typed = (name, field = "text") => () => {
@@ -441,9 +443,11 @@ describe("every payer step is held after its own lost answer, with the case not 
 // answer was (the tests above).
 describe("a read that closes a form with typed text in it says so", () => {
   const PROPOSED = caseRow({ status: "under_review", version: 5,
-    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine" } });
+    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine",
+      by: "prov-1", at: "2026-12-05T10:00:00.111111+00:00" } });
   const CONFIRMING = caseRow({ status: "under_review", version: 7, outcome: { state: "accepted" },
-    treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [] } });
+    treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [],
+      recorded_by: "prov-1", recorded_at: "2026-12-05T12:00:00.654321+00:00" } });
   const CORRECTING = caseRow({ status: "under_review", version: 6, outcome: { state: "accepted" }, treatment: { state: "awaiting_correction", kind: "credit" } });
   const higher = (row) => ({ ...row, version: row.version + 1 });
   const notice = () => screen.getByTestId("dispute-notice-dsp-1").textContent;
@@ -567,7 +571,8 @@ describe("a read that closes a form with typed text in it says so", () => {
 // so after the step's own notice. Only the form's own step closes it without words.
 describe("a step that is not the form's own, answering while a form holds typed text", () => {
   const PROPOSED = caseRow({ status: "under_review", version: 5,
-    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine" } });
+    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine",
+      by: "prov-1", at: "2026-12-05T10:00:00.111111+00:00" } });
   const ACCEPTED = { ...PROPOSED, version: 6, outcome: { ...PROPOSED.outcome, state: "accepted" }, treatment: { state: "awaiting_correction", kind: "credit" } };
 
   test("evidence typed, then the outcome accepted: the acceptance's notice, and the case says the evidence was closed", async () => {
@@ -590,9 +595,11 @@ describe("a step that is not the form's own, answering while a form holds typed 
 // Accept names the proposal it was shown, and the server checks it; see the last describe below.)
 describe("a step left asking once more, when a read brings the case at a higher version", () => {
   const PROPOSED = caseRow({ status: "under_review", version: 5,
-    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine" } });
+    outcome: { state: "proposed", resolution: "partial", obligation_treatment: "credit", amount: 15, summary: "Credit half the vaccine",
+      by: "prov-1", at: "2026-12-05T10:00:00.111111+00:00" } });
   const CONFIRMING = caseRow({ status: "under_review", version: 7, outcome: { state: "accepted" },
-    treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [] } });
+    treatment: { state: "awaiting_confirmation", kind: "rework", note: "Re-vaccinated on the 5th", links: [],
+      recorded_by: "prov-1", recorded_at: "2026-12-05T12:00:00.654321+00:00" } });
   const higher = (row) => ({ ...row, version: row.version + 1 });
   const notice = () => screen.getByTestId("dispute-notice-dsp-1").textContent;
   const addEvidence = () => {
