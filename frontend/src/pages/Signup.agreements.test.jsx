@@ -347,6 +347,8 @@ test.each([
   ["on the web, from a page newer in both", false, { terms: "2028-01-01", privacy: "2028-01-01" }],
   ["on the web, from a page level in the Terms and newer in the Privacy Policy", false,
     { terms: "2027-01-01", privacy: "2028-01-01" }],
+  ["on the web, from a page newer in the Terms and level in the Privacy Policy", false,
+    { terms: "2028-01-01", privacy: "2027-01-01" }],
   ["in the native app, from an app newer in both", true, { terms: "2028-01-01", privacy: "2028-01-01" }],
 ])("%s, a refusal says the server hasn't caught up, and the boxes stay as they were", async (_l, native, bundle) => {
   mockNative.mockReturnValue(native);
@@ -376,6 +378,17 @@ test.each([
   expect(screen.getByTestId("signup-accept-terms")).toBeDisabled();
   expect(createButton()).toBeDisabled();
   expect(kept().server).toEqual(SERVER);
+});
+
+test("a version refusal that names no versions counts as one this page is behind", async () => {
+  mockBundle = { terms: "2028-01-01", privacy: "2028-01-01" };
+  refuseVersions({});
+  await toTheBoxes();
+  createAccount();
+  expect(await screen.findByTestId("signup-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
+  expect(screen.getByTestId("signup-error-next")).toHaveAttribute("href", PAGE);
+  expect(screen.getByTestId("signup-accept-terms")).toBeDisabled();
+  expect(kept().server).toBeNull();
 });
 
 test.each([["on the web", false], ["in the native app", true]])(
