@@ -1,7 +1,7 @@
 // FF-29-R001: All / Unread / Action needed. Unread is the read marker; Action
 // needed is each record's state in its own domain, read or not.
 import React from "react";
-import { screen, render, waitFor } from "@testing-library/react";
+import { act, screen, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { installArenaNoticeRetry } from "../testSupport/arenaNoticeRetry";
@@ -144,4 +144,21 @@ test("an approved arena decision exposes one notice retry through service_decisi
   expect(fixture.receiptPath().endsWith("/approve/" + decisionBody.request_id)).toBe(true);
   expect(api.post.mock.calls.map(([url]) => url)).toEqual([fixture.command, fixture.receiptPath() + "/retry"]);
   expect(api.get.mock.calls.filter(([url]) => url === fixture.receiptPath())).toHaveLength(3);
+});
+
+// With arena notices off, the decision screen looks as it did before the notice panel, whatever the receipt read
+// answers.
+test.each(["off", "unreadable"])("with arena notices off, an approved arena decision shows nothing about notices (receipt %s)", async notice => {
+  useAuth.mockReturnValue({ user: { id: "manager", barn_id: "barn", role: "barn_manager" } });
+  const fixture = installArenaNoticeRetry(api, "service_decision_notice", { id: "sr1", type: "arena_use", status: "pending", arena_name: "Indoor" }, { notice });
+  await open();
+  const approve = await screen.findByRole("button", { name: "Approve" });
+  await waitFor(() => expect(approve).toBeEnabled());
+  await userEvent.click(approve);
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === fixture.receiptPath())).toHaveLength(1));
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  expect(screen.queryByText(/In-app notice/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Check notice status" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Retry failed notice" })).not.toBeInTheDocument();
+  expect(api.post.mock.calls.map(([url]) => url)).toEqual([fixture.command]);
 });

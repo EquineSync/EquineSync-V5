@@ -1,30 +1,33 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../lib/api";
 
+// Each status here says arena notices were on for the decision. Until a read returns one, nothing shows, so with
+// notices off (an "off" receipt, a failed read, or no answer yet) the decision screens look as they did before.
 const labels = {
   delivered: "Delivered to the requester.",
   guardian_only: "Delivered to the guardian only.",
   not_sent: "No eligible notice was sent.",
-  off: "Arena notices were off.",
   failed: "Delivery failed.",
-  unknown: "Delivery is unconfirmed.",
 };
+const UNCONFIRMED = "Delivery is unconfirmed.";
+const wasOn = status => Object.prototype.hasOwnProperty.call(labels, status);
 
 export default function ArenaDecisionNotice({ adapter, action, result }) {
-  const [state, setState] = useState("unknown");
+  // null until notices are known to have been on; then a status from labels, or "unknown" when a later read fails.
+  const [state, setState] = useState(null);
   const [check, setCheck] = useState(0);
   const [canRetry, setCanRetry] = useState(false);
   const path = "/arena-decision-notices/" + [adapter, action, result.notice_operation_id].map(encodeURIComponent).join("/");
   useEffect(() => {
     let current = true;
     setCanRetry(false);
-    setState("unknown");
     api.get(path).then(({ data }) => {
       if (current && data.id === result.id && data.status === result.status) {
-        setState(data.notice_status);
-        setCanRetry(data.notice_status === "failed" && data.retry_available === true);
+        const status = data.notice_status;
+        setState(known => (status === "off" ? null : wasOn(status) ? status : known && "unknown"));
+        setCanRetry(status === "failed" && data.retry_available === true);
       }
-    }).catch(() => { if (current) setState("unknown"); });
+    }).catch(() => { if (current) setState(known => known && "unknown"); });
     return () => { current = false; };
   }, [path, result, check]);
 
@@ -40,8 +43,9 @@ export default function ArenaDecisionNotice({ adapter, action, result }) {
     }
   };
 
+  if (!state) return null;
   return <div className="px-3 py-2 text-sm">
-    <p role="status">Request {result.status}. In-app notice: {labels[state] || labels.unknown}</p>
+    <p role="status">Request {result.status}. In-app notice: {labels[state] || UNCONFIRMED}</p>
     <button type="button" className="underline" onClick={() => setCheck(n => n + 1)}>Check notice status</button>
     {canRetry && <button type="button" className="ml-3 underline" onClick={retry}>Retry failed notice</button>}
   </div>;
