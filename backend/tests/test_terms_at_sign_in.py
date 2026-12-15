@@ -146,8 +146,10 @@ def test_switch_on_the_newer_of_the_two_records_names_what_was_agreed(client, is
 def test_switch_on_a_child_s_own_login_is_not_asked(client, isolated_app_database, monkeypatch, minor_status):
     _on(monkeypatch)
     db = isolated_app_database
+    # The date of birth decides first, so each child's date matches its band: 14 and 8 on the pinned day.
+    birthdate = {"minor_13_to_17": "2012-01-01", "under_13": "2018-05-01"}[minor_status]
     headers = _person(db, f"terms_child_{minor_status}", role="rider",
-                      age={"birthdate": "2012-01-01", "minor_status": minor_status})
+                      age={"birthdate": birthdate, "minor_status": minor_status})
     assert _status(client, headers)["terms_status"] == {"state": "not_asked", **CURRENT}
     r = client.post("/api/auth/terms/accept", headers=headers, json=ACCEPT)
     assert r.status_code == 403, r.text
