@@ -133,7 +133,12 @@ test.each([false, true])("older refresh cannot overwrite newer success (older fa
   render(<CarePlanChangesPanel horseId="synthetic-h1" />);
   await screen.findByTestId("care-plan-change-initial"); refresh();
   // Existing save/receipt callbacks can refresh while an earlier GET is pending.
-  act(() => { void mockOptions.onSuccess(); });
+  // A completed save also reports its own outcome (B12 I7); that notice is the
+  // save's, not the read's, so it is checked here and cleared for the read guard.
+  act(() => { void mockOptions.onSuccess({ id: "synthetic-change", owner_told: false }); });
+  expect(toast.success).toHaveBeenCalledTimes(1);
+  expect(toast.success).toHaveBeenCalledWith("Care plan changed");
+  toast.success.mockClear();
   await settle(newer, history("newer"));
   await settle(older, fail ? new Error("late synthetic error") : history("older"), fail);
   expect(screen.getByTestId("care-plan-change-newer")).toBeInTheDocument();

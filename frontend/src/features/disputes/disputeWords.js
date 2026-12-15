@@ -14,7 +14,7 @@ export const OPENABLE_KINDS = [
   ["invoice_dispute", "Invoice dispute", "A charge on this invoice is wrong. Name the lines it covers."],
   ["payment_dispute", "Payment dispute", "Something went wrong with a payment on this invoice."],
   ["unauthorized_payment_report", "Unauthorized payment", "A payment on this invoice was made without your permission."],
-  ["service_complaint", "Service complaint", "About the service itself. It is settled by remedies, not by a proposed outcome; remedies are not on this screen yet."],
+  ["service_complaint", "Service complaint", "About the service itself. The provider may offer remedies, and you accept or decline each one."],
   ["contractual_dispute", "Contract dispute", "About what was agreed with the provider."],
 ];
 export const KIND_LABEL = Object.fromEntries(OPENABLE_KINDS.map(([kind, label]) => [kind, label]));
@@ -69,9 +69,70 @@ export const TREATMENT_STATE = {
   withdrawn: "Withdrawn",
 };
 
+// A service complaint is settled by remedies instead of an outcome (FF-46-R010, core offer_remedy to close_complaint).
+// Each one is offered by the provider and decided by whoever raised the complaint. OWED and LIVE as in the core.
+export const REMEDY_OWED = ["accepted", "awaiting_confirmation"];
+const REMEDY_LIVE = ["offered", ...REMEDY_OWED];
+export const MAX_REMEDIES = 10;   // on one case, in any state (core offer_remedy)
+export const remediesOf = (row) => (Array.isArray(row?.remedies) ? row.remedies : [])
+  .filter((item) => item && typeof item === "object" && typeof item.id === "string");
+export const liveRemedies = (row) => remediesOf(row).filter((item) => REMEDY_LIVE.includes(item.state));
+export const remedyName = (remedy) => {
+  if (remedy?.kind === "financial_correction") {
+    return [TREATMENT[remedy.method] || "Correction", remedy.amount != null ? dollars(remedy.amount) : null].filter(Boolean).join(" · ");
+  }
+  return { rework: "Rework", apology: "Apology" }[remedy?.kind] || String(remedy?.kind || "Remedy").replace(/_/g, " ");
+};
+const REMEDY_STATE = {
+  offered: "Offered, not decided yet", accepted: "Accepted, not recorded as done yet",
+  awaiting_confirmation: "Recorded as done, not confirmed yet", fulfilled: "Confirmed as done", done: "Accepted",
+  declined: "Declined", released: "Released, no longer owed", withdrawn: "Ended when the case was withdrawn",
+};
+// A refund is fulfilled by the provider's billing record, not by the client's word (core fulfil_remedy).
+export const remedyState = (remedy) => (remedy?.state === "fulfilled" && remedy.method === "refund"
+  ? "Checked against the provider's billing record"
+  : REMEDY_STATE[remedy?.state] || String(remedy?.state || "Unknown").replace(/_/g, " "));
+// The record now on a remedy. One the client said was not done keeps its note and links on the remedy after it goes
+// back to accepted, and is copied to its history (core confirm_remedy), so it is an earlier round and not this.
+export const remedyRecord = (remedy) => (remedy?.fulfilled_at
+  && !(remedy.history || []).some((round) => round?.fulfilled_at === remedy.fulfilled_at) ? remedy : null);
+// A visit complaint is raised by an owner of a horse on the visit (core _visit_subject), not by a payer.
+export const openerOf = (row) => (row?.source === "provider_visit" ? "the horse's owner" : "the payer");
+export const capital = (words) => words.charAt(0).toUpperCase() + words.slice(1);
+// Whether the case shown already carries what was sent with this request id: evidence, a response, an offered remedy,
+// or a remedy's record, now or as an earlier one the client said was not done (core/dispute_cases keeps it in history).
+const list = (value) => (Array.isArray(value) ? value : []);
+export const carries = (row, id) => Boolean(id) && (
+  [...list(row?.evidence), ...list(row?.responses), ...remediesOf(row)].some((item) => item?.request_id === id)
+  || remediesOf(row).some((remedy) => [remedy, ...list(remedy.history)].some((round) => round?.fulfil_request_id === id)));
+// What came of recording a remedy, by the request id it was sent with. The same record sent again writes nothing and
+// answers the case as it stands (core fulfil_remedy): the client may have answered the first copy by then, and a later
+// record may have been made from another device.
+export function recordedWords(row, remedy, id) {
+  const client = openerOf(row);
+  if (!remedy || (remedy.state === "awaiting_confirmation" && remedy.fulfil_request_id === id)) return { ok: true, text: `Recorded. ${capital(client)} confirms it next.` };
+  if (remedy.state === "accepted") {
+    const reason = list(remedy.history).find((round) => round?.fulfil_request_id === id)?.reason;
+    return { ok: false, text: `Nothing new was recorded. You had already recorded this, and ${client} said it was not done${reason ? `: "${reason}"` : ""}. Record it again only if it has been done since.` };
+  }
+  return { ok: true, text: `You had already recorded this. Where it stands now: ${remedyState(remedy)}.` };
+}
+// What came of offering one, by the request id it was sent with: a repeat may find it decided already.
+export function offeredWords(row, id) {
+  const remedy = remediesOf(row).find((item) => id && item?.request_id === id);
+  return !remedy || remedy.state === "offered" ? `Remedy offered. ${capital(openerOf(row))} sees it when they open their disputes.`
+    : `You had already offered this. Where it stands now: ${remedyState(remedy)}.`;
+}
+
 // What the case is waiting on inside "under review", in words.
 export function stageOf(row) {
   if (row?.status !== "under_review") return null;
+  if (row.kind === "service_complaint") {
+    const states = remediesOf(row).map((item) => item.state);
+    return [["offered", "A remedy is offered"], ["accepted", "An accepted remedy is still owed"],
+      ["awaiting_confirmation", "A remedy is waiting to be confirmed"]]
+      .filter(([state]) => states.includes(state)).map(([, words]) => words).join(". ") || null;
+  }
   if (row.outcome?.state === "proposed") return "An outcome is proposed";
   const state = row.treatment?.state;
   if (state === "awaiting_correction") return "A correction is due";
@@ -79,14 +140,45 @@ export function stageOf(row) {
   return null;
 }
 
+// Whether the invoice can no longer take this refund or credit: the server then refuses accepting either, and recording
+// or confirming a credit (core decide_remedy, _refuse_void_credit). Declining, "not done" and releasing still go through.
+export const remedyBlocked = (remedy, invoiceStatus) => remedy?.kind === "financial_correction"
+  && (invoiceStatus === "void" || treatmentBlocked(remedy.method, invoiceStatus));
+
+// Under review, who acts next on a service complaint. Both sides may have something to do at once: whoever raised it
+// is named first, and stageOf says the rest. A shared view carries no remedies (core for_reader), so it cannot say.
+// reworkStuck: the provider's own screen knows an accepted rework can't be recorded on it (Remedies.reworkStuck). The
+// client's screen can't know that and still names the provider, so the provider is asked to tell them.
+function nextOnComplaint(row, invoiceStatus, reworkStuck) {
+  if (row.details_withheld) return { actor: null, task: "Remedies are withheld from this view, so it can't say who acts next." };
+  const remedies = remediesOf(row);
+  const states = remedies.map((item) => item.state);
+  const offered = remedies.filter((item) => item.state === "offered");
+  if (offered.some((item) => !remedyBlocked(item, invoiceStatus))) return { actor: "payer", task: "accept or decline each remedy offered" };
+  if (offered.length) return { actor: "payer", task: "decline the remedy offered, which can't be accepted now" };
+  const waiting = remedies.filter((item) => item.state === "awaiting_confirmation");
+  if (waiting.some((item) => !remedyBlocked(item, invoiceStatus))) return { actor: "payer", task: "confirm the remedy was done, or say it was not" };
+  if (waiting.length) return { actor: "payer", task: "release the remedy, which can't be confirmed now, or say it was not done" };
+  const accepted = remedies.filter((item) => item.state === "accepted");
+  const owed = accepted.filter((item) => !remedyBlocked(item, invoiceStatus) && !UNRECORDED.includes(item.method));
+  if (owed.some((item) => !(reworkStuck && item.kind === "rework"))) return { actor: "provider", task: "do what was accepted and record it" };
+  if (owed.length) return { actor: "payer", task: "release the accepted rework, which can't be recorded here now. Tell them in a response if you haven't" };
+  if (accepted.length) return { actor: "payer", task: "release the accepted remedy, which can't be recorded on these screens" };
+  if (states.some((state) => ["fulfilled", "done"].includes(state))) return { actor: "payer", task: "close the complaint if it is settled" };
+  if (remedies.length) return { actor: "provider", task: "offer another remedy, or respond" };
+  return { actor: "provider", task: (row.responses || []).length
+    ? "offer a remedy, respond again, or ask for information" : "respond to the complaint or offer a remedy" };
+}
+
 // Who acts next and what they do, from the steps core/dispute_cases.py allows at each status.
-export function nextStep(row) {
+export function nextStep(row, invoiceStatus, reworkStuck) {
   const outcome = row?.outcome?.state;
   const treatment = row?.treatment;
   switch (row?.status) {
     case "draft": return { actor: "payer", task: "send it to the provider, or withdraw it" };
     case "submitted": return { actor: "provider", task: "acknowledge that the case was received" };
-    case "received": return { actor: "provider", task: "start the review, respond, or ask for information" };
+    case "received": return { actor: "provider", task: row.kind === "service_complaint"
+      ? "start the review, respond, offer a remedy, or ask for information" : "start the review, respond, or ask for information" };
     case "awaiting_information": return { actor: "payer", task: "answer the provider's question" };
     case "under_review":
       if (outcome === "proposed") return { actor: "payer", task: "accept the proposed outcome or appeal it" };
@@ -94,7 +186,7 @@ export function nextStep(row) {
         return { actor: "provider", task: `record the ${TREATMENT_TASK[treatment.kind] || "correction"} that was accepted` };
       }
       if (treatment?.state === "awaiting_confirmation") return { actor: "payer", task: "confirm the correction, or say it was not done" };
-      if (row.kind === "service_complaint") return { actor: "provider", task: "respond to the complaint" };
+      if (row.kind === "service_complaint") return nextOnComplaint(row, invoiceStatus, reworkStuck);
       if (row.details_withheld) return { actor: "provider", task: "continue the review" };
       return { actor: "provider", task: (row.responses || []).length
         ? "propose an outcome, respond again, or ask for information" : "respond to the case" };
@@ -105,12 +197,10 @@ export function nextStep(row) {
 }
 
 // viewpoint: "payer" (acts for the payer side), "provider", or "reader" (reads only).
-export function nextWords(row, viewpoint) {
-  const step = nextStep(row);
+export function nextWords(row, viewpoint, invoiceStatus, reworkStuck) {
+  const step = nextStep(row, invoiceStatus, reworkStuck);
   if (!step.actor) return step.task;
-  // A visit complaint is raised by an owner of a horse on the visit (core _visit_subject), not by a payer.
-  const opener = row?.source === "provider_visit" ? "the horse's owner" : "the payer";
-  const who = step.actor === viewpoint ? "you" : step.actor === "payer" ? opener : "the provider";
+  const who = step.actor === viewpoint ? "you" : step.actor === "payer" ? openerOf(row) : "the provider";
   return `Next: ${who}, to ${step.task}.`;
 }
 
@@ -121,6 +211,10 @@ const STEP_WORDS = {
   outcome_proposed: "Outcome proposed", outcome_accepted: "Outcome accepted", obligation_treatment: "Correction due",
   appeal: "Outcome appealed", correction: "Correction recorded", outcome_reopened: "Accepted outcome reopened",
   correction_disputed: "Payer said the correction was not done", correction_confirmed: "Correction confirmed",
+  remedy_offered: "Remedy offered", remedy_accepted: "Remedy accepted", remedy_declined: "Remedy declined",
+  remedy_released: "Remedy released", remedy_recorded: "Remedy recorded as done",
+  remedy_fulfilled: "Refund checked against the billing record", remedy_confirmed: "Remedy confirmed as done",
+  remedy_disputed: "Remedy said not done",
   close: "Closed",
 };
 export const stepWords = (step) => STEP_WORDS[step] || String(step || "Step").replace(/_/g, " ");
