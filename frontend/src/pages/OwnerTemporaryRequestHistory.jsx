@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useAuth } from "../context/AuthContext";
+import useOwnerRequestWithdrawal from "./useOwnerRequestWithdrawal";
 import OwnerTemporaryRequestSubmission from "./OwnerTemporaryRequestSubmission";
 import ReadProblem from "../components/ReadProblem";
 import SignInAgain from "../components/SignInAgain";
@@ -17,6 +19,8 @@ function DateRange({ label, dates }) {
 }
 
 function HorseHistory({ horseId }) {
+  const { user } = useAuth() || {};
+  const actorId = user?.id;
   const [result, setResult] = useState({ state: "loading" });
   const [readable, setReadable] = useState(false);
   const sequence = useRef(0);
@@ -38,7 +42,8 @@ function HorseHistory({ horseId }) {
         return;
       }
       const rows = data.items.map(row => ({
-        id: row.id, status: row.status, requestedDates: row.requested_dates, approvedDates: row.decision?.approved_dates,
+        id: row.id, status: row.status, ownRequest: Boolean(actorId && row.requested_by === actorId),
+        requestedDates: row.requested_dates, approvedDates: row.decision?.approved_dates,
       }));
       setResult({ state: "ready", rows });
       setReadable(true);
@@ -49,20 +54,27 @@ function HorseHistory({ horseId }) {
       if (state !== "failed") setReadable(false);
       setResult({ state });
     }
-  }, [read, path, horseId]);
+  }, [read, path, horseId, actorId]);
+  const withdrawal = useOwnerRequestWithdrawal(path, load);
   useEffect(() => {
     load();
     return () => { sequence.current += 1; };
   }, [load]);
   return (
     <>
-      <HistoryResult result={result} retry={load} />
+      <HistoryResult result={result} retry={load} withdrawal={withdrawal} />
+      {withdrawal.message && <div>
+        <p role="status">{withdrawal.message}</p>
+        {withdrawal.needsCheck && <button type="button" className="btn-secondary" onClick={withdrawal.refresh}>
+          Check withdrawal status
+        </button>}
+      </div>}
       {readable && <OwnerTemporaryRequestSubmission horseId={horseId} path={path} refreshHistory={load} />}
     </>
   );
 }
 
-function HistoryResult({ result, retry }) {
+function HistoryResult({ result, retry, withdrawal }) {
   if (result.state === "loading") return <p role="status">Loading request history…</p>;
   if (result.state === "signedOut") return <SignInAgain testid="owner-temporary-history" />;
   if (result.state !== "ready") {
@@ -76,6 +88,8 @@ function HistoryResult({ result, retry }) {
           <p className="font-semibold">{row.status[0].toUpperCase() + row.status.slice(1).replace(/_/g, " ")}</p>
           <DateRange label="Requested dates" dates={row.requestedDates} />
           <DateRange label="Approved dates" dates={row.approvedDates} />
+          {withdrawal.canWithdraw(row) && <button type="button" className="btn-secondary"
+            onClick={() => withdrawal.withdraw(row)}>Withdraw request</button>}
         </li>
       ))}
     </ul>
