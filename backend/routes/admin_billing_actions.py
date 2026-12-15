@@ -960,7 +960,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 logger.warning("payout backfill refused by Stripe: %s", type(exc).__name__)
                 raise HTTPException(502, "Stripe refused the payout read. Check that the platform key holds Payouts read; nothing was recorded.")
             found = payouts.payouts_from_listing(listing)
-            attempt.begin()
+            await attempt.begin()
             return {"payouts": await payouts.record_listed_payouts(db, body.account_id, found, request=request)}
 
         async def receipt(attempt) -> Dict[str, Any]:
@@ -1006,7 +1006,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             answer = await receipt(attempt)
             entry = answer["action"]
             await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
-            attempt.note(kind=kind, reason=entry["reason"], billing_action_id=entry["id"])
+            # The subscription's own activity list finds an invoice's or a payment's resync by this.
+            attempt.note(kind=kind, reason=entry["reason"], billing_action_id=entry["id"],
+                         subscription_id=entry["subscription_id"])
             return answer
 
         # The two routes answer in different shapes, so a key used on one is refused on the other.

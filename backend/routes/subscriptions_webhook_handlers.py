@@ -2322,6 +2322,9 @@ async def _h_charge_dispute(db, event):
     return barn_id, (kind, obj.get("id"), obj.get("status"))
 
 
+_STRIPE_UNCONFIRMED = "Stripe did not confirm a step of this resync. Check the object at Stripe and here."
+
+
 async def resync_subscription_from_stripe(db, stripe_subscription_id: str, *, started=None) -> dict:
     """Operator repair path (Directive 23, 24 Sep 2026): read the subscription
     from Stripe now and write the local row through the same code a
@@ -2333,12 +2336,12 @@ async def resync_subscription_from_stripe(db, stripe_subscription_id: str, *, st
     It only reads Stripe, with one exception the webhook has too: a plan whose
     owner deleted their account is cancelled there.
 
-    ``started`` is called once the object is read, just before the handler runs.
+    ``started`` is awaited once the object is read, just before the handler runs.
     Before it, nothing was written: HTTPException 404 when Stripe has no such
     subscription, 502 when it cannot be read. After it, some of the work may be
     done whatever is raised: 409 when the subscription cannot be tied to a barn,
     or Stripe cannot be read after an earlier cancel that was not confirmed, and
-    ``_TransientStripeError`` when a cancel made here cannot be confirmed.
+    502 when a cancel made here cannot be confirmed.
     """
     if not stripe_subscription_id:
         raise HTTPException(status_code=404, detail="Subscription not found.")
@@ -2351,11 +2354,13 @@ async def resync_subscription_from_stripe(db, stripe_subscription_id: str, *, st
     synthetic = {"type": "customer.subscription.updated", "data": {"object": obj}}
     before = await _resolve_subscription_local(db, stripe_subscription_id) or {}
     if started is not None:
-        started()
+        await started()
     try:
         barn_id, summary = await _h_subscription_updated(db, synthetic)
     except _MetadataMissing as ex:
         raise HTTPException(status_code=409, detail=f"Subscription cannot be tied to a barn: {ex.reason}")
+    except _TransientStripeError as ex:
+        raise HTTPException(status_code=502, detail=_STRIPE_UNCONFIRMED) from ex
     # #960: an ended subscription resynced (its deleted webhook lost) gets the same invoice-facts check, but
     # only a cancel this resync is first to see (or one already marked): forward-only, a row cancelled
     # locally before #960 stays legacy.
@@ -2387,11 +2392,11 @@ async def resync_from_stripe(db, kind: str, stripe_id: str, *, started=None) -> 
     payment_intent. Stripe is only read, except that a subscription can be
     cancelled there (see resync_subscription_from_stripe).
 
-    ``started`` is called just before the handler runs. Before it, nothing was
+    ``started`` is awaited just before the handler runs. Before it, nothing was
     written: HTTPException 422 for an unknown kind, 404 when Stripe has no such
     object, 409 for a payment intent that is not settled, 502 when Stripe cannot
     be read. After it, some of the work may be done whatever is raised: 409 when
-    the object cannot be tied to a barn.
+    the object cannot be tied to a barn, 502 when Stripe stops answering part way.
     """
     if kind == "subscription":
         return await resync_subscription_from_stripe(db, stripe_id, started=started)
@@ -2419,11 +2424,13 @@ async def resync_from_stripe(db, kind: str, stripe_id: str, *, started=None) -> 
             raise HTTPException(status_code=409, detail=f"Payment intent is {status or 'unsettled'}; only a succeeded or failed intent can be resynced.")
     synthetic = {"type": event_type, "data": {"object": obj}}
     if started is not None:
-        started()
+        await started()
     try:
         barn_id, summary = await _HANDLERS[event_type](db, synthetic)
     except _MetadataMissing as ex:
         raise HTTPException(status_code=409, detail=f"{kind.replace('_', ' ').capitalize()} cannot be tied to a barn: {ex.reason}")
+    except _TransientStripeError as ex:
+        raise HTTPException(status_code=502, detail=_STRIPE_UNCONFIRMED) from ex
     if kind == "invoice":
         row = await db.subscription_invoices.find_one({"stripe_invoice_id": stripe_id}, {"_id": 0}) or {}
         fields = {k: row.get(k) for k in ("status", "amount_cents", "paid_at", "period_end", "subscription_id")}

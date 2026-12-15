@@ -14,6 +14,7 @@ from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo.errors import AutoReconnect
 
 from core import admin_action_claims as claims
+from core import comped_plans
 from core import provider_payouts
 from routes import subscriptions_webhook_handlers as handlers
 from test_admin_audit_p01e2 import _super_admin
@@ -45,14 +46,17 @@ def _claim(admin):
 
 
 def _outcomes(admin):
-    """(phase, outcome) of every audit row the one action left, in order."""
-    rows = admin.db.audit_log.find({"metadata.action_id": _claim(admin)["action_id"]}).sort("_id", 1)
-    return [(row["metadata"]["phase"], row.get("outcome")) for row in rows]
+    """(phase, outcome) of every audit row the one action left, sorted by phase."""
+    rows = admin.db.audit_log.find({"metadata.action_id": _claim(admin)["action_id"]})
+    return sorted((row["metadata"]["phase"], row.get("outcome")) for row in rows)
 
 
-def _assert_held(admin, first, again):
-    """The first answer says the outcome is unknown, and the same key is refused without running anything."""
+def _assert_held(admin, first, again, reason=None):
+    """The first answer says the outcome is unknown, and why when that is known; the same key is refused without
+    running anything."""
     assert first.status_code == 503 and first.json()["detail"]["code"] == "admin_action_uncertain", first.text
+    said = first.json()["detail"]
+    assert "send a new one" in said["message"] and (reason in said["reason"] if reason else "reason" not in said), said
     assert again.status_code == 409 and again.json()["detail"]["code"] == "admin_action_unresolved", again.text
     claim = _claim(admin)
     assert claim["effect_started_at"] and claim["state"] == claims.UNCERTAIN and claim.get("result") is None
@@ -160,6 +164,33 @@ def test_a_subscription_stripe_does_not_have_frees_the_key(admin, plan, resync, 
     assert resync.send(plan.sid, key).status_code == 200 and _status(admin, plan.sid) == "active"
 
 
+@pytest.mark.parametrize("provider,code", [("apple", "store_managed"), (comped_plans.PROVIDER, "comped_plan")])
+def test_a_plan_stripe_does_not_hold_is_refused_and_frees_the_key(admin, plan, resync, provider, code):
+    admin.db.subscriptions.update_one({"stripe_subscription_id": plan.sid}, {"$set": {"billing_provider": provider}})
+    r = resync.send(plan.sid, _key("provider"))
+    _assert_freed(admin, r, 409)
+    assert (r.json()["detail"]["code"], r.json()["detail"]["action"]) == (code, "resync"), r.text
+    assert plan.stripe.retrieves == []
+
+
+def test_a_store_read_that_fails_before_the_handler_frees_the_key(admin, plan, resync, monkeypatch):
+    """Not a refusal, but nothing had been changed yet: the key must not be held for it."""
+    real, calls, key = handlers._resolve_subscription_local, [], _key("before")
+
+    async def first_fails(*args, **kwargs):
+        calls.append(True)
+        if len(calls) == 1:
+            raise AutoReconnect("synthetic: connection lost")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(handlers, "_resolve_subscription_local", first_fails)
+    with pytest.raises(AutoReconnect):
+        resync.send(plan.sid, key)
+    claim = _claim(admin)
+    assert (claim["state"], claim["unresolved"]) == (claims.OPEN, None), claim
+    assert resync.send(plan.sid, key).status_code == 200 and _status(admin, plan.sid) == "active"
+
+
 def test_a_lost_ledger_write_is_finished_from_the_saved_result(admin, plan, resync, monkeypatch):
     key = _key("ledger")
     used = _failing_once(monkeypatch, "billing_actions", "insert_one", lambda doc, *rest: True)
@@ -227,9 +258,9 @@ def test_a_cancel_the_resync_cannot_confirm_leaves_the_key_held(admin, resync, s
     key = _key("cancel")
     stripe.cancel_outcomes = ["raise"]
     first = resync.send(sid, key)
-    _assert_held(admin, first, resync.send(sid, key))
+    _assert_held(admin, first, resync.send(sid, key), "Stripe did not confirm")
     assert len(stripe.cancels) == 2  # the webhook's and the resync's one attempt; the retry made none
-    assert _outcomes(admin)[0] == ("intent", "intent") and ("outcome", "success") not in _outcomes(admin)
+    assert _outcomes(admin) == [("intent", "intent"), ("outcome", "uncertain")]
 
 
 def test_stripe_unreadable_after_an_earlier_cancel_holds_the_key(admin, resync, stripe, monkeypatch):  # noqa: F811
@@ -248,7 +279,7 @@ def test_stripe_unreadable_after_an_earlier_cancel_holds_the_key(admin, resync, 
     monkeypatch.setattr(handlers, "_retrieve_stripe_subscription", second_read_fails)
     key = _key("unreadable")
     first = resync.send(sid, key)
-    _assert_held(admin, first, resync.send(sid, key))
+    _assert_held(admin, first, resync.send(sid, key), "stripe unreadable after an unconfirmed cancel")
     assert reads == [sid, sid] and len(stripe.cancels) == 1
 
 
@@ -269,8 +300,24 @@ def test_an_invoice_that_belongs_to_no_barn_leaves_the_key_held(admin, monkeypat
         "id": iid, "customer": "cus_nobody", "status": "paid", "amount_paid": 1499, "currency": "usd"})
     key, body = _key("invoice"), {"kind": "invoice", "stripe_id": "in_g3b"}
     first = _post(admin, RESYNC, key, body)
-    _assert_held(admin, first, _post(admin, RESYNC, key, body))
+    _assert_held(admin, first, _post(admin, RESYNC, key, body), "Invoice cannot be tied to a barn")
     assert reads == ["in_g3b"]
+    [outcome] = admin.db.audit_log.find({"metadata.action_id": _claim(admin)["action_id"], "metadata.phase": "outcome"})
+    assert "Invoice cannot be tied to a barn" in outcome["metadata"]["stopped_by"]
+
+
+def test_an_invoices_resync_shows_in_its_subscriptions_activity(admin, plan, monkeypatch):
+    monkeypatch.setattr(handlers, "_retrieve_stripe_invoice", lambda iid: {
+        "id": iid, "customer": "cus_barn", "status": "paid", "amount_paid": 6999, "currency": "usd",
+        "parent": {"type": "subscription_details", "subscription_details": {"subscription": plan.sid}},
+        "status_transitions": {"paid_at": 1790000050}})
+    r = _post(admin, RESYNC, _key("activity"), {"kind": "invoice", "stripe_id": "in_g3b_paid"})
+    assert r.status_code == 200 and r.json()["action"]["subscription_id"] == plan.sid, r.text
+    ref = f"as_{admin.db.subscriptions.find_one({'stripe_subscription_id': plan.sid})['_id']}"
+    shown = admin.client.get(f"/api/admin/portal/subscriptions/{ref}", headers=admin.headers)
+    assert shown.status_code == 200 and plan.sid not in shown.text, shown.text[:300]
+    assert [(a["action"], a["resource_type"]) for a in shown.json()["recent_activity"]] == [
+        ("admin.billing.resync", "invoice")]
 
 
 # ---------------------------------------------------------------------------
@@ -282,12 +329,14 @@ def payee(admin, monkeypatch):
     uid = f"g3b-{uuid.uuid4().hex[:12]}"
     admin.db.users.insert_one({"id": uid, "email": f"{uid}@example.com", "role": "farrier", "full_name": "G3b Payee",
                                "account_status": "active", "stripe_connect_account_id": acct})
-    state = SimpleNamespace(acct=acct, uid=uid, lists=[], fails=None, body={"account_id": acct}, listing=[
+    state = SimpleNamespace(acct=acct, uid=uid, lists=[], fails=None, during=None, body={"account_id": acct}, listing=[
         {"id": f"po_{n}_{acct[-6:]}", "object": "payout", "amount": 100 * n, "currency": "usd", "status": "paid",
          "arrival_date": 1790640000, "created": 1790553600, "automatic": True} for n in (1, 2)])
 
     def list_payouts(params=None, options=None):
         state.lists.append(options)
+        if state.during:
+            state.during()
         if state.fails:
             raise state.fails
         return {"data": [dict(p) for p in state.listing]}
@@ -353,6 +402,46 @@ def test_a_backfill_that_stops_part_way_leaves_the_key_held(admin, payee, monkey
     assert len(payee.lists) == 1 and _recorded(admin, payee) == 1
     fresh = _post(admin, BACKFILL, _key("fresh"), payee.body)  # the operator looked, and runs it again
     assert fresh.status_code == 200 and fresh.json()["count"] >= 1 and _recorded(admin, payee) == 2, fresh.text
+
+
+def _take_over(admin):
+    """Another attempt holds the claim now, as after this one's lease ran out."""
+    assert admin.db[claims.COLLECTION].update_one({}, {"$set": {"lease": "another-attempt"}}).matched_count == 1
+
+
+def test_a_backfill_overtaken_while_stripe_answered_records_nothing(admin, payee):
+    payee.during = lambda: _take_over(admin)
+    r = _post(admin, BACKFILL, _key("overtaken"), payee.body)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "admin_action_in_progress", r.text
+    assert len(payee.lists) == 1 and _recorded(admin, payee) == 0
+    assert (_claim(admin)["lease"], _claim(admin).get("result")) == ("another-attempt", None)
+
+
+def test_the_lease_is_renewed_when_the_work_begins(admin, payee, monkeypatch):
+    real, seen = provider_payouts.record_payout_event, []
+
+    async def looks(*args, **kwargs):
+        seen.append(_claim(admin)["lease_until"])
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(provider_payouts, "record_payout_event", looks)
+    payee.during = lambda: admin.db[claims.COLLECTION].update_one({}, {"$set": {"lease_until": "2026-01-01T00:00:00"}})
+    assert _post(admin, BACKFILL, _key("renewed"), payee.body).status_code == 200
+    assert seen and seen[0] > claims._iso(claims._now()), seen
+
+
+def test_a_result_is_not_saved_over_another_attempts_lease(admin, payee, monkeypatch):
+    real = provider_payouts.record_payout_event
+
+    async def overtaken(*args, **kwargs):
+        _take_over(admin)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(provider_payouts, "record_payout_event", overtaken)
+    r = _post(admin, BACKFILL, _key("lease"), payee.body)
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "admin_action_uncertain", r.text
+    claim = _claim(admin)
+    assert (claim["lease"], claim.get("result"), bool(claim["effect_started_at"])) == ("another-attempt", None, True)
 
 
 def test_a_backfill_whose_completion_was_lost_is_answered_from_its_saved_result(admin, payee, monkeypatch):

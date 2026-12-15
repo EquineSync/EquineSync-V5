@@ -82,12 +82,14 @@ Confirmed completion (G2)
 
 Re-derivations (R-487-D06)
     An action with no single-record proof (a re-read from Stripe, say) passes
-    ``landed=None``. Its effect calls ``attempt.begin()`` once it can change
+    ``landed=None``. Its effect awaits ``attempt.begin()`` just before it can change
     something, and returns its result, a mapping, which is saved on the claim under
     the holder's lease. Every answer, the first one included, is built from that
-    saved result. A refusal before ``begin`` applied nothing and frees the key. From
-    ``begin`` until the result is saved, any failure (a refusal, a result whose save
-    is not confirmed) leaves the action held: 503 ``admin_action_uncertain``, then
+    saved result. ``begin`` renews the lease, so a holder that was taken over while
+    it read stops there. Anything raised before or by ``begin`` applied nothing and
+    frees the key. From then until the result is saved, any failure (a refusal, a
+    result whose save is not confirmed) leaves the action held: 503
+    ``admin_action_uncertain`` with the refusal's own words as ``reason``, then
     409 ``admin_action_unresolved`` under the same key, never run again
     automatically; the operator checks the current state and sends a new key to run
     it again. Once the result is saved, the same key completes the action from it.
@@ -110,9 +112,9 @@ Stored data (N-487-D01)
     role, the plan (timestamps, ids, before evidence, and the reason strings a
     financial ledger row records, which the intent audit row already carries)
     and sanitized evidence for a replay. A re-derivation's claim also keeps its
-    result (statuses, amounts and dates). It never keeps a note body, a review
-    note or changed contact values: an effect takes those from its own request,
-    whose fingerprint the claim pins. No retention rule yet.
+    result (record ids, statuses, amounts and dates). It never keeps a note body, a
+    review note or changed contact values: an effect takes those from its own
+    request, whose fingerprint the claim pins. No retention rule yet.
 """
 from __future__ import annotations
 
@@ -474,6 +476,7 @@ class Attempt:
         self.evidence: Dict[str, Any] = dict(claim.get("evidence") or {})
         self.result: Optional[Dict[str, Any]] = claim.get("result")  # a re-derivation's saved result
         self.begun = False
+        self._renew: Optional[Callable[[], Awaitable[bool]]] = None
         # An alias names the action by its receipt id and already stamps
         # _editor_command_proofs[<receipt id>] in the same update, so the
         # canonical proof uses that key: one record, one proof (R-420-03).
@@ -503,9 +506,12 @@ class Attempt:
         and nothing later landed on the record in this group."""
         return {self.proof_path: {"$exists": False}, self.order_path: {"$not": {"$gte": self.order}}}
 
-    def begin(self) -> None:
-        """A re-derivation calls this just before the first step that can change anything:
-        a refusal raised after it no longer means that nothing was applied."""
+    async def begin(self) -> None:
+        """A re-derivation awaits this just before the first step that can change anything:
+        a failure after it no longer means that nothing was applied. It renews the lease, and
+        refuses when another attempt has taken the claim."""
+        if self._renew is not None and not await self._renew():
+            raise _in_progress({"action_id": self.action_id}, self.key)
         self.begun = True
 
     def entry_id(self, prefix: str) -> str:
@@ -618,6 +624,14 @@ def _uncertain(claim, key):
                                       "This action may have been applied; its confirmation was lost. Repeat it with the "
                                       "same Idempotency-Key to confirm it. It will not be applied twice.",
                                       claim, key, audit_outcome="uncertain"))
+
+
+def _stopped_rederivation(claim, key, reason):
+    return HTTPException(503, _detail("admin_action_uncertain",
+                                      "This action started and did not finish, so some of it may have been applied. It "
+                                      "is not run again under this Idempotency-Key. Check the current state; to run it "
+                                      "again, send a new one.",
+                                      claim, key, audit_outcome="uncertain", **({"reason": reason} if reason else {})))
 
 
 def _unconfirmed(claim, key, *, outcome, recorded):
@@ -918,6 +932,9 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
     intent = {**(attempt.plan.get("intent") or {}), "claim_id": claim_id, "idempotency_key_supplied": supplied,
               "attempt": int(claim.get("attempts") or 1)}
     overtaken = False
+    stopped_by: Optional[str] = None
+    if landed is None:
+        attempt._renew = lambda: _cas(store, claim, {"lease_until": _iso(_now() + timedelta(seconds=LEASE_SECONDS))})
     try:
         async with audit.required_action(action=action, user=user, request=request, resource_type=resource_type,
                                          resource_id=resource_id, metadata=intent,
@@ -930,13 +947,17 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
             act.effect_started()
             try:
                 applied = await effect(attempt)
-            except HTTPException:
+            except Exception as stopped:
                 # A refusal raised by the write itself (a provider read refused, an
-                # acknowledged compare-and-set that matched nothing) applied nothing,
-                # unless a re-derivation had already begun.
+                # acknowledged compare-and-set that matched nothing) applied nothing. So
+                # did anything that stopped a re-derivation before it began; after that,
+                # nothing is known to be absent.
                 if attempt.begun:
                     logger.exception("admin action stopped after it began claim=%s", claim_id)
-                else:
+                    if isinstance(stopped, HTTPException) and isinstance(stopped.detail, str):
+                        stopped_by = stopped.detail
+                        act.note(stopped_by=stopped_by)
+                elif landed is None or isinstance(stopped, HTTPException):
                     act.no_effect()
                 raise
             if applied is False:
@@ -985,6 +1006,8 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
             await _release(store, claim, UNCERTAIN if prior_started else OPEN, attempt, no_effect=not prior_started)
             raise
         await _release(store, claim, UNCERTAIN, attempt)
+        if landed is None and attempt.result is None:
+            raise _stopped_rederivation(claim, key, stopped_by) from exc
         raise _uncertain(claim, key) from exc
     if not await _finish(store, claim, attempt, outcome=act.outcome, recorded=act.outcome_recorded):
         raise _unconfirmed(claim, key, outcome=act.outcome, recorded=act.outcome_recorded)
