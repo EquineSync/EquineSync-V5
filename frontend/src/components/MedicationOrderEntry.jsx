@@ -27,9 +27,10 @@ const OTHER_BARN = "medication_request_other_barn";
 const STOP_WARNING = "This save may already have been made. If you stop waiting, nothing more is sent for it.";
 const STOPPED = "Stopped waiting for that save. It may already have been made: check the medication list before entering it again.";
 const CANT_STOP = "This save couldn't be given up on just now. Try again.";
-const MOVED = "This save had already made an order before the horse moved barns.";
-const SECOND_THERE = "Its new barn already has the copy the move carried, so saving it again makes a second order there.";
-const USED_COPY = "The order the move carried to its new barn is in the medication list. Nothing new was saved.";
+// The barn the horse is in now may be the one the order was made in, if it has come back since.
+const MOVED = "This save had already made an order before the horse moved.";
+const SECOND_THERE = "The barn it is in now already has the copy the move carried, so saving it again makes a second order there.";
+const USED_COPY = "The copy the move carried is in the medication list. Nothing new was saved.";
 // A save sent again returns the order it made, which a list loaded since may already hold: it is listed once.
 export const withOrder = (list, order) => [order, ...(list || []).filter((o) => !order?.id || o?.id !== order.id)];
 const newRequestId = () => globalThis.crypto?.randomUUID?.() || `order-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -58,10 +59,15 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
       setName(kept.name || ""); setDosage(kept.dosage || ""); setFrequency(kept.frequency || ""); setRoute(kept.route || "");
       setTimes(Array.isArray(kept.times) ? kept.times : []);
       setSubmission(value?.submission || null);
+      setMoved(null);   // another copy of the draft: its own save, sent again before anything is offered for it
+      setStopping(false);
       setTouched(true);
     },
     onSubmit: () => send(),
-    onDiscard: () => { setName(""); setDosage(""); setFrequency(""); setRoute(""); setTimes([]); setSubmission(null); } });
+    onDiscard: () => {
+      setName(""); setDosage(""); setFrequency(""); setRoute(""); setTimes([]); setSubmission(null); setMoved(null);
+      setStopping(false);
+    } });
   const matcher = amountMatcher(answer.dosage_pattern);
   const problem = !name.trim() ? "Enter the medicine."
     : !matcher.test(dosage) ? "Enter the dose as a number with a unit (for example 1 g)."
@@ -112,7 +118,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
         return true;   // nothing is left to save: the leave dialog may go on
       }
       if (pending && status === 409 && detail?.code === OTHER_BARN) {   // the person chooses what becomes of it
-        setMoved({ copy: detail.moved_copy === true });
+        setMoved({ copy: detail.moved_copy !== false });   // unsaid (a backend before moved_copy): a move carries one
         return false;
       }
       const said = typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : null;
@@ -133,15 +139,19 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
     if (gate.current) return;
     gate.current = true;
     setBusy(true);
+    let cleared = false;
     try {
-      await recovery.complete();
+      cleared = (await recovery.complete()) === true;   // useProtectedDraft answers false when its cleanup failed
     } catch {
-      setStopping(false);
-      setRefused(CANT_STOP);
-      return;
+      cleared = false;
     } finally {
       gate.current = false;
       setBusy(false);
+    }
+    if (!cleared) {
+      setStopping(false);
+      setRefused(CANT_STOP);
+      return;
     }
     setSubmission(null);
     setMoved(null);
@@ -188,12 +198,12 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
           {moved.copy && <p className="text-[12px] text-equine-ink">{SECOND_THERE}</p>}
           <div className="flex flex-wrap gap-2">
             {moved.copy && (
-              <button type="button" className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy}
-                onClick={() => settleWith(USED_COPY)}>Use the copy in its new barn</button>
+              <button type="button" className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy || !recovery.ready}
+                onClick={() => settleWith(USED_COPY)}>Use the copy in its current barn</button>
             )}
             <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11"
               disabled={busy || (operations && !recovery.ready)} onClick={() => send({ renew: true })}>
-              {moved.copy ? "Save it again in its new barn" : "Save it in its new barn"}
+              {moved.copy ? "Save it again in its current barn" : "Save it in its current barn"}
             </button>
           </div>
         </div>
@@ -202,14 +212,14 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
         <div className="space-y-1.5">
           <p className="text-[12px] text-equine-ink">{STOP_WARNING}</p>
           <div className="flex gap-2">
-            <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy}
+            <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy || !recovery.ready}
               onClick={() => settleWith(STOPPED)}>Stop waiting</button>
             <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy}
               onClick={() => setStopping(false)}>Keep waiting</button>
           </div>
         </div>
       ) : (
-        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy}
+        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy || !recovery.ready}
           onClick={() => setStopping(true)}>Stop waiting for this save</button>
       ))}
       <div className="flex gap-2">

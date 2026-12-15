@@ -20,6 +20,7 @@ ignored, as it was before.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -82,7 +83,7 @@ REQUEST_OTHER_BARN_CODE = "medication_request_other_barn"
 REQUEST_OTHER_BARN = "This request already made a medication order before the horse moved barns"
 # The user's answers of 15 Dec (#1700): each request keeps a record of the order it made, which the old barn's delete
 # of what it kept (core/horse_moves.delete_retained) leaves in place, so a retry is never saved a second time. It keeps
-# who, which request, which order and where, and the order's fingerprint: nothing the order says.
+# who, which request, which order and where, and a keyed fingerprint of the order: nothing the order says.
 REQUEST_RECORDS = "medication_order_requests"
 # What makes two saves the same order, fixed so a retry that spans a deploy adding an order field is still the same
 # save. Read from the stored order itself: the order is its own proof, and no fingerprint is stored on it.
@@ -288,8 +289,9 @@ async def _keep_request_record(db, order: Dict[str, Any]) -> None:
         return
     await db[REQUEST_RECORDS].update_one({"_id": _record_id(actor_id, request_id)}, {"$setOnInsert": {
         "created_by_user_id": actor_id, "request_id": request_id, "order_id": order.get("id"),
-        "horse_id": order.get("horse_id"), "barn_id": order.get("barn_id"), "fingerprint": _fingerprint(order),
-        "fingerprint_version": FINGERPRINT_VERSION, "created_at": datetime.now(timezone.utc).isoformat()}}, upsert=True)
+        "horse_id": order.get("horse_id"), "barn_id": order.get("barn_id"), "fingerprint": _record_fingerprint(order),
+        "fingerprint_version": _record_fingerprint_version(), "created_at": datetime.now(timezone.utc).isoformat()}},
+        upsert=True)
 
 
 async def keep_request_records(db, horse_id: str, barn_id: str) -> None:
@@ -311,6 +313,21 @@ async def _moved(db, horse_id: str, barn_id: str, origin: Optional[str]) -> HTTP
                                "moved_copy": copy is not None})
 
 
+def _record_key() -> bytes:
+    from core import config   # a server secret, so a record's fingerprint can't be checked by hashing a guessed order
+    return ("medication-order-request-record:" + str(config.JWT_SECRET)).encode("utf-8")
+
+
+def _record_fingerprint(order: Dict[str, Any]) -> str:
+    """The fingerprint a request's record keeps: the order's fingerprint, keyed. The record outlives the order."""
+    return hmac.new(_record_key(), _fingerprint(order).encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _record_fingerprint_version() -> str:
+    """The fingerprint's version and which key made it, so a record kept under another key is matched on its horse."""
+    return f"{FINGERPRINT_VERSION}:hmac:{hashlib.sha256(_record_key()).hexdigest()[:12]}"
+
+
 def _fingerprint(order: Dict[str, Any]) -> str:
     """An order as stored (the horse and the order's fields, the dose and route trimmed), so a retry of the same words is
     the same order and anything else is another. Computed alike from a new save and from the order a request made."""
@@ -328,8 +345,8 @@ async def _existing_for_request(db, actor_id: str, request_id: str, order: Dict[
         record = await db[REQUEST_RECORDS].find_one({"_id": _record_id(actor_id, request_id)}, {"_id": 0})
         if record is None:
             return None
-        same_words = record.get("fingerprint_version") != FINGERPRINT_VERSION or \
-            record.get("fingerprint") == _fingerprint(order)   # a record from another version is matched on its horse
+        same_words = record.get("fingerprint_version") != _record_fingerprint_version() or \
+            record.get("fingerprint") == _record_fingerprint(order)   # another version or key: matched on its horse
         if record.get("horse_id") != order["horse_id"] or not same_words:
             raise HTTPException(409, {"code": REQUEST_REUSED_CODE, "message": REQUEST_REUSED})
         raise await _moved(db, order["horse_id"], barn_id, record.get("order_id"))
