@@ -18,6 +18,7 @@ Anything else after the claim leaves it pending, as the write may have happened.
 decides: if it is still the version the write was made from, nothing was written, so the request takes the claim
 over and runs, held to that version with the switch on or off; otherwise, or if the entry moves on before that write,
 it is answered 409 ``record_request_unconfirmed`` with the entry as it is now, since the change may have been saved.
+A refusal before that write, with the entry still unchanged, is answered as that refusal, and the claim stays.
 
 An answer already given stays: with the switch off, a request whose id has a completed receipt for the same request
 is still answered from it, and one still pending is settled as above (it may have been saved, so it is not simply run
@@ -161,6 +162,8 @@ async def _settle_pending(db, key, prior, action, record_id, request, write, cur
         if not (refused_first or isinstance(error, FieldConflict)):
             raise
         entry = await current()
+        if refused_first and record_version(entry) == prior.get("if_match"):
+            raise error  # refused with its entry unchanged: nothing was written, and the refusal says why
         shown = {**entry, "record_version": record_version(entry)}
         raise HTTPException(409, {**UNCONFIRMED, "current": shown}) from error
 

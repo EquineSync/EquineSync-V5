@@ -250,6 +250,7 @@ export default function HealthCareLogs() {
         load({ quiet: true }); // still held, unless the entry now shows it changed
         return;
       }
+      const wasHeld = heldRef.current[record.id]?.requestId === attempt.requestId;
       answered(record.id, attempt);
       if (attempt.requestId && status === 409 && code === "record_request_unconfirmed") {
         // It may have been saved: the entry as it is now is shown, and it is not called someone else's change.
@@ -258,10 +259,12 @@ export default function HealthCareLogs() {
         return;
       }
       if (attempt.requestId && status === 404) {
-        // The entry is gone or no longer shown (archived, perhaps by this very write): say so and show the list now.
-        toast.error(attempt.method === "delete"
+        // The entry is gone or no longer shown: say so and show the list now. Only a held archive, whose first answer
+        // was lost, may be what archived it.
+        const gone = wasHeld
           ? "This entry is no longer in the list. It may have been archived by this change."
-          : refusalText(err, attempt.fallback));
+          : "This entry is no longer in the list.";
+        toast.error(attempt.method === "delete" ? gone : refusalText(err, attempt.fallback));
         load({ quiet: true });
         return;
       }
