@@ -154,7 +154,7 @@ def sentry(monkeypatch):
 HEADERS = {"Referer": f"https://app.example/horses?q={MARK}", "X-Note-Title": MARK, "Cookie": f"a={MARK}",
            "X-Request-ID": "req-synthetic-1", "sentry-trace": f"{'a' * 32}-{'b' * 16}-1",
            "baggage": f"sentry-trace_id={'a' * 32},sentry-sampled=true,sentry-transaction={MARK},sentry-release={MARK},"
-                      f"sentry-sample_rate={MARK},sentry-new={MARK}"}
+                      f"sentry-sample_rate={MARK},sentry-public_key={MARK},sentry-new={MARK}"}
 
 
 def _note(sentry):
@@ -193,7 +193,8 @@ def test_an_error_still_says_what_failed_and_where(sentry):
 
 
 def test_a_caller_cannot_write_into_the_envelope_header(sentry):
-    """The SDK copies a caller's ``baggage`` into the header after the hooks have run. The trace itself still joins."""
+    """The SDK copies a caller's ``baggage`` into the header after the hooks have run. The trace itself still joins.
+    It writes its own sample rate over a caller's, so ``public_key`` is the kept field that shows a value is checked."""
     _note(sentry)
     heads = [head for text in sentry.sent if (head := json.loads(text.split("\n", 1)[0]).get("trace"))]
     assert len(heads) == len(sentry.of("event")) + len(sentry.of("transaction")) == 4
