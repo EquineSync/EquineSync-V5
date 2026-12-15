@@ -479,7 +479,7 @@ test("a save that can't be given up on just now stays, and says so", async () =>
   await click("Stop waiting for this save");
   await click("Stop waiting");
   expect(screen.getByTestId("med-order-form")).toBeInTheDocument();
-  expect(screen.getByRole("alert")).toHaveTextContent("Stopping didn't go through, so this save is still kept. Try Stop waiting again in a moment.");
+  expect(screen.getByRole("alert")).toHaveTextContent("Stopping didn't go through. Don't save this order again; try Stop waiting again in a moment.");
   expect(screen.getByLabelText("Medicine")).toBeDisabled();
 });
 
@@ -657,5 +657,34 @@ test("another copy of the draft chosen clears a refusal and a question about sto
   expect(screen.queryByText(STOP_WARNING)).toBeNull();
   expect(screen.queryByText("Horse not found")).toBeNull();
   expect(screen.getByRole("alert")).toHaveTextContent("wasn't confirmed");
+});
+
+// The independent review of ae8bf6f8: every answer to a save is that save's, not another copy's chosen meanwhile.
+test.each([
+  ["it was made", (land) => land.resolve({ data: { id: "m-1", name: "Bute" } })],
+  ["it was refused outright", (land) => land.reject({ response: { status: 403, data: { detail: "Facility unavailable" } } })],
+  ["it had already made an order", (land) => land.reject(coded("medication_request_reused"))],
+])("a save's answer that lands after another copy of the draft was chosen (%s) leaves that copy waiting", async (_, settle) => {
+  answer(OPS);
+  ids(RID);
+  let land = {};
+  api.post.mockImplementation(() => new Promise((resolve, reject) => { land = { resolve, reject }; }));
+  const onCreated = mount();
+  await openForm();
+  fill();
+  await press();
+  const { onRestore } = useProtectedDraft.mock.calls[useProtectedDraft.mock.calls.length - 1][0];
+  await act(async () => { onRestore({ form: { name: "Bute", dosage: "1 g", frequency: "daily", route: "", times: [] },
+    submission: { ...PENDING, request_id: "other-device-0002" } }); });
+  await act(async () => { settle(land); });
+  expect(screen.getByTestId("med-order-form")).toBeInTheDocument();
+  expect(screen.getByLabelText("Medicine")).toBeDisabled();   // the copy chosen is still waiting
+  expect(screen.getByRole("alert")).toHaveTextContent("wasn't confirmed");
+  expect(draft.complete).not.toHaveBeenCalled();
+  expect(onCreated).not.toHaveBeenCalled();
+  api.post.mockReset();
+  api.post.mockResolvedValueOnce({ data: { id: "m-2", name: "Bute" } });
+  await press();
+  expect(api.post.mock.calls[0][1].request_id).toBe("other-device-0002");   // its own save, under its own request
 });
 
