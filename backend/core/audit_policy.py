@@ -9,7 +9,8 @@ behaviours and requires every classification to be explicit:
   FAIL_CLOSED_READ: the portal reads that return per-customer rows or the
   audit trail, the admin editor sources, billing and retention reads, and the
   admin editor-command receipts. The G1e ruling (14 Dec 2026) adds six admin
-  billing reads main added after that table. ``core/audit_route.AuditedRoute``
+  billing reads main added after that table, and the G1f ruling (15 Dec 2026)
+  the barn list by name. ``core/audit_route.AuditedRoute``
   writes their acknowledged access row (``GENERIC_ACCESS_ROWS`` below).
 * **FAIL_CLOSED_ACTIONS** — explicitly identified money, messaging and
   critical actions: an intent row must be acknowledged before the action
@@ -126,7 +127,13 @@ _G1E_FAIL_CLOSED_READS = frozenset({
     ("GET", "/api/admin/billing/free-periods"),
     ("GET", "/api/admin/billing/free-periods/{subscription_id}"),
 })
-GENERIC_ACCESS_ROWS = _D08A_FAIL_CLOSED_READS | _G1E_FAIL_CLOSED_READS
+# G1f (approved 15 Dec 2026): the barn list by name returns the ids and names of customers' barns, so
+# it is a fail-closed read as the portal's facilities list is. It names no record; its handler writes a
+# second, fail-open row with the number returned, as that list's does.
+_G1F_FAIL_CLOSED_READS = frozenset({
+    ("GET", "/api/admin/barns"),
+})
+GENERIC_ACCESS_ROWS = _D08A_FAIL_CLOSED_READS | _G1E_FAIL_CLOSED_READS | _G1F_FAIL_CLOSED_READS
 
 # D-08a routine reads: static or default configuration with no customer record.
 # AuditedRoute writes the same access row for them fail-open (G1c): a lost row is
