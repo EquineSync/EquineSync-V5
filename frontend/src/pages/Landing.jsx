@@ -268,7 +268,7 @@ export function SiteFooter() {
   return (
     <footer className="bg-equine-lavender text-equine-charcoal py-12 px-6 md:px-12" data-testid="site-footer">
       <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-8 items-end">
-        <Logo variant="stacked" size={110} wordmarkSize={28} taglineSize={15} linkTo={null} />
+        <Logo variant="stacked" size={110} wordmarkSize={28} taglineSize={16} linkTo={null} />
         <nav className="flex flex-wrap gap-x-6 gap-y-3 md:justify-end text-[15px]" aria-label="Footer">
           {SITE_NAV.map((item) => (
             <Link key={item.to} to={item.to} className="hover:underline underline-offset-4">{item.label}</Link>

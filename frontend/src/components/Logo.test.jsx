@@ -2,10 +2,13 @@ import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { Logo } from "./Logo";
+import { SiteFooter } from "../pages/Landing";
 import horseFrost from "../assets/brand/icon_horse_frost.png";
 import horseDark from "../assets/brand/icon_horse_dark.png";
 import horseFrostSquare from "../assets/brand/icon_horse_frost_square.png";
 import horseDarkSquare from "../assets/brand/icon_horse_dark_square.png";
+
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 
 const Location = () => <output data-testid="location">{useLocation().pathname}</output>;
 const show = (props = {}, ancestorTransform = "none") => render(
@@ -116,4 +119,13 @@ test("horizontal tagline keeps its one-colour upright treatment", () => {
   for (const line of tagline.querySelectorAll(".es-tagline-line")) {
     expect(line).not.toHaveAttribute("style");
   }
+});
+
+test("the site footer's In Sync. is large text, so its Sync colour clears 3:1 on lavender", () => {
+  render(<MemoryRouter><SiteFooter /></MemoryRouter>);
+  const size = parseFloat(screen.getByTestId("logo").style.getPropertyValue("--es-tagline-size")) * 16;
+  expect(size).toBe(16);
+  // index.css draws the stacked tagline at 1.2x; bold text is "large" from 14pt (18.67px).
+  expect(size * 1.2).toBeGreaterThanOrEqual((14 * 4) / 3);
+  expect(screen.getByText("In Sync.")).toHaveStyle({ color: "#6E5A99" });
 });
