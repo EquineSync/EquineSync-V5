@@ -160,3 +160,114 @@ test("a late acknowledgement after selecting another horse cannot refresh or con
   expect(screen.queryByDisplayValue(requested)).toBeNull();
   expect(api.get.mock.calls.map(([url]) => url)).toEqual([path, "/horses/rowan/temporary-requests"]);
 });
+
+describe("owner care-change requests", () => {
+  const changeText = "Use the synthetic turnout schedule.";
+  const pending = { ...receipt, kind: "care_change", requested: changeText };
+  const reviewMessage = "Care-change request recorded. It awaits review. Submitting this request did not change care instructions, tasks or medication.";
+
+  async function careForm(mode = "staff_review") {
+    const region = await form();
+    change(region, "Request type", "care_change");
+    change(region, "Requested care change", changeText);
+    change(region, "Start date", dates.start_date);
+    change(region, "End date", dates.end_date);
+    change(region, "Afterward", mode);
+    return region;
+  }
+
+  test.each(["staff_review", "arrangement"])("one pending care change with %s is confirmed by exact ID", async mode => {
+    let acknowledge;
+    api.post.mockImplementation(() => new Promise(resolve => { acknowledge = resolve; }));
+    api.get.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response([{ ...pending, id: "other" }]))
+      .mockResolvedValueOnce(response([pending]));
+    mount();
+    const region = await careForm(mode);
+    if (mode === "arrangement") {
+      change(region, "Arrangement afterward", "Review at the next visit.");
+      change(region, "Instructions (optional)", " Ask the owner first. ");
+    }
+    submit(region);
+    submit(region);
+    expect(api.post.mock.calls).toEqual([[path, {
+      kind: "care_change", requested: changeText, ...dates,
+      ...(mode === "arrangement" ? { instructions: "Ask the owner first." } : {}),
+      afterward: mode === "arrangement" ? { mode, arrangement: "Review at the next visit." } : { mode },
+    }, expect.objectContaining({ _expectedUser: "o1", _expectedBarn: "b1", _retried: true })]]);
+    await act(async () => acknowledge({ status: 201, data: pending }));
+    expect(screen.queryByText(reviewMessage)).toBeNull();
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh request history" }));
+    expect(await screen.findByText(reviewMessage)).toBeInTheDocument();
+    expect(api.get.mock.calls.map(([url]) => url)).toEqual([path, path, path]);
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test("a request decided before readback is confirmed without claiming it still awaits review", async () => {
+    api.post.mockResolvedValue({ status: 201, data: pending });
+    api.get.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response([{ ...pending, status: "declined" }]));
+    mount();
+    submit(await careForm());
+    await screen.findByText("Request confirmed in history.");
+    expect(screen.getByText("Declined")).toBeInTheDocument();
+    expect(screen.queryByText(reviewMessage)).toBeNull();
+  });
+
+  test("care change requires a description, ordered dates and the chosen afterward arrangement", async () => {
+    mount();
+    const region = await careForm("arrangement");
+    change(region, "Arrangement afterward", "Return to review.");
+    change(region, "Requested care change", "   ");
+    submit(region);
+    change(region, "Requested care change", changeText);
+    change(region, "End date", "2026-12-19");
+    submit(region);
+    change(region, "End date", dates.end_date);
+    change(region, "Arrangement afterward", "   ");
+    submit(region);
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test("lost acknowledgement permits only a history read even with matching care text", async () => {
+    api.post.mockRejectedValue(new Error("Connection lost"));
+    api.get.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response([pending]));
+    mount();
+    submit(await careForm());
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh request history" }));
+    await screen.findByText(/could not confirm whether/i);
+    expect(screen.queryByText(reviewMessage)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Submit request" })).toBeNull();
+    expect(api.get.mock.calls.map(([url]) => url)).toEqual([path, path]);
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["issuer", "barn"])("a stale %s cannot submit a care change", async dimension => {
+    mount();
+    const region = await careForm();
+    if (dimension === "issuer") sessionIdentity.set({ ...mockUser, id: "o2" });
+    else activeBarn.set("b2");
+    submit(region);
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test("a late care acknowledgement cannot confirm or refresh after a horse switch", async () => {
+    let finish;
+    api.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    mount();
+    submit(await careForm());
+    selectHorse("rowan");
+    await screen.findByText("No temporary requests for this horse.");
+    await act(async () => finish({ status: 201, data: pending }));
+    expect(screen.queryByText(reviewMessage)).toBeNull();
+    expect(api.get.mock.calls.map(([url]) => url)).toEqual([path, "/horses/rowan/temporary-requests"]);
+  });
+
+  test("a refused care request clears the draft and keeps server details private", async () => {
+    api.post.mockRejectedValue({ response: { status: 403, data: { detail: "Synthetic private detail" } } });
+    mount();
+    submit(await careForm());
+    await screen.findByText("Request submission is unavailable.");
+    expect(screen.queryByDisplayValue(changeText)).toBeNull();
+    expect(screen.queryByText("Synthetic private detail")).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+});
