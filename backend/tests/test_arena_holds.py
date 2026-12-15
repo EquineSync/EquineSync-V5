@@ -181,8 +181,10 @@ def test_saved_decision_and_one_explicit_notice_retry(client, seeded, monkeypatc
     assert client.get(receipt, headers=admin).status_code == 404
     monkeypatch.setenv("FACILITY_FEATURES", "arena_notices")
     seeded.users.update_one({"id": "ah_owner"}, {"$set": {"account_status": "suspended"}})
+    assert client.get(receipt, headers=admin).json()["retry_available"] is False
     assert client.post(receipt + "/retry", headers=admin).status_code == 403
     seeded.users.update_one({"id": "ah_owner"}, {"$set": {"account_status": "active"}})
+    assert client.get(receipt, headers=admin).json()["retry_available"] is True
     monkeypatch.setattr(in_app_notices, "insert_one", original_write)
     assert client.post(receipt + "/retry", headers=admin).json()["notice_status"] == "delivered"
     assert client.post(receipt + "/retry", headers=admin).status_code == 409

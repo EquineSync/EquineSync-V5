@@ -113,8 +113,13 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
             observed = await observed_delivery(db, row, row["status"])
             if observed == "delivered":
                 state = observed
-        return {"id": row["id"], "status": row["status"], "notice_status": state,
-                "retry_available": state == "failed" and evidence.get("retried") is False}
+        # Offered only when the retry would be accepted now: its own checks stay, and the unused retry is kept for a
+        # requester who becomes eligible again.
+        retry = state == "failed" and evidence.get("retried") is False
+        if retry:
+            from core.arena_request_notices import eligible_requester
+            retry = bool(await eligible_requester(db, row))
+        return {"id": row["id"], "status": row["status"], "notice_status": state, "retry_available": retry}
 
     @router.post(notice_path + "/retry")
     async def retry_notice(adapter: str, action: str, operation_id: str, user=Depends(get_current_user)):
