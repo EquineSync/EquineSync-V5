@@ -604,7 +604,7 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
 }
 
 // One line per case for a list: kind, status in words, what it waits on, who acts next.
-export function CaseHeadline({ row, viewpoint, subject, invoiceStatus, noVisits }) {
+export function CaseHeadline({ row, viewpoint, subject, invoiceStatus, reworkStuck }) {
   const [tone, words] = statusOf(row);
   const stage = stageOf(row);
   return (
@@ -615,7 +615,7 @@ export function CaseHeadline({ row, viewpoint, subject, invoiceStatus, noVisits 
         <StatusPill tone={tone}>{words}</StatusPill>
       </div>
       <div className="text-[12.5px] text-equine-inkMuted mt-0.5" data-testid={`dispute-next-${row.id}`}>
-        {stage ? `${stage}. ` : ""}{nextWords(row, viewpoint, invoiceStatus, noVisits)}
+        {stage ? `${stage}. ` : ""}{nextWords(row, viewpoint, invoiceStatus, reworkStuck)}
       </div>
       <div className="text-[12px] text-equine-inkMuted">
         Opened {when(row.created_at)}{Number(row.disputed_amount) > 0 ? ` · ${dollars(row.disputed_amount)} disputed` : ""}{row.closed_at ? ` · closed ${when(row.closed_at)}` : ""}

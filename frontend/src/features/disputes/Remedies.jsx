@@ -140,7 +140,7 @@ export function ClientRemedies({ row, invoiceStatus, ...steps }) {
 
 // The provider's own visits (GET /service-provider/visits), which a rework is recorded with. They have their own switch
 // and need the plan's visit capability (routes/provider_visits), so a refusal means a rework could be accepted here and
-// never recorded: it is offered only once this read has answered (ready). The page's operating-center read already
+// never recorded: it is offered only once a read has answered (ready). The page's operating-center read already
 // says whether the plan has visits (access.capability), and without it the list is not asked for: each refusal writes a
 // denied audit row. Where the center could not say, the server is asked. `caseId` is the open case that needs the list
 // (null: none), and each one opened reads it again. Held by the list of cases (ProviderDisputes), so a case's headline
@@ -182,6 +182,13 @@ const visitsFor = (row, remedy, items) => {
   return items.filter((visit) => (visit.horse_ids || []).includes(row.horse_id) && visit.status !== "cancelled"
     && Date.parse(visit.created_at) >= Date.parse(remedy.decided_at) && !used.includes(visit.id));
 };
+// A visit is planned only for a horse shared with the provider now (core provider_visits.plan).
+const sharedNow = (row, visits) => !visits.horseIds || visits.horseIds.includes(row.horse_id);
+// Whether none of a case's accepted reworks can be recorded here now: the visit list is refused, or it was read, no
+// visit in it fits, and none can be planned.
+export const reworkStuck = (row, visits) => visits.status === "refused" || (visits.status === "read" && !sharedNow(row, visits)
+  && remediesOf(row).filter((remedy) => remedy.kind === "rework" && remedy.state === "accepted")
+    .every((remedy) => !visitsFor(row, remedy, visits.items).length));
 const visitLabel = (visit) => `${visit.service || CATEGORY_LABEL[visit.category] || "Visit"}, ${timingLabel(visit.timing)}`;
 
 const OFFER = {
@@ -289,7 +296,8 @@ function ProviderRemedy({ row, remedy, client, visits, sharedHorse, invoiceStatu
   const shared = { busy, held, onTyped: typed, onCancel: () => setForm(null), testid: t("record") };
   const rework = remedy.kind === "rework";
   let step;
-  if (remedy.state === "offered") step = <Muted>Waiting for {client} to accept or decline it.</Muted>;
+  if (remedy.state === "offered" && remedyBlocked(remedy, invoiceStatus)) step = <Muted testid={t("unrecorded")}>{blockedWords(remedy, invoiceStatus)} {capital(client)} can decline it.</Muted>;
+  else if (remedy.state === "offered") step = <Muted>Waiting for {client} to accept or decline it.</Muted>;
   else if (remedyBlocked(remedy, invoiceStatus)) step = <Muted testid={t("unrecorded")}>{blockedWords(remedy, invoiceStatus)} {capital(client)} can release it.</Muted>;
   else if (remedy.state === "awaiting_confirmation") step = <Muted>You recorded this as done. {capital(client)} confirms it, or says it was not done and it comes back to you.</Muted>;
   else if (isRefund(remedy)) step = <Muted testid={t("unrecorded")}>{REFUND_UNRECORDED} {capital(client)} can release it.</Muted>;
@@ -307,8 +315,7 @@ function ProviderRemedy({ row, remedy, client, visits, sharedHorse, invoiceStatu
 export function ProviderRemedies({ row, invoiceStatus, visits, ...steps }) {
   const { busy, held, form, setForm, run, typed } = steps;
   const open = ["received", "under_review"].includes(row.status);
-  // A visit is planned only for a horse shared with the provider now (core provider_visits.plan); null: not known.
-  const sharedHorse = !visits.horseIds || visits.horseIds.includes(row.horse_id);
+  const sharedHorse = sharedNow(row, visits);
   const live = liveRemedies(row);
   const client = openerOf(row);
   const t = (name) => `dispute-${name}-${row.id}`;

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Card } from "../../components/Primitives";
 import DisputeCaseView, { CaseHeadline } from "./DisputeCaseView";
-import { needsVisits, useOwnVisits } from "./Remedies";
+import { needsVisits, reworkStuck, useOwnVisits } from "./Remedies";
 import { dollars } from "./disputeWords";
 
 // FF-27-R008, provider side, on /service-provider/invoices: the cases where this
@@ -48,7 +48,7 @@ export default function ProviderDisputesSection({ disputes, invoices = [], visit
             return (
               <li key={row.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-4" data-testid={`provider-dispute-${row.id}`}>
                 <div className="flex items-start justify-between gap-3">
-                  <CaseHeadline row={row} viewpoint="provider" subject={subjectOf(row, invoice)} invoiceStatus={invoice?.status} noVisits={visits.status === "refused"} />
+                  <CaseHeadline row={row} viewpoint="provider" subject={subjectOf(row, invoice)} invoiceStatus={invoice?.status} reworkStuck={reworkStuck(row, visits)} />
                   <button type="button" className="text-[12.5px] underline text-equine-inkMuted shrink-0" aria-expanded={opened === row.id}
                     onClick={() => setOpened(opened === row.id ? null : row.id)} data-testid={`provider-dispute-toggle-${row.id}`}>
                     {opened === row.id ? "Close" : "Open"}

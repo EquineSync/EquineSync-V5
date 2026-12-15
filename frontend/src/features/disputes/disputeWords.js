@@ -147,10 +147,9 @@ export const remedyBlocked = (remedy, invoiceStatus) => remedy?.kind === "financ
 
 // Under review, who acts next on a service complaint. Both sides may have something to do at once: whoever raised it
 // is named first, and stageOf says the rest. A shared view carries no remedies (core for_reader), so it cannot say.
-// noVisits: the provider's own screen knows their visit list is refused, so an accepted rework can't be recorded on it
-// (Remedies.useOwnVisits). The client's screen can't know that and still names the provider, so here it is the provider
-// who says so first.
-function nextOnComplaint(row, invoiceStatus, noVisits) {
+// reworkStuck: the provider's own screen knows an accepted rework can't be recorded on it (Remedies.reworkStuck). The
+// client's screen can't know that and still names the provider, so the provider is asked to tell them.
+function nextOnComplaint(row, invoiceStatus, reworkStuck) {
   if (row.details_withheld) return { actor: null, task: "Remedies are withheld from this view, so it can't say who acts next." };
   const remedies = remediesOf(row);
   const states = remedies.map((item) => item.state);
@@ -162,10 +161,8 @@ function nextOnComplaint(row, invoiceStatus, noVisits) {
   if (waiting.length) return { actor: "payer", task: "release the remedy, which can't be confirmed now, or say it was not done" };
   const accepted = remedies.filter((item) => item.state === "accepted");
   const owed = accepted.filter((item) => !remedyBlocked(item, invoiceStatus) && !UNRECORDED.includes(item.method));
-  if (owed.some((item) => !(noVisits && item.kind === "rework"))) return { actor: "provider", task: "do what was accepted and record it" };
-  if (owed.length) {
-    return { actor: "provider", task: `tell ${openerOf(row)} in a response that the accepted rework can't be recorded here now, so they can release it` };
-  }
+  if (owed.some((item) => !(reworkStuck && item.kind === "rework"))) return { actor: "provider", task: "do what was accepted and record it" };
+  if (owed.length) return { actor: "payer", task: "release the accepted rework, which can't be recorded here now. Tell them in a response if you haven't" };
   if (accepted.length) return { actor: "payer", task: "release the accepted remedy, which can't be recorded on these screens" };
   if (states.some((state) => ["fulfilled", "done"].includes(state))) return { actor: "payer", task: "close the complaint if it is settled" };
   if (remedies.length) return { actor: "provider", task: "offer another remedy, or respond" };
@@ -174,7 +171,7 @@ function nextOnComplaint(row, invoiceStatus, noVisits) {
 }
 
 // Who acts next and what they do, from the steps core/dispute_cases.py allows at each status.
-export function nextStep(row, invoiceStatus, noVisits) {
+export function nextStep(row, invoiceStatus, reworkStuck) {
   const outcome = row?.outcome?.state;
   const treatment = row?.treatment;
   switch (row?.status) {
@@ -189,7 +186,7 @@ export function nextStep(row, invoiceStatus, noVisits) {
         return { actor: "provider", task: `record the ${TREATMENT_TASK[treatment.kind] || "correction"} that was accepted` };
       }
       if (treatment?.state === "awaiting_confirmation") return { actor: "payer", task: "confirm the correction, or say it was not done" };
-      if (row.kind === "service_complaint") return nextOnComplaint(row, invoiceStatus, noVisits);
+      if (row.kind === "service_complaint") return nextOnComplaint(row, invoiceStatus, reworkStuck);
       if (row.details_withheld) return { actor: "provider", task: "continue the review" };
       return { actor: "provider", task: (row.responses || []).length
         ? "propose an outcome, respond again, or ask for information" : "respond to the case" };
@@ -200,8 +197,8 @@ export function nextStep(row, invoiceStatus, noVisits) {
 }
 
 // viewpoint: "payer" (acts for the payer side), "provider", or "reader" (reads only).
-export function nextWords(row, viewpoint, invoiceStatus, noVisits) {
-  const step = nextStep(row, invoiceStatus, noVisits);
+export function nextWords(row, viewpoint, invoiceStatus, reworkStuck) {
+  const step = nextStep(row, invoiceStatus, reworkStuck);
   if (!step.actor) return step.task;
   const who = step.actor === viewpoint ? "you" : step.actor === "payer" ? openerOf(row) : "the provider";
   return `Next: ${who}, to ${step.task}.`;

@@ -243,13 +243,13 @@ test.each([
   expect(nextWords(row({ kind: "service_complaint", status: "under_review", remedies }), "provider", invoiceStatus)).toBe(words);
 });
 
-// The provider's own screen knows when their visit list is refused; the client's can't, and still names the provider.
+// The provider's own screen knows when a rework can't be recorded; the client's can't, and still names the provider.
 test.each([
-  ["an accepted rework", [{ id: "r1", kind: "rework", state: "accepted" }], "Next: you, to tell the payer in a response that the accepted rework can't be recorded here now, so they can release it."],
+  ["an accepted rework", [{ id: "r1", kind: "rework", state: "accepted" }], "Next: the payer, to release the accepted rework, which can't be recorded here now. Tell them in a response if you haven't."],
   ["that rework and an accepted credit", [{ id: "r1", kind: "rework", state: "accepted" }, { id: "r2", kind: "financial_correction", method: "credit", state: "accepted" }], "Next: you, to do what was accepted and record it."],
-  ["that rework and an accepted refund", [{ id: "r1", kind: "rework", state: "accepted" }, { id: "r2", kind: "financial_correction", method: "refund", state: "accepted" }], "Next: you, to tell the payer in a response that the accepted rework can't be recorded here now, so they can release it."],
+  ["that rework and an accepted refund", [{ id: "r1", kind: "rework", state: "accepted" }, { id: "r2", kind: "financial_correction", method: "refund", state: "accepted" }], "Next: the payer, to release the accepted rework, which can't be recorded here now. Tell them in a response if you haven't."],
   ["a rework already recorded", [{ id: "r1", kind: "rework", state: "awaiting_confirmation" }], "Next: the payer, to confirm the remedy was done, or say it was not."],
-])("who acts next on %s when the provider's visits are refused", (_, remedies, words) => {
+])("who acts next on %s when the provider can't record a rework", (_, remedies, words) => {
   const c = row({ kind: "service_complaint", status: "under_review", remedies });
   expect(nextWords(c, "provider", "paid", true)).toBe(words);
   expect(nextWords(c, "payer", "paid")).not.toContain("in a response");

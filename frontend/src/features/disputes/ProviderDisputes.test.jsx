@@ -562,7 +562,7 @@ describe("remedies, as the provider", () => {
   test("an accepted rework whose visits are not available can't be recorded here, and the form says who can release it", async () => {
     await openCaseWith(() => Promise.reject(refused(404, "Not found")), complaintRow([accepted(REWORK)], { source: "provider_visit", invoice_id: null, visit_id: "pvis_1" }));
     expect(at("unrecorded-rmd_w")).toHaveTextContent("it can't be recorded here now. The horse's owner can release it.");
-    expect(screen.getByTestId("dispute-next-dsp-1").textContent).toBe("An accepted remedy is still owed. Next: you, to tell the horse's owner in a response that the accepted rework can't be recorded here now, so they can release it.");
+    expect(screen.getByTestId("dispute-next-dsp-1").textContent).toBe("An accepted remedy is still owed. Next: the horse's owner, to release the accepted rework, which can't be recorded here now. Tell them in a response if you haven't.");
     expect(screen.queryByTestId("dispute-remedy-record-open-rmd_w")).toBeNull();
   });
 
@@ -641,6 +641,13 @@ describe("remedies, as the provider", () => {
     expect(screen.queryByTestId("dispute-remedy-record-open-rmd_c")).toBeNull();
   });
 
+  test("a credit offered on an invoice voided since is not said to wait for an acceptance the server refuses", async () => {
+    await openCaseWith(visitsAnswer, complaintRow([{ ...CREDIT, state: "offered" }]), [{ ...INV, status: "void" }]);
+    expect(at("unrecorded-rmd_c")).toHaveTextContent("This invoice was voided, so a credit on it can't be given. The payer can decline it.");
+    expect(at("steps-rmd_c")).not.toHaveTextContent("accept or decline");
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("Next: the payer, to decline the remedy offered, which can't be accepted now.");
+  });
+
   test("a recorded credit on an invoice voided since is not said to wait for a confirmation that can't be given", async () => {
     await openCaseWith(visitsAnswer, complaintRow([recorded(CREDIT)]), [{ ...INV, status: "void" }]);
     expect(at("unrecorded-rmd_c")).toHaveTextContent("This invoice was voided, so a credit on it can't be given. The payer can release it.");
@@ -655,7 +662,7 @@ describe("remedies, as the provider", () => {
     openOffer();
     expect(kinds()).toEqual(["apology", "credit"]);
     expect(at("unrecorded-rmd_w")).toHaveTextContent("your visit list is not available");
-    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("tell the payer in a response that the accepted rework can't be recorded here now");
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("Next: the payer, to release the accepted rework, which can't be recorded here now. Tell them in a response if you haven't.");
     expect(screen.getByTestId("dispute-next-dsp-1")).not.toHaveTextContent("do what was accepted and record it");
     expect(screen.getByTestId("dispute-response-open-dsp-1")).toBeInTheDocument();   // the step the headline names
     expect(visitReads()).toBe(0);
@@ -709,6 +716,23 @@ describe("remedies, as the provider", () => {
     expect(visitReads()).toBe(0);
   });
 
+  test("a center read that fails after the plan was known to have no visits does not forget it", async () => {
+    centerAnswer = () => Promise.resolve(center({ entitlements: { capabilities: { client_notes: "locked" } } }));
+    await openCaseWith(() => Promise.resolve({ data: { items: [visit()] } }), complaintRow([]));
+    const centerReads = () => api.get.mock.calls.filter(([url]) => url === "/service-provider/operating-center").length;
+    const before = centerReads();
+    centerAnswer = () => Promise.reject(new Error("Network Error"));
+    api.post.mockImplementation((url, body) => Promise.resolve({ data: { request_id: body.request_id, adapter: "provider_finance", action: "void", state: "completed", result: { id: "pinv-1" } } }));
+    fireEvent.click(screen.getByTestId("provider-invoice-void-pinv-1"));   // voiding an invoice reads the page again
+    fireEvent.change(screen.getByTestId("provider-invoice-action-reason"), { target: { value: "Entered twice" } });
+    fireEvent.click(screen.getByTestId("provider-invoice-action-confirm"));
+    await waitFor(() => expect(centerReads()).toBeGreaterThan(before));
+    await flush();
+    expect(visitReads()).toBe(0);
+    openOffer();
+    expect(kinds()).not.toContain("rework");
+  });
+
   test("a center list that is full may leave a horse out, so it does not say the horse is not shared", async () => {
     centerAnswer = () => Promise.resolve(center({ shared_horses: Array.from({ length: 500 }, (_, index) => ({ id: `other_${index}`, name: `Horse ${index}` })) }));
     await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([]));
@@ -734,6 +758,7 @@ describe("remedies, as the provider", () => {
     fireEvent.click(at("record-open-rmd_w"));
     expect(at("record-rmd_w-visits")).toHaveTextContent("This horse is not shared with you now, so a visit can't be planned for it. The payer can release the rework.");
     expect(within(at("record-rmd_w")).queryByRole("link")).toBeNull();
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("Next: the payer, to release the accepted rework, which can't be recorded here now. Tell them in a response if you haven't.");
   });
 
   test("a visit planned while the horse was still shared can still be recorded after it is not", async () => {
@@ -742,6 +767,7 @@ describe("remedies, as the provider", () => {
     fireEvent.click(at("record-open-rmd_w"));
     fireEvent.change(at("record-rmd_w-visit"), { target: { value: "pvis_new" } });
     expect(at("record-rmd_w-send")).toBeEnabled();
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent("Next: you, to do what was accepted and record it.");
   });
 
   test("the record form says nothing about visits it has not read: while the first read is out, and after it fails", async () => {
