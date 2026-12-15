@@ -56,7 +56,8 @@ def _assert_held(admin, first, again, reason=None):
     running anything."""
     assert first.status_code == 503 and first.json()["detail"]["code"] == "admin_action_uncertain", first.text
     said = first.json()["detail"]
-    assert "send a new one" in said["message"] and (reason in said["reason"] if reason else "reason" not in said), said
+    assert "send a new key" in said["message"] and (reason or "") in said.get("reason", ""), said
+    assert bool(reason) is ("reason" in said), said
     assert again.status_code == 409 and again.json()["detail"]["code"] == "admin_action_unresolved", again.text
     claim = _claim(admin)
     assert claim["effect_started_at"] and claim["state"] == claims.UNCERTAIN and claim.get("result") is None
@@ -303,7 +304,16 @@ def test_an_invoice_that_belongs_to_no_barn_leaves_the_key_held(admin, monkeypat
     _assert_held(admin, first, _post(admin, RESYNC, key, body), "Invoice cannot be tied to a barn")
     assert reads == ["in_g3b"]
     [outcome] = admin.db.audit_log.find({"metadata.action_id": _claim(admin)["action_id"], "metadata.phase": "outcome"})
-    assert "Invoice cannot be tied to a barn" in outcome["metadata"]["stopped_by"]
+    assert "Invoice cannot be tied to a barn" in outcome["metadata"].get("stopped_by", "")
+
+
+def test_a_payment_that_is_not_a_subscriptions_says_so(admin, monkeypatch):
+    monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", lambda pid: {
+        "id": pid, "status": "succeeded", "amount": 5000, "currency": "usd", "customer": None, "invoice": None,
+        "transfer_data": {"destination": "acct_g3b_payee"}, "application_fee_amount": 250})
+    key, body = _key("connect"), {"kind": "payment_intent", "stripe_id": "pi_g3b_connect"}
+    first = _post(admin, RESYNC, key, body)
+    _assert_held(admin, first, _post(admin, RESYNC, key, body), "Payment intent is not a subscription's: connect payment")
 
 
 def test_an_invoices_resync_shows_in_its_subscriptions_activity(admin, plan, monkeypatch):
@@ -428,6 +438,18 @@ def test_the_lease_is_renewed_when_the_work_begins(admin, payee, monkeypatch):
     payee.during = lambda: admin.db[claims.COLLECTION].update_one({}, {"$set": {"lease_until": "2026-01-01T00:00:00"}})
     assert _post(admin, BACKFILL, _key("renewed"), payee.body).status_code == 200
     assert seen and seen[0] > claims._iso(claims._now()), seen
+
+
+@pytest.mark.parametrize("reply_lost", [False, True], ids=["refused", "reply-lost"])
+def test_a_lease_that_cannot_be_renewed_stops_the_work_and_frees_the_key(admin, payee, monkeypatch, reply_lost):
+    used = _failing_once(monkeypatch, claims.COLLECTION, "update_one",
+                         lambda query, update, *rest: set(update.get("$set") or {}) == {"lease_until", "updated_at"},
+                         after=reply_lost)
+    key = _key("renewal")
+    first = _post(admin, BACKFILL, key, payee.body)
+    assert used and _recorded(admin, payee) == 0
+    _assert_freed(admin, first, 409)
+    assert _post(admin, BACKFILL, key, payee.body).status_code == 200 and _recorded(admin, payee) == 2
 
 
 def test_a_result_is_not_saved_over_another_attempts_lease(admin, payee, monkeypatch):

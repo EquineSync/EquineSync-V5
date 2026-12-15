@@ -301,7 +301,8 @@ def register(router, ctx) -> None:
                     {"resource_id": local_subscription_id, "resource_type": "subscription"},
                     {"resource_id": local_subscription_id, "resource_type": "admin_portal"},
                     # An invoice or payment of this subscription, read again from Stripe.
-                    {"action": "admin.billing.resync", "metadata.subscription_id": local_subscription_id},
+                    *([{"action": "admin.billing.resync", "metadata.subscription_id": local_subscription_id}]
+                      if local_subscription_id else []),
                 ]}, audit.not_a_served_read()]},
                 {"_id": 0, "id": 1, "ts": 1, "action": 1, "actor_email": 1,
                  "resource_type": 1, "outcome": 1, "metadata": 1},

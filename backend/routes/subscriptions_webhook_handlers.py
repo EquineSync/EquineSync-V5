@@ -2396,7 +2396,7 @@ async def resync_from_stripe(db, kind: str, stripe_id: str, *, started=None) -> 
     written: HTTPException 422 for an unknown kind, 404 when Stripe has no such
     object, 409 for a payment intent that is not settled, 502 when Stripe cannot
     be read. After it, some of the work may be done whatever is raised: 409 when
-    the object cannot be tied to a barn, 502 when Stripe stops answering part way.
+    the object cannot be tied to a barn or is not a subscription's, 502 when Stripe stops answering part way.
     """
     if kind == "subscription":
         return await resync_subscription_from_stripe(db, stripe_id, started=started)
@@ -2429,6 +2429,8 @@ async def resync_from_stripe(db, kind: str, stripe_id: str, *, started=None) -> 
         barn_id, summary = await _HANDLERS[event_type](db, synthetic)
     except _MetadataMissing as ex:
         raise HTTPException(status_code=409, detail=f"{kind.replace('_', ' ').capitalize()} cannot be tied to a barn: {ex.reason}")
+    except _NotSubscriptionEvent as ex:
+        raise HTTPException(status_code=409, detail=f"{kind.replace('_', ' ').capitalize()} is not a subscription's: {ex}")
     except _TransientStripeError as ex:
         raise HTTPException(status_code=502, detail=_STRIPE_UNCONFIRMED) from ex
     if kind == "invoice":

@@ -86,8 +86,9 @@ Re-derivations (R-487-D06)
     something, and returns its result, a mapping, which is saved on the claim under
     the holder's lease. Every answer, the first one included, is built from that
     saved result. ``begin`` renews the lease, so a holder that was taken over while
-    it read stops there. Anything raised before or by ``begin`` applied nothing and
-    frees the key. From then until the result is saved, any failure (a refusal, a
+    it read stops there. Anything raised before or by ``begin`` applied nothing, and
+    frees the key while this attempt still holds the claim; a retry that took it over
+    has already left it held. From then until the result is saved, any failure (a refusal, a
     result whose save is not confirmed) leaves the action held: 503
     ``admin_action_uncertain`` with the refusal's own words as ``reason``, then
     409 ``admin_action_unresolved`` under the same key, never run again
@@ -628,9 +629,10 @@ def _uncertain(claim, key):
 
 def _stopped_rederivation(claim, key, reason):
     return HTTPException(503, _detail("admin_action_uncertain",
-                                      "This action started and did not finish, so some of it may have been applied. It "
-                                      "is not run again under this Idempotency-Key. Check the current state; to run it "
-                                      "again, send a new one.",
+                                      "This action started and its result could not be confirmed, so some of it may have "
+                                      "been applied. Repeat it with the same Idempotency-Key: it is not run again, and it "
+                                      "answers with the result if that was saved. If it was not, check the current state "
+                                      "and send a new key to run it again.",
                                       claim, key, audit_outcome="uncertain", **({"reason": reason} if reason else {})))
 
 
