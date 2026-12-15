@@ -130,10 +130,15 @@ def test_approval_makes_a_new_draft_for_signature_linked_to_the_agreement_it_ame
         assert new and new["id"] == r.json()["new_request_id"]
         assert new["status"] == new["local_status"] == "draft" and new["provider_envelope_id"] is None
         assert (new["template_id"], new["subject_user_id"], new["barn_id"]) == ("tpl-1", "owner", BARN)
+        signed = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        from core.agreement_amendments import _utc_day
         assert new["amendment"] == {"agreement_id": r.json()["agreement_id"], "number": 2, "text_version": 2,
                                     "text_version_id": (await newer(db))["id"], "effective_from": LATER,
-                                    "original_request_id": "req-1"}
-        signed = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+                                    "original_request_id": "req-1", "effects": EFFECTS,
+                                    "amends": {"request_id": "req-1", "display_name": "Boarding agreement",
+                                               "text_version": 1,
+                                               "signed_on": _utc_day(signed.get("provider_event_at")
+                                                                     or signed.get("provider_status_changed_at") or "")}}
         assert signed["local_status"] == "completed" and "amends_request_id" not in signed
         # Nothing was sent: staff send the new request as any other.
         assert len(ds.created) == 1 and new.get("docusign_send") is None
@@ -1435,3 +1440,68 @@ def test_with_the_minor_rules_on_an_owner_with_no_age_on_file_is_told(amend, mon
         assert await db.notifications.count_documents({"user_id": "owner"}) == 1
         assert (await (await as_("mgr")).get(STAFF)).json()["pending"]["signer_told"] is True
     amend(scenario)
+
+
+
+# --- PR C2: the amendment's envelope opens with a cover page (lead, #1999) --------------------------------------------------
+
+def test_an_amendments_envelope_opens_with_a_cover_page_naming_what_it_amends(amend, ds):  # noqa: F811
+    from test_docusign_sending import pdf_text
+
+    async def scenario(db, as_):
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"provider_event_at": "2026-11-02T15:00:00+00:00"}})
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        v2 = await newer(db)
+        sent = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                             json={"agreement_text_version_id": v2["id"], "agreement_text_sha256": v2["sha256"]})
+        assert sent.status_code == 200, sent.text
+        import unicodedata   # the PDF's text comes back with ligatures (ﬀ): compared as plain letters
+        original, amendment = (unicodedata.normalize("NFKC", pdf_text(body)) for body in (ds.created[0], ds.created[-1]))
+        flat = " ".join(amendment.split())
+        assert "Change 2 to a signed agreement" in flat
+        assert "It amends Boarding agreement (request req-1), signed on stored text version 1 on 2026-11-02." in flat
+        assert f"Proposed to take effect {LATER}; it takes effect on that day or the day this is signed, whichever is later." in flat
+        assert f"What changes: {EFFECTS}" in flat
+        # The cover comes first, then the agreement as approved; an ordinary send has none.
+        assert flat.index("What changes") < flat.index("Board is due on the 5th")
+        assert "What changes" not in " ".join(original.split())
+    amend(scenario)
+
+
+# --- C2a: the cover page's own limits -----------------------------------------------------------------------------------
+
+def test_what_changes_never_carries_the_marker_signing_reserves(amend):
+    # The cover page prints what changes, and DocuSign places its tabs on every '/es_' it finds: refused at propose,
+    # so a change approved by the signer is never refused later at send.
+    async def scenario(db, as_):
+        r = await propose(as_, db, effects="Board moves to the 5th. See /es_sig_1/ below.")
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"] == "What changes can't contain '/es_', which signing reserves."
+        assert await db["agreement_amendments"].count_documents({}) == 0
+    amend(scenario)
+
+
+def test_a_cover_page_carrying_the_reserved_marker_is_refused_at_render():
+    from core import docusign_envelopes as envelopes
+    ref = {"version": 2, "sha256": "a" * 64}
+    signer = [{"role": "subject", "name": "Owner", "routing_order": 1}]
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text="1. Board.", reference=ref, signers=signer,
+                             cover=["Change 2 to a signed agreement", "What changes: /ES_date_1/"])
+    assert refused.value.code == "reserved_marker_in_text"
+    assert "cover page" in refused.value.message
+
+
+def test_the_cover_page_counts_toward_the_page_limit():
+    from core import docusign_envelopes as envelopes
+    ref = {"version": 2, "sha256": "a" * 64}
+    signer = [{"role": "subject", "name": "Owner", "routing_order": 1}]
+    long_cover = ["Change 2 to a signed agreement"] + ["What changes: board moves."] * 20000
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text="1. Board.", reference=ref, signers=signer,
+                             cover=long_cover)
+    assert refused.value.code == "agreement_text_too_large"
+    # A cover that fits leaves the agreement its pages.
+    assert envelopes.render_pdf(title="Boarding agreement", text="1. Board.", reference=ref, signers=signer,
+                                cover=long_cover[:40]).startswith(b"%PDF")
