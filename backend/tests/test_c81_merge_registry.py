@@ -57,6 +57,9 @@ NOT_HORSE_RECORDS = {
     # core/contact_blocks (FF-28-R008): who blocked whom in a barn. It reads a horse only to find who is assigned to the
     # blocker's horse; a block row holds no horse.
     "contact_blocks",
+    # routes/pulse.py: a barn's visibility policy (which counts owners see). The pulse names a horse id only to fence its
+    # counts (FD-27, #1772); a policy row holds no horse.
+    "barn_visibility_policies",
 }
 
 
