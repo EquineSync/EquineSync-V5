@@ -378,11 +378,13 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             # those keys exists under any name (_ensure_index_on_keys), so one made by hand cannot stop a start.
             await _ensure_index_on_keys(db.payments, [("barn_id", 1), ("status", 1)])
             # core/admin_action_claims: every new admin action looks for unsettled ones on the same record. Only an
-            # unsettled claim holds a string here. Its own step: a failure costs only speed.
+            # unsettled claim holds a string here. The filter is a comparison, not {"$type": "string"}: MongoDB uses a
+            # partial index only when it can prove the query falls inside the filter, and it proves nothing from $type.
+            # Its own step: a failure costs only speed.
             try:
                 await db[ADMIN_ACTION_CLAIMS].create_index(
                     "unresolved", name="unresolved_partial",
-                    partialFilterExpression={"unresolved": {"$type": "string"}})
+                    partialFilterExpression={"unresolved": {"$gt": ""}})
             except Exception:
                 logger.exception("admin action claims index creation failed; the runner stays correct, only slower")
             # FF-01-R010: one open pending purchase per buyer, package and rider, so

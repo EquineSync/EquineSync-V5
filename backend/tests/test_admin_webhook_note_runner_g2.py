@@ -280,6 +280,84 @@ def test_an_older_note_whose_request_was_lost_is_closed_by_the_next_action_on_th
     closed = _claim(actor, aid)
     assert (closed["state"], closed["unresolved"]) == (claims.SUPERSEDED, None)
     assert _texts(actor, oid) == ["next", "third"]
+    # its last word in the audit trail is that it was not applied, not that nobody knows
+    assert [r["outcome"] for r in _audit(actor, aid, "outcome")] == ["uncertain"]
+    assert [r["outcome"] for r in _audit(actor, aid, "resolution")] == ["refused"]
+
+
+def test_a_new_note_by_another_operator_first_settles_the_landed_one_in_its_own_operators_name(actor, monkeypatch):
+    oid, url = _event(actor.db)
+    _lose_the_notes_answer(actor, monkeypatch, url, _key("first"), "first")
+    [lost] = actor.db[claims.COLLECTION].find({})
+    uid, barn, headers = _super_admin(actor.db)
+    second = _post(SimpleNamespace(client=actor.client, headers=headers), url, _key("second"), "second")
+    assert second.status_code == 200, second.text
+    settled = _claim(actor, lost["action_id"])
+    assert (settled["state"], settled["outcome"], settled["unresolved"]) == (claims.COMPLETED, "success", None)
+    [row] = _audit(actor, lost["action_id"], "resolution")
+    assert row["outcome"] == "success"
+    assert (row["metadata"]["initiated_by"], row["metadata"]["resolved_by"]) == (actor.uid, uid)
+    notes = _row(actor, oid)["operator_notes"]
+    assert [(n["note"], n["by"]) for n in notes] == [("first", actor.uid), ("second", uid)]
+
+
+def test_a_lost_outcome_row_is_written_as_a_resolution_when_the_note_is_sent_again(actor, monkeypatch):
+    oid, url = _event(actor.db)
+    key, store = _key("outcome"), audit.db.audit_log
+
+    class LosesOutcomes:
+        async def insert_one(self, doc):
+            if doc.get("metadata", {}).get("phase") == "outcome":
+                raise RuntimeError("synthetic: outcome row lost")
+            return await store.insert_one(doc)
+
+    with monkeypatch.context() as down:
+        down.setattr(audit, "db", SimpleNamespace(audit_log=LosesOutcomes()))
+        first = _post(actor, url, key, "kept")
+    assert first.status_code == 200 and first.json()["audit_outcome_recorded"] is False, first.text
+    aid = first.json()["audit_action_id"]
+    assert not _audit(actor, aid, "outcome")
+    for _ in range(2):
+        again = _post(actor, url, key, "kept")
+        assert again.status_code == 200 and again.json()["replayed"] is True
+        assert again.json()["audit_outcome_recorded"] is True
+    assert [r["outcome"] for r in _audit(actor, aid, "resolution")] == ["success"]
+    assert _texts(actor, oid) == ["kept"]
+
+
+@pytest.mark.requires_mongo
+@pytest.mark.parametrize("stored,lands", [
+    ("no_container", True), ("no_order", True), ("another_group", True),
+    ("earlier", True), ("equal", False), ("later", False)])
+def test_the_order_clause_on_a_real_database(_require_mongo, stored, lands):
+    """The write itself, with no read before it: what MongoDB makes of ``$not``/``$gte`` when the
+    proof container, the order or only this group's order is missing, and at the boundary."""
+    from test_onboarding_recovery_commands import run_db
+    at = "2026-12-15T12:00:00.000000+00:00"
+    attempt = claims.Attempt({"_id": "claim-5", "action_id": "act-5", "created_at": at, "order_group": "g"},
+                             "filter-key-0001", same_input=True)
+    container = {"no_container": None, "no_order": {"admin_action:other": {"action_id": "x"}},
+                 "another_group": {"order_h": "9999"}, "earlier": {"order_g": f"{at}|claim-4"},
+                 "equal": {"order_g": attempt.order}, "later": {"order_g": f"{at}|claim-6"}}[stored]
+
+    async def check(db):
+        row = {"_id": "r1", "status": "start", **({claims.PROOF_FIELD: container} if container is not None else {})}
+        await db.records.insert_one(dict(row))
+        wrote = await db.records.update_one({"_id": "r1", **attempt.absent()}, attempt.stamp({"$set": {"status": "set"}}))
+        after = await db.records.find_one({"_id": "r1"})
+        assert claims.matched(wrote) is lands
+        if not lands:
+            assert after == row
+            return
+        assert after["status"] == "set" and after[claims.PROOF_FIELD]["order_g"] == attempt.order
+        assert after[claims.PROOF_FIELD][attempt.proof_key]["action_id"] == "act-5"
+        assert {k: after[claims.PROOF_FIELD][k] for k in container or {} if k != "order_g"} == {
+            k: v for k, v in (container or {}).items() if k != "order_g"}
+        # a second send of the same write matches nothing
+        again = await db.records.update_one({"_id": "r1", **attempt.absent()}, attempt.stamp({"$set": {"status": "twice"}}))
+        assert claims.matched(again) is False and await db.records.find_one({"_id": "r1"}) == after
+
+    run_db(check)
 
 
 def _state_callbacks(db, value, hold=None):
@@ -439,7 +517,7 @@ def test_the_two_whole_row_billing_reads_return_the_note_and_never_the_action_pr
 def test_the_unsettled_claims_read_uses_its_partial_index(actor):
     coll = actor.db[claims.COLLECTION]
     info = coll.index_information()["unresolved_partial"]
-    assert info["partialFilterExpression"] == {"unresolved": {"$type": "string"}}
+    assert info["partialFilterExpression"] == {"unresolved": {"$gt": ""}}
     plan = actor.db.command("explain", {"find": claims.COLLECTION, "filter": {
         "unresolved": f"{ACTION}|billing_event|ae_x", "state": {"$in": [claims.UNCERTAIN, claims.RUNNING]}}},
         verbosity="queryPlanner")

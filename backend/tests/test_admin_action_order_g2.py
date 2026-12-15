@@ -66,15 +66,36 @@ def test_a_write_that_matched_nothing_with_an_unreadable_proof_is_uncertain_neve
     assert [r["outcome"] for r in env.audit.rows if r["metadata"]["phase"] == "outcome"] == ["uncertain"]
 
 
-def test_a_retry_that_finds_a_later_action_is_closed_without_a_write_or_a_new_intent(env):  # noqa: F811
+def _phases(env):
+    return [(r["metadata"]["phase"], r["outcome"]) for r in env.audit.rows]
+
+
+def test_a_retry_that_finds_a_later_action_writes_nothing_and_its_history_ends_in_refused(env):  # noqa: F811
     with pytest.raises(HTTPException):
         go(direct_run(env, "late-key-0001", effect=_lost, landed=_answers(False)))
-    rows = len(env.audit.rows)
+    before = _phases(env)
+    assert before[-1] == ("outcome", "uncertain")
     with pytest.raises(HTTPException) as closed:
         go(direct_run(env, "late-key-0001", landed=_answers(claims.Superseded)))
     assert closed.value.status_code == 409 and closed.value.detail["code"] == "admin_action_not_applied"
-    assert env.store.only()["state"] == claims.SUPERSEDED and env.store.only()["unresolved"] is None
-    assert len(env.audit.rows) == rows and not env.effects
+    claim = env.store.only()
+    assert claim["state"] == claims.SUPERSEDED and claim["unresolved"] is None and not env.effects
+    assert _phases(env) == before + [("resolution", "refused")]
+    meta = env.audit.rows[-1]["metadata"]
+    assert (meta["action_id"], meta["superseded"]) == (claim["action_id"], True)
+
+
+def test_a_superseded_claim_whose_closing_row_is_refused_stays_unsettled_for_the_next_read(env):  # noqa: F811
+    with pytest.raises(HTTPException):
+        go(direct_run(env, "late-key-0004", effect=_lost, landed=_answers(False)))
+    for refuse, state in ((True, claims.UNCERTAIN), (False, claims.SUPERSEDED)):
+        env.audit.refuse = refuse
+        with pytest.raises(HTTPException) as closed:
+            go(direct_run(env, "late-key-0004", landed=_answers(claims.Superseded)))
+        assert closed.value.detail["code"] == "admin_action_not_applied"
+        assert env.store.only()["state"] == state and env.store.only()["lease"] is None
+        assert bool(env.store.only()["unresolved"]) is refuse
+    assert _phases(env).count(("resolution", "refused")) == 1
 
 
 def test_a_retry_refused_by_its_precondition_still_learns_that_a_later_action_landed(env):  # noqa: F811
@@ -125,3 +146,65 @@ def test_a_completion_read_back_under_another_action_id_is_not_this_ones_success
     with pytest.raises(HTTPException) as held:
         go(direct_run(env, "other-key-0001"))
     assert held.value.status_code == 503 and held.value.detail["audit_outcome"] == "success"
+
+
+def test_a_settled_retry_whose_resolution_row_is_refused_is_not_answered_as_success(env, monkeypatch):  # noqa: F811
+    async def landed_then_lost(attempt):
+        env.effects.append(attempt.action_id)
+        raise RuntimeError("synthetic: the write's answer was lost")
+
+    with pytest.raises(HTTPException):
+        go(direct_run(env, "settle-key-0001", effect=landed_then_lost))
+    env.audit.refuse = True
+    with pytest.raises(HTTPException) as held:
+        go(direct_run(env, "settle-key-0001"))
+    detail = held.value.detail
+    assert held.value.status_code == 503 and detail["code"] == "admin_action_uncertain"
+    assert (detail["audit_outcome"], detail["audit_outcome_recorded"]) == ("success", False)
+    assert env.store.only()["state"] == claims.UNCERTAIN
+    env.audit.refuse = False
+    assert go(direct_run(env, "settle-key-0001"))["reconciled"] is True
+    assert env.store.only()["state"] == claims.COMPLETED and len(env.effects) == 1
+
+
+def test_an_unreadable_claim_never_says_nothing_was_applied(env):  # noqa: F811
+    """The note may have landed under this key: the unreadable record is what would tell."""
+    go(direct_run(env, "blind-key-0001"))
+    env.store.read_fails = True
+    with pytest.raises(HTTPException) as held:
+        go(direct_run(env, "blind-key-0001"))
+    detail = held.value.detail
+    assert held.value.status_code == 503 and detail["code"] == "admin_action_store_unavailable"
+    assert "may have been applied" in detail["message"] and "nothing was applied" not in detail["message"]
+    assert len(env.effects) == 1
+
+
+@pytest.mark.parametrize("fault", ["precondition_read", "plan_write", "takeover_read_back"])
+def test_a_fault_before_the_effect_does_not_hold_the_key_until_the_lease_ends(env, fault):  # noqa: F811
+    key = "early-key-0001"
+    over = {}
+    if fault == "precondition_read":
+        async def broken():
+            raise RuntimeError("synthetic: the record could not be read")
+        over["prepare"] = broken
+    elif fault == "plan_write":
+        env.store.on_update = lambda query, update: "raise" if (update.get("$set") or {}).get("plan") else None
+    else:  # the first attempt is refused and released; the retry takes the claim and cannot read it back
+        async def refuses():
+            raise HTTPException(409, "synthetic: not yet")
+        with pytest.raises(HTTPException):
+            go(direct_run(env, key, prepare=refuses))
+        find, reads = env.store.find_one, []
+
+        async def second_read_fails(query, projection=None):
+            reads.append(1)
+            if len(reads) == 2:
+                raise RuntimeError("synthetic: the claim could not be read back")
+            return await find(query, projection)
+        env.store.find_one = second_read_fails
+    with pytest.raises((HTTPException, RuntimeError)):
+        go(direct_run(env, key, **over))
+    claim = env.store.only()
+    assert (claim["lease"], claim["lease_until"], claim["effect_started_at"]) == (None, None, None) and not env.effects
+    env.store.on_update = None
+    assert go(direct_run(env, key))["ok"] is True and len(env.effects) == 1

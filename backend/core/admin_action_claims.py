@@ -33,8 +33,9 @@ One plan, one owner (R-487-D02, D04)
 
 Proof and fencing (R-487-D03)
     A single-record write is filtered on its own proof being absent and stamps
-    ``_editor_command_proofs[<proof key>]`` in the same update (the field every
-    read serializer strips; an alias's receipt key under an alias). A write
+    ``_editor_command_proofs[<proof key>]`` in the same update (an alias's receipt
+    key under an alias). The field is internal: ``core.helpers`` strips it, and a
+    route that returns whole records another way must leave it out. A write
     delivered late, after the action already applied, matches nothing,
     whatever else changed in between.
 
@@ -46,14 +47,18 @@ Order between different keys (G2)
     the group. So an older action whose write arrives after a newer one landed
     matches nothing, whether or not the newer one ever saw the older claim. Proof
     absent and a later order present, in one read, means the action can never land:
-    its claim is closed (``superseded``) and its key gets 409
-    ``admin_action_not_applied``. Only a landed write orders: an action that is
+    its claim is closed (``superseded``), a resolution row says it was not applied,
+    and its key gets 409 ``admin_action_not_applied``. Only a landed write orders: an action that is
     merely admitted, or that fails, cancels nothing.
     The group is the action's own name unless the route names one; routes that
     write the same fields of one record must name one shared group.
     Limits: it orders writes made through this runner only, and by the clock of the
-    server that stored each claim, so two servers whose clocks disagree can order
-    two near-simultaneous actions either way (one of them still wins whole).
+    server that stored each claim. Two servers whose clocks disagree by N seconds
+    can order two actions less than N seconds apart either way (one still wins
+    whole), and after an action stored by the fast one, the slow one's actions on
+    that record are refused, new keys included, until its clock has passed it.
+    A record whose proof field holds something other than a mapping cannot be
+    written or read here, so its actions are held; no code stores that.
 
 Retry under the same identity
     * completed: ``receipt`` rebuilds the answer read-only (no domain write);
@@ -72,7 +77,8 @@ Confirmed completion (G2)
     the acknowledged write, or by reading the exact claim back when the write was
     not confirmed. Otherwise the answer is 503 ``admin_action_uncertain``, carrying
     the audit outcome as it was recorded, and the claim is released once so the same
-    key settles it from the record's proof without a second write.
+    key settles it from the record's proof without a second write. A retry whose
+    resolution row could not be stored is answered the same way.
 
 Re-derivations (R-487-D06)
     An action with no single-record proof passes ``landed=None``. An uncertain one
@@ -585,8 +591,8 @@ def _held_rederivation(claim, key):
 
 def _sibling_unresolved(key):
     return HTTPException(409, _detail("admin_action_unresolved",
-                                      "An earlier action on this record is still unconfirmed. Try again shortly; "
-                                      "nothing was applied.", None, key))
+                                      "An earlier action on this record is still unconfirmed. Try again shortly "
+                                      "with the same Idempotency-Key; this request applied nothing.", None, key))
 
 
 def _uncertain(claim, key):
@@ -612,8 +618,12 @@ def _superseded(claim, key):
 
 
 def _store_unavailable(key):
+    """It cannot say that nothing was applied: an earlier attempt under this key may have
+    landed, and the record that would tell is the one that could not be read."""
     return HTTPException(503, {"code": "admin_action_store_unavailable",
-                               "message": "The action record could not be read or saved, so nothing was applied. Try again.",
+                               "message": "The action record could not be read or saved, so this request applied nothing. "
+                                          "An earlier attempt may have been applied: repeat it with the same "
+                                          "Idempotency-Key, not a new one.",
                                "idempotency_key": key})
 
 
@@ -665,6 +675,8 @@ async def _take(store, claim: Dict[str, Any], key: str, now: datetime) -> Dict[s
         held = await store.find_one({"_id": claim["_id"]}) if matched(result) is not False else None
     except Exception as exc:
         logger.exception("admin action claim takeover failed")
+        # The new lease may be stored: give it back, or the next retry waits it out.
+        await _release(store, {"_id": claim["_id"], "lease": token}, UNCERTAIN)
         raise _store_unavailable(key) from exc
     if not held or held.get("lease") != token:
         raise _in_progress(claim, key)
@@ -712,6 +724,21 @@ async def _close_superseded(store, claim: Dict[str, Any]) -> None:
                       "updated_at": _iso(_now())}})
     except Exception:
         logger.exception("admin action supersede failed claim=%s", claim["_id"])
+
+
+async def _end_superseded(ctx: Dict[str, Any], claim: Dict[str, Any]) -> None:
+    """Close an earlier attempt's claim that can never land, after a resolution row that says
+    so: its last audit row may read ``uncertain``. If the row is not stored the claim stays
+    unsettled, for the next read to try again; the caller's answer is the same either way."""
+    user = ctx["user"]
+    if await audit.record_resolution(
+            action=ctx["action"], action_id=claim["action_id"], user=user, request=ctx["request"],
+            resource_type=ctx["resource_type"], resource_id=ctx["resource_id"], applied=False,
+            metadata={"claim_id": claim["_id"], "superseded": True,
+                      "initiated_by": (claim.get("actor") or {}).get("id"), "resolved_by": (user or {}).get("id")}):
+        await _close_superseded(ctx["store"], claim)
+    else:
+        await _release(ctx["store"], claim, UNCERTAIN)
 
 
 # ---------------------------------------------------------------------------
@@ -814,7 +841,7 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
         try:
             found = await landed(attempt)
         except Superseded:
-            await _close_superseded(store, claim)
+            await _end_superseded(ctx, claim)
             raise _superseded(claim, key)
         if found is None:
             await _release(store, claim, UNCERTAIN)
@@ -843,10 +870,14 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
         try:
             found = prior_started and await landed(attempt)
         except Superseded:
-            await _close_superseded(store, claim)
+            await _end_superseded(ctx, claim)
             raise _superseded(claim, key)
         if found:
             return await _settle(ctx, claim, attempt)
+        await _release(store, claim, UNCERTAIN if prior_started else OPEN, no_effect=not prior_started)
+        raise
+    except Exception:
+        # A failed read, say. Nothing was started by this attempt: let a retry in at once.
         await _release(store, claim, UNCERTAIN if prior_started else OPEN, no_effect=not prior_started)
         raise
     if claim.get("plan"):
@@ -854,7 +885,9 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
     else:
         stored = _storable(plan)
         if not await _cas(store, claim, {"plan": stored}, plan=None):
-            raise _in_progress(claim, key)  # fenced: another attempt owns the claim; nothing applied
+            # Fenced (another attempt owns the claim, and this release matches nothing) or not stored.
+            await _release(store, claim, UNCERTAIN if prior_started else OPEN, no_effect=not prior_started)
+            raise _in_progress(claim, key)
         attempt.plan = stored
 
     intent = {**(attempt.plan.get("intent") or {}), "claim_id": claim_id, "idempotency_key_supplied": supplied,
@@ -966,13 +999,13 @@ async def _settle(ctx: Dict[str, Any], claim: Dict[str, Any], attempt: Attempt) 
         resource_type=ctx["resource_type"], resource_id=ctx["resource_id"],
         metadata={**resolution.metadata, "claim_id": attempt.claim_id,
                   "initiated_by": attempt.actor.get("id"), "resolved_by": (user or {}).get("id")})
-    if recorded:
-        if not await _finish(store, claim, attempt, outcome="success", recorded=True):
-            raise _unconfirmed(claim, key, outcome="success", recorded=True)
-    else:
+    if not recorded:
         await _release(store, claim, UNCERTAIN, attempt)
+        raise _unconfirmed(claim, key, outcome="success", recorded=False)
+    if not await _finish(store, claim, attempt, outcome="success", recorded=True):
+        raise _unconfirmed(claim, key, outcome="success", recorded=True)
     return {**result, "audit_action_id": attempt.action_id, "audit_intent_recorded": True,
-            "audit_outcome": "success", "audit_outcome_recorded": recorded, "reconciled": True,
+            "audit_outcome": "success", "audit_outcome_recorded": True, "reconciled": True,
             "idempotency_key": key}
 
 
@@ -1032,17 +1065,15 @@ async def _settle_siblings(ctx: Dict[str, Any], target: str, own_id: str) -> Non
         try:
             found = await landed(sibling)
         except Superseded:
-            await _close_superseded(store, held)
+            await _end_superseded(ctx, held)
             continue
         if found is None:
             await _release(store, held, UNCERTAIN)
             raise _sibling_unresolved(key)
         if found:
             try:
-                settled = await _settle(ctx, held, sibling)
+                await _settle(ctx, held, sibling)
             except HTTPException:
-                raise _sibling_unresolved(key)
-            if settled.get("audit_outcome_recorded") is not True:
                 raise _sibling_unresolved(key)  # left uncertain: never act over it
         else:
             await _release(store, held, UNCERTAIN)

@@ -997,8 +997,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         oid = _resolve_admin_ref("ae", admin_ref)
         # D-08a: an administrative mutation, fail-closed, under a durable identity
         # (core/admin_action_claims.py). The note's text stays out of the audit row and
-        # off the action record; every note is kept on the event itself, in operator_notes,
-        # so a later note replaces what the screen shows and loses nothing.
+        # off the action record; every note saved here is kept on the event itself, in
+        # operator_notes, when a later one replaces operator_note. (A note saved before
+        # operator_notes existed is only in its own audit row once it is replaced.)
 
         async def prepare() -> Dict[str, Any]:
             row = await db.billing_events.find_one({"_id": oid}, {"_id": 1, "operator_note": 1})

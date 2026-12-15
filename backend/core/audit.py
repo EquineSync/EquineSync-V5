@@ -541,18 +541,21 @@ async def outcome_status(action_id: str, _db: Any = None) -> Dict[str, Any]:
 async def record_resolution(*, action: str, action_id: str, user: Optional[Dict[str, Any]] = None,
                             request: Optional[Request] = None, resource_type: Optional[str] = None,
                             resource_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None,
-                            _db: Any = None) -> bool:
+                            applied: bool = True, _db: Any = None) -> bool:
     """The row that settles an uncertain or lost outcome (P01-E2, R-487-01).
 
-    Written only once durable evidence shows the effect landed (the record's
-    own proof, read back); it links to the same ``action_id`` and never
-    replaces the earlier rows. One row per action (deterministic ``_id``).
+    Written only once durable evidence on the record shows that the effect landed
+    (its own proof, read back) or, with ``applied=False``, that it never can (no
+    proof and a later action's order, in one read). It links to the same
+    ``action_id`` and never replaces the earlier rows. One row per action
+    (deterministic ``_id``): an action has one of the two ends, never both.
     Returns whether the store acknowledged it; it never raises, because the
-    effect is already proven."""
+    fact is already proven."""
     try:
         await record_required(
             action=action, user=user, request=request, resource_type=resource_type,
-            resource_id=resource_id, outcome="success", status_code=200,
+            resource_id=resource_id, outcome="success" if applied else "refused",
+            status_code=200 if applied else 409,
             metadata={**(metadata or {}), "action_id": action_id, "phase": "resolution", "reconciled": True},
             entry_id=f"{action_id}:resolution", _db=_db,
         )

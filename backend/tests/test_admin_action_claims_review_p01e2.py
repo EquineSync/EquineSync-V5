@@ -160,6 +160,26 @@ def test_a_replay_never_confirms_success_with_an_earlier_refused_outcome(env, mo
 
 
 # ---------------------------------------------------------------------------
+# a seal is confirmed only with each cleared field present and null
+
+@pytest.mark.parametrize("missing", [None, "effect_started_at", "lease", "lease_until"])
+def test_the_seal_readback_requires_each_cleared_field(env, missing):
+    claim = {"_id": "claim-1", "action_id": "act-1", "state": claims.RUNNING, "lease": "lease-1",
+             "lease_until": "2026-10-24T00:02:00+00:00", "effect_started_at": None, "association": {"claim_id": "claim-1"}}
+    go(env.store.insert_one(dict(claim)))
+    original = env.store.update_one
+
+    async def drop_the_field(query, update):
+        result = await original(query, update)
+        env.store.rows["claim-1"].pop(missing, None)
+        return result
+
+    env.store.update_one = drop_the_field
+    sealed = go(claims._seal(env.store, claim))
+    assert (sealed is None) is (missing is not None)
+
+
+# ---------------------------------------------------------------------------
 # an unconfirmed sibling settlement holds the new action
 
 def test_an_unrecorded_sibling_resolution_holds_the_new_action(env, monkeypatch):
