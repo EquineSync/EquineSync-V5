@@ -35,9 +35,11 @@ from notifications import (
 from core.auth_tokens import ensure_auth_token_indexes
 from core.privileged_session import ensure_indexes as ensure_privileged_session_indexes  # P01-D
 from core import audit
+from core.admin_action_claims import COLLECTION as ADMIN_ACTION_CLAIMS
 from core.audit import ensure_audit_indexes
 from core.provider_documents import ensure_provider_document_indexes
 from core.horse_documents import ensure_horse_document_indexes
+from core.media_attachments import ensure_indexes as ensure_media_attachment_indexes
 from core.account_memberships import (
     ensure_account_membership_indexes,
     backfill_account_memberships_from_users,
@@ -217,6 +219,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             await ensure_audit_indexes(db)
             await ensure_provider_document_indexes(db)
             await ensure_horse_document_indexes(db)
+            await ensure_media_attachment_indexes(db)
             # Codex backlog foundations: module records, location sharing, upload
             # intents, export manifests, and integration readiness collections.
             await ensure_backlog_indexes(db)
@@ -374,6 +377,16 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             # guarded horse write of an unconverted limited-trial account. Not unique; created only if no index on
             # those keys exists under any name (_ensure_index_on_keys), so one made by hand cannot stop a start.
             await _ensure_index_on_keys(db.payments, [("barn_id", 1), ("status", 1)])
+            # core/admin_action_claims: every new admin action looks for unsettled ones on the same record. Only an
+            # unsettled claim holds a string here. The filter is a comparison, not {"$type": "string"}: MongoDB uses a
+            # partial index only when it can prove the query falls inside the filter, and it proves nothing from $type.
+            # Its own step: a failure costs only speed.
+            try:
+                await db[ADMIN_ACTION_CLAIMS].create_index(
+                    "unresolved", name="unresolved_partial",
+                    partialFilterExpression={"unresolved": {"$gt": ""}})
+            except Exception:
+                logger.exception("admin action claims index creation failed; the runner stays correct, only slower")
             # FF-01-R010: one open pending purchase per buyer, package and rider, so
             # two clicks that race reuse one row and one Checkout Session.
             await db.trainer_package_purchases.create_index(

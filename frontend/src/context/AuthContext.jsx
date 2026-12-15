@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { api, tokens, activeBarn, sessionIdentity, SESSION_INVALIDATED_EVENT } from "../lib/api";
+import { resetMessageViews } from "../lib/messageViews";
 import { setWriteQueueContext } from "../lib/writeQueue";
 import { requestRecoveryLeave, sealRecovery } from "../lib/recoveryLifecycle";
 import { disableNativePush, registerNativePush } from "../native/pushRegistration";
@@ -291,6 +292,9 @@ export const AuthProvider = ({ children }) => {
           !actor || actor !== data.id || sessionIdentity.get()?.userId !== actor) return null;
       sessionIdentity.set(data);
       setUser(data);
+      // The account was read again (a payment, an adult date of birth, a profile change): what the menu remembered of
+      // its Messages views is cleared and asked again (the lead, #1990 comment 7695930712).
+      resetMessageViews();
       return data;
     } catch {
       return null;

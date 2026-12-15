@@ -176,3 +176,68 @@ test("Unread no longer offered (404) says so, rather than that messages couldn't
   expect(screen.queryByTestId("message-row-m1")).toBeNull();
   expect(screen.queryByText("Messages couldn't be loaded. Nothing has been changed. Try again.")).toBeNull();
 });
+
+// Section 2 of #1701 comment 7667143793: Mark all as read.
+const MARKED = "Everything in Unread when this list was loaded is now marked as read.";
+
+test("Unread offers Mark all as read: once kept, Unread is read again, and with nothing left focus moves to the inbox heading", async () => {
+  let marked = false;
+  api.get.mockImplementation((path) => Promise.resolve({ data: path === "/messages" ? (marked ? [] : [message("m1")]) : [],
+    headers: path === "/messages" ? { "x-unread-as-of": "2026-12-13T15:00:00.000000+00:00" } : {} }));
+  api.post.mockImplementation((path) => { if (path === "/messages/unread/mark-all-read") marked = true; return Promise.resolve({ data: {} }); });
+  show("unread");
+  const button = await screen.findByRole("button", { name: "Mark all as read" });
+  button.focus();
+  const before = listCalls().length;
+  fireEvent.click(button);
+  expect(await screen.findByText("No unread messages.")).toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledWith("/messages/unread/mark-all-read", { as_of: "2026-12-13T15:00:00.000000+00:00" },
+    expect.objectContaining({ _expectedUser: "manager", _expectedBarn: "barn" }));
+  expect(listCalls()).toHaveLength(before + 1);
+  expect(listCalls()[before][1]).toEqual(expect.objectContaining({ params: { view: "unread" } }));
+  expect(screen.getByText(MARKED)).toHaveAttribute("role", "status");
+  expect(screen.queryByRole("button", { name: "Mark all as read" })).toBeNull();
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Inbox" })));
+});
+
+test("the inbox as before, and Unread with nothing in it, offer no Mark all as read", async () => {
+  api.get.mockImplementation((path) => Promise.resolve({ data: path === "/messages" ? [message("m1")] : [] }));
+  const { unmount } = show(undefined);
+  await screen.findByText("Subject m1");
+  expect(screen.queryByRole("button", { name: "Mark all as read" })).toBeNull();
+  unmount();
+  api.get.mockImplementation(() => Promise.resolve({ data: [] }));
+  show("unread");
+  await screen.findByText("No unread messages.");
+  expect(screen.queryByRole("button", { name: "Mark all as read" })).toBeNull();
+});
+
+test("Unread that couldn't be read offers no Mark all as read", async () => {
+  api.get.mockImplementation((path) => (path === "/messages" ? Promise.reject({ response: { status: 503 } }) : Promise.resolve({ data: [] })));
+  show("unread");
+  await screen.findByRole("button", { name: "Retry" });
+  expect(screen.queryByRole("button", { name: "Mark all as read" })).toBeNull();
+});
+
+test("a list read that says no time offers no Mark all as read", async () => {
+  api.get.mockImplementation((path) => Promise.resolve({ data: path === "/messages" ? [message("m1")] : [] }));
+  show("unread");
+  await screen.findByText("Subject m1");
+  expect(screen.queryByRole("button", { name: "Mark all as read" })).toBeNull();
+});
+
+test("a fresh read of the list replaces the time Mark all as read sends", async () => {
+  // Marked once; the reload after it shows a newer message, read later: marking again names that later read.
+  let later = false;
+  const stamp = () => (later ? "2026-12-13T16:00:00.000000+00:00" : "2026-12-13T15:00:00.000000+00:00");
+  api.get.mockImplementation((path) => Promise.resolve({ data: path === "/messages" ? [message(later ? "m2" : "m1")] : [],
+    headers: path === "/messages" ? { "x-unread-as-of": stamp() } : {} }));
+  api.post.mockImplementation(() => { later = true; return Promise.resolve({ data: {} }); });
+  show("unread");
+  await screen.findByText("Subject m1");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
+  await screen.findByText("Subject m2");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Mark all as read" })); });
+  expect(api.post.mock.calls.map(([, body]) => body)).toEqual([
+    { as_of: "2026-12-13T15:00:00.000000+00:00" }, { as_of: "2026-12-13T16:00:00.000000+00:00" }]);
+});

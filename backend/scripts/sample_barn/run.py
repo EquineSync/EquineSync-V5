@@ -431,8 +431,9 @@ def seed(client, database, env: Mapping[str, str], cast: Cast, anchor: Anchor, *
     ``database`` is the plain (blocking) handle on the same database the app
     writes to. Raises ``locks.Refused``, ``settings.MissingSetting``,
     ``cast.CastError`` (a part a pack needs is missing, or an address is at
-    a domain the settings do not name) or ``driver.StepFailed``; nothing is
-    written before the first three can. A run that stops part way, on a
+    a domain the settings do not name), ``kept.Unverified`` (the rows do not
+    agree which barn a barn maker made: ``kept.recover``) or
+    ``driver.StepFailed``; nothing is written before the first four can. A run that stops part way, on a
     refused step or on an error nobody expected, carries on that error as
     ``foreign`` the count of its writes that reached rows it did not make,
     by collection, as a finished run's report does: the teardown cannot
@@ -543,7 +544,10 @@ def remove(database, env: Mapping[str, str], *, delete_file=None, dry_run: bool 
     """Remove the sample barn from ``database``: every tagged row and the
     files those rows name, but the barn makers' accounts and barns, which a
     refresh keeps (``kept.keep_set``); with ``everything``, those too. Every
-    lock first, as for a seed."""
+    lock first, as for a seed. Without ``everything``, a barn the app made and
+    the seed did not record is recorded and kept first, or (``dry_run``) only
+    counted as kept; where the rows do not agree which barn that is,
+    ``kept.Unverified`` is raised before anything is removed or written."""
     require_locks(env, database)
     settings.require_none_retired(env)
     return teardown.teardown(database, delete_file=delete_file, dry_run=dry_run, everything=everything)

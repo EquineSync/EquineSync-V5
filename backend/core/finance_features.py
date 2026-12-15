@@ -33,6 +33,9 @@ ESTIMATE_REVIEW = "estimate_review"  # FF-36-R001: party-specific planning revie
 FACILITY_INVOICE_TAX_DETAILS = "facility_invoice_tax_details"
 SHARED_EXPENSE_SPLIT = "shared_expense_split"  # FF-36-R002: trainer-approved event planning splits
 EXPENSE_CORRECTIONS = "expense_corrections"  # FF-36-R005: who entered an expense, review, and corrections that keep the original
+# A platform administrator's free period (core/free_periods.py): the five admin routes exist only while it is on. A
+# row that carries an end is read with it whatever this says (the lead's answer on the design, change 1).
+FREE_PERIOD = "free_period"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

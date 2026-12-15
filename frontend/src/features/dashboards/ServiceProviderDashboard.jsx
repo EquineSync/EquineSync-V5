@@ -217,7 +217,8 @@ function ProviderWorkspace() {
           <ProviderReportsCard state={reportingState} />
 
           <ProviderDocumentsCard state={documentsState} horses={data.shared_horses || []} />
-          {/* FF-26-R006: handing documents to named people (nothing shows without the plan, or where the switch is off). */}
+          {/* FF-26-R006: handing documents to named people. Without the plan only handoffs already made show, to
+              withdraw them; nothing shows where the switch is off. */}
           <ProviderDocumentHandoffsCard granted={documentsState === "granted"} messagingGranted={messagingState === "granted"}
             horses={data.shared_horses || []} />
           <HorseCertificatesCard horses={data.shared_horses || []} />

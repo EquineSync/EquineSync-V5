@@ -100,9 +100,11 @@ describe("after a 409", () => {
     api.post.mockRejectedValueOnce(MOVED);
     caseAnswer = () => Promise.reject(refused(404, "Case not found"));
     await openCase(caseRow());
+    listAnswer = () => Promise.resolve({ data: { items: [], kinds: KINDS } });   // nor does the list hold it now: it is read again after the 404 (useDisputes.refresh)
     send();
     await waitFor(() => expect(screen.queryByTestId("payer-dispute-dsp-1")).toBeNull());
     await flush();
+    expect(screen.queryByTestId("payer-dispute-dsp-1")).toBeNull();
     expect(screen.queryByTestId("dispute-notice-dsp-1")).toBeNull();
     expect(document.body).not.toHaveTextContent("read again");
   });
@@ -113,8 +115,11 @@ test("a case that left the list after a 409 says nothing if a later list brings 
   caseAnswer = () => Promise.reject(refused(404, "Case not found"));
   const draft = caseRow();
   await openCase(draft);
+  listAnswer = () => Promise.resolve({ data: { items: [], kinds: KINDS } });   // nor does the list hold it now: it is read again after the 404 (useDisputes.refresh)
   send();
   await waitFor(() => expect(screen.queryByTestId("payer-dispute-dsp-1")).toBeNull());
+  await flush();
+  expect(screen.queryByTestId("payer-dispute-dsp-1")).toBeNull();
   // The reader is a party to it again (who pays was changed back), and the list is read afresh after a refused intake.
   // The intake is refused because the case that comes back holds the line asked for: it had been sent from another
   // screen at the same moment (this screen's Send lost to it, which is why it was told the case changed), and only a sent case holds its lines

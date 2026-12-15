@@ -7,8 +7,12 @@ import { PURPOSE_LABEL } from "../../components/DocumentHandoffsReceived";
 import useProviderRecipients, { nameable, personLabel } from "./useProviderRecipients";
 
 // FF-26-R006, the provider's side: hand chosen documents on a shared horse to named people, with what they are for
-// (routes/provider_documents.py, core/provider_document_handoffs.py). Only where the plan grants document uploads, the
-// capability those routes require: a refused capability is recorded, so nothing is asked for without it. Nothing shows
+// (routes/provider_documents.py, core/provider_document_handoffs.py). Making a handoff needs the document uploads
+// capability; listing and withdrawing need only a provider account, because recipients keep reading a handoff after
+// the account stops granting uploads. So the card reads its list for every provider, once, and nothing else until
+// something is chosen. Without the capability it draws no form and asks for nothing the form uses (a refused
+// capability is recorded): with no handoffs it draws nothing, with some it lists them with Withdraw. A handoff on a
+// horse the provider no longer has access to stays listed, from what it stored, with Withdraw too. Nothing shows
 // until the server answers: where the switch is off it answers 404, and a first read that fails for another reason
 // cannot tell, so it shows nothing. A horse's documents are read when it is chosen. Recipients come from the people
 // provider messaging lists for the horse, which needs the messaging capability.
@@ -27,12 +31,32 @@ const detailText = (err, fallback) => {
 // does not say where a file is kept, so a row with no stored file at all (nothing writes one today) would be offered
 // here and then refused by the server, in its own words.
 const handable = (doc) => doc?.status === "uploaded" && !doc.archived_at && doc.kind !== "invoice_attachment";
+// How many documents a row handed off and, for an active row, how many of them can no longer be opened. The server
+// counts the documents whose own conditions still hold (openable_documents: uploaded, not archived, not an invoice
+// attachment, a stored file recorded). It does not count whether the horse is still at the handoff's barn, whether
+// each recipient is still connected to it, or whether the file's bytes are still there, so the row says only
+// what is true whoever reads: how many cannot be opened, never how many can. A withdrawn row, or an answer with no count, says neither.
+// A row on a horse the provider no longer has access to (access_ended) carries no document ids, only how many the
+// handoff named when it was made, and nothing read now: it says that number, as handed off.
+const ended = (row) => row.access_ended === true;
+const documentWords = (row) => {
+  if (ended(row)) {
+    const named = Number.isInteger(row.document_count) ? row.document_count : 0;
+    return `${named === 1 ? "1 document" : `${named} documents`} handed off`;
+  }
+  const count = (row.document_ids || []).length;
+  const words = count === 1 ? "1 document" : `${count} documents`;
+  const closed = row.status === "active" && Number.isInteger(row.openable_documents) ? count - row.openable_documents : 0;
+  if (closed <= 0) return words;
+  if (count === 1) return `${words} (it can no longer be opened)`;
+  return closed >= count ? `${words} (none can be opened now)` : `${words} (${closed} can no longer be opened)`;
+};
 
 export default function ProviderDocumentHandoffsCard({ granted, messagingGranted, horses }) {
-  return granted ? <Handoffs messagingGranted={Boolean(messagingGranted)} horses={horses || []} /> : null;
+  return <Handoffs granted={Boolean(granted)} messagingGranted={Boolean(granted && messagingGranted)} horses={horses || []} />;
 }
 
-function Handoffs({ messagingGranted, horses }) {
+function Handoffs({ granted, messagingGranted, horses }) {
   const [handoffs, setHandoffs] = useState(null);
   const [stale, setStale] = useState(false);
   const { capture, requestConfig } = useOperationalContext(() => { setHandoffs(null); setStale(false); });
@@ -56,25 +80,40 @@ function Handoffs({ messagingGranted, horses }) {
   const replace = (row) => setHandoffs((now) => (now || []).map((item) => (item.id === row.id ? row : item)));
 
   if (handoffs === null) return null;
+  // An account that cannot make a handoff and has made none has nothing here.
+  if (!granted && handoffs.length === 0) return null;
+  const anyActive = handoffs.some((row) => row.status === "active");
   return (
     <Card hover={false} className="mb-10" data-testid="provider-document-handoffs">
-      <h2 className="font-display text-2xl text-equine-ink">Hand documents to someone</h2>
+      <h2 className="font-display text-2xl text-equine-ink">{granted ? "Hand documents to someone" : "Your handoffs"}</h2>
+      {granted ? null : (
+        <p className="text-[13px] text-equine-ink mt-1" data-testid="provider-document-handoffs-closed">
+          You can't hand off more documents on this account right now.{anyActive ? " You can still withdraw the active ones below." : ""}
+        </p>
+      )}
       <p className="text-[12.5px] text-equine-inkMuted mt-1">
-        Choose some of your uploaded documents on a shared horse, say what they are for, and name who receives them: the
-        horse's owner, its trainer or its barn's admin and managers. They can open a document only while you keep the
-        handoff, you have not archived the document, the horse is still at the barn it was at when you made the handoff,
-        and they are still one of those people. Nobody is notified. If your access to a horse ends, its handoffs leave
-        this list and can no longer be withdrawn here, but their recipients keep them: withdraw one first if they should
-        not.
+        {granted
+          ? "Choose some of your uploaded documents on a shared horse, say what they are for, and name who receives them: "
+            + "the horse's owner, its trainer or its barn's admin and managers. They"
+          : "The people you handed documents to"}{" "}
+        can open a document only while you keep the handoff, you have not archived the document, the horse is still at
+        the barn it was at when you made the handoff, and they are still{" "}
+        {granted ? "one of those people" : "the horse's owner, its trainer or an admin or manager of its barn"}.
+        Nobody is notified. If your access to a horse ends, its handoffs stay in this list so you can still withdraw
+        them; until you do, their recipients keep them.
       </p>
       {stale ? (
         <p role="status" className="text-[12.5px] text-equine-inkMuted mt-2" data-testid="provider-document-handoffs-stale">
           This may be out of date: it could not be read again.
         </p>
       ) : null}
-      <HandoffForm scope={scope} horses={horses} messagingGranted={messagingGranted}
-        recipients={recipients} onCreated={(row) => setHandoffs((now) => [row, ...(now || [])])} onLost={load} />
-      <h3 className="text-equine-ink text-[15px] mt-6">Your handoffs</h3>
+      {granted ? (
+        <>
+          <HandoffForm scope={scope} horses={horses} messagingGranted={messagingGranted}
+            recipients={recipients} onCreated={(row) => setHandoffs((now) => [row, ...(now || [])])} onLost={load} />
+          <h3 className="text-equine-ink text-[15px] mt-6">Your handoffs</h3>
+        </>
+      ) : null}
       {handoffs.length === 0 ? (
         <p className="text-[13px] text-equine-inkMuted mt-1" data-testid="provider-document-handoffs-none">No documents handed off yet.</p>
       ) : (
@@ -93,8 +132,8 @@ function HandoffRow({ row, scope, onChanged, onLost }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const active = row.status === "active";
-  const people = (row.recipient_user_ids || []).length;
-  const count = (row.document_ids || []).length;
+  const people = ended(row) ? (Number.isInteger(row.recipient_count) ? row.recipient_count : 0)
+    : (row.recipient_user_ids || []).length;
   const withdraw = async () => {
     if (busy) return;
     const current = scope.capture();
@@ -118,10 +157,11 @@ function HandoffRow({ row, scope, onChanged, onLost }) {
         {row.horse_name || "A horse"} · {PURPOSE_LABEL[row.purpose] || "Documents"}{row.purpose_note ? `: ${row.purpose_note}` : ""}
       </div>
       <div className="text-[12.5px] text-equine-inkMuted">
-        {count === 1 ? "1 document" : `${count} documents`} · to {people === 1 ? "1 person" : `${people} people`} ·{" "}
+        {documentWords(row)} · to {people === 1 ? "1 person" : `${people} people`} ·{" "}
         {fmtDate(row.created_at)} ·{" "}
         <span data-testid={`provider-document-handoff-status-${row.id}`}>
-          {active ? "Active" : `Withdrawn${row.withdrawn_at ? ` ${fmtDate(row.withdrawn_at)}` : ""}`}
+          {active ? (ended(row) ? "Active · your access to this horse has ended" : "Active")
+            : `Withdrawn${row.withdrawn_at ? ` ${fmtDate(row.withdrawn_at)}` : ""}`}
         </span>
       </div>
       {active && !asking ? (

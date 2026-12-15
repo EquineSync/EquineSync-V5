@@ -413,13 +413,14 @@ def test_ref4_the_webhook_event_note_refuses_another_spelling_and_writes_nothing
         "event_created_at": NOW, "barn_id": None, "summary": "", "processing_status": "processed"})
     exact = _admin_ref("ae", LETTERS)
     before = actor.db.billing_events.find_one({"_id": LETTERS})
+    keyed = {**actor.headers, "Idempotency-Key": "g1a2-" + uuid.uuid4().hex[:12]}
     r = actor.client.post(f"/api/admin/billing/webhook-events/{_other_spelling(exact)}/note",
-                          headers=actor.headers, json={"note": "Checked for G1a-2."})
+                          headers=keyed, json={"note": "Checked for G1a-2."})
     assert r.status_code == 404, (r.status_code, r.text[:160])
     assert actor.db.billing_events.find_one({"_id": LETTERS}) == before
     assert actor.db.audit_log.count_documents({"action": "admin.billing.webhook_event_note"}) == 0
     r = actor.client.post(f"/api/admin/billing/webhook-events/{exact}/note",
-                          headers=actor.headers, json={"note": "Checked for G1a-2."})
+                          headers=keyed, json={"note": "Checked for G1a-2."})
     assert r.status_code == 200, (r.status_code, r.text[:160])
     assert actor.db.billing_events.find_one({"_id": LETTERS})["operator_note"] == "Checked for G1a-2."
     assert actor.db.audit_log.count_documents({"action": "admin.billing.webhook_event_note"}) == 1

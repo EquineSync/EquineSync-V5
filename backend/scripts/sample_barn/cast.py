@@ -167,10 +167,22 @@ PARTS: Dict[str, Part] = {
                                                   "where the file gives it a feed of its own, that is the feed"),
     "lesson_trainer": Part(ONE_PERSON, "lessons", "the trainer who teaches the lessons, the group lesson and the "
                                                   "show: a trainer who signs in", role="trainer"),
+    "intake_horse": Part(ONE_HORSE, "intake", "the horse that has just arrived: its arrival recorded, its checklist "
+                                              "part done and its medications imported"),
+    "vet_order_horse": Part(ONE_HORSE, "orders", "the horse the vet writes a medication order for, in their own "
+                                                 "words; where its owner signs in, they accept it"),
+    "transfer_horse": Part(ONE_HORSE, "transfer", "the horse whose move to the second barn the seed completes, so "
+                                                  "the second barn holds its history: a horse no other part uses "
+                                                  "and the file does not call a lesson horse, whose owner does not "
+                                                  "ride, and not the only horse of an owner who signs in"),
 }
 
 #: The part whose horses are kept apart at turnout (``herd``).
 KEPT_APART = "kept_apart"
+#: The part whose horse leaves the first barn for the second (``transfer``).
+TRANSFER_HORSE = "transfer_horse"
+#: The word of a horse's ``discipline`` that makes it a lesson horse, which the transfer may not take.
+LESSONS_WORD = "lesson"
 
 #: A skit moment's text is promised word for word only where a person types it.
 TYPED = "typed"
@@ -1283,7 +1295,39 @@ def _check_parts(sheet: Mapping[str, Any], names: Mapping[str, int], keys: Mappi
                                 f"time of day")
                 break
         placed.append((index, place, tuple(times), lives))
+    _check_transfer(good, horses, people or [], keys, problems)
     return good
+
+
+def _check_transfer(good: Mapping[str, Tuple[str, ...]], horses: List[Mapping[str, Any]],
+                    people: List[Mapping[str, Any]], keys: Mapping[str, int], problems: List[str]) -> None:
+    """The horse that leaves the first barn (``TRANSFER_HORSE``) is one nothing else at the first barn needs: no
+    other part uses it, the file does not call it a lesson horse (its discipline names lessons: the barn's lesson
+    programme uses it, whatever horses the seed's own lessons take), its owner does not ride (a rider rides their
+    first horse in the lessons, and an adult rider's horses are the show's entries), and it is not the only horse
+    of an owner who signs in. The app moves such an owner's account with their last horse
+    (``core/horse_moves._settle_owner``), and their own screens would then be the second barn's."""
+    moved = good.get(TRANSFER_HORSE)
+    if not moved:
+        return
+    name, where = moved[0], f"parts.{TRANSFER_HORSE}"
+    others = [other for other, named in good.items() if other != TRANSFER_HORSE and name in named]
+    for other in others:
+        problems.append(f"{where} names a horse another part uses: parts.{other}")
+    if others:
+        return
+    row = next((row for row in horses if isinstance(row.get("name"), str) and row["name"].strip() == name), {})
+    if LESSONS_WORD in str(row.get("discipline") or "").lower():
+        problems.append(f"{where} names a horse the file calls a lesson horse: the lesson programme at the first "
+                        f"barn uses it")
+    owner = _key(row.get("owner"), keys)
+    person = people[keys[owner]] if owner and keys[owner] < len(people) else {}
+    if person.get("rides") is True:
+        problems.append(f"{where} names a horse whose owner rides: the lessons and the show at the first barn use it")
+    elif (person.get("role") == "horse_owner" and person.get("signs_in") is True
+          and sum(_key(row.get("owner"), keys) == owner for row in horses) == 1):
+        problems.append(f"{where} names the only horse of an owner who signs in: their account would follow it to "
+                        f"the second barn")
 
 
 def _built_feed(value: Any) -> Optional[Feed]:

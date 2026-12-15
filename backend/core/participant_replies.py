@@ -285,6 +285,10 @@ async def send(db,user,root_id,payload):
     digest=fingerprint({'root_id':root_id,**payload})
     message_id='reply_'+key[:32]
     timestamp=datetime.now(timezone.utc).isoformat()
+    # FF-28-R001 Unread (the lead, #1978 comment 7689191370): committed later than its stamp, so no mark covers it until
+    # it is marked visible after the transaction (core/message_unread.mark_visible).
+    from core import message_unread
+    visibility=message_unread.pending_visibility()
     # Preflight denied calls have no command, domain or asset effect.
     context,root,dto=await state(db,user,root_id)
     await authority(db,user,context,root)
@@ -336,7 +340,7 @@ async def send(db,user,root_id,payload):
              'communication_class':'ordinary_addressed','created_at':timestamp,'read':False,'read_by':[],
              MARKER:True,'inbox_root_id':root_id,'inbox_parent_id':payload['parent_message_id'],'send_command_key':key,
              'attachments':[{k:r[k] for k in ('id','filename','mime_type','byte_size')} for r in attachments],
-             'in_app_state':'stored','external_channels':'not_requested'}
+             'in_app_state':'stored','external_channels':'not_requested',**visibility}
         await db.message_send_commands.insert_one(deepcopy(claim),session=session)
         await db.messages.insert_one(deepcopy(doc),session=session)
         for row in attachments:
@@ -355,6 +359,7 @@ async def send(db,user,root_id,payload):
     from core import contact_blocks
     await contact_blocks.prepare(db)
     result=await transact(db,apply)
+    await message_unread.mark_visible(db,{'send_command_key':key,MARKER:True},visibility)
     # FF-28-R001 PR 3: settled before the receipt is read, so a sender who loses access in between (the receipt read
     # refused) still leaves the others told. With the switch off nothing is read here, as before; a replay of a reply
     # still pending from earlier is settled by get_receipt, which reads its command anyway.

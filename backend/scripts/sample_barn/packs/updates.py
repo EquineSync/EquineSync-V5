@@ -30,6 +30,8 @@ from scripts.sample_barn import layout, screens
 
 NAME = "updates"
 ROWS = (2,)
+# Also reads ``screens.TRANSFER_HORSE`` without asking for it (``how_many``), as ``messages`` does and for the same
+# reason: the transfer pack, which asks for it, is built wherever this one is.
 PARTS = ("held_update_horse",)
 PRODUCTION_BRANCHES = ()
 SWITCHES = ()
@@ -105,11 +107,15 @@ def day_words(day) -> str:
 
 def how_many(cast, horse, barn_owner_key: str) -> int:
     """How many updates ``horse`` gets: enough that its owner's feed reaches
-    the minimum, and none for a horse the barn itself owns."""
+    the minimum, and none for a horse the barn itself owns. The feed counts
+    only the horses that stay at the first barn: the one the second barn
+    takes at the end of the run (``screens.TRANSFER_HORSE``) leaves its
+    updates behind it, so the owner's other horses carry the minimum."""
     if horse.owner == barn_owner_key:
         return 0
-    shared = len(cast.horses_of(horse.owner))
-    return min(len(texts(horse)), max(HORSE_MINIMUM, -(-FEED_MINIMUM // shared)))
+    moved = cast.part_horse(screens.TRANSFER_HORSE)
+    staying = [other for other in cast.horses_of(horse.owner) if other != moved] or [horse]
+    return min(len(texts(horse)), max(HORSE_MINIMUM, -(-FEED_MINIMUM // len(staying))))
 
 
 def texts(horse, when: Optional[str] = None) -> Tuple[Tuple[str, str], ...]:

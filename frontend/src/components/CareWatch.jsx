@@ -22,7 +22,8 @@ export const restrictionText = (r) => {
   return [turnout, r.notes].filter(Boolean).join(" · ");
 };
 
-export default function CareWatch({ recoveryMissId }) {
+// onAcknowledged (FF-29-R005 section 2): told once a miss's acknowledgment is kept, so Today's manager pulse reads again.
+export default function CareWatch({ recoveryMissId, onAcknowledged }) {
   const { user } = useAuth();
   const canAck = can(user, "care:acknowledge_miss");
   const [misses, setMisses] = useState([]);
@@ -78,7 +79,13 @@ export default function CareWatch({ recoveryMissId }) {
     return () => clearTimeout(timer);
   }, [settled.rest]);
   const checking = slow && !settled.rest;
-  const acknowledged = (id) => { setMisses((list) => list.filter((m) => m.id !== id)); setAckFor(null); load(); };
+  // A kept acknowledgment arrives here twice (the editor's onSuccess, then MissAcknowledgement's own onDone): Today is
+  // told once for each miss.
+  const told = useRef(null);
+  const acknowledged = (id) => {
+    setMisses((list) => list.filter((m) => m.id !== id)); setAckFor(null); load();
+    if (told.current !== id) { told.current = id; onAcknowledged?.(); }
+  };
 
   if (sealed || (misses.length === 0 && orders.length === 0 && !failed.missed && !failed.rest && !checking)) return null;
   return (

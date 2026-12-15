@@ -16,9 +16,9 @@ import json
 import logging
 from contextlib import nullcontext
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
 from core import agreement_text_receipts
@@ -96,11 +96,11 @@ class DocumentTemplateCreate(BaseModel):
 
 
 class AcknowledgementDecision(BaseModel):
-    """FF-30-R002 PR B: accept or refuse, naming the text version and hash read."""
+    """FF-30-R002 PR B: accept or refuse, naming the text version and hash read. No reason is kept (lead's review of
+    #1950); one an older screen still sends is ignored."""
     decision: str
     version_id: str
     sha256: str
-    reason: Optional[str] = None
 
 
 class DocumentRequestCreate(BaseModel):
@@ -155,7 +155,7 @@ def _manager_request_row(doc: Dict[str, Any]) -> Dict[str, Any]:
     projected = _projection(doc)
     if acknowledgement_receipts.enabled():
         # FF-30-R002 PR B: an in-house acknowledgement offered in the app says where it stands, and its version.
-        acknowledged = acknowledgement_receipts.summary(doc)
+        acknowledged = acknowledgement_receipts.summary(doc, management=True)
         if acknowledged:
             projected["acknowledgement"] = acknowledged
     if doc.get("provider") == PROVIDER_DOCUSIGN and doc.get("provider_envelope_id"):
@@ -459,7 +459,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         }
 
     @router.get("/owner-portal/documents")
-    async def owner_portal_documents(user=Depends(get_current_user)):
+    async def owner_portal_documents(document: Optional[str] = Query(None, max_length=200),
+                                     user=Depends(get_current_user)):
         role = (user or {}).get("role")
         if role not in OWNER_DOCUMENT_ROLES:
             raise HTTPException(status_code=403, detail="Permission denied")
@@ -486,6 +487,13 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                 request_query,
                 {"_id": 0},
             ).sort("updated_at", -1).to_list(100) if request_clauses else []
+            # A notice's link names one document (?document=, core/agreement_amendments.tell_signer): when it isn't
+            # among the newest hundred, it is read on its own through the same checks.
+            if document and request_clauses and not any(row.get("id") == document for row in requests):
+                linked = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
+                    {**request_query, "id": document}, {"_id": 0})
+                if linked:
+                    requests.append(linked)
             forms = await database.digital_forms.find(
                 form_query,
                 {"_id": 0},
@@ -536,6 +544,16 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             # FF-30-R006 F1c: where each signed copy stands, and whether this person may open a kept one.
             from core import signed_copy_readers
             await signed_copy_readers.annotate_signer_rows(database, documents=documents, requests=request_rows, user=user)
+        from core import agreement_amendments  # call time: harnesses stub core modules
+        if agreement_amendments.enabled():
+            # FF-30-R009 PR B: a change to an agreement this person signed, waiting for their decision. Only the active
+            # barn's: the signer's amendment routes read that barn.
+            active = resolve_barn_id(user)
+            waiting = await agreement_amendments.waiting_for(
+                database, user=user, requests=[r for r in request_rows if r.get("barn_id") == active])
+            for doc in documents:
+                if doc["kind"] == "document_request" and doc["id"] in waiting:
+                    doc["amendment_waiting"] = waiting[doc["id"]]
         documents.sort(
             key=lambda row: str(row.get("updated_at") or row.get("created_at") or ""),
             reverse=True,
@@ -549,14 +567,21 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                 "live_signing_enabled": False,
                 "provider_live_activation": "disabled",
             }
+        shown = documents[:100]
+        if document and all(row.get("id") != document for row in shown):   # the linked one stays past the trim
+            shown += [row for row in documents if row.get("id") == document and row.get("kind") == "document_request"]
         return {
-            "documents": documents[:100],
+            "documents": shown,
             "live_signing_enabled": False,
             "provider_live_activation": "disabled",
         }
 
-    async def _offered_to(request_id: str, barn_id: Optional[str], user: Dict[str, Any]) -> Dict[str, Any]:
-        """FF-30-R002 PR B: a request My Documents shows this person (owner, parent or rider), scoped as sent-text is."""
+    async def _offered_to(request_id: str, barn_id: Optional[str], user: Dict[str, Any],
+                          write: Optional[Request] = None) -> Tuple[Dict[str, Any], Optional[str]]:
+        """FF-30-R002 PR B: a request My Documents shows this person (owner, parent or rider), scoped as sent-text is.
+        ``write``: a decision's own request, so a barn other than the active one is judged by the facility gate as
+        that write made inside it (read-only stops it there too). Returns the request and the role that admitted the
+        person to its barn."""
         from core import acknowledgement_receipts
         if not acknowledgement_receipts.enabled():
             raise HTTPException(status_code=404, detail="Not found")
@@ -564,14 +589,15 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             raise HTTPException(status_code=403, detail="Permission denied")
         clauses = _owner_document_access_clauses(user)
         from core import owner_document_contexts
-        scope = await owner_document_contexts.read_barn(database, user, barn_id, OWNER_DOCUMENT_ROLES)
+        scope, role_there = await owner_document_contexts.read_barn_and_role(database, user, barn_id,
+                                                                              OWNER_DOCUMENT_ROLES, write=write)
         doc = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
             {"id": request_id, "guardian_envelope_of": {"$exists": False}, "$or": clauses, "barn_id": scope},
             {"_id": 0},
         ) if clauses and scope else None
         if not doc:
             raise HTTPException(status_code=404, detail="Not found")
-        return doc
+        return doc, role_there
 
     @router.get("/owner-portal/documents/{request_id}/acknowledgement")
     async def owner_portal_acknowledgement(request_id: str, barn_id: Optional[str] = None,
@@ -579,7 +605,7 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         """FF-30-R002 PR B (COMMS_FEATURES=acknowledgement_receipts; 404 while off): the exact text of an
         acknowledgement offered to this person in the app, hash-checked, and their receipt once they have responded."""
         from core import acknowledgement_receipts
-        doc = await _offered_to(request_id, barn_id, user)
+        doc, _role = await _offered_to(request_id, barn_id, user)
         try:
             return await acknowledgement_receipts.read(database, request=doc, user_id=str(user.get("id") or ""))
         except acknowledgement_receipts.Refused as refused:
@@ -591,14 +617,17 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         """FF-30-R002 PR B (404 while off): accept or refuse an acknowledgement offered to this person, naming the text
         version and hash they read. One receipt per request, written once; never a legal signature."""
         from core import acknowledgement_receipts
-        doc = await _offered_to(request_id, barn_id, user)
+        doc, role_there = await _offered_to(request_id, barn_id, user, write=request)
         try:
             answer = await acknowledgement_receipts.decide(
                 database, collection=DOCUMENT_REQUESTS_COLLECTION, request=doc, user=user, decision=body.decision,
-                version_id=body.version_id, sha256=body.sha256, reason=body.reason)
+                version_id=body.version_id, sha256=body.sha256)
         except acknowledgement_receipts.Refused as refused:
             raise HTTPException(status_code=refused.status, detail=refused.detail())
+        # Filed in the request's own barn, under the role that admitted the person there, which may not be the barn and
+        # role being worked in (owner_document_contexts).
         await audit.record(action="document_request.acknowledgement_decided", user=user, request=request,
+                           barn_id=doc["barn_id"], actor_role=role_there or user.get("role"),
                            resource_type="document_request", resource_id=doc["id"],
                            metadata={**audit_safe_document_metadata({**doc, "status": answer["status"],
                                                                         "local_status": answer["status"]}),
@@ -762,7 +791,10 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             from core import signed_copy_readers
             await signed_copy_readers.annotate_staff_rows(database, rows=listed, requests=rows)
         from core import acknowledgement_receipts
+        from core import agreement_amendments
         return {"requests": listed,
+                # FF-30-R009 PR B: on only with signature sending (agreement_amendments.enabled()).
+                "agreement_amendments_enabled": agreement_amendments.enabled(),
                 "acknowledgement_receipts_enabled": acknowledgement_receipts.enabled(),
                 "boarding_agreement_terms_enabled": boarding_agreement_terms.enabled(),
                 "owner_contexts_enabled": owner_document_contexts.enabled()}
@@ -931,12 +963,38 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                                                            request=doc, user=user, reader_roles=OWNER_DOCUMENT_ROLES,
                                                            template=template)
         except acknowledgement_receipts.Refused as refused:
+            if refused.told_now:   # already offered, and this press sent the notice that had been missed
+                await audit.record(action="document_request.acknowledgement_retold", user=user, request=request,
+                                   resource_type="document_request", resource_id=doc["id"],
+                                   metadata={**audit_safe_document_metadata({**doc, "status": "sent", "local_status": "sent"}),
+                                             "version": refused.offered_version},
+                                   _db=database)
             raise HTTPException(status_code=refused.status, detail=refused.detail())
         await audit.record(action="document_request.acknowledgement_offered", user=user, request=request,
                            resource_type="document_request", resource_id=doc["id"],
                            metadata={**audit_safe_document_metadata({**doc, "status": "sent", "local_status": "sent"}),
                                      "version": offered["version"]}, _db=database)
         return {"request_id": doc["id"], "acknowledgement": {"state": "offered", "version": offered["version"]}}
+
+    @router.post("/document-signatures/requests/{request_id}/acknowledgement-notice")
+    async def retell_acknowledgement(request_id: str, request: Request, user=Depends(get_current_user)):
+        """Lead's review of #1950 (404 while off): barn management tells the person again, in the app, about an
+        acknowledgement offered and not yet answered whose notice couldn't be written. Never twice."""
+        from core import acknowledgement_receipts
+        if not acknowledgement_receipts.enabled():
+            raise HTTPException(status_code=404, detail="Not found")
+        _require_document_manager(user)
+        doc = await _load_request_or_404(database, user, request_id)
+        try:
+            told, changed = await acknowledgement_receipts.retell(database, collection=DOCUMENT_REQUESTS_COLLECTION,
+                                                                  request=doc, reader_roles=OWNER_DOCUMENT_ROLES)
+        except acknowledgement_receipts.Refused as refused:
+            raise HTTPException(status_code=refused.status, detail=refused.detail())
+        if changed:   # recorded when it told them, not on a press that changed nothing
+            await audit.record(action="document_request.acknowledgement_retold", user=user, request=request,
+                               resource_type="document_request", resource_id=doc["id"],
+                               metadata={**audit_safe_document_metadata(doc), "version": told["version"]}, _db=database)
+        return {"request_id": doc["id"], "acknowledgement": told}
 
     @router.post("/document-signatures/requests/{request_id}/sandbox-envelope")
     async def create_request_sandbox_envelope(
@@ -954,6 +1012,9 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             raise HTTPException(status_code=409, detail="Document request already has a provider envelope")
         if doc.get("boarding_term") is not None:
             raise HTTPException(status_code=422, detail="Use Send for signature to include the offered boarding dates.")
+        if doc.get("amends_request_id"):   # FF-30-R009: this route sends the provider template, never the approved text
+            raise HTTPException(status_code=422, detail="Use Send for signature for an amendment's draft: it is sent "
+                                                        "only on the text its signer approved.")
         if doc.get("workflow_kind") != WORKFLOW_PROVIDER_SIGNATURE or doc.get("provider") != PROVIDER_DOCUSIGN:
             raise HTTPException(status_code=422, detail="Document request is not a DocuSign provider-signature workflow")
 
