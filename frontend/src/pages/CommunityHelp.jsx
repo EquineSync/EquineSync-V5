@@ -59,16 +59,16 @@ const usePageEditor = (page, options) => {
   const editor = useCareEditor({ ...options, versionFirst: true });
   const latest = useRef(editor); latest.current = editor;
   const { follow } = page;
-  // An earlier refusal's message goes when a new look is asked for, not when it arrives: an alert can be refused while the
-  // rows are read, and that has to stay on screen. A held action keeps its message.
-  const lookAgain = useCallback(() => {
+  // An earlier refusal's message goes when the person asks for a new look (Refresh, the review button), and at once: one
+  // that comes while the rows are read, or while a switch or an appeal is saved, stays. A held action keeps its message.
+  const lookAgain = useCallback((asked) => {
     const { pending, setError, refreshSource } = latest.current;
-    if (!pending) setError("");
+    if (asked && !pending) setError("");
     return refreshSource();
   }, []);
   useEffect(() => follow(lookAgain), [follow, lookAgain]);
   // The current saved information is this page's own rows, so reviewing it brings them up to date. Typed input stays.
-  return { ...editor, reviewSource: async () => { if (await lookAgain()) await page.loadRows(); } };
+  return { ...editor, reviewSource: async () => { if (await lookAgain(true)) await page.loadRows(); } };
 };
 
 export default function CommunityHelp() {
@@ -92,13 +92,13 @@ export default function CommunityHelp() {
   // versions a Refresh is reading, or those could be newer than its rows.
   const loads = useRef(0);
   const versions = useRef(null);
-  const load = useCallback(async (readVersions) => {
+  const load = useCallback(async (readVersions, asked = false) => {
     const mine = ++loads.current;
     const newest = () => loads.current === mine;
     setRefreshing(true);
     setError(null);
     try {
-      if (readVersions) versions.current = Promise.all([...editors.current].map((readVersion) => readVersion()));
+      if (readVersions) versions.current = Promise.all([...editors.current].map((readVersion) => readVersion(asked)));
       await versions.current;
       const s = await read("/community-help/settings");
       if (!newest()) return false;
@@ -129,7 +129,8 @@ export default function CommunityHelp() {
     }
   }, [isMember, isReviewer,read]);
   const loadRows = useCallback(() => load(false), [load]);
-  const refresh = useCallback(() => load(true), [load]);
+  const refresh = useCallback(() => load(true, true), [load]);
+  const changed = useCallback(() => load(true), [load]);
   // Rows being read again, or that could not be, are not what a version just read stands for: nothing is decided on them.
   const page = { follow, loadRows, current: !refreshing && !error };
 
@@ -164,9 +165,9 @@ export default function CommunityHelp() {
 
       {settings && (
         <>
-          <ProgramPanel settings={settings} onChange={refresh} isMember={isMember} />
+          <ProgramPanel settings={settings} onChange={changed} isMember={isMember} />
           <CommunityHelpProgramsCard userId={user?.id} />
-          {isMember && board && <MemberBoard board={board} settings={settings} onChange={refresh} page={page} caps={caps} />}
+          {isMember && board && <MemberBoard board={board} settings={settings} onChange={changed} page={page} caps={caps} />}
           {isReviewer && queue && <ReviewQueue queue={queue} page={page} />}
           {caps.v2 && Object.keys(caps.unavailable || {}).length > 0 && (
             <Card hover={false} className="mb-6" data-testid="community-help-unavailable">

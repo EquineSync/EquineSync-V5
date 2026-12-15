@@ -42,12 +42,13 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       if (serialized === participantHandoff.current) { lastWritten.current = serialized; participantHandoff.current = null; }
       return Promise.resolve(false);
     }
-    dirty.current = callbacks.current.dirtyOverride === undefined ? serialized !== baseline.current : Boolean(callbacks.current.dirtyOverride);
     const current = session.current;
     const followsEmpty = Boolean(callbacks.current.isEmptyCopy);
     // While an action's own copy is being saved, the page still renders what came before it. Queued behind that copy, it
-    // would replace it, and the next visit would not know of the action. The render that follows the save is written.
+    // would replace it, and the next visit would not know of the action. Nor does it make the form clean: leaving now is
+    // asked about. The render that follows the save is written.
     if (followsEmpty && preserving.current?.session === current) return Promise.resolve(false);
+    dirty.current = callbacks.current.dirtyOverride === undefined ? serialized !== baseline.current : Boolean(callbacks.current.dirtyOverride);
     // A form that is empty again is written over the words kept before. A newer version alone is not: another tab may be
     // typing into the same copy. The copies are compared, since what counts as empty can change with the rows on screen.
     const outdated = followsEmpty && lastWritten.current !== null && !sameInput(JSON.parse(lastWritten.current), next);

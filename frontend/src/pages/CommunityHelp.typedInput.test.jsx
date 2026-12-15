@@ -317,6 +317,18 @@ describe("input nobody typed is never asked about", () => {
       expect(taskNote()).toHaveValue(words);
     });
 
+  test("leaving while a decision is still being saved, before it is sent, is asked about, with nothing typed", async () => {
+    mockSlow = 60;
+    visit(MANAGER);
+    await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
+    fireEvent.click(approve("r1"));
+    await waitFor(() => expect(mockWrites).toHaveLength(1));
+    expect(sent()).toHaveLength(0);
+    await leaves(true);
+    expect(sent()).toHaveLength(0);   // still only being saved
+    await stored(); expect(sent()).toHaveLength(1);
+  });
+
   test("with nothing typed, Refresh after a decision leaves the private copy alone", async () => {
     visit(MANAGER);
     await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
@@ -517,6 +529,22 @@ describe("a decision is checked against the rows on screen", () => {
       expect(screen.getByText("You are no longer opted in.")).toBeInTheDocument();
       expect(message()).toHaveValue("Loose shoe");
     });
+
+  test("a decision refused while an escalation check runs still says so when the check is done", async () => {
+    visit(MANAGER);
+    await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
+    const rest = api.post.getMockImplementation(); let done;
+    api.post.mockImplementation((url, body) => (url === "/community-help/escalations/run" ? new Promise((resolve) => { done = resolve; }) : rest(url, body)));
+    fireEvent.click(screen.getByTestId("community-help-run-escalations")); await waitFor(() => expect(done).toBeTruthy());
+    server.version = 4;   // the check changed the alerts, which are part of the version
+    fireEvent.click(approve("r1")); await screen.findByText(/The source changed/); await ready(() => approve("r1"));
+    server.reads.length = 0;
+    await act(async () => { done({ data: { stats: { scanned: 1, escalated: 1 } } }); });
+    await waitFor(() => expect(server.reads).toEqual(["v4", "rows"])); await ready(() => approve("r1")); await settle();
+    expect(screen.getByText(/The source changed/)).toBeInTheDocument();
+    fireEvent.click(approve("r1"));
+    await waitFor(() => expect(screen.queryByTestId("community-help-review-r1")).toBeNull());
+  });
 
   test("after a lost answer, Refresh leaves the message and the held decision", async () => {
     api.post.mockRejectedValue(new Error("Lost response"));
