@@ -4,8 +4,9 @@
 // that holds them. On the web it says to reload and links to this page, since re-ticking the boxes would send the same
 // versions again; in the native app, which bundles this page and its versions, a reload changes nothing, so it says to
 // update the app.
-// The lead's addition (#1587, 15 Dec): the reload loads the current documents, and the page keeps what the person typed,
-// except the password. Here the bundle's versions are older than the server's: the refusal names newer ones.
+// The lead's addition (#1587, 15 Dec): load the current page before asking again, and keep what the person typed, except
+// the password. Here the bundle's versions are older than the server's: the refusal names newer ones, and a reload is
+// a fresh page whose bundle may show them (mockBundle) or may not.
 import React from "react";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -14,18 +15,31 @@ import { api } from "../lib/api";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 import {
   LEGAL_VERSIONS_CHANGED_IN_APP, LEGAL_VERSIONS_CHANGED_ON_WEB, SIGNUP_KEPT_KEY, SIGNUP_KEPT_MAX_AGE_MS, SIGNUP_KEPT_NOTE,
+  __forgetRefusalForTests,
 } from "./Signup";
 
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ setSession: jest.fn(), user: null }) }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, tokens: { set: jest.fn() } }));
 const mockNative = jest.fn(() => false);
 jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => mockNative() }));
+// The versions a page's bundle shows. null is this build's; a test sets it to stand for a newer bundle after a reload.
+let mockBundle = null;
+jest.mock("../lib/legalVersions", () => {
+  const actual = jest.requireActual("../lib/legalVersions");
+  return {
+    ...actual,
+    get TERMS_VERSION() { return mockBundle ? mockBundle.terms : actual.TERMS_VERSION; },
+    get PRIVACY_VERSION() { return mockBundle ? mockBundle.privacy : actual.PRIVACY_VERSION; },
+  };
+});
 
 // The server's words, for clients that predate this answer.
 const CHANGED = "We couldn't confirm you were shown the current Terms of Service and Privacy Policy. Reload the page, or update the app, to read them, then agree again.";
 
 beforeEach(() => {
   window.sessionStorage.clear();
+  mockBundle = null;
+  __forgetRefusalForTests();
   mockNative.mockReturnValue(false);
   api.get.mockReset();
   api.post.mockReset();
@@ -35,10 +49,11 @@ beforeEach(() => {
 
 // A horse owner (the first profile type, not a limited one) fills the account step, then every profile field.
 const PAGE = "/signup?role=horse_owner";
+const FACILITY = "/signup?profile_type=equine_facility_owner&role=barn_owner";
 const open = (path = PAGE) => render(<MemoryRouter initialEntries={[path]}><Signup /></MemoryRouter>);
 
-const toTheBoxes = async () => {
-  open();
+const toTheBoxes = async (path = PAGE, profile = fillProfile) => {
+  open(path);
   fireEvent.change(screen.getByTestId("signup-first-name"), { target: { value: "Ada" } });
   fireEvent.change(screen.getByTestId("signup-last-name"), { target: { value: "Owner" } });
   fireEvent.change(screen.getByTestId("signup-email"), { target: { value: "ada@example.test" } });
@@ -47,7 +62,7 @@ const toTheBoxes = async () => {
   fireEvent.change(screen.getByTestId("signup-password"), { target: { value: "securepass1" } });
   fireEvent.change(screen.getByTestId("signup-password-confirm"), { target: { value: "securepass1" } });
   fireEvent.click(screen.getByTestId("signup-step-next"));
-  fillProfile(await screen.findByTestId("signup-step-profile"));
+  profile(await screen.findByTestId("signup-step-profile"));
   fireEvent.click(screen.getByTestId("signup-accept-terms"));
   fireEvent.click(screen.getByTestId("signup-accept-privacy"));
 };
@@ -65,7 +80,8 @@ function fillProfile(step) {
   });
 }
 
-const createAccount = () => fireEvent.click(screen.getAllByTestId("signup-step-next").slice(-1)[0]);
+const createButton = () => screen.getAllByTestId("signup-step-next").slice(-1)[0];
+const createAccount = () => fireEvent.click(createButton());
 
 test("the request carries the two versions the boxes show", async () => {
   api.post.mockReturnValue(new Promise(() => {}));   // the account step is all this test reads
@@ -96,6 +112,10 @@ test("on the web a version change clears both boxes, keeps the step and links to
   expect(screen.getByTestId("signup-accept-terms")).not.toBeChecked();
   expect(screen.getByTestId("signup-accept-privacy")).not.toBeChecked();
   expect(screen.getByTestId("signup-step-profile")).toBeInTheDocument();
+  // This page still shows the refused versions, so it doesn't ask again: the boxes and Create account stay shut.
+  expect(screen.getByTestId("signup-accept-terms")).toBeDisabled();
+  expect(screen.getByTestId("signup-accept-privacy")).toBeDisabled();
+  expect(createButton()).toBeDisabled();
 });
 
 test("in the native app a version change says to update the app, not to reload", async () => {
@@ -112,6 +132,9 @@ test("in the native app a version change says to update the app, not to reload",
   expect(LEGAL_VERSIONS_CHANGED_IN_APP).toMatch(/update the app/i);
   expect(screen.getByTestId("signup-accept-terms")).not.toBeChecked();
   expect(screen.getByTestId("signup-accept-privacy")).not.toBeChecked();
+  expect(screen.getByTestId("signup-accept-terms")).toBeDisabled();
+  expect(screen.getByTestId("signup-accept-privacy")).toBeDisabled();
+  expect(createButton()).toBeDisabled();
 });
 
 test("any other refusal leaves the boxes as the person set them", async () => {
@@ -122,55 +145,73 @@ test("any other refusal leaves the boxes as the person set them", async () => {
   expect(screen.queryByTestId("signup-error-next")).toBeNull();
   expect(screen.getByTestId("signup-accept-terms")).toBeChecked();
   expect(screen.getByTestId("signup-accept-privacy")).toBeChecked();
+  expect(screen.getByTestId("signup-accept-terms")).toBeEnabled();
+  expect(createButton()).toBeEnabled();
 });
 
 // The server's versions are newer than this bundle's.
-const refuseVersions = () => api.post.mockRejectedValue({ response: { status: 409, data: { detail: {
-  code: "legal_versions_changed", message: CHANGED, terms_version: "2027-01-01", privacy_version: "2027-01-01",
+const SERVER = { terms_version: "2027-01-01", privacy_version: "2027-01-01" };
+const NEWER = { terms: "2027-01-01", privacy: "2027-01-01" };
+const refuseVersions = (server = SERVER) => api.post.mockRejectedValue({ response: { status: 409, data: { detail: {
+  code: "legal_versions_changed", message: CHANGED, ...server,
 } } } });
 const keptRaw = () => window.sessionStorage.getItem(SIGNUP_KEPT_KEY);
+const kept = () => JSON.parse(keptRaw());
 const value = (id) => screen.getByTestId(id).value;
+// A reload: a fresh page, which forgets this page's refusal and loads the bundle given (this build's when null).
+const reload = (bundle, path = PAGE) => {
+  cleanup();
+  __forgetRefusalForTests();
+  mockBundle = bundle;
+  api.post.mockReset();
+  api.post.mockReturnValue(new Promise(() => {}));
+  open(path);
+};
+const typePasswordAndContinue = async () => {
+  fireEvent.change(screen.getByTestId("signup-password"), { target: { value: "securepass2" } });
+  fireEvent.change(screen.getByTestId("signup-password-confirm"), { target: { value: "securepass2" } });
+  fireEvent.click(screen.getByTestId("signup-step-next"));
+  return screen.findByTestId("signup-step-profile");
+};
+const refusedOnce = async (path, profile) => {
+  refuseVersions();
+  await toTheBoxes(path, profile);
+  createAccount();
+  await screen.findByTestId("signup-error");
+};
 // What a refused page kept, written as the page writes it.
 const keptEntry = (over = {}) => JSON.stringify({
-  path: PAGE, saved_at: Date.now(),
+  path: PAGE, saved_at: Date.now(), server: SERVER,
   form: { first_name: "Ada", last_name: "Owner", email: "ada@example.test", phone: "5555550100", country: "United States",
     state: "Missouri", location: "", birthdate: "" },
   profile: {},
   ...over,
 });
 
-test("on the web a version refusal keeps what was typed for the reload, never the password or the boxes", async () => {
-  refuseVersions();
-  await toTheBoxes();
-  createAccount();
-  await screen.findByTestId("signup-error");
+test("on the web a version refusal keeps what was typed and the server's versions, never the password or the boxes", async () => {
+  await refusedOnce();
   const raw = keptRaw();
   expect(raw).not.toBeNull();
   expect(raw).not.toContain("securepass1");
-  const kept = JSON.parse(raw);
-  expect(kept.path).toBe(PAGE);
-  expect(kept.form).toMatchObject({
+  const entry = JSON.parse(raw);
+  expect(entry.path).toBe(PAGE);
+  expect(entry.server).toEqual(SERVER);
+  expect(typeof entry.saved_at).toBe("number");
+  expect(entry.form).toMatchObject({
     first_name: "Ada", last_name: "Owner", email: "ada@example.test", phone: "5555550100", state: "Missouri",
   });
-  expect(Object.keys(kept.form)).not.toEqual(expect.arrayContaining(["password"]));
-  ["password", "accept_terms", "accept_privacy", "role"].forEach((k) => expect(kept.form).not.toHaveProperty(k));
-  expect(Object.values(kept.profile)).toContain("Test value");
+  ["password", "accept_terms", "accept_privacy", "role"].forEach((k) => expect(entry.form).not.toHaveProperty(k));
+  expect(Object.values(entry.profile)).toContain("Test value");
 });
 
-test("the reloaded page fills in what was kept, asks for the password again and leaves both boxes unticked", async () => {
-  refuseVersions();
-  await toTheBoxes();
-  createAccount();
-  await screen.findByTestId("signup-error");
-  const keptProfile = JSON.parse(keptRaw()).profile;
-  cleanup();                                       // the reload: a fresh page, which reads the kept entry once
-  api.post.mockReset();
-  api.post.mockReturnValue(new Promise(() => {}));
-  open();
-  await screen.findByTestId("signup-kept-note");
-  expect(screen.getByTestId("signup-kept-note")).toHaveTextContent(SIGNUP_KEPT_NOTE);
+test("a reload that shows the server's versions fills in what was kept, asks for the password again and sends them", async () => {
+  await refusedOnce();
+  const keptProfile = kept().profile;
+  reload(NEWER);
+  expect(await screen.findByTestId("signup-kept-note")).toHaveTextContent(SIGNUP_KEPT_NOTE);
   expect(SIGNUP_KEPT_NOTE).toMatch(/except your password/);
   expect(keptRaw()).toBeNull();
+  expect(screen.queryByTestId("signup-error")).toBeNull();
   expect(screen.getByTestId("signup-step-account")).toBeInTheDocument();
   expect(value("signup-first-name")).toBe("Ada");
   expect(value("signup-last-name")).toBe("Owner");
@@ -179,12 +220,16 @@ test("the reloaded page fills in what was kept, asks for the password again and 
   expect(value("signup-state")).toBe("Missouri");
   expect(value("signup-password")).toBe("");
   expect(value("signup-password-confirm")).toBe("");
-  fireEvent.change(screen.getByTestId("signup-password"), { target: { value: "securepass2" } });
-  fireEvent.change(screen.getByTestId("signup-password-confirm"), { target: { value: "securepass2" } });
-  fireEvent.click(screen.getByTestId("signup-step-next"));
-  await screen.findByTestId("signup-step-profile");
+  await typePasswordAndContinue();
+  const consent = screen.getByTestId("signup-consent");
+  expect(consent).toHaveTextContent("(version 2027-01-01)");
   expect(screen.getByTestId("signup-accept-terms")).not.toBeChecked();
   expect(screen.getByTestId("signup-accept-privacy")).not.toBeChecked();
+  expect(screen.getByTestId("signup-accept-terms")).toBeEnabled();
+  // Back on the first step the note has done its job: the password is typed.
+  fireEvent.click(screen.getByTestId("signup-step-back"));
+  expect(screen.queryByTestId("signup-kept-note")).toBeNull();
+  await typePasswordAndContinue();
   fireEvent.click(screen.getByTestId("signup-accept-terms"));
   fireEvent.click(screen.getByTestId("signup-accept-privacy"));
   createAccount();
@@ -192,17 +237,91 @@ test("the reloaded page fills in what was kept, asks for the password again and 
   const [, payload] = api.post.mock.calls.find(([url]) => url === "/auth/signup");
   expect(payload).toMatchObject({
     email: "ada@example.test", full_name: "Ada Owner", phone: "5555550100", state: "Missouri", password: "securepass2",
-    accept_terms: true, accept_privacy: true, terms_version: TERMS_VERSION, privacy_version: PRIVACY_VERSION,
+    accept_terms: true, accept_privacy: true, terms_version: "2027-01-01", privacy_version: "2027-01-01",
     profile: keptProfile,
   });
 });
 
+test("the same page opened again without a reload fills in what was typed but stays shut and says to reload", async () => {
+  await refusedOnce();
+  cleanup();
+  api.post.mockReset();
+  open();                                         // e.g. "Change enrollment path", then back: the same loaded page
+  await screen.findByTestId("signup-step-account");
+  expect(value("signup-first-name")).toBe("Ada");
+  expect(screen.queryByTestId("signup-kept-note")).toBeNull();
+  expect(screen.getByTestId("signup-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
+  expect(screen.getByTestId("signup-error-next")).toHaveAttribute("href", PAGE);
+  expect(kept().form.first_name).toBe("Ada");     // still kept for the reload
+  await typePasswordAndContinue();
+  expect(screen.getByTestId("signup-accept-terms")).toBeDisabled();
+  expect(screen.getByTestId("signup-accept-privacy")).toBeDisabled();
+  expect(createButton()).toBeDisabled();
+  fireEvent.click(createButton());
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["the same bundle again (a cached page)", null],
+  ["a bundle that shows the new Terms but the old Privacy Policy", { terms: "2027-01-01", privacy: PRIVACY_VERSION }],
+  ["a bundle newer than the server", { terms: "2028-01-01", privacy: "2028-01-01" }],
+])("a reload that loads %s fills in what was typed, says the versions are unconfirmed, and keeps it again", async (_l, bundle) => {
+  await refusedOnce();
+  reload(bundle);
+  await screen.findByTestId("signup-step-account");
+  expect(value("signup-first-name")).toBe("Ada");
+  expect(screen.queryByTestId("signup-kept-note")).toBeNull();
+  expect(screen.getByTestId("signup-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
+  expect(screen.getByTestId("signup-error-next")).toHaveAttribute("href", PAGE);
+  await waitFor(() => expect(keptRaw()).not.toBeNull());
+  expect(kept()).toMatchObject({ path: PAGE, server: SERVER, form: { first_name: "Ada" } });
+  // Whether the server now agrees with this page isn't known here, so the page may ask; the server checks it.
+  await typePasswordAndContinue();
+  expect(screen.getByTestId("signup-accept-terms")).toBeEnabled();
+});
+
+test("a sign-up that succeeds after an unconfirmed reload leaves nothing kept", async () => {
+  await refusedOnce();
+  reload(null);
+  await screen.findByTestId("signup-step-account");
+  api.post.mockResolvedValue({ data: { pending_verification: true } });
+  await typePasswordAndContinue();
+  fireEvent.click(screen.getByTestId("signup-accept-terms"));
+  fireEvent.click(screen.getByTestId("signup-accept-privacy"));
+  createAccount();
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/auth/signup", expect.anything()));
+  await waitFor(() => expect(keptRaw()).toBeNull());
+});
+
+test("edits made after a refusal are kept for the reload", async () => {
+  await refusedOnce();
+  fireEvent.click(screen.getByTestId("signup-step-back"));
+  fireEvent.change(screen.getByTestId("signup-phone"), { target: { value: "5555550199" } });
+  await waitFor(() => expect(kept().form.phone).toBe("5555550199"));
+  expect(keptRaw()).not.toContain("securepass1");
+});
+
+test("a facility's ticked services and their disciplines come back after the reload", async () => {
+  const facility = (step) => {
+    fillProfile(step);
+    fireEvent.click(screen.getByTestId("signup-facility-service-boarding"));
+    fireEvent.click(screen.getByTestId("signup-facility-service-riding_lessons_western"));
+    fireEvent.change(screen.getByTestId("signup-profile-lesson_disciplines_western"), { target: { value: "Reining" } });
+  };
+  await refusedOnce(FACILITY, facility);
+  expect(kept().profile.facility_services).toEqual(["boarding", "riding_lessons_western"]);
+  reload(NEWER, FACILITY);
+  await screen.findByTestId("signup-kept-note");
+  await typePasswordAndContinue();
+  expect(screen.getByTestId("signup-facility-service-boarding")).toBeChecked();
+  expect(screen.getByTestId("signup-facility-service-riding_lessons_western")).toBeChecked();
+  expect(screen.getByTestId("signup-facility-service-training")).not.toBeChecked();
+  expect(value("signup-profile-lesson_disciplines_western")).toBe("Reining");
+});
+
 test("in the native app a version refusal keeps nothing, since no reload follows", async () => {
   mockNative.mockReturnValue(true);
-  refuseVersions();
-  await toTheBoxes();
-  createAccount();
-  await screen.findByTestId("signup-error");
+  await refusedOnce();
   expect(keptRaw()).toBeNull();
 });
 
@@ -223,18 +342,24 @@ test("what was kept for another sign-up is not filled in, and is not kept", asyn
   expect(screen.queryByTestId("signup-kept-note")).toBeNull();
 });
 
-test("what was kept too long ago is not filled in", async () => {
-  window.sessionStorage.setItem(SIGNUP_KEPT_KEY, keptEntry({ saved_at: Date.now() - SIGNUP_KEPT_MAX_AGE_MS - 1000 }));
+test.each([
+  ["kept too long ago", () => Date.now() - SIGNUP_KEPT_MAX_AGE_MS - 1000],
+  ["dated in the future", () => Date.now() + 60 * 1000],
+  ["dated with text, not a number", () => String(Date.now())],
+])("an entry %s is not filled in", async (_label, savedAt) => {
+  window.sessionStorage.setItem(SIGNUP_KEPT_KEY, keptEntry({ saved_at: savedAt() }));
   open();
   await screen.findByTestId("signup-step-account");
   expect(keptRaw()).toBeNull();
   expect(value("signup-first-name")).toBe("");
   expect(screen.queryByTestId("signup-kept-note")).toBeNull();
+  expect(screen.queryByTestId("signup-error")).toBeNull();
 });
 
 test("a kept entry never fills the password, the boxes or the role", async () => {
+  mockBundle = NEWER;
   window.sessionStorage.setItem(SIGNUP_KEPT_KEY, keptEntry({ form: {
-    first_name: "Ada", password: "leaked-pass", accept_terms: true, accept_privacy: true, role: "rider",
+    first_name: "Ada", password: "leaked-pass", accept_terms: "true", accept_privacy: "true", role: "rider",
   } }));
   open();
   await screen.findByTestId("signup-kept-note");
@@ -276,14 +401,13 @@ test.each([
   }
 });
 
-test("storage that refuses a write still shows the refusal and its reload", async () => {
+test("storage that refuses a write still shows the refusal and its reload, and stays shut", async () => {
   const setItem = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
   try {
-    refuseVersions();
-    await toTheBoxes();
-    createAccount();
-    expect(await screen.findByTestId("signup-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
+    await refusedOnce();
+    expect(screen.getByTestId("signup-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
     expect(screen.getByTestId("signup-error-next")).toHaveAttribute("href", PAGE);
+    expect(screen.getByTestId("signup-accept-terms")).toBeDisabled();
     expect(setItem).toHaveBeenCalled();
   } finally {
     jest.restoreAllMocks();
