@@ -101,3 +101,76 @@ test.each(["horse", "account", "barn"])("a late care row cannot restore the expl
   expect(region).not.toHaveTextContent("Synthetic private");
   expect(read.mock.calls.map(([url]) => url)).toEqual([path("fern"), path("rowan"), path("fern")]);
 });
+
+describe("approved service end dates", () => {
+  const endedCopy = "This request has ended. Nothing was restored or marked done automatically; check the horse's current instructions and the approved arrangement afterward.";
+  const service = { id: "service1", horse_id: "fern", kind: "service", status: "approved", phase: "ended",
+    decision: { approved_dates: { start_date: "2026-12-10", end_date: "2026-12-13" }, approved_arrangement: "Synthetic private arrangement" },
+    note: "Synthetic private response note" };
+
+  test("the matching ended service gets the fixed explanation in the original history GET", async () => {
+    read.mockResolvedValue(response([care, service]));
+    render(page()); const region = await history(); select(region, "fern");
+    const message = await within(region).findByText(endedCopy);
+    expect(message.closest("li")).toHaveTextContent("Approved");
+    expect(message.closest("li")).toHaveTextContent("2026-12-13");
+    expect(within(region).getByText(copy).closest("li")).not.toHaveTextContent(endedCopy);
+    expect(region).not.toHaveTextContent("Synthetic private");
+    expect(read.mock.calls.map(([url]) => url)).toEqual([path("fern")]);
+  });
+
+  test("on the barn-local end day an in-effect service omits the explanation even when UTC is a day ahead", async () => {
+    jest.useFakeTimers();
+    try {
+      // 17:00 December 14 in Los Angeles; the approved end date includes that entire barn-local day.
+      jest.setSystemTime(new Date("2026-12-15T01:00:00Z"));
+      read.mockResolvedValue(response([{ ...service, phase: "in_effect", note: endedCopy,
+        decision: { approved_dates: { start_date: "2026-12-10", end_date: "2026-12-14" } } }]));
+      render(page()); const region = await history(); select(region, "fern");
+      await within(region).findByText("2026-12-14");
+      expect(region).not.toHaveTextContent(endedCopy);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally { jest.useRealTimers(); }
+  });
+
+  test.each([
+    ["upcoming", { phase: "upcoming", decision: { approved_dates: { start_date: "2030-01-01", end_date: "2030-01-05" } } }],
+    ["missing phase", { phase: undefined }],
+    ["nonapproved", { status: "declined" }],
+    ["nonservice", { kind: "care_change" }],
+  ])("%s cannot display a copied end note", async (_, fields) => {
+    read.mockResolvedValue(response([{ ...service, ...fields, note: endedCopy }]));
+    render(page()); const region = await history(); select(region, "fern");
+    await within(region).findByText("Approved dates");
+    expect(region).not.toHaveTextContent(endedCopy);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([403, 404])("a %s clears previous end guidance without exposing refusal detail", async status => {
+    read.mockResolvedValueOnce(response([service])).mockRejectedValueOnce({ response: { status, data: { detail: "Synthetic private refusal" } } });
+    render(page()); const region = await history(); select(region, "fern");
+    await within(region).findByText(endedCopy);
+    select(region, "rowan");
+    await within(region).findByText(/aren't available/i);
+    expect(region).not.toHaveTextContent(endedCopy);
+    expect(region).not.toHaveTextContent("Synthetic private");
+    expect(read.mock.calls.map(([url]) => url)).toEqual([path("fern"), path("rowan")]);
+  });
+
+  test.each(["horse", "account", "barn"])("a late ended row cannot populate a new %s context", async dimension => {
+    let finish;
+    read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const view = render(page()); let region = await history(); select(region, "fern");
+    expect(read).toHaveBeenCalledTimes(1);
+    if (dimension === "account") mockUser = { ...mockUser, id: "owner2" };
+    if (dimension === "barn") activeBarn.set("b2");
+    if (dimension !== "horse") { view.rerender(page()); region = await history(); }
+    read.mockResolvedValueOnce(response([{ ...care, horse_id: "rowan" }]));
+    select(region, "rowan");
+    await within(region).findByText(copy);
+    await act(async () => finish(response([service])));
+    expect(region).not.toHaveTextContent(endedCopy);
+    expect(region).toHaveTextContent(copy);
+    expect(read.mock.calls.map(([url]) => url)).toEqual([path("fern"), path("rowan")]);
+  });
+});
