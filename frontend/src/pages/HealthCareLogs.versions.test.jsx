@@ -31,14 +31,105 @@ beforeEach(() => {
   api.delete.mockResolvedValue({ data: {} });
 });
 
-test("a status change and an archive send the version the person read", async () => {
+// The id a versioned write carries, so a write sent again after its answer was lost is saved at most once.
+const REQUEST_ID = /^[A-Za-z0-9_-]{6,128}$/;
+const versioned = (version) => ({ headers: { "If-Match": version, "X-Editor-Request-ID": expect.stringMatching(REQUEST_ID) } });
+const requestIdOf = (call) => call[call.length - 1].headers["X-Editor-Request-ID"];
+const lostAnswer = () => Object.assign(new Error("Network Error"), { code: "ERR_NETWORK", request: {} });
+
+test("a status change and an archive send the version the person read, each under its own request id", async () => {
   await show({ "farrier-history": [shoeing], "medication-logs": [plan] });
   fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
   await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/feature-modules/farrier-history/records/f1",
-    { data: { status: "complete" } }, { headers: { "If-Match": "v1" } }));
+    { data: { status: "complete" } }, versioned("v1")));
   fireEvent.click(within(screen.getByText("Bute").closest("div.rounded-xl")).getByRole("button", { name: "Archive" }));
   await waitFor(() => expect(api.delete).toHaveBeenCalledWith("/feature-modules/medication-logs/records/m1",
-    { headers: { "If-Match": "m-v1" } }));
+    versioned("m-v1")));
+  expect(requestIdOf(api.patch.mock.calls[0])).not.toEqual(requestIdOf(api.delete.mock.calls[0]));
+});
+
+test("an answer lost on its way back is not confirmed, and Check again sends the same write under the same id", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.patch.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  const status = await within(farrierCard()).findByRole("status");
+  expect(status).toHaveTextContent("Not confirmed.");
+  expect(status).toHaveTextContent("this change may already be saved");
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(api.get).toHaveBeenCalledTimes(3); // no reload: the row keeps the version the write was made from
+  fireEvent.click(within(status).getByRole("button", { name: "Check again" }));
+  await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(2));
+  expect(api.patch.mock.calls[1]).toEqual(api.patch.mock.calls[0]);
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Health log updated"));
+  await waitFor(() => expect(within(farrierCard()).queryByRole("status")).toBeNull());
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(6));
+});
+
+test("tapping the same action again on a row whose answer was lost sends the held write, not a new one", async () => {
+  await show({ "medication-logs": [given] });
+  api.delete.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+  fireEvent.change(screen.getByLabelText("Why is this dose record being archived?"), { target: { value: "entered twice" } });
+  fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
+  await screen.findByRole("status");
+  expect(screen.getByLabelText("Why is this dose record being archived?")).toHaveValue("entered twice");
+  fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
+  await waitFor(() => expect(api.delete).toHaveBeenCalledTimes(2));
+  expect(api.delete.mock.calls[1]).toEqual(api.delete.mock.calls[0]);
+  expect(api.delete.mock.calls[0][1]).toEqual({ ...versioned("m-v2"), data: { reason: "entered twice" } });
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Archived"));
+});
+
+test("a different action on a row whose answer was lost gets its own request id", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.patch.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  await within(farrierCard()).findByRole("status");
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Archive" }));
+  await waitFor(() => expect(api.delete).toHaveBeenCalledTimes(1));
+  expect(requestIdOf(api.delete.mock.calls[0])).not.toEqual(requestIdOf(api.patch.mock.calls[0]));
+});
+
+test("a write still being finished stays not confirmed, in words, and can be checked again", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.patch.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  const status = await within(farrierCard()).findByRole("status");
+  api.patch.mockRejectedValueOnce({ response: { status: 409, data: { detail: {
+    code: "record_request_pending", message: "This change is not confirmed yet. Check again in a moment." } } } });
+  fireEvent.click(within(status).getByRole("button", { name: "Check again" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This change is not confirmed yet. Check again in a moment."));
+  expect(within(farrierCard()).getByRole("status")).toHaveTextContent("Not confirmed.");
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Check again" }));
+  await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(3));
+  expect(api.patch.mock.calls[2]).toEqual(api.patch.mock.calls[0]);
+});
+
+test("a held write refused on Check again is no longer held, and the refusal is shown", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.patch.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  const status = await within(farrierCard()).findByRole("status");
+  const current = { ...shoeing, record_version: "v2", data: { ...shoeing.data, notes: "Pulled a front shoe" } };
+  api.patch.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "record_changed", current } } } });
+  lists = { "farrier-history": [current] };
+  fireEvent.click(within(status).getByRole("button", { name: "Check again" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Changed: Notes.");
+  expect(within(farrierCard()).queryByRole("status")).toBeNull();
+  await screen.findByText("Pulled a front shoe"); // reloaded in place
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(3));
+  expect(api.patch.mock.calls[2][2]).toEqual(versioned("v2"));
+  expect(requestIdOf(api.patch.mock.calls[2])).not.toEqual(requestIdOf(api.patch.mock.calls[0]));
+});
+
+test("a lost answer with no version from the server is said as before, with nothing held", async () => {
+  await show({ "farrier-history": [{ ...shoeing, record_version: undefined }] });
+  api.patch.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not update health log"));
+  expect(within(farrierCard()).queryByRole("status")).toBeNull();
+  expect(api.patch.mock.calls[0]).toEqual(["/feature-modules/farrier-history/records/f1", { data: { status: "complete" } }]);
 });
 
 test("a dose record's archive sends its reason and its version together", async () => {
@@ -47,7 +138,7 @@ test("a dose record's archive sends its reason and its version together", async 
   fireEvent.change(screen.getByLabelText("Why is this dose record being archived?"), { target: { value: "entered twice" } });
   fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
   await waitFor(() => expect(api.delete).toHaveBeenCalledWith("/feature-modules/medication-logs/records/m2",
-    { headers: { "If-Match": "m-v2" }, data: { reason: "entered twice" } }));
+    { ...versioned("m-v2"), data: { reason: "entered twice" } }));
 });
 
 test("a change saved in between is named on the row, not overwritten, and the retry uses the reloaded version", async () => {
@@ -66,7 +157,7 @@ test("a change saved in between is named on the row, not overwritten, and the re
   expect(screen.getByRole("alert")).toHaveTextContent("Changed: Notes."); // still there after the reload
   fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
   await waitFor(() => expect(api.patch).toHaveBeenLastCalledWith("/feature-modules/farrier-history/records/f1",
-    { data: { status: "complete" } }, { headers: { "If-Match": "v2" } }));
+    { data: { status: "complete" } }, versioned("v2")));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
@@ -135,7 +226,7 @@ test("a dose record changed while its archive reason was typed keeps the reason,
   expect(screen.getByLabelText("Why is this dose record being archived?")).toHaveValue("entered twice");
   fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
   await waitFor(() => expect(api.delete).toHaveBeenLastCalledWith("/feature-modules/medication-logs/records/m2",
-    { headers: { "If-Match": "m-v3" }, data: { reason: "entered twice" } }));
+    { ...versioned("m-v3"), data: { reason: "entered twice" } }));
 });
 
 test("other refusals are shown in the server's words, as before", async () => {

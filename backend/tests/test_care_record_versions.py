@@ -176,3 +176,166 @@ def test_farrier_lost_response_retries_saved_operation_once(client, db, monkeypa
     assert _listed(client, key)["record_version"] == reloaded["record_version"]
     assert db.farrier_history.find_one(record) == committed
     assert db.backlog_audit_events.count_documents(audit) == 1
+
+
+# FF-10-R010 (B11: one effect after a lost answer). A versioned write with X-Editor-Request-ID is saved at most once.
+RECEIPTS = "care_record_write_receipts"
+AUDIT_ACTION = {"PATCH": "record_updated", "DELETE": "record_archived"}
+
+
+def _lose_the_answer(client, fault):
+    def lose(response):
+        raise __import__("httpx").ReadError("lost answer", request=response.request)
+    fault.setitem(client.event_hooks, "response", [lose])
+
+
+def _send(client, method, key, headers):
+    _collection, _data, _other, mine = STORES[key]
+    return client.request(method, f"/api/feature-modules/{key}/records/rec-{key}", headers=h(**headers),
+                          json={"data": mine} if method == "PATCH" else None)
+
+
+def _audits(db, key, method):
+    return db.backlog_audit_events.count_documents({"barn_id": BARN, "module_key": key, "record_id": f"rec-{key}",
+                                                    "action": AUDIT_ACTION[method]})
+
+
+@pytest.mark.parametrize("method", ["PATCH", "DELETE"])
+@pytest.mark.parametrize("key", sorted(STORES))
+def test_a_write_whose_answer_was_lost_sent_again_is_answered_as_saved_and_saved_once(client, db, monkeypatch, key,
+                                                                                         method):
+    import httpx
+
+    monkeypatch.setenv(ENV, "true")
+    collection, _data, _other, mine = STORES[key]
+    headers = {"If-Match": _listed(client, key)["record_version"], "X-Editor-Request-ID": f"lost-{key}-{method}"}
+    with monkeypatch.context() as fault:
+        _lose_the_answer(client, fault)
+        with pytest.raises(httpx.ReadError):
+            _send(client, method, key, headers)
+    saved = db[collection].find_one({"id": f"rec-{key}"})
+    assert _audits(db, key, method) == 1
+    if method == "PATCH":
+        assert all(saved["data"][field] == value for field, value in mine.items())
+    else:
+        assert saved["archived_at"]
+
+    again = _send(client, method, key, headers)
+    assert again.status_code == 200, again.text
+    if method == "PATCH":
+        assert again.json()["id"] == f"rec-{key}"
+        assert all(again.json()["data"][field] == value for field, value in mine.items())
+    else:
+        assert again.json() == {"ok": True, "archived": True}
+    assert db[collection].find_one({"id": f"rec-{key}"}) == saved
+    assert _audits(db, key, method) == 1
+    receipt = db[RECEIPTS].find_one({"request_id": headers["X-Editor-Request-ID"]})
+    assert receipt["state"] == "completed"
+    # A receipt keeps the request's fingerprint and a safe acknowledgement, never what the entry says.
+    assert set(receipt["result"]) <= {"id", "version", "ok", "archived"}
+    assert "data" not in receipt and "body" not in receipt
+
+
+def test_the_same_request_id_with_another_change_is_refused_and_writes_nothing(client, db, monkeypatch):
+    monkeypatch.setenv(ENV, "true")
+    url = "/api/feature-modules/farrier-history/records/rec-farrier-history"
+    first = {"If-Match": _listed(client, "farrier-history")["record_version"], "X-Editor-Request-ID": "same-id-001"}
+    assert client.patch(url, headers=h(**first), json={"data": {"status": "complete"}}).status_code == 200
+    before = db.farrier_history.find_one({"id": "rec-farrier-history"})
+    other = client.patch(url, headers=h(**first), json={"data": {"status": "cancelled"}})
+    assert other.status_code == 409
+    assert other.json()["detail"]["code"] == "record_request_mismatch"
+    assert db.farrier_history.find_one({"id": "rec-farrier-history"}) == before
+
+
+def test_a_refusal_before_the_write_releases_the_request_id(client, db, monkeypatch):
+    monkeypatch.setenv(ENV, "true")
+    url = "/api/feature-modules/farrier-history/records/rec-farrier-history"
+    seen = _listed(client, "farrier-history")["record_version"]
+    assert client.patch(url, headers=h(**{"X-Editor-Request-ID": "released-001"}),
+                        json={"data": {"status": "complete"}}).status_code == 428
+    assert db[RECEIPTS].count_documents({}) == 0
+    assert client.patch(url, headers=h(**{"If-Match": seen}), json={"data": {"notes": "Someone else"}}).status_code == 200
+    stale = client.patch(url, headers=h(**{"If-Match": seen, "X-Editor-Request-ID": "released-001"}),
+                         json={"data": {"status": "complete"}})
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "record_changed"
+    assert db[RECEIPTS].count_documents({}) == 0
+    # Nothing was saved under the id, so a change from the version shown now may use it.
+    now = _listed(client, "farrier-history")["record_version"]
+    assert client.patch(url, headers=h(**{"If-Match": now, "X-Editor-Request-ID": "released-001"}),
+                        json={"data": {"status": "complete"}}).status_code == 200
+    assert db.farrier_history.find_one({"id": "rec-farrier-history"})["data"]["status"] == "complete"
+
+
+def test_a_write_not_confirmed_after_it_began_is_held_not_run_again(client, db, monkeypatch):
+    from fastapi import HTTPException
+
+    from core import turnout_approvals
+
+    monkeypatch.setenv(ENV, "true")
+    url = "/api/feature-modules/farrier-history/records/rec-farrier-history"
+    headers = {"If-Match": _listed(client, "farrier-history")["record_version"], "X-Editor-Request-ID": "held-001"}
+    with monkeypatch.context() as fault:
+        async def fails(*_args, **_kwargs):
+            raise HTTPException(503, "Try again in a moment.")
+        fault.setattr(turnout_approvals, "send_owner_notices", fails)
+        assert client.patch(url, headers=h(**headers), json={"data": {"status": "complete"}}).status_code == 503
+    written = db.farrier_history.find_one({"id": "rec-farrier-history"})
+    assert written["data"]["status"] == "complete"
+    held = client.patch(url, headers=h(**headers), json={"data": {"status": "complete"}})
+    assert held.status_code == 409
+    assert held.json()["detail"]["code"] == "record_request_pending"
+    assert db.farrier_history.find_one({"id": "rec-farrier-history"}) == written
+    assert db[RECEIPTS].find_one({"request_id": "held-001"})["state"] == "pending"
+
+
+def test_an_answer_sent_again_rechecks_reach_before_returning_the_entry(client, db, monkeypatch):
+    import httpx
+
+    from core import module_reach
+
+    monkeypatch.setenv(ENV, "true")
+    headers = {"If-Match": _listed(client, "farrier-history")["record_version"], "X-Editor-Request-ID": "reach-001"}
+    with monkeypatch.context() as fault:
+        _lose_the_answer(client, fault)
+        with pytest.raises(httpx.ReadError):
+            _send(client, "PATCH", "farrier-history", headers)
+
+    async def refused(*args, **kwargs):
+        raise module_reach.ReachRefused("Permission denied")
+
+    monkeypatch.setattr(module_reach, "require_reach", refused)
+    again = _send(client, "PATCH", "farrier-history", headers)
+    assert again.status_code == 403
+    assert again.json() == {"detail": "Permission denied"}
+
+
+def test_without_the_switch_a_request_id_changes_nothing(client, db, monkeypatch):
+    monkeypatch.delenv(ENV, raising=False)
+    url = "/api/feature-modules/farrier-history/records/rec-farrier-history"
+    for _ in range(2):
+        assert client.patch(url, headers=h(**{"X-Editor-Request-ID": "switch-off-001"}),
+                            json={"data": {"status": "complete"}}).status_code == 200
+    assert _audits(db, "farrier-history", "PATCH") == 2
+    assert db[RECEIPTS].count_documents({}) == 0
+
+
+def test_a_request_id_the_app_does_not_accept_is_refused_before_anything(client, db, monkeypatch):
+    monkeypatch.setenv(ENV, "true")
+    headers = {"If-Match": _listed(client, "farrier-history")["record_version"], "X-Editor-Request-ID": "no good!"}
+    answer = _send(client, "PATCH", "farrier-history", headers)
+    assert answer.status_code == 422
+    assert answer.json()["detail"]["code"] == "invalid_request_id"
+    assert db.farrier_history.find_one({"id": "rec-farrier-history"})["data"]["status"] == "scheduled"
+    assert db[RECEIPTS].count_documents({}) == 0
+
+
+def test_a_request_id_on_another_module_is_left_to_that_module(client, db, monkeypatch):
+    monkeypatch.setenv(ENV, "true")
+    monkeypatch.delenv("FACILITY_FEATURES", raising=False)
+    db.equipment_items.insert_one({"id": "eq1", "barn_id": BARN, "data": {"name": "Saddle", "condition": "good"},
+                                   "created_at": "2026-11-01T00:00:00+00:00", "updated_at": "2026-11-01T00:00:00+00:00"})
+    for _ in range(2):
+        assert client.patch("/api/feature-modules/equipment/records/eq1", headers=h(**{"X-Editor-Request-ID": "eq-001"}),
+                            json={"data": {"condition": "repair"}}).status_code == 200
+    assert db[RECEIPTS].count_documents({}) == 0
