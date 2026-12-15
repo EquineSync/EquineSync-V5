@@ -409,6 +409,19 @@ async def _visit_subject(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
             "_links": [{"type": "provider_visit", "id": visit["id"], "verified": True, "asserted_by": None}]}
 
 
+async def offer_visit_complaints(db, user, horse: Dict[str, Any], items: List[Dict[str, Any]]) -> None:
+    """On the owner side's read of a horse's visits (core/provider_visits.for_horse): ``can_complain``, whether this
+    person can raise a service complaint about each one, by the rules the intake applies (open_case, _visit_subject),
+    so the page never offers one it refuses. A minor, a guardian and an owner named only through an owner record
+    cannot yet. Nothing is added while disputes are off."""
+    if not items or not enabled():
+        return
+    uid = user.get("id")
+    may = _owns(user, horse) and not await resolve_minor_recipients(db, barn_id=user.get("barn_id"), user_ids=[uid])
+    for item in items:
+        item["can_complain"] = bool(may and item.get("provider_user_id") not in (None, uid))
+
+
 def _owns(user, horse: Dict[str, Any]) -> bool:
     try:
         return is_owner_of(user, horse)
