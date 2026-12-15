@@ -67,7 +67,11 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
         # The text version it was signed on, read from the send record even before any amendment exists: the propose
         # form compares the newest stored text with it.
         signed = amendments.signed_text(doc) or {}
-        return {"request_id": doc["id"], **amendments.view(record), "signed_text_version": signed.get("version")}
+        # Whether a proposal would be refused before its text and date are read, and why: Propose is offered only
+        # where it would be taken. The form's earliest date is the server's day, which the date is checked against.
+        refusal = await amendments.proposal_refusal(database, doc, user)
+        return {"request_id": doc["id"], **amendments.view(record), "signed_text_version": signed.get("version"),
+                "may_propose": refusal is None, "cannot_propose_because": refusal, "today": amendments.today()}
 
     @router.post("/document-signatures/requests/{request_id}/amendments")
     async def propose(request_id: str, body: ProposeIn, request: Request, user=Depends(get_current_user)):

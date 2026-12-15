@@ -145,6 +145,31 @@ def _require_amendable(request: Dict[str, Any]) -> Dict[str, Any]:
     return signed
 
 
+def today() -> str:
+    """The day amendment dates are read against: the UTC day (core/agreement_lifecycle._today)."""
+    return al._today(None)
+
+
+async def _may_propose(db, request: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """What refuses a proposal before its text, date and the record's own state are looked at; the signed text."""
+    signed = _require_amendable(request)
+    if user.get("id") == request.get("subject_user_id"):
+        raise HTTPException(409, "You signed this agreement, so another manager proposes its changes.")
+    if await _needs_guardian_today(db, request):
+        raise HTTPException(422, MINOR_REFUSED)
+    return signed
+
+
+async def proposal_refusal(db, request: Dict[str, Any], user: Dict[str, Any]) -> Optional[str]:
+    """For the staff screen: why this person can't propose a change to this request, in the words a proposal would be
+    refused with; None when one may be proposed."""
+    try:
+        await _may_propose(db, request, user)
+    except HTTPException as refused:
+        return str(refused.detail)
+    return None
+
+
 async def _needs_guardian_today(db, request: Dict[str, Any]) -> bool:
     """The signer's age as request create reads it today (core/minor_communication.account_minor_status), not as it
     was when the agreement was made."""
@@ -333,11 +358,7 @@ async def _settle_after_void(db, request: Dict[str, Any]) -> Dict[str, Any]:
 
 async def propose(db, *, request: Dict[str, Any], user: Dict[str, Any], text_version_id: str, text_sha256: str,
                   effective_from: Any, effects: Any, today: Optional[str] = None) -> Dict[str, Any]:
-    signed = _require_amendable(request)
-    if user.get("id") == request.get("subject_user_id"):
-        raise HTTPException(409, "You signed this agreement, so another manager proposes its changes.")
-    if await _needs_guardian_today(db, request):
-        raise HTTPException(422, MINOR_REFUSED)
+    signed = await _may_propose(db, request, user)
     row = await _text(db, request["barn_id"], str(text_version_id or ""))
     if not row or row.get("template_id") != request.get("template_id"):
         raise HTTPException(404, "That stored text of this agreement was not found.")
@@ -425,6 +446,8 @@ async def pending_for_signer(db, *, request: Dict[str, Any], user: Dict[str, Any
     return {"agreement_id": record["id"], "request_id": request["id"], "number": pending["number"],
             # FD-2026-09-20-21: a screen presents signing as live only when sending is live.
             "signing_live": envelopes.mode() == "live",
+            # A decision on it is refused once its date has passed (agreement_lifecycle.decide), so none is offered.
+            "approvable": pending["effective_from"] >= today(),
             "effective_from": pending["effective_from"], "effective_from_actual": pending.get("effective_from_actual"),
             "effects": terms["effects"], "proposed_at": pending.get("proposed_at"), "terms_hash": pending["terms_hash"],
             "before": {"version": old["version"], "version_id": old["id"], "sha256": old["sha256"],

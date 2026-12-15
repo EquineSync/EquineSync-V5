@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { amendmentRefusal } from "../lib/amendmentRefusal";
@@ -11,7 +11,9 @@ import { amendmentRefusal } from "../lib/amendmentRefusal";
 const OUTCOME = {
   approved: "You approved this change. Nothing changes until you sign the updated agreement.",
   declined: "You declined this change. Your signed agreement stays as it is.",
+  gone: "This change is no longer waiting for your decision.",
 };
+const REPLACED = "The change you were deciding on was replaced. The newest proposed change is shown below.";
 
 export default function AmendmentDecision({ doc, onDecided }) {
   const [open, setOpen] = useState(false);
@@ -19,59 +21,93 @@ export default function AmendmentDecision({ doc, onDecided }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
-  // A saved decision is kept here, so it reads as made even if the list read after it fails and still has the change.
-  const [decided, setDecided] = useState(null);
+  // What happened to the change, kept here so it still reads once the list read next no longer has the change (or that
+  // read fails and still has it).
+  const [outcome, setOutcome] = useState(null);
   const root = useRef(null);
-  const outcome = useRef(null);
+  const outcomeRef = useRef(null);
+  const latestRead = useRef(0);
   const regionId = useId();
+  const url = `/owner-portal/documents/${encodeURIComponent(doc?.id)}/amendment`;
+  const waitingNumber = doc?.amendment_waiting?.number;
+
+  // Only the newest read is shown: an older one landing later changes nothing. Answers { data }, { failed } or null
+  // (overtaken).
+  const read = useCallback(async () => {
+    const mine = ++latestRead.current;
+    setLoading(true);
+    try {
+      const { data } = await api.get(url);
+      if (mine !== latestRead.current) return null;
+      setChange(data);
+      return { data };
+    } catch (err) {
+      return mine === latestRead.current ? { failed: err } : null;
+    } finally {
+      if (mine === latestRead.current) setLoading(false);
+    }
+  }, [url]);
+
+  const shown = useRef({});
+  shown.current = { open, number: change?.number };
   useEffect(() => {
-    // The decision's button is gone: focus moves to what it did, unless the person has moved it elsewhere meanwhile.
+    // The list says another change waits than the one open here: it's read again.
+    const { open: isOpen, number } = shown.current;
+    if (isOpen && number && waitingNumber && waitingNumber !== number) read();
+  }, [waitingNumber, read]);
+
+  useEffect(() => {
+    // The decision's controls are gone: focus moves to what happened, unless the person moved it elsewhere meanwhile.
     const active = document.activeElement;
-    if (decided && (!active || active === document.body || root.current?.contains(active))) outcome.current?.focus();
-  }, [decided]);
-  if (!doc?.amendment_waiting && !decided) return null;
-  const url = `/owner-portal/documents/${encodeURIComponent(doc.id)}/amendment`;
+    if (outcome && (!active || active === document.body || root.current?.contains(active))) outcomeRef.current?.focus();
+  }, [outcome]);
+
+  if (!doc?.amendment_waiting && !outcome) return null;
 
   const toggle = async () => {
     const next = !open;
     setOpen(next);
-    if (!next) return;
     setError(null);
-    setLoading(true);
-    try {
-      const { data } = await api.get(url);
-      setChange(data);
-    } catch (err) {
-      setChange(null);
-      setError(amendmentRefusal(err, "The proposed change couldn't be loaded. Try again."));
-    } finally {
+    if (!next) {
+      latestRead.current += 1;   // a read still in flight is no longer shown
       setLoading(false);
+      return;
     }
+    setChange(null);   // nothing earlier is offered while the change is read again
+    const got = await read();
+    if (got?.failed) setError(amendmentRefusal(got.failed, "The proposed change couldn't be loaded. Try again."));
   };
 
   const decide = async accept => {
     if (busy || !change) return;
+    const deciding = change;
     setBusy(true);
     setError(null);
     try {
-      await api.post(`${url}/${change.number}/decision`, { accept, terms_hash: change.terms_hash });
+      await api.post(`${url}/${deciding.number}/decision`, { accept, terms_hash: deciding.terms_hash });
     } catch (err) {
-      setError(amendmentRefusal(err, "Your decision couldn't be saved. Try again."));
-      // Whatever changed meanwhile (decided elsewhere, withdrawn, the terms on record), the list says it next.
+      // Whatever changed meanwhile (decided elsewhere, withdrawn, replaced, the terms on record) is read again first.
+      const message = amendmentRefusal(err, "Your decision couldn't be saved. Try again.");
+      const got = await read();
+      if (got?.failed?.response?.status === 404) setOutcome("gone");
+      else if (got?.data && got.data.number !== deciding.number) setError(REPLACED);
+      else setError(message);
+      setBusy(false);
       await onDecided?.();
       return;
-    } finally {
-      setBusy(false);
     }
-    setDecided(accept ? "approved" : "declined");
-    toast.success(accept ? "Approved. The barn prepares the updated agreement for you to sign." : "Declined.");
+    setBusy(false);
+    setOutcome(accept ? "approved" : "declined");
+    toast.success(!accept ? "Declined."
+      : deciding.signing_live ? "Approved. The barn will send you the updated agreement to sign by email."
+        : "Approved. The barn will tell you how the updated agreement will be signed.");
     await onDecided?.();
   };
 
-  if (decided) {
+  if (outcome) {
     return (
       <div ref={root} className="mt-3">
-        <p ref={outcome} tabIndex={-1} className="text-[12.5px] text-equine-ink">{OUTCOME[decided]}</p>
+        <p ref={outcomeRef} tabIndex={-1} className="text-[12.5px] text-equine-ink">{OUTCOME[outcome]}</p>
       </div>
     );
   }
@@ -81,7 +117,7 @@ export default function AmendmentDecision({ doc, onDecided }) {
   return (
     <div ref={root} className="mt-3 space-y-2">
       <button type="button" onClick={toggle} aria-expanded={open} aria-controls={regionId}
-        aria-label={`Review the proposed change: ${doc.display_name || "Document"}`}
+        aria-label={`${open ? "Hide the proposed change" : "Review the proposed change"}: ${doc.display_name || "Document"}`}
         className="btn-secondary text-[12px] py-2 px-4 min-h-11">
         {open ? "Hide the proposed change" : "Review the proposed change"}
       </button>
@@ -106,7 +142,7 @@ export default function AmendmentDecision({ doc, onDecided }) {
                   ))}
                 </ul>
               ) : (
-                <p className="text-[12.5px] text-equine-ink">These texts can't be compared line by line here. Read both in full below.</p>
+                <p className="text-[12.5px] text-equine-ink">These texts are too long, or differ in more than 400 lines, to compare line by line here. Read both in full below.</p>
               )}
               <details>
                 <summary className="cursor-pointer text-[12.5px] text-equine-ink min-h-11">The text you signed (version {change.before?.version})</summary>
@@ -122,12 +158,17 @@ export default function AmendmentDecision({ doc, onDecided }) {
                   ? "The barn will send you the updated agreement to sign by email."
                   : "Signing isn't set up here yet: the barn will tell you how it will be signed."}
               </p>
-              <div className="flex flex-wrap gap-2">
-                <button type="button" onClick={() => decide(true)} aria-disabled={busy || undefined}
-                  className="btn-primary text-[12px] py-2 px-4 min-h-11 aria-disabled:opacity-50">Approve the change</button>
-                <button type="button" onClick={() => decide(false)} aria-disabled={busy || undefined}
-                  className="btn-secondary text-[12px] py-2 px-4 min-h-11 aria-disabled:opacity-50">Decline the change</button>
-              </div>
+              {change.approvable === false ? (
+                // A decision on it is refused once its date has passed (the read's approvable), so none is offered.
+                <p className="text-[12.5px] text-equine-ink">This change can no longer be approved: its date has passed.</p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={() => decide(true)} aria-disabled={busy || undefined}
+                    className="btn-primary text-[12px] py-2 px-4 min-h-11 aria-disabled:opacity-50">Approve the change</button>
+                  <button type="button" onClick={() => decide(false)} aria-disabled={busy || undefined}
+                    className="btn-secondary text-[12px] py-2 px-4 min-h-11 aria-disabled:opacity-50">Decline the change</button>
+                </div>
+              )}
             </>
           )}
           {error && <div role="alert" className="text-[12.5px] text-equine-clay">{error}</div>}

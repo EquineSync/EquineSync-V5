@@ -10,12 +10,13 @@ jest.mock("../lib/api", () => {
   return { ...actual, api: { get: jest.fn(), post: jest.fn() } };
 });
 import { api } from "../lib/api";
+import { toast } from "sonner";
 import AmendmentDecision from "./AmendmentDecision";
 
 const doc = { id: "req-1", kind: "document_request", display_name: "Boarding agreement", amendment_waiting: { number: 2 } };
 const URL = "/owner-portal/documents/req-1/amendment";
 const PROPOSAL = {
-  agreement_id: "agr-1", request_id: "req-1", number: 2, signing_live: false,
+  agreement_id: "agr-1", request_id: "req-1", number: 2, signing_live: false, approvable: true,
   effective_from: "2026-12-24", effective_from_actual: null,
   effects: "Board moves from the 1st to the 5th of each month.", terms_hash: "h".repeat(64),
   before: { version: 1, version_id: "txt-1", sha256: "a".repeat(64), text: "1. Board is due on the 1st.\n2. Turnout as posted.\n" },
@@ -55,7 +56,8 @@ test("the change says what changes, when, the changed lines and both texts", asy
 test("texts that can't be compared line by line here are shown whole, and it says so", async () => {
   // The read sends no list for texts too long to compare, or with more changed lines than it lists: never a cut list.
   await review({ ...PROPOSAL, changed_lines: null });
-  expect(screen.getByText("These texts can't be compared line by line here. Read both in full below.")).toBeInTheDocument();
+  expect(screen.getByText("These texts are too long, or differ in more than 400 lines, to compare line by line here. "
+    + "Read both in full below.")).toBeInTheDocument();
   expect(screen.queryByRole("list", { name: "Lines that change" })).not.toBeInTheDocument();
 });
 
@@ -157,4 +159,94 @@ test("a decision the server refuses can be tried again", async () => {
   expect(screen.getByRole("alert")).toHaveTextContent("Your decision couldn't be saved. Try again.");
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve the change" })); });
   expect(screen.getByText(/You approved this change\./)).toBeInTheDocument();
+});
+
+
+const OPEN = "Review the proposed change: Boarding agreement";
+const NOTHING_WAITING = { response: { status: 404, data: { detail: "Nothing is waiting for your decision." } } };
+const NOT_WAITING = { response: { status: 409, data: { detail: "This version is not waiting for a decision." } } };
+
+test("a refusal for a change replaced meanwhile shows the newest one, and the next decision is on it", async () => {
+  const newer = { ...PROPOSAL, number: 3, effects: "Turnout moves to the north field.", terms_hash: "k".repeat(64) };
+  api.get.mockResolvedValueOnce({ data: PROPOSAL }).mockResolvedValue({ data: newer });
+  api.post.mockRejectedValueOnce(NOT_WAITING).mockResolvedValueOnce({ data: { accepted: true } });
+  render(<AmendmentDecision doc={doc} onDecided={jest.fn()} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve the change" })); });
+  expect(screen.getByRole("alert")).toHaveTextContent("The change you were deciding on was replaced. The newest proposed change is shown below.");
+  expect(screen.getByText("Turnout moves to the north field.")).toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve the change" })); });
+  expect(api.post).toHaveBeenLastCalledWith(`${URL}/3/decision`, { accept: true, terms_hash: "k".repeat(64) });
+});
+
+test("a refusal for a change no longer waiting keeps a plain message, even once the list no longer has it", async () => {
+  api.get.mockResolvedValueOnce({ data: PROPOSAL }).mockRejectedValue(NOTHING_WAITING);
+  api.post.mockRejectedValueOnce(NOT_WAITING);
+  const onDecided = jest.fn(() => Promise.resolve());
+  const { rerender } = render(<AmendmentDecision doc={doc} onDecided={onDecided} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  screen.getByRole("button", { name: "Approve the change" }).focus();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve the change" })); });
+  const gone = screen.getByText("This change is no longer waiting for your decision.");
+  expect(gone).toHaveFocus();
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  expect(onDecided).toHaveBeenCalled();
+  rerender(<AmendmentDecision doc={{ ...doc, amendment_waiting: undefined }} onDecided={onDecided} />);
+  expect(screen.getByText("This change is no longer waiting for your decision.")).toBeInTheDocument();
+});
+
+test("a change whose date has passed says it can't be approved, and offers no buttons", async () => {
+  await review({ ...PROPOSAL, approvable: false });
+  expect(screen.getByText("This change can no longer be approved: its date has passed.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Approve the change" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Decline the change" })).not.toBeInTheDocument();
+});
+
+test("reopening reads the change again, and shows nothing old meanwhile", async () => {
+  let reread;
+  api.get.mockResolvedValueOnce({ data: PROPOSAL }).mockReturnValueOnce(new Promise(resolve => { reread = resolve; }));
+  render(<AmendmentDecision doc={doc} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  fireEvent.click(screen.getByRole("button", { name: "Hide the proposed change: Boarding agreement" }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  expect(screen.queryByRole("button", { name: "Approve the change" })).not.toBeInTheDocument();
+  await act(async () => { reread({ data: PROPOSAL }); });
+  expect(screen.getByRole("button", { name: "Approve the change" })).toBeInTheDocument();
+});
+
+test("an older read landing late never replaces a newer one", async () => {
+  const answers = [];
+  api.get.mockImplementation(() => new Promise(resolve => answers.push(resolve)));
+  render(<AmendmentDecision doc={doc} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  fireEvent.click(screen.getByRole("button", { name: "Hide the proposed change: Boarding agreement" }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  await act(async () => { answers[1]({ data: { ...PROPOSAL, number: 3, effects: "The newer change." } }); });
+  await act(async () => { answers[0]({ data: PROPOSAL }); });
+  expect(screen.getByText("The newer change.")).toBeInTheDocument();
+  expect(screen.queryByText("Board moves from the 1st to the 5th of each month.")).not.toBeInTheDocument();
+});
+
+test("when the list says another change waits, an open card reads it again", async () => {
+  api.get.mockResolvedValueOnce({ data: PROPOSAL }).mockResolvedValue({ data: { ...PROPOSAL, number: 3, effects: "The newer change." } });
+  const { rerender } = render(<AmendmentDecision doc={doc} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  await act(async () => { rerender(<AmendmentDecision doc={{ ...doc, amendment_waiting: { number: 3 } }} />); });
+  expect(screen.getByText("The newer change.")).toBeInTheDocument();
+});
+
+test("the open toggle's name carries its visible words", async () => {
+  await review();
+  expect(screen.getByRole("button", { name: "Hide the proposed change: Boarding agreement" }))
+    .toHaveTextContent("Hide the proposed change");
+});
+
+test.each([
+  [true, "Approved. The barn will send you the updated agreement to sign by email."],
+  [false, "Approved. The barn will tell you how the updated agreement will be signed."],
+])("the approval's confirmation follows whether signing is live (%s)", async (live, said) => {
+  api.post.mockResolvedValue({ data: { accepted: true } });
+  await review({ ...PROPOSAL, signing_live: live });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve the change" })); });
+  expect(toast.success).toHaveBeenCalledWith(said);
 });

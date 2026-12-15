@@ -25,7 +25,8 @@ const lapsed = (because) => ({ ...approved, status: "lapsed", lapsed_because: be
 
 function record(...versions) {
   return { data: { request_id: "req-1", agreement_id: versions.length ? "agr-1" : null, versions, signed_text_version: 1,
-    pending: versions.find(v => v.status === "proposed") || null } };
+    pending: versions.find(v => v.status === "proposed") || null, may_propose: true, cannot_propose_because: null,
+    today: "2026-12-15" } };
 }
 
 const TEXTS = { data: { versions: [
@@ -50,7 +51,7 @@ async function open(props = {}) {
 }
 
 const unamended = signedOn => ({ data: { request_id: "req-1", agreement_id: null, versions: [], pending: null,
-  signed_text_version: signedOn } });
+  signed_text_version: signedOn, may_propose: true, cannot_propose_because: null, today: "2026-12-15" } });
 const proposeButton = () => screen.getByRole("button", { name: "Propose a change to Boarding agreement" });
 
 beforeEach(() => jest.clearAllMocks());
@@ -135,6 +136,8 @@ test("a proposal the server refuses says why, in its words, and keeps what was t
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
   expect(screen.getByRole("alert")).toHaveTextContent("The newest stored text of this agreement is version 4. Propose that one.");
   expect(screen.getByLabelText("What changes for the signer")).toHaveValue("Board moves.");
+  // A refusal reads the versions again, so what's shown is what's on record now.
+  expect(api.get.mock.calls.filter(([url]) => url === RECORD_URL)).toHaveLength(2);
 });
 
 test("no change is offered while one waits, and none until a newer text is stored", async () => {
@@ -173,11 +176,11 @@ test("before any change, the form names the version the agreement was signed on,
   expect(screen.queryByRole("button", { name: "Propose change" })).not.toBeInTheDocument();
 });
 
-test("an agreement with no record of the text it was signed with offers no change", async () => {
-  routeGets(unamended(null));
+test("where the server would refuse a proposal, it says why in place of Propose", async () => {
+  const why = "This agreement carries a fixed boarding term or a lease, which an amendment can't carry yet. Send a new agreement instead.";
+  routeGets({ data: { ...unamended(1).data, may_propose: false, cannot_propose_because: why } });
   await open();
-  expect(screen.getByText("This agreement has no record of the text it was signed with, so it can't be amended here."))
-    .toBeInTheDocument();
+  expect(screen.getByText(why)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Propose a change to Boarding agreement" })).not.toBeInTheDocument();
 });
 
@@ -215,8 +218,114 @@ test("an open panel reads its versions again when the list is read again; a clos
   await act(async () => { rerender(<AgreementAmendments request={signed} enabled onChanged={onChanged} refreshKey={2} />); });
   expect(screen.getByText(/Signed\. Takes effect Dec 28, 2026/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Void the unsent draft of change 2" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Amendments: Boarding agreement" }));
+  fireEvent.click(screen.getByRole("button", { name: "Hide amendments: Boarding agreement" }));
   const reads = api.get.mock.calls.filter(([url]) => url === RECORD_URL).length;
   await act(async () => { rerender(<AgreementAmendments request={signed} enabled onChanged={onChanged} refreshKey={3} />); });
   expect(api.get.mock.calls.filter(([url]) => url === RECORD_URL)).toHaveLength(reads);
+});
+
+
+test("with no change yet, the signed agreement is listed with the version it was signed on", async () => {
+  routeGets(unamended(2));
+  await open();
+  const items = within(screen.getByRole("list", { name: "Versions of Boarding agreement" })).getAllByRole("listitem");
+  expect(items.map(item => item.textContent)).toEqual(["Signed agreementStored text version 2"]);
+});
+
+test("the form's earliest and first date is the server's day", async () => {
+  routeGets({ data: { ...unamended(1).data, today: "2026-12-20" } });
+  await open();
+  await act(async () => { fireEvent.click(proposeButton()); });
+  expect(screen.getByLabelText("Takes effect on")).toHaveAttribute("min", "2026-12-20");
+  expect(screen.getByLabelText("Takes effect on")).toHaveValue("2026-12-20");
+});
+
+test.each([
+  ["voided", "Change 2 to a signed agreement. Lapsed: its draft was voided before it was signed. The signed agreement stands."],
+  ["declined", "Change 2 to a signed agreement. Lapsed: the signer declined its draft. The signed agreement stands."],
+  ["expired", "Change 2 to a signed agreement. Lapsed: its draft expired unsigned. The signed agreement stands."],
+])("an amendment's %s draft says it lapsed, and why", (status, said) => {
+  render(<AgreementAmendments enabled request={{ id: "doc_req_2", display_name: "Boarding agreement", local_status: status,
+    amends_request_id: "req-1", amendment: { number: 2, effective_from: "2026-12-24" } }} />);
+  expect(screen.getByText(said)).toBeInTheDocument();
+  expect(screen.queryByText(/approved by its signer/)).not.toBeInTheDocument();
+});
+
+test("a proposal whose date has passed says it can't be approved now", async () => {
+  routeGets({ data: { ...record(v1, proposed).data, today: "2026-12-25" } });
+  await open();
+  expect(screen.getByText("Its date has passed. It would have taken effect Dec 24, 2026; it can't be approved now. "
+    + "Withdraw it, then propose it again with a new date.")).toBeInTheDocument();
+  expect(screen.queryByText(/Waiting for the signer's decision/)).not.toBeInTheDocument();
+});
+
+test("a refused withdrawal reads the versions again and still says why", async () => {
+  let current = record(v1, proposed);
+  routeGets(() => current);
+  api.post.mockImplementation(() => {
+    current = record(v1, { ...proposed, status: "withdrawn" });   // someone else withdrew it meanwhile
+    return Promise.reject({ response: { status: 409, data: { detail: "This version can't be withdrawn now." } } });
+  });
+  await open();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Withdraw change 2" })); });
+  expect(screen.getByRole("alert")).toHaveTextContent("This version can't be withdrawn now.");
+  expect(screen.getByText("Withdrawn")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Withdraw change 2" })).not.toBeInTheDocument();
+});
+
+test("an older read landing late never replaces a newer one", async () => {
+  const answers = [];
+  api.get.mockImplementation(url => (url === RECORD_URL ? new Promise(resolve => answers.push(resolve))
+    : Promise.reject(new Error(`unexpected GET ${url}`))));
+  const onChanged = jest.fn();
+  const { rerender } = render(<AgreementAmendments request={signed} enabled onChanged={onChanged} refreshKey={1} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Amendments: Boarding agreement" })); });
+  await act(async () => { rerender(<AgreementAmendments request={signed} enabled onChanged={onChanged} refreshKey={2} />); });
+  await act(async () => { answers[1](record(v1, { ...signedChange })); });
+  await act(async () => { answers[0](record(v1, approved)); });
+  expect(screen.getByText(/Signed\. Takes effect Dec 28, 2026/)).toBeInTheDocument();
+  expect(screen.queryByText(/Approved, waiting for signature/)).not.toBeInTheDocument();
+});
+
+test("after a withdrawal, focus moves to what was done", async () => {
+  let current = record(v1, proposed);
+  routeGets(() => current);
+  api.post.mockImplementation(() => { current = record(v1, { ...proposed, status: "withdrawn" }); return Promise.resolve({ data: {} }); });
+  await open();
+  screen.getByRole("button", { name: "Withdraw change 2" }).focus();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Withdraw change 2" })); });
+  expect(screen.getByText("Change 2 was withdrawn.")).toHaveFocus();
+});
+
+test("after a proposal, focus moves to what was done", async () => {
+  let current = record(v1);
+  routeGets(() => current);
+  api.post.mockImplementation(() => { current = record(v1, { ...proposed, text_version: 3 }); return Promise.resolve({ data: {} }); });
+  await open();
+  await act(async () => { fireEvent.click(proposeButton()); });
+  fireEvent.change(screen.getByLabelText("What changes for the signer"), { target: { value: "Board moves." } });
+  screen.getByRole("button", { name: "Propose change" }).focus();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
+  expect(screen.getByText("Proposed. It waits for the signer's decision.")).toHaveFocus();
+});
+
+test("the open toggle's name carries its visible words", async () => {
+  routeGets(record(v1));
+  await open();
+  expect(screen.getByRole("button", { name: "Hide amendments: Boarding agreement" })).toHaveTextContent("Hide amendments");
+});
+
+test("where the stored texts can't be read here, it says so in words", async () => {
+  api.get.mockImplementation(url => (url === RECORD_URL ? Promise.resolve(record(v1))
+    : Promise.reject({ response: { status: 404, data: { detail: "Not found" } } })));
+  await open();
+  await act(async () => { fireEvent.click(proposeButton()); });
+  expect(screen.getByRole("alert")).toHaveTextContent("The stored texts of this agreement can't be read here, so a change can't be proposed.");
+});
+
+test("a signed change that took effect on its proposed day gives that day once", async () => {
+  routeGets(record(v1, { ...signedChange, effective_from_actual: "2026-12-24" }));
+  await open();
+  expect(screen.getByText(/Signed\. Takes effect Dec 24, 2026\./)).toBeInTheDocument();
+  expect(screen.queryByText(/proposed for/)).not.toBeInTheDocument();
 });

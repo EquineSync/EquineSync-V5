@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
-import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { amendmentRefusal } from "../lib/amendmentRefusal";
 
@@ -18,8 +17,12 @@ const LAPSED = {
 const approvedUnsigned = v => v.number > 1 && v.status === "accepted" && !v.effective_from_actual;
 const signedChange = v => v.number > 1 && v.status === "accepted" && Boolean(v.effective_from_actual);
 
-function standing(v) {
+// A proposal is decided only on or before its date (agreement_lifecycle.decide); `today` is the server's day.
+const pastDate = (v, today) => v.status === "proposed" && Boolean(today) && v.effective_from < today;
+
+function standing(v, today) {
   if (v.number === 1) return "Signed agreement";
+  if (pastDate(v, today)) return "Its date has passed";
   if (v.status === "proposed") return "Waiting for the signer's decision";
   if (approvedUnsigned(v)) return "Approved, waiting for signature";
   if (signedChange(v)) return "Signed";
@@ -29,17 +32,33 @@ function standing(v) {
   return "Where it stands isn't known";
 }
 
-function when(v) {
+function when(v, today) {
+  if (pastDate(v, today)) {
+    return `It would have taken effect ${fmtDate(v.effective_from)}; it can't be approved now. `
+      + "Withdraw it, then propose it again with a new date.";
+  }
   if (v.status === "proposed") return `Would take effect ${fmtDate(v.effective_from)}, or the day it's signed if that's later.`;
   if (approvedUnsigned(v)) return `Takes effect ${fmtDate(v.effective_from)}, or the day it's signed if that's later.`;
-  if (signedChange(v)) return `Takes effect ${fmtDate(v.effective_from_actual)} (proposed for ${fmtDate(v.effective_from)}).`;
+  if (signedChange(v)) {
+    return v.effective_from_actual === v.effective_from
+      ? `Takes effect ${fmtDate(v.effective_from_actual)}.`
+      : `Takes effect ${fmtDate(v.effective_from_actual)} (proposed for ${fmtDate(v.effective_from)}).`;
+  }
   return null;
 }
 
-const localToday = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
+// An amendment's own draft request: what it is, and once it ended unsigned, that it lapsed and why (as the versions say).
+function draftWords(request) {
+  const { number, effective_from: startsOn } = request.amendment;
+  if (request.local_status === "completed") return `Change ${number} to an earlier signed agreement.`;
+  if (LAPSED[request.local_status]) {
+    return `Change ${number} to a signed agreement. ${LAPSED[request.local_status]}. The signed agreement stands.`;
+  }
+  return `Change ${number} to a signed agreement, approved by its signer. Once signed, it takes effect `
+    + `${fmtDate(startsOn)}, or the day it's signed if that's later.`;
+}
+
+const TEXTS_UNREADABLE = "The stored texts of this agreement can't be read here, so a change can't be proposed.";
 
 // refreshKey changes each time the page reads its request list again: an open panel then reads its versions again,
 // keeping anything typed into a proposal.
@@ -52,22 +71,28 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
   const [proposing, setProposing] = useState(null);   // null, or { newest } once the stored texts are read
   const [startsOn, setStartsOn] = useState("");
   const [effects, setEffects] = useState("");
+  // What the last action did: shown in the panel, and given focus when the control used is gone.
+  const [notice, setNotice] = useState(null);
+  const noticeRef = useRef(null);
+  const panelRef = useRef(null);
+  const latestRead = useRef(0);
   const listId = useId();
   const dateId = useId();
   const effectsId = useId();
   const countId = useId();
   const base = `/document-signatures/requests/${encodeURIComponent(request.id)}/amendments`;
 
+  // Only the newest read is shown: an older one landing later changes nothing.
   const read = useCallback(async () => {
+    const mine = ++latestRead.current;
     setLoading(true);
     try {
       const { data } = await api.get(base);
-      setRecord(data);
-      setError(null);
+      if (mine === latestRead.current) setRecord(data);
     } catch (err) {
-      setError(amendmentRefusal(err, "Amendments couldn't be loaded. Try again."));
+      if (mine === latestRead.current) setError(amendmentRefusal(err, "Amendments couldn't be loaded. Try again."));
     } finally {
-      setLoading(false);
+      if (mine === latestRead.current) setLoading(false);
     }
   }, [base]);
 
@@ -77,20 +102,24 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
     if (isOpen.current) read();
   }, [refreshKey, read]);
 
+  useEffect(() => {
+    // The control used is gone once the versions are read again: focus moves to what it did, unless the person moved
+    // it elsewhere meanwhile.
+    const active = document.activeElement;
+    if (notice && (!active || active === document.body || panelRef.current?.contains(active))) noticeRef.current?.focus();
+  }, [notice]);
+
   if (!enabled) return null;
   const draftNote = request.amendment && request.amends_request_id && (
-    <p className="mt-2 text-[12.5px] text-equine-ink">
-      {request.local_status === "completed"
-        ? `Change ${request.amendment.number} to an earlier signed agreement.`
-        : `Change ${request.amendment.number} to a signed agreement, approved by its signer. Once signed, it takes effect `
-          + `${fmtDate(request.amendment.effective_from)}, or the day it's signed if that's later.`}
-    </p>
+    <p className="mt-2 text-[12.5px] text-equine-ink">{draftWords(request)}</p>
   );
   if (request.local_status !== "completed" || request.guardian_envelope_of) return draftNote || null;
 
   const toggle = async () => {
     const next = !open;
     setOpen(next);
+    setError(null);
+    setNotice(null);
     if (next) await read();
   };
 
@@ -98,34 +127,45 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
     if (busy) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       await api.post(`${base}/${path}`);
-      toast.success(done);
-      await read();
-      await onChanged?.();
     } catch (err) {
-      setError(amendmentRefusal(err, fallback));
-    } finally {
+      // Someone else may have acted meanwhile: the versions are read again, and the refusal stays said.
+      const message = amendmentRefusal(err, fallback);
+      await read();
+      setError(message);
       setBusy(false);
+      return;
     }
+    await read();
+    setNotice(done);
+    setBusy(false);
+    await onChanged?.();
   };
 
   const versions = record?.versions || [];
   // The version it was signed on comes from the read even before any change exists (no versions yet).
   const signedVersion = record?.signed_text_version;
+  const today = record?.today;
+  // With no change yet there's no record, so the signed agreement is listed from the read.
+  const rows = versions.length || signedVersion == null ? versions
+    : [{ number: 1, status: "accepted", text_version: signedVersion }];
   const waiting = versions.find(v => v.status === "proposed");
   const unsigned = versions.find(approvedUnsigned);
   const amended = versions.find(signedChange);
 
   const startProposing = async () => {
     setError(null);
+    setNotice(null);
     try {
       const { data } = await api.get(`/document-signatures/templates/${encodeURIComponent(request.template_id)}/texts`);
       const all = data.versions || [];
       const newest = all.find(v => v.version === data.latest_version) || all[0] || null;
       setProposing({ newest });
+      setStartsOn(previous => previous || today || "");
     } catch (err) {
-      setError(amendmentRefusal(err, "The stored texts couldn't be loaded. Try again."));
+      setError(amendmentRefusal(err, "The stored texts couldn't be loaded. Try again.", TEXTS_UNREADABLE));
     }
   };
 
@@ -136,20 +176,25 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
     if (!effects.trim()) { setError("Say what changes for the signer."); return; }
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       await api.post(base, { text_version_id: proposing.newest.id, text_sha256: proposing.newest.sha256,
         effective_from: startsOn, effects });
-      toast.success("Proposed. It waits for the signer's decision.");
-      setProposing(null);
-      setStartsOn("");
-      setEffects("");
-      await read();
-      await onChanged?.();
     } catch (err) {
-      setError(amendmentRefusal(err, "The change couldn't be proposed. Try again."));
-    } finally {
+      // What's on record is read again; what was typed stays.
+      const message = amendmentRefusal(err, "The change couldn't be proposed. Try again.");
+      await read();
+      setError(message);
       setBusy(false);
+      return;
     }
+    setProposing(null);
+    setStartsOn("");
+    setEffects("");
+    await read();
+    setNotice("Proposed. It waits for the signer's decision.");
+    setBusy(false);
+    await onChanged?.();
   };
 
   let proposeArea = null;
@@ -160,8 +205,9 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
       proposeArea = <p className="text-[12.5px] text-equine-ink">A change can be proposed once this one is signed, or after it lapses.</p>;
     } else if (waiting) {
       proposeArea = <p className="text-[12.5px] text-equine-ink">A change waits for the signer's decision. Withdraw it to propose another.</p>;
-    } else if (signedVersion == null) {
-      proposeArea = <p className="text-[12.5px] text-equine-ink">This agreement has no record of the text it was signed with, so it can't be amended here.</p>;
+    } else if (record.may_propose === false) {
+      // The server's own reason (a minor's, a fixed-term or lease agreement, no recorded text, the signer themself).
+      proposeArea = <p className="text-[12.5px] text-equine-ink">{record.cannot_propose_because || "A change can't be proposed to this agreement here."}</p>;
     } else if (!proposing) {
       proposeArea = (
         <button type="button" onClick={startProposing} aria-label={`Propose a change to ${request.display_name}`}
@@ -187,7 +233,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
           <p className="text-[12.5px] text-equine-ink">Proposes stored text version {proposing.newest.version}, in place of version {signedVersion}.</p>
           <div>
             <label htmlFor={dateId} className="block text-[12.5px] text-equine-ink">Takes effect on</label>
-            <input id={dateId} type="date" min={localToday()} value={startsOn} onChange={e => setStartsOn(e.target.value)}
+            <input id={dateId} type="date" min={today} value={startsOn} onChange={e => setStartsOn(e.target.value)}
               className="input min-h-11" />
           </div>
           <div>
@@ -210,10 +256,11 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
   }
 
   return (
-    <div className="mt-2 space-y-2">
+    <div ref={panelRef} className="mt-2 space-y-2">
       {draftNote}
       <button type="button" onClick={toggle} aria-expanded={open} aria-controls={listId}
-        aria-label={`Amendments: ${request.display_name}`} className="btn-secondary text-[12px] py-2 px-4 min-h-11">
+        aria-label={`${open ? "Hide amendments" : "Amendments"}: ${request.display_name}`}
+        className="btn-secondary text-[12px] py-2 px-4 min-h-11">
         {open ? "Hide amendments" : "Amendments"}
       </button>
       {open && (
@@ -221,20 +268,20 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
           {loading && !record && <p role="status" className="text-[12.5px] text-equine-inkMuted">Loading amendments…</p>}
           {record && (
             <ul aria-label={`Versions of ${request.display_name}`} className="space-y-2">
-              {versions.map(v => (
+              {rows.map(v => (
                 <li key={v.number} className="rounded-lg border border-equine-hairline p-2">
                   <p className="text-[12.5px] text-equine-ink font-medium">
-                    {when(v) ? `${standing(v)}. ${when(v)}` : standing(v)}
+                    {when(v, today) ? `${standing(v, today)}. ${when(v, today)}` : standing(v, today)}
                   </p>
                   <p className="text-[12px] text-equine-inkMuted">Stored text version {v.text_version}</p>
                   {v.number > 1 && v.effects && <p className="text-[12.5px] text-equine-ink break-words">What changes: {v.effects}</p>}
                   {v.status === "proposed" && (
-                    <button type="button" onClick={() => act(`${v.number}/withdraw`, "Withdrawn.", "It couldn't be withdrawn. Try again.")}
+                    <button type="button" onClick={() => act(`${v.number}/withdraw`, `Change ${v.number} was withdrawn.`, "It couldn't be withdrawn. Try again.")}
                       aria-disabled={busy || undefined} aria-label={`Withdraw change ${v.number}`}
                       className="btn-secondary text-[12px] py-2 px-4 min-h-11 mt-1 aria-disabled:opacity-50">Withdraw</button>
                   )}
                   {approvedUnsigned(v) && (
-                    <button type="button" onClick={() => act(`${v.number}/void-draft`, "Its draft was voided.", "Its draft couldn't be voided. Try again.")}
+                    <button type="button" onClick={() => act(`${v.number}/void-draft`, `The unsent draft of change ${v.number} was voided.`, "Its draft couldn't be voided. Try again.")}
                       aria-disabled={busy || undefined} aria-label={`Void the unsent draft of change ${v.number}`}
                       className="btn-secondary text-[12px] py-2 px-4 min-h-11 mt-1 aria-disabled:opacity-50">Void the unsent draft</button>
                   )}
@@ -242,6 +289,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
               ))}
             </ul>
           )}
+          {notice && <p ref={noticeRef} tabIndex={-1} className="text-[12.5px] text-equine-ink">{notice}</p>}
           {proposeArea}
           {error && <div role="alert" className="text-[12.5px] text-equine-clay">{error}</div>}
         </div>

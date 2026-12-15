@@ -9,7 +9,7 @@ an amendment.
 Real Mongo; DocuSign HTTP is faked (see test_docusign_sending.py)."""
 import asyncio
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -1036,3 +1036,71 @@ def test_a_comparison_past_the_entry_limit_is_never_shown_cut_short():
     full = "".join(f"line {i}\n" for i in range(CHANGED_LINES_MAX))
     assert len(changed_lines("old\n", full)) == CHANGED_LINES_MAX
     assert changed_lines("old\n", full + "one more\n") is None   # the texts are shown whole instead
+
+
+# --- PR B, the lead's changes (#2000 comment 7719070892) ---------------------------------------------------------------
+
+STAFF = "/api/document-signatures/requests/req-1/amendments"
+
+
+@pytest.mark.parametrize("case, said", [
+    ("ordinary", None),
+    ("boarding-term", "fixed boarding term or a lease"),
+    ("lease", "fixed boarding term or a lease"),
+    ("no-recorded-text", "no record of the text it was signed with"),
+    ("signer-now-a-minor", "A minor's agreement can't be amended"),
+    ("the-signer-as-manager", "another manager proposes"),
+])
+def test_the_staff_read_says_whether_a_change_may_be_proposed_and_why_not(amend, case, said):
+    # The screen offers Propose only where the server would take it, and says why not in the server's own words.
+    async def scenario(db, as_):
+        who = "owner" if case == "the-signer-as-manager" else "mgr"
+        if case == "boarding-term":
+            await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"boarding_term": {"start_date": "2027-01-01",
+                                                                                       "end_date": "2027-12-31"}}})
+        elif case == "lease":
+            await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"leasee_grant_id": "lease-1"}})
+        elif case == "no-recorded-text":
+            await db[REQUESTS].update_one({"id": "req-1"}, {"$unset": {"docusign_send.sent.text": ""}})
+        elif case == "signer-now-a-minor":
+            fifteen = date.today().replace(year=date.today().year - 15).isoformat()
+            await db.users.update_one({"id": "owner"}, {"$set": {"birthdate": fifteen}})
+        elif case == "the-signer-as-manager":
+            await db.users.update_one({"id": "owner"}, {"$set": {"role": "barn_manager"}})
+        shown = (await (await as_(who)).get(STAFF)).json()
+        assert shown["may_propose"] is (said is None)
+        if said is None:
+            assert shown["cannot_propose_because"] is None
+        else:
+            assert said in shown["cannot_propose_because"]
+        proposed = await propose(as_, db, who=who)
+        assert proposed.status_code == 200 if said is None else (proposed.status_code in (409, 422) and said in proposed.text)
+    amend(scenario)
+
+
+def test_the_staff_read_gives_the_servers_day_for_the_proposal_date(amend):
+    # Amendment days are UTC days (core/agreement_lifecycle._today): the form's earliest date is the server's.
+    async def scenario(db, as_):
+        shown = (await (await as_("mgr")).get(STAFF)).json()
+        assert shown["today"] == datetime.now(timezone.utc).date().isoformat()
+    amend(scenario)
+
+
+def test_the_signer_is_told_when_a_change_can_no_longer_be_approved(amend):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        owner = await as_("owner")
+        assert (await owner.get(SIGNER)).json()["approvable"] is True
+        today = datetime.now(timezone.utc).date()
+
+        async def dated(day):
+            await db["agreement_amendments"].update_one({"versions.number": 2},
+                                                        {"$set": {"versions.$.effective_from": day.isoformat()}})
+        await dated(today)
+        assert (await owner.get(SIGNER)).json()["approvable"] is True   # its day is still today
+        await dated(today - timedelta(days=1))
+        shown = (await owner.get(SIGNER)).json()
+        assert shown["approvable"] is False
+        refused = await owner.post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": shown["terms_hash"]})
+        assert refused.status_code == 409 and "effective date has passed" in refused.text, refused.text
+    amend(scenario)
