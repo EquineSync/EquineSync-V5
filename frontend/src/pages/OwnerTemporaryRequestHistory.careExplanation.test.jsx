@@ -83,19 +83,21 @@ test.each([403, 404])("a %s read on a new selection clears previous guidance and
 
 test.each(["horse", "account", "barn"])("a late care row cannot restore the explanation after a %s switch", async dimension => {
   let finish;
-  read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  read.mockResolvedValueOnce(response([care])).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
   const view = render(page()); let region = await history();
   select(region, "fern");
-  expect(read).toHaveBeenCalledTimes(1);
+  await within(region).findByText(copy);
+  select(region, "rowan");
+  expect(region).not.toHaveTextContent(copy);
   if (dimension === "account") mockUser = { ...mockUser, id: "owner2" };
   if (dimension === "barn") activeBarn.set("b2");
   if (dimension !== "horse") { view.rerender(page()); region = await history(); }
-  read.mockResolvedValueOnce(response([{ ...care, id: "current", horse_id: "rowan" }]));
-  select(region, "rowan");
-  await within(region).findByText(copy);
-  select(region, "");
-  await act(async () => finish(response([care])));
+  read.mockResolvedValueOnce(response([{ ...care, id: "current", kind: "service", status: "pending" }]));
+  select(region, "fern");
+  await within(region).findByText("Pending");
+  await act(async () => finish(response([{ ...care, horse_id: "rowan" }])));
+  expect(region).toHaveTextContent("Pending");
   expect(region).not.toHaveTextContent(copy);
   expect(region).not.toHaveTextContent("Synthetic private");
-  expect(read.mock.calls.map(([url]) => url)).toEqual([path("fern"), path("rowan")]);
+  expect(read.mock.calls.map(([url]) => url)).toEqual([path("fern"), path("rowan"), path("fern")]);
 });
