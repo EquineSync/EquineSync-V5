@@ -700,11 +700,23 @@ async def unfinished_visits(db, uid: str) -> Optional[Dict[str, Any]]:
             "results.0": {"$exists": False}} if rows else None
 
 
+async def _finish_cancel(db, row: Dict[str, Any]) -> None:
+    """Cancel the visit planned for a request a deletion withdrew, then take its mark off. The request is withdrawn
+    either way: a failure leaves the mark, and the hourly pass tries again."""
+    try:
+        await _cancel_unfinished(db, row)
+        await db[COLLECTION].update_one({"id": row["id"]}, {"$unset": {CANCEL_DUE: ""}})
+    except Exception:
+        logging.getLogger(__name__).exception("Could not cancel the visit planned for request %s", row["id"])
+
+
 async def forget_person(db, uid: str) -> None:
     """Clear a person whose account is being deleted, whether or not the feature is on. Each of their own waiting
     requests is withdrawn in the same write, as ``withdraw`` does, and the provider is told. An accept at that moment
     either wins or finds it closed and cancels the visit it planned. A request made as a barn's management is the
     barn's (``_may_act``): only the name goes, and the note and the open request stay."""
+    for row in await db[COLLECTION].find({"requested_by": uid, CANCEL_DUE: True}, {"_id": 0}).to_list(None):
+        await _finish_cancel(db, row)   # left by an earlier try
     for row in await db[COLLECTION].find(_waiting(uid), {"_id": 0}).to_list(None):
         now = _now().isoformat()
         name = DELETED_NAME if row.get("requested_by_name") else None
@@ -715,12 +727,7 @@ async def forget_person(db, uid: str) -> None:
         if ended.modified_count != 1:
             continue   # answered meanwhile: its words are cleared below
         await _tell_provider_it_ended(db, row)
-    for row in await db[COLLECTION].find({"requested_by": uid, CANCEL_DUE: True}, {"_id": 0}).to_list(None):
-        try:
-            await _cancel_unfinished(db, row)
-            await db[COLLECTION].update_one({"id": row["id"]}, {"$unset": {CANCEL_DUE: ""}})
-        except Exception:   # the request is withdrawn either way, and the mark has the hourly pass try again
-            logging.getLogger(__name__).exception("Could not cancel the visit planned for request %s", row["id"])
+        await _finish_cancel(db, row)
     await db[COLLECTION].update_many({"requested_by": uid, "requested_by_name": {"$nin": [None, DELETED_NAME]}},
                                      {"$set": {"requested_by_name": DELETED_NAME}})
     await db[COLLECTION].update_many({"requested_by": uid, "requested_as": {"$ne": MANAGEMENT}, "note": {"$ne": None}},

@@ -1077,7 +1077,9 @@ async def clear_requests_of_deleted_accounts(db, deleted: List[str], *, apply: b
             try:
                 before = await db[name].count_documents(module.unforgotten(uid))
                 await module.forget_person(db, uid)
-                counts["cleared"] += before - await db[name].count_documents(module.unforgotten(uid))
+                left = await db[name].count_documents(module.unforgotten(uid))
+                counts["cleared"] += before - left
+                counts["failed"] += bool(left)   # a step that failed and was only logged: the next pass tries again
             except Exception:
                 logger.exception("account deletion: %s of %s not cleared", name, uid)
                 counts["failed"] += 1

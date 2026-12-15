@@ -367,7 +367,7 @@ class _NoWrites:
 @pytest.mark.parametrize("name, fails", [(SERVICE, 1), (SERVICE, 2), (SERVICE, 3), (VISIT, 1), (VISIT, 3), (VISIT, 4),
                                          (JOIN, 1), (JOIN, 2)])
 def test_when_a_request_cannot_be_cleared_the_account_is_not_deleted_and_a_second_try_finishes(name, fails):
-    """``fails`` is the write that fails. A visit request's second is its mark, which never stops one (next test)."""
+    """``fails`` is the write that fails. A visit request's second takes its mark off, and never stops one (below)."""
     async def check(db):
         await db.users.insert_one(dict(LEE))
         done = {SERVICE: "accepted", VISIT: "accepted", JOIN: "approved"}[name]
@@ -384,7 +384,7 @@ def test_when_a_request_cannot_be_cleared_the_account_is_not_deleted_and_a_secon
     run_db(check)
 
 
-@pytest.mark.parametrize("what, fails", [("notifications", 1), ("provider_visits", 1), (VISIT, 3)],
+@pytest.mark.parametrize("what, fails", [("notifications", 1), ("provider_visits", 1), (VISIT, 2)],
                          ids=["notice", "cancel", "mark"])
 def test_a_failed_notice_or_visit_cancel_never_stops_the_deletion_and_the_hourly_pass_finishes_the_cancel(what, fails):
     async def check(db):
@@ -406,6 +406,22 @@ def test_a_failed_notice_or_visit_cancel_never_stops_the_deletion_and_the_hourly
         assert (counts["requests_cleared"], counts["failed"]) == (0 if what == "notifications" else 1, 0)
         assert await now() == (1 if what == "notifications" else 2, 2, 0)   # finished, and no one is told twice
         assert (await al.finish_removals_of_deleted_accounts(db))["requests_open"] == 0
+    run_db(check)
+
+
+def test_a_deletion_stopped_at_one_visit_request_has_finished_the_one_before_it():
+    """The person may never try again, and the hourly pass reads only the requests of deleted accounts."""
+    async def check(db):
+        await db.users.insert_one(dict(LEE))
+        await db[VISIT].insert_many([_visit("r-a", "u-1"), _visit("r-b", "u-1")])
+        await db.provider_visits.insert_many([_planned("r-a", "v-a"), _planned("r-b", "v-b")])
+        with pytest.raises(RuntimeError):   # the first request takes two writes, so this is the second's withdrawal
+            await al.anonymize_and_deactivate_user(_NoWrites(db, VISIT, 3), LEE, performed_by=LEE)
+        assert (await db.users.find_one({"id": "u-1"}))["account_status"] == "active"
+        ended, waiting = [(await db[VISIT].find_one({"status": s}))["id"] for s in ("withdrawn", "open")]
+        visits = {v["operation_id"]: v["status"] async for v in db.provider_visits.find({})}
+        assert visits == {f"visit-request-{ended}": "cancelled", f"visit-request-{waiting}": "planned"}
+        assert await db[VISIT].count_documents({vr.CANCEL_DUE: {"$exists": True}}) == 0
     run_db(check)
 
 
@@ -541,6 +557,24 @@ def test_in_the_hourly_pass_a_hold_on_a_planned_visit_holds_back_only_the_visit_
         assert await run() == ({SERVICE: "withdrawn", VISIT: held, JOIN: "withdrawn"}, "planned", 1)
         await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
         assert await run() == ({SERVICE: "withdrawn", VISIT: "withdrawn", JOIN: "withdrawn"}, "cancelled", None)
+    run_db(check)
+
+
+def test_the_hourly_pass_counts_a_visit_it_could_not_cancel_until_it_has():
+    async def check(db):
+        await db.users.insert_one({**LEE, "account_status": "deleted"})
+        await db[VISIT].insert_one(_visit("r", "u-1"))
+        await db.provider_visits.insert_one(_planned("r"))
+
+        async def run(through):
+            counts = await al.finish_removals_of_deleted_accounts(through)
+            return (counts["requests_open"], counts["requests_cleared"], counts["failed"],
+                    (await db.provider_visits.find_one({"id": "pvisit_orphan"}))["status"])
+        assert await run(_NoWrites(db, "provider_visits")) == (1, 0, 1, "planned")
+        assert (await db[VISIT].find_one({"id": "r"}))["status"] == "withdrawn"
+        assert await run(db) == (1, 1, 0, "cancelled")
+        assert await run(db) == (0, 0, 0, "cancelled")
+        assert await db.notifications.count_documents({"event_type": ENDED}) == 1
     run_db(check)
 
 
