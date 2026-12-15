@@ -77,7 +77,7 @@ export default function Enrollment() {
                     <div className="font-display text-2xl text-white group-hover:text-brand-lilac transition-colors">
                       {path.label}
                     </div>
-                    <div className="mt-1 text-[12px] tracking-wide text-white/45">
+                    <div className="mt-1 text-[12px] tracking-wide text-white/65">
                       {path.audience}
                     </div>
                   </div>
@@ -99,7 +99,7 @@ export default function Enrollment() {
                   </div>
                 </div>
                 <div className="mt-6 flex items-center justify-between gap-3">
-                  <span className="text-[12px] leading-relaxed text-white/45 max-w-md">
+                  <span className="text-[12px] leading-relaxed text-white/65 max-w-md">
                     {path.availabilityNote}
                   </span>
                   <span className="inline-flex items-center gap-2 text-[13px] text-brand-lilac">
@@ -137,7 +137,7 @@ export default function Enrollment() {
                 >
                   Start limited trial <ArrowRight className="w-4 h-4" />
                 </Link>
-                <span className="text-[12px] text-white/45">
+                <span className="text-[12px] text-white/65">
                   Limited access only; invite-based role access remains separate.
                 </span>
               </div>

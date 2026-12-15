@@ -3,6 +3,7 @@ import brandHorse from "../assets/brand/icon_horse_frost.png";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { api, tokens, fmtDate } from "../lib/api";
 import { Logo } from "../components/Logo";
+import { PasswordInput } from "../components/PasswordInput";
 import { useAuth } from "../context/AuthContext";
 import { SETUP_ROUTE } from "../lib/roleLanding";
 import { toast } from "sonner";
@@ -154,13 +155,13 @@ export default function AcceptInvite() {
                   </div>
                 )}
                 <div>
-                  <label className="label-eyebrow block mb-2">New password</label>
-                  <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} data-testid="accept-password"
+                  <label htmlFor="accept-password" className="label-eyebrow block mb-2">New password</label>
+                  <PasswordInput key={token} id="accept-password" name="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} data-testid="accept-password"
                     className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
                 </div>
                 <div>
-                  <label className="label-eyebrow block mb-2">Confirm password</label>
-                  <input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required minLength={8} data-testid="accept-confirm"
+                  <label htmlFor="accept-confirm" className="label-eyebrow block mb-2">Confirm password</label>
+                  <PasswordInput key={token} id="accept-confirm" name="confirmed password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required minLength={8} data-testid="accept-confirm"
                     className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
                 </div>
                 <button disabled={submitting} data-testid="accept-submit" className="btn-primary w-full disabled:opacity-60 inline-flex items-center justify-center gap-2">

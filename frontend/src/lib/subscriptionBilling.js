@@ -159,6 +159,8 @@ export const FREE_PLAN_NAME = "Free";
 export const NO_PLAN_YET = "No plan yet";
 // The address in it, so the page can make it a link without a second copy of the sentence.
 export const SUPPORT_EMAIL = "support@equine-sync.com";
+// Custom plans are asked for at the same address.
+export const CONTACT_SALES_MAILTO = `mailto:${SUPPORT_EMAIL}?subject=EquineSync%20custom%20plan%20enquiry`;
 // 21g-a (lead's words, 15 Nov 2026): said to a barn's management when the person who bought the barn's plan has
 // deleted their account. True whatever the Stripe portal allows: it changes to the Manage in Stripe wording only
 // once the lead has confirmed the portal's setting with the founder. The one constant for it.
