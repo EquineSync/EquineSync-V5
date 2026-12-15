@@ -3,6 +3,14 @@
 The SDK is intentionally dormant unless a DSN is configured. This lets the same
 source run in local/dev/test without emitting telemetry, while production can
 turn monitoring on through environment variables only.
+
+What Sentry receives must not include the content of people's records (the
+privacy page says so). For every route, listed below or not, no request body,
+no frame variables and no query string leave. The SDK is told not to collect
+them where it has an option for it, and ``_drop_record_content`` removes them
+from every error and trace as well, so one missed or renamed option does not
+undo the rule. The path and module lists below remain: they also cover
+responses, whole requests and log records.
 """
 from __future__ import annotations
 
@@ -137,6 +145,52 @@ def _event_frames(event):
 _NO_BODY_LOGGERS = ("core.provider_messaging", "core.communication_commands")
 
 
+_FILTERED = "[Filtered]"
+_QUERY_KEYS = ("http.query", "url.query", "http.fragment", "url.fragment")
+_URL_KEYS = ("url", "http.url", "url.full", "to", "from")
+
+
+def _without_query(url: str) -> str:
+    return url.split("?", 1)[0].split("#", 1)[0]
+
+
+def _drop_queries(data: Any) -> None:
+    """The query string of a request, in or out, can be what someone searched for. ``data`` is a span's, a trace's or
+    a breadcrumb's."""
+    if not isinstance(data, dict):
+        return
+    for key in _QUERY_KEYS:
+        if data.get(key):
+            data[key] = _FILTERED
+    for key in _URL_KEYS:
+        if isinstance(data.get(key), str):
+            data[key] = _without_query(data[key])
+
+
+def _drop_record_content(event: dict[str, Any]) -> None:
+    """No body, no cookies, no frame variables and no query string, whatever the route and whatever the SDK collected."""
+    for frame in _event_frames(event):
+        frame.pop("vars", None)
+    request = event.get("request")
+    if isinstance(request, dict):
+        for key in ("data", "cookies", "query_string"):
+            if request.get(key):
+                request[key] = _FILTERED
+        if isinstance(request.get("url"), str):
+            request["url"] = _without_query(request["url"])
+        headers = request.get("headers")
+        for key in list(headers) if isinstance(headers, dict) else []:
+            if str(key).lower() in ("referer", "referrer") and isinstance(headers[key], str):
+                headers[key] = _without_query(headers[key])
+    _drop_queries(((event.get("contexts") or {}).get("trace") or {}).get("data"))
+    for span in event.get("spans") or []:
+        _drop_queries(span.get("data"))
+        if str(span.get("op") or "").startswith("http") and isinstance(span.get("description"), str):
+            span["description"] = _without_query(span["description"])
+    for crumb in (event.get("breadcrumbs") or {}).get("values") or []:
+        _drop_queries(crumb.get("data"))
+
+
 def _scrub_sensitive_data(event: dict[str, Any]) -> None:
     # An assist read's frames hold its reason (route locals, the ASGI scope's raw headers and
     # query string), so an error during one keeps no frame variables at all; nor does a request
@@ -224,6 +278,7 @@ def _before_breadcrumb(crumb: dict[str, Any], hint: dict[str, Any]) -> dict[str,
     if _private_oauth_request():
         return None
     _scrub_google_http(crumb.get("data"))
+    _drop_queries(crumb.get("data"))
     _mask_crumb(crumb)
     return crumb
 
@@ -250,6 +305,7 @@ def _scrub_request(event: dict[str, Any]) -> None:
 def _before_send_transaction(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
     if _private_oauth_request(event):
         return None
+    _drop_record_content(event)
     for span in event.get("spans") or []:
         _scrub_google_http(span.get("data"))
     _scrub_request(event)
@@ -260,6 +316,7 @@ def _before_send_transaction(event: dict[str, Any], hint: dict[str, Any]) -> dic
 def _before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
     if _private_oauth_request(event):
         return None
+    _drop_record_content(event)
     _scrub_sensitive_data(event)
     _mask_event_text(event)
     for crumb in (event.get("breadcrumbs") or {}).get("values") or []:
@@ -308,6 +365,8 @@ def init_sentry() -> bool:
         environment=os.environ.get("SENTRY_ENVIRONMENT", os.environ.get("APP_ENV", "production")),
         release=os.environ.get("SENTRY_RELEASE") or os.environ.get("RENDER_GIT_COMMIT"),
         send_default_pii=False,
+        max_request_body_size="never",
+        include_local_variables=False,
         attach_stacktrace=True,
         traces_sampler=_traces_sampler,
         before_send=_before_send,
