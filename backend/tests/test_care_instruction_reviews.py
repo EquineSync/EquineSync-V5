@@ -285,7 +285,9 @@ def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, 
         text = path.read_text()
         if "care_instruction_reviews" in text or "instruction-reviews" in text:
             writers.append(path.relative_to(BACKEND).as_posix())
-    assert sorted(writers) == ["core/care_capability_matrix.py", "core/care_instruction_reviews.py",
+    assert sorted(writers) == ["core/care_capability_matrix.py",
+                               "core/care_editor_commands.py",   # approving a member's report: asks the hold before the claim
+                               "core/care_instruction_reviews.py",
                                "core/care_ledger_turnout.py", "core/care_notice_configuration.py",
                                "core/care_rehab_limits.py",
                                "core/care_task_outcomes.py",     # a correction to done asks the hold, as completing does
@@ -302,7 +304,7 @@ def test_completing_the_task_or_reviewing_a_handoff_never_closes_a_need(client, 
     for path in ("routes/backlog.py", "routes/sync_conflicts.py"):   # a dose given only asks; it never writes a need
         text = (BACKEND / path).read_text()
         assert "cir.require_reviewed(" in text and "REVIEWS" not in text and "record_change(" not in text
-    for path in ("routes/care.py", "task_engine.py"):   # completion only asks; it never writes a need
+    for path in ("routes/care.py", "task_engine.py", "core/care_editor_commands.py"):   # completion only asks; it never writes a need
         text = (BACKEND / path).read_text()
         assert "care_instruction_reviews.require_reviewed(" in text and "REVIEWS" not in text
     outcomes_text = (BACKEND / "core/care_task_outcomes.py").read_text()
@@ -356,6 +358,48 @@ def test_an_urgent_change_holds_done_until_that_worker_reviews(client, on, db):
     assert complete(client, "groom_b", "t_b", "cir-c65-0006").status_code == 200
     review_now(db, "groom_a", 1)
     assert complete(client, "groom_a", "t_a2", "cir-c65-0007").status_code == 200
+
+
+def approve_report(client, user, rid, key):
+    """The review queue's own button: the registered editor command, not the plain route behind it."""
+    from core.recovery_care_editors import SOURCE_VERSION
+    editor = "care_editor_community_review"
+    source = client.get(f"/api/community-help/editor-sources/{editor}", headers=h(user), params={"subject_id": BARN})
+    assert source.status_code == 200, source.text
+    return client.post(f"/api/community-help/editor-commands/{editor}/approve", headers=h(user), json={
+        "request_id": key, "base_version": source.json()["source_version"], "data": {"record_id": rid},
+        "context": {"subject_id": BARN, "record_id": None, "source_version": SOURCE_VERSION}})
+
+
+def test_approving_a_members_report_meets_the_hold_before_the_editor_holds_anything(client, on, db):
+    # Met after the receipt is claimed, the hold would leave the approval unconfirmed and the reviewer's whole queue off.
+    def reported(rid, **kw):
+        task(db, f"t_{rid}", user="groom_b", due=at(minutes=-40))
+        db.community_help_reports.insert_one({"id": rid, "barn_id": BARN, "task_id": f"t_{rid}", "task_title": "Hay", "outcome": "done",
+            "status": "pending_community_review", "reported_by_user_id": "owner_cir", "reported_by_name": "Owner", "reported_by_role": "horse_owner",
+            "linked_horse_ids": ["h_comet"], "reported_at": at(), "created_at": at(), **kw})
+
+    def receipts():
+        return {r["request_id"]: r["state"] for r in db.registered_editor_command_receipts.find()}
+
+    task(db, "t_trainer", user="trainer_cir")
+    reported("rep_before", reported_at=at(minutes=-20))
+    urgent(client)
+    reported("rep_after")
+    reported("rep_half")
+    refused = approve_report(client, "trainer_cir", "rep_after", "cir-appr-0001")
+    assert (refused.status_code, refused.json()["detail"]["message"]) == (409, cir.HOLD_MESSAGE), refused.text
+    assert receipts() == {} and db.task_completions.count_documents({}) == 0
+    assert db.community_help_reports.find_one({"id": "rep_after"})["status"] == "pending_community_review"
+    # Work done before the change, and an approval whose completion was already written, are not held, as in the route.
+    db.task_completions.insert_one({"id": "done_half", "tenant_id": "default", "barn_id": BARN, "task_id": "t_rep_half", "outcome": "done",
+                                    "client_completion_id": "community-help:rep_half", "completed_by_user_id": "trainer_cir"})
+    for rid, key in (("rep_before", "cir-appr-0002"), ("rep_half", "cir-appr-0003")):
+        passed = approve_report(client, "trainer_cir", rid, key)
+        assert passed.status_code == 200 and passed.json()["state"] == "completed", passed.text
+    review_now(db, "trainer_cir", 1)
+    assert approve_report(client, "trainer_cir", "rep_after", "cir-appr-0004").json()["state"] == "completed"
+    assert receipts() == {"cir-appr-0002": "completed", "cir-appr-0003": "completed", "cir-appr-0004": "completed"}
 
 
 def test_a_routine_change_never_holds_done(client, on, db):

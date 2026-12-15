@@ -254,6 +254,26 @@ def bind(router, db, get_current_user, name, action, callback, *, model=dict,
 NOT_YOURS_TO_RAISE = "This one isn't yours to report. Ask your guardian or the barn."
 
 
+async def _approval_preflight(db, user, report):
+    """What recording the task would refuse (task_engine.complete_task, core/turnout_recording), before the claim: refused
+    after it, an approval stays unconfirmed and holds the reviewer's whole queue. One already half recorded passes: the
+    route finishes it."""
+    from core import care_instruction_reviews, community_help as ch, community_help_v2
+    if report.get('status') != ch.REPORT_PENDING: return
+    barn = resolve_barn_id(user)
+    task = await db.tasks.find_one({'id': report.get('task_id'), 'barn_id': barn})
+    turnout = (task or {}).get('category') in {'turnout_out', 'turnout_in'}
+    if community_help_v2.gate_enabled() and not turnout and await community_help_v2.completion_gate(db, barn, report, task):
+        return  # accepted as a report: no task is recorded
+    if not task: raise HTTPException(404, 'Task not found')
+    if turnout and task.get('status') in ch.TERMINAL_TASK_STATUSES:
+        raise HTTPException(409, 'This turnout task is already closed. Do not approve the report; say why it is not approved instead.')
+    if care_instruction_reviews.enabled() and not await db.task_completions.find_one(
+            {'task_id': task['id'], 'barn_id': barn, 'client_completion_id': ch.COMMUNITY_COMPLETION_PREFIX + report['id']}, {'_id': 1}):
+        await care_instruction_reviews.require_reviewed(db, user, barn, task.get('linked_horse_ids') or [], report.get('outcome') or 'done',
+                                                        report.get('performed_at') or report.get('reported_at'), task)
+
+
 async def _care_exception_preflight(db, user, incident_id, task_id):
     """FF-41-R002: the refusals routes/operations.record_care_exception would give, before the claim, so one never leaves
     the incident's editor held. A try already recorded or left half done passes: the route replays or finishes it."""
@@ -422,6 +442,7 @@ async def validate_registered(db, name, action, parsed, user, context):
             raise HTTPException(403, ch.ALERT_NOT_SENT_TO_YOU)
         from core import community_help_v2
         if community_help_v2.enabled(): await community_help_v2.check_review(db, resolve_barn_id(user), user, action, record)
+        if action == 'approve': await _approval_preflight(db, user, record)
     if name == 'community_task' and action == 'report':
         from core import community_help as ch, community_help_programs as programs, community_help_v2
         barn = resolve_barn_id(user)

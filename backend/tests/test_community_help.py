@@ -1337,3 +1337,41 @@ def test_a_review_note_that_is_too_long_is_refused_before_anything_is_held(monke
     assert _receipts(db) == [] and db[ch.REPORTS_COLLECTION].rows[0]["status"] == ch.REPORT_PENDING
     kept = _review_command(db, MANAGER, action, {"record_id": report["id"], "note": "n" * 2000}, "fits-000000001")
     assert kept.status_code == 200 and _receipts(db) == [("fits-000000001", "completed")]
+
+
+@pytest.mark.parametrize("task_id, status, code, words", [
+    ("task-out", "cancelled", 409, "This turnout task is already closed. Do not approve the report; say why it is not approved instead."),
+    ("no-such-task", None, 404, "Task not found"),
+])
+def test_a_report_whose_task_cannot_be_recorded_is_refused_before_anything_is_held(monkeypatch, task_id, status, code, words):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    db.seed("tasks", [{**_task("task-out", "turnout_out", ["horse-1"]), "status": status or "scheduled"}])
+    db.seed(ch.REPORTS_COLLECTION, [{"id": "rep-1", "barn_id": BARN, "task_id": task_id, "status": ch.REPORT_PENDING, "outcome": "done",
+                                     "reported_by_user_id": RIDER["id"], "linked_horse_ids": ["horse-1"], "created_at": "2099-01-01T00:00:00+00:00"}])
+    refused = _review_command(db, MANAGER, "approve", {"record_id": "rep-1"}, "approve-000001")
+    assert (refused.status_code, refused.json()["detail"]["message"]) == (code, words)
+    assert _receipts(db) == []
+    # The way on that the words name.
+    assert _review_command(db, MANAGER, "reject", {"record_id": "rep-1", "note": "Not needed today"}, "reject-0000001").status_code == 200
+    assert _receipts(db) == [("reject-0000001", "completed")]
+
+
+def test_a_review_note_that_is_not_text_is_refused_before_anything_is_held(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-water").json()["report"]
+    refused = _review_command(db, MANAGER, "approve", {"record_id": report["id"], "note": 5}, "not-text-00001")
+    assert (refused.status_code, refused.json()["detail"]["message"], _receipts(db)) == (422, "The note must be text.", [])
+
+
+def test_a_turnout_approval_that_already_went_through_may_be_asked_for_again():
+    # The route answers the same approval again with the same result; its task is closed because of it.
+    from core.care_editor_commands import validate_registered
+    db = _seeded_db()
+    db.seed("tasks", [{**_task("task-out", "turnout_out", ["horse-1"]), "status": "completed"}])
+    db.seed(ch.REPORTS_COLLECTION, [{"id": "rep-1", "barn_id": BARN, "task_id": "task-out", "status": ch.REPORT_APPROVED,
+                                     "reviewed_by_user_id": MANAGER["id"], "linked_horse_ids": ["horse-1"]}])
+    asyncio.run(validate_registered(db, "community_review", "approve", {"record_id": "rep-1"}, MANAGER, {}))
