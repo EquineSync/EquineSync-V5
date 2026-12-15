@@ -79,7 +79,11 @@ REQUEST_ID_INVALID = "Medication request_id is not valid"
 REQUEST_REUSED_CODE = "medication_request_reused"
 REQUEST_REUSED = "This request already made a different medication order"
 REQUEST_OTHER_BARN_CODE = "medication_request_other_barn"
-REQUEST_OTHER_BARN = "This request already made a medication order in another barn"
+REQUEST_OTHER_BARN = "This request already made a medication order before the horse moved barns"
+# The user's answers of 15 Dec (#1700): each request keeps a record of the order it made, which the old barn's delete
+# of what it kept (core/horse_moves.delete_retained) leaves in place, so a retry is never saved a second time. It keeps
+# who, which request, which order and where, and the order's fingerprint: nothing the order says.
+REQUEST_RECORDS = "medication_order_requests"
 # What makes two saves the same order, fixed so a retry that spans a deploy adding an order field is still the same
 # save. Read from the stored order itself: the order is its own proof, and no fingerprint is stored on it.
 FINGERPRINT_VERSION = "medication-order-request:v1"
@@ -273,6 +277,40 @@ async def ensure_request_index(db) -> None:
     _request_index_ready.add(key)
 
 
+def _record_id(actor_id: str, request_id: str) -> str:
+    return f"{actor_id}/{request_id}"   # a request id never holds "/": one record per person and request
+
+
+async def _keep_request_record(db, order: Dict[str, Any]) -> None:
+    """The record of the order a person's request made. Written once; a second write for the same request keeps it."""
+    actor_id, request_id = order.get("created_by_user_id"), order.get("request_id")
+    if not (isinstance(actor_id, str) and actor_id and valid_request_id(request_id)):
+        return
+    await db[REQUEST_RECORDS].update_one({"_id": _record_id(actor_id, request_id)}, {"$setOnInsert": {
+        "created_by_user_id": actor_id, "request_id": request_id, "order_id": order.get("id"),
+        "horse_id": order.get("horse_id"), "barn_id": order.get("barn_id"), "fingerprint": _fingerprint(order),
+        "fingerprint_version": FINGERPRINT_VERSION, "created_at": datetime.now(timezone.utc).isoformat()}}, upsert=True)
+
+
+async def keep_request_records(db, horse_id: str, barn_id: str) -> None:
+    """Before the old barn deletes what it kept about a horse (core/horse_moves.delete_retained): each of its orders a
+    person's request made keeps its record, one missed at the save included, so a retry finds what it made."""
+    rows = await db.medications.find({"horse_id": horse_id, "barn_id": barn_id, "request_id": {"$type": "string"}},
+                                     {"_id": 0}).to_list(5000)
+    for row in rows:
+        await _keep_request_record(db, row)
+
+
+async def _moved(db, horse_id: str, barn_id: str, origin: Optional[str]) -> HTTPException:
+    """The answer to a retry whose order was made before the horse moved barns: whether the barn it is in now holds the
+    copy a move carried (core/horse_moves.carry_health_history), so the form can offer it. Nothing of the copy is
+    returned: the person's horse page lists it."""
+    copy = await db.medications.find_one({"horse_id": horse_id, "barn_id": barn_id, "carried_origin_id": origin},
+                                         {"_id": 0, "id": 1}) if origin else None
+    return HTTPException(409, {"code": REQUEST_OTHER_BARN_CODE, "message": REQUEST_OTHER_BARN,
+                               "moved_copy": copy is not None})
+
+
 def _fingerprint(order: Dict[str, Any]) -> str:
     """An order as stored (the horse and the order's fields, the dose and route trimmed), so a retry of the same words is
     the same order and anything else is another. Computed alike from a new save and from the order a request made."""
@@ -286,11 +324,19 @@ async def _existing_for_request(db, actor_id: str, request_id: str, order: Dict[
     decided again; another order under the same id, or one in a barn the horse has since left, is refused."""
     row = await db.medications.find_one({"created_by_user_id": actor_id, "request_id": request_id}, {"_id": 0})
     if row is None:
-        return None
+        # Its order may be gone: only the old barn's delete of what it kept removes one, after the horse moved.
+        record = await db[REQUEST_RECORDS].find_one({"_id": _record_id(actor_id, request_id)}, {"_id": 0})
+        if record is None:
+            return None
+        same_words = record.get("fingerprint_version") != FINGERPRINT_VERSION or \
+            record.get("fingerprint") == _fingerprint(order)   # a record from another version is matched on its horse
+        if record.get("horse_id") != order["horse_id"] or not same_words:
+            raise HTTPException(409, {"code": REQUEST_REUSED_CODE, "message": REQUEST_REUSED})
+        raise await _moved(db, order["horse_id"], barn_id, record.get("order_id"))
     if row.get("horse_id") != order["horse_id"] or _fingerprint(row) != _fingerprint(order):
         raise HTTPException(409, {"code": REQUEST_REUSED_CODE, "message": REQUEST_REUSED})
     if row.get("barn_id") != barn_id:   # the horse moved since: the old barn's order stays the old barn's
-        raise HTTPException(409, {"code": REQUEST_OTHER_BARN_CODE, "message": REQUEST_OTHER_BARN})
+        raise await _moved(db, order["horse_id"], barn_id, row.get("carried_origin_id") or row.get("id"))
     return strip_snapshot(clean(row))
 
 
@@ -381,6 +427,11 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
         if existing is None:
             raise
         return existing
+    if request is not None:
+        try:
+            await _keep_request_record(db, doc)
+        except Exception:   # the order is saved; the old barn's delete keeps a missed record (keep_request_records)
+            _log.warning("care: could not keep the record of medication order %s's request", doc["id"], exc_info=True)
     await audit.record(action="medication.order_created", user=actor, barn_id=doc["barn_id"],
                        resource_type="medication", resource_id=doc["id"],
                        metadata={"horse_id": horse_id, **({"author_basis": basis} if basis else {}),

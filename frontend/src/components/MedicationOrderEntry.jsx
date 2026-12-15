@@ -19,9 +19,17 @@ const UNCONFIRMED = "This order's save wasn't confirmed. Save it again to send t
 // so the draft is cleared and the save is never sent again; the person is told why.
 const SETTLED = {
   medication_request_reused: "This save had already made an order, so nothing new was saved. Check the medication list before entering it again.",
-  // A move carries every order with the horse (core/horse_moves.carry_health_history): this barn has this one already.
-  medication_request_other_barn: "This save had already made an order before the horse moved barns, so nothing new was saved. Check the medication list before entering it again.",
 };
+// The user's answers of 15 Dec (#1700). A save still waiting can be given up on, once the person is told it may have
+// been made. A save made before the horse moved barns (409 medication_request_other_barn) offers the copy the move
+// carried to its new barn, when there is one, or a new order there under a new request.
+const OTHER_BARN = "medication_request_other_barn";
+const STOP_WARNING = "This save may already have been made. If you stop waiting, nothing more is sent for it.";
+const STOPPED = "Stopped waiting for that save. It may already have been made: check the medication list before entering it again.";
+const CANT_STOP = "This save couldn't be given up on just now. Try again.";
+const MOVED = "This save had already made an order before the horse moved barns.";
+const SECOND_THERE = "Its new barn already has the copy the move carried, so saving it again makes a second order there.";
+const USED_COPY = "The order the move carried to its new barn is in the medication list. Nothing new was saved.";
 // A save sent again returns the order it made, which a list loaded since may already hold: it is listed once.
 export const withOrder = (list, order) => [order, ...(list || []).filter((o) => !order?.id || o?.id !== order.id)];
 const newRequestId = () => globalThis.crypto?.randomUUID?.() || `order-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -39,6 +47,8 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
   const [refused, setRefused] = useState(null);
   const [touched, setTouched] = useState(false);   // what is missing is said once the person has started, not on open
   const [submission, setSubmission] = useState(null);   // the save sent whose outcome isn't known yet (operations on)
+  const [moved, setMoved] = useState(null);   // { copy }: the save was made before the horse moved barns
+  const [stopping, setStopping] = useState(false);   // the person asked to stop waiting and is asked to confirm
   const gate = useRef(false);   // one save at a time, from the first press: keeping the draft is awaited before sending
   const form = { name, dosage, frequency, route, times };
   const recovery = useProtectedDraft({ adapter: ORDER_DRAFT, subjectId: horseId, enabled: operations,
@@ -60,15 +70,19 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
     : null;
   const order = () => ({ name: name.trim(), dosage: dosage.trim(), frequency: frequency.trim(), route: route.trim() || null, times });
   const waiting = operations && submission;   // an unconfirmed save is sent again exactly as it was
-  const send = async () => {
+  // ``renew``: the same order under a new request (a moved horse's "Save it again"), kept in the draft before it is sent.
+  const send = async ({ renew = false } = {}) => {
     if (gate.current || (!waiting && problem) || (operations && !recovery.ready)) return false;
     gate.current = true;
     setBusy(true);
     setRefused(null);
-    let pending = waiting ? submission : null, sent = false;
+    setMoved(null);
+    setStopping(false);
+    const fresh = !waiting || renew;   // a request never sent before: refused outright, it was never made
+    let pending = waiting && !renew ? submission : null, sent = false;
     try {
       if (operations && !pending) {
-        pending = { state: "unknown", request_id: newRequestId(), body: order() };
+        pending = { state: "unknown", request_id: newRequestId(), body: renew ? submission.body : order() };
         try {
           // On the account, not only this device: a save resumed elsewhere still sends this request id.
           await recovery.preserve({ form, submission: pending }, { accountAcknowledgement: true });
@@ -97,11 +111,15 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
         onSettled(SETTLED[detail.code]);
         return true;   // nothing is left to save: the leave dialog may go on
       }
+      if (pending && status === 409 && detail?.code === OTHER_BARN) {   // the person chooses what becomes of it
+        setMoved({ copy: detail.moved_copy === true });
+        return false;
+      }
       const said = typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : null;
       const refusedOutright = status >= 400 && status < 500 && ![408, 409, 429].includes(status);
       // A first save the server refused outright was never made; a refused retry may have been made before, so it stays.
-      if (pending && !waiting && sent && refusedOutright) setSubmission(null);
-      setRefused(said || (pending && !(refusedOutright && !waiting) ? UNCONFIRMED
+      if (pending && fresh && sent && refusedOutright) setSubmission(null);
+      setRefused(said || (pending && !(refusedOutright && fresh) ? UNCONFIRMED
         : "This order was not saved. Check your connection and try again."));
       return false;
     } finally {
@@ -110,12 +128,32 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
     }
   };
   const save = (event) => { event.preventDefault(); send(); };
+  // The save is given up on, or answered by the copy a move carried: the draft is cleared and the form closes and says so.
+  const settleWith = async (notice) => {
+    if (gate.current) return;
+    gate.current = true;
+    setBusy(true);
+    try {
+      await recovery.complete();
+    } catch {
+      setStopping(false);
+      setRefused(CANT_STOP);
+      return;
+    } finally {
+      gate.current = false;
+      setBusy(false);
+    }
+    setSubmission(null);
+    setMoved(null);
+    setStopping(false);
+    onSettled(notice);
+  };
   const close = () => (operations ? recovery.guardLeave(onClose) : onClose());
   const setTime = (i, value) => setTimes((all) => all.map((t, j) => (j === i ? value : t)));
   return (
     <form onSubmit={save} onChange={() => { setTouched(true); setRefused(null); }} className="space-y-2" data-testid="med-order-form">
       {operations && <RecoveryStatus recovery={recovery} />}
-      {waiting && !refused && <p role="alert" className="text-[12px] text-equine-clay">{UNCONFIRMED}</p>}
+      {waiting && !refused && !moved && <p role="alert" className="text-[12px] text-equine-clay">{UNCONFIRMED}</p>}
       <label className="block text-[12px] text-equine-ink">Medicine
         <input value={name} maxLength={120} disabled={busy || Boolean(waiting)} onChange={(e) => setName(e.target.value)} className={FIELD} />
       </label>
@@ -144,9 +182,39 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
       {/* Always in the page, so a screen reader announces each change of what is missing. */}
       <p role="status" className="text-[12px] text-equine-clay">{touched && problem && !waiting ? problem : ""}</p>
       {refused && <p role="alert" className="text-[12px] text-equine-clay">{refused}</p>}
+      {waiting && moved && (
+        <div className="space-y-1.5">
+          <p role="alert" className="text-[12px] text-equine-clay">{MOVED}</p>
+          {moved.copy && <p className="text-[12px] text-equine-ink">{SECOND_THERE}</p>}
+          <div className="flex flex-wrap gap-2">
+            {moved.copy && (
+              <button type="button" className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy}
+                onClick={() => settleWith(USED_COPY)}>Use the copy in its new barn</button>
+            )}
+            <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11"
+              disabled={busy || (operations && !recovery.ready)} onClick={() => send({ renew: true })}>
+              {moved.copy ? "Save it again in its new barn" : "Save it in its new barn"}
+            </button>
+          </div>
+        </div>
+      )}
+      {waiting && (stopping ? (
+        <div className="space-y-1.5">
+          <p className="text-[12px] text-equine-ink">{STOP_WARNING}</p>
+          <div className="flex gap-2">
+            <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy}
+              onClick={() => settleWith(STOPPED)}>Stop waiting</button>
+            <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy}
+              onClick={() => setStopping(false)}>Keep waiting</button>
+          </div>
+        </div>
+      ) : (
+        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy}
+          onClick={() => setStopping(true)}>Stop waiting for this save</button>
+      ))}
       <div className="flex gap-2">
         <button className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11 disabled:opacity-50"
-          disabled={busy || (!waiting && Boolean(problem)) || (operations && !recovery.ready)}>
+          disabled={busy || (!waiting && Boolean(problem)) || (operations && !recovery.ready) || Boolean(moved)}>
           Save order
         </button>
         <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy} onClick={close}>Cancel</button>
