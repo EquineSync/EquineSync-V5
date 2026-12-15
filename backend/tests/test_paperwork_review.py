@@ -1083,3 +1083,19 @@ def test_a_signed_amendment_counts_only_from_the_date_it_takes_effect():
     assert (in_force["finding"], in_force["reason"]) == ("match", "completed_on_current_version")
     today = pr.match([tpl], [signed_long_ago, amendment(NOW)], {"t-release": 1}, "adult", NOW)
     assert today["finding"] == "match"
+
+
+def test_an_amendments_date_is_read_as_a_utc_day_even_on_the_barns_clock():
+    # Amendment dates are UTC days (core/agreement_lifecycle._today); the boarding agreement's review passes the barn's
+    # own clock, which can still read the day before.
+    from zoneinfo import ZoneInfo
+    utc = datetime(2026, 12, 15, 2, 0, tzinfo=timezone.utc)
+    barn_clock = utc.astimezone(ZoneInfo("America/Los_Angeles"))   # 18:00 on December 14
+    tpl = template("t-release", "media_photo_release", expires_after_days=365)
+    signed_long_ago = request("r-1", "t-release", "media_photo_release", "completed",
+                              updated_at=(utc - timedelta(days=400)).isoformat())
+    amended = request("r-2", "t-release", "media_photo_release", "completed",
+                      updated_at=(utc - timedelta(hours=6)).isoformat(), amends_request_id="r-1",
+                      amendment={"number": 2, "effective_from": "2026-12-15"})
+    found = pr.match([tpl], [signed_long_ago, amended], {"t-release": 1}, "adult", barn_clock)
+    assert (found["finding"], found["reason"]) == ("match", "completed_on_current_version")

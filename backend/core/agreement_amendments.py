@@ -388,7 +388,8 @@ async def withdraw(db, *, request: Dict[str, Any], number: int) -> Dict[str, Any
 
 def changed_lines(before: str, after: str) -> Optional[List[Dict[str, str]]]:
     """Each line removed or added, a changed line as one entry with both. None for texts too long to compare line by
-    line (DIFF_CELLS_MAX): the signer still reads both whole."""
+    line (DIFF_CELLS_MAX) or with more changed lines than CHANGED_LINES_MAX, so a list is never shown cut short: the
+    signer still reads both texts whole."""
     old, new = before.splitlines(), after.splitlines()
     if len(old) * len(new) > DIFF_CELLS_MAX:
         return None
@@ -404,7 +405,7 @@ def changed_lines(before: str, after: str) -> Optional[List[Dict[str, str]]]:
             if i < len(added):
                 entry["added"] = added[i]
             out.append(entry)
-    return out[:CHANGED_LINES_MAX]
+    return out if len(out) <= CHANGED_LINES_MAX else None
 
 
 async def pending_for_signer(db, *, request: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:

@@ -1,7 +1,7 @@
 // FF-30-R009 PR B: a signed request on Forms & Signatures offers its amendments only when the request list says
 // amendments are on (both switches, GET /document-signatures/requests agreement_amendments_enabled).
 import React from "react";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 
 import { api } from "../lib/api";
 import FormsSignatures from "./FormsSignatures";
@@ -44,4 +44,18 @@ test("nothing about amendments shows while they're off", async () => {
   await act(async () => { render(<FormsSignatures />); });
   await screen.findByText("Boarding agreement");
   expect(screen.queryByRole("button", { name: "Amendments: Boarding agreement" })).not.toBeInTheDocument();
+});
+
+test("an open amendments panel is read again when the list is refreshed", async () => {
+  wire(true);
+  const reads = () => api.get.mock.calls.filter(([url]) => url === "/document-signatures/requests/req-1/amendments").length;
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation(async url => url === "/document-signatures/requests/req-1/amendments"
+    ? { data: { request_id: "req-1", agreement_id: null, versions: [], pending: null, signed_text_version: 1 } }
+    : base(url));
+  await act(async () => { render(<FormsSignatures />); });
+  await act(async () => { fireEvent.click(await screen.findByRole("button", { name: "Amendments: Boarding agreement" })); });
+  expect(reads()).toBe(1);
+  await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
+  expect(reads()).toBe(2);
 });

@@ -64,7 +64,10 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
         record = await amendments.record_for(database, doc)
         if record:
             record = await amendments.settle_for_reading(database, doc, record)
-        return {"request_id": doc["id"], **amendments.view(record)}
+        # The text version it was signed on, read from the send record even before any amendment exists: the propose
+        # form compares the newest stored text with it.
+        signed = amendments.signed_text(doc) or {}
+        return {"request_id": doc["id"], **amendments.view(record), "signed_text_version": signed.get("version")}
 
     @router.post("/document-signatures/requests/{request_id}/amendments")
     async def propose(request_id: str, body: ProposeIn, request: Request, user=Depends(get_current_user)):

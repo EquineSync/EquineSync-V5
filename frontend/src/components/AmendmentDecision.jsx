@@ -1,4 +1,4 @@
-import React, { useId, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { amendmentRefusal } from "../lib/amendmentRefusal";
@@ -8,13 +8,28 @@ import { amendmentRefusal } from "../lib/amendmentRefusal";
 // then approve or decline against the exact terms shown (terms_hash). Approving changes nothing yet: the change takes
 // effect only once the updated agreement is signed, and signing is presented as live only when sending is
 // (FD-2026-09-20-21, the read's signing_live).
+const OUTCOME = {
+  approved: "You approved this change. Nothing changes until you sign the updated agreement.",
+  declined: "You declined this change. Your signed agreement stays as it is.",
+};
+
 export default function AmendmentDecision({ doc, onDecided }) {
   const [open, setOpen] = useState(false);
   const [change, setChange] = useState(null);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  // A saved decision is kept here, so it reads as made even if the list read after it fails and still has the change.
+  const [decided, setDecided] = useState(null);
+  const root = useRef(null);
+  const outcome = useRef(null);
   const regionId = useId();
-  if (!doc?.amendment_waiting) return null;
+  useEffect(() => {
+    // The decision's button is gone: focus moves to what it did, unless the person has moved it elsewhere meanwhile.
+    const active = document.activeElement;
+    if (decided && (!active || active === document.body || root.current?.contains(active))) outcome.current?.focus();
+  }, [decided]);
+  if (!doc?.amendment_waiting && !decided) return null;
   const url = `/owner-portal/documents/${encodeURIComponent(doc.id)}/amendment`;
 
   const toggle = async () => {
@@ -22,12 +37,15 @@ export default function AmendmentDecision({ doc, onDecided }) {
     setOpen(next);
     if (!next) return;
     setError(null);
+    setLoading(true);
     try {
       const { data } = await api.get(url);
       setChange(data);
     } catch (err) {
       setChange(null);
       setError(amendmentRefusal(err, "The proposed change couldn't be loaded. Try again."));
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -37,24 +55,38 @@ export default function AmendmentDecision({ doc, onDecided }) {
     setError(null);
     try {
       await api.post(`${url}/${change.number}/decision`, { accept, terms_hash: change.terms_hash });
-      toast.success(accept ? "Approved. The barn prepares the updated agreement for you to sign." : "Declined.");
-      await onDecided?.();
     } catch (err) {
       setError(amendmentRefusal(err, "Your decision couldn't be saved. Try again."));
       // Whatever changed meanwhile (decided elsewhere, withdrawn, the terms on record), the list says it next.
       await onDecided?.();
+      return;
     } finally {
       setBusy(false);
     }
+    setDecided(accept ? "approved" : "declined");
+    toast.success(accept ? "Approved. The barn prepares the updated agreement for you to sign." : "Declined.");
+    await onDecided?.();
   };
 
+  if (decided) {
+    return (
+      <div ref={root} className="mt-3">
+        <p ref={outcome} tabIndex={-1} className="text-[12.5px] text-equine-ink">{OUTCOME[decided]}</p>
+      </div>
+    );
+  }
+
+  const status = loading ? "Loading the proposed change…" : open && change ? "The proposed change is shown below." : "";
+
   return (
-    <div className="mt-3 space-y-2">
+    <div ref={root} className="mt-3 space-y-2">
       <button type="button" onClick={toggle} aria-expanded={open} aria-controls={regionId}
         aria-label={`Review the proposed change: ${doc.display_name || "Document"}`}
         className="btn-secondary text-[12px] py-2 px-4 min-h-11">
         {open ? "Hide the proposed change" : "Review the proposed change"}
       </button>
+      {/* Always present, so the change in its words is announced; the agreement texts stay outside it. */}
+      <p role="status" className={loading ? "text-[12.5px] text-equine-inkMuted" : "sr-only"}>{status}</p>
       {open && (
         <div id={regionId} className="space-y-2 rounded-xl border border-equine-hairline p-3">
           {change && (
@@ -74,7 +106,7 @@ export default function AmendmentDecision({ doc, onDecided }) {
                   ))}
                 </ul>
               ) : (
-                <p className="text-[12.5px] text-equine-ink">These texts are too long to compare line by line. Read both in full below.</p>
+                <p className="text-[12.5px] text-equine-ink">These texts can't be compared line by line here. Read both in full below.</p>
               )}
               <details>
                 <summary className="cursor-pointer text-[12.5px] text-equine-ink min-h-11">The text you signed (version {change.before?.version})</summary>

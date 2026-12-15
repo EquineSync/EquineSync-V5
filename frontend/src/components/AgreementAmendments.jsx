@@ -1,4 +1,4 @@
-import React, { useCallback, useId, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { amendmentRefusal } from "../lib/amendmentRefusal";
@@ -41,13 +41,15 @@ const localToday = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
-export default function AgreementAmendments({ request, enabled, onChanged }) {
+// refreshKey changes each time the page reads its request list again: an open panel then reads its versions again,
+// keeping anything typed into a proposal.
+export default function AgreementAmendments({ request, enabled, onChanged, refreshKey }) {
   const [open, setOpen] = useState(false);
   const [record, setRecord] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [proposing, setProposing] = useState(null);   // null, or { newest, signedVersion } once the texts are read
+  const [proposing, setProposing] = useState(null);   // null, or { newest } once the stored texts are read
   const [startsOn, setStartsOn] = useState("");
   const [effects, setEffects] = useState("");
   const listId = useId();
@@ -68,6 +70,12 @@ export default function AgreementAmendments({ request, enabled, onChanged }) {
       setLoading(false);
     }
   }, [base]);
+
+  const isOpen = useRef(open);
+  isOpen.current = open;
+  useEffect(() => {
+    if (isOpen.current) read();
+  }, [refreshKey, read]);
 
   if (!enabled) return null;
   const draftNote = request.amendment && request.amends_request_id && (
@@ -103,7 +111,8 @@ export default function AgreementAmendments({ request, enabled, onChanged }) {
   };
 
   const versions = record?.versions || [];
-  const signedVersion = versions[0]?.text_version;
+  // The version it was signed on comes from the read even before any change exists (no versions yet).
+  const signedVersion = record?.signed_text_version;
   const waiting = versions.find(v => v.status === "proposed");
   const unsigned = versions.find(approvedUnsigned);
   const amended = versions.find(signedChange);
@@ -114,7 +123,7 @@ export default function AgreementAmendments({ request, enabled, onChanged }) {
       const { data } = await api.get(`/document-signatures/templates/${encodeURIComponent(request.template_id)}/texts`);
       const all = data.versions || [];
       const newest = all.find(v => v.version === data.latest_version) || all[0] || null;
-      setProposing({ newest, signedVersion });
+      setProposing({ newest });
     } catch (err) {
       setError(amendmentRefusal(err, "The stored texts couldn't be loaded. Try again."));
     }
@@ -151,19 +160,31 @@ export default function AgreementAmendments({ request, enabled, onChanged }) {
       proposeArea = <p className="text-[12.5px] text-equine-ink">A change can be proposed once this one is signed, or after it lapses.</p>;
     } else if (waiting) {
       proposeArea = <p className="text-[12.5px] text-equine-ink">A change waits for the signer's decision. Withdraw it to propose another.</p>;
+    } else if (signedVersion == null) {
+      proposeArea = <p className="text-[12.5px] text-equine-ink">This agreement has no record of the text it was signed with, so it can't be amended here.</p>;
     } else if (!proposing) {
       proposeArea = (
         <button type="button" onClick={startProposing} aria-label={`Propose a change to ${request.display_name}`}
           className="btn-secondary text-[12px] py-2 px-4 min-h-11">Propose a change</button>
       );
-    } else if (!proposing.newest || proposing.newest.version <= (proposing.signedVersion || 0)) {
-      proposeArea = <p className="text-[12.5px] text-equine-ink">Store a newer text of this agreement before proposing a change.</p>;
-    } else if (proposing.newest.hash_verified === false) {
-      proposeArea = <p className="text-[12.5px] text-equine-ink">The newest stored text doesn't match its recorded hash, so it can't be proposed.</p>;
+    } else if (!proposing.newest || proposing.newest.version <= signedVersion || proposing.newest.hash_verified === false) {
+      // Both read the stored texts again on request: the date and explanation typed so far are kept.
+      proposeArea = (
+        <div className="space-y-2">
+          <p className="text-[12.5px] text-equine-ink">
+            {!proposing.newest || proposing.newest.version <= signedVersion
+              ? "Store a newer text of this agreement before proposing a change."
+              : "The newest stored text doesn't match its recorded hash, so it can't be proposed."}
+          </p>
+          <button type="button" onClick={startProposing} className="btn-secondary text-[12px] py-2 px-4 min-h-11">
+            Check the stored texts again
+          </button>
+        </div>
+      );
     } else {
       proposeArea = (
         <form onSubmit={propose} className="space-y-2">
-          <p className="text-[12.5px] text-equine-ink">Proposes stored text version {proposing.newest.version}, in place of version {proposing.signedVersion}.</p>
+          <p className="text-[12.5px] text-equine-ink">Proposes stored text version {proposing.newest.version}, in place of version {signedVersion}.</p>
           <div>
             <label htmlFor={dateId} className="block text-[12.5px] text-equine-ink">Takes effect on</label>
             <input id={dateId} type="date" min={localToday()} value={startsOn} onChange={e => setStartsOn(e.target.value)}

@@ -52,9 +52,11 @@ test("the change says what changes, when, the changed lines and both texts", asy
   expect(screen.getByText("The proposed text (version 2)")).toBeInTheDocument();
 });
 
-test("texts too long to compare line by line are shown whole, and it says so", async () => {
+test("texts that can't be compared line by line here are shown whole, and it says so", async () => {
+  // The read sends no list for texts too long to compare, or with more changed lines than it lists: never a cut list.
   await review({ ...PROPOSAL, changed_lines: null });
-  expect(screen.getByText("These texts are too long to compare line by line. Read both in full below.")).toBeInTheDocument();
+  expect(screen.getByText("These texts can't be compared line by line here. Read both in full below.")).toBeInTheDocument();
+  expect(screen.queryByRole("list", { name: "Lines that change" })).not.toBeInTheDocument();
 });
 
 test("approving sends the terms shown, says nothing changes until it's signed, and reads the list again", async () => {
@@ -99,4 +101,60 @@ test("a change no longer waiting reads as not available", async () => {
   render(<AmendmentDecision doc={doc} />);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review the proposed change: Boarding agreement" })); });
   expect(screen.getByRole("alert")).toHaveTextContent("Nothing is waiting for your decision.");
+});
+
+
+test.each([
+  [true, "Approve the change", "You approved this change. Nothing changes until you sign the updated agreement."],
+  [false, "Decline the change", "You declined this change. Your signed agreement stays as it is."],
+])("a saved decision (accept %s) stays shown without buttons, even once the list no longer has it, and takes focus",
+  async (accept, button, outcome) => {
+    api.post.mockResolvedValue({ data: { accepted: accept } });
+    api.get.mockResolvedValue({ data: PROPOSAL });
+    const onDecided = jest.fn(() => Promise.resolve());
+    const { rerender } = render(<AmendmentDecision doc={doc} onDecided={onDecided} />);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review the proposed change: Boarding agreement" })); });
+    screen.getByRole("button", { name: button }).focus();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: button })); });
+    // The list read after it failed (the document still says a change waits): the decision is still shown as made.
+    expect(screen.getByText(outcome)).toHaveFocus();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(onDecided).toHaveBeenCalled();
+    rerender(<AmendmentDecision doc={{ ...doc, amendment_waiting: undefined }} onDecided={onDecided} />);
+    expect(screen.getByText(outcome)).toBeInTheDocument();
+  });
+
+test("focus stays where the person moved it while the decision was saving", async () => {
+  let saved;
+  api.post.mockReturnValue(new Promise(resolve => { saved = resolve; }));
+  api.get.mockResolvedValue({ data: PROPOSAL });
+  render(<><button type="button">Elsewhere</button><AmendmentDecision doc={doc} onDecided={jest.fn()} /></>);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review the proposed change: Boarding agreement" })); });
+  fireEvent.click(screen.getByRole("button", { name: "Approve the change" }));
+  screen.getByRole("button", { name: "Elsewhere" }).focus();
+  await act(async () => { saved({ data: { accepted: true } }); });
+  expect(screen.getByText(/You approved this change\./)).not.toHaveFocus();
+  expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
+});
+
+test("a polite status says the change is loading, then that it's shown, and holds none of the texts", async () => {
+  let read;
+  api.get.mockReturnValue(new Promise(resolve => { read = resolve; }));
+  render(<AmendmentDecision doc={doc} />);
+  const status = screen.getByRole("status");
+  expect(status).toBeEmptyDOMElement();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review the proposed change: Boarding agreement" })); });
+  expect(status).toHaveTextContent("Loading the proposed change…");
+  await act(async () => { read({ data: PROPOSAL }); });
+  expect(status).toHaveTextContent("The proposed change is shown below.");
+  expect(status).not.toHaveTextContent("Board");
+});
+
+test("a decision the server refuses can be tried again", async () => {
+  api.post.mockRejectedValueOnce({ response: { status: 503 } }).mockResolvedValueOnce({ data: { accepted: true } });
+  await review();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve the change" })); });
+  expect(screen.getByRole("alert")).toHaveTextContent("Your decision couldn't be saved. Try again.");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve the change" })); });
+  expect(screen.getByText(/You approved this change\./)).toBeInTheDocument();
 });

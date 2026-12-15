@@ -146,9 +146,10 @@ def _boarding_periods(item, completed, current_ids, now):
 def _in_force(row: Dict[str, Any], now: datetime) -> bool:
     """FF-30-R009: a signed amendment's request counts only from the day it takes effect; until then the agreement it
     amends stands (lead, #1998). Signed by now, it takes effect on its proposed day whenever that is later than today,
-    so that day decides."""
+    so that day decides. Amendment days are UTC days (core/agreement_lifecycle._today), so the UTC day is compared
+    even when the review runs on the barn's clock."""
     starts = str((row.get("amendment") or {}).get("effective_from") or "")[:10]
-    return not starts or starts <= now.date().isoformat()
+    return not starts or starts <= now.astimezone(timezone.utc).date().isoformat()
 
 
 def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], versions: Dict[str, int],

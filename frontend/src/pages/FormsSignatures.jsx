@@ -346,7 +346,8 @@ export default function FormsSignatures() {
                     listVersion={listVersion} onUnconfirmed={loadDocumentWorkflow} listsCurrent={listsCurrent}
                     choicesSettled={!documentSetup.pending && (Boolean(documentSetup.failure) || modeRead?.version === listVersion)} />
                   <AcknowledgementOffer request={request} enabled={acknowledgementsOn} onOffered={loadDocumentWorkflow} />
-                  <AgreementAmendments request={request} enabled={amendmentsOn} onChanged={loadDocumentWorkflow} />
+                  <AgreementAmendments request={request} enabled={amendmentsOn} onChanged={loadDocumentWorkflow}
+                    refreshKey={listVersion} />
                   {copiesNotSent(request) > 0 && (
                     <div role="status" className="mt-2 text-[12.5px] text-equine-clay">
                       {`Sent to ${request.guardian_copies.sent} guardian${request.guardian_copies.sent === 1 ? "" : "s"}. `

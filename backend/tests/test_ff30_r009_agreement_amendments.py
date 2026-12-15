@@ -1018,3 +1018,21 @@ def test_the_staff_read_says_why_an_approval_lapsed(amend):
         assert (rows[1]["status"], rows[1]["lapsed_because"]) == ("lapsed", "expired")
         assert rows[0].get("lapsed_because") is None
     amend(scenario)
+
+
+def test_the_staff_read_names_the_text_version_the_agreement_was_signed_on(amend):
+    # The propose form compares the newest stored text with this before any amendment record exists.
+    async def scenario(db, as_):
+        mgr = await as_("mgr")
+        first = (await mgr.get("/api/document-signatures/requests/req-1/amendments")).json()
+        assert (first["versions"], first["signed_text_version"]) == ([], 1)
+        assert (await propose(as_, db)).status_code == 200
+        assert (await mgr.get("/api/document-signatures/requests/req-1/amendments")).json()["signed_text_version"] == 1
+    amend(scenario)
+
+
+def test_a_comparison_past_the_entry_limit_is_never_shown_cut_short():
+    from core.agreement_amendments import CHANGED_LINES_MAX, changed_lines
+    full = "".join(f"line {i}\n" for i in range(CHANGED_LINES_MAX))
+    assert len(changed_lines("old\n", full)) == CHANGED_LINES_MAX
+    assert changed_lines("old\n", full + "one more\n") is None   # the texts are shown whole instead

@@ -1,7 +1,7 @@
 // FF-30-R009 PR B: barn management's amendments of a signed agreement, on Forms & Signatures. Every version reads in
 // words, never "accepted": an approved change not yet signed is "Approved, waiting for signature", with both dates.
 import React from "react";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn() } }));
 jest.mock("../lib/api", () => {
@@ -24,7 +24,7 @@ const signedChange = { ...approved, effective_from_actual: "2026-12-28", signed_
 const lapsed = (because) => ({ ...approved, status: "lapsed", lapsed_because: because });
 
 function record(...versions) {
-  return { data: { request_id: "req-1", agreement_id: "agr-1", versions,
+  return { data: { request_id: "req-1", agreement_id: versions.length ? "agr-1" : null, versions, signed_text_version: 1,
     pending: versions.find(v => v.status === "proposed") || null } };
 }
 
@@ -44,10 +44,14 @@ function routeGets(amendments, texts = TEXTS) {
 
 async function open(props = {}) {
   const onChanged = jest.fn(() => Promise.resolve());
-  render(<AgreementAmendments request={signed} enabled onChanged={onChanged} {...props} />);
+  const view = render(<AgreementAmendments request={signed} enabled onChanged={onChanged} {...props} />);
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Amendments: Boarding agreement" })); });
-  return { onChanged };
+  return { onChanged, ...view };
 }
+
+const unamended = signedOn => ({ data: { request_id: "req-1", agreement_id: null, versions: [], pending: null,
+  signed_text_version: signedOn } });
+const proposeButton = () => screen.getByRole("button", { name: "Propose a change to Boarding agreement" });
 
 beforeEach(() => jest.clearAllMocks());
 
@@ -153,4 +157,66 @@ test("an amendment's own draft says what it is", () => {
     amends_request_id: "req-1", amendment: { number: 2, effective_from: "2026-12-24" } }} />);
   expect(screen.getByText("Change 2 to a signed agreement, approved by its signer. Once signed, it takes effect Dec 24, 2026, or the day it's signed if that's later."))
     .toBeInTheDocument();
+});
+
+
+test("before any change, the form names the version the agreement was signed on, and that version isn't offered", async () => {
+  routeGets(unamended(2));
+  await open();
+  await act(async () => { fireEvent.click(proposeButton()); });
+  expect(screen.getByText("Proposes stored text version 3, in place of version 2.")).toBeInTheDocument();
+  cleanup();
+  routeGets(unamended(3));
+  await open();
+  await act(async () => { fireEvent.click(proposeButton()); });
+  expect(screen.getByText("Store a newer text of this agreement before proposing a change.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Propose change" })).not.toBeInTheDocument();
+});
+
+test("an agreement with no record of the text it was signed with offers no change", async () => {
+  routeGets(unamended(null));
+  await open();
+  expect(screen.getByText("This agreement has no record of the text it was signed with, so it can't be amended here."))
+    .toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Propose a change to Boarding agreement" })).not.toBeInTheDocument();
+});
+
+test("with no usable newer text, the stored texts can be checked again, and what was typed is kept", async () => {
+  let texts = TEXTS;
+  api.get.mockImplementation(url => url === RECORD_URL ? Promise.resolve(record(v1))
+    : url === "/document-signatures/templates/tpl-1/texts" ? Promise.resolve(texts)
+      : Promise.reject(new Error(`unexpected GET ${url}`)));
+  await open();
+  await act(async () => { fireEvent.click(proposeButton()); });
+  fireEvent.change(screen.getByLabelText("Takes effect on"), { target: { value: "2026-12-24" } });
+  fireEvent.change(screen.getByLabelText("What changes for the signer"), { target: { value: "Board moves." } });
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  texts = { data: { versions: [{ ...TEXTS.data.versions[0], hash_verified: false }], latest_version: 3 } };
+  await act(async () => { fireEvent.click(proposeButton()); });
+  expect(screen.getByText("The newest stored text doesn't match its recorded hash, so it can't be proposed.")).toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Check the stored texts again" })); });
+  expect(screen.getByText(/doesn't match its recorded hash/)).toBeInTheDocument();   // still not usable
+  texts = { data: { versions: [{ id: "txt-1", version: 1, sha256: "a".repeat(64), hash_verified: true }], latest_version: 1 } };
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Check the stored texts again" })); });
+  expect(screen.getByText("Store a newer text of this agreement before proposing a change.")).toBeInTheDocument();
+  texts = TEXTS;
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Check the stored texts again" })); });
+  expect(screen.getByText(/Proposes stored text version 3/)).toBeInTheDocument();
+  expect(screen.getByLabelText("Takes effect on")).toHaveValue("2026-12-24");
+  expect(screen.getByLabelText("What changes for the signer")).toHaveValue("Board moves.");
+});
+
+test("an open panel reads its versions again when the list is read again; a closed one doesn't", async () => {
+  let current = record(v1, approved);
+  routeGets(() => current);
+  const { onChanged, rerender } = await open({ refreshKey: 1 });
+  expect(screen.getByText(/Approved, waiting for signature/)).toBeInTheDocument();
+  current = record(v1, signedChange);
+  await act(async () => { rerender(<AgreementAmendments request={signed} enabled onChanged={onChanged} refreshKey={2} />); });
+  expect(screen.getByText(/Signed\. Takes effect Dec 28, 2026/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Void the unsent draft of change 2" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Amendments: Boarding agreement" }));
+  const reads = api.get.mock.calls.filter(([url]) => url === RECORD_URL).length;
+  await act(async () => { rerender(<AgreementAmendments request={signed} enabled onChanged={onChanged} refreshKey={3} />); });
+  expect(api.get.mock.calls.filter(([url]) => url === RECORD_URL)).toHaveLength(reads);
 });
