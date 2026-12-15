@@ -1248,7 +1248,8 @@ def test_a_repeat_that_loses_the_race_to_its_own_first_copy_answers_the_case(cli
 
 
 # The same fences on a complaint's remedies (FF-46-R010): an offer sent again after a lost answer adds one remedy, and
-# the client's answers name the record or the state they read, so one sent from an old page is not taken for a newer one.
+# the client's answers name the record or the state they read, so one sent from an old page is not taken for a newer
+# one.
 
 def accepted_remedy(client, db, **offer):
     cid = open_case(client, kind="service_complaint", lines=[]).json()["id"]

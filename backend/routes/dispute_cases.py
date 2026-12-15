@@ -98,16 +98,19 @@ class RemedyIn(BaseModel):
     detail: str = Field(..., min_length=1, max_length=2000)
     method: Optional[str] = Field(None, max_length=20)
     amount: Optional[Any] = None
+    request_id: Optional[str] = Field(None, min_length=1, max_length=120)   # a repeat of the same offer adds nothing
 
 
 class RemedyDecisionIn(BaseModel):
     decision: str = Field(..., max_length=20)
     reason: Optional[str] = Field(None, max_length=1000)
+    state: Optional[str] = Field(None, min_length=1, max_length=30)   # release: the remedy's state as read
 
 
 class RemedyConfirmIn(BaseModel):
     confirmed: bool
     reason: Optional[str] = Field(None, max_length=1000)
+    fulfilled_at: Optional[str] = Field(None, min_length=1, max_length=64)   # the record read: its ``fulfilled_at``
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -216,12 +219,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/{case_id}/remedies", dependencies=gated)
     async def offer_remedy(case_id: str, body: RemedyIn, request: Request, user=Depends(get_current_user)):
         row = await dc.offer_remedy(db, user, case_id, body.model_dump())
-        return await _audit("remedy_offered", user, request, row)
+        return await _audit_once("remedy_offered", user, request, row)
 
     @router.post("/{case_id}/remedies/{remedy_id}/decision", dependencies=gated)
     async def decide_remedy(case_id: str, remedy_id: str, body: RemedyDecisionIn, request: Request,
                             user=Depends(get_current_user)):
-        row = await dc.decide_remedy(db, user, case_id, remedy_id, decision=body.decision, reason=body.reason)
+        row = await dc.decide_remedy(db, user, case_id, remedy_id, decision=body.decision, reason=body.reason,
+                                     state=body.state)
         return await _audit("remedy_decided", user, request, row)
 
     @router.post("/{case_id}/remedies/{remedy_id}/fulfil", dependencies=gated)
@@ -233,7 +237,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/{case_id}/remedies/{remedy_id}/confirm", dependencies=gated)
     async def confirm_remedy(case_id: str, remedy_id: str, body: RemedyConfirmIn, request: Request,
                              user=Depends(get_current_user)):
-        row = await dc.confirm_remedy(db, user, case_id, remedy_id, confirmed=body.confirmed, reason=body.reason)
+        row = await dc.confirm_remedy(db, user, case_id, remedy_id, confirmed=body.confirmed, reason=body.reason,
+                                      fulfilled_at=body.fulfilled_at)
         return await _audit("remedy_confirmed", user, request, row)
 
     @router.post("/{case_id}/close", dependencies=gated)
