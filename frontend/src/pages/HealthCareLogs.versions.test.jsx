@@ -316,3 +316,46 @@ test("an answer that the held write may have been saved ends the hold, in words,
   expect(screen.queryByRole("alert")).toBeNull(); // not called someone else's change
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(6));
 });
+
+// The independent review of 3fd891cd.
+test("an answer to another write on a held row leaves the held write held", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.patch.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  await within(farrierCard()).findByRole("status");
+  api.delete.mockRejectedValueOnce({ response: { status: 403, data: { detail: "Permission denied" } } });
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Archive" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Permission denied"));
+  expect(within(farrierCard()).getByRole("status")).toHaveTextContent("Not confirmed.");
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Check again" }));
+  await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(2));
+  expect(api.patch.mock.calls[1]).toEqual(api.patch.mock.calls[0]);
+});
+
+test("a held write whose entry is gone when checked again ends the hold, says so, and reloads", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.delete.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Archive" }));
+  const status = await within(farrierCard()).findByRole("status");
+  api.delete.mockRejectedValueOnce({ response: { status: 404, data: { detail: "Current record not found" } } });
+  lists = { "farrier-history": [] };
+  fireEvent.click(within(status).getByRole("button", { name: "Check again" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Current record not found"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(6));
+  await waitFor(() => expect(screen.queryByText("Sam - trim")).toBeNull());
+});
+
+test("a Check again the app stopped before sending keeps the write held, under the same id", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.patch.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  const status = await within(farrierCard()).findByRole("status");
+  api.patch.mockRejectedValueOnce(Object.assign(new Error("Confirm the current signed-in session before continuing."),
+    { notSent: true }));
+  fireEvent.click(within(status).getByRole("button", { name: "Check again" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Confirm the current signed-in session before continuing."));
+  expect(within(farrierCard()).getByRole("status")).toHaveTextContent("Not confirmed.");
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Check again" }));
+  await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(3));
+  expect(api.patch.mock.calls[2]).toEqual(api.patch.mock.calls[0]);
+});

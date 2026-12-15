@@ -490,5 +490,152 @@ def test_the_workspace_editor_saves_under_its_own_receipt_not_this_one(client, d
 
 def test_a_fingerprint_takes_any_body_json_accepts():
     from core import care_record_receipts
-    # JSON as parsed accepts NaN; the route answers it (422 or as before), never a 500 from the fingerprint.
+    # JSON as parsed accepts NaN, so a body the route reads can always be fingerprinted (the route's own answer to it
+    # is unchanged by the receipt; this checks only that the fingerprint does not raise).
     assert care_record_receipts.fingerprint("farrier-history", "rec", "v1", {"data": {"notes": float("nan")}})
+
+
+# The independent review of 3fd891cd.
+def _held_after_its_write(client, monkeypatch, request_id, method="PATCH"):
+    # The write is made, then the request fails (a 503 from the owner notices), so its claim stays pending.
+    from fastapi import HTTPException
+
+    from core import turnout_approvals
+
+    headers = {"If-Match": _listed(client, "farrier-history")["record_version"], "X-Editor-Request-ID": request_id}
+    with monkeypatch.context() as fault:
+        async def fails(*_args, **_kwargs):
+            raise HTTPException(503, "Try again in a moment.")
+        fault.setattr(turnout_approvals, "send_owner_notices", fails)
+        assert _send(client, method, "farrier-history", headers).status_code == 503
+    return headers
+
+
+def test_with_the_switch_off_a_write_still_pending_is_not_run_again(client, db, monkeypatch):
+    monkeypatch.setenv(ENV, "true")
+    headers = _held_after_its_write(client, monkeypatch, "off-held-001")
+    written = db.farrier_history.find_one({"id": "rec-farrier-history"})
+    audits = _audits(db, "farrier-history", "PATCH")
+    monkeypatch.delenv(ENV)
+    held = _send(client, "PATCH", "farrier-history", headers)
+    assert held.status_code == 409 and held.json()["detail"]["code"] == "record_request_pending", held.text
+    _age_claim(db, "off-held-001")
+    unknown = _send(client, "PATCH", "farrier-history", headers)
+    assert unknown.status_code == 409 and unknown.json()["detail"]["code"] == "record_request_unconfirmed", unknown.text
+    assert db.farrier_history.find_one({"id": "rec-farrier-history"}) == written
+    assert _audits(db, "farrier-history", "PATCH") == audits
+
+
+def test_a_write_that_may_be_saved_shows_the_entry_only_to_who_may_see_it_now(client, db, monkeypatch):
+    from core import health_module_fence, module_reach
+
+    monkeypatch.setenv(ENV, "true")
+    headers = _held_after_its_write(client, monkeypatch, "shown-001")
+    _age_claim(db, "shown-001")
+
+    class Hides:
+        @staticmethod
+        def hides(_record):
+            return True
+
+    with monkeypatch.context() as fence:
+        async def hidden(*_args, **_kwargs):
+            return Hides()
+        fence.setattr(health_module_fence, "for_store", hidden)
+        answer = _send(client, "PATCH", "farrier-history", headers)
+        assert answer.status_code == 404 and answer.json() == {"detail": "Current record not found"}
+    with monkeypatch.context() as reach:
+        async def refused(*_args, **_kwargs):
+            raise module_reach.ReachRefused("Permission denied")
+        reach.setattr(module_reach, "require_reach", refused)
+        answer = _send(client, "PATCH", "farrier-history", headers)
+        assert answer.status_code == 403 and answer.json() == {"detail": "Permission denied"}
+    shown = _send(client, "PATCH", "farrier-history", headers)   # the control
+    assert shown.status_code == 409 and shown.json()["detail"]["current"]["data"]["status"] == "complete"
+
+
+def test_two_requests_taking_over_one_stale_claim_run_it_once():
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException
+    from pymongo.errors import DuplicateKeyError
+
+    from core import care_record_receipts as receipts
+    from core.editor_commands import identity
+
+    class Receipts:
+        # The receipt collection in memory, with the calls run() makes; each call lets the other request run first.
+        def __init__(self):
+            self.rows = {}
+
+        @staticmethod
+        def _matches(row, query):
+            return all(row.get(key) == value for key, value in query.items())
+
+        async def find_one(self, query):
+            await asyncio.sleep(0)
+            return next((dict(row) for row in self.rows.values() if self._matches(row, query)), None)
+
+        async def insert_one(self, doc):
+            if doc["_id"] in self.rows:
+                raise DuplicateKeyError("taken")
+            self.rows[doc["_id"]] = dict(doc)
+
+        async def update_one(self, query, change):
+            for row in self.rows.values():
+                if self._matches(row, query):
+                    row.update(change["$set"])
+                    return SimpleNamespace(modified_count=1)
+            return SimpleNamespace(modified_count=0)
+
+        async def delete_one(self, query):
+            for key, row in list(self.rows.items()):
+                if self._matches(row, query):
+                    del self.rows[key]
+                    return
+
+    user = {"id": "u-race", "barn_id": "b-race"}
+    entry = {"id": "rec", "barn_id": "b-race", "data": {"status": "scheduled"}}
+    seen = receipts.record_version(entry)
+    body = b'{"data": {"status": "complete"}}'
+    request_id = "race-001"
+    key = identity(user, receipts.ADAPTER, "update", request_id)
+    rows = Receipts()
+    rows.rows[key["_id"]] = {**key, "module_key": "farrier-history", "record_id": "rec", "if_match": seen,
+                             "fingerprint": receipts.fingerprint("farrier-history", "rec", seen,
+                                                                 {"data": {"status": "complete"}}),
+                             "claim_token": "first", "state": "pending", "claimed_at": "2026-01-01T00:00:00+00:00"}
+    writes = []
+
+    def request():
+        async def sent():
+            return body
+        return SimpleNamespace(headers={receipts.HEADER: request_id, "if-match": seen}, body=sent,
+                               state=SimpleNamespace())
+
+    async def current():
+        await asyncio.sleep(0)
+        return dict(entry)
+
+    async def write():
+        writes.append(1)
+        for _ in range(3):
+            await asyncio.sleep(0)
+        return {**entry, "data": {"status": "complete"}}
+
+    async def replay(_result):
+        return dict(entry)
+
+    async def both():
+        return await asyncio.gather(*(receipts.run({receipts.COLLECTION: rows}, user, module_key="farrier-history",
+                                                   record_id="rec", action="update", request=request(), write=write,
+                                                   replay=replay, current=current) for _ in range(2)),
+                                    return_exceptions=True)
+
+    answers = asyncio.run(both())
+    assert len(writes) == 1, answers
+    refused = [answer for answer in answers if isinstance(answer, HTTPException)]
+    assert len(refused) == 1 and refused[0].status_code == 409 and refused[0].detail == receipts.PENDING, answers
+    assert rows.rows[key["_id"]]["state"] == "completed"
+
