@@ -1492,9 +1492,9 @@ const QUICK_ACTIONS = [
 const StatusBadge = ({ status }) => {
   // Approved EquineSync palette only, with muted non-red status treatment.
   const tone = ({
-    ok:              "border-equine-lilac/40 text-equine-lilac",
-    needs_attention: "border-equine-silver/40 text-equine-silver",
-    missed:          "border-equine-platinum/35 text-equine-inkMuted",
+    ok:              "border-equine-lilac text-equine-inkMuted",
+    needs_attention: "border-equine-silver text-equine-ink",
+    missed:          "border-equine-clay text-equine-clay",
     not_applicable:  "border-equine-silver/15 text-equine-inkMuted",
   })[status] || "border-equine-silver/15 text-equine-inkMuted";
   return (
@@ -1871,9 +1871,9 @@ const ALERT_STATUS_LABELS = {
 const SeverityBadge = ({ severity }) => {
   // Approved EquineSync palette only. No red/orange warning wash here.
   const tone = ({
-    info:      "border-equine-lilac/40 text-equine-lilac",
-    attention: "border-equine-silverBlue/45 text-equine-silverBlue",
-    urgent:    "border-equine-silver/55 text-equine-silver",
+    info:      "border-equine-lilac text-equine-inkMuted",
+    attention: "border-equine-silver text-equine-ink",
+    urgent:    "border-equine-clay text-equine-clay",
   })[severity] || "border-equine-silver/15 text-equine-inkMuted";
   return (
     <span

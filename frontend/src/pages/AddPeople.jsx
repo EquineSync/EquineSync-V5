@@ -99,7 +99,7 @@ export default function AddPeople() {
           <label className="block md:col-span-3"><div className="label-eyebrow mb-1.5">A note to include (optional)</div>
             <input disabled={editor.disabled} value={form.message} onChange={(e) => setForm({ ...form, message: e.target.value })} maxLength={500} className={input} data-testid="add-people-message" /></label>
           <div className="md:col-span-3 flex items-center justify-between gap-3 flex-wrap">
-            <div className="text-[12.5px] text-equine-platinum/60 max-w-xl">
+            <div className="text-[12.5px] text-equine-inkMuted max-w-xl">
               {isTrainer ? "Staff are invited by barn management." : "A person who already has an account in another barn keeps it; they are added here alongside it."}
             </div>
             <button type="submit" disabled={!form.email.trim() || busy || editor.disabled} className="btn-primary inline-flex items-center gap-2 disabled:opacity-40" data-testid="add-people-send">
@@ -112,13 +112,13 @@ export default function AddPeople() {
 
       <Card className="mt-6" data-testid="add-people-list-card">
         <h3 className="font-display text-2xl text-equine-ivory">{isTrainer ? "Invitations I sent" : "Invitations"}</h3>
-        {invites.length === 0 && <div className="text-[12.5px] text-equine-platinum/55 mt-3" data-testid="add-people-empty">No invitations yet.</div>}
+        {invites.length === 0 && <div className="text-[12.5px] text-equine-inkMuted mt-3" data-testid="add-people-empty">No invitations yet.</div>}
         {invites.map((inv) => { const later = sendAgainNote(inv.mail_available_at); return (
           <div key={inv.id} className="py-2.5 hairline flex items-center justify-between gap-3 flex-wrap" data-testid={`add-people-invite-${inv.id}`}>
-            <div className="text-[13.5px] text-equine-platinum/85">
-              {inv.full_name || inv.email} <span className="text-equine-platinum/55 text-[12.5px]">· {label(inv.role)} · {inv.email} · sent {fmtDate(inv.created_at)}{inv.invited_by_name ? ` by ${inv.invited_by_name}` : ""}</span>
+            <div className="text-[13.5px] text-equine-ink">
+              {inv.full_name || inv.email} <span className="text-equine-inkMuted text-[12.5px]">· {label(inv.role)} · {inv.email} · sent {fmtDate(inv.created_at)}{inv.invited_by_name ? ` by ${inv.invited_by_name}` : ""}</span>
               {inv.status === "pending" && sendFailed(inv) && (
-                <div className="text-[12px] text-equine-lavender mt-0.5" data-testid={`add-people-not-delivered-${inv.id}`}>
+                <div className="text-[12px] text-equine-clay mt-0.5" data-testid={`add-people-not-delivered-${inv.id}`}>
                   Not delivered. Check the email address, then use Send again.
                 </div>
               )}
@@ -127,7 +127,7 @@ export default function AddPeople() {
               <StatusPill tone={TONE[inv.status] || "neutral"}>{label(inv.status)}</StatusPill>
               {inv.status === "pending" && (
                 <>
-                  {later && <span className="text-[12px] text-equine-lavender" data-testid={`add-people-send-again-after-${inv.id}`}>{later}</span>}
+                  {later && <span className="text-[12px] text-equine-inkMuted" data-testid={`add-people-send-again-after-${inv.id}`}>{later}</span>}
                   <button type="button" disabled={actionEditor.disabled || Boolean(later)} onClick={() => resend(inv)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`add-people-resend-${inv.id}`}>Send again</button>
                   <button type="button" disabled={actionEditor.disabled} onClick={() => revoke(inv)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`add-people-revoke-${inv.id}`}>Withdraw</button>
                 </>

@@ -95,7 +95,7 @@ export default function AdminSidebar({ user }) {
         aria-label={overdue > 0 ? `Toggle admin navigation, ${overdue} overdue ${overdue === 1 ? "review" : "reviews"}` : "Toggle admin navigation"}
       >
         {open ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-        {overdue > 0 && <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-amber-300" data-testid="admin-sidebar-toggle-overdue" />}
+        {overdue > 0 && <span className="absolute -top-1 -right-1 w-3 h-3 rounded-full bg-equinesync-lilac" data-testid="admin-sidebar-toggle-overdue" />}
       </button>
 
       {/* Backdrop on mobile when open */}
@@ -141,7 +141,7 @@ export default function AdminSidebar({ user }) {
               <Icon className="w-4 h-4 flex-shrink-0" strokeWidth={1.6} />
               <span>{label}</span>
               {key === "emergency_access" && overdue > 0 && (
-                <span className="ml-auto rounded-full bg-amber-300 text-slate-900 px-2 py-0.5 text-[11px] font-medium" data-testid="admin-nav-emergency-overdue"
+                <span className="ml-auto rounded-full bg-equinesync-lilac text-equinesync-graphite px-2 py-0.5 text-[11px] font-medium" data-testid="admin-nav-emergency-overdue"
                   aria-label={`${overdue} overdue ${overdue === 1 ? "review" : "reviews"}`}>{overdue}</span>
               )}
             </NavLink>

@@ -341,7 +341,7 @@ function SubscriptionBillingWorkspace() {
       onClick={refresh}
       disabled={refreshing}
       data-testid="subscription-refresh-btn"
-      className="inline-flex items-center gap-1.5 text-[11.5px] uppercase tracking-[0.2em] text-equine-icy/80 hover:text-equine-icyLight transition-colors px-3 py-1.5 rounded-full border border-equine-graphite/40 hover:border-equine-icy/50"
+      className="inline-flex items-center gap-1.5 text-[11.5px] uppercase tracking-[0.2em] text-equine-inkMuted hover:text-equine-ink transition-colors px-3 py-1.5 rounded-full border border-equine-graphite/40 hover:border-equine-icy/50"
     >
       <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? "animate-spin" : ""}`} />
       {refreshing ? "Refreshing…" : "Refresh"}

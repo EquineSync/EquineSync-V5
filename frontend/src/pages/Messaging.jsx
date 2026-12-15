@@ -449,7 +449,7 @@ function MessagingWorkspace({ user, view }) {
             <button className="btn-primary w-full disabled:opacity-50" disabled={sending || attachments.busy || filesHeld || choosingCopy} aria-describedby={filesHeld ? `${fieldId}-files-held` : choosingCopy ? `${fieldId}-copy` : undefined} data-testid="message-send">{sending ? "Sending…" : draft.pending ? "Check message" : "Send"}</button>
           </form>
           {blocked && (
-            <div role="alert" data-testid="message-blocked-notice" className="mt-4 rounded-lg border border-amber-400/50 bg-amber-400/10 p-3 text-[13px] space-y-1.5">
+            <div role="alert" data-testid="message-blocked-notice" className="mt-4 rounded-lg border border-equine-clay/40 bg-equine-clay/10 p-3 text-[13px] space-y-1.5">
               <div className="font-medium text-equine-ivory">{blocked.title}</div>
               <div className="text-equine-inkMuted">{blocked.why}</div>
               <div className="text-equine-ivory">{blocked.how_to_resolve}</div>

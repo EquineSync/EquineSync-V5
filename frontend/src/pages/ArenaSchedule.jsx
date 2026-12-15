@@ -388,7 +388,7 @@ export default function ArenaSchedule() {
                             {row.horse_name ? ` · ${row.horse_name}` : ""}
                             {/* FF-19-R005 (arena_requests): the lesson this booking is for. */}
                             {board?.lesson_links && row.lesson_id && LESSON_ROLES.includes(user?.role)
-                              ? <> · <Link to="/lessons" className="text-equine-lilac" data-testid={`arena-row-lesson-${row.id}`}>Lesson</Link></> : null}
+                              ? <> · <Link to="/lessons" className="text-equine-deepIce" data-testid={`arena-row-lesson-${row.id}`}>Lesson</Link></> : null}
                           </div>
                           {row.notes && <div className="text-[13px] text-equine-ink mt-1">{row.notes}</div>}
                           {canManage && board?.lesson_links && LESSON_ROLES.includes(user?.role) && linking?.id !== row.id && (

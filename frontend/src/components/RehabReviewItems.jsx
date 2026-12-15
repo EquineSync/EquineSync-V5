@@ -59,7 +59,7 @@ export default function RehabReviewItems({ horseId = null, className = "", onAva
 
   return (
     <Card hover={false} className={className} data-testid="rehab-review-items">
-      <div className="label-eyebrow mb-1 flex items-center gap-2"><AlertTriangle className="w-3.5 h-3.5 text-equine-amber" aria-hidden="true" /> Rehab sessions over their limits</div>
+      <div className="label-eyebrow mb-1 flex items-center gap-2"><AlertTriangle className="w-3.5 h-3.5 text-equine-clay" aria-hidden="true" /> Rehab sessions over their limits</div>
       <p className="text-[12px] text-equine-inkMuted mb-1">Each session was recorded as it was logged. Check what happened; resolving it does not change the horse's restrictions.</p>
       {read.status === "failed" && !read.rows && (
         <ReadProblem kind="failed" what="Rehab sessions over their limits" testid="rehab-review-items" onRetry={load} retrying={read.retrying} />

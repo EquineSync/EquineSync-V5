@@ -228,9 +228,9 @@ const RefreshButton = ({ onClick, refreshing }) => (
 
 const ActionLinks = () => (
   <div className="flex items-center gap-3 text-[11px] uppercase tracking-[0.18em]">
-    <Link to="/lessons" className="text-equine-lilac/80 hover:text-equine-lavender">Lessons</Link>
-    <Link to="/training" className="text-equine-lilac/80 hover:text-equine-lavender">Training</Link>
-    <Link to="/training-plans" className="text-equine-lilac/80 hover:text-equine-lavender">Plans</Link>
+    <Link to="/lessons" className="text-equine-inkMuted hover:text-equine-ink">Lessons</Link>
+    <Link to="/training" className="text-equine-inkMuted hover:text-equine-ink">Training</Link>
+    <Link to="/training-plans" className="text-equine-inkMuted hover:text-equine-ink">Plans</Link>
   </div>
 );
 
