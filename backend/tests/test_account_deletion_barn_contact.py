@@ -3,14 +3,17 @@
 Creating a barn fills ``barns.contact_email`` from the person who creates it, and nothing else took it out again. Sent
 as the screen sends it (POST /api/account/delete) over the real app and a real MongoDB.
 """
+import httpx
 import pytest
 
+import test_onboarding_recovery_commands as setup
 from core import account_lifecycle as al
+from core import retention
 from routes import account as account_routes
 from test_account_deletion_billing import _delete, _deleted, _owner, _plan, stripe  # noqa: F401  (a fixture)
 from test_care_editor_recovery import run_db
 from test_legal_hold_blocks_deletion import _barn as _staffed_barn
-from test_legal_hold_blocks_deletion import _lift, _place
+from test_legal_hold_blocks_deletion import SUPPORT, _lift, _place
 
 MEMBER = "member_21f@example.test"      # _staffed_barn's member, whom its manager may delete
 
@@ -119,29 +122,48 @@ def test_an_account_with_no_address_blanks_no_barn(address):
 
 
 @pytest.mark.parametrize("scope", [{"barn_id": "b_far"}, {"barn_id": "b_far", "collection": "barns"},
-                                   {"record_id": "b_far", "collection": "barns"}])
+                                   {"record_id": "b_far", "collection": "barns"}, {"user_id": "u_creator"}])
 def test_a_hold_on_a_barn_that_gives_the_address_refuses_until_it_is_lifted(client, isolated_app_database, scope):
     db = isolated_app_database
     user, headers = _owner(client)
-    _barn(db, "b_far", user["email"])
+    address = user["email"].upper()         # the hold is looked for as the address is blanked
+    _barn(db, "b_far", address)
+    db.barns.update_one({"id": "b_far"}, {"$set": {"created_by": "u_creator"}})
     hold = _place(db, **scope)
     check = client.get("/api/account/deletion-check", headers=headers).json()
     assert (check["decision"], check["reason_code"]) == ("block", al.REASON_DELETION_UNAVAILABLE)
     r = _delete(client, headers)
     assert r.status_code == 409 and r.json()["detail"]["code"] == al.REASON_DELETION_UNAVAILABLE, r.text
-    assert not _deleted(db, user) and _contact(db, "b_far") == user["email"]
+    assert not _deleted(db, user) and _contact(db, "b_far") == address
     _lift(db, hold)
     assert _delete(client, headers).status_code == 200
     assert _contact(db, "b_far") == ""
 
 
-def test_a_hold_on_a_barn_that_gives_another_address_does_not_refuse(client, isolated_app_database):
+def test_a_hold_that_does_not_cover_the_barn_giving_the_address_does_not_refuse(client, isolated_app_database):
     db = isolated_app_database
     user, headers = _owner(client)
-    _barn(db, "b_far", "info@example.com")
-    _place(db, barn_id="b_far")
+    _barn(db, "b_far", user["email"])
+    _barn(db, "b_other", "info@example.com")
+    _place(db, barn_id="b_other")
+    _place(db, barn_id="b_far", user_id="someone_else")      # a hold naming a person covers that person's rows only
     assert _delete(client, headers).status_code == 200
-    assert _deleted(db, user) and _contact(db, "b_far") == "info@example.com"
+    assert _deleted(db, user) and (_contact(db, "b_far"), _contact(db, "b_other")) == ("", "info@example.com")
+
+
+def test_the_deletions_own_hold_read_comes_before_the_address_is_blanked():
+    """The routes read the holds first, so this is a hold placed between their read and the deletion's own."""
+    async def check(db):
+        user = {"id": "u-1", "email": "lee@example.com", "full_name": "Lee Leaver", "account_status": "active"}
+        await db.users.insert_one(dict(user))
+        await db.barns.insert_one({"id": "b-1", "contact_email": "lee@example.com"})
+        await retention.place_legal_hold(db, reference="Notice synthetic", reason="Synthetic reason",
+                                         scope={"barn_id": "b-1"}, placed_by=SUPPORT)
+        with pytest.raises(al.AccountDeletionHeld):
+            await al.anonymize_and_deactivate_user(db, user, performed_by=user)
+        assert (await db.barns.find_one({"id": "b-1"}))["contact_email"] == "lee@example.com"
+        assert await db.users.find_one({"id": "u-1"}, {"_id": 0}) == user
+    run_db(check)
 
 
 @pytest.mark.parametrize("record", ["barns", "barn"])
@@ -165,30 +187,41 @@ def test_the_barns_route_follows_the_hold_and_never_names_the_other_barn(client,
     assert audited
     for said in (done.text, log.text, str(audited)):
         assert "b_far" not in said
-    assert not [key for key in {**done.json(), **audited[0]["metadata"]} if "contact" in key]
+    assert set(done.json()) == {"ok", "deleted_at", "user_id", "performed_by_user_id", "reason",
+                                "subscription_rows_marked", "store_subscription_rows",
+                                "revenuecat_customer_deletion_required"}     # nothing says how many barns, either
+    assert set(audited[0]["metadata"]) == {"initiated_by", "reason"}
 
 
-def test_a_setup_form_opened_before_the_deletion_cannot_put_the_address_back(client, isolated_app_database):
+def test_a_setup_form_opened_before_the_deletion_cannot_put_the_address_back(monkeypatch):
     """The form sends the whole profile, and a draft keeps the version it was started from."""
-    db = isolated_app_database
-    headers = _staffed_barn(db)
-    db.barns.update_one({"id": "barn_21f"}, {"$set": {"contact_email": MEMBER}})
+    async def no_audit(**kwargs):
+        return None
+    monkeypatch.setattr("core.audit.record", no_audit)
 
-    def opened():
-        source = client.get("/api/onboarding/sources/barn", headers=headers).json()
-        return {"name": "New name", "contact_email": source["data"]["contact_email"]}, source["source_version"]
+    async def check(db):
+        manager = setup.actor()
+        lee = {"id": "u-1", "email": "lee@example.com", "full_name": "Lee Leaver", "account_status": "active"}
+        await db.users.insert_one(dict(lee))
+        await db.barns.insert_one({"id": manager["barn_id"], "profile_in_barns": True, "name": "Before",
+                                   "contact_email": "lee@example.com"})
+        transport = httpx.ASGITransport(app=setup.setup_app(db, manager))
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as http:
+            async def opened():
+                source = (await http.get("/onboarding/sources/barn")).json()
+                return {"name": "After", "contact_email": source["data"]["contact_email"]}, source["source_version"]
 
-    def save(data, base, request_id):
-        return client.post("/api/onboarding/commands/barn", headers=headers,
-                           json={"request_id": request_id, "base_version": base, "data": data})
-    form, base = opened()
-    assert form["contact_email"] == MEMBER
-    done = client.post("/api/account/member_21f/delete", headers=headers, json={"confirm": True})
-    assert done.status_code == 200, done.text
-    assert save(form, base, "before-deletion").status_code == 409
-    assert _contact(db, "barn_21f") == ""
-    assert save(*opened(), "after-deletion").status_code == 200
-    assert db.barns.find_one({"id": "barn_21f"})["name"] == "New name" and _contact(db, "barn_21f") == ""
+            async def save(form, base, request_id):
+                return await http.post("/onboarding/commands/barn", json=setup.body(form, request_id, base))
+            form, base = await opened()
+            assert form["contact_email"] == "lee@example.com"
+            await al.anonymize_and_deactivate_user(db, lee, performed_by=lee)
+            assert (await save(form, base, "before-deletion")).status_code == 409
+            assert (await db.barns.find_one({}))["contact_email"] == ""
+            assert (await save(*await opened(), "after-deletion")).status_code == 200
+            barn = await db.barns.find_one({})
+            assert (barn["name"], barn["contact_email"]) == ("After", "")
+    run_db(check)
 
 
 def test_the_preview_says_so():
