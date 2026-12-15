@@ -262,14 +262,14 @@ const NoVisit = ({ shared, client }) => (
 
 function ReworkForm({ fit, visits, shared, client, busy, held, onSubmit, onCancel, onTyped, testid }) {
   const [chosen, setChosen] = useState("");
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState(null);   // null: never typed in. Once it has been, its field stays, even emptied.
   const visit = fit.some((item) => item.id === chosen) ? chosen : "";
-  const typed = Boolean(note.trim() || visit);
+  const typed = Boolean(note?.trim() || visit);
   useEffect(() => { if (onTyped) onTyped(typed); }, [typed, onTyped]);
   const ready = visit && !busy && !held;
   return (
     <form className="grid gap-2 mt-2" data-testid={testid}
-      onSubmit={(event) => { event.preventDefault(); if (ready) onSubmit({ note: note.trim() || null, links: [{ type: "provider_visit", id: visit }] }); }}>
+      onSubmit={(event) => { event.preventDefault(); if (ready) onSubmit({ note: note?.trim() || null, links: [{ type: "provider_visit", id: visit }] }); }}>
       {fit.length > 0 && (
         <label className="text-[12.5px] text-equine-inkMuted">The visit for this rework
           <select className={FIELD} value={visit} disabled={busy} onChange={(event) => setChosen(event.target.value)} data-testid={`${testid}-visit`}>
@@ -284,9 +284,9 @@ function ReworkForm({ fit, visits, shared, client, busy, held, onSubmit, onCance
         {visits.ready && !fit.length && <NoVisit shared={shared} client={client} />}
         <ReadVisits visits={visits} label="Read your visits again" testid={`${testid}-read`} />
       </Muted>
-      {(fit.length > 0 || note) && (
+      {(fit.length > 0 || note !== null) && (
         <label className="text-[12.5px] text-equine-inkMuted">What was done (you can leave this blank)
-          <textarea className={FIELD} rows={3} maxLength={2000} value={note} disabled={busy} onChange={(event) => setNote(event.target.value)} data-testid={`${testid}-note`} />
+          <textarea className={FIELD} rows={3} maxLength={2000} value={note || ""} disabled={busy} onChange={(event) => setNote(event.target.value)} data-testid={`${testid}-note`} />
         </label>
       )}
       <Muted>{capital(client)} confirms the rework was done, or says it was not and it comes back to you.</Muted>

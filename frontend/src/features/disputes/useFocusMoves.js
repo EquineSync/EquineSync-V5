@@ -18,15 +18,17 @@ export const into = (place) => (place?.isConnected ? place.querySelector(FIRST) 
 // out: what may still be on its way, by name. move(find, after, from): `find` is given the element `root` is on, and
 // answers the one to focus, at the first drawing in which `after` is not out. `from` is what had focus at the press: a
 // move made later than that (an answer) passes null.
-// instead: answers where focus goes when there is nothing to find, or when what had it inside `root` goes away with no
-// press (a read that shows the case has moved takes away a notice, a question or a form), once "instead" is not out.
+// When what had focus inside `root` goes away with no press (a read that shows the case has moved takes away a notice, a
+// question or a form), focus goes to the start of the form it was in, if that is still there. instead: answers where it
+// goes if not, or if a move finds nothing. This waits while "instead" is out.
 export default function useFocusMoves(out = {}, instead = () => null) {
   const root = useRef(null);
   const next = useRef(null);
   const active = document.activeElement;
-  const had = root.current?.contains(active) ? active : null;   // before this drawing
+  const had = root.current?.contains(active) ? active : null;   // before this drawing, as is the form it was in
+  const form = had?.closest("form");
   useLayoutEffect(() => {
-    if (had && !had.isConnected && !next.current) next.current = { find: instead, after: "instead", from: null };
+    if (had && !had.isConnected && !next.current) next.current = { find: () => into(form), after: "instead", from: null };
     const to = next.current;
     if (!to || out[to.after]) return;
     next.current = null;

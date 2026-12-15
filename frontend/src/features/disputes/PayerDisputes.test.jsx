@@ -1038,3 +1038,22 @@ test.each([
   expect(await screen.findByTestId(said)).toBeInTheDocument();
   expect(elsewhere).toHaveFocus();
 });
+
+test("a list read shows the case has moved while a step asks once more: the question goes, and focus goes to who acts next", async () => {
+  const list = deferred();
+  await openCase(PROPOSED);
+  press(screen.getByTestId("owner-provider-invoice-raise-pinv-1"));
+  fireEvent.click(id("kind-service_complaint"));
+  summary("The shoe came loose");
+  api.post.mockRejectedValueOnce(refused(409, "A case about this is already open."));
+  const reads = api.get.getMockImplementation();
+  api.get.mockImplementation((url, config) => (url === "/disputes" ? list.promise : reads(url, config)));
+  press(id("send"));
+  await waitFor(() => expect(id("notice")).toHaveFocus());
+  press(screen.getByTestId("dispute-accept-dsp-1"));
+  expect(screen.getByText("Accept this outcome as it stands now?")).toHaveFocus();
+  await act(async () => { list.resolve({ data: { items: [{ ...PROPOSED, version: PROPOSED.version + 1 }], kinds: KINDS } }); });
+  expect(screen.queryByTestId("dispute-accept-dsp-1-ask")).toBeNull();
+  expect(screen.getByTestId("dispute-accept-dsp-1")).toBeEnabled();
+  expect(screen.getByTestId("dispute-next-dsp-1")).toHaveFocus();
+});
