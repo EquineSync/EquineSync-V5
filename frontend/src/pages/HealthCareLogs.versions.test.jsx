@@ -346,6 +346,19 @@ test("a held write whose entry is gone when checked again ends the hold, says so
   await waitFor(() => expect(screen.queryByText("Sam - trim")).toBeNull());
 });
 
+// The independent review of fd3de333.
+test("a first archive of an entry already gone says it is gone, not that this change may have archived it", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.delete.mockRejectedValueOnce({ response: { status: 404, data: { detail: "Current record not found" } } });
+  lists = { "farrier-history": [] };
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Archive" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This entry is no longer in the list."));
+  expect(toast.error).not.toHaveBeenCalledWith(
+    "This entry is no longer in the list. It may have been archived by this change.");
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(6));
+  await waitFor(() => expect(screen.queryByText("Sam - trim")).toBeNull());
+});
+
 test("a Check again the app stopped before sending keeps the write held, under the same id", async () => {
   await show({ "farrier-history": [shoeing] });
   api.patch.mockRejectedValueOnce(lostAnswer());

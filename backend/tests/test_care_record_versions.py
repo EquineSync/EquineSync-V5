@@ -686,6 +686,7 @@ def test_a_taken_over_write_whose_entry_changed_before_it_ran_is_not_confirmed_a
         return answer
 
     monkeypatch.setattr(module_reach, "require_reach", then_someone_saves)
+    token = db[RECEIPTS].find_one({"request_id": "moved-001"})["claim_token"]
     answer = _send(client, "PATCH", "farrier-history", headers)
     assert moved, "the takeover read the entry"
     theirs = db.farrier_history.find_one({"id": "rec-farrier-history"})
@@ -693,4 +694,72 @@ def test_a_taken_over_write_whose_entry_changed_before_it_ran_is_not_confirmed_a
     assert answer.json()["detail"]["code"] == "record_request_unconfirmed"
     assert theirs["data"]["status"] == "scheduled" and theirs["data"]["notes"] == "Someone else"
     assert _audits(db, "farrier-history", "PATCH") == 0
-    assert db[RECEIPTS].find_one({"request_id": "moved-001"})["state"] == "pending"
+    claim = db[RECEIPTS].find_one({"request_id": "moved-001"})
+    assert claim["state"] == "pending"
+    assert claim["claim_token"] != token, "the claim was taken over before the write was refused"
+
+
+# The independent review of fd3de333.
+@pytest.mark.parametrize("switch", ["on", "off"])
+def test_a_taken_over_write_whose_entry_changed_as_it_wrote_is_not_confirmed_and_stays_claimed(client, db,
+                                                                                             monkeypatch, switch):
+    from core import onboarding_commands
+
+    monkeypatch.setenv(ENV, "true")
+    headers = _stopped_before_its_write(client, monkeypatch, "raced-001")
+    _age_claim(db, "raced-001")
+    token = db[RECEIPTS].find_one({"request_id": "raced-001"})["claim_token"]
+    if switch == "off":
+        monkeypatch.delenv(ENV)
+    cas_fields = onboarding_commands.cas_fields
+    raced = []
+
+    async def someone_saves_first(*args, **kwargs):
+        # Someone else's save lands after the route read the entry, just before this write: a real conflict.
+        if not raced:
+            raced.append(1)
+            db.farrier_history.update_one({"id": "rec-farrier-history"},
+                                          {"$set": {"data.notes": "Someone else",
+                                                    "updated_at": "2026-12-15T09:00:00+00:00"}})
+        return await cas_fields(*args, **kwargs)
+
+    monkeypatch.setattr(onboarding_commands, "cas_fields", someone_saves_first)
+    answer = _send(client, "PATCH", "farrier-history", headers)
+    assert raced, "the takeover reached its write"
+    theirs = db.farrier_history.find_one({"id": "rec-farrier-history"})
+    assert answer.status_code == 409, answer.text
+    assert answer.json()["detail"]["code"] == "record_request_unconfirmed"
+    assert answer.json()["detail"]["current"]["data"]["notes"] == "Someone else"
+    assert theirs["data"]["status"] == "scheduled" and theirs["data"]["notes"] == "Someone else"
+    assert _audits(db, "farrier-history", "PATCH") == 0
+    claim = db[RECEIPTS].find_one({"request_id": "raced-001"})
+    assert claim["state"] == "pending" and claim["claim_token"] != token
+
+
+@pytest.mark.parametrize("switch", ["on", "off"])
+def test_a_taken_over_write_refused_before_it_wrote_with_its_entry_unchanged_gets_that_refusal(client, db,
+                                                                                              monkeypatch, switch):
+    from fastapi import HTTPException
+    from core import turnout_plans
+
+    monkeypatch.setenv(ENV, "true")
+    headers = _stopped_before_its_write(client, monkeypatch, "held-002")
+    _age_claim(db, "held-002")
+    token = db[RECEIPTS].find_one({"request_id": "held-002"})["claim_token"]
+    before = db.farrier_history.find_one({"id": "rec-farrier-history"})
+    if switch == "off":
+        monkeypatch.delenv(ENV)
+    refusal = {"code": "refused_before_writing", "message": "This change needs a review first. Nothing was saved."}
+
+    async def refuses(*_args, **_kwargs):
+        # A refusal the route makes before it writes (as an urgent instruction's hold on a dose does).
+        raise HTTPException(409, refusal)
+
+    monkeypatch.setattr(turnout_plans, "check", refuses)
+    answer = _send(client, "PATCH", "farrier-history", headers)
+    assert answer.status_code == 409, answer.text
+    assert answer.json()["detail"] == refusal  # the reason, not "may have been saved" beside an unchanged entry
+    assert db.farrier_history.find_one({"id": "rec-farrier-history"}) == before
+    assert _audits(db, "farrier-history", "PATCH") == 0
+    claim = db[RECEIPTS].find_one({"request_id": "held-002"})
+    assert claim["state"] == "pending" and claim["claim_token"] != token
