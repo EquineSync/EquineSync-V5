@@ -66,7 +66,8 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
   const [open, setOpen] = useState(false);
   const [record, setRecord] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState(null);
+  const [error, setError] = useState(null);   // an action's refusal, kept through the re-read that follows it
+  const [readError, setReadError] = useState(null);   // the last read's failure, cleared by a read that succeeds
   const [busy, setBusy] = useState(false);
   const [proposing, setProposing] = useState(null);   // null, or { newest } once the stored texts are read
   const [startsOn, setStartsOn] = useState("");
@@ -88,9 +89,12 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
     setLoading(true);
     try {
       const { data } = await api.get(base);
-      if (mine === latestRead.current) setRecord(data);
+      if (mine === latestRead.current) {
+        setRecord(data);
+        setReadError(null);
+      }
     } catch (err) {
-      if (mine === latestRead.current) setError(amendmentRefusal(err, "Amendments couldn't be loaded. Try again."));
+      if (mine === latestRead.current) setReadError(amendmentRefusal(err, "Amendments couldn't be loaded. Try again."));
     } finally {
       if (mine === latestRead.current) setLoading(false);
     }
@@ -155,9 +159,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
   const unsigned = versions.find(approvedUnsigned);
   const amended = versions.find(signedChange);
 
-  const startProposing = async () => {
-    setError(null);
-    setNotice(null);
+  const readTexts = async () => {
     try {
       const { data } = await api.get(`/document-signatures/templates/${encodeURIComponent(request.template_id)}/texts`);
       const all = data.versions || [];
@@ -167,6 +169,12 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
     } catch (err) {
       setError(amendmentRefusal(err, "The stored texts couldn't be loaded. Try again.", TEXTS_UNREADABLE));
     }
+  };
+
+  const startProposing = async () => {
+    setError(null);
+    setNotice(null);
+    await readTexts();
   };
 
   const propose = async event => {
@@ -181,9 +189,10 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
       await api.post(base, { text_version_id: proposing.newest.id, text_sha256: proposing.newest.sha256,
         effective_from: startsOn, effects });
     } catch (err) {
-      // What's on record is read again; what was typed stays.
+      // What's on record is read again, and the stored texts too (another may be newest now); what was typed stays.
       const message = amendmentRefusal(err, "The change couldn't be proposed. Try again.");
       await read();
+      await readTexts();
       setError(message);
       setBusy(false);
       return;
@@ -291,6 +300,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
           )}
           {notice && <p ref={noticeRef} tabIndex={-1} className="text-[12.5px] text-equine-ink">{notice}</p>}
           {proposeArea}
+          {readError && <div role="alert" className="text-[12.5px] text-equine-clay">{readError}</div>}
           {error && <div role="alert" className="text-[12.5px] text-equine-clay">{error}</div>}
         </div>
       )}

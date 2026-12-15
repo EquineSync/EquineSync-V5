@@ -195,11 +195,16 @@ test("a refusal for a change no longer waiting keeps a plain message, even once 
   expect(screen.getByText("This change is no longer waiting for your decision.")).toBeInTheDocument();
 });
 
-test("a change whose date has passed says it can't be approved, and offers no buttons", async () => {
+test("a change whose date has passed can't be approved, but can be declined", async () => {
+  // agreement_lifecycle.decide refuses only an approval past the date; a decline is still taken.
+  api.post.mockResolvedValue({ data: { accepted: false } });
   await review({ ...PROPOSAL, approvable: false });
-  expect(screen.getByText("This change can no longer be approved: its date has passed.")).toBeInTheDocument();
+  expect(screen.getByText("This change can no longer be approved: its date has passed. You can decline it; your signed "
+    + "agreement stands.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Approve the change" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Decline the change" })).not.toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Decline the change" })); });
+  expect(api.post).toHaveBeenCalledWith(`${URL}/2/decision`, { accept: false, terms_hash: "h".repeat(64) });
+  expect(screen.getByText("You declined this change. Your signed agreement stays as it is.")).toBeInTheDocument();
 });
 
 test("reopening reads the change again, and shows nothing old meanwhile", async () => {
@@ -258,4 +263,44 @@ test("closing while the change loads stops saying it's loading", async () => {
   expect(screen.getByRole("status")).toHaveTextContent("Loading the proposed change…");
   fireEvent.click(screen.getByRole("button", { name: "Hide the proposed change: Boarding agreement" }));
   expect(screen.getByRole("status")).toBeEmptyDOMElement();
+});
+
+test("a kept outcome gives way when the list names a different change", async () => {
+  api.post.mockResolvedValue({ data: { accepted: false } });
+  api.get.mockResolvedValueOnce({ data: PROPOSAL }).mockResolvedValue({ data: { ...PROPOSAL, number: 3, effects: "The newer change." } });
+  const onDecided = jest.fn(() => Promise.resolve());
+  const { rerender } = render(<AmendmentDecision doc={doc} onDecided={onDecided} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Decline the change" })); });
+  expect(screen.getByText("You declined this change. Your signed agreement stays as it is.")).toBeInTheDocument();
+  await act(async () => { rerender(<AmendmentDecision doc={{ ...doc, amendment_waiting: { number: 3 } }} onDecided={onDecided} />); });
+  expect(screen.queryByText(/You declined this change/)).not.toBeInTheDocument();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  expect(screen.getByText("The newer change.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Approve the change" })).toBeInTheDocument();
+});
+
+test("when the list names another change and reading it fails, nothing old is offered and it can be read again", async () => {
+  api.get.mockResolvedValueOnce({ data: PROPOSAL }).mockRejectedValueOnce({ response: { status: 503 } })
+    .mockResolvedValue({ data: { ...PROPOSAL, number: 3, effects: "The newer change." } });
+  const { rerender } = render(<AmendmentDecision doc={doc} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  await act(async () => { rerender(<AmendmentDecision doc={{ ...doc, amendment_waiting: { number: 3 } }} />); });
+  expect(screen.queryByRole("button", { name: "Approve the change" })).not.toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("The proposed change couldn't be loaded. Try again.");
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Load the proposed change again" })); });
+  expect(screen.getByText("The newer change.")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+test("when the list names another change while the first read is pending, the newer one is shown", async () => {
+  let first;
+  api.get.mockReturnValueOnce(new Promise(resolve => { first = resolve; }))
+    .mockResolvedValue({ data: { ...PROPOSAL, number: 3, effects: "The newer change." } });
+  const { rerender } = render(<AmendmentDecision doc={doc} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  await act(async () => { rerender(<AmendmentDecision doc={{ ...doc, amendment_waiting: { number: 3 } }} />); });
+  await act(async () => { first({ data: PROPOSAL }); });
+  expect(screen.getByText("The newer change.")).toBeInTheDocument();
+  expect(screen.queryByText("Board moves from the 1st to the 5th of each month.")).not.toBeInTheDocument();
 });
