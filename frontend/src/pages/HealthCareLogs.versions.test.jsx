@@ -36,6 +36,7 @@ const REQUEST_ID = /^[A-Za-z0-9_-]{6,128}$/;
 const versioned = (version) => ({ headers: { "If-Match": version, "X-Editor-Request-ID": expect.stringMatching(REQUEST_ID) } });
 const requestIdOf = (call) => call[call.length - 1].headers["X-Editor-Request-ID"];
 const lostAnswer = () => Object.assign(new Error("Network Error"), { code: "ERR_NETWORK", request: {} });
+const NOT_CONFIRMED = "Not confirmed: this change may already be saved. Use Check again on the entry.";
 
 test("a status change and an archive send the version the person read, each under its own request id", async () => {
   await show({ "farrier-history": [shoeing], "medication-logs": [plan] });
@@ -56,6 +57,7 @@ test("an answer lost on its way back is not confirmed, and Check again sends the
   expect(status).toHaveTextContent("Not confirmed.");
   expect(status).toHaveTextContent("this change may already be saved");
   expect(toast.success).not.toHaveBeenCalled();
+  expect(toast.error).toHaveBeenCalledWith(NOT_CONFIRMED); // said once, where it is always heard
   expect(api.get).toHaveBeenCalledTimes(3); // no reload: the row keeps the version the write was made from
   fireEvent.click(within(status).getByRole("button", { name: "Check again" }));
   await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(2));
@@ -242,4 +244,72 @@ test("changed fields are named as the form names them, in its order; blank and m
     { horse_name: "Comet", notes: "", dosage: "1 g", status: "scheduled" },
     { horse_name: "Comet", dosage: "2 g", status: "held", horse_id: "h1" })).toEqual(["Dosage", "Status", "horse id"]);
   expect(changedFieldLabels("farrier-history", { status: "scheduled" }, { status: "scheduled" })).toEqual([]);
+});
+
+// The independent review of 9fdc52f6.
+test("a request the app stopped before sending is said in its words, and nothing is held", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.patch.mockRejectedValueOnce(Object.assign(new Error("Confirm the current signed-in session before continuing."),
+    { notSent: true }));
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Confirm the current signed-in session before continuing."));
+  expect(within(farrierCard()).queryByRole("status")).toBeNull();
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(2));
+  expect(requestIdOf(api.patch.mock.calls[1])).not.toEqual(requestIdOf(api.patch.mock.calls[0]));
+});
+
+test("a server error is not confirmed either, and Check again sends the same write", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.patch.mockRejectedValueOnce({ response: { status: 502, data: "Bad gateway" } });
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  const status = await within(farrierCard()).findByRole("status");
+  expect(toast.error).toHaveBeenCalledWith(NOT_CONFIRMED);
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(within(status).getByRole("button", { name: "Check again" }));
+  await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(2));
+  expect(api.patch.mock.calls[1]).toEqual(api.patch.mock.calls[0]);
+});
+
+test("a reload that shows the entry changed since the held write ends the hold; one that shows it unchanged keeps it", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.patch.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  await within(farrierCard()).findByRole("status");
+  fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(6));
+  expect(within(farrierCard()).getByRole("status")).toHaveTextContent("Not confirmed.");
+  lists = { "farrier-history": [{ ...shoeing, record_version: "v2", data: { ...shoeing.data, status: "complete" } }] };
+  fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(9));
+  await waitFor(() => expect(within(farrierCard()).queryByRole("status")).toBeNull());
+});
+
+test("a write still being finished reloads in place, and the hold ends once the entry shows it changed", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.patch.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  const status = await within(farrierCard()).findByRole("status");
+  api.patch.mockRejectedValueOnce({ response: { status: 409, data: { detail: {
+    code: "record_request_pending", message: "This change is not confirmed yet. Check again in a moment." } } } });
+  lists = { "farrier-history": [{ ...shoeing, record_version: "v2", data: { ...shoeing.data, status: "complete" } }] };
+  fireEvent.click(within(status).getByRole("button", { name: "Check again" }));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(6));
+  await waitFor(() => expect(within(farrierCard()).queryByRole("status")).toBeNull());
+  expect(toast.error).toHaveBeenCalledWith("This change is not confirmed yet. Check again in a moment.");
+});
+
+test("an answer that the held write may have been saved ends the hold, in words, and reloads", async () => {
+  await show({ "farrier-history": [shoeing] });
+  api.patch.mockRejectedValueOnce(lostAnswer());
+  fireEvent.click(within(farrierCard()).getByRole("button", { name: "Complete" }));
+  const status = await within(farrierCard()).findByRole("status");
+  const message = "This change may have been saved. Check the entry as it is now before changing it again.";
+  api.patch.mockRejectedValueOnce({ response: { status: 409, data: { detail: {
+    code: "record_request_unconfirmed", message, current: { ...shoeing, record_version: "v2" } } } } });
+  fireEvent.click(within(status).getByRole("button", { name: "Check again" }));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(message));
+  expect(within(farrierCard()).queryByRole("status")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull(); // not called someone else's change
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(6));
 });

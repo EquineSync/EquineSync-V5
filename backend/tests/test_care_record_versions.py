@@ -339,3 +339,152 @@ def test_a_request_id_on_another_module_is_left_to_that_module(client, db, monke
         assert client.patch("/api/feature-modules/equipment/records/eq1", headers=h(**{"X-Editor-Request-ID": "eq-001"}),
                             json={"data": {"condition": "repair"}}).status_code == 200
     assert db[RECEIPTS].count_documents({}) == 0
+
+
+# The independent review of 9fdc52f6: a claim left pending resolves, a refused or hidden entry shows nothing, and an
+# answer already given is kept when the switch goes off.
+def _age_claim(db, request_id, minutes=30):
+    from datetime import datetime, timedelta, timezone
+    old = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
+    aged = db[RECEIPTS].update_one({"request_id": request_id, "state": "pending"}, {"$set": {"claimed_at": old}})
+    assert aged.modified_count == 1
+
+
+def test_a_claim_left_pending_with_nothing_written_is_taken_over_and_saved_once(client, db, monkeypatch):
+    from core import onboarding_commands
+
+    monkeypatch.setenv(ENV, "true")
+    headers = {"If-Match": _listed(client, "farrier-history")["record_version"], "X-Editor-Request-ID": "stale-none-001"}
+    # The process stops after the claim, as the write starts, before anything is written.
+    with monkeypatch.context() as fault:
+        async def stops(*_args, **_kwargs):
+            raise RuntimeError("process stopped")
+        fault.setattr(onboarding_commands, "cas_fields", stops)
+        try:
+            stopped = _send(client, "PATCH", "farrier-history", headers).status_code
+        except RuntimeError:
+            stopped = None
+    assert stopped in (None, 500)
+    assert db.farrier_history.find_one({"id": "rec-farrier-history"})["data"]["status"] == "scheduled"
+    # While it could still be running, it is not run again.
+    held = _send(client, "PATCH", "farrier-history", headers)
+    assert held.status_code == 409 and held.json()["detail"]["code"] == "record_request_pending"
+    _age_claim(db, "stale-none-001")
+    # The entry is still the version the write was made from, so nothing was written: it runs now, once.
+    again = _send(client, "PATCH", "farrier-history", headers)
+    assert again.status_code == 200, again.text
+    assert again.json()["data"]["status"] == "complete"
+    assert _audits(db, "farrier-history", "PATCH") == 1
+    assert db[RECEIPTS].find_one({"request_id": "stale-none-001"})["state"] == "completed"
+    saved = db.farrier_history.find_one({"id": "rec-farrier-history"})
+    assert _send(client, "PATCH", "farrier-history", headers).status_code == 200
+    assert db.farrier_history.find_one({"id": "rec-farrier-history"}) == saved
+    assert _audits(db, "farrier-history", "PATCH") == 1
+
+
+def test_a_claim_left_pending_after_its_write_says_it_may_be_saved_and_shows_the_entry(client, db, monkeypatch):
+    from fastapi import HTTPException
+
+    from core import turnout_approvals
+
+    monkeypatch.setenv(ENV, "true")
+    headers = {"If-Match": _listed(client, "farrier-history")["record_version"], "X-Editor-Request-ID": "stale-done-001"}
+    with monkeypatch.context() as fault:
+        async def fails(*_args, **_kwargs):
+            raise HTTPException(503, "Try again in a moment.")
+        fault.setattr(turnout_approvals, "send_owner_notices", fails)
+        assert _send(client, "PATCH", "farrier-history", headers).status_code == 503
+    written = db.farrier_history.find_one({"id": "rec-farrier-history"})
+    _age_claim(db, "stale-done-001")
+    unknown = _send(client, "PATCH", "farrier-history", headers)
+    assert unknown.status_code == 409, unknown.text
+    detail = unknown.json()["detail"]
+    assert detail["code"] == "record_request_unconfirmed"
+    assert detail["current"]["data"]["status"] == "complete" and detail["current"]["record_version"]
+    assert db.farrier_history.find_one({"id": "rec-farrier-history"}) == written
+
+
+def test_a_write_whose_conditional_write_matched_nothing_frees_its_request_id(client, db, monkeypatch):
+    from core import onboarding_commands
+
+    monkeypatch.setenv(ENV, "true")
+    headers = {"If-Match": _listed(client, "farrier-history")["record_version"], "X-Editor-Request-ID": "matched-none-001"}
+    with monkeypatch.context() as fault:
+        async def matched_nothing(*_args, **_kwargs):
+            raise onboarding_commands.FieldConflict()
+        fault.setattr(onboarding_commands, "cas_fields", matched_nothing)
+        assert _send(client, "PATCH", "farrier-history", headers).status_code == 409
+    assert db[RECEIPTS].count_documents({}) == 0
+    assert _send(client, "PATCH", "farrier-history", headers).status_code == 200
+    assert db.farrier_history.find_one({"id": "rec-farrier-history"})["data"]["status"] == "complete"
+
+
+def test_an_answer_sent_again_for_an_entry_hidden_or_archived_since_shows_nothing(client, db, monkeypatch):
+    import httpx
+
+    from core import health_module_fence
+
+    monkeypatch.setenv(ENV, "true")
+    url = "/api/feature-modules/farrier-history/records/rec-farrier-history"
+    headers = {"If-Match": _listed(client, "farrier-history")["record_version"], "X-Editor-Request-ID": "gone-001"}
+    with monkeypatch.context() as fault:
+        _lose_the_answer(client, fault)
+        with pytest.raises(httpx.ReadError):
+            _send(client, "PATCH", "farrier-history", headers)
+    latest = _listed(client, "farrier-history")["record_version"]
+
+    class Hides:
+        @staticmethod
+        def hides(_record):
+            return True
+
+    with monkeypatch.context() as fence:
+        async def hidden(*_args, **_kwargs):
+            return Hides()
+        fence.setattr(health_module_fence, "for_store", hidden)
+        answer = _send(client, "PATCH", "farrier-history", headers)
+        assert answer.status_code == 404 and answer.json() == {"detail": "Current record not found"}
+    assert client.delete(url, headers=h(**{"If-Match": latest})).status_code == 200   # archived since
+    answer = _send(client, "PATCH", "farrier-history", headers)
+    assert answer.status_code == 404 and answer.json() == {"detail": "Current record not found"}
+
+
+def test_an_answer_already_given_is_still_answered_from_its_receipt_after_the_switch_goes_off(client, db, monkeypatch):
+    import httpx
+
+    monkeypatch.setenv(ENV, "true")
+    headers = {"If-Match": _listed(client, "farrier-history")["record_version"], "X-Editor-Request-ID": "switch-001"}
+    with monkeypatch.context() as fault:
+        _lose_the_answer(client, fault)
+        with pytest.raises(httpx.ReadError):
+            _send(client, "PATCH", "farrier-history", headers)
+    saved = db.farrier_history.find_one({"id": "rec-farrier-history"})
+    monkeypatch.delenv(ENV)
+    again = _send(client, "PATCH", "farrier-history", headers)
+    assert again.status_code == 200 and again.json()["data"]["status"] == "complete"
+    assert db.farrier_history.find_one({"id": "rec-farrier-history"}) == saved
+    assert _audits(db, "farrier-history", "PATCH") == 1
+    # With the switch off, a request id with no receipt still writes as before, and claims nothing.
+    other = _send(client, "PATCH", "farrier-history", {"X-Editor-Request-ID": "switch-002"})
+    assert other.status_code == 200 and _audits(db, "farrier-history", "PATCH") == 2
+    assert db[RECEIPTS].count_documents({"request_id": "switch-002"}) == 0
+
+
+def test_the_workspace_editor_saves_under_its_own_receipt_not_this_one(client, db, monkeypatch):
+    monkeypatch.setenv(ENV, "true")
+    source = client.get("/api/editor-sources/workspace_module", params={"subject_id": "farrier-history"}, headers=h())
+    assert source.status_code == 200, source.text
+    saved = client.post("/api/editor-commands/workspace_module/update", headers=h(**{"X-Editor-Request-ID": "editor-crv-001"}),
+                        json={"request_id": "editor-crv-001", "base_version": source.json()["source_version"],
+                              "context": {"subject_id": "farrier-history", "record_id": None,
+                                          "source_version": "everyday-editor:v1"},
+                              "data": {"target_id": "rec-farrier-history", "data": {"status": "complete"}}})
+    assert saved.status_code == 200, saved.text
+    assert db.farrier_history.find_one({"id": "rec-farrier-history"})["data"]["status"] == "complete"
+    assert db[RECEIPTS].count_documents({}) == 0
+
+
+def test_a_fingerprint_takes_any_body_json_accepts():
+    from core import care_record_receipts
+    # JSON as parsed accepts NaN; the route answers it (422 or as before), never a 500 from the fingerprint.
+    assert care_record_receipts.fingerprint("farrier-history", "rec", "v1", {"data": {"notes": float("nan")}})
