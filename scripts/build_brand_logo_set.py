@@ -19,9 +19,10 @@ Stages, run from the repository root:
          whole-pixel height from 20 to 64 and 64 sub-pixel offsets: the README's minimum
          sizes. Takes about six minutes.
 
-The wordmark is outlined from the bundled Libre Bodoni at weight 600 and the tagline
-from Source Sans 3 at weight 500, shaped with HarfBuzz so kerning matches the browser,
-with the wordmark's -0.02em tracking. Lockup proportions follow the Logo component's CSS.
+The wordmark is outlined from the bundled Libre Bodoni at weight 600, with -0.02em tracking,
+and the stacked lockup's tagline from Libre Bodoni Italic (500, "In Sync." at 700) on three
+stepped lines, all shaped with HarfBuzz so kerning matches the browser. Lockup proportions
+follow the Logo component's CSS, including its stacked version's stepped tagline.
 
 Not run in CI. Needs, in a scratch virtualenv:
   pip install pillow==13.0.0 numpy==2.4.6 potracer==0.0.4 resvg-py==0.5.0 fonttools==4.68.0 \
@@ -57,6 +58,18 @@ PEARL = "#F6F3F1"  # extended palette (founder, 15 Nov 2026): a warm light surfa
 INK, LILAC_DEEP, MUTED, CANVAS = "#2A2A32", "#6E5A99", "#667085", "#F7F5FA"
 CIRCUIT_OPACITY = 0.65  # the approved art draws its circuit lines at about 65% opacity
 TAGLINE = ["Every Horse.", "Every Task.", "In Sync."]
+# The stacked lockup's tagline face (founder, 13 Dec 2026): Libre Bodoni Italic, a little larger
+# than the old Source Sans size because the italic's lowercase is smaller, on stepped lines.
+TAGLINE_ITALIC_FONT = FONTS / "libre-bodoni-italic-v2.005-f798d75dfccb.woff2"
+TAGLINE_ITALIC_SCALE, TAGLINE_ITALIC_LEADING = 1.2, 1.22
+_ITALIC_FACES: dict = {}
+
+
+def tagline_italic(weight: int) -> "Typeface":
+    """The italic tagline face at one weight, instanced once per process (instancing is slow)."""
+    if weight not in _ITALIC_FACES:
+        _ITALIC_FACES[weight] = Typeface(TAGLINE_ITALIC_FONT, weight)
+    return _ITALIC_FACES[weight]
 
 # Colour versions. Keys: outline, circuits, circuits_opacity, equine, sync, tagline.
 VERSIONS = {
@@ -544,7 +557,6 @@ def compose(kind, version, vb, layers, wordmark: Typeface, tagline: Typeface):
     if kind == "lockup-stacked":
         # Logo.jsx primary lockup at size 192: 48px wordmark, 18px tagline, centred.
         size, tsize = 0.348 * H, 0.1305 * H
-        column = 1.958 * H  # the horse image's box width at that size, padding included
         mpaths, mbox = mark_paths(version, 0, 0, H, vb, layers)
         centre = mbox[2] / 2
         cap = wordmark.cap * size / wordmark.upem
@@ -554,27 +566,25 @@ def compose(kind, version, vb, layers, wordmark: Typeface, tagline: Typeface):
         shift = centre - (wbox[0] + wbox[2]) / 2
         wpaths = [(d, f, o, f"translate({shift:.3f} 0) " + tf) for d, f, o, tf in wpaths]
         wbox = (wbox[0] + shift, wbox[1], wbox[2] + shift, wbox[3])
-        # Tagline: break only between whole phrases, at the column width.
-        width = max(column, wbox[2] - wbox[0])
-        lines, current = [], ""
-        for phrase in TAGLINE:
-            trial = (current + " " + phrase).strip()
-            if current and tagline.run(trial)[1] * tsize / tagline.upem > width:
-                lines.append(current)
-                current = phrase
-            else:
-                current = trial
-        lines.append(current)
-        tcap = tagline.cap * tsize / tagline.upem
+        # Tagline (founder, 13 Dec 2026): three stepped lines in Libre Bodoni Italic, the last,
+        # "In Sync.", bolder and in the version's "Sync" colour. Each line steps right of the one
+        # above; the block stays inside the wordmark's width, centred under it.
+        tsize *= TAGLINE_ITALIC_SCALE
+        faces = [tagline_italic(500), tagline_italic(500), tagline_italic(700)]
+        colours = [version["tagline"], version["tagline"], version["sync"]]
+        widths = [f.run(line)[1] * tsize / f.upem for f, line in zip(faces, TAGLINE)]
+        half = (wbox[2] - wbox[0]) / 2
+        step = max(0.0, min(2.2 * tsize, half - max(widths) / 2))
+        tcap = faces[0].cap * tsize / faces[0].upem
         tbaseline = baseline + 0.204 * H + tcap
         paths, box = mpaths + wpaths, [mbox[0], mbox[1], mbox[2], wbox[3]]
         box = [min(box[0], wbox[0]), box[1], max(box[2], wbox[2]), wbox[3]]
-        for line in lines:
-            lpaths, lbox = text_paths(tagline, line, tsize, 0, tbaseline, lambda i: version["tagline"])
-            s = centre - (lbox[0] + lbox[2]) / 2
+        for j, (face, line, colour) in enumerate(zip(faces, TAGLINE, colours)):
+            lpaths, lbox = text_paths(face, line, tsize, 0, tbaseline, lambda i, c=colour: c)
+            s = centre + (j - 1) * step - (lbox[0] + lbox[2]) / 2
             paths += [(d, f, o, f"translate({s:.3f} 0) " + tf) for d, f, o, tf in lpaths]
             box = [min(box[0], lbox[0] + s), box[1], max(box[2], lbox[2] + s), max(box[3], lbox[3])]
-            tbaseline += 1.5 * tsize
+            tbaseline += TAGLINE_ITALIC_LEADING * tsize
         return paths, tuple(box), H
     raise ValueError(kind)
 

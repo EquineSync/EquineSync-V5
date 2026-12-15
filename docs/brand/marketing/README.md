@@ -130,7 +130,7 @@ rebuilt only on a Mac (the file records the profile's MD5).
   builder sizes each logo to at least its floor and refuses one under it
   (`docs/brand/README.md`, "Minimum sizes"): the horse's height for every
   piece, and for the stacked lockup also its 200px width, where the tagline
-  reaches 14px. That makes the stacked lockup's horse about 248px tall on a
+  draws at 16.8px. That makes the stacked lockup's horse about 248px tall on a
   post (style b's cover and closing slides and style c's closing slide). No story
   carries a stacked lockup.
 
