@@ -12,8 +12,7 @@ import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 import { isNativeShell } from "../lib/nativeShell";
 import { BUTTON_PRIMARY } from "../lib/siteButtons";
 import {
-  LEGAL_VERSIONS_AHEAD_IN_APP, LEGAL_VERSIONS_AHEAD_ON_WEB, LEGAL_VERSIONS_CHANGED_IN_APP, LEGAL_VERSIONS_CHANGED_ON_WEB,
-  pageAhead, serverVersionsOf,
+  LEGAL_VERSIONS_AHEAD_IN_APP, LEGAL_VERSIONS_AHEAD_ON_WEB, LEGAL_VERSIONS_CHANGED_ON_WEB, pageAhead, serverVersionsOf,
 } from "./Signup";
 
 export const AGREE_INTRO_NONE = "Please read and agree to our Terms of Service and Privacy Policy.";
@@ -23,6 +22,10 @@ export const AGREE_DONE = "You've agreed to the current Terms of Service and Pri
 export const AGREE_NOT_ASKED =
   "A parent or guardian agrees to the Terms of Service and Privacy Policy for a child's account.";
 export const AGREE_NOTHING = "There's nothing to agree to here.";
+// The lead (#1587, 15 Dec): an older app bundle can't load the current text, so the person updates the app or agrees on
+// the web; the words name both.
+export const AGREE_CHANGED_IN_APP =
+  "We couldn't confirm this app shows the current Terms of Service and Privacy Policy. Update the app, or sign in on the web, to read them and agree.";
 
 const PATH = "/agree";
 
@@ -56,7 +59,7 @@ export default function AgreeTerms() {
         setPrivacy(false);
         setShut(true);
         // On the web a reload fetches the current page and its versions; the app bundles them, so only an update helps.
-        setError(nativeShell ? { words: LEGAL_VERSIONS_CHANGED_IN_APP } : { words: LEGAL_VERSIONS_CHANGED_ON_WEB, next: PATH });
+        setError(nativeShell ? { words: AGREE_CHANGED_IN_APP } : { words: LEGAL_VERSIONS_CHANGED_ON_WEB, next: PATH });
       } else {
         setError({ words: (typeof detail === "string" && detail) || (typeof detail?.message === "string" && detail.message)
           || "We couldn't record your agreement. Please try again." });

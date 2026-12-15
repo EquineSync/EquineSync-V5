@@ -9,8 +9,9 @@ Where a person stands (`status_for`):
   (`terms_acceptance`) holding both accepted times.
 - "older": an agreement on record, none of them to the current pair.
 - "current": an agreement to the current pair is on record.
-- "not_asked": a child's own login (minor_status 13 to 17 or under 13). The scope note has a verified guardian agree
-  for each child (PR 4); whether a child's login is held waits for the lead's answer.
+- "not_asked": a child's own login: 13 to 17 or under 13 by the age the account records (its date of birth, else its
+  band). The lead (#1587, 15 Dec): the hold never applies to a child's account; the verified guardian is asked for each
+  child. An account whose age isn't known is asked as an adult.
 Sign-up's receipt and an agreement here are kept apart, so each says where it was given (`source`); the newer one
 names what was agreed.
 """
@@ -21,7 +22,7 @@ from typing import Any, Dict, Mapping, Optional
 
 from core import signup_requirements as rules
 from core.minor_safety import (IDENTITY_FEATURES_ENV, MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNDER_13,
-                               normalize_minor_status)
+                               MINOR_STATUS_UNKNOWN, minor_status_from_birthdate, normalize_minor_status)
 
 SWITCH = "terms_prompt"
 SOURCE = "sign_in_prompt"
@@ -43,9 +44,16 @@ def _agreements(user: Dict[str, Any]) -> list:
     return out
 
 
+def recorded_age(user: Dict[str, Any]) -> str:
+    """The age the account records, read with the existing helpers (the lead, #1587, 15 Dec): its date of birth when
+    that reads as a date, since it stays current as a person turns 18, else its band."""
+    from_date = minor_status_from_birthdate(user.get("birthdate"))
+    return from_date if from_date != MINOR_STATUS_UNKNOWN else normalize_minor_status(user.get("minor_status"))
+
+
 def asked(user: Dict[str, Any]) -> bool:
-    """A child's own login isn't asked; adults and accounts of unknown age are."""
-    return normalize_minor_status(user.get("minor_status")) not in NOT_ASKED
+    """A child's own login isn't asked; adults and accounts whose age isn't known are."""
+    return recorded_age(user) not in NOT_ASKED
 
 
 def status_for(user: Dict[str, Any]) -> Dict[str, Any]:
