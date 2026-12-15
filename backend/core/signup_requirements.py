@@ -22,12 +22,13 @@ The decided fields, verbatim:
   credential/license field when applicable, consent.
 
 Riders are not one of the four decided paths and, without a profile type,
-keep the birthdate age gate only. Since FD-2026-09-09-30
-(core/signup_profile_types.py) every public profile type collects the common
-fields and consent on top of its role's fields; riders over 18 and guardians
-add the facility contact. The limited individual-owner trial is the
-horse-owner path: the facility, trainer, or provider it names is the "stable
-or facility association".
+keep the birthdate age gate only; with ``IDENTITY_FEATURES=account_terms``
+(#1587) a role-only rider or parent also agrees to both documents. Since
+FD-2026-09-09-30 (core/signup_profile_types.py) every public profile type
+collects the common fields and consent on top of its role's fields; riders
+over 18 and guardians add the facility contact. The limited individual-owner
+trial is the horse-owner path: the facility, trainer, or provider it names is
+the "stable or facility association".
 
 Name, email and password are validated by the request model and the
 existing checks; this module covers everything else. Vocabularies are
@@ -36,14 +37,25 @@ category.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+import os
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from core import signup_profile_types as profile_types
+from core.minor_safety import IDENTITY_FEATURES_ENV
 
 DECIDED_PATH_ROLES = ("horse_owner", "trainer", "barn_owner", "service_provider")
 
 TERMS_VERSION = "2026-09-14"
 PRIVACY_VERSION = "2026-09-14"
+
+# #1587: with this switch on, a sign-up that sends no versions is refused like a stale one, and a role-only rider or
+# parent agrees to both documents. Off is the earlier behaviour. A version the client did send is checked either way.
+ACCOUNT_TERMS_SWITCH = "account_terms"
+
+
+def account_terms_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get(IDENTITY_FEATURES_ENV) or ""
+    return ACCOUNT_TERMS_SWITCH in {part.strip().lower() for part in raw.split(",") if part.strip()}
 
 HORSE_RELATIONSHIPS = ("owner", "co_owner", "lessee", "authorized_agent", "rider", "guardian", "staff")
 TRAINER_ROLE_TYPES = ("independent", "facility_trainer", "clinician")
@@ -137,13 +149,14 @@ def validate_marketplace_signup(role: str, body: Dict[str, Any], profile: Option
     vocabulary. Both empty means the path's requirements are met.
 
     Without a ``profile_type`` (the pre-FD-30 request shape) roles outside
-    the four decided paths always validate. With one (FD-2026-09-09-30),
+    the four decided paths need nothing more, or, with the account_terms
+    switch on, the two agreements only. With one (FD-2026-09-09-30),
     every type needs the common fields and consent, the FD-06 fields of its
     role except those the type waives, and the type's own fields.
     """
     ptype = profile_types.get(profile_type) if profile_type else None
     if ptype is None and role not in DECIDED_PATH_ROLES:
-        return [], {}
+        return (missing_agreements(body) if account_terms_enabled() else []), {}
     prof = normalize_profile(role, profile)
     if ptype is not None:
         prof = profile_types.apply_fixed_profile(ptype, prof)
@@ -153,9 +166,7 @@ def validate_marketplace_signup(role: str, body: Dict[str, Any], profile: Option
     for field in COMMON_REQUIRED:
         if not _present(body.get(field)):
             missing.append(field)
-    for field in ("accept_terms", "accept_privacy"):
-        if body.get(field) is not True:
-            missing.append(field)
+    missing.extend(missing_agreements(body))
 
     waived = set(ptype.waives_role_fields) if ptype is not None else set()
     for field, _label, allowed in PROFILE_REQUIRED.get(role, ()):
@@ -201,17 +212,57 @@ def stored_profile(role: str, profile: Optional[Dict[str, Any]],
     return out
 
 
-def consent_record(body: Dict[str, Any], *, now_iso: str, ip: Optional[str]) -> Optional[Dict[str, Any]]:
-    """What the user row keeps about the sign-up consent, or None when the
-    path did not require it (riders)."""
-    if body.get("accept_terms") is not True or body.get("accept_privacy") is not True:
+def missing_agreements(body: Dict[str, Any]) -> List[str]:
+    """Each document needs its own yes: a field that is not exactly True is missing."""
+    return [field for field in ("accept_terms", "accept_privacy") if body.get(field) is not True]
+
+
+def presented_versions(body: Dict[str, Any]) -> Optional[Tuple[Any, Any]]:
+    """The (terms, privacy) pair the form says it showed, or None when it sent neither."""
+    terms, privacy = body.get("terms_version"), body.get("privacy_version")
+    if terms is None and privacy is None:
         return None
+    return terms, privacy
+
+
+def versions_refusal(body: Dict[str, Any], *, required: bool) -> Optional[Dict[str, Any]]:
+    """The 409 detail when the versions the form showed aren't the current ones, else None.
+
+    A pair that was sent is always checked. A request that sent none is refused only when ``required``; otherwise
+    the receipt records the current versions and says the form did not confirm them."""
+    shown = presented_versions(body)
+    if shown is None and not required:
+        return None
+    if shown == (TERMS_VERSION, PRIVACY_VERSION):
+        return None
+    return {
+        "code": "legal_versions_changed",
+        "message": ("We couldn't confirm this page shows the current Terms of Service and Privacy Policy. "
+                    "Reload it to read them, then agree again."),
+        "terms_version": TERMS_VERSION,
+        "privacy_version": PRIVACY_VERSION,
+    }
+
+
+def consent_record(body: Dict[str, Any], *, now_iso: str, ip: Optional[str],
+                   source: str = "marketplace_signup") -> Optional[Dict[str, Any]]:
+    """What the user row keeps about the agreement, or None when either box was not ticked.
+
+    The versions recorded are the ones the form showed (``versions_presented`` True). A request that sent none,
+    allowed only with the account_terms switch off, records the current versions with ``versions_presented`` False.
+    Callers check the versions first (``versions_refusal``); a pair that isn't current is never recorded."""
+    if missing_agreements(body):
+        return None
+    shown = presented_versions(body)
+    if shown is not None and shown != (TERMS_VERSION, PRIVACY_VERSION):
+        raise ValueError("the versions shown are not the current ones; check them before recording")
     return {
         "terms_version": TERMS_VERSION,
         "privacy_version": PRIVACY_VERSION,
+        "versions_presented": shown is not None,
         "terms_accepted_at": now_iso,
         "privacy_accepted_at": now_iso,
-        "source": "marketplace_signup",
+        "source": source,
         "ip": ip,
     }
 

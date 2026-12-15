@@ -388,7 +388,8 @@ _ACCOUNT_PROFILE_EXPORT_LIST_FIELDS = (
     "lesson_disciplines_english", "lesson_disciplines_combination",
 )
 _ACCOUNT_CONSENT_EXPORT_FIELDS = (
-    "terms_version", "privacy_version", "terms_accepted_at", "privacy_accepted_at", "source", "ip",
+    "terms_version", "privacy_version", "versions_presented", "terms_accepted_at", "privacy_accepted_at", "source",
+    "ip",
 )
 
 

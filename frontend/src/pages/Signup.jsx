@@ -450,6 +450,9 @@ export default function Signup() {
         state: form.state.trim() || null,
         accept_terms: form.accept_terms,
         accept_privacy: form.accept_privacy,
+        // #1587: the versions shown beside the two boxes; the server checks them and records them.
+        terms_version: TERMS_VERSION,
+        privacy_version: PRIVACY_VERSION,
         // Persist the intended plan at account creation so email verification
         // can return paid self-signups to Membership instead of dropping them
         // into a completed-service state before Stripe Checkout.
@@ -477,6 +480,8 @@ export default function Signup() {
         ? { ...next, forErr: describeSignupError(detail) } : null);
       // The catalog read can fail; the server still asks for the date, so show the field when it says so.
       if (Array.isArray(detail?.missing) && detail.missing.includes("birthdate")) setBirthdateRequired(true);
+      // #1587: the documents shown aren't the current ones, so nothing was created; both boxes are asked again.
+      if (detail?.code === "legal_versions_changed") setForm((f) => ({ ...f, accept_terms: false, accept_privacy: false }));
       throw e;
     } finally {
       setSubmitting(false);

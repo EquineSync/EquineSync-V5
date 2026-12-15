@@ -69,6 +69,8 @@ USER_SECRET_FIELDS = frozenset({
     # Founder 21m (core/provider_brought_in): how an owner or barn brought a provider in, kept server-side.
     "provider_brought_in",
     "invited_via_grant_id",
+    # #1587: the agreement receipt holds the IP it was given from; the account export carries it, no response does.
+    "signup_consent",
 })
 
 
