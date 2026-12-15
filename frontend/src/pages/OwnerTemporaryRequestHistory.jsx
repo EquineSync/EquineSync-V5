@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import OwnerTemporaryRequestSubmission from "./OwnerTemporaryRequestSubmission";
 import ReadProblem from "../components/ReadProblem";
 import SignInAgain from "../components/SignInAgain";
 import useCareRead from "../hooks/useCareRead";
@@ -17,35 +18,54 @@ function DateRange({ label, dates }) {
 
 function HorseHistory({ horseId }) {
   const [result, setResult] = useState({ state: "loading" });
-  const [attempt, setAttempt] = useState(0);
-  const read = useCareRead(() => setResult({ state: "refused" }), horseId);
-  useEffect(() => {
-    let active = true;
-    async function load() {
-      try {
-        const { data } = await read(`/horses/${encodeURIComponent(horseId)}/temporary-requests`);
-        if (!active) return;
-        if (!Array.isArray(data?.items) || data.items.some(row =>
-          row?.horse_id !== horseId || !row.id || typeof row.status !== "string" || !row.status)) {
-          setResult({ state: "failed" });
-          return;
-        }
-        const rows = data.items.map(row => ({
-          id: row.id, status: row.status, requestedDates: row.requested_dates, approvedDates: row.decision?.approved_dates,
-        }));
-        setResult({ state: "ready", rows });
-      } catch (error) {
-        if (active) setResult({ state: readFailure(error) });
+  const [readable, setReadable] = useState(false);
+  const sequence = useRef(0);
+  const clear = () => {
+    sequence.current += 1;
+    setReadable(false);
+    setResult({ state: "refused" });
+  };
+  const read = useCareRead(clear, horseId);
+  const path = `/horses/${encodeURIComponent(horseId)}/temporary-requests`;
+  const load = useCallback(async () => {
+    const attempt = ++sequence.current;
+    try {
+      const { data } = await read(path);
+      if (attempt !== sequence.current) return;
+      if (!Array.isArray(data?.items) || data.items.some(row =>
+        row?.horse_id !== horseId || !row.id || typeof row.status !== "string" || !row.status)) {
+        setResult({ state: "failed" });
+        return;
       }
+      const rows = data.items.map(row => ({
+        id: row.id, status: row.status, requestedDates: row.requested_dates, approvedDates: row.decision?.approved_dates,
+      }));
+      setResult({ state: "ready", rows });
+      setReadable(true);
+      return rows;
+    } catch (error) {
+      if (attempt !== sequence.current) return;
+      const state = readFailure(error);
+      if (state !== "failed") setReadable(false);
+      setResult({ state });
     }
+  }, [read, path, horseId]);
+  useEffect(() => {
     load();
-    return () => { active = false; };
-  }, [read, horseId, attempt]);
+    return () => { sequence.current += 1; };
+  }, [load]);
+  return (
+    <>
+      <HistoryResult result={result} retry={load} />
+      {readable && <OwnerTemporaryRequestSubmission horseId={horseId} path={path} refreshHistory={load} />}
+    </>
+  );
+}
 
+function HistoryResult({ result, retry }) {
   if (result.state === "loading") return <p role="status">Loading request history…</p>;
   if (result.state === "signedOut") return <SignInAgain testid="owner-temporary-history" />;
   if (result.state !== "ready") {
-    const retry = () => { setResult({ state: "loading" }); setAttempt(count => count + 1); };
     return <ReadProblem what="Temporary requests" testid="owner-temporary-history" kind={result.state} onRetry={retry} />;
   }
   if (!result.rows.length) return <p>No temporary requests for this horse.</p>;
