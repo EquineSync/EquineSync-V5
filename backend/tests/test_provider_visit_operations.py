@@ -293,7 +293,8 @@ def test_a_result_sent_again_after_the_grant_ended_still_repairs_the_care_ledger
     assert ledger(client) == []                                                       # its ledger write failed
     db.horse_provider_assignments.update_one({"id": "vl-hpa"}, {"$set": {"status": "revoked"}})
     never = client.post(f"/api/service-provider/visits/{visit['id']}/results", headers=h(LEDGER_VET),
-                        json={**body, "operation_id": "vl-op-never-0001"})   # what a provider without the grant gets
+                        json={**body, "operation_id": "vl-op-never-0001",   # what a provider without the grant gets
+                              "corrects_version": 1, "expected_revision": visit["revision"] + 1})
     again = client.post(route, headers=h(LEDGER_VET), json=body)
     assert (again.status_code, again.json()) == (404, never.json()) and never.status_code == 404, (again.text, never.text)
     assert "Mild swelling" not in again.text and visit["id"] not in again.text
