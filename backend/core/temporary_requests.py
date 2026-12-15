@@ -28,7 +28,8 @@ So:
 * A named provider must currently be granted the horse (``provider_grants``:
   every assignment shape, FD-27 ledger grants, categories, disabled barns) at
   the barn it is in now: a move leaves the old barn's assignments behind. They
-  read only approved requests naming them, while that grant lasts.
+  read only approved requests naming them, while that grant lasts and the owner
+  hasn't removed them from the horse.
 * ``options`` tells the owner's form whether a request would be taken from
   them, and which providers and documents it could name, by the same tests
   ``create`` applies.
@@ -368,10 +369,12 @@ async def for_horse(db, horse: Dict[str, Any], reader: Dict[str, Any]) -> List[D
 
 async def for_provider(db, user) -> List[Dict[str, Any]]:
     """Approved service requests naming this provider, on horses they still hold a grant for at the barn the horse is
-    in now, and made at that barn."""
+    in now, and made at that barn. Nothing on a horse whose owner has removed them (FD-27), whose assignment stays."""
+    from core import horse_ledger_grants as hlg
     uid = user.get("id")
-    horses = await db.horses.find(grant_horse_filter(await provider_grants(db, user)),
-                                  {"_id": 0, "id": 1, "barn_id": 1}).to_list(1000)
+    horses = [x for x in await db.horses.find(grant_horse_filter(await provider_grants(db, user)),
+                                              {"_id": 0, "id": 1, "barn_id": 1, **hlg.FENCE_FIELDS}).to_list(1000)
+              if not hlg.is_removed_custodian(user, x)]
     if not horses:
         return []
     rows = await db[COLLECTION].find(

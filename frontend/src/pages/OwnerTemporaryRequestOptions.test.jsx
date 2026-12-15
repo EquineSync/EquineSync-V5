@@ -69,7 +69,7 @@ test("nothing is named or attached unless it is chosen, and a care change never 
   fireEvent.change(provider(region), { target: { value: "vet" } });
   change(region, "Request type", "care_change");
   const care = screen.getByRole("form", { name: "Request a temporary care change" });
-  expect(within(care).queryByText(/Provider|No provider/)).toBeNull();
+  expect(within(care).queryByText(/provider/i)).toBeNull();
   change(care, "Requested care change", "Night turnout");
   change(care, "Start date", dates.start_date);
   change(care, "End date", dates.end_date);
@@ -117,7 +117,7 @@ test("a cut document list says so, and a whole one doesn't", async () => {
 });
 
 test.each([
-  ["no age on record", "age_unknown", /your age isn't on record/],
+  ["no age on record", "age_unknown", /can't confirm your age/],
   ["a minor", "minor", /someone under 18/],
   ["a reason this screen doesn't know", "something_new", /Request submission is unavailable/],
 ])("%s is told why there is no form, and still reads the history", async (_name, why_not, words) => {
@@ -132,7 +132,7 @@ test.each([
 test("an owner with no age on record gets the form wherever the server would take their request", async () => {
   open();
   expect(await form()).toBeInTheDocument();
-  expect(screen.queryByText(/age isn't on record/)).toBeNull();
+  expect(screen.queryByText(/confirm your age/)).toBeNull();
 });
 
 test.each([
@@ -238,7 +238,7 @@ describe("when the reply is lost", () => {
 
 describe("when the server won't take the request as sent", () => {
   const words = "That provider can't be named on a request for this horse now.";
-  const gone = /Something you chose can't be named or attached now/;
+  const gone = /Something you chose is no longer listed here/;
 
   test("its words are shown, the typing stays, and the choices are read again", async () => {
     api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: words } } });
@@ -292,11 +292,27 @@ describe("when the server won't take the request as sent", () => {
     open();
     const region = await form();
     fill(region);
+    fireEvent.change(provider(region), { target: { value: "vet" } });
     options.mockRejectedValue(new Error("offline"));
     await act(async () => { fireEvent.submit(region); });
+    expect(screen.getByRole("form")).toBe(region);   // still on the page: a removed form would keep its text too
     expect(within(region).getByLabelText("Requested service")).toHaveValue("Hoof check");
-    expect(within(provider(region)).getByRole("option", { name: "Dr Synthetic" })).toBeInTheDocument();
+    expect(provider(region)).toHaveValue("vet");
     expect(within(region).queryByText(gone)).toBeNull();
+  });
+
+  test("someone who has moved on by the time it is refused stays where they are", async () => {
+    let refuse;
+    api.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    open();
+    const region = await form();
+    fill(region);
+    fireEvent.submit(region);
+    const horse = screen.getByLabelText("Horse");
+    act(() => horse.focus());
+    await act(async () => refuse({ response: { status: 422, data: { detail: words } } }));
+    expect(within(region).getByRole("alert")).toHaveTextContent(words);
+    expect(horse).toHaveFocus();
   });
 
   test("an answer without words gets the form's own", async () => {

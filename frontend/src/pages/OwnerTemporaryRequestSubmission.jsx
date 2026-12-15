@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import { activeBarn, api, sessionIdentity } from "../lib/api";
+import focusIfLost from "../lib/focusIfLost";
 import { readFailure } from "../lib/readFailure";
 import { refusalWords } from "../lib/refusalWords";
 import useCareRead from "../hooks/useCareRead";
@@ -9,7 +10,7 @@ import SignInAgain from "../components/SignInAgain";
 
 const WHY_NOT = {
   minor: "A temporary request can't be made from an account for someone under 18. Ask the barn about what your horse needs.",
-  age_unknown: "A temporary request can't be made here, because your age isn't on record. Ask the barn about what your horse needs.",
+  age_unknown: "A temporary request can't be made here, because we can't confirm your age. Ask the barn about what your horse needs.",
 };
 const choices = (items, label) => Array.isArray(items)
   && items.every(item => typeof item?.id === "string" && item.id && typeof item[label] === "string");
@@ -75,7 +76,7 @@ function RequestForm({ horseId, path, refreshHistory, options, refreshOptions })
   const focusNext = useRef(null);   // the button pressed goes away or is disabled, so this says where the keyboard goes
   useEffect(() => {
     if (phase !== "draft") return;
-    focusNext.current?.current?.focus();
+    focusIfLost(focusNext.current?.current);
     focusNext.current = null;
   }, [phase]);
   useEffect(() => {
@@ -231,7 +232,7 @@ function RequestForm({ horseId, path, refreshHistory, options, refreshOptions })
           </label>)}
           {options.more_documents === true && <p className="text-sm text-equine-inkMuted">Older documents aren't listed here.</p>}
         </fieldset>}
-        {gone && <p role="status">Something you chose can't be named or attached now, so it's no longer selected. Check the provider and documents before you submit.</p>}
+        {gone && <p role="status">Something you chose is no longer listed here, so it isn't selected now. Check your choices before you submit.</p>}
         <label className="grid gap-1">Afterward
           <select className="input" value={mode} required onChange={event => setMode(event.target.value)}>
             <option value="">Choose what happens afterward</option>

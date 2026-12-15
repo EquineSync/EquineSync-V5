@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { activeBarn, api, sessionIdentity } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import focusIfLost from "../lib/focusIfLost";
 import { refusalWords } from "../lib/refusalWords";
 
 const KINDS = ["service", "care_change"];
@@ -58,7 +59,7 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
   const focusNext = useRef(title);   // the button that opened this goes away; after a refusal, go back to sending
   useEffect(() => {
     if (phase !== "draft") return;
-    focusNext.current?.current?.focus();
+    focusIfLost(focusNext.current?.current);
     focusNext.current = null;
   }, [phase]);
   const currentIssuer = () => {

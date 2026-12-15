@@ -268,6 +268,7 @@ describe("what the decider sees and keeps", () => {
     fill(form, "approve"); send(form);
     expect(within(form).getByLabelText("Approved arrangement")).toBeDisabled();
     expect(within(form).getByRole("status")).toHaveTextContent("Sending decision…");
+    act(() => document.activeElement.blur());   // what a browser does when the button just pressed is disabled
     send(form);
     expect(api.post).toHaveBeenCalledTimes(1);
     await act(async () => refuse(refusal(passed)));
@@ -282,6 +283,18 @@ describe("what the decider sees and keeps", () => {
     expect(api.post.mock.calls.map(([, body]) => body)).toEqual([
       { decision: "approve", approved_arrangement: "Use east aisle" },
       { decision: "approve", approved_arrangement: "Use east aisle", end_date: "2030-12-28" }]);
+  });
+
+  test("someone who has moved on by the time a decision is refused stays where they are", async () => {
+    let refuse;
+    api.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    render(page()); open(); const form = await review();
+    fill(form, "decline"); send(form);
+    const horse = screen.getByLabelText("Horse");
+    act(() => horse.focus());
+    await act(async () => refuse(refusal(passed)));
+    expect(within(form).getByRole("alert")).toHaveTextContent(passed);
+    expect(horse).toHaveFocus();
   });
 
   test("a refusal without words says what to do, and a 422 after a horse switch is dropped", async () => {

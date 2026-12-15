@@ -403,11 +403,29 @@ def test_after_a_move_the_old_barns_provider_reads_nothing_of_the_horse(client, 
     assert read() == [rid]
     db.horses.update_one({"id": "tr-h1"}, {"$set": {"barn_id": "tr-new-barn"}})   # the assignment stays, as in a move
     assert read() == []
-    # A request the new barn approved names them only by an account id: their assignment is the old barn's.
-    db.temporary_requests.update_one({"id": rid}, {"$set": {"barn_id": "tr-new-barn"}})
-    assert read() == []
     db.horse_provider_assignments.insert_one({"id": "tr-hpa-2", "horse_id": "tr-h1", "barn_id": "tr-new-barn",
                                               "provider_user_id": VET, "status": "active", "category": "vet"})
+    assert read() == []          # the new barn has them too, but the request was the old barn's
+    db.temporary_requests.update_one({"id": rid}, {"$set": {"barn_id": "tr-new-barn"}})
+    assert read() == [rid]
+    # A request the new barn approved can name them while their only assignment left is the old barn's.
+    db.horse_provider_assignments.delete_one({"id": "tr-hpa-2"})
+    assert read() == []
+
+
+def test_a_provider_the_owner_removes_stops_reading_an_approved_request(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    rid = create(client, provider_user_id=VET).json()["id"]
+    decide(client, MANAGER, rid, decision="approve", approved_arrangement="ok")
+
+    def read():
+        return [x["id"] for x in client.get("/api/service-provider/temporary-requests", headers=h(VET)).json()["items"]]
+
+    assert read() == [rid]
+    db.horses.update_one({"id": "tr-h1"}, {"$set": {"removed_custodian_user_ids": [VET]}})   # the assignment stays
+    assert read() == []
+    assert create(client, provider_user_id=VET).status_code == 422
+    db.horses.update_one({"id": "tr-h1"}, {"$set": {"secondary_owner_ids": [VET]}})   # an owner is never fenced out
     assert read() == [rid]
 
 
@@ -422,6 +440,11 @@ def test_someone_who_would_be_refused_is_told_why_and_offered_nothing(client, is
     for uid, role in (("tr-rider", "rider"), ("tr-unsaid", "horse_owner"), ("tr-band", "rider")):
         db.horses.insert_one({"id": f"h-{uid}", "barn_id": BARN, "name": "Dot", "owner_id": uid})
         monkeypatch.setitem(ROLES, uid, role)
+    for horse in ("tr-h-kid", "h-tr-rider", "h-tr-unsaid", "h-tr-band"):   # each has a provider and a document to offer
+        db.horse_provider_assignments.insert_one({"id": f"a-{horse}", "horse_id": horse, "barn_id": BARN,
+                                                  "provider_user_id": VET, "status": "active", "category": "vet"})
+        db.horse_documents.insert_one({"id": f"d-{horse}", "horse_id": horse, "barn_id": BARN, "status": "uploaded",
+                                       "title": "Rehab plan"})
     nothing = {"providers": [], "documents": [], "more_documents": False, "max_documents": 10}
     for uid, horse, why in ((KID, "tr-h-kid", "minor"), ("tr-rider", "h-tr-rider", "age_unknown"),
                             ("tr-unsaid", "h-tr-unsaid", "age_unknown"), ("tr-band", "h-tr-band", "minor")):
