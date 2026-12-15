@@ -552,7 +552,7 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
     assert policy.classify("GET", "/api/admin/billing/kyc/accounts/{kind}/{account_id}") == "fail_closed_read"
     assert policy.classify("GET", "/api/admin/retention/recovery/inventory") == "fail_closed_read"
     assert policy.classify("GET", "/api/admin/billing/fee-tiers") == "routine_read"
-    assert policy.classify("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee") == "unresolved"
+    assert policy.classify("PUT", "/api/admin/billing/barns/{barn_id}/platform-fee") == "fail_closed_action:financial_configuration"
     # G1d: the 11 admin editor-command receipts are fail-closed reads; their commands keep their class.
     assert policy.classify("GET", "/api/editor-commands/admin_user_action_editor/suspend/{request_id}") == "fail_closed_read"
     assert policy.classify("GET", "/api/editor-commands/admin_support_editor/notes/{request_id}") == "fail_closed_read"
