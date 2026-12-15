@@ -211,9 +211,9 @@ def test_a_lost_ledger_write_is_finished_from_the_saved_result(admin, plan, resy
 def test_a_result_that_was_not_saved_leaves_the_key_held(admin, plan, resync, monkeypatch):
     key = _key("unsaved")
     used = _failing_once(monkeypatch, claims.COLLECTION, "update_one", _saves_result)
-    first, again = resync.send(plan.sid, key), resync.send(plan.sid, key)
-    assert used
-    _assert_held(admin, first, again)
+    first = resync.send(plan.sid, key)
+    assert used and first.status_code == 503, first.text  # before the second is sent: it would read the result
+    _assert_held(admin, first, resync.send(plan.sid, key))
     assert plan.stripe.retrieves == [plan.sid]
 
 
