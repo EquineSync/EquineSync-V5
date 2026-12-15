@@ -489,7 +489,7 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
   // Where focus goes (useFocusMoves): into the form a button opens; from Cancel, back to that button, or to the words in
   // its place; after a step is answered, to the notice; after "Read the case again", to the notice, or back to that
   // button if the read failed; after "Read your visits again", to what took that button's place, or if the button is
-  // still there it is left alone.
+  // still there it is left alone, unless what had focus went away.
   // When a read takes away what has focus and none of these is waiting, it goes to the start of the form it was in; if
   // that went too, to the notice, or with none to the line that says who acts next. That waits for a step that is out,
   // and for the words about a form closed with typed text in it (above).
