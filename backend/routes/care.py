@@ -643,10 +643,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         return await _authors_for_readers(user, without_snapshot(await list_collection("medications", await care_read_filter(db, user, horse_id=horse_id), sort_field="created_at")))
 
     @router.post("/medications")
-    async def create_med(body: MedicationIn, user=Depends(get_current_user)):
+    async def create_med(body: medication_orders.MedicationOrderIn, user=Depends(get_current_user)):
         # The one order path (core/medication_orders.py); an accepted provider recommendation uses it too (20b).
+        # request_id: FF-10-R010's retry, read there only while CARE_ORDER_OPERATIONS_ENABLED is on.
         return await medication_orders.create_medication_order(
-            db, user, horse={"id": body.horse_id}, fields=body.model_dump(exclude={"horse_id"}))
+            db, user, horse={"id": body.horse_id}, fields=body.model_dump(exclude={"horse_id", "request_id"}),
+            request_id=body.request_id)
 
     @router.get("/care/order-entry")
     async def order_entry(horse_id: str, user=Depends(get_current_user)):
