@@ -15,7 +15,7 @@ import bcrypt
 import jwt as pyjwt
 import uuid
 
-from fastapi import Response, APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import Response, APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr
 
@@ -62,6 +62,7 @@ from core import audit
 from core import privileged_session
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 from core import signup_requirements as signup_rules
+from core import terms_prompt
 from core import signup_profile_types as profile_types
 from core import limited_trial
 from core import horse_ledger_grants, leasee_grants
@@ -311,6 +312,10 @@ async def user_safe_with_context(db, user: dict) -> dict:
                 safe["birthdate_required"] = True
     elif rider_age_missing(user):
         safe["needs_birthdate"] = True
+    # #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where the person stands on the Terms of Service and Privacy Policy.
+    # It reads the records on the user row, which the safe copy leaves out.
+    if terms_prompt.enabled():
+        safe["terms_status"] = terms_prompt.status_for(user)
     # FD-02 limited-trial enforcement: the shell reads the window and the cap.
     # It is the state the write guards enforce: converted is the workspace's paid plan, never the user row. A plan
     # that cannot be read must not stop a sign-in; the state then makes no claim, and the guards answer 503.
@@ -1367,6 +1372,35 @@ def build_router(db) -> APIRouter:
             metadata={"scope": "all_sessions"},
         )
         return {"ok": True}
+
+    @router.post("/auth/terms/accept")
+    async def accept_terms(request: Request, payload: dict = Body(default_factory=dict),
+                           user=Depends(get_current_user)):
+        # #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): an agreement to the current Terms of Service and Privacy Policy
+        # after sign-up, checked as sign-up checks it: the versions shown first (a stale page reloads before anything
+        # else), then each document's own yes, exactly true. It holds nobody; the hold is PR 5b.
+        if not terms_prompt.enabled():
+            raise HTTPException(404, "Not Found")
+        if not terms_prompt.asked(user):
+            raise HTTPException(403, {"code": "terms_not_asked", "message": (
+                "A parent or guardian agrees to the Terms of Service and Privacy Policy for a child's account.")})
+        refusal = signup_rules.versions_refusal(payload, required=True)
+        if refusal:
+            raise HTTPException(409, refusal)
+        missing = signup_rules.missing_agreements(payload)
+        if missing:
+            raise HTTPException(422, {"code": "agreements_required", "missing": missing, "message": (
+                "Please agree to the Terms of Service and the Privacy Policy to continue.")})
+        prior_state = terms_prompt.status_for(user)["state"]
+        record = terms_prompt.acceptance_record(now_iso=now_iso(), ip=(await client_meta(request))[1],
+                                                prior_state=prior_state)
+        await db.users.update_one({"id": user["id"]}, {"$set": {"terms_acceptance": record}})
+        await audit.record(
+            action="auth.terms_accepted", user=user, request=request, resource_type="user", resource_id=user["id"],
+            metadata={"terms_version": record["terms_version"], "privacy_version": record["privacy_version"],
+                      "prior_state": prior_state},
+        )
+        return {"terms_status": terms_prompt.status_for({**user, "terms_acceptance": record})}
 
     @router.get("/auth/me")
     async def me(response: Response, user=Depends(get_current_user)):
