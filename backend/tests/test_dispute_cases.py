@@ -1311,6 +1311,43 @@ def test_a_repeated_offer_is_answered_even_when_the_invoice_was_voided_since(cli
                        json={**money, "request_id": "rm-1"}).status_code in (403, 404)
 
 
+@pytest.mark.parametrize("sent", ["offer", "record"])
+def test_a_remedy_send_that_loses_the_race_to_its_own_first_copy_answers_the_case(
+        client, isolated_app_database, enabled, monkeypatch, sent):
+    # An offer and a record read the case themselves before _act reads it. The first copy is written after that second
+    # read, so neither check before the write can see it: the version-fenced write misses, and the next read answers.
+    from core import dispute_cases as dc
+    db = seed(isolated_app_database)
+    cid, rid = accepted_remedy(client, db)
+    if sent == "offer":
+        path, body = "remedies", {"kind": "apology", "detail": "Sorry", "request_id": "race-1"}
+        copy = {"$push": {"remedies": {"id": "rmd_first", "kind": "apology", "detail": "Sorry", "state": "offered",
+                                       "offered_by": VET, "offered_at": "x", "request_id": "race-1"}}}
+    else:
+        path, body = f"remedies/{rid}/fulfil", {"note": "Credit applied", "request_id": "race-1"}
+        copy = {"$set": {"remedies.0.state": "awaiting_confirmation", "remedies.0.fulfilled_at": "x",
+                         "remedies.0.note": "Credit applied", "remedies.0.fulfil_request_id": "race-1"}}
+    actions = {"$in": ["dispute_case.remedy_offered", "dispute_case.remedy_fulfilled"]}
+    audits = db.audit_log.count_documents({"action": actions})
+    real_get, reads = dc.get, []
+
+    async def first_copy_lands(dbx, user, case_id):
+        row = await real_get(dbx, user, case_id)
+        reads.append(case_id)
+        if len(reads) == 2:
+            db.dispute_cases.update_one({"id": case_id}, {**copy, "$inc": {"version": 1}})
+        return row
+    monkeypatch.setattr(dc, "get", first_copy_lands)
+    r = client.post(f"/api/disputes/{cid}/{path}", headers=h(VET), json=body)
+    assert r.status_code == 200, r.text
+    assert reads == [cid, cid] and "_replayed" not in r.json()
+    held = db.dispute_cases.find_one({"id": cid})
+    assert held["version"] == r.json()["version"]
+    assert len(held["remedies"]) == (2 if sent == "offer" else 1)
+    assert held["remedies"][-1]["state"] == ("offered" if sent == "offer" else "awaiting_confirmation")
+    assert db.audit_log.count_documents({"action": actions}) == audits
+
+
 def test_an_answer_about_a_remedy_names_the_record_it_read(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     cid, rid = accepted_remedy(client, db)

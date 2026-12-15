@@ -684,7 +684,7 @@ describe("remedies, as whoever raised the complaint", () => {
     expect(at("rmd_w")).toHaveTextContent("Why it was declined: I found another farrier");
     expect(at("rmd_c")).toHaveTextContent("Credit · $10.00: Accepted, not recorded as done yet");
     expect(at("rmd_c")).toHaveTextContent("An earlier record (Credit on the next invoice) was said not done: No credit shows");
-    expect(at("rmd_c")).not.toHaveTextContent("What was done");   // the note still on it belongs to the round they refused
+    expect(at("rmd_c")).not.toHaveTextContent("The provider's record");   // the note still on it belongs to the round they refused
   });
 
   test("accept asks once more, then sends the decision; nothing is sent by the first press", async () => {
@@ -722,12 +722,12 @@ describe("remedies, as whoever raised the complaint", () => {
     api.post.mockRejectedValueOnce(refused(409, REPLACED));
     caseAnswer = () => Promise.resolve({ data: complaintRow([newer], { version: 7 }) });
     await openCase(complaintRow([recorded(CREDIT)]));
-    expect(at("rmd_c")).toHaveTextContent("What was done: Credit on the next invoice");
+    expect(at("rmd_c")).toHaveTextContent("The provider's record: Credit on the next invoice");
     fireEvent.click(at("confirm-rmd_c"));
     fireEvent.click(at("confirm-rmd_c-confirm"));
     await sends("remedies/rmd_c/confirm", { confirmed: true, fulfilled_at: "2026-12-04T10:00:00Z" });
     await waitFor(() => expect(notice().textContent).toBe(`${REPLACED} The case was read again; this is where it stands now.`));
-    expect(at("rmd_c")).toHaveTextContent("What was done: Credit applied today");
+    expect(at("rmd_c")).toHaveTextContent("The provider's record: Credit applied today");
     api.post.mockResolvedValueOnce({ data: complaintRow([{ ...newer, state: "fulfilled" }], { version: 8 }) });
     fireEvent.click(at("confirm-rmd_c"));
     fireEvent.click(at("confirm-rmd_c-confirm"));
@@ -736,7 +736,9 @@ describe("remedies, as whoever raised the complaint", () => {
   });
 
   test("it was not done: the reason and the record read are sent, and it goes back to the provider", async () => {
-    api.post.mockResolvedValueOnce({ data: complaintRow([accepted(CREDIT)], { version: 6 }) });
+    const said = { ...recorded(CREDIT), state: "accepted", history: [{ fulfilled_by: "prov-1", fulfilled_at: "2026-12-04T10:00:00Z",
+      note: "Credit on the next invoice", rejected_at: "2026-12-05T10:00:00Z", reason: "No credit shows" }] };
+    api.post.mockResolvedValueOnce({ data: complaintRow([said], { version: 6 }) });
     await openCase(complaintRow([recorded(CREDIT)]));
     fireEvent.click(at("undone-open-rmd_c"));
     expect(at("undone-rmd_c-send")).toBeDisabled();   // the server needs to know what was not done
@@ -772,7 +774,7 @@ describe("remedies, as whoever raised the complaint", () => {
     fireEvent.change(at("release-rmd_w-text"), { target: { value: "Never came" } });
     fireEvent.click(at("release-rmd_w-send"));
     await waitFor(() => expect(notice()).toHaveTextContent(`${RECORDED} The case was read again; this is where it stands now.`));
-    expect(at("rmd_w")).toHaveTextContent("What was done: Re-shod on the 4th");
+    expect(at("rmd_w")).toHaveTextContent("The provider's record: Re-shod on the 4th");
     expect(at("confirm-rmd_w")).toBeEnabled();
   });
 
@@ -805,7 +807,7 @@ describe("remedies, as whoever raised the complaint", () => {
     for (const name of ["accept-rmd_a", "decline-open-rmd_a", "release-open-rmd_w", "confirm-rmd_c", "undone-open-rmd_c", "release-open-rmd_c"]) expect(at(name)).toBeEnabled();
     for (const name of ["release-open-rmd_a", "confirm-rmd_a", "accept-rmd_w", "confirm-rmd_w", "undone-open-rmd_w", "accept-rmd_c"]) gone(name);
     expect(within(at("steps-rmd_w")).getByRole("button", { name: "Release it" })).toBeInTheDocument();
-    expect(screen.getByRole("group", { name: "Credit · $10.00" })).toBe(at("steps-rmd_c"));
+    expect(screen.getByRole("group", { name: "Credit · $10.00, remedy 3 of 3" })).toBe(at("steps-rmd_c"));
   });
 
   test("close is not offered while a remedy is open, and the case says what it waits for", async () => {
@@ -815,8 +817,8 @@ describe("remedies, as whoever raised the complaint", () => {
   });
 
   test.each([
-    ["once every remedy is settled", "under_review", [{ ...APOLOGY, state: "done" }], "Close this complaint? It closes the case as resolved."],
-    ["before any remedy was offered", "received", undefined, "No remedy has been offered yet. Close this complaint as resolved?"],
+    ["once every remedy is settled", "under_review", [{ ...APOLOGY, state: "done" }], "Close this complaint? It closes the case as resolved. No other service complaint can be raised about this invoice after that."],
+    ["before any remedy was offered", "received", undefined, "No remedy has been offered yet. Close this complaint as resolved? No other service complaint can be raised about this invoice after that."],
   ])("close, %s", async (_, status, remedies, question) => {
     api.post.mockResolvedValueOnce({ data: complaintRow(remedies, { status: "resolved", version: 6, closed_at: "2026-12-06T10:00:00Z" }) });
     await openCase(complaintRow(remedies, { status }));
@@ -828,6 +830,33 @@ describe("remedies, as whoever raised the complaint", () => {
     expect(screen.queryByTestId("dispute-close-dsp-1")).toBeNull();
   });
 
+  test("a visit complaint holds no invoice, so closing it says nothing about one", async () => {
+    await openCase(complaintRow([], { source: "provider_visit", invoice_id: null, visit_id: "pvis_1" }));
+    fireEvent.click(screen.getByTestId("dispute-close-dsp-1"));
+    expect(screen.getByTestId("dispute-close-dsp-1-ask")).toHaveTextContent("Close this complaint as resolved?");
+    expect(screen.getByTestId("dispute-close-dsp-1-ask")).not.toHaveTextContent("invoice");
+  });
+
+  // core decide_remedy and _refuse_void_credit: accepting or confirming a credit on a voided invoice is refused;
+  // declining, "not done" and releasing are not.
+  test.each([
+    ["offered", CREDIT, "You can decline it.", ["decline-open"], ["accept", "release-open"], "Next: you, to accept or decline each remedy offered."],
+    ["accepted", accepted(CREDIT), "You can release it.", ["release-open"], ["confirm", "undone-open"], "Next: you, to release the accepted remedy, which can't be recorded on these screens."],
+    ["recorded", recorded(CREDIT), "You can release it, or say it was not done.", ["undone-open", "release-open"], ["confirm"], "Next: you, to release the remedy, which can't be confirmed now, or say it was not done."],
+  ])("a credit %s on an invoice voided since: only the steps the server takes are offered, and the case says why", async (_, remedy, words, offered, withheld, next) => {
+    await openCase(complaintRow([remedy]), [{ ...INV, status: "void" }]);
+    expect(at("blocked-rmd_c")).toHaveTextContent(`This invoice was voided, so a credit on it can't be given. ${words}`);
+    for (const name of offered) expect(at(`${name}-rmd_c`)).toBeEnabled();
+    for (const name of withheld) gone(`${name}-rmd_c`);
+    expect(screen.getByTestId("dispute-next-dsp-1")).toHaveTextContent(next);
+  });
+
+  test("two remedies with one name are told apart by their place", async () => {
+    await openCase(complaintRow([APOLOGY, { ...APOLOGY, id: "rmd_b", detail: "And for the late start" }]));
+    expect(screen.getByRole("group", { name: "Apology, remedy 1 of 2" })).toBe(at("steps-rmd_a"));
+    expect(screen.getByRole("group", { name: "Apology, remedy 2 of 2" })).toBe(at("steps-rmd_b"));
+  });
+
   test("while the provider's question is unanswered no remedy step or close is offered, and the case says why", async () => {
     await openCase(complaintRow([APOLOGY], { status: "awaiting_information", information_requests: [{ question: "Which hoof?", answer: null }] }));
     expect(screen.getByTestId("dispute-remedies-wait-dsp-1")).toHaveTextContent("Answer the provider's question first.");
@@ -837,7 +866,7 @@ describe("remedies, as whoever raised the complaint", () => {
 
   test("a refund remedy can't be recorded on these screens: whoever raised it is told before accepting, and can release it", async () => {
     const refund = { ...CREDIT, id: "rmd_r", method: "refund", amount: 20 };
-    await openCase(complaintRow([refund, accepted({ ...refund, id: "rmd_s" })]));
+    await openCase(complaintRow([refund, accepted({ ...refund, id: "rmd_s" })]), [{ ...INV, status: "paid" }]);
     expect(at("unrecorded-rmd_r")).toHaveTextContent("A refund can't be recorded on these screens yet");
     expect(at("unrecorded-rmd_r")).toHaveTextContent("If you accept it, you can only release it here.");
     expect(at("unrecorded-rmd_s")).toHaveTextContent("You can release it.");

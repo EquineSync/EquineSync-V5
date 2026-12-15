@@ -73,6 +73,7 @@ export const TREATMENT_STATE = {
 // Each one is offered by the provider and decided by whoever raised the complaint. OWED and LIVE as in the core.
 export const REMEDY_OWED = ["accepted", "awaiting_confirmation"];
 const REMEDY_LIVE = ["offered", ...REMEDY_OWED];
+export const MAX_REMEDIES = 10;   // on one case, in any state (core offer_remedy)
 export const remediesOf = (row) => (Array.isArray(row?.remedies) ? row.remedies : [])
   .filter((item) => item && typeof item === "object" && typeof item.id === "string");
 export const liveRemedies = (row) => remediesOf(row).filter((item) => REMEDY_LIVE.includes(item.state));
@@ -140,13 +141,24 @@ export function stageOf(row) {
 
 // Under review, who acts next on a service complaint. Both sides may have something to do at once: whoever raised it
 // is named first, and stageOf says the rest. A shared view carries no remedies (core for_reader), so it cannot say.
-function nextOnComplaint(row) {
+// Whether the invoice can take this refund or credit no longer, so the server refuses accepting it, recording it and
+// confirming it (core decide_remedy, _refuse_void_credit). Declining, "not done" and releasing still go through.
+export const remedyBlocked = (remedy, invoiceStatus) => remedy?.kind === "financial_correction"
+  && (invoiceStatus === "void" || treatmentBlocked(remedy.method, invoiceStatus));
+
+function nextOnComplaint(row, invoiceStatus) {
   if (row.details_withheld) return { actor: null, task: "Remedies are withheld from this view, so it can't say who acts next." };
   const remedies = remediesOf(row);
   const states = remedies.map((item) => item.state);
   if (states.includes("offered")) return { actor: "payer", task: "accept or decline each remedy offered" };
-  if (states.includes("awaiting_confirmation")) return { actor: "payer", task: "confirm the remedy was done, or say it was not" };
-  if (states.includes("accepted")) return { actor: "provider", task: "do what was accepted and record it" };
+  const waiting = remedies.filter((item) => item.state === "awaiting_confirmation");
+  if (waiting.some((item) => !remedyBlocked(item, invoiceStatus))) return { actor: "payer", task: "confirm the remedy was done, or say it was not" };
+  if (waiting.length) return { actor: "payer", task: "release the remedy, which can't be confirmed now, or say it was not done" };
+  const accepted = remedies.filter((item) => item.state === "accepted");
+  if (accepted.some((item) => !remedyBlocked(item, invoiceStatus) && !UNRECORDED.includes(item.method))) {
+    return { actor: "provider", task: "do what was accepted and record it" };
+  }
+  if (accepted.length) return { actor: "payer", task: "release the accepted remedy, which can't be recorded on these screens" };
   if (states.some((state) => ["fulfilled", "done"].includes(state))) return { actor: "payer", task: "close the complaint if it is settled" };
   if (remedies.length) return { actor: "provider", task: "offer another remedy, or respond" };
   return { actor: "provider", task: (row.responses || []).length
@@ -154,7 +166,7 @@ function nextOnComplaint(row) {
 }
 
 // Who acts next and what they do, from the steps core/dispute_cases.py allows at each status.
-export function nextStep(row) {
+export function nextStep(row, invoiceStatus) {
   const outcome = row?.outcome?.state;
   const treatment = row?.treatment;
   switch (row?.status) {
@@ -169,7 +181,7 @@ export function nextStep(row) {
         return { actor: "provider", task: `record the ${TREATMENT_TASK[treatment.kind] || "correction"} that was accepted` };
       }
       if (treatment?.state === "awaiting_confirmation") return { actor: "payer", task: "confirm the correction, or say it was not done" };
-      if (row.kind === "service_complaint") return nextOnComplaint(row);
+      if (row.kind === "service_complaint") return nextOnComplaint(row, invoiceStatus);
       if (row.details_withheld) return { actor: "provider", task: "continue the review" };
       return { actor: "provider", task: (row.responses || []).length
         ? "propose an outcome, respond again, or ask for information" : "respond to the case" };
@@ -180,8 +192,8 @@ export function nextStep(row) {
 }
 
 // viewpoint: "payer" (acts for the payer side), "provider", or "reader" (reads only).
-export function nextWords(row, viewpoint) {
-  const step = nextStep(row);
+export function nextWords(row, viewpoint, invoiceStatus) {
+  const step = nextStep(row, invoiceStatus);
   if (!step.actor) return step.task;
   const who = step.actor === viewpoint ? "you" : step.actor === "payer" ? openerOf(row) : "the provider";
   return `Next: ${who}, to ${step.task}.`;

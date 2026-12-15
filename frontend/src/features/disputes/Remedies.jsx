@@ -3,7 +3,9 @@ import { Link } from "react-router-dom";
 import { api } from "../../lib/api";
 import { CATEGORY_LABEL, timingLabel } from "../../lib/providerVisits";
 import { AMOUNT, Block, ConfirmStep, FIELD, Links, Opener, TextStep, named } from "./DisputeFields";
-import { capital, liveRemedies, openerOf, remediesOf, remedyName, remedyRecord, remedyState } from "./disputeWords";
+import {
+  MAX_REMEDIES, capital, liveRemedies, openerOf, remediesOf, remedyBlocked, remedyName, remedyRecord, remedyState,
+} from "./disputeWords";
 
 // FF-46-R010: the remedies on a service complaint (core/dispute_cases offer_remedy to close_complaint). The provider
 // offers each one; whoever raised the complaint accepts or declines it, confirms it was done or says it was not, may
@@ -14,6 +16,10 @@ const isRefund = (remedy) => remedy.method === "refund";
 // A refund remedy is fulfilled only by linking its billing action (core fulfil_remedy), whose id no screen shows
 // (disputeWords UNRECORDED), so it is never offered here. One offered another way is shown with what can be done.
 const REFUND_UNRECORDED = "A refund can't be recorded on these screens yet: it needs a billing-action id that no screen shows.";
+
+// A credit or refund the invoice can take no longer (disputeWords.remedyBlocked).
+const blockedWords = (remedy, invoiceStatus) => (invoiceStatus === "void"
+  ? `This invoice was voided, so a ${isRefund(remedy) ? "refund" : "credit"} on it can't be given.` : "This invoice can't take a refund as it stands.");
 
 const REASON = { declined: "Why it was declined", released: "Why it was released" };
 
@@ -29,7 +35,7 @@ export function RemedyList({ row }) {
             <li key={remedy.id} className="break-words" data-testid={`dispute-remedy-${remedy.id}`}>
               <div>{remedyName(remedy)}: {remedyState(remedy)}</div>
               <div className="whitespace-pre-wrap text-equine-inkMuted">{remedy.detail}</div>
-              {record?.note && <div className="whitespace-pre-wrap">What was done: {record.note}</div>}
+              {record?.note && <div className="whitespace-pre-wrap">The provider&apos;s record: {record.note}</div>}
               {record && <Links links={record.links} />}
               {remedy.reason && <div className="text-equine-inkMuted">{REASON[remedy.state] || "Reason"}: {remedy.reason}</div>}
               {(remedy.history || []).map((round, index) => (
@@ -43,10 +49,12 @@ export function RemedyList({ row }) {
   );
 }
 
-// One remedy's steps, named for it: several can be open on a case at once.
-function RemedyGroup({ remedy, children }) {
+// One remedy's steps, named for it, and by its place among the case's remedies: two can share a name.
+function RemedyGroup({ row, remedy, children }) {
+  const all = remediesOf(row);
+  const place = all.length > 1 ? `, remedy ${all.findIndex((item) => item.id === remedy.id) + 1} of ${all.length}` : "";
   return (
-    <div role="group" aria-label={remedyName(remedy)} className="grid gap-2 border-l border-equine-hairline pl-3" data-testid={`dispute-remedy-steps-${remedy.id}`}>
+    <div role="group" aria-label={`${remedyName(remedy)}${place}`} className="grid gap-2 border-l border-equine-hairline pl-3" data-testid={`dispute-remedy-steps-${remedy.id}`}>
       <p className="text-[12.5px] text-equine-ink break-words">{remedyName(remedy)}: {remedy.detail}</p>
       {children}
     </div>
@@ -55,25 +63,28 @@ function RemedyGroup({ remedy, children }) {
 
 const Muted = ({ children, testid }) => <p className="text-[12.5px] text-equine-inkMuted" data-testid={testid}>{children}</p>;
 
-function ClientRemedy({ remedy, version, busy, held, form, setForm, run, typed }) {
+function ClientRemedy({ row, remedy, invoiceStatus, busy, held, form, setForm, run, typed }) {
   const path = `remedies/${remedy.id}`;
   const t = (name) => `dispute-remedy-${name}-${remedy.id}`;
   const offered = remedy.state === "offered";
   const recorded = remedy.state === "awaiting_confirmation";
+  const blocked = remedyBlocked(remedy, invoiceStatus);   // accepting and confirming it are refused
+  const version = row.version;
   const text = { busy, held, onTyped: typed, onCancel: () => setForm(null) };
   return (
-    <RemedyGroup remedy={remedy}>
-      {isRefund(remedy) && <Muted testid={t("unrecorded")}>{REFUND_UNRECORDED} {offered ? "If you accept it, you can only release it here." : "You can release it."}</Muted>}
-      {recorded && <Muted>The provider recorded this as done. Confirm it only if it was. If it was not, it goes back to the provider.</Muted>}
-      {!offered && !recorded && !isRefund(remedy) && <Muted>The provider does this and records it here. If it is not going to be done, you can release it.</Muted>}
+    <RemedyGroup row={row} remedy={remedy}>
+      {blocked && <Muted testid={t("blocked")}>{blockedWords(remedy, invoiceStatus)} {offered ? "You can decline it." : recorded ? "You can release it, or say it was not done." : "You can release it."}</Muted>}
+      {!blocked && isRefund(remedy) && <Muted testid={t("unrecorded")}>{REFUND_UNRECORDED} {offered ? "If you accept it, you can only release it here." : "You can release it."}</Muted>}
+      {!blocked && recorded && <Muted>The provider recorded this as done. Confirm it only if it was. If it was not, it goes back to the provider.</Muted>}
+      {!blocked && !offered && !recorded && !isRefund(remedy) && <Muted>The provider does this and records it here. If it is not going to be done, you can release it.</Muted>}
       <div className="flex flex-wrap gap-2">
-        {offered && (
+        {offered && !blocked && (
           <ConfirmStep label="Accept" confirm="Yes, accept it" busy={busy} held={held} primary version={version} testid={t("accept")}
             question={remedy.kind === "apology" ? "Accept this apology? That settles this remedy." : "Accept this remedy? The provider then owes it to you."}
             onConfirm={() => run(`${path}/decision`, undefined, { decision: "accept" })} />
         )}
         {offered && form !== `decline:${remedy.id}` && <Opener label="Decline" busy={busy} onClick={() => setForm(`decline:${remedy.id}`)} testid={t("decline-open")} />}
-        {recorded && (
+        {recorded && !blocked && (
           <ConfirmStep label="Confirm it was done" question="Confirm this remedy was done?" confirm="Yes, confirm" busy={busy} held={held} primary version={version} testid={t("confirm")}
             onConfirm={() => run(`${path}/confirm`, undefined, { confirmed: true, ...named("fulfilled_at", remedy.fulfilled_at) })} />
         )}
@@ -97,8 +108,14 @@ function ClientRemedy({ remedy, version, busy, held, form, setForm, run, typed }
   );
 }
 
-// For whoever raised the complaint. Remedies are decided only under review (core decide_remedy, confirm_remedy).
-export function ClientRemedies({ row, ...steps }) {
+// Closing a complaint keeps its claim on the invoice (core close_complaint); only withdrawing it frees the invoice.
+const closeWords = (row) => [
+  remediesOf(row).length ? "Close this complaint? It closes the case as resolved." : "No remedy has been offered yet. Close this complaint as resolved?",
+  row.invoice_id ? "No other service complaint can be raised about this invoice after that." : null,
+].filter(Boolean).join(" ");
+
+// For whoever acts on the complaint's side. Remedies are decided only under review (core decide_remedy, confirm_remedy).
+export function ClientRemedies({ row, invoiceStatus, ...steps }) {
   const live = liveRemedies(row);
   const t = (name) => `dispute-${name}-${row.id}`;
   if (row.status === "awaiting_information") {
@@ -107,13 +124,13 @@ export function ClientRemedies({ row, ...steps }) {
   if (!["received", "under_review"].includes(row.status)) return null;
   return (
     <div className="grid gap-3">
-      {live.map((remedy) => <ClientRemedy key={remedy.id} remedy={remedy} version={row.version} {...steps} />)}
+      {live.map((remedy) => <ClientRemedy key={remedy.id} row={row} remedy={remedy} invoiceStatus={invoiceStatus} {...steps} />)}
       {live.length > 0
         ? <Muted testid={t("close-wait")}>You can close this complaint once every offered remedy is accepted or declined and nothing accepted is still owed.</Muted>
         : (
           <div>
             <ConfirmStep label="Close the complaint" confirm="Yes, close it" busy={steps.busy} held={steps.held} version={row.version} testid={t("close")}
-              question={remediesOf(row).length ? "Close this complaint? It closes the case as resolved." : "No remedy has been offered yet. Close this complaint as resolved?"}
+              question={closeWords(row)}
               onConfirm={() => steps.run("close", undefined)} />
           </div>
         )}
@@ -123,9 +140,13 @@ export function ClientRemedies({ row, ...steps }) {
 
 // The provider's own visits (GET /service-provider/visits), which a rework is recorded with. They have their own switch
 // and need the plan's visit capability (routes/provider_visits), so a refusal means a rework could be accepted here and
-// never recorded: it is offered only once this read has answered (ready).
+// never recorded: it is offered only once this read has answered (ready). The page's operating-center read already
+// says whether the plan has visits (access.capability), and without it the list is not asked for: each refusal writes a
+// denied audit row. Where the center could not say, the server is asked.
 const REFUSED = [401, 402, 403, 404];
-function useOwnVisits({ capture, requestConfig }, wanted) {
+function useOwnVisits({ capture, requestConfig }, needed, access) {
+  const locked = Boolean(access.capability) && access.capability !== "granted";
+  const wanted = needed && !access.reading && !locked;
   const [visits, setVisits] = useState({ status: "loading", ready: false, items: [] });
   const latest = useRef(0);
   const read = useCallback(async () => {
@@ -145,7 +166,7 @@ function useOwnVisits({ capture, requestConfig }, wanted) {
     }
   }, [capture, requestConfig]);
   useEffect(() => { if (wanted) read(); }, [wanted, read]);
-  return { ...visits, read };
+  return locked ? { status: "refused", ready: false, items: [], read } : { ...visits, read };
 }
 
 // The visits that can settle this rework (core fulfil_remedy): for the complaint's horse, planned after it was
@@ -161,7 +182,7 @@ const visitLabel = (visit) => `${visit.service || CATEGORY_LABEL[visit.category]
 
 const OFFER = {
   apology: { label: "Apology", detail: "Your apology, as they will read it", next: "Accepting it settles it." },
-  rework: { label: "Rework", detail: "What you will do", next: "If it is accepted, plan a visit for this horse, then record it here with that visit." },
+  rework: { label: "Rework", detail: "What you will do", next: "If it is accepted, plan a visit for this horse, and record it here with that visit once the work is done." },
   credit: { label: "Credit", detail: "What the credit is for", next: "If it is accepted, you give the credit yourself and record here how. Recording it does not change the invoice." },
 };
 
@@ -171,10 +192,11 @@ function OfferForm({ kinds, client, notes, busy, held, onSubmit, onCancel, onTyp
   const [amount, setAmount] = useState("");
   const typed = Boolean(detail.trim() || amount.trim());
   useEffect(() => { if (onTyped) onTyped(typed); }, [typed, onTyped]);
-  const kind = kinds.includes(wanted) ? wanted : "apology";
+  const kind = wanted;
+  const gone = !kinds.includes(kind);   // it was offered when it was chosen: what was typed for it is not sent as another kind
   const credit = kind === "credit";
   const amountOk = !credit || (AMOUNT.test(amount.trim()) && Number(amount) > 0);
-  const ready = detail.trim() && amountOk && !busy && !held;
+  const ready = detail.trim() && amountOk && !gone && !busy && !held;
   const send = (event) => {
     event.preventDefault();
     if (!ready) return;
@@ -184,7 +206,7 @@ function OfferForm({ kinds, client, notes, busy, held, onSubmit, onCancel, onTyp
     <form className="grid gap-2 mt-2" onSubmit={send} data-testid={testid}>
       <label className="text-[12.5px] text-equine-inkMuted">Remedy
         <select className={FIELD} value={kind} disabled={busy} onChange={(event) => setWanted(event.target.value)} data-testid={`${testid}-kind`}>
-          {kinds.map((name) => <option key={name} value={name}>{OFFER[name].label}</option>)}
+          {[...kinds, ...(gone ? [kind] : [])].map((name) => <option key={name} value={name}>{OFFER[name].label}</option>)}
         </select>
       </label>
       {credit && (
@@ -195,7 +217,8 @@ function OfferForm({ kinds, client, notes, busy, held, onSubmit, onCancel, onTyp
       <label className="text-[12.5px] text-equine-inkMuted">{OFFER[kind].detail}
         <textarea className={FIELD} rows={3} maxLength={2000} value={detail} disabled={busy} onChange={(event) => setDetail(event.target.value)} data-testid={`${testid}-detail`} />
       </label>
-      <Muted>{capital(client)} accepts or declines this remedy. {OFFER[kind].next}</Muted>
+      {gone ? <p className="text-[12.5px] text-equine-clay" data-testid={`${testid}-gone`}>{OFFER[kind].label} can&apos;t be offered now. Choose another remedy.</p>
+        : <Muted>{capital(client)} accepts or declines this remedy. {OFFER[kind].next}</Muted>}
       {notes}
       <div className="flex gap-3 items-center">
         <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Offer this remedy"}</button>
@@ -211,7 +234,7 @@ const ReadVisits = ({ visits, label, testid }) => (
   </button>
 );
 
-function ReworkForm({ fit, visits, client, busy, held, onSubmit, onCancel, onTyped, testid }) {
+function ReworkForm({ fit, visits, shared, client, busy, held, onSubmit, onCancel, onTyped, testid }) {
   const [chosen, setChosen] = useState("");
   const [note, setNote] = useState("");
   const visit = fit.some((item) => item.id === chosen) ? chosen : "";
@@ -230,14 +253,22 @@ function ReworkForm({ fit, visits, client, busy, held, onSubmit, onCancel, onTyp
         </label>
       )}
       <Muted testid={`${testid}-visits`}>
-        {visits.status === "failed" ? "Your visits could not be read. " : fit.length ? "Only visits you planned for this horse after the rework was accepted are listed. "
-          : "No visit planned for this horse since the rework was accepted. "}
-        {visits.status !== "failed" && <><Link className="underline" to="/service-provider/visits">Plan a visit</Link>, then come back here. </>}
+        {visits.status === "failed" && "Your visits could not be read. "}
+        {fit.length > 0 && "Only visits you planned for this horse after the rework was accepted are listed. Record it once the work is done, not when the visit is planned. "}
+        {visits.status === "read" && !fit.length && (
+          <>
+            No visit can be used yet: it must be one you planned for this horse after the rework was accepted, not cancelled, and not used for another remedy.{" "}
+            {shared ? <><Link className="underline" to="/service-provider/visits">Plan a visit</Link>, and record the rework here once it is done. </>
+              : `This horse is not shared with you now, so a visit can't be planned for it. ${capital(client)} can release the rework. `}
+          </>
+        )}
         <ReadVisits visits={visits} label="Read your visits again" testid={`${testid}-read`} />
       </Muted>
-      <label className="text-[12.5px] text-equine-inkMuted">What was done (you can leave this blank)
-        <textarea className={FIELD} rows={3} maxLength={2000} value={note} disabled={busy} onChange={(event) => setNote(event.target.value)} data-testid={`${testid}-note`} />
-      </label>
+      {(fit.length > 0 || note) && (
+        <label className="text-[12.5px] text-equine-inkMuted">What was done (you can leave this blank)
+          <textarea className={FIELD} rows={3} maxLength={2000} value={note} disabled={busy} onChange={(event) => setNote(event.target.value)} data-testid={`${testid}-note`} />
+        </label>
+      )}
       <Muted>{capital(client)} confirms the rework was done, or says it was not and it comes back to you.</Muted>
       <div className="flex gap-3 items-center">
         <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Record the rework"}</button>
@@ -247,7 +278,7 @@ function ReworkForm({ fit, visits, client, busy, held, onSubmit, onCancel, onTyp
   );
 }
 
-function ProviderRemedy({ row, remedy, client, visits, invoiceStatus, busy, held, form, setForm, run, typed }) {
+function ProviderRemedy({ row, remedy, client, visits, sharedHorse, invoiceStatus, busy, held, form, setForm, run, typed }) {
   const t = (name) => `dispute-remedy-${name}-${remedy.id}`;
   const name = `record:${remedy.id}`;
   const record = (body) => run(`remedies/${remedy.id}/fulfil`, body);
@@ -255,24 +286,26 @@ function ProviderRemedy({ row, remedy, client, visits, invoiceStatus, busy, held
   const rework = remedy.kind === "rework";
   let step;
   if (remedy.state === "offered") step = <Muted>Waiting for {client} to accept or decline it.</Muted>;
+  else if (remedyBlocked(remedy, invoiceStatus)) step = <Muted testid={t("unrecorded")}>{blockedWords(remedy, invoiceStatus)} {capital(client)} can release it.</Muted>;
   else if (remedy.state === "awaiting_confirmation") step = <Muted>You recorded this as done. {capital(client)} confirms it, or says it was not done and it comes back to you.</Muted>;
   else if (isRefund(remedy)) step = <Muted testid={t("unrecorded")}>{REFUND_UNRECORDED} {capital(client)} can release it.</Muted>;
   else if (rework && visits.status === "refused") step = <Muted testid={t("unrecorded")}>A rework is recorded with a visit you planned, and your visit list is not available, so it can&apos;t be recorded here now. {capital(client)} can release it.</Muted>;
-  else if (!rework && invoiceStatus === "void") step = <Muted testid={t("unrecorded")}>This invoice was voided, so a credit on it can&apos;t be given. {capital(client)} can release it.</Muted>;
   else if (form !== name) step = <div><Opener label={rework ? "Record the rework" : "Record the credit"} busy={busy} onClick={() => setForm(name)} testid={t("record-open")} /></div>;
-  else if (rework) step = <ReworkForm {...shared} fit={visitsFor(row, remedy, visits.items)} visits={visits} client={client} onSubmit={record} />;
+  else if (rework) step = <ReworkForm {...shared} fit={visitsFor(row, remedy, visits.items)} visits={visits} shared={sharedHorse} client={client} onSubmit={record} />;
   else {
     step = <TextStep {...shared} label="How the credit was given" maxLength={2000} button="Record the credit"
       hint={`${capital(client)} confirms the credit was given, or says it was not and it comes back to you.`} onSubmit={(note) => record({ note, links: [] })} />;
   }
-  return <RemedyGroup remedy={remedy}>{step}</RemedyGroup>;
+  return <RemedyGroup row={row} remedy={remedy}>{step}</RemedyGroup>;
 }
 
 // For the provider who answers the complaint.
-export function ProviderRemedies({ row, disputes, invoiceStatus, ...steps }) {
+export function ProviderRemedies({ row, disputes, invoiceStatus, visitAccess = {}, ...steps }) {
   const { busy, held, form, setForm, run, typed } = steps;
   const open = ["received", "under_review"].includes(row.status);
-  const visits = useOwnVisits(disputes, open && Boolean(row.horse_id));
+  const visits = useOwnVisits(disputes, open && Boolean(row.horse_id), visitAccess);
+  // A visit is planned only for a horse shared with the provider now (core provider_visits.plan); null: not known.
+  const sharedHorse = !visitAccess.horseIds || visitAccess.horseIds.includes(row.horse_id);
   const live = liveRemedies(row);
   const client = openerOf(row);
   const t = (name) => `dispute-${name}-${row.id}`;
@@ -280,10 +313,11 @@ export function ProviderRemedies({ row, disputes, invoiceStatus, ...steps }) {
     return live.length > 0 ? <Muted testid={t("remedies-wait")}>Remedies wait until {client} answers your question.</Muted> : null;
   }
   if (!open) return null;
-  const kinds = ["apology", ...(row.horse_id && visits.ready ? ["rework"] : []), ...(row.invoice_id && invoiceStatus !== "void" ? ["credit"] : [])];
+  const kinds = ["apology", ...(row.horse_id && visits.ready && sharedHorse ? ["rework"] : []), ...(row.invoice_id && invoiceStatus !== "void" ? ["credit"] : [])];
   const notes = (
     <>
-      {row.horse_id && !visits.ready && (
+      {row.horse_id && !sharedHorse && <Muted testid={t("offer-not-shared")}>Rework is not offered here: it is recorded with a visit you plan, and this horse is not shared with you now.</Muted>}
+      {row.horse_id && sharedHorse && !visits.ready && (
         <Muted testid={t("offer-no-rework")}>
           {visits.status === "refused" ? "Rework is not offered here: it is recorded with a visit you planned, and your visit list is not available."
             : <>Rework is offered once your visits can be read. <ReadVisits visits={visits} label="Try again" testid={t("offer-read-visits")} /></>}
@@ -296,8 +330,9 @@ export function ProviderRemedies({ row, disputes, invoiceStatus, ...steps }) {
   return (
     <div className="grid gap-3">
       <Muted testid={t("complaint")}>A service complaint is settled by remedies, each accepted separately. {capital(client)} closes it once nothing accepted is still owed.</Muted>
-      {live.map((remedy) => <ProviderRemedy key={remedy.id} row={row} remedy={remedy} client={client} visits={visits} invoiceStatus={invoiceStatus} {...steps} />)}
-      {form === "offer"
+      {live.map((remedy) => <ProviderRemedy key={remedy.id} row={row} remedy={remedy} client={client} visits={visits} sharedHorse={sharedHorse} invoiceStatus={invoiceStatus} {...steps} />)}
+      {remediesOf(row).length >= MAX_REMEDIES ? <Muted testid={t("offer-full")}>This case has {MAX_REMEDIES} remedies, the most it can hold, so no more can be offered on it.</Muted>
+        : form === "offer"
         ? <OfferForm kinds={kinds} client={client} notes={notes} busy={busy} held={held} onTyped={typed} testid={t("offer")}
             onSubmit={(body) => run("remedies", body)} onCancel={() => setForm(null)} />
         : <div><Opener label="Offer a remedy" busy={busy} onClick={() => setForm("offer")} testid={t("offer-open")} /></div>}

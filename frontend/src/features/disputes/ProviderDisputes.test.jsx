@@ -5,7 +5,9 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { MemoryRouter } from "react-router-dom";
 import { api } from "../../lib/api";
 import ProviderInvoices from "../../pages/ProviderInvoices";
+import ProviderDisputesSection from "./ProviderDisputes";
 import { nextWords } from "./disputeWords";
+import useDisputes from "./useDisputes";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../../lib/api", () => {
@@ -33,6 +35,8 @@ const flush = () => act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 let disputesAnswer;
 let caseAnswer;
 let visitsAnswer;
+let centerAnswer;
+const center = (over = {}) => ({ data: { shared_horses: [{ id: "h1", name: "Bella" }], grants: [], entitlements: { capabilities: { recurring_invoices: "locked" } }, ...over } });
 let invoices;
 let disputePost;
 function serve({ rows = [INV], items = [] } = {}) {
@@ -40,7 +44,7 @@ function serve({ rows = [INV], items = [] } = {}) {
   disputesAnswer = () => Promise.resolve({ data: { items, kinds: ["invoice_dispute", "service_complaint"] } });
   api.get.mockImplementation((url) => {
     if (url.startsWith("/editor-sources/")) return Promise.resolve({ data: { source_version: "source-v1" } });
-    if (url === "/service-provider/operating-center") return Promise.resolve({ data: { shared_horses: [{ id: "h1", name: "Bella" }], grants: [], entitlements: { capabilities: { recurring_invoices: "locked" } } } });
+    if (url === "/service-provider/operating-center") return centerAnswer();
     if (url === "/service-provider/invoices") return Promise.resolve({ data: invoices });
     if (url === "/service-provider/payee-options") return Promise.resolve({ data: { default: { kind: "individual" }, individual: { name: "Dr. Vet", status: "eligible" } } });
     if (url === "/disputes") return disputesAnswer();
@@ -54,6 +58,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   caseAnswer = () => Promise.reject(refused(404, "Case not found"));
   visitsAnswer = () => Promise.reject(refused(404, "Not found"));   // provider_visits is switched off
+  centerAnswer = () => Promise.resolve(center());
   disputePost = jest.fn();
   api.post.mockReset();
   api.post.mockImplementation((url, body, config) => (url.startsWith("/disputes") ? disputePost(url, body, config) : Promise.reject(new Error(`unexpected ${url}`))));
@@ -359,6 +364,8 @@ describe("remedies, as the provider", () => {
   const REWORK = { ...APOLOGY, id: "rmd_w", kind: "rework", detail: "I will come back to re-shoe" };
   const CREDIT = { ...APOLOGY, id: "rmd_c", kind: "financial_correction", method: "credit", amount: 10, detail: "For the lost shoe" };
   const accepted = (remedy) => ({ ...remedy, state: "accepted", decided_at: "2026-12-03T10:00:00Z" });
+  const recorded = (remedy, over = {}) => ({ ...accepted(remedy), state: "awaiting_confirmation", fulfilled_by: "prov-1",
+    fulfilled_at: "2026-12-04T10:00:00Z", note: null, links: [], fulfil_request_id: null, ...over });
   const complaintRow = (remedies, over = {}) => caseRow({ kind: "service_complaint", status: "under_review", version: 5, lines: [],
     disputed_amount: 0, protective_hold: false, horse_id: "h1", summary: "The shoe came loose", remedies, ...over });
   // core/provider_visits.view: the fields the list read answers with.
@@ -377,8 +384,7 @@ describe("remedies, as the provider", () => {
   // available, one could be accepted here and never recorded, so it is not offered.
   test.each([
     ["404, visits are switched off", () => Promise.reject(refused(404, "Not found"))],
-    ["403, no visit capability on the plan", () => Promise.reject(refused(403, "Your plan does not include this"))],
-    ["402", () => Promise.reject(refused(402, { code: "payment_required", message: "Add a payment method to start using EquineSync." }))],
+    ["403, no visit capability on the plan", () => Promise.reject(refused(403, { code: "premium_required", capability: "client_notes", state: "locked", message: "This is a Service Provider Premium capability." }))],
   ])("visits answer %s: rework is not offered, the form says why, and the rest is", async (_, answer) => {
     await openCaseWith(answer, complaintRow([]));
     openOffer();
@@ -532,17 +538,19 @@ describe("remedies, as the provider", () => {
     expect(options.map((o) => o.textContent)).toEqual(["Choose a visit", "Re-shoeing, Dec 10, 2026", "Farrier, Dec 10, 2026"]);
     expect(at("record-rmd_w-send")).toBeDisabled();
     fireEvent.change(at("record-rmd_w-visit"), { target: { value: "pvis_new" } });
-    disputePost.mockReturnValueOnce(Promise.resolve({ data: complaintRow([{ ...accepted(REWORK), state: "awaiting_confirmation" }], { version: 6 }) }));
+    disputePost.mockReturnValueOnce(Promise.resolve({ data: complaintRow([recorded(REWORK, { links: [{ type: "provider_visit", id: "pvis_new", verified: true }] })], { version: 6 }) }));
     fireEvent.click(at("record-rmd_w-send"));
     await sends("remedies/rmd_w/fulfil", { note: null, links: [{ type: "provider_visit", id: "pvis_new" }], request_id: expect.any(String) });
     await waitFor(() => expect(notice()).toHaveTextContent("Recorded. The payer confirms it next."));
     expect(at("steps-rmd_w")).toHaveTextContent("You recorded this as done. The payer confirms it, or says it was not done and it comes back to you.");
   });
 
-  test("no visit planned since the rework was accepted: the form says so, links to Visits, and reads again", async () => {
+  test("no visit that can be used: the form says what one needs, links to Visits, and reads again", async () => {
     await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(REWORK)]));
     fireEvent.click(at("record-open-rmd_w"));
-    expect(at("record-rmd_w-visits")).toHaveTextContent("No visit planned for this horse since the rework was accepted.");
+    expect(at("record-rmd_w-visits")).toHaveTextContent("No visit can be used yet: it must be one you planned for this horse after the rework was accepted, not cancelled, and not used for another remedy.");
+    expect(at("record-rmd_w-visits")).toHaveTextContent("Plan a visit, and record the rework here once it is done.");
+    expect(screen.queryByTestId("dispute-remedy-record-rmd_w-note")).toBeNull();   // nothing to lose by following the link
     expect(within(at("record-rmd_w-visits")).getByRole("link", { name: "Plan a visit" })).toHaveAttribute("href", "/service-provider/visits");
     expect(at("record-rmd_w-send")).toBeDisabled();
     visitsAre(visit());
@@ -557,7 +565,7 @@ describe("remedies, as the provider", () => {
   });
 
   test("record a credit: say how it was given", async () => {
-    disputePost.mockReturnValueOnce(Promise.resolve({ data: complaintRow([{ ...accepted(CREDIT), state: "awaiting_confirmation" }], { version: 6 }) }));
+    disputePost.mockReturnValueOnce(Promise.resolve({ data: complaintRow([recorded(CREDIT, { note: "Taken off invoice 77" })], { version: 6 }) }));
     await openCaseWith(visitsAnswer, complaintRow([accepted(CREDIT)]));
     fireEvent.click(at("record-open-rmd_c"));
     expect(at("record-rmd_c-send")).toBeDisabled();
@@ -616,12 +624,121 @@ describe("remedies, as the provider", () => {
   });
 
   test.each([
-    ["a refund", { ...CREDIT, method: "refund" }, INV, "A refund can't be recorded on these screens yet: it needs a billing-action id that no screen shows. The payer can release it."],
+    ["a refund", { ...CREDIT, method: "refund" }, { ...INV, status: "paid" }, "A refund can't be recorded on these screens yet: it needs a billing-action id that no screen shows. The payer can release it."],
     ["a credit on an invoice voided since", CREDIT, { ...INV, status: "void" }, "This invoice was voided, so a credit on it can't be given. The payer can release it."],
   ])("%s that was accepted can't be recorded here, and the case says so", async (_, remedy, invoice, words) => {
     await openCaseWith(visitsAnswer, complaintRow([accepted(remedy)]), [invoice]);
     expect(at("unrecorded-rmd_c")).toHaveTextContent(words);
     expect(screen.queryByTestId("dispute-remedy-record-open-rmd_c")).toBeNull();
+  });
+
+  test("a recorded credit on an invoice voided since is not said to wait for a confirmation that can't be given", async () => {
+    await openCaseWith(visitsAnswer, complaintRow([recorded(CREDIT)]), [{ ...INV, status: "void" }]);
+    expect(at("unrecorded-rmd_c")).toHaveTextContent("This invoice was voided, so a credit on it can't be given. The payer can release it.");
+    expect(at("steps-rmd_c")).not.toHaveTextContent("confirms it");
+  });
+
+  // The center says whether the plan has visits: without it the list is not asked for, since each refusal writes a
+  // denied audit row (core require_provider_capability).
+  test.each(["locked", "disabled_pending_verification"])("the plan's visits are %s: the list is never asked for, and rework is not offered or recorded", async (state) => {
+    centerAnswer = () => Promise.resolve(center({ entitlements: { capabilities: { client_notes: state } } }));
+    await openCaseWith(() => Promise.resolve({ data: { items: [visit()] } }), complaintRow([accepted(REWORK)]));
+    openOffer();
+    expect(kinds()).toEqual(["apology", "credit"]);
+    expect(at("unrecorded-rmd_w")).toHaveTextContent("your visit list is not available");
+    expect(visitReads()).toBe(0);
+  });
+
+  test("the list waits for the center's answer, and is asked for once the plan has visits", async () => {
+    let answerCenter;
+    centerAnswer = () => new Promise((resolve) => { answerCenter = resolve; });
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([]));
+    expect(visitReads()).toBe(0);
+    await act(async () => { answerCenter(center({ entitlements: { capabilities: { client_notes: "granted" } } })); });
+    await waitFor(() => expect(visitReads()).toBe(1));
+    openOffer();
+    expect(kinds()).toEqual(["apology", "rework", "credit"]);
+  });
+
+  test("a center that could not be read says nothing about the plan or the horses: the server is asked", async () => {
+    centerAnswer = () => Promise.reject(new Error("Network Error"));
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([], { source: "provider_visit", invoice_id: null, visit_id: "pvis_1" }));
+    expect(visitReads()).toBe(1);
+    openOffer();
+    expect(kinds()).toEqual(["apology", "rework"]);
+  });
+
+  // core provider_visits.plan refuses a horse the provider holds no grant on now.
+  test("a horse no longer shared with the provider: rework is not offered, and the form does not send them to plan a visit", async () => {
+    centerAnswer = () => Promise.resolve(center({ shared_horses: [{ id: "h2", name: "Duke" }] }));
+    await openCaseWith(() => Promise.resolve({ data: { items: [] } }), complaintRow([accepted(REWORK)]));
+    openOffer();
+    expect(kinds()).toEqual(["apology", "credit"]);
+    expect(screen.getByTestId("dispute-offer-not-shared-dsp-1")).toHaveTextContent("this horse is not shared with you now");
+    fireEvent.click(at("record-open-rmd_w"));
+    expect(at("record-rmd_w-visits")).toHaveTextContent("This horse is not shared with you now, so a visit can't be planned for it. The payer can release the rework.");
+    expect(within(at("record-rmd_w")).queryByRole("link")).toBeNull();
+  });
+
+  test("a visit planned while the horse was still shared can still be recorded after it is not", async () => {
+    centerAnswer = () => Promise.resolve(center({ shared_horses: [] }));
+    await openCaseWith(() => Promise.resolve({ data: { items: [visit()] } }), complaintRow([accepted(REWORK)]));
+    fireEvent.click(at("record-open-rmd_w"));
+    fireEvent.change(at("record-rmd_w-visit"), { target: { value: "pvis_new" } });
+    expect(at("record-rmd_w-send")).toBeEnabled();
+  });
+
+  test("the record form says nothing about visits it has not read: while the first read is out, and after it fails", async () => {
+    let fail;
+    await openCaseWith(() => new Promise((_, reject) => { fail = reject; }), complaintRow([accepted(REWORK)]));
+    fireEvent.click(at("record-open-rmd_w"));
+    expect(at("record-rmd_w-visits").textContent).toBe("Reading your visits...");
+    await act(async () => { fail(new Error("Network Error")); });
+    expect(at("record-rmd_w-visits").textContent).toBe("Your visits could not be read. Read your visits again");
+  });
+
+  test("an older visits answer that lands after a newer one is not shown", async () => {
+    const answers = [];
+    const row = complaintRow([accepted(REWORK)]);
+    await openCaseWith(() => new Promise((resolve) => { answers.push(resolve); }), row);
+    const listed = async (next) => {   // the list is read again, with the case at another status
+      disputesAnswer = () => Promise.resolve({ data: { items: [next], kinds: ["service_complaint"] } });
+      fireEvent.click(screen.getByTestId("provider-disputes-reload"));
+      await flush();
+    };
+    await listed({ ...row, version: 6, status: "awaiting_information", information_requests: [{ question: "Which hoof?", answer: null }] });
+    await listed({ ...row, version: 7, information_requests: [{ question: "Which hoof?", answer: "Left fore" }] });
+    expect(answers).toHaveLength(2);
+    await act(async () => { answers[1]({ data: { items: [visit()] } }); });
+    await act(async () => { answers[0]({ data: { items: [visit({ id: "pvis_old" })] } }); });
+    fireEvent.click(at("record-open-rmd_w"));
+    expect(within(at("record-rmd_w-visit")).getAllByRole("option").map((o) => o.value)).toEqual(["", "pvis_new"]);
+  });
+
+  test("a credit being typed when the invoice is voided is not turned into another remedy", async () => {
+    serve({ items: [complaintRow([])] });
+    const Host = ({ rows }) => <ProviderDisputesSection disputes={useDisputes()} invoices={rows} />;   // the page passes its invoices
+    const page = (rows) => <MemoryRouter><Host rows={rows} /></MemoryRouter>;
+    const { rerender } = render(page([INV]));
+    fireEvent.click(await screen.findByTestId("provider-dispute-toggle-dsp-1"));
+    await flush();
+    openOffer();
+    fireEvent.change(offer("kind"), { target: { value: "credit" } });
+    fireEvent.change(offer("amount"), { target: { value: "10" } });
+    fireEvent.change(offer("detail"), { target: { value: "For the lost shoe" } });
+    expect(offer("send")).toBeEnabled();
+    rerender(page([{ ...INV, status: "void" }]));
+    expect(offer("kind")).toHaveValue("credit");
+    expect(offer("detail")).toHaveValue("For the lost shoe");
+    expect(offer("gone")).toHaveTextContent("Credit can't be offered now. Choose another remedy.");
+    expect(offer("send")).toBeDisabled();
+  });
+
+  test("a case that holds ten remedies offers no more, and says why", async () => {
+    const ten = Array.from({ length: 10 }, (_, index) => ({ ...APOLOGY, id: `rmd_${index}`, state: "declined" }));
+    await openCaseWith(visitsAnswer, complaintRow(ten));
+    expect(screen.getByTestId("dispute-offer-full-dsp-1")).toHaveTextContent("This case has 10 remedies, the most it can hold");
+    expect(screen.queryByTestId("dispute-offer-open-dsp-1")).toBeNull();
   });
 
   test("while an offer is undecided the provider waits for it, and may offer another", async () => {

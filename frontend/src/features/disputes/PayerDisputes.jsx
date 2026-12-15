@@ -63,7 +63,7 @@ export function PayerDisputesSection({ disputes, invoices }) {
     <section className="mt-5 pt-4 border-t border-equine-hairline" data-testid="payer-disputes">
       <h3 className="font-display text-xl text-equine-ink">Disputes</h3>
       <p className="text-[12.5px] text-equine-inkMuted mb-2">
-        Each dispute is its own case, linked to the invoice or the visit it is about. EquineSync records every step and does not decide them: the provider answers, and on an invoice dispute may propose an outcome, which the payer accepts or appeals; an appeal goes back to the same provider. On a service complaint the provider may offer remedies, and whoever raised it accepts or declines each one. No one is notified of a step: the other side sees it when they open their disputes.
+        Each dispute is its own case, linked to the invoice or the visit it is about. EquineSync records every step and does not decide them: the provider answers, and on an invoice dispute may propose an outcome, which the payer accepts or appeals; an appeal goes back to the same provider. On a service complaint the provider may offer remedies: the payer, or about a visit the horse&apos;s owner who raised it, accepts or declines each one. No one is notified of a step: the other side sees it when they open their disputes.
       </p>
       {disputes.failed && (
         <p className="text-[12.5px] text-equine-clay mb-2" data-testid="payer-disputes-failed">
@@ -77,13 +77,13 @@ export function PayerDisputesSection({ disputes, invoices }) {
           return (
             <li key={row.id} className="rounded-lg border border-equine-hairline p-3" data-testid={`payer-dispute-${row.id}`}>
               <div className="flex items-start justify-between gap-3">
-                <CaseHeadline row={row} viewpoint={viewpoint} subject={subjectOf(row, invoice)} />
+                <CaseHeadline row={row} viewpoint={viewpoint} subject={subjectOf(row, invoice)} invoiceStatus={invoice?.status} />
                 <button type="button" className="text-[12.5px] underline text-equine-inkMuted shrink-0" aria-expanded={opened === row.id}
                   onClick={() => setOpened(opened === row.id ? null : row.id)} data-testid={`payer-dispute-toggle-${row.id}`}>
                   {opened === row.id ? "Close" : "Open"}
                 </button>
               </div>
-              {opened === row.id && <DisputeCaseView row={row} viewpoint={viewpoint} disputes={disputes} />}
+              {opened === row.id && <DisputeCaseView row={row} viewpoint={viewpoint} disputes={disputes} invoiceStatus={invoice?.status} />}
             </li>
           );
         })}

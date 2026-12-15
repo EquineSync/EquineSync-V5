@@ -228,3 +228,15 @@ test("a case with none of those fields carries nothing", () => {
   expect(carries(row({ responses: undefined }), "r-1")).toBe(false);
   expect(carries(null, "r-1")).toBe(false);
 });
+
+// A step these screens or the server can't take is not named as the next one (Remedies.jsx says the same inside).
+test.each([
+  ["an accepted refund", [{ id: "r1", kind: "financial_correction", method: "refund", state: "accepted" }], "paid", "Next: the payer, to release the accepted remedy, which can't be recorded on these screens."],
+  ["an accepted credit on a voided invoice", [{ id: "r1", kind: "financial_correction", method: "credit", state: "accepted" }], "void", "Next: the payer, to release the accepted remedy, which can't be recorded on these screens."],
+  ["an accepted credit on an open invoice", [{ id: "r1", kind: "financial_correction", method: "credit", state: "accepted" }], "open", "Next: you, to do what was accepted and record it."],
+  ["an accepted credit whose invoice is not known here", [{ id: "r1", kind: "financial_correction", method: "credit", state: "accepted" }], undefined, "Next: you, to do what was accepted and record it."],
+  ["a refund and a rework, both accepted", [{ id: "r1", kind: "financial_correction", method: "refund", state: "accepted" }, { id: "r2", kind: "rework", state: "accepted" }], "paid", "Next: you, to do what was accepted and record it."],
+  ["a recorded credit on a voided invoice", [{ id: "r1", kind: "financial_correction", method: "credit", state: "awaiting_confirmation" }], "void", "Next: the payer, to release the remedy, which can't be confirmed now, or say it was not done."],
+])("who acts next on %s, as the provider reads it", (_, remedies, invoiceStatus, words) => {
+  expect(nextWords(row({ kind: "service_complaint", status: "under_review", remedies }), "provider", invoiceStatus)).toBe(words);
+});

@@ -8,14 +8,15 @@ import { dollars } from "./disputeWords";
 // visit (a service complaint raised by an owner of a horse on it, core _visit_subject).
 // `disputes` is the page's useDisputes(): hidden until GET /disputes answers (switched
 // off in production). `invoices` are the provider's own invoice rows; an invoice's
-// status decides whether the provider may reopen an accepted outcome.
+// status decides whether the provider may reopen an accepted outcome, and which remedies it can
+// still take. `visitAccess` is what the page's operating-center read says about visits (Remedies.jsx).
 
 const subjectOf = (row, invoice) => {
   if (invoice) return [invoice.horse_name || invoice.horse_id, dollars(invoice.total)].filter(Boolean).join(" · ");
   return row.source === "provider_visit" ? "Visit" : "Invoice";
 };
 
-export default function ProviderDisputesSection({ disputes, invoices = [] }) {
+export default function ProviderDisputesSection({ disputes, invoices = [], visitAccess }) {
   const [opened, setOpened] = useState(null);
   if (!disputes.available) return null;
   const cases = disputes.items.filter((row) => row.respondent_user_id === disputes.uid);
@@ -44,14 +45,14 @@ export default function ProviderDisputesSection({ disputes, invoices = [] }) {
             return (
               <li key={row.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-4" data-testid={`provider-dispute-${row.id}`}>
                 <div className="flex items-start justify-between gap-3">
-                  <CaseHeadline row={row} viewpoint="provider" subject={subjectOf(row, invoice)} />
+                  <CaseHeadline row={row} viewpoint="provider" subject={subjectOf(row, invoice)} invoiceStatus={invoice?.status} />
                   <button type="button" className="text-[12.5px] underline text-equine-inkMuted shrink-0" aria-expanded={opened === row.id}
                     onClick={() => setOpened(opened === row.id ? null : row.id)} data-testid={`provider-dispute-toggle-${row.id}`}>
                     {opened === row.id ? "Close" : "Open"}
                   </button>
                 </div>
                 {opened === row.id && (
-                  <DisputeCaseView row={row} viewpoint="provider" disputes={disputes} invoiceStatus={invoice?.status} />
+                  <DisputeCaseView row={row} viewpoint="provider" disputes={disputes} invoiceStatus={invoice?.status} visitAccess={visitAccess} />
                 )}
               </li>
             );

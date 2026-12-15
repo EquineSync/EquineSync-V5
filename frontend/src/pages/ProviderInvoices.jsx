@@ -52,6 +52,9 @@ export default function ProviderInvoices() {
   // #1618: the plan links show only once the center has said which capabilities are locked (a failed read keeps the
   // locked wording, but sends no one who may hold the plan to choose it).
   const [centerRead, setCenterRead] = useState(false);
+  // FF-46-R010: whether the plan has visits (client_notes), which a rework remedy is recorded with. Kept while the page
+  // is locked: the visit list is not asked for without it, since each refusal writes a denied audit row.
+  const [visitsState, setVisitsState] = useState(null);
   const [brandingForm, setBrandingForm] = useState({ business_name: "", tagline: "", footer: "" });
   const [logoUrl, setLogoUrl] = useState(null);
   const [logoBusy, setLogoBusy] = useState(false);
@@ -94,6 +97,7 @@ export default function ProviderInvoices() {
           setLogoUrl(b.logo_url || null);
         }).catch(() => {});
       }
+      setVisitsState(center.data?.entitlements?.capabilities?.client_notes || null);
       setRecurringState(recState);
       setCenterRead(true);
       if (recState === "granted") {
@@ -528,7 +532,10 @@ export default function ProviderInvoices() {
         </div>
       )}
       </fieldset>
-      <ProviderDisputesSection disputes={disputes} invoices={invoices} />
+      <ProviderDisputesSection disputes={disputes} invoices={invoices} visitAccess={{
+        reading: loading && !centerRead, capability: visitsState,
+        horseIds: centerRead && horses.length < 500 ? horses.map((horse) => horse.id) : null,   // the center lists at most 500
+      }} />
     </div>
     </ProviderCheckoutScope>
   );
