@@ -7,6 +7,7 @@ import QuickAddSheet from "../components/QuickAddSheet";
 import AgreementTextCard from "../components/AgreementTextCard";
 import DocuSignSendAction, { SENDABLE_MODES, sendActions, copiesNotSent } from "../components/DocuSignSendAction";
 import AcknowledgementOffer from "../components/AcknowledgementOffer";
+import AgreementAmendments from "../components/AgreementAmendments";
 import SignedCopyStatus from "../components/SignedCopyStatus";
 import SignedCopyFooting from "../components/SignedCopyFooting";
 import PaperworkReviewCard from "../components/PaperworkReviewCard";
@@ -45,6 +46,8 @@ export default function FormsSignatures() {
   const [contextsOn, setContextsOn] = useState(false);
   const [boardingTermsOn, setBoardingTermsOn] = useState(false);
   const [acknowledgementsOn, setAcknowledgementsOn] = useState(false);
+  // FF-30-R009 PR B (COMMS_FEATURES=agreement_amendments, with signature sending): a signed request can be amended.
+  const [amendmentsOn, setAmendmentsOn] = useState(false);
   const [documentSetup, setDocumentSetup] = useState({ pending: true, failure: null });
   const requestExplanationId = useId();
   const listsFailed = Boolean(documentSetup.failure);
@@ -114,6 +117,7 @@ export default function FormsSignatures() {
       setContextsOn(requestsRes.data.owner_contexts_enabled === true);
       setBoardingTermsOn(requestsRes.data.boarding_agreement_terms_enabled === true);
       setAcknowledgementsOn(requestsRes.data.acknowledgement_receipts_enabled === true);
+      setAmendmentsOn(requestsRes.data.agreement_amendments_enabled === true);
       setListVersion(mine);
       setDocumentSetup({ pending: false, failure: null });
       // Forms and document setup can finish while the optional mode read is pending.
@@ -342,6 +346,8 @@ export default function FormsSignatures() {
                     listVersion={listVersion} onUnconfirmed={loadDocumentWorkflow} listsCurrent={listsCurrent}
                     choicesSettled={!documentSetup.pending && (Boolean(documentSetup.failure) || modeRead?.version === listVersion)} />
                   <AcknowledgementOffer request={request} enabled={acknowledgementsOn} onOffered={loadDocumentWorkflow} />
+                  <AgreementAmendments request={request} enabled={amendmentsOn} onChanged={loadDocumentWorkflow}
+                    refreshKey={listVersion} />
                   {copiesNotSent(request) > 0 && (
                     <div role="status" className="mt-2 text-[12.5px] text-equine-clay">
                       {`Sent to ${request.guardian_copies.sent} guardian${request.guardian_copies.sent === 1 ? "" : "s"}. `

@@ -4,6 +4,7 @@ import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import SentAgreementText from "../components/SentAgreementText";
 import AcknowledgementPane from "../components/AcknowledgementPane";
+import AmendmentDecision from "../components/AmendmentDecision";
 import SignedCopyStatus from "../components/SignedCopyStatus";
 
 const STATUS_TONE = {
@@ -221,6 +222,8 @@ function DocumentCard({ doc, liveSigningEnabled, contexts, onChanged }) {
       {doc.sent_text_available && <SentAgreementText doc={doc} />}
       {/* FF-30-R002 PR B (acknowledgement_receipts): an acknowledgement offered to this person in the app. */}
       {doc.acknowledgement && <AcknowledgementPane doc={doc} onDecided={onChanged} />}
+      {/* FF-30-R009 PR B: a change proposed to an agreement this person signed, waiting for their decision. */}
+      <AmendmentDecision doc={doc} onDecided={onChanged} />
       <SignedCopyStatus doc={doc} />
     </Card>
   );

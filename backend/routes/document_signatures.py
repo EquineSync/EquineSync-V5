@@ -536,6 +536,16 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             # FF-30-R006 F1c: where each signed copy stands, and whether this person may open a kept one.
             from core import signed_copy_readers
             await signed_copy_readers.annotate_signer_rows(database, documents=documents, requests=request_rows, user=user)
+        from core import agreement_amendments  # call time: harnesses stub core modules
+        if agreement_amendments.enabled():
+            # FF-30-R009 PR B: a change to an agreement this person signed, waiting for their decision. Only the active
+            # barn's: the signer's amendment routes read that barn.
+            active = resolve_barn_id(user)
+            waiting = await agreement_amendments.waiting_for(
+                database, user=user, requests=[r for r in request_rows if r.get("barn_id") == active])
+            for doc in documents:
+                if doc["kind"] == "document_request" and doc["id"] in waiting:
+                    doc["amendment_waiting"] = waiting[doc["id"]]
         documents.sort(
             key=lambda row: str(row.get("updated_at") or row.get("created_at") or ""),
             reverse=True,
@@ -770,7 +780,10 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             from core import signed_copy_readers
             await signed_copy_readers.annotate_staff_rows(database, rows=listed, requests=rows)
         from core import acknowledgement_receipts
+        from core import agreement_amendments
         return {"requests": listed,
+                # FF-30-R009 PR B: on only with signature sending (agreement_amendments.enabled()).
+                "agreement_amendments_enabled": agreement_amendments.enabled(),
                 "acknowledgement_receipts_enabled": acknowledgement_receipts.enabled(),
                 "boarding_agreement_terms_enabled": boarding_agreement_terms.enabled(),
                 "owner_contexts_enabled": owner_document_contexts.enabled()}
