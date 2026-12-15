@@ -67,6 +67,9 @@ class FakeAttio:
                 return httpx.Response(404, json={})
             self.companies[record_id].update(body["data"]["values"])
             return self._company(record_id)
+        if method == "GET" and path.startswith(base) and not path.endswith("/entries"):
+            record_id = path.rsplit("/", 1)[1]
+            return self._company(record_id) if record_id in self.companies else httpx.Response(404, json={})
         if method == "GET" and path.endswith("/entries"):
             record_id = path.split("/")[-2]
             return httpx.Response(200, json={"data": [{"list_id": "uuid", "list_api_slug": "customers"}
@@ -212,7 +215,7 @@ def test_a_barn_that_is_gone_or_excluded_has_its_fields_cleared_and_stays_on_the
         attio.calls.clear()
         assert (await sync())["cleared"] == 1
         assert attio.companies == {"co-1": CLEARED} and len(attio.entries) == 1
-        assert attio.writes() == [("PUT", "/v2/objects/companies/records/co-1")]
+        assert attio.writes() == [("PUT", "/v2/objects/companies/records/co-1")] * 2      # the barn's id goes last
         attio.calls.clear()
         await sync()
         assert attio.calls == []
@@ -621,6 +624,112 @@ def test_the_new_company_is_named_before_it_is_written_to(world):
         attio.companies["co-9"][ab.BARN_ID] = []
         await db.barns.delete_one({"id": "barn-1"})
         assert (await sync())["cleared"] == 1 and attio.companies["co-9"][ab.CONTACT] == []
+    world(scenario)
+
+
+async def second_barn(db):
+    await db.barns.insert_one({**BARN, "id": "barn-2", "name": "Hill Farm", "subscription_id": "sub-2"})
+    await db.subscriptions.insert_one({**SUB, "id": "sub-2", "barn_id": "barn-2", "amount_cents": 9900})
+
+
+def holds(attio, company):
+    values = attio.companies[company]
+    return values["name"], values[ab.BARN_ID], values["equinesync_price"], values[ab.CONTACT]
+
+
+async def settle(sync):
+    """Barns are visited in no fixed order, so one that is sent again may have to wait for the next pass."""
+    for _ in range(3):
+        await sync()
+
+
+RIVERS = (["Rivers Stables"], ["barn-1"], [149.5], ["Dana@Example.com"])
+HILL = (["Hill Farm"], ["barn-2"], [99.0], ["Dana@Example.com"])
+
+
+@pytest.mark.parametrize("change", ["moved", "gone", "contact"])
+def test_an_old_company_that_is_now_another_barns_keeps_that_id_and_is_sent_again(world, change):
+    """Our company was the wrong match: a person moves barn-1's id to co-9 and puts barn-2's on co-1."""
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await sync()
+        await move_the_id(db, attio)
+        attio.companies["co-1"][ab.BARN_ID] = ["barn-2"]
+        await second_barn(db)
+        if change == "moved":
+            await settle(sync)
+            assert holds(attio, "co-9") == RIVERS
+        else:
+            attio.companies["co-9"][ab.BARN_ID] = []             # barn-1 has no company of its own now
+            await db.barns.update_one({"id": "barn-1"}, {"$set": {"population": "demo"}} if change == "gone"
+                                      else {"$set": {"contact_email": " ", "name": "Rivers Farm"}})
+            await settle(sync)
+        assert holds(attio, "co-1") == HILL and attio.companies["co-1"][ab.STATUS] == ["active"]
+        attio.calls.clear()
+        await sync()
+        assert attio.writes() == []                               # settled: the two do not overwrite each other
+    world(scenario)
+
+
+def test_an_id_that_is_no_barns_is_a_slip_and_the_company_stays_ours(world):
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await sync()
+        attio.companies["co-1"][ab.BARN_ID] = ["bran-1"]
+        await db.barns.update_one({"id": "barn-1"}, {"$set": {"name": "Rivers Stables"}})
+        await sync()
+        assert holds(attio, "co-1") == RIVERS and list(attio.companies) == ["co-1"]
+    world(scenario)
+
+
+def test_two_barns_whose_ids_were_swapped_settle_on_their_new_companies(world):
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await second_barn(db)
+        await sync()
+        attio.companies["co-1"][ab.BARN_ID], attio.companies["co-2"][ab.BARN_ID] = ["barn-2"], ["barn-1"]
+        await db.barns.update_one({"id": "barn-1"}, {"$set": {"name": "Rivers Stables"}})
+        await settle(sync)
+        assert (holds(attio, "co-1"), holds(attio, "co-2"), len(attio.companies)) == (HILL, RIVERS, 2)
+        attio.calls.clear()
+        await sync()
+        assert attio.writes() == []
+    world(scenario)
+
+
+def test_a_company_the_row_does_not_name_keeps_the_id_until_the_rest_is_empty(world):
+    """Only the id leads back to it, so a removal that did not empty the contact must not have taken the id."""
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await sync()
+        attio.companies["co-9"] = dict(attio.companies["co-1"])
+        attio.companies["co-1"][ab.BARN_ID] = []
+        await db.barns.delete_one({"id": "barn-1"})
+
+        def keeps_the_contact(method, path, body):
+            if (method, path) == ("PUT", COMPANY + "co-9"):
+                kept = attio.companies["co-9"][ab.CONTACT]
+                attio.companies["co-9"].update({**body["data"]["values"], ab.CONTACT: kept})
+                return attio._company("co-9")
+        attio.answer = keeps_the_contact
+        assert (await sync())["failed"] == 1
+        attio.answer = lambda m, p, b: None
+        assert (await sync())["cleared"] == 1
+        assert [attio.companies[c][ab.CONTACT] for c in ("co-1", "co-9")] == [[], []]
+        assert attio.companies["co-9"][ab.BARN_ID] == []
+    world(scenario)
+
+
+def test_a_company_that_cannot_be_read_is_not_emptied_and_the_send_waits(world):
+    async def scenario(db, attio, sync):
+        await seed(db)
+        await sync()
+        await move_the_id(db, attio)
+        for answer in (httpx.Response(503, json={}), httpx.Response(200, json={"data": {"values": {}}})):
+            attio.answer = lambda m, p, b: answer if (m, p) == ("GET", COMPANY + "co-1") else None
+            await due(db)
+            assert (await sync())["failed"] == 1 and attio.writes() == []
+            assert (await db[ab.ROWS].find_one({"_id": "barn-1"}))["company_id"] == "co-1"
     world(scenario)
 
 
