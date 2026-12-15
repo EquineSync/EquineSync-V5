@@ -136,17 +136,21 @@ export const cleanSpan = (span) => {
 };
 
 /* A browser's stack text begins with the error's message, and the SDK reads a later line of that message as a frame if
-   it looks like one. So a frame keeps its function's name only when its file is a built script of ours and the name
-   looks like code, and it keeps its file only when that is a whole address. A frame without a stack is given the
-   page's own address. */
-const SCRIPT = /^(?:https?|capacitor|app):\/\/[^/]*\/static\/js\/[\w.-]+$/;
-const CODE_NAME = /^(?:new |async )?[\w$.<>/]{1,120}(?: \[as [\w$]{1,60}\])?$/;
-const WHOLE_ADDRESS = /^[a-z-]+:/;
+   it looks like one. So a frame is kept only when its file is a placeholder, a web address or a built file of ours.
+   The phone shell shortens our files to /static/... on Android and app:///static/... on iOS, and any other file of
+   those two shapes may be words from a message. The function's name stays only beside a built script of ours. */
+const SCRIPT = /^(?:(?:https?|capacitor|app):\/\/[^/]*)?\/static\/js\/[\w.-]+$/;
+const CODE_NAME = /^(?:(?:new|async|get|set) )?[\w$.<>/#*]{1,120}(?: \[as [\w$]{1,60}\])?$/;
+const SHORTENED = /^app:\/\/|^(?![a-z-]+:)/;
 const PLACEHOLDER = /^(?:<anonymous>|\[native code\]|native)$/;
+const cleanFile = (file) => {
+  if (PLACEHOLDER.test(file)) return file;
+  if (SHORTENED.test(file) && !BUILT_FILE.test(file.replace(/^app:\/\//, ""))) return FILTERED;
+  return cleanUrl(file);
+};
 const cleanFrame = (frame) => {
   const kept = pick(frame, FRAME_FIELDS);
-  const file = frame?.filename;
-  if (typeof file === "string") kept.filename = PLACEHOLDER.test(file) ? file : (WHOLE_ADDRESS.test(file) && cleanUrl(file)) || FILTERED;
+  if (typeof frame?.filename === "string") kept.filename = cleanFile(frame.filename);
   if ("function" in kept && !(fits(SCRIPT, kept.filename) && fits(CODE_NAME, kept.function))) kept.function = "?";
   return kept;
 };
@@ -156,7 +160,8 @@ const cleanException = (raised) => {
   if (isObject(raised?.mechanism)) {
     kept.mechanism = pick(raised.mechanism, ["type", "handled", "synthetic", "exception_id", "parent_id", "is_exception_group"]);
   }
-  if (raised?.stacktrace) kept.stacktrace = { frames: list(raised.stacktrace.frames).map(cleanFrame) };
+  const frames = list(raised?.stacktrace?.frames).map(cleanFrame).filter((frame) => frame.filename !== FILTERED);
+  if (frames.length) kept.stacktrace = { frames };
   return kept;
 };
 
@@ -192,8 +197,8 @@ export const cleanEvent = (event) => {
   if (event.transaction) event.transaction = cleanUrl(event.transaction);
   if (event.debug_meta) {
     event.debug_meta = { images: list(event.debug_meta.images).map((image) => ({
-      ...pick(image, ["type", "debug_id"]), code_file: cleanUrl(image?.code_file),
-    })) };
+      ...pick(image, ["type", "debug_id"]), code_file: cleanFile(String(image?.code_file)),
+    })).filter((image) => image.code_file !== FILTERED) };
   }
   return event;
 };

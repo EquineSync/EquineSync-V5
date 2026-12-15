@@ -76,19 +76,36 @@ test("a frame named after the page is cleaned, and a placeholder stays", () => {
 
 const SCRIPT = "https://www.equine-sync.com/static/js/main.3f2c1a90.js";
 const frameOf = (frame) => cleanEvent({ exception: { values: [{ stacktrace: { frames: [frame] } }] } }).exception.values[0].stacktrace.frames[0];
-test.each(["save", "new Ledger", "async save", "Object.<anonymous>", "Ledger.save [as onSave]", "a/b<", "$e"])(
+test.each(["save", "new Ledger", "async save", "Object.<anonymous>", "Ledger.save [as onSave]", "a/b<", "$e", "Ledger.#save",
+  "get total", "async*save"])(
   "the function name %s in one of our scripts stays", (name) => {
     expect(frameOf({ filename: SCRIPT, function: name })).toEqual({ filename: SCRIPT, function: name });
-    expect(frameOf({ filename: "app:///static/js/main.1.js", function: name }).function).toBe(name);
+    // what the phone shell leaves of the same address, on iOS and on Android
+    for (const filename of ["app:///static/js/main.1.js", "/static/js/812.1.chunk.js"]) {
+      expect(frameOf({ filename, function: name })).toEqual({ filename, function: name });
+    }
   });
 test.each([
   [SCRIPT, "Bella Smith", SCRIPT],
   [SCRIPT, "SaveFailed: Bella", SCRIPT],
-  ["/paddock/bella", "Bella", "[Filtered]"],
-  ["lame on left fore", "Bella", "[Filtered]"],
   ["https://files.example.test/static/js/main.1.js", "Bella", "https://files.example.test"],
 ])("a frame in %s named %s keeps only %s", (filename, name, kept) => {
   expect(frameOf({ filename, function: name, lineno: 3 })).toEqual({ filename: kept, function: "?", lineno: 3 });
+});
+
+test.each(["/paddock/bella", "app:///paddock/bella", "lame on left fore", "Bella: lame", ""])(
+  "a frame whose file is %p is not one of ours and is left out", (filename) => {
+    const raised = (frames) => cleanEvent({ exception: { values: [{ type: "Error", stacktrace: { frames } }] } }).exception.values[0];
+    expect(raised([{ filename, function: "Bella" }, { filename: SCRIPT, function: "save" }]).stacktrace.frames)
+      .toEqual([{ filename: SCRIPT, function: "save" }]);
+    expect(raised([{ filename, function: "Bella" }])).toEqual({ type: "Error" });
+  });
+
+test("a source map entry keeps the file name its frame has, and is left out when the file is not ours", () => {
+  const files = [SCRIPT, "app:///static/js/main.1.js", "/static/js/main.1.js", "app:///paddock/bella", "/paddock/bella", undefined];
+  const { images } = cleanEvent({ debug_meta: { images: files.map((code_file) => ({ type: "sourcemap", debug_id: "d", code_file })) } }).debug_meta;
+  expect(images.map((image) => image.code_file)).toEqual(files.slice(0, 3));
+  expect(files.slice(0, 3).map((filename) => frameOf({ filename }).filename)).toEqual(files.slice(0, 3));
 });
 
 test("a page's own address is cleaned when it names the report", () => {

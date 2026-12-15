@@ -59,7 +59,9 @@ test("an error keeps its type, its stack and its route, and none of its words", 
   sentry.setExtra("draft", { note: MARK });
   sentry.setContext("form", { name: MARK });
   const cause = new TypeError(`${MARK} is lame`);
-  sentry.captureException(new RangeError(`Could not save ${MARK}`, { cause }), {
+  const error = new RangeError(`Could not save ${MARK}`, { cause });
+  for (const raised of [cause, error]) raised.stack = `${raised}\n    at save (${SITE}/static/js/main.3f2c1a90.js:1:2042)`;
+  sentry.captureException(error, {
     mechanism: { type: "generic", handled: false, data: { target: MARK } },
   });
   await sentry.flush();
@@ -67,14 +69,14 @@ test("an error keeps its type, its stack and its route, and none of its words", 
   expect(event.exception.values.map((raised) => raised.type).sort()).toEqual(["RangeError", "TypeError"]);
   expect(event.exception.values.every((raised) => !("value" in raised))).toBe(true);
   const frames = event.exception.values.flatMap((raised) => raised.stacktrace.frames);
-  expect(frames.length).toBeGreaterThan(0);
-  expect(frames.some((frame) => frame.lineno > 0)).toBe(true);
+  expect(frames).toHaveLength(2);
+  expect(frames.every((frame) => frame.function === "save" && frame.lineno === 1 && frame.colno === 2042)).toBe(true);
   expect(new URL(event.request.url).pathname).toBe(`/horses/${HORSE}`);
   expect(event.tags.service).toBe("equinesync-web");
   expect(everything()).not.toContain(MARK);
 });
 
-test("a line of the message that looks like a stack frame does not become one", async () => {
+test("no word leaves in a line of the message that looks like a stack frame", async () => {
   const { sentry } = start();
   const script = `${SITE}/static/js/main.3f2c1a90.js`;
   const error = new Error("x");
@@ -83,7 +85,8 @@ test("a line of the message that looks like a stack frame does not become one", 
   sentry.captureException(error);
   await sentry.flush();
   const { frames } = items("event")[0].exception.values[0].stacktrace;
-  expect(frames.find((frame) => frame.filename === script)).toMatchObject({ function: "saveNote", lineno: 1, colno: 2042 });
+  expect(frames[0]).toMatchObject({ filename: script, function: "saveNote", lineno: 1, colno: 2042 });
+  expect(frames.slice(1)).toEqual([expect.objectContaining({ filename: "https://files.example.test", function: "?" })]);
   expect(everything()).not.toMatch(new RegExp(MARK, "i"));
 });
 

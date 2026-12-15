@@ -66,6 +66,29 @@ test.each(["ios", "android"])("on %s the phone's own reporter never starts, and 
   expect(JSON.stringify(sent)).not.toContain(MARK);
 });
 
+// Capacitor gives the shell its own address, and the plugin takes it off every script's file.
+test.each([
+  ["ios", "capacitor://www.equine-sync.com", "app:///static/js/main.3f2c1a90.js"],
+  ["android", "https://www.equine-sync.com", "/static/js/main.3f2c1a90.js"],
+])("on %s a script of ours keeps its name and finds its source map, and a line of the message does not leave", async (platform, server, file) => {
+  mockPlatform = platform;
+  const debugId = "11111111-2222-4333-8444-555555555555";
+  const error = new Error("x");
+  error.stack = ["Error: Could not save", `${MARK} Smith /paddock/${MARK.toLowerCase()}`, `    at saveNote (${server}/static/js/main.3f2c1a90.js:1:2042)`].join("\n");
+  window.WEBVIEW_SERVER_URL = server;
+  // the build notes each script's id under a stack of its own
+  globalThis._sentryDebugIds = { [`Error\n    at ${server}/static/js/main.3f2c1a90.js:1:1`]: debugId };
+  try {
+    const { sentry } = await load();
+    sentry.captureException(error);
+    await sentry.flush(2000);
+  } finally { delete window.WEBVIEW_SERVER_URL; delete globalThis._sentryDebugIds; }
+  const event = sent.flatMap(([, body]) => body.split("\n")).filter((line) => line.includes('"exception"')).map((line) => JSON.parse(line))[0];
+  expect(event.exception.values[0].stacktrace.frames).toEqual([expect.objectContaining({ filename: file, function: "saveNote", lineno: 1, colno: 2042 })]);
+  expect(event.debug_meta.images).toEqual([expect.objectContaining({ code_file: file, debug_id: debugId })]);
+  expect(JSON.stringify(sent)).not.toMatch(new RegExp(MARK, "i"));
+});
+
 test("the shell turns the phone's reporter off by name, sets no transport of its own and keeps every cleaning hook", async () => {
   mockPlatform = "ios";
   const { config } = await load();
