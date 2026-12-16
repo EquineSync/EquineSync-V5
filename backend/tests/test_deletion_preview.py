@@ -16,6 +16,7 @@ from test_care_editor_recovery import run_db
 from core import account_lifecycle as al
 from core import background_jobs, barn_grants, retention, trainer_billing_authority
 from core.account_lifecycle import DELETION_PREVIEW
+from core.signup_requirements import PRIVACY_VERSION, TERMS_VERSION
 
 
 def _section(kind):
@@ -36,6 +37,16 @@ def test_the_preview_has_its_four_parts_in_order_and_the_page_can_read_it(client
                                               "tier": "individual_owner", **signup_fields("horse_owner")})
     headers = {"Authorization": f"Bearer {r.json()['token']}"}
     assert client.get("/api/account/deletion-preview", headers=headers).json() == {"sections": DELETION_PREVIEW}
+
+
+# The records the line about a barn's own records names, with the field that routes/backlog.py puts the name in.
+BARN_RECORDS = {
+    "staff_shifts": {"staff_name": "Pat Preview"},
+    "staff_task_assignments": {"assigned_to": "Pat Preview", "completed_by_name": "Pat Preview"},
+    "time_clock_entries": {"staff_name": "Pat Preview"},
+    "training_plans": {"trainer_name": "Pat Preview"},
+    "digital_forms": {"signed_by_name": "Pat Preview"},
+}
 
 
 @pytest.fixture
@@ -96,8 +107,12 @@ def deleted(client, isolated_app_database, monkeypatch):
     db.incidents.insert_one({"id": "inc_1", "barn_id": barn, "reported_by_user_id": uid, "reported_by": "Pat Preview"})
     db.audit_log.insert_one({"id": "a_1", "actor_user_id": uid, "actor_email": email, "action": "horse.updated",
                              "barn_id": barn})
-    db.backlog_audit_events.insert_one({"id": "log_1", "actor_id": uid, "actor_name": "Pat Preview", "barn_id": barn,
-                                        "action": "owner_form_signed", "collection": "digital_forms"})
+    for name, data in BARN_RECORDS.items():
+        record = {"id": f"rec_{name}", "barn_id": "barn_other", "data": dict(data)}
+        db[name].insert_one(dict(record))
+        db.backlog_audit_events.insert_one({"id": f"log_{name}", "barn_id": "barn_other", "collection": name,
+                                            "actor_id": uid, "actor_name": "Pat Preview", "before": None,
+                                            "after": record})
     # Founder 21m (core/provider_brought_in): how owners and barns brought this person in as a provider, and a record
     # naming them as the one who brought another provider in.
     db.users.update_one({"id": uid}, {"$set": {"provider_brought_in": [{"via": "ledger_share", "grant_id": "g_1",
@@ -175,6 +190,13 @@ def test_kept_is_what_deletion_leaves(deleted):
     row = db.users.find_one({"id": uid})
     assert row["birthdate"] == "2000-02-03" and row["location"] == "Synthetic Town"
     assert row["profile"]["display_name"] == "Coach Pat"
+    # The sign-up form's record of the two agreements, as core/signup_requirements.consent_record writes it.
+    assert _line("kept", "Your agreement to the Terms of Service") == (
+        "Your agreement to the Terms of Service and the Privacy Policy: which versions, the dates, and the internet "
+        "address you agreed from. It is the evidence that you agreed.")
+    agreed = row["signup_consent"]
+    assert (agreed["terms_version"], agreed["privacy_version"]) == (TERMS_VERSION, PRIVACY_VERSION)
+    assert agreed["terms_accepted_at"] and agreed["privacy_accepted_at"] and agreed["ip"]
     # "A barn's client and rider records about you, which belong to the barn."
     _line("kept", "A barn's client and rider records about you")
     assert db.owners.find_one({"id": "own_1"})["email"] == email
@@ -189,10 +211,15 @@ def test_kept_is_what_deletion_leaves(deleted):
     # "The record of who did what and when (the audit trail), which shows your email address as it was, ..."
     assert "shows your email address as it was" in _line("kept", "The record of who did what and when")
     assert db.audit_log.find_one({"id": "a_1"})["actor_email"] == email
-    # The log routes/backlog.py keeps of changes to the barn's own records.
-    assert _line("kept", "A barn's own change log") \
-        == "A barn's own change log, which shows your name beside the changes you made there."
-    assert db.backlog_audit_events.find_one({"id": "log_1"})["actor_name"] == "Pat Preview"
+    # The barn's own records, and the log routes/backlog.py keeps of changes to them.
+    assert _line("kept", "Your name on a barn's own records") == (
+        "Your name on a barn's own records, such as shifts, tasks, time clock entries, training plans and forms you "
+        "signed, and in that barn's change log: beside the changes you made there, and in its copies of those "
+        "records. These belong to the barn.")
+    for name, data in BARN_RECORDS.items():
+        assert db[name].find_one({"id": f"rec_{name}"})["data"] == data, name
+        line = db.backlog_audit_events.find_one({"id": f"log_{name}"})
+        assert (line["actor_name"], line["after"]["data"]) == ("Pat Preview", data), name
 
 
 def test_the_periods_said_are_the_periods_the_code_keeps():
@@ -210,6 +237,9 @@ def test_the_periods_said_are_the_periods_the_code_keeps():
     for collection in ("horses", "users", "owners", "riders", "student_profiles", "invoices", "payments",
                        "subscriptions", "messages", "incidents", "backlog_audit_events"):
         assert collection not in removable, collection
+    # A barn's own records have no one period to name: some are legal records, and the rest go once the barn has
+    # archived them.
+    assert set(BARN_RECORDS) <= removable
     # A deleted provider's licence checks are a legal record too (board #1708): kept seven years from the deletion,
     # which core/provider_credentials stamps as retention_from.
     checks = _line("kept", "If you are a provider, the record of each licence check")
