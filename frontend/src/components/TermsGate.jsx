@@ -1,14 +1,14 @@
 // #1587 PR 5b (IDENTITY_FEATURES=terms_hold): a person with no Terms agreement on record agrees before they continue.
 // /auth/me says the hold applies (terms_status.held); every signed-in route guard renders its page through this gate,
 // inside BirthdateGate (a date of birth can decide that the account is a child's, which is never held). The agreement
-// takes the page's place, with the person's data (download it, sign out everywhere, delete the account) and sign-out
-// beside it; /agree and /settings/your-data still open.
-// - A page that was already open when the hold was found (it began during the session) stays underneath, hidden by
-//   React's Activity (its state kept, its effects paused), so what was typed there is still there after agreeing.
-// - Agreeing here, or anywhere else (another tab, another device, the web), lifts the gate once this tab reads the
-//   account again: at once after agreeing here, on coming back to the tab otherwise. The work lib/writeQueue.js kept
-//   waiting is then sent (resumeAfterTermsHold).
-import React, { Activity, useEffect, useRef } from "react";
+// takes the page's place, as the birthdate step does, with the person's data (download it, sign out everywhere,
+// delete the account) and sign-out beside it; /agree and /settings/your-data still open.
+// - Agreeing here lifts the gate at once, whether or not reading the account again succeeds: the server has recorded it.
+// - Agreeing anywhere else (another tab, another device, the web) lifts it once this tab reads the account again, which
+//   it does when the person comes back to the tab.
+// - Whenever the account reads as not held while the hold is on, the work lib/writeQueue.js kept waiting is sent
+//   (resumeAfterTermsHold): after agreeing, and when an updated app opens on an account agreed elsewhere.
+import React, { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import AgreeTerms from "../pages/AgreeTerms";
@@ -18,21 +18,28 @@ import { resumeAfterTermsHold } from "../lib/writeQueue";
 // While the account read says the person isn't held but a request was refused by the hold (API instances that
 // disagree mid-deploy), it is read again at most this often.
 export const TERMS_REREAD_INTERVAL_MS = 30_000;
+// A read that hasn't answered by then is given up, so a later one can start.
+export const TERMS_REREAD_GIVE_UP_MS = 20_000;
 
 export default function TermsGate({ children }) {
   const { user, refreshMe } = useAuth();
   const { pathname } = useLocation();
-  const held = user?.terms_status?.held === true;
-  const reading = useRef(false);
+  const [agreedFor, setAgreedFor] = useState(null);
+  const reported = user?.terms_status?.held;                 // true, false, or absent with the hold switch off
+  const agreedHere = Boolean(user?.id) && agreedFor === user.id;
+  const held = reported === true && !agreedHere;
+  const released = reported === false || (reported === true && agreedHere);
+  const reading = useRef(null);
   const lastRead = useRef(null);
-  const shown = useRef(false);
-  const wasHeld = useRef(held);
 
   const reread = () => {
     if (reading.current || !refreshMe) return;
-    reading.current = true;
+    const mine = {};
+    reading.current = mine;
     lastRead.current = Date.now();
-    Promise.resolve(refreshMe()).catch(() => {}).finally(() => { reading.current = false; });
+    const letGo = () => { if (reading.current === mine) reading.current = null; };
+    const giveUp = setTimeout(letGo, TERMS_REREAD_GIVE_UP_MS);
+    Promise.resolve(refreshMe()).catch(() => {}).finally(() => { clearTimeout(giveUp); letGo(); });
   };
 
   // The server refused a request because of the hold, on a session that didn't know (it began before the hold, or the
@@ -56,20 +63,11 @@ export default function TermsGate({ children }) {
     return () => { window.removeEventListener("focus", back); document.removeEventListener("visibilitychange", back); };
   });
 
-  // The hold has lifted: send what it kept waiting.
+  // Not held while the hold is on: send what it kept waiting.
   useEffect(() => {
-    if (wasHeld.current && !held && user) resumeAfterTermsHold();
-    wasHeld.current = held;
-  }, [held, user]);
+    if (released) resumeAfterTermsHold();
+  }, [released, user?.id]);
 
-  const gated = held && !allowedWhileTermsHeld(pathname);
-  if (!gated) shown.current = true;
-  const gate = <div data-testid="terms-gate"><AgreeTerms held /></div>;
-  if (gated && !shown.current) return gate;       // held from the start: the page was never open
-  return (
-    <>
-      <Activity mode={gated ? "hidden" : "visible"}>{children}</Activity>
-      {gated && gate}
-    </>
-  );
+  if (!held || allowedWhileTermsHeld(pathname)) return children;
+  return <div data-testid="terms-gate"><AgreeTerms held onAgreed={() => setAgreedFor(user.id)} /></div>;
 }

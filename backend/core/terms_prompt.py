@@ -166,11 +166,11 @@ def held(user: Dict[str, Any]) -> bool:
             return False
         unreadable = [key for key in RECORD_FIELDS if user.get(key) is not None]
     except Exception:
-        _log_once("hold", user, "terms hold: agreement status for account %s can't be read; not held", user.get("id"),
-                  exc_info=True)
+        _log_once("hold-status", user, "terms hold: agreement status for account %s can't be read; not held",
+                  user.get("id"), exc_info=True)
         return False
     if unreadable:
-        _log_once("hold", user, "terms hold: %s on account %s can't be read as an agreement; not held",
+        _log_once("hold-record", user, "terms hold: %s on account %s can't be read as an agreement; not held",
                   ", ".join(unreadable), user.get("id"))
         return False
     return True

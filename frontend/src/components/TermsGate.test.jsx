@@ -246,9 +246,12 @@ test("a hold found mid-session takes the page's place, an open dialog with it, a
   await waitFor(() => expect(screen.getByTestId("the-page")).toBeInTheDocument());
 });
 
+// Later than anything the queue wrote: its own order counter only grows, and by small steps.
+let olderAppOrder = 6e15;
 const storedByAnOlderApp = (id, change) => {
-  const key = `${wq.__queueStorageKeyForTests()}older-app-${Date.now()}`;
-  store[key] = JSON.stringify({ type: "event", id, eventId: key, order: 5e15,
+  olderAppOrder += 1e9;
+  const key = `${wq.__queueStorageKeyForTests()}older-app-${olderAppOrder}`;
+  store[key] = JSON.stringify({ type: "event", id, eventId: key, order: olderAppOrder,
     change: { ...wq.load().find((x) => x.id === id), ...change } });
 };
 

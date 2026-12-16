@@ -37,7 +37,7 @@ export const AGREE_CHANGED_IN_APP =
 
 const PATH = "/agree";
 
-export default function AgreeTerms({ held = false }) {
+export default function AgreeTerms({ held = false, onAgreed }) {
   const { user, refreshMe, logout } = useAuth();
   const nativeShell = isNativeShell();
   const [terms, setTerms] = useState(false);
@@ -58,7 +58,8 @@ export default function AgreeTerms({ held = false }) {
         accept_terms: terms, accept_privacy: privacy, terms_version: TERMS_VERSION, privacy_version: PRIVACY_VERSION,
       });
       setAgreed(true);
-      await refreshMe();                               // the reminder (or the hold, and what it kept waiting) goes with it
+      if (onAgreed) onAgreed();                        // #1587 PR 5b: the gate lifts now; the server has recorded it
+      await refreshMe();                               // the reminder goes with the account read again
     } catch (e) {
       const detail = e?.response?.data?.detail;
       if (detail?.code === "legal_versions_changed" && pageAhead(serverVersionsOf(detail))) {
