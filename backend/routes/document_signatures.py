@@ -1331,6 +1331,11 @@ def build_webhook_router(*, db=None) -> APIRouter:
             if not doc:
                 return {"accepted": True, "matched": False, "quarantined": True}
 
+        # FF-30-R009: an amendment's draft voided here stays voided. Its void asked DocuSign first, so no later event
+        # moves it, whichever way the webhook gate is set (the lead on #2068, 7787249496).
+        from core.agreement_amendments import VOIDED_HERE
+        if doc.get("amends_request_id") and doc.get("voided_reason") == VOIDED_HERE:
+            return {"accepted": True, "matched": True, "status": "voided", "outcome": "voided_here"}
         dated = doc.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE and bool(doc.get("boarding_term"))
         if dated:
             account = str(payload["data"]["accountId"]).strip()
@@ -1396,6 +1401,9 @@ def build_webhook_router(*, db=None) -> APIRouter:
             "updated_at": now,
         }
         scope = {"id": doc["id"], **match_filter}
+        if doc.get("amends_request_id"):
+            # Read before a void committed here and written after it: the write doesn't apply to that draft.
+            scope["voided_reason"] = {"$ne": VOIDED_HERE}
         if dated and local_status == webhook_gate.ATTENTION:
             current = webhook_gate.current_status(doc)
             if current in webhook_gate.TERMINAL:

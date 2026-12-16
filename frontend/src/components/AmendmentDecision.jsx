@@ -77,7 +77,9 @@ export default function AmendmentDecision({ doc, onDecided }) {
     } else if (isOpen && !outcomeNumber && waitingNumber !== number) {
       reload();
     }
-  }, [waitingNumber, reload]);
+    // Run again when an outcome is set: a decision answered after the list already names a newer change gives way to
+    // it (CodeRabbit on #2068).
+  }, [waitingNumber, reload, outcome?.number]);
 
   useEffect(() => {
     // The decision's controls are gone: focus moves to what happened, unless the person moved it elsewhere meanwhile.
@@ -95,8 +97,9 @@ export default function AmendmentDecision({ doc, onDecided }) {
     if (!focusDecline || change?.approvable !== false) return;
     setFocusDecline(false);
     const active = document.activeElement;
-    // Only when focus went with the button (to the page) or stayed in this card: never from where the person moved it.
-    if (!active || active === document.body || root.current?.contains(active)) decline.current?.focus();
+    // Only when focus went with the removed Approve (to the page): never from where the person moved it, in this card
+    // or elsewhere (CodeRabbit on #2068).
+    if (!active || active === document.body) decline.current?.focus();
   }, [focusDecline, change]);
   if (!doc?.amendment_waiting && !outcome) return null;
 

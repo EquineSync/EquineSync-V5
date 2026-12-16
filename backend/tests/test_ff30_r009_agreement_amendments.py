@@ -1898,24 +1898,33 @@ def test_a_committed_void_whose_final_read_fails_is_answered_from_the_record_it_
 
 
 def test_two_voids_at_once_make_one_docusign_call_and_one_audit(amend, monkeypatch):
-    import time
+    # The two overlap through the claim, not through timing (CodeRabbit on #2068, 4942951927): the first void's
+    # DocuSign call is held until the second has answered.
+    import threading
 
     from core import docusign_envelopes as envelopes
 
     async def scenario(db, as_):
         await _approved_draft(as_, db, **ATTENTION)
         asked = []
+        started, release = threading.Event(), threading.Event()
 
-        def slow_void(env, envelope_id, *, reason, timeout=15):
+        def held_void(env, envelope_id, *, reason, timeout=15):
             asked.append(envelope_id)
-            time.sleep(0.4)
+            started.set()
+            release.wait(10)
             return "voided"
-        monkeypatch.setattr(envelopes, "void_envelope", slow_void)
+        monkeypatch.setattr(envelopes, "void_envelope", held_void)
         first, second = await as_("mgr"), await as_("mgr")
-        answers = await asyncio.gather(first.post(VOID), second.post(VOID))
-        assert sorted(a.status_code for a in answers) == [200, 409], [a.text for a in answers]
-        refused = next(a for a in answers if a.status_code == 409)
-        assert "already being voided" in refused.text
+        first_call = asyncio.ensure_future(first.post(VOID))
+        assert await asyncio.to_thread(started.wait, 10)   # the first void holds the claim now
+        try:
+            second_answer = await second.post(VOID)
+        finally:
+            release.set()
+        answers = [await first_call, second_answer]
+        assert [a.status_code for a in answers] == [200, 409], [a.text for a in answers]
+        assert "already being voided" in second_answer.text
         assert asked == ["env-x"] and await _voided_audit(db) == ["voided"]
     amend(scenario)
 
@@ -2339,4 +2348,232 @@ def test_a_change_withdrawn_before_its_notice_is_written_is_never_told(amend, mo
         assert await db.notifications.count_documents({}) == 0
         record = await db["agreement_amendments"].find_one({"subject_id": "req-1"}, {"_id": 0})
         assert [v["status"] for v in record["versions"]] == ["accepted", "withdrawn"]
+    amend(scenario)
+
+
+# --- The C3 follow-up: the lead's notes on #2068 (7787249496) and CodeRabbit's findings there ---------------------------
+
+INTENT = "amendment_void_intent"
+CLAIM = "amendment_void_claim"
+
+
+def _fail_the_void_write_once(monkeypatch):
+    """The local write that commits a void fails once, after DocuSign has voided the envelope."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import AutoReconnect
+    real = AsyncIOMotorCollection.update_one
+    failed = []
+
+    def update_one(self, filter, update, *args, **kwargs):
+        if not failed and ((update or {}).get("$set") or {}).get("voided_reason") == "amendment_draft_voided":
+            failed.append(True)
+
+            async def lost():
+                raise AutoReconnect("the void's local write was lost")
+            return lost()
+        return real(self, filter, update, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", update_one)
+    return failed
+
+
+def test_a_void_whose_local_write_failed_reaches_docusign_again_after_a_late_viewed(amend, monkeypatch):
+    # The lead's first case: DocuSign voided the envelope, the local write failed, and a late "viewed" then cleared
+    # provider_attention. The void's intent, kept on the draft apart from the flag, lets the retry ask DocuSign again.
+    from pymongo.errors import AutoReconnect
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+        asked = []
+
+        def void(env, envelope_id, *, reason, timeout=15):
+            asked.append(envelope_id)
+            return "voided" if len(asked) == 1 else "not_voidable"
+        monkeypatch.setattr(envelopes, "void_envelope", void)
+        monkeypatch.setattr(envelopes, "envelope_status", lambda env, envelope_id, *, timeout=15: "voided")
+        failed = _fail_the_void_write_once(monkeypatch)
+        with pytest.raises(AutoReconnect):
+            await (await as_("mgr")).post(VOID)
+        assert failed == [True]
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "provider_attention" and draft[INTENT]["envelope"] == "env-x"
+        assert CLAIM not in draft                                                     # the claim was let go
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "viewed", "local_status": "viewed",
+                                                                "provider_attention": False}})
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == 200, r.text
+        assert asked == ["env-x", "env-x"]
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "voided" and INTENT not in draft and CLAIM not in draft
+        assert draft["amendment_void_outcome"] == "already_voided"
+        assert [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"]
+        assert await _voided_audit(db) == ["already_voided"]
+    amend(scenario)
+
+
+def test_a_void_whose_outcome_is_unknown_reaches_docusign_again(amend, monkeypatch):
+    # The lead's second case: a timeout says nothing of the envelope, so the intent stays and the retry asks again,
+    # even once a webhook has cleared the flag.
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, status="sent", local_status="sent", provider_attention=True)
+        asked = []
+
+        def void(env, envelope_id, *, reason, timeout=15):
+            asked.append(envelope_id)
+            if len(asked) == 1:
+                raise RuntimeError("DocuSign timed out")
+            return "voided"
+        monkeypatch.setattr(envelopes, "void_envelope", void)
+        first = await (await as_("mgr")).post(VOID)
+        assert first.status_code == 502 and "couldn't be reached" in first.text, first.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft[INTENT]["envelope"] == "env-x" and CLAIM not in draft
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"provider_attention": False}})
+        again = await (await as_("mgr")).post(VOID)
+        assert again.status_code == 200, again.text
+        assert asked == ["env-x", "env-x"]
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "voided" and INTENT not in draft and draft["amendment_void_outcome"] == "voided"
+        assert await _voided_audit(db) == ["voided"]
+    amend(scenario)
+
+
+@pytest.mark.parametrize("answer", ["sign-in-refused", "signed-there"])
+def test_a_void_docusign_clearly_didnt_make_leaves_no_intent_and_an_ordinary_sent_draft_is_refused(
+        amend, monkeypatch, answer):
+    # The lead's third case: DocuSign clearly didn't void (the sign-in was refused, or the envelope is signed there), so
+    # the intent is cleared, and once the flag clears the draft is an ordinary sent one, refused without DocuSign.
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+        asked = []
+
+        def void(env, envelope_id, *, reason, timeout=15):
+            asked.append(envelope_id)
+            if answer == "sign-in-refused":
+                raise envelopes.DocuSignSignInFailed("invalid_grant")
+            return "not_voidable"
+        monkeypatch.setattr(envelopes, "void_envelope", void)
+        monkeypatch.setattr(envelopes, "envelope_status", lambda env, envelope_id, *, timeout=15: "completed")
+        first = await (await as_("mgr")).post(VOID)
+        assert first.status_code == (502 if answer == "sign-in-refused" else 409), first.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert INTENT not in draft and CLAIM not in draft and draft["local_status"] == "provider_attention"
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "sent", "local_status": "sent",
+                                                                "provider_attention": False}})
+        again = await (await as_("mgr")).post(VOID)
+        assert again.status_code == 409 and "ends through its envelope" in again.text, again.text
+        assert asked == ["env-x"]
+    amend(scenario)
+
+
+def test_an_envelope_sent_from_another_docusign_account_is_never_lapsed_as_missing(amend, monkeypatch):
+    # CodeRabbit (4942951909, and its Major in review 6367495178): a 404 from the account in use says nothing of an
+    # envelope sent from another one. Refused before DocuSign is asked, and nothing changes.
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION, **{"docusign_send.sent.account_id": "acct-before"})
+        asked = []
+        monkeypatch.setattr(envelopes, "void_envelope",
+                            lambda env, envelope_id, *, reason, timeout=15: asked.append(envelope_id) or "voided")
+        before = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == 409 and "another DocuSign account" in r.text, r.text
+        assert asked == [] and await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}) == before
+        assert await _voided_audit(db) == []
+        # The account in use is the one it was sent from: voided as before.
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"docusign_send.sent.account_id": "acct"}})
+        assert (await (await as_("mgr")).post(VOID)).status_code == 200 and asked == ["env-x"]
+    amend(scenario)
+
+
+def test_a_void_never_claims_a_draft_already_final_here(amend, monkeypatch):
+    # CodeRabbit (4942951851): a void that read the draft before another void committed doesn't claim the voided row,
+    # so DocuSign isn't asked twice and no second audit is written.
+    from fastapi import HTTPException
+    from core import agreement_amendments as amendments
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+        asked = []
+        monkeypatch.setattr(envelopes, "void_envelope",
+                            lambda env, envelope_id, *, reason, timeout=15: asked.append(envelope_id) or "voided")
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "voided", "local_status": "voided"}})
+        request = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        record = await amendments.record_for(db, request)
+        scope = {"id": new_id, "barn_id": BARN, "amends_request_id": "req-1"}
+        with pytest.raises(HTTPException) as refused:
+            await amendments._void_sent_draft(db, request, record, scope, "env-x", {"$set": {}}, {"id": "mgr"},
+                                              amendments._now())
+        assert refused.value.status_code == 409 and asked == []
+        assert CLAIM not in await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+    amend(scenario)
+
+
+def test_a_void_whose_claim_was_taken_over_neither_commits_nor_answers_as_its_own(amend, monkeypatch):
+    # CodeRabbit (4942951887 and review 6367495178): a void stalled past VOID_CLAIM_SECONDS loses its claim to
+    # another. The claim carries an id: the stalled one can't commit, answer success or let the other's claim go.
+    from core import agreement_amendments as amendments
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+
+        async def taken_over(envelope_id):
+            await db[REQUESTS].update_one({"id": new_id}, {"$set": {CLAIM: {"id": "the-other-void", "at": amendments._now(),
+                                                                            "by_user_id": "mgr"}}})
+            return "voided"
+        monkeypatch.setattr(amendments, "_void_at_docusign", taken_over)
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == 409 and "already being voided" in r.text, r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "provider_attention" and draft[CLAIM]["id"] == "the-other-void"
+        assert await _voided_audit(db) == []
+    amend(scenario)
+
+
+def test_an_unsent_drafts_void_records_its_outcome_on_the_draft(amend):
+    # CodeRabbit (review 6367495178): the outcome the audit gives is on the draft too, written with the void itself.
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == 200, r.text
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["amendment_void_outcome"] == "not_sent"
+    amend(scenario)
+
+
+@pytest.mark.parametrize("gate", ["off", "on"])
+def test_an_event_never_moves_an_amendment_draft_voided_here(amend, monkeypatch, gate):
+    # The lead's rule for the older webhook write (CodeRabbit, review 6367495178): an event never moves an amendment
+    # draft already voided here, whichever way the webhook gate is set.
+    import json
+    from core import docusign_envelopes as envelopes
+    from core.document_signing import docusign_hmac_signature
+    for key, value in {"DOCUSIGN_WEBHOOKS_ENABLED": "true", "DOCUSIGN_WEBHOOK_SECRET": "hook-secret",
+                       "DOCUSIGN_CONNECT_CONFIGURATION_ID": "cfg-1", "DOCUSIGN_ACCOUNT_ID": "acct"}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("COMMS_FEATURES", ON + (",signature_webhook_gate" if gate == "on" else ""))
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+        monkeypatch.setattr(envelopes, "void_envelope", lambda env, envelope_id, *, reason, timeout=15: "voided")
+        assert (await (await as_("mgr")).post(VOID)).status_code == 200
+        from routes.document_signatures import build_router
+        app = FastAPI()
+        app.include_router(build_router(get_current_user=lambda: {}, db=db), prefix="/api")
+        payload = {"event": "envelope-sent", "configurationId": "cfg-1", "generatedDateTime": "2027-01-02T10:00:00Z",
+                   "data": {"accountId": "acct", "envelopeId": "env-x",
+                            "envelopeSummary": {"status": "sent", "statusChangedDateTime": "2027-01-02T10:00:00Z"}}}
+        body = json.dumps(payload).encode()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as hook:
+            r = await hook.post("/api/document-signatures/docusign/webhook", content=body, headers={
+                "Content-Type": "application/json", "X-DocuSign-Signature-1": docusign_hmac_signature(body, "hook-secret")})
+        assert r.status_code == 200, r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "voided" and draft["status"] == "voided"
     amend(scenario)

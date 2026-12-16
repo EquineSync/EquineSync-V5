@@ -306,3 +306,84 @@ test("Refresh after a failed first load still brings the linked card into view",
     window.history.pushState({}, "", "/");
   }
 });
+
+// --- The C3 follow-up: the lead's note on #2068 (7787249496) and CodeRabbit's findings there ---------------------------
+
+test("after a decision on a linked card, it never says no change is waiting beside the outcome", async () => {
+  // The lead's note: the list read after deciding no longer marks the card, but the decision made there is what it says.
+  let decided = false;
+  api.get.mockImplementation(async url => {
+    if (url === "/owner-portal/documents") {
+      return { data: { documents: [doc("waiting", decided ? {} : { amendment_waiting: { number: 2 } }), doc("plain")],
+        live_signing_enabled: false } };
+    }
+    if (url === "/owner-portal/documents/waiting/amendment") return { data: PROPOSAL };
+    throw new Error(`unexpected ${url}`);
+  });
+  api.post.mockImplementation(async () => { decided = true; return { data: { accepted: true } }; });
+  window.history.pushState({}, "", "/owner-documents?document=waiting");
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    await act(async () => {
+      fireEvent.click(within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" }));
+    });
+    await act(async () => { fireEvent.click(within(card("waiting")).getByRole("button", { name: "Approve the change" })); });
+    expect(within(card("waiting")).getByText(/You approved this change/)).toBeInTheDocument();
+    expect(within(card("waiting")).queryByText(/No change is waiting/)).not.toBeInTheDocument();
+  } finally {
+    window.history.pushState({}, "", "/");
+  }
+});
+
+test("a notice's link whose read fails keeps its target, and says nothing until a read lands", async () => {
+  // CodeRabbit (4942951964): the failed read could have been the one that brought a new change.
+  let fail = false;
+  let waiting = false;
+  api.get.mockImplementation(async url => {
+    if (url === "/owner-portal/documents") {
+      if (fail) throw { response: { status: 503, data: { detail: "Try again." } } };
+      return { data: { documents: [doc("plain", waiting ? { amendment_waiting: { number: 2 } } : {})], live_signing_enabled: false } };
+    }
+    if (url === "/owner-portal/documents/plain/amendment") return { data: PROPOSAL };
+    throw new Error(`unexpected ${url}`);
+  });
+  let go;
+  function Grab() { go = useNavigate(); return null; }
+  await act(async () => {
+    render(<MemoryRouter initialEntries={["/owner-documents"]}><Grab /><OwnerDocuments /></MemoryRouter>);
+  });
+  fail = true;
+  await act(async () => { go("/owner-documents?document=plain"); });
+  expect(within(card("plain")).queryByText(/No change is waiting/)).not.toBeInTheDocument();
+  fail = false;
+  waiting = true;
+  const refresh = screen.getByRole("button", { name: /Refresh/ });
+  act(() => { refresh.focus(); });
+  await act(async () => { fireEvent.click(refresh); });
+  expect(within(card("plain")).getByRole("button", { name: "Review the proposed change: Agreement plain" })).toHaveFocus();
+});
+
+test.each([
+  ["home", true],
+  ["away", false],
+])("a linked card in the %s barn says no change is waiting only where the list checked (%s)", async (id, says) => {
+  // CodeRabbit (review 6367495178): only the active barn's changes are marked, so a card from another barn isn't
+  // said to have none.
+  api.get.mockImplementation(async url => {
+    if (url === "/owner-portal/documents") {
+      return { data: { contexts: true, withheld_barns: 0, live_signing_enabled: false,
+        barns: [{ barn_id: "b-home", name: "Home barn", active: true }, { barn_id: "b-other", name: "Other barn", active: false }],
+        documents: [doc("home", { barn_id: "b-home" }), doc("away", { barn_id: "b-other" })] } };
+    }
+    throw new Error(`unexpected ${url}`);
+  });
+  window.history.pushState({}, "", `/owner-documents?document=${id}`);
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    const line = within(card(id)).queryByText(/No change is waiting/);
+    if (says) expect(line).toBeInTheDocument();
+    else expect(line).not.toBeInTheDocument();
+  } finally {
+    window.history.pushState({}, "", "/");
+  }
+});
