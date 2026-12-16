@@ -26,6 +26,7 @@ switch is on at boot.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -38,6 +39,7 @@ from pymongo.errors import PyMongoError
 from core import contact_blocks, contact_gates
 from core import participant_inbox as inbox
 
+logger = logging.getLogger(__name__)
 PRIVATE = inbox.PRIVATE_HEADERS
 NOT_ALLOWED = {"code": "CONTACT_BLOCK_NOT_ALLOWED",
                "message": "Barn owners and managers, and trainers who have an agreement with you or are assigned to "
@@ -114,22 +116,32 @@ async def _view(db, barn_id: str, user_id: str, row: Dict[str, Any]) -> Dict[str
 async def mark_thread(db, user: Dict[str, Any], context: Dict[str, Any], conversation: Dict[str, Any]) -> None:
     """The thread view's Block (``GET /messages/conversation``). With the switch on and an adult's account it offers
     Block (``capabilities.block``), and marks each message whose author this reader has blocked in this barn
-    (``author.blocked``). That is the reader's own record, so it tells them nothing new; whether an author can be blocked
-    isn't worked out here, and POST answers that in its own words. With the switch off nothing is read or changed."""
-    if not contact_blocks.enabled() or not await adult_here(db, user):
+    (``author.blocked``). That is the reader's own record, so it tells them nothing new; whether an author can be
+    blocked isn't worked out here, and POST answers that in its own words. With the switch off nothing is read or
+    changed."""
+    if not contact_blocks.enabled():
+        return
+    received = [m for m in conversation["messages"] if not m["author"]["is_self"]]
+    try:
+        if not await adult_here(db, user):
+            return
+        authors: Dict[str, Any] = {}
+        blocked: set = set()
+        if received:
+            barn = context["barn_id"]
+            rows = await db.messages.find({"id": {"$in": [m["id"] for m in received]}, "barn_id": barn},
+                                          {"_id": 0, "id": 1, "from_user_id": 1}).to_list(len(received) + 1)
+            authors = {row["id"]: row.get("from_user_id") for row in rows}
+            named = sorted({author for author in authors.values() if isinstance(author, str) and author})
+            blocked = {row["blocked_user_id"] for row in await db[contact_blocks.BLOCKS].find(
+                {"barn_id": barn, "blocker_user_id": user["id"], "blocked_user_id": {"$in": named}},
+                {"_id": 0, "blocked_user_id": 1}).to_list(len(named) + 1)}
+    except PyMongoError as exc:
+        # The block state is extra on a thread: unread, the thread still reads, with no Block and no mark, so an
+        # unknown state never shows as "not blocked" (CodeRabbit on #2075). Every send checks blocks itself.
+        logger.warning("contact blocks unreadable for a thread view: %s", type(exc).__name__)
         return
     conversation["capabilities"]["block"] = True
-    received = [m for m in conversation["messages"] if not m["author"]["is_self"]]
-    if not received:
-        return
-    barn = context["barn_id"]
-    rows = await db.messages.find({"id": {"$in": [m["id"] for m in received]}, "barn_id": barn},
-                                  {"_id": 0, "id": 1, "from_user_id": 1}).to_list(len(received) + 1)
-    authors = {row["id"]: row.get("from_user_id") for row in rows}
-    named = sorted({author for author in authors.values() if isinstance(author, str) and author})
-    blocked = {row["blocked_user_id"] for row in await db[contact_blocks.BLOCKS].find(
-        {"barn_id": barn, "blocker_user_id": user["id"], "blocked_user_id": {"$in": named}},
-        {"_id": 0, "blocked_user_id": 1}).to_list(len(named) + 1)}
     for message in received:
         if authors.get(message["id"]) in blocked:
             message["author"]["blocked"] = True

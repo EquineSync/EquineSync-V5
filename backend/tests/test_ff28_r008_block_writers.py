@@ -1129,6 +1129,31 @@ def test_a_block_in_another_barn_marks_nothing_here(client, isolated_app_databas
     assert _marks(_thread(client, headers)) == [None]
 
 
+def test_a_thread_whose_blocks_cannot_be_read_still_reads_without_block(client, isolated_app_database, switched_on,
+                                                                         monkeypatch):
+    """CodeRabbit on #2075: the block state is extra on a thread. If it can't be read, the thread still reads, with no
+    Block and no mark, so an unknown state never shows as "not blocked". Sends check blocks themselves."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import OperationFailure
+    db, headers = _inbox(isolated_app_database)
+    db.contact_blocks.insert_one({"id": "cb_1", "barn_id": INBOX_BARN, "blocker_user_id": "owner",
+                                  "blocked_user_id": "trainer", "created_at": "2026-12-07T00:00:00+00:00"})
+    real = AsyncIOMotorCollection.find
+
+    def find(self, *args, **kwargs):
+        if self.name == contact_blocks.BLOCKS:
+            raise OperationFailure("the block store is unavailable")
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "find", find)
+    try:
+        thread = _thread(client, headers)
+    except OperationFailure:      # the test client raises what the route let through
+        thread = None
+    assert thread is not None, "the thread didn't read"
+    assert thread["messages"][0]["id"] == "incoming-owner"
+    assert "block" not in thread["capabilities"] and _marks(thread) == [None]
+
+
 def test_someone_elses_block_marks_nothing_for_you(client, isolated_app_database, switched_on):
     db, headers = _inbox(isolated_app_database)
     db.contact_blocks.insert_one({"id": "cb_peer", "barn_id": INBOX_BARN, "blocker_user_id": "peer",

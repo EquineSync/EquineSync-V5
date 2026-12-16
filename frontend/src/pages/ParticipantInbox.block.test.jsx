@@ -116,6 +116,39 @@ test("a block that isn't confirmed says so in the server's words, reads the thre
   expect(api.get.mock.calls.filter(([url]) => url === "/messages/conversation")).toHaveLength(2);
 });
 
+test("a block whose answer never arrives says it isn't confirmed and reads the thread again", async () => {
+  // CodeRabbit on #2075: with no answer the block may have been made, so it isn't said to have failed.
+  mount();
+  await userEvent.click(await screen.findByRole("button", { name: OPEN }));
+  api.post.mockRejectedValue(new Error("Network Error"));
+  await userEvent.click(screen.getByRole("button", { name: CONFIRM }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("We couldn't confirm that change. Check your blocked list before trying again.");
+  expect(alert).not.toHaveTextContent("couldn't be blocked");
+  expect(api.get.mock.calls.filter(([url]) => url === "/messages/conversation")).toHaveLength(2);
+});
+
+test("a block made while the thread can't be read again is said once it reads", async () => {
+  // CodeRabbit on #2075: a failed reread doesn't lose what the block did; Retry shows it, and focus moves to it.
+  mount();
+  await userEvent.click(await screen.findByRole("button", { name: OPEN }));
+  let reads = 0;
+  const plain = api.get.getMockImplementation();
+  api.get.mockImplementation(url => {
+    if (url === "/messages/conversation" && reads++ === 0) return Promise.reject({ response: { status: 500 } });
+    return plain(url);
+  });
+  thread = clone(routes.conversation_blocked);
+  api.post.mockResolvedValue({ data: clone(routes.blocked) });
+  await userEvent.click(screen.getByRole("button", { name: CONFIRM }));
+  const retry = await screen.findByRole("button", { name: "Retry conversation" });
+  expect(screen.queryByText(`You blocked ${name}.`)).not.toBeInTheDocument();
+  await userEvent.click(retry);
+  const notice = await screen.findByText(`You blocked ${name}.`);
+  expect(notice).toHaveFocus();
+  expect(within(notice).getByRole("link", { name: "See who you've blocked" })).toBeInTheDocument();
+});
+
 test("a block answered 404 says blocking isn't available here", async () => {
   mount();
   await userEvent.click(await screen.findByRole("button", { name: OPEN }));

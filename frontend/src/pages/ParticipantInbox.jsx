@@ -199,6 +199,7 @@ function DiscardStuckReply({ copies, onScreen, saved, request, onDiscarded, onRe
 // when the thread says so (capabilities.block: the switch is on and this is an adult's account). The server decides who
 // can be blocked (POST /contact-blocks), and its words say why not.
 const BLOCK_FAILED = "This person couldn't be blocked. Try again.";
+const BLOCK_UNCONFIRMED = "We couldn't confirm that change. Check your blocked list before trying again.";
 const blockWords = e => {
   const status = e?.response?.status, detail = e?.response?.data?.detail;
   if (detail && typeof detail === "object" && typeof detail.message === "string") return detail.message;
@@ -220,8 +221,10 @@ function BlockAuthor({ message, root, request, onBlocked, onUnconfirmed }) {
       await api.post("/contact-blocks", { conversation_id: root, message_id: message.id }, request);
       onBlocked(name);   // the thread is read again, and says so
     } catch (e) {
-      // Not confirmed: the block may have been made, so the thread is read again to show which.
-      if (e?.response?.status === 503) onUnconfirmed(blockWords(e));
+      // Not confirmed (503), no answer at all, or a server failure: the block may have been made, so the thread is
+      // read again to show which (CodeRabbit on #2075). A refusal (4xx) changed nothing and says why.
+      const status = e?.response?.status;
+      if (!status || status >= 500) onUnconfirmed(status === 503 ? blockWords(e) : BLOCK_UNCONFIRMED);
       else setError(blockWords(e));
     } finally {
       sending.current = false; setBusy(false);
@@ -298,7 +301,7 @@ function Conversation({ root, barn, request, listView, onOpened }) {
       if (generation !== requestEpoch.current) return;
       if ([403, 404].includes(e?.response?.status)) { sealRecovery(); setBinding(null); }
       keepAckNotice.current = false;
-      keepBlockNotice.current = false; focusBlockNotice.current = false;
+      // What a block did stays until a read shows it: Retry brings it, with focus (CodeRabbit on #2075).
       setView({ phase: "error", data: null, error: inboxError(e) });
     }
   }, [root, request, barn]);
