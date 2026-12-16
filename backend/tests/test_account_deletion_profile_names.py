@@ -131,7 +131,7 @@ def test_the_accounts_own_link_to_a_student_profile_counts():
     ("Charlie", True),        # a horse's name too, but the horse can leave
     ("花子", True),
     ("P", False),             # an initial is never withheld
-])
+], ids=["no name", "a horse's name too", "a script without spaces", "an initial"])
 def test_what_counts_as_a_name(typed, stays):
     async def check(db):
         user = {**LEE, "role": "rider", "full_name": "Grant"}
@@ -154,7 +154,8 @@ def test_what_counts_as_a_name(typed, stays):
     ("Wang Ming 王明", "王明", "王先生", True),
     ("山田花", "花", "花ちゃん", False),
     ("山田花子", "山田花子", "花子", False),
-])
+], ids=["given name of two characters", "the same, held without a space", "given name of one character",
+        "held in two scripts", "a short name held whole", "the same name"])
 def test_a_short_name_stays_if_the_barns_record_would_not_withhold_it_before_an_honorific(held, typed, said, stays):
     """花子 also withholds 花ちゃん, which the barn's longer 山田花子 does not."""
     async def check(db):
