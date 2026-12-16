@@ -187,6 +187,10 @@ GUARDIAN_CASES = {
     "a child of somebody else has it": (
         {"riders": [_rider(), _rider("r-2", "s-2", full_name="Flip Moss")],
          "student_profiles": [_student(), _student("s-2")], "guardian_links": [_link()]}, True),
+    "no record has it, and only one of two linked children might be a minor": (
+        {"riders": [_rider(birthdate=ADULT), _rider("r-2", "s-2", full_name="Bea Grant")],
+         "student_profiles": [_student(birthdate=ADULT), _student("s-2")],
+         "guardian_links": [_link(), _link("s-2")]}, True),
     "the record of a grown-up child has it, and another child might be a minor": (   # it may mean either of them
         {"riders": [_rider(full_name="Flip Grant", birthdate=ADULT), _rider("r-2", "s-2", full_name="Bea Grant")],
          "student_profiles": [_student(birthdate=ADULT), _student("s-2")],
@@ -231,10 +235,10 @@ async def _kept(db):
     return {**mine, "email": None, "emergency_contact_name": None, "emergency_contact_phone": None}
 
 
-async def _link_another_record(db, full_name):
+async def _link_another_record(db, full_name, sid="s-1"):
     """The barn unlinks the rider record it had and links one with ``full_name`` in its place."""
-    await db.riders.update_many({"student_profile_id": "s-1"}, {"$set": {"student_profile_id": None}})
-    await db.riders.insert_one(_rider(f"r-{full_name}", full_name=full_name))
+    await db.riders.update_many({"student_profile_id": sid}, {"$set": {"student_profile_id": None}})
+    await db.riders.insert_one(_rider(f"r-{full_name}", sid, full_name=full_name))
 
 
 async def _grown_up(db):
@@ -271,6 +275,29 @@ def test_the_hourly_pass_clears_each_name_once_it_is_no_longer_needed():
         await _grown_up(db)
         assert await _pass(db) == (1, 1, 0)
         assert await _rows(db, RIDERS) == [{**kept, "preferred_name": None, "full_name": None}]
+        assert await _pass(db) == (0, 0, 0)
+    run_db(check)
+
+
+@pytest.mark.parametrize("change", ["the younger one is an adult on every record", "the younger one's records have it"])
+def test_a_childs_name_kept_for_one_of_two_children_goes_once_that_child_no_longer_needs_it(change):
+    async def check(db):
+        await _seed(db, MOTHER, riders=[_rider(birthdate=ADULT), _rider("r-2", "s-2", full_name="Bea Grant")],
+                    student_profiles=[_student(linked_user_id=None, birthdate=ADULT), _student("s-2", linked_user_id=None)],
+                    guardian_links=[_link(), _link("s-2")], **{GUARDIANS: [_profile(GUARDIANS, MOTHER)]})
+        await _delete_and_compare(db, MOTHER)
+        kept, = await _rows(db, GUARDIANS)
+        assert kept["minor_display_name"] == "Flip"
+        assert await _pass(db) == (0, 0, 0)
+        assert await _rows(db, GUARDIANS) == [kept]
+        if change == "the younger one is an adult on every record":
+            await _grown_up(db)
+        else:
+            await _link_another_record(db, "Flip Moss", "s-2")
+        before = await _sent(db)
+        assert await _pass(db) == (1, 1, 0)
+        assert await _sent(db) == before
+        assert await _rows(db, GUARDIANS) == [{**kept, "minor_display_name": None}]
         assert await _pass(db) == (0, 0, 0)
     run_db(check)
 

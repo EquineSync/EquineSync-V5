@@ -164,8 +164,9 @@ def test_the_page_says_what_is_cleared_and_what_stays():
     assert _line("kept", "A name on a rider profile") == (
         "A name on a rider profile, if a barn has that rider, doesn't have them down as an adult, and doesn't have "
         "that name in its own records. This covers your own rider profile and a child's name you entered as a "
-        "guardian. It is kept only so that name stays out of what is sent to AI. A child's name can also stay "
-        "because of another child you were linked to at that barn, as the profile doesn't say which child it means.")
+        "guardian. It is kept only so that name stays out of what is sent to AI. If you were linked to "
+        "more than one child at that barn, a child's name can stay because of any one of them, as your profile "
+        "doesn't say which child it means.")
 
 
 # ---- holds, failures and the hourly pass -----------------------------------------------------------------------------

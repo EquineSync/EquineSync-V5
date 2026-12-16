@@ -1266,8 +1266,9 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "The rest of the profile you filled in for your role, such as goals and notes.",
         "A name on a rider profile, if a barn has that rider, doesn't have them down as an adult, and doesn't have "
         "that name in its own records. This covers your own rider profile and a child's name you entered as a "
-        "guardian. It is kept only so that name stays out of what is sent to AI. A child's name can also stay "
-        "because of another child you were linked to at that barn, as the profile doesn't say which child it means.",
+        "guardian. It is kept only so that name stays out of what is sent to AI. If you were linked to "
+        "more than one child at that barn, a child's name can stay because of any one of them, as your profile "
+        "doesn't say which child it means.",
         "A barn's client and rider records about you, which belong to the barn.",
         "Bills, payments and your plan's history: they are financial records.",
         "Messages you sent and reports you filed, and notices already delivered to other people: they stay with the "
