@@ -119,7 +119,7 @@ export default function GroupMessaging() {
       <Card hover={false} className="mb-6 border-equine-lilac/30 bg-equine-lilac/5">
         <div className="flex items-start gap-3">
           <Bell className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
-          <div className="flex-1 text-[13px] text-equine-inkMuted leading-relaxed">
+          <div className="flex-1 text-sm text-equine-inkMuted leading-relaxed">
             <div>
               Push notification payload previews are app-token shaped. Current records track channel intent and local status without sending external push notifications.
               <span className="block mt-1">A message marked sent is logged locally and held until a live delivery provider is active; nothing leaves EquineSync. Custom audiences follow the minor rules: a recipient under 13 is replaced by their guardians, a recipient of 13 to 17 has their guardians copied.</span>
@@ -130,7 +130,7 @@ export default function GroupMessaging() {
             type="button"
             onClick={previewPush}
             disabled={previewingPush}
-            className="btn-secondary text-[12px] py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
+            className="btn-secondary text-sm py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
             data-testid="push-preview-export"
           >
             <Download className="w-3.5 h-3.5" /> {previewingPush ? "Preparing" : "Preview push"}
@@ -144,7 +144,7 @@ export default function GroupMessaging() {
             <div>
               <div className="label-eyebrow-muted mb-1">Latest push preview</div>
               <div className="font-display text-2xl text-equine-ink">{pushManifest.filename}</div>
-              <div className="text-[12.5px] text-equine-inkMuted">
+              <div className="text-sm text-equine-inkMuted">
                 {pushManifest.payload_count} payload(s) prepared for review
               </div>
             </div>
@@ -166,20 +166,20 @@ export default function GroupMessaging() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading group messages…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading group messages…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Group messaging unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <MessageSquare strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No group messages</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Draft the first announcement for staff, owners, or trainers.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Draft the first announcement for staff, owners, or trainers.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="group-messaging-empty-add">
             <Plus className="w-4 h-4" /> Create first message
           </button>
@@ -194,25 +194,25 @@ export default function GroupMessaging() {
                 <div className="flex items-start justify-between gap-3 mb-3">
                   <div className="min-w-0">
                     <div className="font-display text-2xl text-equine-ink truncate">{data.subject}</div>
-                    <div className="text-[12.5px] text-equine-inkMuted">
+                    <div className="text-sm text-equine-inkMuted">
                       {(data.audience || "custom").replace(/_/g, " ")} · {(data.channel || "in_app").replace(/_/g, " ")} · {fmtDate(record.created_at)}
                     </div>
                   </div>
                   <StatusPill tone={STATUS_TONE[status]}>{DISPLAY_LABELS[status]}</StatusPill>
                 </div>
-                <div className="text-[13.5px] text-equine-ink leading-relaxed whitespace-pre-wrap">{data.body}</div>
+                <div className="text-[15px] text-equine-ink leading-relaxed whitespace-pre-wrap">{data.body}</div>
                 <div className="hairline mt-4 pt-3 flex flex-wrap items-center gap-2">
                   {status !== "sent" ? (
-                    <button type="button" onClick={() => setStatus(record, status === "draft" ? "queued" : "sent")} className="btn-secondary text-[12px] py-2 px-4 inline-flex items-center gap-1">
+                    <button type="button" onClick={() => setStatus(record, status === "draft" ? "queued" : "sent")} className="btn-secondary text-sm py-2 px-4 inline-flex items-center gap-1">
                       <Send className="w-3.5 h-3.5" /> {status === "draft" ? "Queue" : "Log locally and hold"}
                     </button>
-                  ) : <span className="text-[12px] text-equine-inkMuted">Local communication log, held (not delivered)</span>}
+                  ) : <span className="text-sm text-equine-inkMuted">Local communication log, held (not delivered)</span>}
                   {data.minor_recipient_policy && (
-                    <span className="text-[12px] text-equine-inkMuted" data-testid="group-message-minor-policy">
+                    <span className="text-sm text-equine-inkMuted" data-testid="group-message-minor-policy">
                       Minor rules applied: {data.minor_recipient_policy.held_from_user_ids?.length || 0} held, {data.minor_recipient_policy.guardian_copies_added?.length || 0} guardian copies
                     </span>
                   )}
-                  <button type="button" onClick={() => archiveRecord(record)} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">
+                  <button type="button" onClick={() => archiveRecord(record)} className="ml-auto text-sm text-equine-clay hover:text-equine-ink">
                     Archive
                   </button>
                 </div>

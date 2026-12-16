@@ -10,7 +10,7 @@ import { KeyRound } from "lucide-react";
 import { toast } from "sonner";
 import { Card, StatusPill } from "./Primitives";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
 const TONE = { active: "success", pending: "warning", declined: "neutral", revoked: "neutral" };
 const STATUS = { active: "Active", pending: "Waiting for an answer", declined: "Declined", revoked: "Ended" };
 
@@ -18,7 +18,7 @@ function GrantRow({ grant, me, canEnd, onAct }) {
   const mine = grant.grantee_user_id === me;
   return (
     <div className="py-2.5 hairline flex items-center justify-between gap-3 flex-wrap" data-testid={`barn-grant-${grant.id}`}>
-      <div className="text-[13.5px] text-equine-inkMuted">
+      <div className="text-[15px] text-equine-inkMuted">
         {grant.kind === "lesson_cover"
           ? <>{grant.grantee_name} may cover {grant.grantor_name}'s lessons</>
           : grant.kind === "invoice_draft_preparation" ? <>{grant.grantee_name} may prepare invoice drafts only (named by {grant.grantor_name}); no Send or financial authority</>
@@ -28,12 +28,12 @@ function GrantRow({ grant, me, canEnd, onAct }) {
         <StatusPill tone={TONE[grant.status] || "neutral"}>{STATUS[grant.status] || grant.status}</StatusPill>
         {grant.status === "pending" && mine && (
           <>
-            <button type="button" onClick={() => onAct(grant, "accept")} className="btn-primary !py-1.5 !px-3 text-[12.5px]" data-testid={`barn-grant-accept-${grant.id}`}>Accept</button>
-            <button type="button" onClick={() => onAct(grant, "decline")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`barn-grant-decline-${grant.id}`}>Decline</button>
+            <button type="button" onClick={() => onAct(grant, "accept")} className="btn-primary !py-1.5 !px-3 text-sm" data-testid={`barn-grant-accept-${grant.id}`}>Accept</button>
+            <button type="button" onClick={() => onAct(grant, "decline")} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`barn-grant-decline-${grant.id}`}>Decline</button>
           </>
         )}
         {["active", "pending"].includes(grant.status) && canEnd(grant) && !(grant.status === "pending" && mine) && (
-          <button type="button" onClick={() => onAct(grant, "revoke")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`barn-grant-revoke-${grant.id}`}>End</button>
+          <button type="button" onClick={() => onAct(grant, "revoke")} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`barn-grant-revoke-${grant.id}`}>End</button>
         )}
       </div>
     </div>
@@ -69,7 +69,7 @@ export default function BarnGrantsCard({ user, className = "" }) {
 
       <div className="mt-4" data-testid="barn-grants-invoice">
         <div className="text-equine-ivory text-[15px]">Invoice authority</div>
-        <p className="text-equine-inkMuted text-[13px] mt-1 max-w-xl">
+        <p className="text-equine-inkMuted text-sm mt-1 max-w-xl">
           A trainer can always void, refund and credit the invoices they raised themselves. For the facility's own invoices, the owner and manager can, and anyone else on staff only while named here.
           {!data.can_grant_invoice_authority && (data.my_invoice_authority ? " You are named for the facility's invoices now." : " You are not named for the facility's invoices.")}
         </p>
@@ -88,7 +88,7 @@ export default function BarnGrantsCard({ user, className = "" }) {
 
       <div className="mt-6" data-testid="barn-grants-draft">
         <div className="text-equine-ivory text-[15px]">Invoice draft preparation</div>
-        <p className="text-equine-inkMuted text-[13px] mt-1">A named staff member may prepare their own invoice drafts. This does not permit Send, refunds, credits, payments or payout management.</p>
+        <p className="text-equine-inkMuted text-sm mt-1">A named staff member may prepare their own invoice drafts. This does not permit Send, refunds, credits, payments or payout management.</p>
         {data.can_grant_invoice_draft_preparation && <div className="mt-3 flex gap-2 flex-wrap items-end">
           <label className="block flex-1 min-w-[220px]"><div className="label-eyebrow mb-1.5">Staff member preparing drafts</div>
             <select disabled={editor.busy || editor.pending || editor.locked} value={draftStaff} onChange={(e) => setDraftStaff(e.target.value)} className={input} data-testid="barn-grants-draft-staff">
@@ -102,7 +102,7 @@ export default function BarnGrantsCard({ user, className = "" }) {
 
       <div className="mt-6" data-testid="barn-grants-cover">
         <div className="text-equine-ivory text-[15px]">Lesson cover</div>
-        <p className="text-equine-inkMuted text-[13px] mt-1 max-w-xl">
+        <p className="text-equine-inkMuted text-sm mt-1 max-w-xl">
           A trainer works on their own lessons. To let another trainer cover them, the trainer offers it and the other trainer accepts. Either can end it at any time.
         </p>
         {data.can_offer_lesson_cover && (
@@ -116,7 +116,7 @@ export default function BarnGrantsCard({ user, className = "" }) {
           </div>
         )}
         {data.lesson_cover.map((g) => <GrantRow key={g.id} grant={g} me={me} canEnd={canEndCover} onAct={act} />)}
-        {!data.lesson_cover.length && <div className="text-[12.5px] text-equine-inkMuted mt-2">No cover arrangements yet.</div>}
+        {!data.lesson_cover.length && <div className="text-sm text-equine-inkMuted mt-2">No cover arrangements yet.</div>}
       </div>
     </Card>
   );

@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { fmtDate } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13.5px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[15px]";
 // A site can briefly serve a newer frontend with the previous API. Its stale
 // shape includes the former owner's instructions; discard those before display or editing.
 export const effectiveAuthorization = a => {
@@ -60,11 +60,11 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   if (!data && unloaded) return (
     <Card className={className} data-testid="emergency-authorization-unloaded">
       <div className="label-eyebrow mb-1">Emergency vet</div>
-      <p role="alert" className="text-[13.5px] text-equine-clay">
+      <p role="alert" className="text-[15px] text-equine-clay">
         Your emergency authorization could not be loaded, so it may still be on file. Check your connection and try again.
       </p>
       <button type="button" disabled={retrying} onClick={async () => { setRetrying(true); try { await load(); } finally { setRetrying(false); } }}
-        className="btn-secondary text-[12px] !py-2 !px-3 mt-3 min-h-[44px] disabled:opacity-50">{retrying ? "Trying again…" : "Try again"}</button>
+        className="btn-secondary text-sm !py-2 !px-3 mt-3 min-h-[44px] disabled:opacity-50">{retrying ? "Trying again…" : "Try again"}</button>
     </Card>
   );
   if (!data) return null;
@@ -88,23 +88,23 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
       </div>
       {!settled && <CareEditorStatus editor={editor} />}
       {!editing ? (
-        <div className="mt-3 text-[13.5px]">
+        <div className="mt-3 text-[15px]">
           <div className="text-equine-ivory" data-testid="emergency-authorization-summary">{authorizationSummary(data)}</div>
           {data.preferred_vet && <div className="text-equine-inkMuted mt-1">Preferred vet: {data.preferred_vet}{data.preferred_vet_phone ? ` · ${data.preferred_vet_phone}` : ""}</div>}
           {data.notes && <div className="text-equine-inkMuted mt-1">{data.notes}</div>}
-          {data.updated_at && <div className="text-[12px] text-equine-inkMuted mt-1" data-testid="emergency-authorization-set-by">{data.state ? setByLine(data) : `Set ${fmtDate(data.updated_at)} by ${data.updated_by_name}`}</div>}
+          {data.updated_at && <div className="text-sm text-equine-inkMuted mt-1" data-testid="emergency-authorization-set-by">{data.state ? setByLine(data) : `Set ${fmtDate(data.updated_at)} by ${data.updated_by_name}`}</div>}
           {data.state === "lapsed" && data.owner_changed_at && (
-            <p className="text-[12.5px] text-equine-clay mt-2" data-testid="emergency-authorization-stale">
+            <p className="text-sm text-equine-clay mt-2" data-testid="emergency-authorization-stale">
               Ownership changed on {fmtDate(data.owner_changed_at)}.
             </p>
           )}
-          {data.can_edit && <button type="button" onClick={begin} data-testid="emergency-authorization-edit" className="btn-secondary text-[12px] !py-2 !px-3 mt-3">{data.set ? "Update" : "Set authorization"}</button>}
+          {data.can_edit && <button type="button" onClick={begin} data-testid="emergency-authorization-edit" className="btn-secondary text-sm !py-2 !px-3 mt-3">{data.set ? "Update" : "Set authorization"}</button>}
         </div>
       ) : (
         <form onSubmit={save} className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="emergency-authorization-form">
-          <label className="flex items-center gap-2 text-[13.5px] text-equine-ivory md:col-span-2"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={!!form.authorized} onChange={(e) => setForm({ ...form, authorized: e.target.checked })} data-testid="emergency-authorization-authorized" /> The barn may authorize emergency treatment before reaching me</label>
+          <label className="flex items-center gap-2 text-[15px] text-equine-ivory md:col-span-2"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={!!form.authorized} onChange={(e) => setForm({ ...form, authorized: e.target.checked })} data-testid="emergency-authorization-authorized" /> The barn may authorize emergency treatment before reaching me</label>
           <label className="block"><div className="label-eyebrow mb-1.5">Up to (USD)</div><input disabled={editor.busy || editor.pending || editor.locked} type="text" inputMode="decimal" value={form.max_amount} onChange={(e) => setForm({ ...form, max_amount: e.target.value })} data-testid="emergency-authorization-amount" className={input} /></label>
-          <label className="flex items-end gap-2 text-[12.5px] text-equine-inkMuted pb-3"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={!!form.call_owner_first} onChange={(e) => setForm({ ...form, call_owner_first: e.target.checked })} data-testid="emergency-authorization-call-first" /> Try to reach me first</label>
+          <label className="flex items-end gap-2 text-sm text-equine-inkMuted pb-3"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={!!form.call_owner_first} onChange={(e) => setForm({ ...form, call_owner_first: e.target.checked })} data-testid="emergency-authorization-call-first" /> Try to reach me first</label>
           <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Conditions</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.conditions} onChange={(e) => setForm({ ...form, conditions: e.target.value })} placeholder="e.g. colic or laceration; no surgery without me" data-testid="emergency-authorization-conditions" className={input} /></label>
           <label className="block"><div className="label-eyebrow mb-1.5">Preferred vet</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.preferred_vet} onChange={(e) => setForm({ ...form, preferred_vet: e.target.value })} className={input} /></label>
           <label className="block"><div className="label-eyebrow mb-1.5">Vet phone</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.preferred_vet_phone} onChange={(e) => setForm({ ...form, preferred_vet_phone: e.target.value })} className={input} /></label>

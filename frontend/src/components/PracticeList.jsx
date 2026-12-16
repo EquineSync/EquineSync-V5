@@ -23,7 +23,7 @@ const refusal = (error, fallback) => {
 function Report({ report, media }) {
   return <li className="mt-2 border-l-2 border-equine-hairline pl-3" data-testid={`practice-report-${report.id}`}>
     <p className="text-sm">Practised {dayText(report.practiced_on)}{report.note ? `: ${report.note}` : ""}</p>
-    <p className="text-[12px] text-equine-inkMuted">{report.label}</p>
+    <p className="text-sm text-equine-inkMuted">{report.label}</p>
     <PracticeReportItemNote report={report} />
     {media && <PrivatePracticeFile reportId={report.id} family />}
     {report.response && <p className="text-sm mt-1">Trainer's reply: {report.response.text}</p>}
@@ -153,7 +153,7 @@ export default function PracticeList({ riderId, zone }) {
       {result.items.length === 0 ? <p>No practice items are on the list right now.</p> : <ul className="space-y-3">
         {result.items.map((item) => <li key={item.id} className="border border-equine-hairline rounded-xl p-4" data-testid={`practice-item-${item.id}`}>
           <p className="font-medium">{item.text}</p>
-          {item.ai_note && <p className="text-[12px] text-equine-inkMuted" data-testid={`practice-ai-note-${item.id}`}>{item.ai_note}</p>}
+          {item.ai_note && <p className="text-sm text-equine-inkMuted" data-testid={`practice-ai-note-${item.id}`}>{item.ai_note}</p>}
           <button type="button" className="underline text-sm mt-1" aria-expanded={logging === item.id} disabled={saving}
             onClick={() => { setLogging((now) => (now === item.id ? null : item.id)); setMessage(""); }}>
             {logging === item.id ? "Cancel" : "Log practice"}

@@ -135,44 +135,44 @@ export default function SentAgreementText({ doc }) {
   return (
     <div className="mt-4" data-testid={`sent-text-${doc.id}`}>
       <button type="button" onClick={toggle} aria-controls={regionId} aria-expanded={open}
-        className="btn-secondary text-[12px] py-2 px-4 min-h-11 inline-flex items-center gap-2">
+        className="btn-secondary text-sm py-2 px-4 min-h-11 inline-flex items-center gap-2">
         <FileText className="w-4 h-4" aria-hidden="true" />
         {open ? "Hide the agreement you were sent" : "Read the agreement you were sent"}
       </button>
       <div id={regionId} role="region" hidden={!open}
         aria-label={`The agreement you were sent: ${doc.display_name || "Agreement"}`}
         className="mt-3 rounded-lg border border-equine-hairline bg-white/70 p-3 space-y-3">
-        {loading && <div className="text-[13px] text-equine-inkMuted">Loading the agreement…</div>}
-        {error && <div role="alert" className="text-[12.5px] text-equine-clay">{error}</div>}
+        {loading && <div className="text-sm text-equine-inkMuted">Loading the agreement…</div>}
+        {error && <div role="alert" className="text-sm text-equine-clay">{error}</div>}
         {copy && (
           <>
-            <h3 ref={heading} tabIndex={-1} className="font-medium text-equine-ink text-[14px] focus:outline-none">
+            <h3 ref={heading} tabIndex={-1} className="font-medium text-equine-ink text-[15px] focus:outline-none">
               Version {copy.version}, as sent to you{copy.sent_at ? ` on ${fmtDate(copy.sent_at)}` : ""}
             </h3>
             {/* FF-30-R013 PR A (signer_copy_version_notice): in words, whether a newer version has been issued since this copy. */}
             {"newer_version_since_sent" in copy && (
-              <p role="status" className="text-[12.5px] text-equine-ink">
+              <p role="status" className="text-sm text-equine-ink">
                 {rechecking ? "Checking whether this is the current version…" : versionNotice(copy, doc.status)}
               </p>
             )}
             {copy.test_mode && (
-              <div className="text-[12.5px] text-equine-inkMuted">
+              <div className="text-sm text-equine-inkMuted">
                 Test mode: this copy's email went to the test inbox, not to you.
               </div>
             )}
             <div tabIndex={0} aria-label="Agreement text"
-              className="whitespace-pre-wrap break-words max-h-96 overflow-y-auto rounded-md border border-equine-hairline bg-white p-3 text-[13.5px] leading-relaxed text-equine-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
+              className="whitespace-pre-wrap break-words max-h-96 overflow-y-auto rounded-md border border-equine-hairline bg-white p-3 text-[15px] leading-relaxed text-equine-ink focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
               {copy.text}
             </div>
-            <div className="text-[12px] text-equine-inkMuted">
+            <div className="text-sm text-equine-inkMuted">
               This is the text your copy was made from, checked against the fingerprint it was sent with. A
               downloaded copy has the same fingerprint.
             </div>
-            <div className="text-[12px] text-equine-inkMuted break-all">
+            <div className="text-sm text-equine-inkMuted break-all">
               Fingerprint (SHA-256): <span className="font-mono">{copy.sha256}</span>
             </div>
             <button type="button" onClick={download}
-              className="btn-secondary text-[12px] py-2 px-4 min-h-11 inline-flex items-center gap-2">
+              className="btn-secondary text-sm py-2 px-4 min-h-11 inline-flex items-center gap-2">
               <Download className="w-4 h-4" aria-hidden="true" /> Download a copy (.txt)
             </button>
           </>

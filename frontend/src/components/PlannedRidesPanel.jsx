@@ -106,7 +106,7 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
     const label = fmtWhen(ride.start_time);
     const canChange = mine(ride) || manages;
     return (
-      <li key={ride.id} className="rounded border border-equine-hairline p-2 text-[13px]" data-testid={`planned-ride-${ride.id}`}>
+      <li key={ride.id} className="rounded border border-equine-hairline p-2 text-sm" data-testid={`planned-ride-${ride.id}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span>{fmtWhen(ride.start_time)} · {ride.duration_min} min{ride.note ? ` · ${ride.note}` : ""}</span>
           <span className="flex items-center gap-2">
@@ -117,7 +117,7 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
           </span>
         </div>
         {canChange && ride.status === "planned" && (
-          <div className="mt-1 flex gap-3 text-[12px]">
+          <div className="mt-1 flex gap-3 text-sm">
             {!started && <button type="button" className="underline" disabled={busy} data-testid={`planned-ride-cancel-${ride.id}`}
               aria-label={`Cancel the ride on ${label}`}
               onClick={() => (startsAt(ride) <= Date.now()
@@ -145,7 +145,7 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
         const next = ex.upcoming_next_7_days || {};
         const ahead = (next.planned_rides || 0) + (next.lessons || 0);
         return (
-          <p key={ex.lease_id || i} className="text-[12px] mb-2" data-testid="planned-rides-exercise">
+          <p key={ex.lease_id || i} className="text-sm mb-2" data-testid="planned-rides-exercise">
             {exercise.length > 1 ? `Lease ${i + 1}: ` : ""}Exercise minimum: worked {done.total || 0} of {ex.minimum_per_week} times
             in the last 7 days ({count(done.planned_rides || 0, "ride", "rides")}, {count(done.lessons || 0, "lesson", "lessons")},
             {" "}{count(done.training || 0, "training session", "training sessions")})
@@ -154,35 +154,35 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
           </p>
         );
       })}
-      {canPlan && <form onSubmit={book} className="flex flex-wrap items-end gap-2 mb-3 text-[13px]" data-testid="planned-ride-form">
+      {canPlan && <form onSubmit={book} className="flex flex-wrap items-end gap-2 mb-3 text-sm" data-testid="planned-ride-form">
         <label className="flex flex-col">
-          <span className="text-[12px]">When</span>
+          <span className="text-sm">When</span>
           <input type="datetime-local" value={when} disabled={busy} onChange={(e) => { setWhen(e.target.value); freshAttempt(); }}
             className="border rounded px-2 py-1" data-testid="planned-ride-when" />
         </label>
         <label className="flex flex-col">
-          <span className="text-[12px]">Minutes</span>
+          <span className="text-sm">Minutes</span>
           <input type="number" min={15} max={480} value={minutes} disabled={busy} onChange={(e) => { setMinutes(e.target.value); freshAttempt(); }}
             className="border rounded px-2 py-1 w-24" data-testid="planned-ride-minutes" />
         </label>
         <label className="flex flex-col flex-1 min-w-[160px]">
-          <span className="text-[12px]">Note (optional)</span>
+          <span className="text-sm">Note (optional)</span>
           <input value={note} maxLength={500} disabled={busy} onChange={(e) => { setNote(e.target.value); freshAttempt(); }}
             className="border rounded px-2 py-1" data-testid="planned-ride-note" />
         </label>
         <button type="submit" disabled={busy} className="underline" data-testid="planned-ride-submit">Plan a ride</button>
       </form>}
-      {loadError && <p role="alert" className="text-[12px]">Planned rides could not be loaded. <button type="button" className="underline" onClick={load}>Try again</button></p>}
-      {!loadError && rides.length === 0 && <p className="text-[12px]">No rides planned yet.</p>}
+      {loadError && <p role="alert" className="text-sm">Planned rides could not be loaded. <button type="button" className="underline" onClick={load}>Try again</button></p>}
+      {!loadError && rides.length === 0 && <p className="text-sm">No rides planned yet.</p>}
       {awaiting.length > 0 && (
         <div className="mb-2">
-          <div className="text-[12px]">Waiting for whether it was ridden</div>
+          <div className="text-sm">Waiting for whether it was ridden</div>
           <ul className="space-y-2" data-testid="planned-rides-awaiting">{awaiting.map(row)}</ul>
         </div>
       )}
       {upcoming.length > 0 && <ul className="space-y-2" data-testid="planned-rides-upcoming">{upcoming.map(row)}</ul>}
       {past.length > 0 && (
-        <details className="mt-3 text-[12px]">
+        <details className="mt-3 text-sm">
           <summary>Earlier and cancelled rides ({past.length})</summary>
           <ul className="space-y-2 mt-2" data-testid="planned-rides-past">{past.map(row)}</ul>
         </details>

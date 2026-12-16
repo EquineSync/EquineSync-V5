@@ -220,7 +220,7 @@ function SidebarView({ navigation, onNavigate }) {
                 aria-controls={panelId}
                 onClick={() => toggle(sec.label)}
                 data-testid={`${panelId}-header`}
-                className={`nav-section-header w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl tap-44 text-left text-[12.5px] font-medium tracking-[0.12em] uppercase text-brand-frost focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-lilac ${open ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"}`}
+                className={`nav-section-header w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl tap-44 text-left text-sm font-medium tracking-[0.06em] uppercase text-brand-frost focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-lilac ${open ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"}`}
               >
                 <span>{sec.label}{current && <span className="sr-only"> (current section)</span>}</span>
                 <ChevronDown aria-hidden="true" strokeWidth={1.75} className={`w-4 h-4 shrink-0 motion-safe:transition-transform ${open ? "rotate-180" : ""}`} />
@@ -255,11 +255,11 @@ function SidebarView({ navigation, onNavigate }) {
                   }
                 >
                       <Icon strokeWidth={1.5} className={`w-[18px] h-[18px] text-equine-navy ${isActive ? "" : "opacity-80 group-hover:opacity-100"}`} />
-                      <span className="text-[13.5px] tracking-wide flex-1">{item.label}</span>
+                      <span className="text-[15px] tracking-wide flex-1">{item.label}</span>
                       {item.reviewBadge && pendingCount > 0 && (
                         <span
                           data-testid="review-queue-badge"
-                          className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-equine-lavender text-equine-navy text-[10.5px] font-semibold flex items-center justify-center"
+                          className="min-w-[20px] h-[20px] px-1.5 rounded-full bg-equine-lavender text-equine-navy text-[12px] font-semibold flex items-center justify-center"
                         >
                           {pendingCount > 9 ? "9+" : pendingCount}
                         </span>

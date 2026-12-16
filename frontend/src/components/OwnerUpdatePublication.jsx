@@ -71,17 +71,17 @@ export async function checkLostAnswer(api, updateId, requestContext, verb) {
 
 export function PublicationConfirm({ shown, verb, busy, onConfirm, onCancel, testid }) {
   return (
-    <div className="mt-3 rounded-lg border border-equine-hairline p-3 text-[13px]" data-testid={testid}>
+    <div className="mt-3 rounded-lg border border-equine-hairline p-3 text-sm" data-testid={testid}>
       <div className="label-eyebrow mb-1">{internalNote(shown) ? "Internal note" : noneNow(shown) ? "No one can read this now" : noReaders(shown) ? "No owner reads this yet" : "The owner will read"}</div>
       <p className="text-equine-ink whitespace-pre-line" data-testid={`${testid}-copy`}>{shown.body}</p>
       <p className="text-equine-inkMuted mt-1" data-testid={`${testid}-audience`}>{audienceLine(shown)}</p>
       <div className="flex gap-2 mt-2">
         <button type="button" onClick={onConfirm} disabled={busy} data-testid={`${testid}-confirm`}
-          className="btn-primary !py-1.5 !px-3 text-[12.5px] disabled:opacity-40">
+          className="btn-primary !py-1.5 !px-3 text-sm disabled:opacity-40">
           {verb === "approve" ? "Approve and publish exactly this" : "Publish exactly this"}
         </button>
         <button type="button" onClick={onCancel} disabled={busy} data-testid={`${testid}-cancel`}
-          className="text-[12.5px] text-equine-inkMuted disabled:opacity-40">Cancel</button>
+          className="text-sm text-equine-inkMuted disabled:opacity-40">Cancel</button>
       </div>
     </div>
   );

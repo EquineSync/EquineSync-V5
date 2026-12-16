@@ -37,10 +37,10 @@ export default function MessageOutcomes({ messageId, requestContext, testId }) {
   const counts = view?.counts;
   return (
     <div className="mt-2" data-testid={testId}>
-      <button type="button" className="text-[12px] underline" aria-expanded={open} aria-controls={panelId} onClick={toggle}
+      <button type="button" className="text-sm underline" aria-expanded={open} aria-controls={panelId} onClick={toggle}
         data-testid={`${testId}-toggle`}>Recipients</button>
       {open && (
-        <div id={panelId} className="mt-2 rounded-lg border border-equine-silver/15 p-3 text-[12.5px] space-y-2" role="region" aria-label="Recipients">
+        <div id={panelId} className="mt-2 rounded-lg border border-equine-silver/15 p-3 text-sm space-y-2" role="region" aria-label="Recipients">
           {state.status === "loading" && <p>Checking each recipient…</p>}
           {state.status === "unavailable" && <p role="status">Recipient details are not available here.</p>}
           {state.status === "ready" && !view.recorded && (

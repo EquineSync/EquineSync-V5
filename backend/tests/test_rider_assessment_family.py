@@ -604,17 +604,18 @@ def test_a_notice_that_cannot_be_written_never_undoes_the_signature_and_a_replay
     from core import training_events as te
     real_new = te._new
     monkeypatch.setattr(te, "_new", lambda prefix: "ras_blocked" if prefix == "ras" else real_new(prefix))
-    # A planted row holds the notice's id under a unique index, so the notice's write fails.
-    family.notifications.create_index("id", unique=True, name="test_block_notice")
+    # A planted row holds the notice's id under the collection's own unique index (notifications.NOTIFICATION_ID_INDEX,
+    # built at startup; built here too in case this database was emptied), so the notice's write fails.
+    from notifications import NOTIFICATION_ID_INDEX
+    family.notifications.create_index("id", unique=True, name=NOTIFICATION_ID_INDEX)
     family.notifications.insert_one({"_id": "planted", "id": "rider-assessment-signed-ras_blocked-guardian_ra"})
     try:
         row = ok(record(client, "fam-f-1", rider="r_minor", user="manager_ra"))
         assert row["id"] == "ras_blocked" and family.rider_assessments.count_documents({"id": "ras_blocked"}) == 1
         assert family.audit_log.count_documents({"action": "rider_assessment.guardian_notice_failed", "resource_id": "ras_blocked"}) == 1
         assert _notices(family) == []
-    finally:  # a test database keeps its indexes between tests
+    finally:  # the unique index stays: the app builds and keeps it
         family.notifications.delete_many({})
-        family.notifications.drop_index("test_block_notice")
     ok(record(client, "fam-f-1", rider="r_minor", user="manager_ra"))  # the client retries
     assert [n["event_id"] for n in _notices(family)] == ["ras_blocked"]
 

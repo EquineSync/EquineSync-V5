@@ -62,14 +62,14 @@ function VisitPrep({ messagingGranted, horses }) {
   return (
     <Card hover={false} className="mb-10" data-testid="provider-visit-prep">
       <h2 className="font-display text-2xl text-equine-ink">Before the visit</h2>
-      <p className="text-[12.5px] text-equine-inkMuted mt-1">
+      <p className="text-sm text-equine-inkMuted mt-1">
         Reusable lists of what you would like ready when you visit. Applied to a shared horse and a day, a list shows on
         the horse for its owner, an active leasee (who only reads it), its trainer and barn staff with health access: each
         task is recorded by the person you assign it to, and your questions are answered by the horse's owner or trainer
         or the barn's admin and managers, never by a minor. Nobody is notified, and it never changes the barn's care tasks.
       </p>
       {stale ? (
-        <p role="status" className="text-[12.5px] text-equine-inkMuted mt-2" data-testid="provider-visit-prep-stale">
+        <p role="status" className="text-sm text-equine-inkMuted mt-2" data-testid="provider-visit-prep-stale">
           This may be out of date: it could not be read again.
         </p>
       ) : null}
@@ -78,14 +78,14 @@ function VisitPrep({ messagingGranted, horses }) {
         recipients={recipients} onApplied={(row) => setLists((now) => [row, ...now])} onLost={load} />
       <h3 className="text-equine-ink text-[15px] mt-6">Applied</h3>
       {lists.length === 0 ? (
-        <p className="text-[13px] text-equine-inkMuted mt-1" data-testid="provider-visit-prep-none">No visit prep applied yet.</p>
+        <p className="text-sm text-equine-inkMuted mt-1" data-testid="provider-visit-prep-none">No visit prep applied yet.</p>
       ) : (
         <ul className="mt-2 grid gap-3">
           {lists.map((list) => (
             <li key={list.id} className="rounded-lg border border-equine-hairline p-3" data-testid={`provider-visit-prep-list-${list.id}`}>
               <div className="text-equine-ink">{list.horse_name || "A horse"} · for {fmtDate(list.day)}</div>
-              <div className="text-[12.5px] text-equine-inkMuted">{list.template_name}</div>
-              <ul className="mt-1 text-[12.5px] text-equine-inkMuted grid gap-0.5">
+              <div className="text-sm text-equine-inkMuted">{list.template_name}</div>
+              <ul className="mt-1 text-sm text-equine-inkMuted grid gap-0.5">
                 {(list.tasks || []).map((item) => (
                   <li key={item.key} data-testid={`provider-visit-prep-item-${list.id}-${item.key}`}>
                     <span className="text-equine-ink">{item.label}</span> · Task ·{" "}
@@ -147,34 +147,34 @@ function TemplateForm({ scope, onSaved, onLost }) {
   return (
     <form onSubmit={save} className="mt-5 grid gap-2" data-testid="provider-visit-prep-template-form">
       <h3 className="text-equine-ink text-[15px]">New template</h3>
-      <label className="text-[12.5px] text-equine-inkMuted">
+      <label className="text-sm text-equine-inkMuted">
         Template name
         <input className="input w-full mt-1" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} />
       </label>
       {items.map((item, index) => (
         <div key={index} className="grid gap-2 sm:grid-cols-[1fr_auto_auto] items-end" data-testid={`provider-visit-prep-template-item-${index}`}>
-          <label className="text-[12.5px] text-equine-inkMuted">
+          <label className="text-sm text-equine-inkMuted">
             Item {index + 1}
             <input className="input w-full mt-1" maxLength={200} value={item.label} onChange={change(index, "label")} />
           </label>
-          <label className="text-[12.5px] text-equine-inkMuted">
+          <label className="text-sm text-equine-inkMuted">
             Kind of item
             <select className="input w-full mt-1" value={item.kind} onChange={change(index, "kind")}>
               {Object.entries(KIND_LABEL).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           </label>
-          <button type="button" className="btn-secondary text-[12px]" disabled={items.length === 1} aria-label={`Remove item ${index + 1}`}
+          <button type="button" className="btn-secondary text-sm" disabled={items.length === 1} aria-label={`Remove item ${index + 1}`}
             onClick={() => setItems((now) => now.filter((_, i) => i !== index))}>Remove</button>
         </div>
       ))}
-      <p className="text-[12px] text-equine-inkMuted">
+      <p className="text-sm text-equine-inkMuted">
         A medicine belongs in a reminder: nothing here prepares or records a dose. Up to {MAX_ITEMS} items.
       </p>
-      {error ? <p role="alert" className="text-[12.5px] text-equine-ink" data-testid="provider-visit-prep-template-error">{error}</p> : null}
+      {error ? <p role="alert" className="text-sm text-equine-ink" data-testid="provider-visit-prep-template-error">{error}</p> : null}
       <div className="flex gap-2 flex-wrap">
-        <button type="button" className="btn-secondary text-[12px]" disabled={items.length >= MAX_ITEMS}
+        <button type="button" className="btn-secondary text-sm" disabled={items.length >= MAX_ITEMS}
           onClick={() => setItems((now) => [...now, { label: "", kind: "task" }])}>Add an item</button>
-        <button type="submit" className="btn-primary text-[12px]" disabled={!ready || busy} data-testid="provider-visit-prep-template-save">
+        <button type="submit" className="btn-primary text-sm" disabled={!ready || busy} data-testid="provider-visit-prep-template-save">
           {busy ? "Saving…" : "Save template"}
         </button>
       </div>
@@ -220,13 +220,13 @@ function ApplyForm({ scope, templates, horses, messagingGranted, recipients, onA
     }
   };
   if (!templates.length) {
-    return <p className="text-[13px] text-equine-inkMuted mt-5" data-testid="provider-visit-prep-no-templates">Save a template to apply it to a horse.</p>;
+    return <p className="text-sm text-equine-inkMuted mt-5" data-testid="provider-visit-prep-no-templates">Save a template to apply it to a horse.</p>;
   }
   return (
     <form onSubmit={apply} className="mt-6 grid gap-2" data-testid="provider-visit-prep-apply-form">
       <h3 className="text-equine-ink text-[15px]">Apply a template</h3>
       <div className="grid gap-2 sm:grid-cols-3">
-        <label className="text-[12.5px] text-equine-inkMuted">
+        <label className="text-sm text-equine-inkMuted">
           Template
           <select className="input w-full mt-1" value={templateId} onChange={(e) => {
             const next = templates.find((row) => row.id === e.target.value) || null;
@@ -236,7 +236,7 @@ function ApplyForm({ scope, templates, horses, messagingGranted, recipients, onA
             {templates.map((row) => <option key={row.id} value={row.id}>{row.name}</option>)}
           </select>
         </label>
-        <label className="text-[12.5px] text-equine-inkMuted">
+        <label className="text-sm text-equine-inkMuted">
           Horse
           <select className="input w-full mt-1" value={horseId} onChange={(e) => {
             setHorseId(e.target.value); setAssignments({}); readPeople(e.target.value, template);
@@ -245,30 +245,30 @@ function ApplyForm({ scope, templates, horses, messagingGranted, recipients, onA
             {horses.map((horse) => <option key={horse.id} value={horse.id}>{horse.name || "A horse"}</option>)}
           </select>
         </label>
-        <label className="text-[12.5px] text-equine-inkMuted">
+        <label className="text-sm text-equine-inkMuted">
           Day of the visit
           <input type="date" className="input w-full mt-1" value={day} onChange={(e) => setDay(e.target.value)} />
         </label>
       </div>
       {tasks.length && horseId ? (
         !messagingGranted ? (
-          <p className="text-[12.5px] text-equine-inkMuted" data-testid="provider-visit-prep-no-messaging">
+          <p className="text-sm text-equine-inkMuted" data-testid="provider-visit-prep-no-messaging">
             This template has tasks. The people a task can be assigned to are listed through provider messaging, which your
             plan does not include now, so it cannot be applied here.
           </p>
         ) : people === "failed" ? (
-          <p className="text-[12.5px] text-equine-inkMuted" data-testid="provider-visit-prep-people-failed">
+          <p className="text-sm text-equine-inkMuted" data-testid="provider-visit-prep-people-failed">
             The people this horse's tasks can be assigned to could not be read.{" "}
             <button type="button" className="underline" onClick={() => recipients.read(horseId, true)}>Try again</button>
           </p>
         ) : !choices ? (
-          <p className="text-[12.5px] text-equine-inkMuted">Reading who can be assigned…</p>
+          <p className="text-sm text-equine-inkMuted">Reading who can be assigned…</p>
         ) : choices.length === 0 ? (
-          <p className="text-[12.5px] text-equine-inkMuted" data-testid="provider-visit-prep-nobody">
+          <p className="text-sm text-equine-inkMuted" data-testid="provider-visit-prep-nobody">
             Nobody connected to this horse can be assigned a task, so this template cannot be applied to it.
           </p>
         ) : tasks.map((task) => (
-          <label key={task.key} className="text-[12.5px] text-equine-inkMuted">
+          <label key={task.key} className="text-sm text-equine-inkMuted">
             Who records “{task.label}”
             <select className="input w-full mt-1" value={assignments[task.key] || ""} data-testid={`provider-visit-prep-assign-${task.key}`}
               onChange={(e) => { const value = e.target.value; setAssignments((now) => ({ ...now, [task.key]: value })); }}>
@@ -278,9 +278,9 @@ function ApplyForm({ scope, templates, horses, messagingGranted, recipients, onA
           </label>
         ))
       ) : null}
-      {error ? <p role="alert" className="text-[12.5px] text-equine-ink" data-testid="provider-visit-prep-apply-error">{error}</p> : null}
+      {error ? <p role="alert" className="text-sm text-equine-ink" data-testid="provider-visit-prep-apply-error">{error}</p> : null}
       <div>
-        <button type="submit" className="btn-primary text-[12px]" disabled={!ready || busy} data-testid="provider-visit-prep-apply">
+        <button type="submit" className="btn-primary text-sm" disabled={!ready || busy} data-testid="provider-visit-prep-apply">
           {busy ? "Adding…" : "Add visit prep"}
         </button>
       </div>

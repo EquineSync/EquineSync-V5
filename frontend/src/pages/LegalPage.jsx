@@ -144,7 +144,7 @@ export default function LegalPage({ doc }) {
       <div className="max-w-3xl mx-auto px-6 py-12">
         <div className="flex items-center justify-between gap-4 mb-10">
           <Link to="/" aria-label="EquineSync home"><Logo /></Link>
-          <div className="flex items-center gap-4 text-[13px] text-equine-inkMuted">
+          <div className="flex items-center gap-4 text-sm text-equine-inkMuted">
             <Link to={other.path} className="hover:text-equine-ink">{other.title}</Link>
             <Link to="/signup" className="hover:text-equine-ink">Sign up</Link>
             <Link to="/login" className="hover:text-equine-ink">Log in</Link>
@@ -153,13 +153,13 @@ export default function LegalPage({ doc }) {
 
         <div className="label-eyebrow mb-2"><span className="normal-case">EquineSync</span></div>
         <h1 className="font-display text-4xl mb-3">{meta.title}</h1>
-        <div className="text-[13px] text-equine-inkMuted mb-8" data-testid={`legal-${doc}-version`}>
+        <div className="text-sm text-equine-inkMuted mb-8" data-testid={`legal-${doc}-version`}>
           Version {meta.version}
           {isDraft ? " · Draft pending legal review" : ""}
         </div>
 
         {isDraft && (
-          <div className="rounded-lg border border-dashed border-equine-lilac bg-equine-soft px-5 py-4 text-[13px] text-equine-ink mb-10" data-testid={`legal-${doc}-draft-notice`}>
+          <div className="rounded-lg border border-dashed border-equine-lilac bg-equine-soft px-5 py-4 text-sm text-equine-ink mb-10" data-testid={`legal-${doc}-draft-notice`}>
             {DRAFT_NOTICE}
           </div>
         )}
@@ -169,13 +169,13 @@ export default function LegalPage({ doc }) {
             <section key={heading} id={sectionId(heading)}>
               <h2 className="font-display text-2xl mb-3">{heading}</h2>
               {paragraphs.map((text) => (
-                <p key={text.slice(0, 40)} className="text-[14.5px] leading-relaxed text-equine-ink mb-3">{text}</p>
+                <p key={text.slice(0, 40)} className="text-base leading-relaxed text-equine-ink mb-3">{text}</p>
               ))}
             </section>
           ))}
         </div>
 
-        <div className="mt-12 pt-6 border-t border-equine-hairline text-[12.5px] text-equine-inkMuted">
+        <div className="mt-12 pt-6 border-t border-equine-hairline text-sm text-equine-inkMuted">
           Sign-up consent records the version shown above. Questions: support through your account, or the contact on the sign-in page.
         </div>
       </div>

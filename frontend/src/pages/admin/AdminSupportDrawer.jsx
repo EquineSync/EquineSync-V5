@@ -11,6 +11,7 @@ import React, { useEffect, useState } from "react";
 import { X, History, Mail, MessageSquare, UserPlus } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
+import AuditOutcomePill from "./AuditOutcomePill";
 import UserStatusBadge from "./UserStatusBadge";
 
 const STATUSES = ["new", "in_progress", "waiting", "resolved"];
@@ -187,7 +188,7 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
                   <ul className="space-y-1">
                     {data.recent_activity.map((a, i) => (
                       <li key={a.id || `${a.action}-${i}`} className="text-[12px] text-equinesync-graphite/75">
-                        <span className="text-equinesync-graphite font-medium">{a.action}</span> · {formatTs(a.ts)} · {a.actor_email || "—"}
+                        <span className="text-equinesync-graphite font-medium">{a.action}</span> · {formatTs(a.ts)} · {a.actor_email || "—"} <AuditOutcomePill outcome={a.outcome} />
                       </li>
                     ))}
                   </ul>

@@ -905,7 +905,7 @@ const styles = StyleSheet.create({
   },
   kicker: {
     color: '#5d6f64',
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '700',
     letterSpacing: 0,
     textTransform: 'uppercase',
@@ -934,7 +934,7 @@ const styles = StyleSheet.create({
   },
   panelLabel: {
     color: '#536158',
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '700',
     letterSpacing: 0,
     textTransform: 'uppercase',
@@ -1072,7 +1072,7 @@ const styles = StyleSheet.create({
   },
   statusPill: {
     borderRadius: 999,
-    fontSize: 11,
+    fontSize: 14,
     fontWeight: '800',
     overflow: 'hidden',
     paddingHorizontal: 9,

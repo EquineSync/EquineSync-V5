@@ -22,7 +22,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
     if (!debt) return null;
     return (
       <Card hover={false} className="mb-6" data-testid="subscription-debt-card">
-        <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-native-note">
+        <p className="text-[15px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-native-note">
           {NATIVE_BALANCE_NOTE}
         </p>
       </Card>
@@ -34,7 +34,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
     if (!loaded) {
       return (
         <Card hover={false} className="mb-6" data-testid="subscription-debt-card">
-          <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-unread">
+          <p className="text-[15px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-unread">
             We couldn&apos;t read your balance just now. Refresh this page to see what is still owed.
           </p>
         </Card>
@@ -42,7 +42,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
     }
     return (
       <Card hover={false} className="mb-6" data-testid="subscription-debt-card">
-        <p className="text-[13.5px] text-equine-ink inline-flex items-center gap-2" data-testid="subscription-debt-settled">
+        <p className="text-[15px] text-equine-ink inline-flex items-center gap-2" data-testid="subscription-debt-settled">
           <CheckCircle2 className="w-4 h-4 text-equine-sage" /> {paidWords}{nothingElseOwed ? " Nothing more is owed." : ""}
         </p>
       </Card>
@@ -69,37 +69,37 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
         <div className="flex-1 min-w-[220px] space-y-2">
           <div className="font-display text-xl text-equine-ink" data-testid="subscription-debt-title">{title}</div>
           {returnedFromPayment && !fee && !billedElsewhere && (
-            <p className="text-[13.5px] text-equine-ink leading-relaxed" data-testid="subscription-debt-fee-paid">
+            <p className="text-[15px] text-equine-ink leading-relaxed" data-testid="subscription-debt-fee-paid">
               {paidWords}
             </p>
           )}
           {fee > 0 && debt.fee_only && (
-            <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-fee">
+            <p className="text-[15px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-fee">
               A {feeName} is owed.{unconfirmed ? " The exact amount shows at checkout." : ""} Paying it doesn&apos;t change your plan.{taxNote}
             </p>
           )}
           {fee > 0 && !debt.fee_only && (
-            <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-fee-on-plan">
+            <p className="text-[15px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-fee-on-plan">
               A {feeName} is added when you {plansHere ? "choose a plan below" : "next choose a plan"}.{unconfirmed ? " The exact amount shows at checkout." : ""}{taxNote}
             </p>
           )}
           {fee > nextFee && !unconfirmed && (
-            <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-fee-remaining">
+            <p className="text-[15px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-fee-remaining">
               That covers one of your ended plans. Another {formatCents(fee - nextFee)} in fees remains after it.
             </p>
           )}
           {balance > 0 && (
-            <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-balance">
+            <p className="text-[15px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-balance">
               {formatCents(balance)} in unpaid invoices is still owed.
             </p>
           )}
           {billedElsewhere && debt.fee_billed_elsewhere_words && (
-            <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-billed-elsewhere">
+            <p className="text-[15px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-billed-elsewhere">
               {debt.fee_billed_elsewhere_words}
             </p>
           )}
           {!fee && !balance && !billedElsewhere && (
-            <p className="text-[13.5px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-finishing">
+            <p className="text-[15px] text-equine-inkMuted leading-relaxed" data-testid="subscription-debt-finishing">
               We&apos;re finishing the billing on your previous subscription. This can take up to an hour.
             </p>
           )}
@@ -109,7 +109,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
                 onClick={onPayFee}
                 disabled={busy}
                 data-testid="subscription-pay-fee-btn"
-                className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
+                className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
               >
                 {busy ? "Opening…" : `Pay the ${feeName}`} <ArrowRight className="w-3.5 h-3.5" />
               </button>
@@ -121,7 +121,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid={`subscription-pay-invoice-${i}`}
-                className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium border border-equine-lavenderDeep/50 text-equine-ink underline hover:bg-equine-lavenderSoft/15 transition-colors inline-flex items-center gap-1.5"
+                className="px-4 py-2 rounded-full text-sm tracking-wide font-medium border border-equine-lavenderDeep/50 text-equine-ink underline hover:bg-equine-lavenderSoft/15 transition-colors inline-flex items-center gap-1.5"
               >
                 {urls.length > 1 ? `Pay invoice ${i + 1}` : "Pay invoice"} <ExternalLink className="w-3.5 h-3.5" />
               </a>

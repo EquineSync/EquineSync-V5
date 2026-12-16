@@ -63,7 +63,7 @@ export default function AuditLog() {
               key={key}
               type="button"
               onClick={() => setModuleFilter(key)}
-              className={`px-3 py-2 rounded-full text-[12px] border whitespace-nowrap ${
+              className={`px-3 py-2 rounded-full text-sm border whitespace-nowrap ${
                 moduleFilter === key ? "bg-equine-navy text-white border-equine-navy" : "bg-equine-soft text-equine-inkMuted border-equine-hairline hover:text-equine-ink"
               }`}
               data-testid={`audit-filter-${key}`}
@@ -75,20 +75,20 @@ export default function AuditLog() {
       </Card>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading audit log…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading audit log…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Audit log unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : filtered.length === 0 ? (
         <Empty>
           <ClipboardList strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No audit events yet</div>
-          <div className="text-[13px] text-equine-inkMuted">Backlog changes will appear here after staff create, update, archive, sign, clock, or prepare records.</div>
+          <div className="text-sm text-equine-inkMuted">Backlog changes will appear here after staff create, update, archive, sign, clock, or prepare records.</div>
         </Empty>
       ) : (
         <Card hover={false} data-testid="audit-log-list">
@@ -98,13 +98,13 @@ export default function AuditLog() {
                 <div className="flex items-start justify-between gap-3 flex-wrap">
                   <div>
                     <div className="font-display text-xl text-equine-ink capitalize">{label(row.action)}</div>
-                    <div className="text-[12.5px] text-equine-inkMuted">
+                    <div className="text-sm text-equine-inkMuted">
                       {row.actor_name || "Unknown actor"} · {label(row.actor_role)} · {fmtDate(row.created_at)}
                     </div>
                   </div>
                   <StatusPill tone={actionTone(row.action)}>{label(row.module_key || row.collection)}</StatusPill>
                 </div>
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 mt-3 text-[12px]">
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 mt-3 text-sm">
                   <AuditMeta label="Record" value={row.record_id || "none"} />
                   <AuditMeta label="Collection" value={row.collection || "none"} />
                   <AuditMeta label="Action ID" value={row.id} />
@@ -121,6 +121,6 @@ export default function AuditLog() {
 const AuditMeta = ({ label, value }) => (
   <div className="rounded-lg border border-equine-hairline bg-white/50 p-3 min-w-0">
     <div className="label-eyebrow-muted mb-1">{label}</div>
-    <div className="text-[12px] text-equine-ink truncate">{value}</div>
+    <div className="text-sm text-equine-ink truncate">{value}</div>
   </div>
 );

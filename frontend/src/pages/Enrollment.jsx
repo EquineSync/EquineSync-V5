@@ -37,7 +37,7 @@ export default function Enrollment() {
     <AccountShell testId="enrollment-page" link={{ to: "/login", label: "Sign in", testId: "enrollment-signin" }}>
       <main className="w-full max-w-6xl mx-auto px-6 md:px-12 pb-20">
         <section className="pt-8 md:pt-14 pb-8">
-          <div className="text-[14px] font-semibold mb-4">
+          <div className="text-[15px] font-semibold mb-4">
             Join <span className="normal-case">EquineSync</span>
           </div>
           <h1 className="es-hero text-4xl md:text-5xl leading-[1.1] max-w-3xl">
@@ -71,21 +71,21 @@ export default function Enrollment() {
                     <div className="font-display text-2xl text-equine-ink">
                       {path.label}
                     </div>
-                    <div className="mt-1 text-[14px] text-equine-inkMuted">
+                    <div className="mt-1 text-[15px] text-equine-inkMuted">
                       {path.audience}
                     </div>
                   </div>
                 </div>
-                <p className="mt-5 text-[14px] text-equine-inkMuted leading-relaxed">{path.summary}</p>
+                <p className="mt-5 text-[15px] text-equine-inkMuted leading-relaxed">{path.summary}</p>
                 <div className="mt-5">
-                  <div className="text-[14px] font-semibold text-equine-ink mb-2">
+                  <div className="text-[15px] font-semibold text-equine-ink mb-2">
                     Setup details
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {path.criticalData.map((item) => (
                       <span
                         key={item}
-                        className="rounded-full border border-equine-lilac/60 bg-equine-black px-3 py-1 text-[14px] text-equine-inkMuted"
+                        className="rounded-full border border-equine-lilac/60 bg-equine-black px-3 py-1 text-[15px] text-equine-inkMuted"
                       >
                         {item}
                       </span>
@@ -93,7 +93,7 @@ export default function Enrollment() {
                   </div>
                 </div>
                 <div className="mt-6 flex items-center justify-between gap-3">
-                  <span className="text-[14px] leading-relaxed text-equine-inkMuted max-w-md">
+                  <span className="text-[15px] leading-relaxed text-equine-inkMuted max-w-md">
                     {path.availabilityNote}
                   </span>
                   <span className="inline-flex items-center gap-2 text-[15px] font-semibold text-equine-ink">
@@ -117,7 +117,7 @@ export default function Enrollment() {
               <div className="font-display text-2xl text-equine-ink">
                 Barn staff without an invite?
               </div>
-              <p className="mt-2 text-[14px] text-equine-inkMuted leading-relaxed max-w-3xl">
+              <p className="mt-2 text-[15px] text-equine-inkMuted leading-relaxed max-w-3xl">
                 Staff accounts remain invitation-based; they normally come from a trainer, barn manager, or barn owner.
                 Riders over 18 and parents or guardians have their own profile types above.
                 Without an invite, staff can start a limited seven-day individual-owner trial by providing
@@ -131,7 +131,7 @@ export default function Enrollment() {
                 >
                   Start limited trial <ArrowRight className="w-4 h-4" />
                 </Link>
-                <span className="text-[14px] text-equine-inkMuted">
+                <span className="text-[15px] text-equine-inkMuted">
                   Limited access only; invite-based role access remains separate.
                 </span>
               </div>
@@ -143,10 +143,10 @@ export default function Enrollment() {
           className="mt-4 rounded-2xl border border-equine-lilac/60 bg-white p-5 md:p-6"
           data-testid="leasee-invite-guidance"
         >
-          <div className="text-[14px] font-semibold text-equine-ink mb-2">
+          <div className="text-[15px] font-semibold text-equine-ink mb-2">
             Leasee access
           </div>
-          <p className="text-[14px] text-equine-inkMuted leading-relaxed">
+          <p className="text-[15px] text-equine-inkMuted leading-relaxed">
             {LEASEE_INVITE_RULE.summary} {LEASEE_INVITE_RULE.availabilityNote} Leasee access is not opened as a public enrollment path.
           </p>
         </section>
