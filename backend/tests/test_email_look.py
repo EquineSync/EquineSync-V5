@@ -97,7 +97,10 @@ def words(html):
 
 @pytest.mark.parametrize("name", sorted(EMAILS))
 def test_colours_contrast_and_size(name):
-    html = EMAILS[name]
+    check_look(name, EMAILS[name])
+
+
+def check_look(name, html):
     used = {c.upper() for c in re.findall(r"#[0-9A-Fa-f]{3,8}\b(?=[;\"])", html)}
     assert used and used <= _approved(), used - _approved()
     grounds = re.findall(r"(?:background(?:-color)?:|bgcolor=\")\s*(#[0-9A-Fa-f]{6})", html)
@@ -117,35 +120,76 @@ def test_the_checks_catch_the_old_look():
     assert _light(look["ground"]) < 0.4 and "#7A7A7A" not in _approved()
 
 
-def _code_built_html(source):
-    """Each piece of HTML written in code and given the name ``html``: a keyword argument or a variable."""
-    for node in ast.walk(ast.parse(source)):
-        value = node.value if isinstance(node, ast.keyword) and node.arg == "html" else None
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "html" for t in node.targets):
-            value = node.value
-        if value is None:
-            continue
-        if isinstance(value, ast.Call) and ast.unparse(value.func).startswith("email_look."):
-            continue
-        texts = [n.value for n in ast.walk(value) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
-        if any(re.search(r"<(p|div|a|span|table|body|h\d)\b", text) for text in texts):
-            yield node.value.lineno
+#: Product files that write HTML for something other than an email, or are the look itself.
+HTML_NOT_FOR_EMAIL = {
+    "core/docusign_envelopes.py": "agreement PDFs",
+    "core/invoice_documents.py": "invoice PDFs",
+    "core/readiness_rubric.py": "a table in a report",
+    "email_look.py": "the look itself",
+    "owner_digest.py": "the digests, rendered in full above",
+}
+TAG = re.compile(r"<(?:p|div|a|span|table|html|body|ul|ol|li|br|strong|em|h[1-6])(?:\s[^<>]*)?/?(?:>|$)", re.I)
 
 
-def test_no_email_is_sent_outside_the_look():
-    """An email's HTML built in code goes through email_look. A new one that does not is named here."""
-    bare = [f"{path.relative_to(BACKEND)}:{line}" for path in sorted(BACKEND.rglob("*.py"))
-            if not {"tests", "scripts", ".venv"} & set(path.relative_to(BACKEND).parts)
-            for line in _code_built_html(path.read_text(encoding="utf-8"))]
-    assert bare == []
+def _product_files():
+    for path in sorted(BACKEND.rglob("*.py")):
+        name = path.relative_to(BACKEND)
+        if not {"tests", "scripts", ".venv"} & set(name.parts):
+            yield str(name), path.read_text(encoding="utf-8")
+
+
+def _messages(tree):
+    return [n for n in ast.walk(tree) if isinstance(n, ast.Call) and ast.unparse(n.func) == "email_look.message"]
+
+
+def _bare_html(source):
+    """The lines where HTML is written in code but not inside ``email_look.message(...)``."""
+    tree = ast.parse(source)
+    skip = {id(part) for call in _messages(tree) for part in ast.walk(call)}
+    skip |= {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}   # docstrings
+    return [n.lineno for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            and id(n) not in skip and TAG.search(n.value)]
+
+
+def test_no_email_is_written_outside_the_look():
+    """A file that writes HTML of its own is named here: send it through email_look, or say above what it is for."""
+    bare = {name: lines for name, source in _product_files() if (lines := _bare_html(source))}
+    assert {name: lines for name, lines in bare.items() if name not in HTML_NOT_FOR_EMAIL} == {}
 
 
 @pytest.mark.parametrize("source", [
-    'send(html=f"<p>{x}</p>")', 'send(\n    html=(\n        f"<p>Hi {x}</p>"\n        "<p>y</p>"),\n)',
-    'html = f"""\n<div style=\'color: #232734;\'>Hi</div>"""', 'send(html="<p>a</p>" + tail)'])
-def test_the_bare_email_check_sees_every_way_of_writing_one(source):
-    assert list(_code_built_html(source))
-    assert not list(_code_built_html('send(html=email_look.message(f"<p>{x}</p>"))'))
+    'send(html=f"<p>{x}</p>")', 'send(\n    html=(\n        f"<p>Hi {x}</p>"\n        "y"),\n)', 'html = """\n<div style=\'\'>"""',
+    'body_html = f"<p>{x}</p>"\nsend(html=body_html)', 'send(**{"html": "<P>x</P>"})', 'html += "a<br/>b"',
+    'def build(x):\n    return "<ul><li>" + x'])
+def test_the_bare_email_check_sees_each_way_of_writing_one(source):
+    assert _bare_html(source)
+
+
+def test_the_bare_email_check_passes_the_look():
+    assert not _bare_html('send(html=email_look.message(f"<p>{x}</p>") if a else None)')
+
+
+class _Blanks(ast.NodeTransformer):
+    """The words filled in when an email is sent become "Robin"; the look's own styles stay."""
+    def visit_FormattedValue(self, node):
+        return node if ast.unparse(node.value).startswith("email_look.") else ast.Constant("Robin")
+
+
+def _written_messages():
+    for name, source in _product_files():
+        for call in _messages(ast.parse(source)):
+            content = _Blanks().visit(call.args[0])
+            code = compile(ast.fix_missing_locations(ast.Expression(content)), name, "eval")
+            yield name, email_look.message(eval(code, {"email_look": email_look}))
+
+
+def test_every_message_written_in_code_is_in_the_look():
+    seen = []
+    for name, html in _written_messages():
+        check_look(name, html)
+        seen.append(name)
+    assert sorted(seen) == ["core/minor_communication.py", "core/provider_kyc.py", "core/tack_loans.py",
+                            "notifications.py", "routes/auth.py", "routes/owner_record_links.py"]
 
 
 def test_a_short_message_keeps_its_words():
@@ -162,6 +206,7 @@ def test_a_message_without_the_picture_holds_no_web_address():
     (None, "https://app.example.com/brand/email/signature-lockup-512.png"),
     ("https://cdn.example.com/icon-192.png", "https://app.example.com/brand/email/signature-lockup-512.png"),
     ("https://cdn.example.com/icon-192.png?v=2", "https://app.example.com/brand/email/signature-lockup-512.png"),
+    ("https://cdn.example.com/apple-touch-icon.png", "https://app.example.com/brand/email/signature-lockup-512.png"),
     ("https://cdn.example.com/logo.png", "https://cdn.example.com/logo.png"),
     ("not an address", "https://app.example.com/brand/email/signature-lockup-512.png"),
 ])

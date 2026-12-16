@@ -42,14 +42,14 @@ _FRAME = Path(__file__).parent / "email_templates" / "_frame.html"
 
 
 def logo_address() -> str:
-    """Where the logo picture is served: EMAIL_LOGO_URL, or the app's own copy. A setting that still names the square
-    app icon, the earlier default, gets the new picture: that icon is a dark square."""
+    """Where the logo picture is served: EMAIL_LOGO_URL, or the app's own copy. A setting that still names an app
+    icon, the earlier default, gets the new picture: those icons are dark squares."""
     def address(*names: str) -> str:
         value = next((v for v in (os.environ.get(n, "").strip().rstrip("/") for n in names) if v), "")
         return value if value.startswith(("https://", "http://")) else ""
 
     chosen = address("EMAIL_LOGO_URL")
-    if chosen and not re.search(r"/icon-192\.png(?:[?#]|$)", chosen):
+    if chosen and not re.search(r"/(?:icon-\d+|apple-touch-icon)\.png(?:[?#]|$)", chosen, re.I):
         return html.escape(chosen, quote=True)
     return html.escape((address("APP_BASE_URL", "PUBLIC_APP_URL") or "https://www.equine-sync.com") + LOGO_PATH, quote=True)
 
