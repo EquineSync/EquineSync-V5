@@ -282,11 +282,13 @@ def test_staff_send_the_approved_draft_as_any_other_and_it_carries_the_text_appr
     amend(scenario)
 
 
-def test_a_minors_agreement_is_not_amended_here(amend):
+def test_a_minors_agreement_with_no_guardian_signature_counted_is_not_amended(amend):
+    # C2b: a minor's agreement is amended through its guardians, once a guardian's signature counted on it
+    # (test_ff30_r009_minor_amendments.py). One marked a minor's with none counted is refused, and nothing is written.
     async def scenario(db, as_):
         await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"minor_status": "minor"}})
         r = await propose(as_, db)
-        assert r.status_code == 422 and "minor" in r.text
+        assert r.status_code == 409 and "hasn't been counted" in r.text, r.text
         assert await db["agreement_amendments"].count_documents({}) == 0
     amend(scenario)
 
@@ -1091,7 +1093,7 @@ STAFF = "/api/document-signatures/requests/req-1/amendments"
     ("boarding-term", "fixed boarding term or a lease"),
     ("lease", "fixed boarding term or a lease"),
     ("no-recorded-text", "no record of the text it was signed with"),
-    ("signer-now-a-minor", "A minor's agreement can't be amended"),
+    ("signer-now-a-minor", "now reads as a minor, who signs only through a guardian"),
     ("the-signer-as-manager", "can't open My Documents in this barn"),   # before "another manager proposes" (#2002)
 ])
 def test_the_staff_read_says_whether_a_change_may_be_proposed_and_why_not(amend, case, said):
@@ -1678,9 +1680,10 @@ def test_a_draft_made_before_the_cover_page_is_never_sent(amend, ds, missing):  
     amend(scenario)
 
 
-def test_a_minors_amendment_draft_isnt_sent_to_guardians_yet(amend, ds):  # noqa: F811
-    # Point 7: a guardian's copy has no cover yet (C2b gives it one), so the send is refused, not sent as an ordinary
-    # agreement.
+def test_a_change_its_adult_signer_approved_isnt_sent_to_guardians(amend, ds):  # noqa: F811
+    # #2009 point 7, as C2b leaves it: a change its adult signer approved goes to nobody else. A signer who now needs a
+    # guardian is refused, and the barn sends a new agreement (a guardian-decided change goes to its guardians,
+    # test_ff30_r009_minor_amendments.py).
     async def scenario(db, as_):
         assert (await propose(as_, db)).status_code == 200
         new_id = await approve(as_)
@@ -1691,7 +1694,7 @@ def test_a_minors_amendment_draft_isnt_sent_to_guardians_yet(amend, ds):  # noqa
         sent = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
                                              json={"agreement_text_version_id": v2["id"], "agreement_text_sha256": v2["sha256"]})
         assert sent.status_code == 409, sent.text
-        assert sent.json()["detail"]["code"] == "amendment_guardian_copies_not_ready"
+        assert sent.json()["detail"]["code"] == "amendment_signer_needs_guardian"
         assert len(ds.created) == 1
     amend(scenario)
 
@@ -1978,7 +1981,7 @@ async def _send_draft(as_, db, new_id):
 
 @pytest.mark.parametrize("found", [True, False], ids=["found", "none-there"])
 @pytest.mark.parametrize("kind, code", [("outdated", "amendment_draft_outdated"),
-                                        ("minor", "amendment_guardian_copies_not_ready"),
+                                        ("minor", "amendment_signer_needs_guardian"),
                                         ("printed", "reserved_marker_in_text")])
 def test_a_refused_send_looks_for_an_earlier_unconfirmed_envelope_first(amend, ds, kind, code, found):  # noqa: F811
     # Point 1: after an unknown outcome, the draft is never stuck. An earlier envelope is found and recorded; with none

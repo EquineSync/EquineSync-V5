@@ -82,11 +82,14 @@ def child_id(parent_id: str, guardian_user_id: str) -> str:
 
 
 def child_row(parent: Dict[str, Any], guardian_user_id: str, signer_ids: List[str]) -> Dict[str, Any]:
+    # An amendment's draft gives each copy its `amendment` block, so every copy prints the change's cover page
+    # (docusign_envelopes.amendment_cover). Never `amends_request_id`: a copy completing isn't the amendment signed.
     keep = ("barn_id", "template_id", "document_type", "display_name", "workflow_kind", "provider",
             "subject_user_id", "subject_student_profile_id", "minor_status", "launch_behavior", "expires_at",
             "guardian_guard_workflow", "guardian_guard_scope_reference", "guardian_guard_policy_version")
     now = _now()
-    return {**{k: parent.get(k) for k in keep}, "id": child_id(parent["id"], guardian_user_id),
+    amendment = {"amendment": parent["amendment"]} if parent.get("amendment") else {}
+    return {**{k: parent.get(k) for k in keep}, **amendment, "id": child_id(parent["id"], guardian_user_id),
             PARENT_FIELD: parent["id"], "guardian_user_id": guardian_user_id,
             "signer_roles": ["facility_countersigner", "guardian"] if len(signer_ids) > 1 else ["guardian"],
             "required_signer_user_ids": signer_ids, "required_signer_count": len(signer_ids),
@@ -306,6 +309,39 @@ async def drain() -> None:
     import asyncio
     while _tasks:
         await asyncio.gather(*list(_tasks), return_exceptions=True)
+
+
+async def verified_guardians(db, *, doc: Dict[str, Any], student: Dict[str, Any], action: str,
+                            expected_state_token: Optional[str] = None) -> Dict[str, Any]:
+    """Every verified guardian of the request's student (founder, 28 Oct): the student's active guardian links, plus
+    anyone the request names, never the minor, each checked by the guardian guard on its own. Send uses it for whom
+    each copy goes to (routes/docusign_sending), and an amendment for who decides (core/agreement_amendments), so the
+    two never drift. Returns ``verified`` (in order), ``candidates``, the ``workflow`` and the ``last_gate``."""
+    from core.minor_safety import DECISION_ALLOW, guardian_minor_workflow_gate, load_guardian_minor_authority_rows
+    from routes.document_signatures import _document_guard_workflow
+    workflow = doc.get("guardian_guard_workflow") or _document_guard_workflow(doc.get("document_type"))
+    links, consents = await load_guardian_minor_authority_rows(
+        db, barn_id=doc["barn_id"], student_profile_ids=[student.get("id")], workflow=workflow)
+    linked = [str(link.get("guardian_user_id")) for link in links
+              if link.get("status") == "active" and link.get("guardian_user_id")]
+    named = [str(u) for u in doc.get("required_signer_user_ids") or []]
+    minor_ids = {str(doc.get("subject_user_id") or ""), str(student.get("user_id") or "")}
+    candidates = [g for g in dict.fromkeys(linked + named) if g and g not in minor_ids]
+    verified, last_gate = [], None
+    for gid in candidates:
+        gate = guardian_minor_workflow_gate(
+            workflow=workflow, students=[student], guardian_links=links, workflow_consents=consents,
+            barn_id=doc["barn_id"], participant_user_ids=[gid],
+            scope_reference=doc.get("guardian_guard_scope_reference") or f"document_request:{doc['id']}",
+            policy_version=doc.get("guardian_guard_policy_version") or f"{doc.get('document_type')}-v1",
+            expected_state_token=expected_state_token, require_guardian_participant=True, action=action)
+        last_gate = gate
+        # The guard must name this person as a qualifying guardian: an "allow" with nobody qualifying (a student now
+        # an adult) is not one.
+        qualifying = [str(q) for q in gate.get("qualifying_guardian_user_ids") or []]
+        if gate["decision"] == DECISION_ALLOW and gid in qualifying:
+            verified.append(gid)
+    return {"verified": verified, "candidates": candidates, "workflow": workflow, "last_gate": last_gate}
 
 
 async def _still_verified(db, parent: Dict[str, Any], guardian_user_id: Optional[str]) -> bool:

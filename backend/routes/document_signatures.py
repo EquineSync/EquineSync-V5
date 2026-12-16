@@ -494,6 +494,12 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                     {**request_query, "id": document}, {"_id": 0})
                 if linked:
                     requests.append(linked)
+            from core import agreement_amendments  # call time: harnesses stub core modules
+            if request_clauses and agreement_amendments.enabled() and barn_id == resolve_barn_id(user):
+                # FF-30-R009 PR C2b: a minor's agreement with a change waiting for this person as one of its deciding
+                # guardians now, though the request doesn't name them (a guardian only linked to the student).
+                requests += await agreement_amendments.guardian_waiting_requests(
+                    database, user=user, barn_id=barn_id, listed_ids=[row.get("id") for row in requests])
             forms = await database.digital_forms.find(
                 form_query,
                 {"_id": 0},

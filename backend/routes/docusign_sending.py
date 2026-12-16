@@ -253,14 +253,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     title, text_row = await agreement_text()
                     student = await _load_student_profile(db, user, doc.get("subject_student_profile_id"))
                     minor = envelopes.is_minor(doc, student)
-                    guardians = minor and not (doc.get("amends_request_id") or doc.get("amendment"))
-                    # A guardian's copy doesn't carry an amendment's cover page yet (guardian_envelopes.child_row), so
-                    # it would read as an ordinary agreement: refused until C2b (the lead's review of #2009).
+                    # A change its guardians decided goes to them, each copy carrying its cover page
+                    # (guardian_envelopes.child_row; C2b). One its adult signer decided goes to nobody else: a signer
+                    # who now needs a guardian is refused, and the barn sends a new agreement.
+                    adult_decided = bool(doc.get("amends_request_id") or doc.get("amendment")) \
+                        and "guardian" not in (doc.get("signer_roles") or [])
+                    guardians = minor and not adult_decided
                     refused = envelopes.SendRefused(
-                        409, "amendment_guardian_copies_not_ready",
-                        "This change's signer now needs a guardian to sign, and a guardian's copy can't carry the "
-                        "change's cover page yet. Void this draft and send a new agreement instead.") \
-                        if minor and not guardians else None
+                        409, "amendment_signer_needs_guardian",
+                        "This change was approved by its signer, who now needs a guardian to sign. Void this draft "
+                        "and send a new agreement instead.") if minor and adult_decided else None
                     signers = None if minor else await envelopes.resolve_signers(
                         db, doc=doc, barn_id=barn_id, sender=user, student=student,
                         facility_countersigner_user_id=body.facility_countersigner_user_id)
@@ -312,42 +314,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         guardian named on the request is checked by the guardian guard on its
         own; only those it accepts are sent one. A minor never signs."""
         from core import guardian_envelopes as fanout
-        from core.minor_safety import (
-            DECISION_ALLOW,
-            audit_safe_guardian_minor_metadata,
-            guardian_minor_public_error_detail,
-            guardian_minor_workflow_gate,
-            load_guardian_minor_authority_rows,
-        )
-        from routes.document_signatures import _document_guard_workflow
+        from core.minor_safety import audit_safe_guardian_minor_metadata, guardian_minor_public_error_detail
         if not student:
             raise HTTPException(status_code=422, detail={
                 "code": "student_profile_required",
                 "message": "An agreement about a minor names the student profile, so each guardian can be checked."})
-        workflow = doc.get("guardian_guard_workflow") or _document_guard_workflow(doc.get("document_type"))
-        links, consents = await load_guardian_minor_authority_rows(
-            db, barn_id=barn_id, student_profile_ids=[student.get("id")], workflow=workflow)
-        # Every verified guardian (founder, 28 Oct): the student's current
-        # guardian links, and anyone the request names; each is checked alone.
-        linked = [str(link.get("guardian_user_id")) for link in links
-                  if link.get("status") == "active" and link.get("guardian_user_id")]
-        named = [str(u) for u in doc.get("required_signer_user_ids") or []]
-        minor_ids = {str(doc.get("subject_user_id") or ""), str(student.get("user_id") or "")}
-        candidates = [g for g in dict.fromkeys(linked + named) if g and g not in minor_ids]
-        verified, last_gate = [], None
-        for gid in dict.fromkeys(candidates):
-            gate = guardian_minor_workflow_gate(
-                workflow=workflow, students=[student], guardian_links=links, workflow_consents=consents, barn_id=barn_id,
-                participant_user_ids=[gid],
-                scope_reference=doc.get("guardian_guard_scope_reference") or f"document_request:{doc['id']}",
-                policy_version=doc.get("guardian_guard_policy_version") or f"{doc.get('document_type')}-v1",
-                expected_state_token=doc.get("guardian_guard_state_token"),
-                require_guardian_participant=True, action="document_request.docusign_send")
-            last_gate = gate
-            # The guard must name this person as a qualifying guardian: an
-            # "allow" with nobody qualifying (a student now an adult) is not one.
-            if gate["decision"] == DECISION_ALLOW and gid in [str(q) for q in gate.get("qualifying_guardian_user_ids") or []]:
-                verified.append(gid)
+        # Every verified guardian (founder, 28 Oct): the student's current guardian links, and anyone the request
+        # names; each is checked alone (guardian_envelopes.verified_guardians, which an amendment's deciders share).
+        found = await fanout.verified_guardians(db, doc=doc, student=student, action="document_request.docusign_send",
+                                                expected_state_token=doc.get("guardian_guard_state_token"))
+        verified, candidates, workflow, last_gate = (found["verified"], found["candidates"], found["workflow"],
+                                                     found["last_gate"])
         if not verified:
             gate = last_gate or {"decision": "block"}
             await audit.record(action="document_request.guardian_minor_blocked", user=user, request=request,

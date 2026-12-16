@@ -13,6 +13,11 @@ const LAPSED = {
   declined: "Lapsed: the signer declined its draft",
   expired: "Lapsed: its draft expired unsigned",
 };
+// A minor's agreement is decided and signed by any one of its verified guardians, never the minor (PR C2b): the staff
+// read's by_guardians, and on an amendment's own draft, its guardian signer role.
+const GUARDIAN_LAPSED = { ...LAPSED, declined: "Lapsed: a guardian declined its draft" };
+const lapsedWords = guardians => (guardians ? GUARDIAN_LAPSED : LAPSED);
+const decider = guardians => (guardians ? "a guardian" : "the signer");
 
 const approvedUnsigned = v => v.number > 1 && v.status === "accepted" && !v.effective_from_actual;
 const signedChange = v => v.number > 1 && v.status === "accepted" && Boolean(v.effective_from_actual);
@@ -20,15 +25,15 @@ const signedChange = v => v.number > 1 && v.status === "accepted" && Boolean(v.e
 // A proposal is decided only on or before its date (agreement_lifecycle.decide); `today` is the server's day.
 const pastDate = (v, today) => v.status === "proposed" && Boolean(today) && v.effective_from < today;
 
-function standing(v, today) {
+function standing(v, today, guardians = false) {
   if (v.number === 1) return "Signed agreement";
   if (pastDate(v, today)) return "Its date has passed";
-  if (v.status === "proposed") return "Waiting for the signer's decision";
+  if (v.status === "proposed") return `Waiting for ${decider(guardians)}'s decision`;
   if (approvedUnsigned(v)) return "Approved, waiting for signature";
   if (signedChange(v)) return "Signed";
-  if (v.status === "declined") return "Declined by the signer";
+  if (v.status === "declined") return `Declined by ${decider(guardians)}`;
   if (v.status === "withdrawn") return "Withdrawn";
-  if (v.status === "lapsed") return LAPSED[v.lapsed_because] || "Lapsed before it was signed";
+  if (v.status === "lapsed") return lapsedWords(guardians)[v.lapsed_because] || "Lapsed before it was signed";
   return "Where it stands isn't known";
 }
 
@@ -56,11 +61,13 @@ function when(v, today, onlyWithdraw = false) {
 function draftWords(request) {
   const { number, effective_from: startsOn } = request.amendment;
   const shown = shownNumber(number);
+  const guardians = (request.signer_roles || []).includes("guardian");
+  const lapsed = lapsedWords(guardians);
   if (request.local_status === "completed") return `Change ${shown} to an earlier signed agreement.`;
-  if (LAPSED[request.local_status]) {
-    return `Change ${shown} to a signed agreement. ${LAPSED[request.local_status]}. The signed agreement stands.`;
+  if (lapsed[request.local_status]) {
+    return `Change ${shown} to a signed agreement. ${lapsed[request.local_status]}. The signed agreement stands.`;
   }
-  return `Change ${shown} to a signed agreement, approved by its signer. Once signed, it takes effect `
+  return `Change ${shown} to a signed agreement, approved by ${guardians ? "a guardian" : "its signer"}. Once signed, it takes effect `
     + `${fmtDate(startsOn)}, or the day it's signed if that's later.`;
 }
 
@@ -163,6 +170,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
   const rows = versions.length || signedVersion == null ? versions
     : [{ number: 1, status: "accepted", text_version: signedVersion }];
   const waiting = versions.find(v => v.status === "proposed");
+  const guardians = Boolean(record?.by_guardians);
   // Its signer can no longer open My Documents here: withdrawing it is the one answer that works (#2002 point 4).
   const cantOpen = Boolean(waiting) && record?.pending?.number === waiting.number && record.pending.signer_can_open === false;
   const unsigned = versions.find(approvedUnsigned);
@@ -192,7 +200,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
     event.preventDefault();
     if (busy || !proposing?.newest) return;
     if (!startsOn) { setError("Choose the day it would take effect."); return; }
-    if (!effects.trim()) { setError("Say what changes for the signer."); return; }
+    if (!effects.trim()) { setError(guardians ? "Say what changes, for the guardians." : "Say what changes for the signer."); return; }
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -214,7 +222,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
     setStartsOn("");
     setEffects("");
     await read();
-    setNotice("Proposed. It waits for the signer's decision.");
+    setNotice(`Proposed. It waits for ${decider(guardians)}'s decision.`);
     setBusy(false);
     await onChanged?.();
   };
@@ -228,7 +236,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
     } else if (waiting && cantOpen) {
       proposeArea = null;   // only withdrawing works: the change's own line says so
     } else if (waiting) {
-      proposeArea = <p className="text-sm text-equine-ink">A change waits for the signer's decision. Withdraw it to propose another.</p>;
+      proposeArea = <p className="text-sm text-equine-ink">{`A change waits for ${decider(guardians)}'s decision. Withdraw it to propose another.`}</p>;
     } else if (record.may_propose === false) {
       // The server's own reason (a minor's, a fixed-term or lease agreement, no recorded text, the signer themself).
       proposeArea = <p className="text-sm text-equine-ink">{record.cannot_propose_because || "A change can't be proposed to this agreement here."}</p>;
@@ -261,7 +269,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
               className="input min-h-11" />
           </div>
           <div>
-            <label htmlFor={effectsId} className="block text-sm text-equine-ink">What changes for the signer</label>
+            <label htmlFor={effectsId} className="block text-sm text-equine-ink">{guardians ? "What changes, for the guardians" : "What changes for the signer"}</label>
             <textarea id={effectsId} value={effects} maxLength={EFFECTS_MAX} rows={3} aria-describedby={countId}
               onChange={e => setEffects(e.target.value)} className="input w-full" />
             <p id={countId} className="text-sm text-equine-inkMuted">
@@ -295,20 +303,22 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
               {rows.map(v => (
                 <li key={v.number} className="rounded-lg border border-equine-hairline p-2">
                   <p className="text-sm text-equine-ink font-medium">
-                    {when(v, today, cantOpen) ? `${standing(v, today)}. ${when(v, today, cantOpen)}` : standing(v, today)}
+                    {when(v, today, cantOpen) ? `${standing(v, today, guardians)}. ${when(v, today, cantOpen)}` : standing(v, today, guardians)}
                   </p>
                   <p className="text-sm text-equine-inkMuted">Stored text version {v.text_version}</p>
                   {v.number > 1 && v.effects && <p className="text-[14px] text-equine-ink break-words whitespace-pre-wrap">What changes: {v.effects}</p>}
                   {v.status === "proposed" && record.pending?.number === v.number && record.pending.signer_told === false
                     && !cantOpen && (
                     <p className="text-sm text-equine-ink">
-                      The signer wasn't told in the app. Tell them another way, or withdraw it and propose again.
+                      {guardians ? "Not every guardian who decides was told in the app. " : "The signer wasn't told in the app. "}
+                      Tell them another way, or withdraw it and propose again.
                     </p>
                   )}
                   {v.status === "proposed" && record.pending?.number === v.number && record.pending.signer_can_open === false && (
                     <p className="text-sm text-equine-ink">
-                      The signer can no longer open My Documents in this barn, so they can't approve this change.
-                      Withdraw it.
+                      {guardians ? "None of the child's guardians can open My Documents in this barn now, so none can approve this change."
+                        : "The signer can no longer open My Documents in this barn, so they can't approve this change."}
+                      {" "}Withdraw it.
                     </p>
                   )}
                   {v.status === "proposed" && (

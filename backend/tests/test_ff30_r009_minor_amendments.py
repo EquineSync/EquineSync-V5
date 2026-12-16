@@ -1,0 +1,494 @@
+"""FF-30-R009 PR C2b (COMMS_FEATURES=agreement_amendments): a minor's agreement is amended through its verified
+guardians (the lead's option A, #1701 comment 7724088463).
+
+A minor's agreement went to every verified guardian, one copy each, and the first counted signature completed it
+(core/guardian_envelopes.py). Its amendment is decided the same way: every guardian send would use today, each
+passing the guardian guard alone, never the minor; the first decision counts, either way. The checks run when the
+change is proposed and again before a decision is saved, so nothing is offered that can't become a draft. The signed
+text, the signing date and the consent are read from the counted copy.
+
+Real Mongo; DocuSign HTTP is faked (see test_docusign_sending.py)."""
+import asyncio
+import uuid
+from datetime import date, timedelta
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from core import agreement_texts as texts
+from core import docusign_envelopes as envelopes
+from core import guardian_envelopes as fanout
+from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION as REQUESTS
+from core.mongo import mongo_client_kwargs
+from test_docusign_sending import AGREEMENT, BARN, MANAGER, ds, minor_setup, user  # noqa: F401
+
+ON = "docusign_send,agreement_amendments"
+NEWER = "Boarding agreement\n1. Board is due on the 5th.\n2. Turnout as posted.\n"
+EFFECTS = "Board moves from the 1st to the 5th of each month. Nothing else changes."
+LATER = (date.today() + timedelta(days=10)).isoformat()
+MOM_SIGNED_AT = "2026-11-02T10:00:00+00:00"   # when mom's copy completed: the agreement's signing day
+SIGNER = "/api/owner-portal/documents/req-1/amendment"
+STAFF = "/api/document-signatures/requests/req-1/amendments"
+AMENDMENTS = "agreement_amendments"
+
+
+@pytest.fixture
+def minor(mongo_url, _require_mongo, ds, monkeypatch):  # noqa: F811
+    """Runs ``scenario(db, as_)`` with req-1 a minor's agreement (student sp-teen, guardians mom and dad, both
+    verified) sent to both guardians, mom's copy signed and counted, and version 2 of its text stored. ``as_(uid)`` is
+    an HTTP client acting as that person, over the sending, documents and amendment routes."""
+    from motor.motor_asyncio import AsyncIOMotorClient
+    monkeypatch.setenv("COMMS_FEATURES", ON)
+    voided = []
+    monkeypatch.setattr(envelopes, "void_envelope",
+                        lambda env, envelope_id, *, reason, timeout=15: voided.append(envelope_id) or "voided")
+
+    def run(scenario, *, counted=True):
+        async def go():
+            client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000, **mongo_client_kwargs(mongo_url))
+            db = client["es_minor_amendments_test_" + uuid.uuid4().hex]
+            texts._indexed.discard(db.name)
+            clients = []
+
+            async def as_(uid):
+                from routes.agreement_amendments import build_router as amendments
+                from routes.document_signatures import build_router as documents
+                from routes.docusign_sending import build_router as sending
+                person = await db.users.find_one({"id": uid}, {"_id": 0})
+                app = FastAPI()
+                for build in (sending, amendments):
+                    app.include_router(build(db=db, get_current_user=lambda: person), prefix="/api")
+                app.include_router(documents(get_current_user=lambda: person, db=db, include_webhook=False), prefix="/api")
+                api = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
+                clients.append(api)
+                return api
+            try:
+                await texts.ensure_indexes(db)
+                await db.users.insert_many([dict(MANAGER, account_status="active"), user("mom"), user("dad"),
+                                            user("teen", role="rider"), user("aunt"), user("other"),
+                                            user("mgr2", role="barn_manager", full_name="Max Manager")])
+                await db.document_templates.insert_one({"id": "tpl-1", "barn_id": BARN, "version": 1, "status": "active",
+                                                        "document_type": "boarding_facility_services_agreement",
+                                                        "display_name": "Boarding agreement", "provider_template_id": None})
+                template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+                await texts.add_version(db, template=template, text=AGREEMENT, created_by="mgr", expected_latest_version=0)
+                await minor_setup(db)
+                sent = await (await as_("mgr")).post("/api/document-signatures/requests/req-1/docusign-send", json={})
+                assert sent.status_code == 200, sent.text
+                if counted:
+                    await sign_copy(db, "req-1", "mom", MOM_SIGNED_AT)
+                    parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+                    assert parent["guardian_consent"]["row_id"] == fanout.child_id("req-1", "mom")
+                await texts.add_version(db, template=template, text=NEWER, created_by="mgr", expected_latest_version=1)
+                await scenario(db, as_)
+            finally:
+                for api in clients:
+                    await api.aclose()
+                await client.drop_database(db.name)
+                client.close()
+        asyncio.run(go())
+    run.voided = voided
+    return run
+
+
+async def sign_copy(db, parent_id, guardian, at):
+    """A guardian's copy completes at ``at`` and is settled, as the webhook does (core/guardian_envelopes.settle)."""
+    copy_id = fanout.child_id(parent_id, guardian)
+    await db[REQUESTS].update_one({"id": copy_id}, {"$set": {
+        "status": "completed", "local_status": "completed", "provider_status": "completed",
+        "provider_status_changed_at": at, "provider_event_at": at}})
+    copy = await db[REQUESTS].find_one({"id": copy_id}, {"_id": 0})
+    await fanout.settle(db, collection=REQUESTS, child=copy)
+
+
+async def newer(db):
+    return await db[texts.COLLECTION].find_one({"template_id": "tpl-1", "version": 2}, {"_id": 0})
+
+
+async def propose(as_, db, who="mgr", **over):
+    v2 = await newer(db)
+    body = {"text_version_id": v2["id"], "text_sha256": v2["sha256"], "effective_from": LATER, "effects": EFFECTS, **over}
+    return await (await as_(who)).post(STAFF, json=body)
+
+
+async def decide(as_, who, accept=True, number=2):
+    api = await as_(who)
+    shown = await api.get(SIGNER)
+    assert shown.status_code == 200, shown.text
+    return await api.post(f"{SIGNER}/{number}/decision", json={"accept": accept, "terms_hash": shown.json()["terms_hash"]})
+
+
+async def snapshot(db):
+    """Everything a refused decision must leave as it was."""
+    return (await db[AMENDMENTS].find({}, {"_id": 0}).to_list(None),
+            await db[REQUESTS].find({}, {"_id": 0}).sort("id", 1).to_list(None))
+
+
+async def link(db, gid, *, consent=True):
+    """A guardian linked to the student since the agreement was sent, with the guard's consent or without."""
+    await db.guardian_links.insert_one({"id": f"gl-{gid}", "barn_id": BARN, "student_profile_id": "sp-teen",
+                                        "guardian_user_id": gid, "status": "active", "version": 1,
+                                        "authority_scopes": ["DOCUMENT_SIGNATURE"]})
+    if consent:
+        await db.guardian_workflow_consents.insert_one({
+            "id": f"c-{gid}", "barn_id": BARN, "student_profile_id": "sp-teen", "guardian_user_id": gid,
+            "workflow": "document_signature", "scope_reference": "document_template:tpl-1:v1",
+            "policy_version": "boarding_facility_services_agreement-v1", "status": "granted", "version": 1})
+
+
+async def revoke(db, gid):
+    await db.guardian_links.update_one({"guardian_user_id": gid}, {"$set": {"status": "revoked"}})
+
+
+# ------------------------------------------------------------------ who decides
+
+def test_a_minors_agreement_is_decided_by_its_verified_guardians_never_the_minor(minor):
+    async def scenario(db, as_):
+        r = await propose(as_, db)
+        assert r.status_code == 200, r.text
+        assert (await (await as_("teen")).get(SIGNER)).status_code == 404
+        for guardian in ("mom", "dad"):
+            shown = await (await as_(guardian)).get(SIGNER)
+            assert shown.status_code == 200, shown.text
+            assert shown.json()["before"]["text"] == AGREEMENT and shown.json()["after"]["text"] == NEWER
+        approved = await decide(as_, "dad")
+        assert approved.status_code == 200, approved.text
+        record = await db[AMENDMENTS].find_one({}, {"_id": 0})
+        assert [v["status"] for v in record["versions"]] == ["accepted", "accepted"]
+        assert record["versions"][1]["decided_by"] == "dad"
+        # The first decision counts: nothing waits for mom now, and her late decision changes nothing.
+        assert (await (await as_("mom")).get(SIGNER)).status_code == 404
+        before = await snapshot(db)
+        late = await (await as_("mom")).post(f"{SIGNER}/2/decision",
+                                             json={"accept": False, "terms_hash": record["versions"][1]["terms_hash"]})
+        assert late.status_code in (404, 409) and await snapshot(db) == before
+        assert await db[REQUESTS].count_documents({"amends_request_id": "req-1"}) == 1
+    minor(scenario)
+
+
+def test_a_guardians_decline_ends_the_proposal_and_the_barn_may_propose_again(minor):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        declined = await decide(as_, "mom", accept=False)
+        assert declined.status_code == 200, declined.text
+        assert (await (await as_("dad")).get(SIGNER)).status_code == 404
+        assert (await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0}))["local_status"] == "completed"
+        assert await db[REQUESTS].count_documents({"amends_request_id": "req-1"}) == 0
+        again = await propose(as_, db)
+        assert again.status_code == 200, again.text
+    minor(scenario)
+
+
+def test_who_decides_is_worked_out_again_when_they_decide(minor):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        shown = (await (await as_("dad")).get(SIGNER)).json()
+        # Dad loses standing: his decision is refused as if nothing waited for him, and nothing is written.
+        await revoke(db, "dad")
+        before = await snapshot(db)
+        r = await (await as_("dad")).post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": shown["terms_hash"]})
+        assert r.status_code == 404 and await snapshot(db) == before
+        assert (await (await as_("dad")).get(SIGNER)).status_code == 404
+        # The aunt is verified since the proposal: she may decide, and hers counts.
+        await link(db, "aunt")
+        approved = await decide(as_, "aunt")
+        assert approved.status_code == 200, approved.text
+        record = await db[AMENDMENTS].find_one({}, {"_id": 0})
+        assert record["versions"][1]["decided_by"] == "aunt"
+    minor(scenario)
+
+
+def test_a_guardian_the_guard_refuses_neither_decides_nor_is_told(minor):
+    async def scenario(db, as_):
+        await link(db, "aunt", consent=False)   # linked, but the guard wants her consent
+        assert (await propose(as_, db)).status_code == 200
+        assert (await (await as_("aunt")).get(SIGNER)).status_code == 404
+        told = sorted(n["user_id"] for n in await db.notifications.find(
+            {"event_type": "document_request.amendment_proposed"}, {"_id": 0}).to_list(None))
+        assert told == ["dad", "mom"]
+    minor(scenario)
+
+
+def test_a_manager_who_is_one_of_the_deciders_cant_propose_the_change(minor):
+    async def scenario(db, as_):
+        await link(db, "mgr2")
+        r = await propose(as_, db, who="mgr2")
+        assert r.status_code == 409 and "guardian" in r.text, r.text
+        assert await db[AMENDMENTS].count_documents({}) == 0
+        assert (await propose(as_, db)).status_code == 200   # another manager may
+    minor(scenario)
+
+
+def test_a_verified_guardian_who_cant_open_my_documents_here_neither_decides_nor_is_told(minor):
+    # Q2 on #1701 (7763191191): a guardian whose role in this barn isn't one My Documents opens for (a manager here)
+    # can't reach the change, so they aren't one of its deciders.
+    async def scenario(db, as_):
+        await link(db, "mgr2")
+        assert (await propose(as_, db)).status_code == 200
+        told = sorted(n["user_id"] for n in await db.notifications.find(
+            {"event_type": "document_request.amendment_proposed"}, {"_id": 0}).to_list(None))
+        assert told == ["dad", "mom"]
+        assert (await (await as_("mgr2")).get(SIGNER)).status_code == 404
+    minor(scenario)
+
+
+def test_with_no_verified_guardian_no_change_is_proposed(minor):
+    async def scenario(db, as_):
+        await revoke(db, "mom")
+        await revoke(db, "dad")
+        r = await propose(as_, db)
+        assert r.status_code == 422 and "passes the guardian check" in r.text, r.text
+        assert await db[AMENDMENTS].count_documents({}) == 0 and await db.notifications.count_documents(
+            {"event_type": "document_request.amendment_proposed"}) == 0
+    minor(scenario)
+
+
+# ------------------------------------------------------------------ checked at propose and at decide
+
+def test_a_student_who_reads_as_an_adult_today_is_refused_at_propose(minor):
+    async def scenario(db, as_):
+        await db.student_profiles.update_one({"id": "sp-teen"}, {"$set": {"minor_status": "adult"}})
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"minor_status": "adult"}})
+        r = await propose(as_, db)
+        assert r.status_code == 422 and "now reads as an adult" in r.text and "new agreement" in r.text, r.text
+        assert await db[AMENDMENTS].count_documents({}) == 0
+    minor(scenario)
+
+
+def test_a_student_who_reads_as_an_adult_by_the_decision_is_refused_with_nothing_written(minor):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        shown = (await (await as_("mom")).get(SIGNER)).json()
+        await db.student_profiles.update_one({"id": "sp-teen"}, {"$set": {"minor_status": "adult"}})
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"minor_status": "adult"}})
+        before = await snapshot(db)
+        r = await (await as_("mom")).post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": shown["terms_hash"]})
+        assert r.status_code == 409 and "fresh agreement" in r.text, r.text
+        assert await snapshot(db) == before
+    minor(scenario)
+
+
+def test_a_missing_student_profile_or_unknown_age_is_refused_as_request_create_refuses_it(minor):
+    async def scenario(db, as_):
+        profile = await db.student_profiles.find_one({"id": "sp-teen"}, {"_id": 0})
+        await db.student_profiles.delete_one({"id": "sp-teen"})
+        r = await propose(as_, db)
+        assert r.status_code == 404 and "Student profile not found" in r.text, r.text
+        # No profile named, and the subject account reads as a minor: the profile is needed to check each guardian.
+        await db.student_profiles.insert_one(profile)
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"subject_student_profile_id": None,
+                                                                 "subject_user_id": "teen"}})
+        r = await propose(as_, db)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "student_profile_required", r.text
+        # Neither: no age on file, so they are a possible minor, and recording it is the fix.
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"subject_user_id": None}})
+        r = await propose(as_, db)
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "subject_age_unknown", r.text
+        assert await db[AMENDMENTS].count_documents({}) == 0
+    minor(scenario)
+
+
+def test_the_guard_is_checked_again_before_an_approval_is_saved(minor):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        shown = (await (await as_("mom")).get(SIGNER)).json()
+        await db.guardian_workflow_consents.delete_many({})   # nobody passes the guard now
+        before = await snapshot(db)
+        r = await (await as_("mom")).post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": shown["terms_hash"]})
+        assert r.status_code == 404 and await snapshot(db) == before
+    minor(scenario)
+
+
+# ------------------------------------------------------------------ the draft
+
+def test_the_approved_draft_takes_the_guard_scope_and_policy_of_the_templates_current_version(minor):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        # The template moves on, and both guardians consent for its new version as well (who decides is still read
+        # against the agreement they signed).
+        await db.document_templates.update_one({"id": "tpl-1"}, {"$set": {"version": 2}})
+        for consent in await db.guardian_workflow_consents.find({}, {"_id": 0}).to_list(None):
+            await db.guardian_workflow_consents.insert_one({
+                **consent, "id": consent["id"] + "-v2", "scope_reference": "document_template:tpl-1:v2",
+                "policy_version": "boarding_facility_services_agreement-v2"})
+        approved = await decide(as_, "mom")
+        assert approved.status_code == 200, approved.text
+        draft = await db[REQUESTS].find_one({"id": approved.json()["new_request_id"]}, {"_id": 0})
+        assert draft["guardian_guard_scope_reference"] == "document_template:tpl-1:v2"
+        assert draft["guardian_guard_policy_version"] == "boarding_facility_services_agreement-v2"
+        assert draft["guardian_guard_state_token"] is None
+        assert draft["subject_student_profile_id"] == "sp-teen" and "guardian" in draft["signer_roles"]
+    minor(scenario)
+
+
+# ------------------------------------------------------------------ the four misreadings
+
+def test_the_signed_text_is_read_from_the_counted_copy(minor):
+    async def scenario(db, as_):
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert not (parent.get("docusign_send") or {}).get("sent")   # the request itself never carried an envelope
+        r = await propose(as_, db)
+        assert r.status_code == 200, r.text
+        shown = (await (await as_("mom")).get(SIGNER)).json()
+        assert shown["before"]["version"] == 1 and shown["before"]["text"] == AGREEMENT
+        staff = (await (await as_("mgr")).get(STAFF)).json()
+        assert staff["signed_text_version"] == 1
+    minor(scenario)
+
+
+def test_the_signing_day_is_the_counted_copys_completion(minor):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        record = await db[AMENDMENTS].find_one({}, {"_id": 0})
+        assert record["versions"][0]["effective_from"] == MOM_SIGNED_AT[:10]
+        approved = await decide(as_, "mom")
+        draft = await db[REQUESTS].find_one({"id": approved.json()["new_request_id"]}, {"_id": 0})
+        assert draft["amendment"]["amends"]["signed_on"] == MOM_SIGNED_AT[:10]
+    minor(scenario)
+
+
+def test_an_amendments_signing_day_is_its_own_counted_copys_completion(minor):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        assert (await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                                json={})).status_code == 200
+        later = (date.fromisoformat(LATER) + timedelta(days=3)).isoformat() + "T09:00:00+00:00"
+        await sign_copy(db, new_id, "dad", later)
+        staff = (await (await as_("mgr")).get(STAFF)).json()
+        assert staff["versions"][1]["effective_from_actual"] == later[:10]
+    minor(scenario)
+
+
+def test_a_minors_agreement_completed_before_its_consent_counts_is_not_amended(minor):
+    async def scenario(db, as_):
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$unset": {"guardian_consent": ""}})
+        r = await propose(as_, db)
+        assert r.status_code == 409, r.text
+        assert await db[AMENDMENTS].count_documents({}) == 0
+    minor(scenario)
+
+
+def test_an_amendment_completed_before_its_consent_counts_doesnt_govern(minor):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        # With signed copies on, a request reads completed before its consent is recorded.
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "completed", "local_status": "completed"}})
+        staff = (await (await as_("mgr")).get(STAFF)).json()
+        assert staff["versions"][1]["effective_from_actual"] is None
+        # still waiting to be signed, so no new proposal either
+        assert (await propose(as_, db)).status_code == 409
+    minor(scenario)
+
+
+def test_a_draft_with_a_guardians_copy_sent_or_maybe_sent_isnt_voided_here(minor):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        assert (await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                                json={})).status_code == 200
+        # fan_out leaves the request a draft until its loop ends: a copy already has its envelope.
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "draft", "local_status": "draft"}})
+        void = f"{STAFF}/2/void-draft"
+        r = await (await as_("mgr")).post(void)
+        assert r.status_code == 409, r.text
+        # A copy whose send may have reached DocuSign holds it too.
+        await db[REQUESTS].update_many({fanout.PARENT_FIELD: new_id}, {"$set": {
+            "provider_envelope_id": None, "docusign_send.uncertain": [{"attempt_id": "a-1"}]}})
+        r = await (await as_("mgr")).post(void)
+        assert r.status_code == 409, r.text
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "draft"
+    minor(scenario)
+
+
+def test_a_draft_whose_copies_all_ended_with_none_counted_is_ended_by_staff(minor):
+    # Q3 on #1701 (7763191191): every copy ended and none counts (guardian_attention), so nothing is left to void at
+    # DocuSign and the draft would never lapse on its own. Staff end it; its approval lapses and the barn may propose
+    # again.
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        assert (await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                                json={})).status_code == 200
+        await revoke(db, "mom")   # mom signs her copy, but she is no longer a verified guardian: it doesn't count
+        await sign_copy(db, new_id, "mom", "2026-12-16T09:00:00+00:00")
+        dad_copy = fanout.child_id(new_id, "dad")
+        await db[REQUESTS].update_one({"id": dad_copy}, {"$set": {"status": "declined", "local_status": "declined"}})
+        await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad_copy}, {"_id": 0}))
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft.get("guardian_attention") and not draft.get("guardian_consent"), draft
+        r = await (await as_("mgr")).post(f"{STAFF}/2/void-draft")
+        assert r.status_code == 200, r.text
+        assert [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"]
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
+        audit = await db.audit_log.find_one({"action": "agreement_amendment.draft_voided"}, {"_id": 0})
+        assert audit["metadata"]["docusign"] == "copies_ended"
+        assert (await propose(as_, db)).status_code == 200   # dad still decides
+    minor(scenario)
+
+
+# ------------------------------------------------------------------ notices
+
+def test_each_deciding_guardian_is_told_once_directly_and_the_minor_never(minor):
+    async def scenario(db, as_):
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"subject_user_id": "teen"}})
+        assert (await propose(as_, db)).status_code == 200
+        from core import agreement_amendments as amendments
+        request = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert await amendments.tell_signer(db, request=request, number=2)   # told again: still once each
+        told = await db.notifications.find({"event_type": "document_request.amendment_proposed"}, {"_id": 0}).to_list(None)
+        assert sorted(n["user_id"] for n in told) == ["dad", "mom"]
+        assert all(n["link"] == "/owner-documents?document=req-1" for n in told)
+        teen = (await (await as_("teen")).get("/api/owner-portal/documents")).json()["documents"]
+        assert all("amendment_waiting" not in d for d in teen)
+        for guardian in ("mom", "dad"):
+            docs = (await (await as_(guardian)).get("/api/owner-portal/documents?document=req-1")).json()["documents"]
+            assert next(d for d in docs if d["id"] == "req-1")["amendment_waiting"] == {"number": 2}
+        staff = (await (await as_("mgr")).get(STAFF)).json()
+        assert staff["pending"]["signer_told"] is True and staff["by_guardians"] is True
+        assert staff["pending"]["signer_can_open"] is True
+    minor(scenario)
+
+
+# ------------------------------------------------------------------ sending the approved draft
+
+def test_each_guardians_copy_of_an_approved_change_carries_its_cover_page(minor, ds):  # noqa: F811
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        before = len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert r.status_code == 200, r.text
+        assert r.json()["docusign_send"]["state"] == "sent_to_guardians"
+        from test_docusign_sending import pdf_text
+        bodies = ds.created[before:]
+        assert len(bodies) == 2
+        assert all("A change to a signed agreement" in pdf_text(body) and "Teen" not in str(body) for body in bodies)
+        copies = await db[REQUESTS].find({fanout.PARENT_FIELD: new_id}, {"_id": 0}).to_list(None)
+        assert all("amends_request_id" not in c and c["amendment"]["number"] == 2 for c in copies)
+    minor(scenario)
+
+
+def test_a_guardian_the_request_doesnt_name_finds_the_change_waiting_on_my_documents(minor):
+    # Q1 on #1701 (7763191191): a guardian only linked to the student, not named on the request, sees the agreement
+    # on My Documents while a change waits for them as a current decider, and only then.
+    async def scenario(db, as_):
+        await link(db, "aunt")
+        aunt = await as_("aunt")
+
+        async def listed():
+            docs = (await aunt.get("/api/owner-portal/documents?document=req-1")).json()["documents"]
+            return next((d for d in docs if d["id"] == "req-1"), None)
+        assert await listed() is None
+        assert (await propose(as_, db)).status_code == 200
+        told = await db.notifications.find_one({"user_id": "aunt", "event_type": "document_request.amendment_proposed"})
+        assert told and told["link"] == "/owner-documents?document=req-1"
+        assert (await listed())["amendment_waiting"] == {"number": 2}
+        # Not for anyone else, and not once she no longer decides it.
+        other = (await (await as_("other")).get("/api/owner-portal/documents?document=req-1")).json()["documents"]
+        assert all(d["id"] != "req-1" for d in other)
+        await revoke(db, "aunt")
+        assert await listed() is None
+    minor(scenario)
