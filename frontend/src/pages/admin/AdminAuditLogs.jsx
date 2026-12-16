@@ -134,7 +134,7 @@ export default function AdminAuditLogs() {
           </div>
         )}
         {items && items.length > 0 && (
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Audit log table">
           <table className="w-full text-[13px]" data-testid="admin-audit-logs-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
@@ -157,7 +157,11 @@ export default function AdminAuditLogs() {
                   <td className="px-4 py-3 text-equinesync-graphite font-medium">
                     {row.action}
                     {/* Below xl the outcome column does not fit beside the menu, so the outcome is here instead. */}
-                    {row.outcome && <div className="mt-1 whitespace-nowrap xl:hidden"><UserStatusBadge value={row.outcome} /></div>}
+                    {row.outcome && (
+                      <div className="mt-1 whitespace-nowrap xl:hidden">
+                        <span className="sr-only">Outcome: </span><UserStatusBadge value={row.outcome} />
+                      </div>
+                    )}
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{row.actor_email || "—"}</td>
                   <td className="px-4 py-3 whitespace-nowrap hidden xl:table-cell">

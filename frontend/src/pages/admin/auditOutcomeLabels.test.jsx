@@ -9,7 +9,7 @@ import AdminSupportDrawer from "./AdminSupportDrawer";
 import UserDetailDrawer from "./UserDetailDrawer";
 import UserStatusBadge from "./UserStatusBadge";
 import { api } from "../../lib/api";
-import { contrastOnPages } from "./adminContrast.testutil";
+import { contrastOnPages } from "./adminContrast.test.fixture";
 
 // An action that was refused, failed, or may not have finished must not read like one that worked.
 // core/audit.py stores "refused", "failed" and "uncertain", and an "<action>.intent" row with outcome

@@ -3,7 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import AdminActivityFeed from "./AdminActivityFeed";
 import AdminAuditLogs from "./AdminAuditLogs";
 import UserStatusBadge, { TONE } from "./UserStatusBadge";
-import { contrastOnPages } from "./adminContrast.testutil";
+import { contrastOnPages } from "./adminContrast.test.fixture";
 import { api } from "../../lib/api";
 
 // Reading an outcome at any width. Jest cannot measure layout, so these hold the classes that control it;
@@ -15,17 +15,21 @@ const logRow = (admin_ref, outcome) => ({
   admin_ref, action: LONG, outcome, ts: "2026-12-13T07:00:00Z", actor_email: "admin@example.test", resource: { kind: "user" },
 });
 
+// One value drawn in each tone. A new tone needs one here, so it is measured too.
+const DRAWN = { active: ["active"], pending: ["pending"], rejected: ["rejected"], suspended: ["suspended"],
+  platform: ["super_admin", "platform"], muted: ["refused"] };
+
 describe("the status badge", () => {
   it.each(Object.keys(TONE))("the %s tone's words meet the contrast rule on a card and on the page", (tone) => {
-    expect(contrastOnPages(TONE[tone])).toBeGreaterThanOrEqual(4.5);
+    const [value, kind] = DRAWN[tone];
+    const { container } = render(<UserStatusBadge value={value} kind={kind} />);
+    expect(container.firstChild).toHaveClass(...TONE[tone].split(" "));
+    expect(contrastOnPages(container.firstChild.className)).toBeGreaterThanOrEqual(4.5);
   });
 
-  it.each([["refused", "status", "muted"], ["pending", "status", "pending"], ["super_admin", "platform", "platform"]])(
-    "draws %s (%s) in the %s tone measured above", (value, kind, tone) => {
-      const { container } = render(<UserStatusBadge value={value} kind={kind} />);
-      expect(container.firstChild).toHaveClass(...TONE[tone].split(" "));
-      expect(container.firstChild.className).not.toMatch(/opacity-/);
-      expect(container.firstChild.className.match(/text-equinesync-/g)).toHaveLength(1);
+  it.each([["fade", "opacity-50"], ["second colour", "text-equinesync-graphite/30"], ["plain colour", "text-white"], ["second background", "bg-white"]])(
+    "the measure refuses a %s instead of passing it", (_, extra) => {
+      expect(() => contrastOnPages(`${TONE.active} ${extra}`)).toThrow("cannot measure");
     });
 });
 
@@ -35,6 +39,8 @@ it("the feed's action name can break anywhere and is never wider than its row", 
   expect(name).toHaveTextContent(LONG);
   expect(name).toHaveClass("max-w-full", "[overflow-wrap:anywhere]");
   expect(name.className).not.toMatch(/whitespace-nowrap|truncate/);
+  // The column holding the name may shrink, or a long address on the next line pushes "Details" off the card.
+  expect(screen.getByTestId("admin-activity-toggle-r1").previousElementSibling).toHaveClass("min-w-0");
 });
 
 describe("the audit log table", () => {
@@ -44,6 +50,9 @@ describe("the audit log table", () => {
     return screen.findByTestId("admin-audit-logs-table");
   };
 
+  // Every class that decides whether something is drawn, at any width.
+  const drawn = (el) => el.className.split(/\s+/).filter((name) => /(^|:)(hidden|block|inline|flex|contents|invisible|table-cell)$/.test(name));
+
   it("shows each outcome under the action on a narrow screen and in its column from xl up, never both", async () => {
     await open(logRow("al_1", "not_found"));
     const badges = within(screen.getByTestId("admin-audit-logs-row-al_1")).getAllByText("not found");
@@ -51,10 +60,12 @@ describe("the audit log table", () => {
     const [narrow, column] = badges.map((b) => b.parentElement);
     expect(narrow.parentElement).toHaveTextContent(LONG);
     // display:none takes a copy out of what a screen reader hears, so the two must never be drawn at one width.
-    expect(narrow).toHaveClass("xl:hidden");
-    expect(narrow).not.toHaveClass("hidden");
+    expect(drawn(narrow)).toEqual(["xl:hidden"]);
     expect(column.tagName).toBe("TD");
-    expect(column).toHaveClass("hidden", "xl:table-cell");
+    expect(drawn(column)).toEqual(["hidden", "xl:table-cell"]);
+    expect(drawn(screen.getByText("Outcome", { selector: "th" }))).toEqual(["hidden", "xl:table-cell"]);
+    badges.forEach((b) => expect(b.closest("[aria-hidden]")).toBeNull());
+    expect(narrow).toHaveTextContent(/^Outcome: not found$/);
     [narrow, column].forEach((el) => expect(el).toHaveClass("whitespace-nowrap"));
   });
 
@@ -67,6 +78,9 @@ describe("the audit log table", () => {
   it("scrolls sideways inside its card, so no column is out of reach", async () => {
     const table = await open(logRow("al_1", "refused"));
     expect(table.parentElement).toHaveClass("overflow-x-auto");
+    // A keyboard scrolls it only if it takes focus, and then it needs a name.
+    expect(screen.getByRole("region", { name: "Audit log table" })).toBe(table.parentElement);
+    expect(table.parentElement).toHaveAttribute("tabindex", "0");
     expect(table.parentElement).not.toContainElement(screen.getByTestId("admin-audit-logs-pagination"));
   });
 });
