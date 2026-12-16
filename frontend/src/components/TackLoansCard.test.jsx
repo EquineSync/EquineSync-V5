@@ -1,7 +1,7 @@
 // FF-25-R004/R005: lending needs the owner's or a custodian's permission; a return is its own record.
 import React from "react";
 import { MemoryRouter } from "react-router-dom";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn() }, fmtDate: (v) => (v ? "27 Oct" : "") }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/maintenanceCapability", () => ({ useMaintenanceCapabilities: () => ({ enabled: true, can_report: true }) }));
@@ -125,4 +125,32 @@ test("a client claim the item's record does not carry is shown, not lent", async
   ui();
   expect(await screen.findByTestId("tack-loan-item-eq1")).toHaveTextContent("Owner not recorded on the item");
   expect(screen.queryByText("Allow lending")).toBeNull();
+});
+
+// The Equipment page asks for a new reading when its own list changes (9 Dec 2026, B24/B26 re-check).
+test("a new reloadKey reads the loans again, and an older reading answering last never replaces it", async () => {
+  api.get.mockImplementation(reply({ items: [ITEM], loans: [] }));
+  const card = (key) => <MemoryRouter><TackLoansCard reloadKey={key} /></MemoryRouter>;
+  const { rerender } = render(card(0));
+  expect(await screen.findByText("Spare bridle")).toBeInTheDocument();
+  const late = [];
+  api.get.mockImplementation((url) => (url === "/tack-loans/items" ? new Promise((resolve, reject) => late.push({ resolve, reject }))
+    : reply({ items: [], loans: [] })(url)));
+  for (const key of [1, 2, 3]) rerender(card(key));
+  await waitFor(() => expect(late).toHaveLength(3));
+  await act(async () => { late[2].resolve({ data: [{ ...ITEM, item_name: "Newer bridle" }] }); });
+  expect(await screen.findByText("Newer bridle")).toBeInTheDocument();
+  await act(async () => { late[0].resolve({ data: [{ ...ITEM, item_name: "Older bridle" }] }); late[1].reject(new Error("offline")); });
+  expect(screen.getByText("Newer bridle")).toBeInTheDocument();
+  expect(screen.queryByText("Older bridle")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();   // the older reading's failure is not this one's
+});
+
+test("a reloadKey changing where loans are off reads nothing", async () => {
+  api.get.mockResolvedValue({ data: { enabled: false } });
+  const { rerender } = render(<MemoryRouter><TackLoansCard reloadKey={0} /></MemoryRouter>);
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/tack-loans/capabilities"));
+  rerender(<MemoryRouter><TackLoansCard reloadKey={1} /></MemoryRouter>);
+  await act(async () => {});
+  expect(api.get).not.toHaveBeenCalledWith("/tack-loans/items");
 });
