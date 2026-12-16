@@ -282,6 +282,33 @@ FAMILIES: Dict[str, Family] = {
 }
 FAMILY_KEYS = tuple(FAMILIES)
 
+# FD-27 (the lead on #1700, 16 Dec 2026): an export shows a reader no more than their own screens show them (#1962). The
+# sources keyed by a horse, and the field each names it by: a custodian the horse's owner removed exports none of that
+# horse's rows, their own service requests on it included, and a task naming it at all is left out, as /tasks/today
+# leaves it out. The barn's own records (invoices, provider invoices, expenses, providers, shifts, inventory and
+# equipment) keep the barn's full view. Document requests and forms follow their own screens, which don't fence. The
+# health sources keep core/health_module_fence.
+HORSE_FENCED_FIELDS: Dict[str, str] = {
+    "horses": "id",
+    "horse_provider_assignments": "horse_id",
+    "service_requests": "horse_id",
+    "tasks": "linked_horse_ids",
+}
+
+
+async def horse_fence_scoped(db, user: Optional[Dict[str, Any]], collection: str, query: Dict[str, Any],
+                             barn_id: Optional[str]) -> Dict[str, Any]:
+    """``query`` for an export of ``collection``, less the horses whose owner removed the reader. In the query, so the
+    rows, the counts, the filters and the preview all agree. The same query for anyone the fence doesn't reach."""
+    field = HORSE_FENCED_FIELDS.get(collection)
+    if not field:
+        return query
+    from core.horse_scope import fence_clause   # call time: harnesses stub core modules
+    clause = await fence_clause(db, user, field, barn_id)
+    if not clause:
+        return query
+    return {"$and": [query, clause]} if field in query else {**query, **clause}
+
 
 def family_view(fam: Family) -> Dict[str, Any]:
     return {
