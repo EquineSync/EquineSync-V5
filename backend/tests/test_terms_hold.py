@@ -149,11 +149,14 @@ def test_a_child_s_own_login_is_never_held(client, isolated_app_database, monkey
     ({"terms_acceptance": _receipt(OLDER, source="sign_in_prompt")}, "older"),
     ({"terms_acceptance": _receipt(CURRENT, source="sign_in_prompt")}, "current"),
 ])
-def test_an_agreement_on_record_is_never_held(client, isolated_app_database, monkeypatch, record, state):
+def test_an_agreement_on_record_is_never_held(client, isolated_app_database, monkeypatch, caplog, record, state):
+    """And it isn't logged as a record that can't be read: it was read."""
     _hold_on(monkeypatch)
     headers = _person(isolated_app_database, f"hold_{state}", **record)
-    assert client.get(ORDINARY, headers=headers).status_code == 200
-    assert _me(client, headers)["terms_status"]["held"] is False
+    with caplog.at_level(logging.WARNING, logger="core.terms_prompt"):
+        assert client.get(ORDINARY, headers=headers).status_code == 200
+        assert _me(client, headers)["terms_status"]["held"] is False
+    assert [r.getMessage() for r in caplog.records if r.name == "core.terms_prompt"] == []
     assert _me(client, headers)["terms_status"]["state"] == state
 
 

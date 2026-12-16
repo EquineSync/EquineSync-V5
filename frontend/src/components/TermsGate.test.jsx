@@ -9,7 +9,7 @@ import path from "path";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import TermsGate from "./TermsGate";
-import { AGREE_HELD_YOUR_DATA } from "../pages/AgreeTerms";
+import AgreeTerms, { AGREE_HELD_YOUR_DATA } from "../pages/AgreeTerms";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 import { TERMS_HOLD_EVENT, TERMS_HOLD_REFUSAL, TERMS_HOLD_WAITING } from "../lib/termsHold";
 import { api } from "../lib/api";
@@ -91,8 +91,18 @@ test("held: the agreement takes the page's place, both boxes unticked, with the 
   expect(logout).toHaveBeenCalledTimes(1);
 });
 
-test("the agreement page's own extras are only for a held person", () => {
-  open({ state: "older", ...CURRENT, held: false }, { at: "/agree" });
+test.each([
+  ["no agreement, hold switch off", { state: "none", ...CURRENT }],
+  ["an earlier version", { state: "older", ...CURRENT, held: false }],
+])("the agreement page's own extras are only for a held person: %s", (_, terms_status) => {
+  render(
+    <MemoryRouter initialEntries={["/agree"]}>
+      <Signed initial={{ id: "u1", barn_id: "b1", role: "barn_manager", terms_status }} after={(u) => u}>
+        <AgreeTerms />
+      </Signed>
+    </MemoryRouter>,
+  );
+  expect(screen.getByTestId("agree-form")).toBeInTheDocument();           // the page itself, asking
   expect(screen.queryByTestId("agree-held-your-data")).toBeNull();
   expect(screen.queryByTestId("agree-sign-out")).toBeNull();
 });
