@@ -9,7 +9,8 @@ import path from "path";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import TermsGate from "./TermsGate";
-import AgreeTerms, { AGREE_HELD_YOUR_DATA } from "../pages/AgreeTerms";
+import AgreeTerms, { AGREE_HELD_SIGN_OUT_FAILED, AGREE_HELD_YOUR_DATA, AGREE_HELD_YOUR_DATA_IN_APP } from "../pages/AgreeTerms";
+import { BirthdateGate } from "./BirthdateRequiredStep";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 import { TERMS_HOLD_EVENT, TERMS_HOLD_REFUSAL, TERMS_HOLD_WAITING } from "../lib/termsHold";
 import { api } from "../lib/api";
@@ -21,7 +22,8 @@ jest.mock("../context/AuthContext", () => {
   return { __context: context, useAuth: () => R.useContext(context) };
 });
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), patch: jest.fn() }, tokens: { set: jest.fn() } }));
-jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));
+const mockNative = jest.fn(() => false);
+jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => mockNative() }));
 const { __context: AuthContext } = require("../context/AuthContext");
 
 const CURRENT = { terms_version: TERMS_VERSION, privacy_version: PRIVACY_VERSION };
@@ -51,7 +53,7 @@ const agree = () => {
 
 let store;
 beforeEach(() => {
-  api.post.mockReset(); api.get.mockReset(); logout.mockReset(); reread.mockReset();
+  api.post.mockReset(); api.get.mockReset(); logout.mockReset(); reread.mockReset(); mockNative.mockReturnValue(false);
   store = {};
   wq.__setStorageForTests(() => ({
     get length() { return Object.keys(store).length; },
@@ -156,4 +158,101 @@ test("every signed-in route guard renders through the gate: the app's guard and 
   expect(protectedGuard).toContain("return <BirthdateGate><TermsGate>{children}</TermsGate></BirthdateGate>;");
   const admin = fs.readFileSync(path.join(__dirname, "..", "pages", "admin", "AdminLayout.jsx"), "utf8");
   expect(admin).toContain("return <BirthdateGate><TermsGate><AdminPortalLayout /></TermsGate></BirthdateGate>;");
+});
+
+test("in the app, the extras say where the data can be downloaded: the app can't save files", () => {
+  mockNative.mockReturnValue(true);
+  open(HELD);
+  expect(AGREE_HELD_YOUR_DATA_IN_APP).toBe("You can still sign out everywhere or delete your account. To download your data, sign in on the web.");
+  expect(screen.getByTestId("agree-held-your-data")).toHaveTextContent(AGREE_HELD_YOUR_DATA_IN_APP);
+  expect(screen.getByTestId("agree-your-data-link")).toHaveAttribute("href", "/settings/your-data");
+});
+
+test("a sign-out that fails says so", async () => {
+  logout.mockRejectedValueOnce(new Error("sealing failed"));
+  open(HELD);
+  fireEvent.click(screen.getByTestId("agree-sign-out"));
+  expect(await screen.findByTestId("agree-sign-out-error")).toHaveTextContent(AGREE_HELD_SIGN_OUT_FAILED);
+  expect(AGREE_HELD_SIGN_OUT_FAILED).toBe("Could not sign out. Please try again.");
+});
+
+test("a date of birth is asked before the agreement, and the agreement follows once it is saved", async () => {
+  api.post.mockResolvedValueOnce({ data: { ok: true } });
+  render(
+    <MemoryRouter initialEntries={["/dashboard"]}>
+      <Signed initial={{ id: "u1", barn_id: "b1", role: "barn_manager", birthdate_required: true, terms_status: HELD }}
+        after={(u) => ({ ...u, birthdate_required: false })}>
+        <BirthdateGate><TermsGate><div data-testid="the-page">Page</div></TermsGate></BirthdateGate>
+      </Signed>
+    </MemoryRouter>,
+  );
+  expect(screen.getByTestId("birthdate-required-step")).toBeInTheDocument();
+  expect(screen.queryByTestId("terms-gate")).toBeNull();
+  fireEvent.change(screen.getByTestId("birthdate-required-input"), { target: { value: "1990-02-03" } });
+  fireEvent.click(screen.getByTestId("birthdate-required-save"));
+  fireEvent.click(screen.getByTestId("birthdate-required-confirm-save"));
+  expect(await screen.findByTestId("terms-gate")).toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledWith("/me/birthdate", { birthdate: "1990-02-03" });
+});
+
+function Typing() {
+  const [text, setText] = useState("");
+  return <input data-testid="typed" value={text} onChange={(e) => setText(e.target.value)} />;
+}
+
+test("a hold found mid-session keeps the page underneath, so what was typed is still there after agreeing", async () => {
+  api.post.mockResolvedValueOnce({ data: { terms_status: AGREED } });
+  let next = HELD;
+  render(
+    <MemoryRouter initialEntries={["/dashboard"]}>
+      <Signed initial={{ id: "u1", barn_id: "b1", role: "barn_manager", terms_status: { state: "none", ...CURRENT, held: false } }}
+        after={(u) => { const t = next; next = AGREED; return { ...u, terms_status: t }; }}>
+        <TermsGate><Typing /></TermsGate>
+      </Signed>
+    </MemoryRouter>,
+  );
+  fireEvent.change(screen.getByTestId("typed"), { target: { value: "half a note" } });
+  act(() => { window.dispatchEvent(new Event(TERMS_HOLD_EVENT)); });
+  expect(await screen.findByTestId("terms-gate")).toBeInTheDocument();
+  expect(screen.getByTestId("typed")).not.toBeVisible();                 // hidden and inert, not gone
+  expect(screen.getByTestId("typed")).toHaveValue("half a note");
+  agree();
+  await waitFor(() => expect(screen.queryByTestId("terms-gate")).toBeNull());
+  expect(screen.getByTestId("typed")).toBeVisible();
+  expect(screen.getByTestId("typed")).toHaveValue("half a note");
+});
+
+test("agreeing elsewhere (another tab, another device, the web): coming back re-reads the account and sends the work", async () => {
+  api.post.mockImplementation(async (url) => {
+    if (reread.mock.calls.length < 2) throw Object.assign(new Error("HTTP 403"), { response: { status: 403, data: { detail: TERMS_HOLD_REFUSAL } } });
+    return { status: 200, data: { ok: true, id: "hdcl_7" } };
+  });
+  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "feed", status: "ok" } });
+  await act(async () => { await wq.processQueue(); });
+  expect(wq.load().find((x) => x.id === id).state).toBe("queued");
+  let reads = 0;
+  open(HELD, { after: (u) => { reads += 1; return { ...u, terms_status: reads === 1 ? HELD : AGREED }; } });
+  act(() => { window.dispatchEvent(new Event("focus")); });             // still held elsewhere
+  await waitFor(() => expect(reread).toHaveBeenCalledTimes(1));
+  expect(screen.getByTestId("terms-gate")).toBeInTheDocument();
+  act(() => { window.dispatchEvent(new Event("focus")); });             // agreed elsewhere meanwhile
+  await waitFor(() => expect(screen.getByTestId("the-page")).toBeInTheDocument());
+  await waitFor(() => expect(wq.load().find((x) => x.id === id).state).toBe("synced"));
+  expect(api.post.mock.calls.filter(([url]) => url === "/auth/terms/accept")).toHaveLength(0);
+});
+
+test("when the account read still says not held, refusals re-read it at most every 30 seconds", async () => {
+  const start = Date.now();
+  const clock = jest.spyOn(Date, "now").mockReturnValue(start);
+  open({ state: "none", ...CURRENT, held: false });                     // e.g. API instances mid-deploy disagree
+  act(() => { window.dispatchEvent(new Event(TERMS_HOLD_EVENT)); });
+  await waitFor(() => expect(reread).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+  act(() => { window.dispatchEvent(new Event(TERMS_HOLD_EVENT)); });
+  await act(async () => {});
+  expect(reread).toHaveBeenCalledTimes(1);
+  clock.mockReturnValue(start + 30_000);
+  act(() => { window.dispatchEvent(new Event(TERMS_HOLD_EVENT)); });
+  await waitFor(() => expect(reread).toHaveBeenCalledTimes(2));
+  clock.mockRestore();
 });

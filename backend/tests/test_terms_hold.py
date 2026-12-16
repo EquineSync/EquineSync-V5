@@ -168,21 +168,36 @@ def test_an_account_awaiting_review_gets_the_review_s_answer_first(client, isola
 
 # ------------------------------------------------------------------ status that can't be read: never held, logged
 
-@pytest.mark.parametrize("damaged", [
-    {"signup_consent": "yes"},                                           # not a record at all
-    {"signup_consent": _receipt(CURRENT, privacy_accepted_at=None)},     # a receipt missing an accepted time
-    {"terms_acceptance": {}},
-    {"terms_acceptance": ["2026-12-15"]},
+@pytest.mark.parametrize(("uid", "damaged"), [
+    ("hold_damaged_text", {"signup_consent": "yes"}),                    # not a record at all
+    ("hold_damaged_half", {"signup_consent": _receipt(CURRENT, privacy_accepted_at=None)}),   # an accepted time missing
+    ("hold_damaged_empty", {"terms_acceptance": {}}),
+    ("hold_damaged_list", {"terms_acceptance": ["2026-12-15"]}),
 ])
 def test_a_record_that_can_t_be_read_holds_nobody_and_is_logged(client, isolated_app_database, monkeypatch, caplog,
-                                                                damaged):
+                                                                uid, damaged):
     _hold_on(monkeypatch)
-    headers = _person(isolated_app_database, "hold_damaged", **damaged)
+    headers = _person(isolated_app_database, uid, **damaged)
     with caplog.at_level(logging.WARNING, logger="core.terms_prompt"):
         assert client.get(ORDINARY, headers=headers).status_code == 200
     logged = [r for r in caplog.records if r.name == "core.terms_prompt"]
-    assert logged and all("hold_damaged" in r.getMessage() and "not held" in r.getMessage() for r in logged)
+    assert logged and all(uid in r.getMessage() and "not held" in r.getMessage() for r in logged)
     assert _me(client, headers)["terms_status"]["held"] is False
+
+
+def test_a_record_that_can_t_be_read_is_logged_once_per_account_not_on_every_request(
+        client, isolated_app_database, monkeypatch, caplog):
+    """The app polls; one line per account per process says what's wrong without flooding the log."""
+    _hold_on(monkeypatch)
+    once = _person(isolated_app_database, "hold_logged_once", signup_consent="yes")
+    other = _person(isolated_app_database, "hold_logged_other", terms_acceptance={})
+    with caplog.at_level(logging.WARNING, logger="core.terms_prompt"):
+        for _ in range(3):
+            assert client.get(ORDINARY, headers=once).status_code == 200
+            assert client.get("/api/horses", headers=other).status_code == 200
+    logged = [r.getMessage() for r in caplog.records if r.name == "core.terms_prompt"]
+    assert len([m for m in logged if "hold_logged_once" in m]) == 1, logged
+    assert len([m for m in logged if "hold_logged_other" in m]) == 1, logged
 
 
 def test_status_that_can_t_be_worked_out_holds_nobody_is_logged_and_me_still_answers(
@@ -223,6 +238,40 @@ def test_a_held_person_can_still_use_the_allowed_paths(client, isolated_app_data
     assert r.status_code == status, (path, r.status_code, r.text)
 
 
+def test_a_held_person_with_no_date_of_birth_can_record_it_first(client, isolated_app_database, monkeypatch):
+    """The date of birth comes first (it can decide the account is a child's, which is never held), so the hold lets
+    the person record it; otherwise the birthdate step could never be saved and the agreement never shown (review H1)."""
+    monkeypatch.setenv("IDENTITY_FEATURES", "barn_staff_end, terms_prompt, terms_hold, birthdate_required")
+    headers = _person(isolated_app_database, "hold_no_birthdate", age={})
+    me = _me(client, headers)
+    assert me["birthdate_required"] is True and me["terms_status"]["held"] is True
+    r = client.post("/api/me/birthdate", headers=headers, json={"birthdate": "1990-02-03"})
+    assert r.status_code == 200, r.text
+    assert _me(client, headers)["terms_status"]["held"] is True                  # an adult: still asked to agree
+
+
+def test_a_held_person_who_is_a_child_by_the_date_they_record_is_no_longer_held(
+        client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("IDENTITY_FEATURES", "barn_staff_end, terms_prompt, terms_hold, birthdate_required")
+    headers = _person(isolated_app_database, "hold_records_child", role="rider", age={})
+    assert client.post("/api/me/birthdate", headers=headers, json={"birthdate": "2011-02-03"}).status_code == 200
+    assert _me(client, headers)["terms_status"] == {"state": "not_asked", **CURRENT, "held": False}
+    assert client.get("/api/account/context", headers=headers).status_code == 200
+
+
+def test_signing_out_a_held_person_s_device_turns_off_its_push_notifications(client, isolated_app_database,
+                                                                              monkeypatch):
+    """The app's sign-out disables this device's push token first (review M1); the review hold allows it too."""
+    from notifications import PUSH_TOKEN_COLLECTION
+    _hold_on(monkeypatch)
+    db = isolated_app_database
+    headers = _person(db, "hold_push")
+    db[PUSH_TOKEN_COLLECTION].insert_one({"user_id": "hold_push", "device_id": "phone_1", "enabled": True})
+    r = client.post("/api/notifications/push-token/disable", headers=headers, json={"device_id": "phone_1"})
+    assert r.status_code == 200, r.text
+    assert db[PUSH_TOKEN_COLLECTION].find_one({"user_id": "hold_push"})["enabled"] is False
+
+
 def test_a_held_person_can_end_every_session_and_sign_out(client, isolated_app_database, monkeypatch):
     _hold_on(monkeypatch)
     headers = _person(isolated_app_database, "hold_sessions")
@@ -232,8 +281,9 @@ def test_a_held_person_can_end_every_session_and_sign_out(client, isolated_app_d
 
 @pytest.mark.parametrize("path", [
     "/api/auth", "/api/auth/me", "/api/auth/terms/accept", "/api/auth/mfa/verify", "/api/auth/google/link",
-    "/api/account/export", "/api/account/export/", "/api/account/delete", "/api/account/deletion-check",
-    "/api/account/deletion-preview", "/api/account/private-export", "/api/account/private-closure-export/download",
+    "/api/account/export", "/api/account/delete", "/api/account/deletion-check", "/api/account/deletion-preview",
+    "/api/account/private-export", "/api/account/private-export/d_1/attachments",
+    "/api/account/private-closure-export/download", "/api/me/birthdate", "/api/notifications/push-token/disable",
 ])
 def test_the_allowed_paths_are_exact_prefixes(path):
     assert terms_prompt.hold_allows(path) is True
@@ -243,6 +293,9 @@ def test_the_allowed_paths_are_exact_prefixes(path):
     None, "", "/", "/api", "/api/authority", "/api/auth-security", "/auth/me", "/api/horses/api/auth/me",
     "/api/account", "/api/account/context", "/api/account/exports", "/api/account/deleted", "/api/account/u_1/delete",
     "/api/horses?next=/api/account/export", "/api/x/account/export",
+    # Routes that take no path below them: a longer path is another route (here /account/{target_user_id}/delete).
+    "/api/account/export/delete", "/api/account/delete/x", "/api/me/birthdate/x", "/api/me",
+    "/api/notifications/push-token", "/api/notifications/push-token/disable/x",
 ])
 def test_nothing_else_is_allowed_however_it_is_spelled(path):
     assert terms_prompt.hold_allows(path) is False

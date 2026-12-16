@@ -1,6 +1,6 @@
 // #1587 PR 5b (IDENTITY_FEATURES=terms_hold): when the server refuses a request because the person hasn't agreed to the
 // Terms, the API layer says so to the app (an event the gate listens for), so a session that started before the hold
-// shows the agreement in place. Nothing reloads, so nothing typed on the page is lost.
+// shows the agreement in place. Nothing reloads: the gate keeps the page underneath (TermsGate.test.jsx).
 import { api } from "./api";
 import { TERMS_HOLD_EVENT, TERMS_HOLD_REFUSAL } from "./termsHold";
 

@@ -116,3 +116,38 @@ test("agreeing makes only the work the hold refused due now", async () => {
   expect(item(offline).nextAttemptAt).toBe(due);
   expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+// What an installed app or an open tab older than this change stored for the same answer: a refusal, kept until
+// dismissed. The current code knows it by the hold's exact words on a 403 (review H2).
+let olderOrder = 4e15;
+const storedByAnOlderBundle = (id, change) => {
+  olderOrder += 1e6;
+  store[`${wq.__queueStorageKeyForTests()}older-bundle-${olderOrder}`] = JSON.stringify({ type: "event", id,
+    eventId: `older-bundle-${olderOrder}`, order: olderOrder, change: { ...item(id), ...change } });
+};
+
+test("work an older app stored as refused by the hold can be retried, and goes when the person agrees", async () => {
+  api.post.mockRejectedValueOnce(new Error("network"));
+  const id = wq.enqueue("daily_check", CHECK);
+  await flush();
+  storedByAnOlderBundle(id, { state: "failed", error: TERMS_HOLD_REFUSAL, errorStatus: 403, authorityDenied: true });
+  expect(item(id).state).toBe("failed");
+  expect(wq.isRetryEligible(item(id))).toBe(true);
+  api.post.mockResolvedValueOnce({ status: 200, data: { ok: true, id: "hdcl_2" } });
+  wq.resumeAfterTermsHold();
+  await flush(); await flush();
+  expect(item(id)).toMatchObject({ state: "synced" });
+  expect(item(id).result.id).toBe("hdcl_2");
+});
+
+test("a real refusal an older app stored stays a refusal", async () => {
+  api.post.mockRejectedValueOnce(new Error("network"));
+  const id = wq.enqueue("daily_check", CHECK);
+  await flush();
+  storedByAnOlderBundle(id, { state: "failed", error: "Insufficient role for daily checks.", errorStatus: 403, authorityDenied: true });
+  expect(wq.isRetryEligible(item(id))).toBe(false);
+  wq.resumeAfterTermsHold();
+  await flush();
+  expect(item(id).state).toBe("failed");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
