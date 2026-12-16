@@ -8,7 +8,9 @@ the send, and a send that commits first is kept while the block waits on the gat
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+from pathlib import Path
 
 import motor.motor_asyncio
 import pytest
@@ -1071,3 +1073,125 @@ def test_the_composer_does_not_offer_someone_who_has_blocked_the_sender(client, 
     assert "owner_o" not in offered()
     monkeypatch.delenv("COMMS_FEATURES", raising=False)
     assert "owner_o" in offered()                                           # switch off: as on main
+
+
+# ---------------- The thread view: Block from a message you received ----------------
+
+def _thread(client, headers, conversation="incoming-owner", who=("owner", "horse_owner")):
+    answer = client.get("/api/messages/conversation", headers=headers(*who), params={"conversation_id": conversation})
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+def _marks(thread):
+    return [m["author"].get("blocked") for m in thread["messages"]]
+
+
+def test_with_the_switch_off_a_thread_offers_no_block_and_reads_no_blocks(client, isolated_app_database, switched_off):
+    from core import contact_block_routes
+    db, headers = _inbox(isolated_app_database)
+    db.contact_blocks.insert_one({"id": "cb_1", "barn_id": INBOX_BARN, "blocker_user_id": "owner",
+                                  "blocked_user_id": "trainer", "created_at": "2026-12-07T00:00:00+00:00"})
+    thread = _thread(client, headers)
+    assert "block" not in thread["capabilities"] and _marks(thread) == [None]
+    shown = {"capabilities": {"reply": True}, "messages": [{"id": "m", "author": {"name": "Trainer", "is_self": False}}]}
+    before = json.dumps(shown)
+    asyncio.run(contact_block_routes.mark_thread(_NoReads(), {"id": "owner"}, {"barn_id": INBOX_BARN}, shown))
+    assert json.dumps(shown) == before
+
+
+def test_an_adult_is_offered_block_and_a_thread_says_whom_they_blocked(client, isolated_app_database, switched_on):
+    db, headers = _inbox(isolated_app_database)
+    thread = _thread(client, headers)
+    assert thread["capabilities"].get("block") is True and _marks(thread) == [None]
+    made = client.post("/api/contact-blocks", headers=headers("owner", "horse_owner"),
+                       json={"conversation_id": "incoming-owner", "message_id": "incoming-owner"})
+    assert made.status_code == 200, made.text
+    assert _marks(_thread(client, headers)) == [True]
+    # Only the author they blocked, and never their own message.
+    assert _marks(_thread(client, headers, "from-manager")) == [None]
+    assert _marks(_thread(client, headers, "outgoing-owner")) == [None]
+    # The blocked person's own view of a thread says nothing of it.
+    from test_participant_inbox_reads import row
+    db.messages.insert_one(row("from-peer", "owner", from_user_id="peer"))
+    made = client.post("/api/contact-blocks", headers=headers("owner", "horse_owner"),
+                       json={"conversation_id": "from-peer", "message_id": "from-peer"})
+    assert made.status_code == 200, made.text
+    assert _marks(_thread(client, headers, "from-peer")) == [True]
+    peer_view = _thread(client, headers, "from-peer", who=("peer", "horse_owner"))
+    assert _marks(peer_view) == [None] and "blocked" not in json.dumps(peer_view)
+
+
+def test_a_block_in_another_barn_marks_nothing_here(client, isolated_app_database, switched_on):
+    db, headers = _inbox(isolated_app_database)
+    db.contact_blocks.insert_one({"id": "cb_elsewhere", "barn_id": "other-barn", "blocker_user_id": "owner",
+                                  "blocked_user_id": "trainer", "created_at": "2026-12-07T00:00:00+00:00"})
+    assert _marks(_thread(client, headers)) == [None]
+
+
+def test_someone_elses_block_marks_nothing_for_you(client, isolated_app_database, switched_on):
+    db, headers = _inbox(isolated_app_database)
+    db.contact_blocks.insert_one({"id": "cb_peer", "barn_id": INBOX_BARN, "blocker_user_id": "peer",
+                                  "blocked_user_id": "trainer", "created_at": "2026-12-07T00:00:00+00:00"})
+    assert _marks(_thread(client, headers)) == [None]
+
+
+@pytest.mark.parametrize("age", [{"minor_status": "unknown", "birthdate": "1990-01-01"}, {"minor_status": False},
+                                 {"minor_status": 0}],
+                         ids=["unknown-status", "false-status", "zero-status"])
+def test_an_account_the_inbox_reads_but_not_as_an_adult_is_offered_no_block(client, isolated_app_database, switched_on,
+                                                                             age):
+    """The thread offers Block only to an account POST /contact-blocks would take (review 2's adult rule)."""
+    db, headers = _inbox(isolated_app_database)
+    db.contact_blocks.insert_one({"id": "cb_1", "barn_id": INBOX_BARN, "blocker_user_id": "owner",
+                                  "blocked_user_id": "trainer", "created_at": "2026-12-07T00:00:00+00:00"})
+    db.users.update_one({"id": "owner"}, {"$set": age})
+    thread = _thread(client, headers)
+    assert "block" not in thread["capabilities"] and _marks(thread) == [None]
+
+
+# The thread screen's test data is saved from these real routes, so a route that changes shape fails here and the Jest
+# tests move with it (as test_ff28_r009_ack_required.py does). To regenerate after a deliberate change:
+#   UPDATE_CONTACT_BLOCK_THREAD_FIXTURE=1 python -m pytest backend/tests/test_ff28_r008_block_writers.py -k fixture
+THREAD_FIXTURE = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "__fixtures__"
+                  / "contact_block_thread_routes.json")
+
+
+def _shape(value):
+    if isinstance(value, dict):
+        return {key: _shape(item) for key, item in sorted(value.items())}
+    if isinstance(value, list):
+        return [_shape(value[0])] if value else []
+    return type(value).__name__ if value is not None else "null"
+
+
+def _acts_on(response):
+    """The values the screen acts on, not only their types."""
+    if "messages" in response:
+        return {"block": response["capabilities"].get("block"),
+                "authors": [(m["author"]["is_self"], m["author"].get("blocked")) for m in response["messages"]]}
+    detail = response.get("detail")
+    return {"code": detail.get("code") if isinstance(detail, dict) else detail,
+            "block": sorted(response.get("block") or {})}
+
+
+def test_the_thread_screens_fixture_is_what_the_routes_return(client, isolated_app_database, switched_on):
+    db, headers = _inbox(isolated_app_database)
+    owner = headers("owner", "horse_owner")
+    captured = {"conversation_offered": _thread(client, headers)}
+    made = client.post("/api/contact-blocks", headers=owner,
+                       json={"conversation_id": "incoming-owner", "message_id": "incoming-owner"})
+    assert made.status_code == 200, made.text
+    captured["blocked"] = made.json()
+    captured["conversation_blocked"] = _thread(client, headers)
+    staff = client.post("/api/contact-blocks", headers=owner,
+                        json={"conversation_id": "from-manager", "message_id": "from-manager"})
+    assert staff.status_code == 409, staff.text
+    captured["refused_staff"] = staff.json()
+    if os.environ.get("UPDATE_CONTACT_BLOCK_THREAD_FIXTURE"):
+        THREAD_FIXTURE.write_text(json.dumps(captured, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    recorded = json.loads(THREAD_FIXTURE.read_text(encoding="utf-8"))
+    assert set(recorded) == set(captured)
+    for name, response in captured.items():
+        assert _shape(response) == _shape(recorded[name]), name
+        assert _acts_on(response) == _acts_on(recorded[name]), name

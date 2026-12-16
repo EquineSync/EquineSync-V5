@@ -11,6 +11,8 @@ Behind ``COMMS_FEATURES=contact_blocks``: with the switch off every route answer
   barn, and it reaches only someone who has written to you. Someone who can't be blocked now is refused, with words
   saying why.
 * ``DELETE /contact-blocks/{id}`` removes your own block.
+* The thread view (``GET /messages/conversation``, core/participant_inbox.py) offers Block on the messages you
+  received and says whom you've blocked, through ``mark_thread``.
 
 Founder CM-02: "adults may block other barn members, and staff". The inbox's own context (``current_context``) turns
 away a minor or a rider with no age on file, as it does for reading, and the account is then held to billing's adult
@@ -68,15 +70,21 @@ def switched_on() -> None:
         raise HTTPException(404, "Not Found")
 
 
+async def adult_here(db, user) -> bool:
+    """Billing's adult rule, on the account as stored now: an unknown or non-canonical age the inbox lets through is not
+    an adult's (review 2)."""
+    from core.billing_access import is_minor_account
+    from routes.adulthood import rider_age_missing
+    fresh = await db.users.find_one({"id": user["id"]}, {"_id": 0})
+    return bool(fresh) and not is_minor_account(fresh) and not rider_age_missing(fresh)
+
+
 async def _context(db, user) -> Dict[str, Any]:
     """The inbox's own current context (a participant role, current here, not a minor), held to an adult account."""
     context = await inbox.current_context(db, user)
     if context is None:
         inbox.deny()
-    from core.billing_access import is_minor_account
-    from routes.adulthood import rider_age_missing
-    fresh = await db.users.find_one({"id": user["id"]}, {"_id": 0})
-    if not fresh or is_minor_account(fresh) or rider_age_missing(fresh):
+    if not await adult_here(db, user):
         raise HTTPException(403, "Blocking is available to adult accounts.", headers=PRIVATE)
     return context
 
@@ -101,6 +109,30 @@ async def _view(db, barn_id: str, user_id: str, row: Dict[str, Any]) -> Dict[str
     applies = not await contact_blocks.unblockable(db, barn_id=barn_id, sender_id=blocked, recipient_id=user_id)
     return {"id": row["id"], "name": inbox.safe_name(person.get("full_name")), "blocked_at": row.get("created_at"),
             "in_effect": applies}
+
+
+async def mark_thread(db, user: Dict[str, Any], context: Dict[str, Any], conversation: Dict[str, Any]) -> None:
+    """The thread view's Block (``GET /messages/conversation``). With the switch on and an adult's account it offers
+    Block (``capabilities.block``), and marks each message whose author this reader has blocked in this barn
+    (``author.blocked``). That is the reader's own record, so it tells them nothing new; whether an author can be blocked
+    isn't worked out here, and POST answers that in its own words. With the switch off nothing is read or changed."""
+    if not contact_blocks.enabled() or not await adult_here(db, user):
+        return
+    conversation["capabilities"]["block"] = True
+    received = [m for m in conversation["messages"] if not m["author"]["is_self"]]
+    if not received:
+        return
+    barn = context["barn_id"]
+    rows = await db.messages.find({"id": {"$in": [m["id"] for m in received]}, "barn_id": barn},
+                                  {"_id": 0, "id": 1, "from_user_id": 1}).to_list(len(received) + 1)
+    authors = {row["id"]: row.get("from_user_id") for row in rows}
+    named = sorted({author for author in authors.values() if isinstance(author, str) and author})
+    blocked = {row["blocked_user_id"] for row in await db[contact_blocks.BLOCKS].find(
+        {"barn_id": barn, "blocker_user_id": user["id"], "blocked_user_id": {"$in": named}},
+        {"_id": 0, "blocked_user_id": 1}).to_list(len(named) + 1)}
+    for message in received:
+        if authors.get(message["id"]) in blocked:
+            message["author"]["blocked"] = True
 
 
 def build_router(*, db, get_current_user) -> APIRouter:

@@ -11,6 +11,7 @@ import useParticipantReply from "../hooks/useParticipantReply";
 import { CorrectionLineage } from "../components/MessageCorrection";
 import OwnerConversationStart from "../components/OwnerConversationStart";
 import MarkAllRead from "../components/MarkAllRead";
+import { BLOCKED_PEOPLE_PATH } from "../components/BlockedPeopleCard";
 import { OPENS_NOTE } from "../lib/messageOpens";
 import { conversationHref, conversationTarget, currentConversation, currentInbox, inboxError, messageTime, replyDrafts } from "../lib/participantInbox";
 
@@ -194,6 +195,52 @@ function DiscardStuckReply({ copies, onScreen, saved, request, onDiscarded, onRe
 }
 // FF-28-R001 Unread: opened from Unread (`listView`), it goes back to Unread, and `onOpened` reads Unread again once an open
 // is recorded.
+// FF-28-R008 (COMMS_FEATURES=contact_blocks): block the author of a message you received, from the thread. Offered only
+// when the thread says so (capabilities.block: the switch is on and this is an adult's account). The server decides who
+// can be blocked (POST /contact-blocks), and its words say why not.
+const BLOCK_FAILED = "This person couldn't be blocked. Try again.";
+const blockWords = e => {
+  const status = e?.response?.status, detail = e?.response?.data?.detail;
+  if (detail && typeof detail === "object" && typeof detail.message === "string") return detail.message;
+  if (status === 404 && (!detail || detail === "Not Found")) return "Blocking isn't available here.";
+  return typeof detail === "string" ? detail : BLOCK_FAILED;
+};
+function BlockAuthor({ message, root, request, onBlocked, onUnconfirmed }) {
+  const name = message.author.name;
+  const [asking, setAsking] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const sending = useRef(false), opener = useRef(null), question = useRef(null);
+  useEffect(() => { if (asking) question.current?.focus(); }, [asking]);
+  if (message.author.blocked === true) return <p className="text-sm mt-3">{`You've blocked ${name}.`} <Link to={BLOCKED_PEOPLE_PATH} className="underline">See who you've blocked</Link></p>;
+  const region = `block-${message.id}`;
+  const cancel = () => { setAsking(false); setError(""); opener.current?.focus(); };
+  const send = async () => {
+    if (sending.current) return;
+    sending.current = true; setBusy(true); setError("");
+    try {
+      await api.post("/contact-blocks", { conversation_id: root, message_id: message.id }, request);
+      onBlocked(name);   // the thread is read again, and says so
+    } catch (e) {
+      // Not confirmed: the block may have been made, so the thread is read again to show which.
+      if (e?.response?.status === 503) onUnconfirmed(blockWords(e));
+      else setError(blockWords(e));
+    } finally {
+      sending.current = false; setBusy(false);
+    }
+  };
+  return <div className="mt-3">
+    <button ref={opener} type="button" className="btn-secondary min-h-11 text-sm" aria-expanded={asking} aria-controls={region}
+      onClick={() => { setError(""); setAsking(true); }}>{`Block ${name}`}</button>
+    {asking && <div id={region} className="mt-3 rounded-lg border p-3">
+      <p ref={question} tabIndex={-1} className="text-sm">{`Block ${name}? They won't be able to start a conversation with you or reply to you in this barn. Barn owners and managers, and trainers who have an agreement with you or are assigned to your horse, can always reach you.`}</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" className="btn-primary min-h-11" aria-disabled={busy || undefined} onClick={send}>{busy ? "Blocking…" : `Yes, block ${name}`}</button>
+        <button type="button" className="btn-secondary min-h-11" onClick={cancel}>Cancel</button>
+      </div>
+    </div>}
+    {error && <p role="alert" className="text-sm mt-2">{error}</p>}
+  </div>;
+}
+
 function Conversation({ root, barn, request, listView, onOpened }) {
   const opened = useRef(onOpened);   // the latest, without making the read below depend on it
   opened.current = onOpened;
@@ -204,6 +251,8 @@ function Conversation({ root, barn, request, listView, onOpened }) {
   const markReviewed = useCallback(identity => { reviewedHere.current.add(identity); setReviewed(old => old.includes(identity) ? old : [...old, identity]); }, []);
   const [drafts, setDrafts] = useState([]), [draftError, setDraftError] = useState(""), [binding, setBinding] = useState(null), [epoch, setEpoch] = useState(0);
   const [ackNotice, setAckNotice] = useState("");
+  // FF-28-R008: what a block from this thread did, kept across the read it causes, which then focuses it.
+  const [blockNotice, setBlockNotice] = useState(null), keepBlockNotice = useRef(false), focusBlockNotice = useRef(false), blockNoticeRef = useRef(null);
   const [stuck, setStuck] = useState([]), [wordsInBox, setWordsInBox] = useState(false);
   const requestEpoch = useRef(0), heading = useRef(null), keepAckNotice = useRef(false), openedHere = useRef(new Set());
   const load = useCallback(async () => {
@@ -223,6 +272,8 @@ function Conversation({ root, barn, request, listView, onOpened }) {
       // A refusal's reason stays for the read it caused, and no longer.
       if (!keepAckNotice.current) setAckNotice("");
       keepAckNotice.current = false;
+      if (!keepBlockNotice.current) setBlockNotice(null);
+      keepBlockNotice.current = false;
       setStuck(stuckCopies); setDrafts(retained); setDraftError(held ? "A retained reply needs current access or source review. It remains private and has not been moved or deleted. A new reply is held." : recoveryUnavailable ? "Saved replies could not be checked. You can read this conversation, but a new reply is held until private recovery is available." : ""); setView({ phase: "loaded", data: dto, error: "" });
       setBinding(old => old || (!recoveryUnavailable && retained.length === 1 ? retained[0] : !held && !recoveryUnavailable && !retained.length && dto.capabilities.reply ? {
         subject_id: root, record_id: dto.messages[dto.messages.length - 1].id, source_version: dto.context_version,
@@ -247,6 +298,7 @@ function Conversation({ root, barn, request, listView, onOpened }) {
       if (generation !== requestEpoch.current) return;
       if ([403, 404].includes(e?.response?.status)) { sealRecovery(); setBinding(null); }
       keepAckNotice.current = false;
+      keepBlockNotice.current = false; focusBlockNotice.current = false;
       setView({ phase: "error", data: null, error: inboxError(e) });
     }
   }, [root, request, barn]);
@@ -258,6 +310,11 @@ function Conversation({ root, barn, request, listView, onOpened }) {
     return () => { requestEpoch.current += 1; window.removeEventListener(SESSION_INVALIDATED_EVENT, invalidate);window.removeEventListener("focus", resume);document.removeEventListener("visibilitychange", resume); };
   }, [load]);
   useEffect(() => { if (view.phase === "loaded") heading.current?.focus(); }, [view.phase]);
+  // After the read a block caused, however quickly it answered (a read can land without the page ever showing it
+  // loading), focus moves to what the block did. Declared after the heading's, so it is the one that holds.
+  useEffect(() => {
+    if (view.phase === "loaded" && focusBlockNotice.current) { focusBlockNotice.current = false; blockNoticeRef.current?.focus(); }
+  }, [view]);
   const completed = () => { setBinding(null); setEpoch(n => n + 1); load(); };
   // Shown in place: a full read would move focus and briefly take a reply in progress off the screen.
   // A corrected message keeps its acknowledgment on the correction; one the sender asked about (FF-28-R009 PR 2), on its own.
@@ -266,6 +323,7 @@ function Conversation({ root, barn, request, listView, onOpened }) {
     : m.acknowledgment ? { ...m, acknowledgment: { ...m.acknowledgment, acknowledged: true } } : m) } } : old); };
   const discarded = () => { setBinding(null); setEpoch(n => n + 1); load(); };
   const acknowledgmentRefused = text => { keepAckNotice.current = true; setAckNotice(text); load(); };
+  const blockSaid = (words, ok) => { keepBlockNotice.current = true; focusBlockNotice.current = true; setBlockNotice({ words, ok }); load(); };
   const current = view.phase === "loaded", dto = view.data;
   const mayDiscard = stuck.length > 0 && dto?.capabilities.reply === true;
   // The conversation changed under an empty reply box. Nothing is kept by staying on the old version, so it moves on.
@@ -282,12 +340,14 @@ function Conversation({ root, barn, request, listView, onOpened }) {
       <p className="text-sm mt-2">{dto.context.label} · {dto.participants.map(p => p.is_self ? "You" : p.name).join(", ")}</p>
       {dto.capabilities.record_open === true && <p className="text-sm mt-2" data-testid="participant-opens-note">{OPENS_NOTE}</p>}
       {ackNotice && <p role="status" className="text-sm mt-3">{ackNotice}</p>}
+      {blockNotice && <p ref={blockNoticeRef} tabIndex={-1} role={blockNotice.ok ? "status" : "alert"} className="text-sm mt-3">{blockNotice.words}{" "}<Link to={BLOCKED_PEOPLE_PATH} className="underline">See who you've blocked</Link></p>}
       <ol className="space-y-4 my-5">{dto.messages.map(m => <li key={m.id} className="border rounded-lg p-4 break-words">
         <div className="font-semibold">{m.author.is_self ? "You" : m.author.name}</div><div className="text-sm">{messageTime(m.created_at)} · Saved in this conversation</div>
         <p className="whitespace-pre-wrap mt-3 text-[color:var(--es-text)]">{m.body}</p>
         {m.correction && <CorrectionLineage versions={m.correction.versions} correctedAt={m.correction.corrected_at} formatTime={messageTime} testId={`participant-lineage-${m.id}`} />}
         {m.correction && !m.author.is_self && (dto.capabilities.acknowledge === true || m.correction.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} />}
         {!m.correction && m.acknowledgment?.requested === true && !m.author.is_self && (dto.capabilities.acknowledge === true || m.acknowledgment.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} acknowledged={m.acknowledgment.acknowledged} version={1} words={ASKED_WORDS} />}
+        {dto.capabilities.block === true && !m.author.is_self && <BlockAuthor message={m} root={root} request={request} onBlocked={who => blockSaid(`You blocked ${who}.`, true)} onUnconfirmed={words => blockSaid(words, false)} />}
         {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.filename).join(", ")}. Downloads are not available in this view.</div>}
       </li>)}</ol>
       {draftError && <><p role="alert">{draftError}</p><button className="btn-secondary min-h-11" onClick={load}>Retry saved reply check</button>{mayDiscard && <DiscardStuckReply key={stuck.map(copy => `${copy.draft_id}:${copy.revision}`).join()} copies={stuck} onScreen={wordsInBox} saved={drafts.length > 0} request={request} onDiscarded={discarded} onRefused={acknowledgmentRefused} />}</>}
