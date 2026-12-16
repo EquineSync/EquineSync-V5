@@ -30,7 +30,7 @@ const StatusPill = ({ label, value, tone }) => {
   // is communicated through opacity weight + the brand's darkest tone:
   //   danger → solid Slate Navy w/ Frost White text (highest emphasis)
   //   warn   → Smoky Lilac at 40% w/ Slate Navy border + Graphite text
-  //   muted  → Graphite-on-Frost at low opacity (zero counts)
+  //   muted  → Graphite at 70% on a faint Graphite tint (zero counts)
   //   default (informational) → Smoky Lilac highlight
   const toneCls =
     tone === "danger"

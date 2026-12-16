@@ -1,7 +1,7 @@
 // Admin lists on a narrow screen. Jest cannot measure layout, so these hold the classes that control it;
 // what the page does with them is looked at in a browser at 375 and 768 px.
 import React from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import AdminApprovals from "./AdminApprovals";
 import AdminBilling from "./AdminBilling";
@@ -53,6 +53,38 @@ it.each([
   expect(scroll).toHaveClass("focus-visible:outline-2", "focus-visible:-outline-offset-2");
   // Only the table scrolls: what follows it in the card stays in view.
   expect(scroll.children).toHaveLength(1);
+});
+
+// Rows on these three tabs open nothing, so a column that is not drawn at some width is nowhere else.
+it.each([
+  ["payments", "admin-billing-payments-table", ["Facility", "Amount", "Status", "Period", "Due", "Failures"]],
+  ["events", "admin-billing-events-table", ["Event type", "Facility", "Status", "Retries", "Created"]],
+  ["dunning", "admin-billing-dunning-table", ["Facility", "Stage", "Started", "Last transition", "Reinstatement fee"]],
+])("every column of the Billing %s table is drawn at every width", async (tab, id, names) => {
+  await open(<AdminBilling />, tab);
+  const table = within(await screen.findByTestId(id));
+  const headers = table.getAllByRole("columnheader");
+  const cells = table.getAllByRole("cell");
+  expect(headers.map((th) => th.textContent)).toEqual(names);
+  expect(cells).toHaveLength(names.length);
+  [...headers, ...cells].forEach((el) =>
+    expect(el.className).not.toMatch(/(^|[\s:])!?(hidden|invisible|collapse|(not-)?sr-only|opacity-\S+|table-cell)(?=\s|$)/));
+});
+
+it("one account's payouts scroll inside their card too", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/individual/u1")
+    ? { id: "u1", full_name: "Casey Vet", status: "eligible", payouts: [{ id: "po_1", status: "paid", amount_cents: 1000, currency: "usd" }] }
+    : { items: [{ kind: "individual", id: "u1", full_name: "Casey Vet", role: "veterinarian", status: "eligible",
+      payouts: { count: 1, counts_by_status: { paid: 1 }, first: null, last: null } }], total: 1, next_cursor: null } }));
+  await act(async () => { render(<MemoryRouter><AdminBilling /></MemoryRouter>); });
+  await act(async () => { fireEvent.click(screen.getByTestId("admin-billing-tab-kyc")); });
+  await act(async () => { fireEvent.click(await screen.findByTestId("admin-billing-kyc-open-u1")); });
+  const scroll = screen.getByRole("region", { name: "Account payouts table" });
+  expect(scroll).toHaveClass("overflow-x-auto");
+  expect(scroll).toHaveAttribute("tabindex", "0");
+  expect(scroll.children).toHaveLength(1);
+  expect(scroll.firstElementChild.tagName).toBe("TABLE");
+  expect(scroll).toContainElement(screen.getByTestId("admin-billing-payout-po_1"));
 });
 
 it("the Billing tabs go onto a second line instead of off the screen", async () => {

@@ -165,9 +165,9 @@ function PaymentsTab() {
                 <th className="px-4 py-3 font-medium">Facility</th>
                 <th className="px-4 py-3 font-medium">Amount</th>
                 <th className="px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3 font-medium hidden md:table-cell">Period</th>
-                <th className="px-4 py-3 font-medium hidden md:table-cell">Due</th>
-                <th className="px-4 py-3 font-medium hidden lg:table-cell">Failures</th>
+                <th className="px-4 py-3 font-medium">Period</th>
+                <th className="px-4 py-3 font-medium">Due</th>
+                <th className="px-4 py-3 font-medium">Failures</th>
               </tr>
             </thead>
             <tbody>
@@ -185,11 +185,11 @@ function PaymentsTab() {
                   <td className="px-4 py-3">
                     {p.status ? <UserStatusBadge value={p.status} /> : <span className="text-equinesync-graphite/35">—</span>}
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden md:table-cell">
+                  <td className="px-4 py-3 text-equinesync-graphite/65">
                     {p.period_start ? formatTs(p.period_start) : "—"} → {p.period_end ? formatTs(p.period_end) : "—"}
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden md:table-cell">{formatTs(p.due_date)}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/75 hidden lg:table-cell">{p.payment_failure_count ?? 0}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/65">{formatTs(p.due_date)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/75">{p.payment_failure_count ?? 0}</td>
                 </tr>
               ))}
             </tbody>
@@ -297,8 +297,8 @@ function EventsTab() {
                 <th className="px-4 py-3 font-medium">Event type</th>
                 <th className="px-4 py-3 font-medium">Facility</th>
                 <th className="px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3 font-medium hidden md:table-cell">Retries</th>
-                <th className="px-4 py-3 font-medium hidden lg:table-cell">Created</th>
+                <th className="px-4 py-3 font-medium">Retries</th>
+                <th className="px-4 py-3 font-medium">Created</th>
               </tr>
             </thead>
             <tbody>
@@ -321,8 +321,8 @@ function EventsTab() {
                       </div>
                     ) : null}
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell">{ev.retry_count ?? 0}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden lg:table-cell">{formatTs(ev.event_created_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/75">{ev.retry_count ?? 0}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/65">{formatTs(ev.event_created_at)}</td>
                 </tr>
               ))}
             </tbody>
@@ -464,9 +464,9 @@ function DunningTab() {
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
                 <th className="px-4 py-3 font-medium">Facility</th>
                 <th className="px-4 py-3 font-medium">Stage</th>
-                <th className="px-4 py-3 font-medium hidden md:table-cell">Started</th>
-                <th className="px-4 py-3 font-medium hidden md:table-cell">Last transition</th>
-                <th className="px-4 py-3 font-medium hidden lg:table-cell">Reinstatement fee</th>
+                <th className="px-4 py-3 font-medium">Started</th>
+                <th className="px-4 py-3 font-medium">Last transition</th>
+                <th className="px-4 py-3 font-medium">Reinstatement fee</th>
               </tr>
             </thead>
             <tbody>
@@ -483,9 +483,9 @@ function DunningTab() {
                   <td className="px-4 py-3">
                     <UserStatusBadge value={d.dunning_stage} />
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden md:table-cell">{formatTs(d.dunning_started_at)}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden md:table-cell">{formatTs(d.dunning_last_transition_at)}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/75 hidden lg:table-cell">{formatMoney(d.dunning_fee_cents)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/65">{formatTs(d.dunning_started_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/65">{formatTs(d.dunning_last_transition_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/75">{formatMoney(d.dunning_fee_cents)}</td>
                 </tr>
               ))}
             </tbody>
@@ -726,6 +726,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
             <button type="button" className="text-[12px] underline" onClick={() => open(null)}>Close</button>
           </div>
           {detail.resync_enabled && <KycResync account={selected} kept={resync} onKept={onResync} onDone={resynced} />}
+          <AdminTableScroll label="Account payouts table">
           <table className="w-full">
             <thead><tr><th className={th}>Payout</th><th className={th}>Status</th><th className={th}>Amount</th><th className={th}>Arrives</th><th className={th}>Destination</th><th className={th}>Failure</th></tr></thead>
             <tbody>
@@ -742,6 +743,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
               ))}
             </tbody>
           </table>
+          </AdminTableScroll>
         </div>
       )}
     </div>
