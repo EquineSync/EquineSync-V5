@@ -151,7 +151,15 @@ def build_router(db) -> APIRouter:
         # set, not that mail leaves: that also needs mailer_configured in the same block, and the provider to
         # accept the message. A boolean only, beside rate_limiting_enabled; a new dict, so /health's own
         # dependencies block is unchanged.
-        ready_body["dependencies"] = {**body["dependencies"], "recovery_mail_paired": recovery_mail_paired()}
+        #
+        # input_recovery_configured: whether this process can read its protected-recovery settings
+        # (core.input_recovery.configured). Completing or skipping one task asks for a key first and has no
+        # unprotected path, so a key ring that stops parsing stops every Complete and Skip; it is read back here
+        # when a build is deployed. True says the settings parse, not that a key will be issued. False leaves the
+        # readiness status alone. A boolean only: no key ID, policy ID or value.
+        from core import input_recovery
+        ready_body["dependencies"] = {**body["dependencies"], "recovery_mail_paired": recovery_mail_paired(),
+                                      "input_recovery_configured": input_recovery.configured()}
         ready_body.update(runtime_state.snapshot())
         ready_body["stripe_account"] = _stripe_configuration()
         ready_body["release"] = _release_snapshot()

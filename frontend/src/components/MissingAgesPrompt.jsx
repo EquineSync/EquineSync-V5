@@ -108,7 +108,7 @@ export default function MissingAgesPrompt() {
         <div className="flex flex-wrap items-start gap-3">
           <div className="flex-1 min-w-[220px]">
             <div className="font-medium text-equine-ink mb-0.5">{title}</div>
-            <div className="text-equine-ink text-[13px]">
+            <div className="text-equine-ink text-sm">
               {allBandOnly
                 ? "Messages about them already go to you. A date of birth lets EquineSync tell when they turn 13."
                 : <>Without an age, a rider is treated as under 18: messages go to their guardian, or wait until one is linked.

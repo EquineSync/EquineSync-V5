@@ -35,7 +35,7 @@ function Rows({ testId, ids, label, columns, result }) {
             <dl className="grid grid-cols-2 gap-x-4 gap-y-1 mt-1 text-sm">
               {columns.map(([series, title, format, read]) => (
                 <div key={series}>
-                  <dt className="text-xs">{title}</dt>
+                  <dt className="text-sm">{title}</dt>
                   <dd>{read ? read(id) : shown(result[series]?.[id], format)}</dd>
                 </div>
               ))}

@@ -74,7 +74,7 @@ export default function TrainerDashboard() {
             <div className="py-10 text-center">
               <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
               <div className="text-equine-ink mb-2">Trainer center unavailable</div>
-              <div className="text-[13px] text-equine-inkMuted">{error.detail}</div>
+              <div className="text-sm text-equine-inkMuted">{error.detail}</div>
             </div>
           )}
         </Card>
@@ -108,7 +108,7 @@ export default function TrainerDashboard() {
       )}
 
       {!data ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading trainer work...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading trainer work...</div></Card>
       ) : (
         <>
           <TrustWorkflowPanel roleKey="trainer" testid="trainer-north-star" />
@@ -142,11 +142,11 @@ export default function TrainerDashboard() {
               render={(row) => (
                 <div>
                   <div className="text-equine-ink font-display text-xl leading-tight">{row.rider_name || "Rider TBD"}</div>
-                  <div className="text-[12.5px] text-equine-inkMuted mt-1">
+                  <div className="text-sm text-equine-inkMuted mt-1">
                     {fmtDate(row.start_time)} {fmtTime(row.start_time)}
                     {row.horse_name ? ` - ${row.horse_name}` : ""}
                   </div>
-                  {row.focus && <div className="text-[13px] text-equine-inkMuted mt-2">{row.focus}</div>}
+                  {row.focus && <div className="text-sm text-equine-inkMuted mt-2">{row.focus}</div>}
                 </div>
               )}
             />
@@ -159,10 +159,10 @@ export default function TrainerDashboard() {
               render={(row) => (
                 <div>
                   <div className="text-equine-ink font-display text-xl leading-tight">{row.horse_name || "Horse TBD"}</div>
-                  <div className="text-[12.5px] text-equine-inkMuted mt-1">
+                  <div className="text-sm text-equine-inkMuted mt-1">
                     {fmtDate(row.date)}{row.discipline ? ` - ${row.discipline}` : ""}{row.rating ? ` - ${row.rating}/10` : ""}
                   </div>
-                  {row.exercises && <div className="text-[13px] text-equine-inkMuted mt-2">{row.exercises}</div>}
+                  {row.exercises && <div className="text-sm text-equine-inkMuted mt-2">{row.exercises}</div>}
                 </div>
               )}
             />
@@ -177,7 +177,7 @@ export default function TrainerDashboard() {
                 return (
                   <div>
                     <div className="text-equine-ink font-display text-xl leading-tight">{plan.horse_name || "Horse TBD"}</div>
-                    <div className="text-[13px] text-equine-inkMuted mt-1">{plan.goal || "Goal TBD"}</div>
+                    <div className="text-sm text-equine-inkMuted mt-1">{plan.goal || "Goal TBD"}</div>
                     <div className="mt-2"><StatusPill tone={plan.status === "active" ? "warning" : "info"}>{labelFor(plan.status || "planned")}</StatusPill></div>
                   </div>
                 );
@@ -194,10 +194,10 @@ export default function TrainerDashboard() {
               render={(horse) => (
                 <div>
                   <div className="text-equine-ink font-display text-xl">{horse.name}</div>
-                  <div className="text-[12.5px] text-equine-inkMuted mt-1">
+                  <div className="text-sm text-equine-inkMuted mt-1">
                     {[horse.status, horse.discipline].filter(Boolean).map(labelFor).join(" - ") || "No status yet"}
                   </div>
-                  {horse.training_goals && <div className="text-[13px] text-equine-inkMuted mt-2">{horse.training_goals}</div>}
+                  {horse.training_goals && <div className="text-sm text-equine-inkMuted mt-2">{horse.training_goals}</div>}
                 </div>
               )}
             />
@@ -208,8 +208,8 @@ export default function TrainerDashboard() {
               render={(rider) => (
                 <div>
                   <div className="text-equine-ink font-display text-xl">{rider.full_name}</div>
-                  <div className="text-[12.5px] text-equine-inkMuted mt-1">{rider.skill_level || "Skill level TBD"}</div>
-                  {rider.goals && <div className="text-[13px] text-equine-inkMuted mt-2">{rider.goals}</div>}
+                  <div className="text-sm text-equine-inkMuted mt-1">{rider.skill_level || "Skill level TBD"}</div>
+                  {rider.goals && <div className="text-sm text-equine-inkMuted mt-2">{rider.goals}</div>}
                 </div>
               )}
             />
@@ -227,7 +227,7 @@ const RefreshButton = ({ onClick, refreshing }) => (
 );
 
 const ActionLinks = () => (
-  <div className="flex items-center gap-3 text-[11px] uppercase tracking-[0.18em]">
+  <div className="flex items-center gap-3 text-sm uppercase tracking-[0.06em]">
     <Link to="/lessons" className="text-equine-inkMuted hover:text-equine-ink">Lessons</Link>
     <Link to="/training" className="text-equine-inkMuted hover:text-equine-ink">Training</Link>
     <Link to="/training-plans" className="text-equine-inkMuted hover:text-equine-ink">Plans</Link>
@@ -270,6 +270,6 @@ const ContextCard = ({ title, rows, empty, render }) => (
 const SoftEmpty = ({ text }) => (
   <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 py-8 px-5 text-center">
     <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-equine-lavender" />
-    <div className="text-[13px] leading-relaxed text-equine-inkMuted">{text}</div>
+    <div className="text-sm leading-relaxed text-equine-inkMuted">{text}</div>
   </div>
 );

@@ -10,8 +10,8 @@ import { Logo } from "../components/Logo";
 import { ROLES, ROLE_ORDER, ROLE_SAMPLE_NOTE, roleById } from "../lib/roleShowcaseContent";
 import { RoleCapture, RoleRow, SyncLine } from "../components/landing/RoleShowcase";
 
-const EYEBROW_DARK = "text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4";
-const EYEBROW_LIGHT = "text-[11px] tracking-[0.28em] uppercase text-equine-navy font-semibold mb-4";
+const EYEBROW_DARK = "text-sm tracking-[0.06em] uppercase text-equine-lavenderSoft font-medium mb-4";
+const EYEBROW_LIGHT = "text-sm tracking-[0.06em] uppercase text-equine-navy font-semibold mb-4";
 
 function RoleHeader() {
   return (
@@ -31,18 +31,18 @@ function RoleHeader() {
         </span>
       </div>
       <nav className="flex items-center gap-3.5 md:gap-6 shrink-0 pl-3 md:pl-0" aria-label="Main">
-        <Link to="/#for-your-role" className="hidden lg:inline text-[13px] tracking-wide text-white/70 hover:text-white transition-colors">
+        <Link to="/#for-your-role" className="hidden lg:inline text-sm tracking-wide text-white/70 hover:text-white transition-colors">
           All roles
         </Link>
-        <Link to="/pricing" className="hidden sm:inline text-[13px] tracking-wide text-white/70 hover:text-white transition-colors">
+        <Link to="/pricing" className="hidden sm:inline text-sm tracking-wide text-white/70 hover:text-white transition-colors">
           Pricing
         </Link>
-        <Link to="/login" className="text-[12.5px] md:text-[13px] tracking-wide text-white/70 hover:text-white transition-colors whitespace-nowrap">
+        <Link to="/login" className="text-sm tracking-wide text-white/70 hover:text-white transition-colors whitespace-nowrap">
           Sign in
         </Link>
         <Link
           to="/enroll"
-          className="bg-equine-lavenderSoft text-equine-navyDeep hover:bg-white transition-colors px-3.5 md:px-5 py-1.5 md:py-2 text-[12.5px] md:text-[13px] tracking-wide font-medium rounded-full whitespace-nowrap"
+          className="bg-equine-lavenderSoft text-equine-navyDeep hover:bg-white transition-colors px-3.5 md:px-5 py-1.5 md:py-2 text-sm md:text-base tracking-wide font-medium rounded-full whitespace-nowrap"
         >
           Join EquineSync
         </Link>
@@ -66,7 +66,7 @@ function OtherRoles({ current }) {
           <li key={id}>
             <Link
               to={role.path}
-              className="tap-44 inline-flex items-center rounded-full border border-white/20 px-5 text-[13.5px] tracking-wide text-white/80 hover:text-white hover:border-equine-lavenderSoft/60 transition-colors"
+              className="tap-44 inline-flex items-center rounded-full border border-white/20 px-5 text-base tracking-wide text-white/80 hover:text-white hover:border-equine-lavenderSoft/60 transition-colors"
             >
               {role.who}
             </Link>
@@ -120,7 +120,7 @@ export default function RolePage() {
                 <div className="mt-9 flex flex-wrap items-center gap-4">
                   <Link
                     to={role.signup}
-                    className="group bg-white text-equine-navyDeep hover:bg-equine-lavenderSoft transition-all px-8 py-4 text-[14px] tracking-wide font-medium rounded-full inline-flex items-center gap-2"
+                    className="group bg-white text-equine-navyDeep hover:bg-equine-lavenderSoft transition-all px-8 py-4 text-base tracking-wide font-medium rounded-full inline-flex items-center gap-2"
                     data-testid="role-page-join"
                   >
                     {role.join}
@@ -128,7 +128,7 @@ export default function RolePage() {
                   </Link>
                   <Link
                     to="/pricing"
-                    className="text-[14px] tracking-wide text-white hover:text-equine-lavenderSoft transition-colors px-6 py-4 rounded-full border border-white/25 hover:border-equine-lavenderSoft/60"
+                    className="text-base tracking-wide text-white hover:text-equine-lavenderSoft transition-colors px-6 py-4 rounded-full border border-white/25 hover:border-equine-lavenderSoft/60"
                   >
                     See pricing
                   </Link>
@@ -145,7 +145,7 @@ export default function RolePage() {
           <div className="max-w-7xl mx-auto px-6 md:px-12 pb-20 md:pb-24">
             <div className="flex items-center gap-4 mb-14">
               <SyncLine className="max-w-[160px]" />
-              <p className="text-[13px] tracking-wide text-white/65 shrink-0 max-w-[80%]">{ROLE_SAMPLE_NOTE}</p>
+              <p className="text-sm tracking-wide text-white/65 shrink-0 max-w-[80%]">{ROLE_SAMPLE_NOTE}</p>
             </div>
             <div className="space-y-20 md:space-y-24">
               {page.rows.map((row) => <RoleRow key={row.id} row={row} />)}
@@ -163,7 +163,7 @@ export default function RolePage() {
               {page.more.groups.map((group) => (
                 <div key={group.title} className="rounded-2xl border border-equine-hairline bg-white p-6">
                   <h3 className="font-display text-xl leading-snug text-equine-ink">{group.title}</h3>
-                  <ul className="mt-4 space-y-2.5 text-[14px] leading-relaxed text-equine-inkMuted">
+                  <ul className="mt-4 space-y-2.5 text-base leading-relaxed text-equine-inkMuted">
                     {group.points.map((point) => (
                       <li key={point} className="flex items-start gap-2">
                         <Check className="w-3.5 h-3.5 mt-1 text-equine-navy flex-shrink-0" aria-hidden="true" />
@@ -194,7 +194,7 @@ export default function RolePage() {
               <div className="lg:col-span-5 lg:text-right">
                 <Link
                   to={role.signup}
-                  className="group inline-flex items-center gap-2 rounded-full bg-equine-lavenderSoft px-8 py-4 text-[14px] font-medium tracking-wide text-equine-navyDeep hover:bg-white transition-colors"
+                  className="group inline-flex items-center gap-2 rounded-full bg-equine-lavenderSoft px-8 py-4 text-base font-medium tracking-wide text-equine-navyDeep hover:bg-white transition-colors"
                 >
                   {role.join}
                   <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" aria-hidden="true" />
@@ -209,7 +209,7 @@ export default function RolePage() {
         <div className="max-w-7xl mx-auto mb-8 flex justify-center">
           <Logo onNavy variant="stacked" align="center" size={120} wordmarkSize={30} taglineSize={15} linkTo={null} />
         </div>
-        <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4 text-[12px] tracking-wide text-white/65">
+        <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4 text-sm tracking-wide text-white/65">
           <div>© EquineSync · Built by horse owners and equestrians for the people and facilities who care for horses</div>
           <div className="flex gap-6">
             <Link to="/" className="hover:text-white transition-colors">Home</Link>

@@ -1158,6 +1158,18 @@ async def start_dispatcher(db, mailer=None):
         await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
 
+NOTIFICATION_ID_INDEX = "notifications_id_unique"
+
+
+async def ensure_notification_id_index(db) -> None:
+    """notifications.id is unique, so a notice written once by a fixed id (an upsert on {"id": ...}) is one row even
+    when two requests write it at the same moment: MongoDB retries the second upsert as an update. Raises if rows
+    already share an id; startup runs it as a block of its own (core/lifespan.py, "notification_ids"), so that failure
+    is reported on /api/health/ready and stops nothing else. Kept beside ensure_indexes, which builds the collection's
+    other two indexes."""
+    await db.notifications.create_index([("id", 1)], unique=True, name=NOTIFICATION_ID_INDEX)
+
+
 async def ensure_indexes(db):
     await db.notifications.create_index([("user_id", 1), ("created_at", -1)])
     await db.notifications.create_index([("user_id", 1), ("read_at", 1)])

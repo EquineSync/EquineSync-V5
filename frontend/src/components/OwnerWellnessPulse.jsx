@@ -35,7 +35,7 @@ function Source({ source }) {
             <li key={o.kind}>{o.label}: {o.count} recorded{statusText(o.by_status)}{o.last_day ? `, last ${fmtDate(o.last_day)}` : ""}</li>
           ))}
         </ul>
-        <p className="text-xs text-equine-inkMuted">Dates with records: {source.dates.map((d) => fmtDate(d)).join(", ")}</p>
+        <p className="text-sm text-equine-inkMuted">Dates with records: {source.dates.map((d) => fmtDate(d)).join(", ")}</p>
       </>}
     </section>
   );
@@ -105,7 +105,7 @@ export default function OwnerWellnessPulse({ horseId }) {
       {pulse && <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {pulse.sources.map((s) => <Source key={s.key} source={s} />)}
       </div>}
-      {pulse && <p className="text-xs text-equine-inkMuted" data-testid="wellness-pulse-note">{pulse.note}</p>}
+      {pulse && <p className="text-sm text-equine-inkMuted" data-testid="wellness-pulse-note">{pulse.note}</p>}
       <button type="button" className="btn-secondary" onClick={() => load(days)} disabled={loading}>
         {loading ? "Refreshing…" : "Refresh observations"}
       </button>

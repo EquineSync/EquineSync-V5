@@ -51,18 +51,18 @@ export default function HorseEquipmentLinks({ horseId, equipment = [] }) {
 
   return (
     <div className="mt-3 space-y-1.5" data-testid="horse-equipment-links">
-      <div className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted">Linked tack</div>
+      <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted">Linked tack</div>
       {equipment.map((eq) => {
         const link = links[eq.id];
         return (
-          <div key={eq.id} className="flex items-center gap-2 flex-wrap text-[12.5px]" data-testid={`horse-equipment-link-${eq.id}`}>
+          <div key={eq.id} className="flex items-center gap-2 flex-wrap text-sm" data-testid={`horse-equipment-link-${eq.id}`}>
             <span className="text-equine-silver">{eq.label || eq.category}:</span>
             {link ? (link.available
               ? <span>{link.item.name} · {label(link.item.category)} · {link.item.condition ? label(link.item.condition) : "condition not recorded"}</span>
               : <span className="text-equine-inkMuted">linked item no longer available here</span>)
               : <span className="text-equine-inkMuted">not linked</span>}
             {(options.length > 0 || Boolean(link)) && (
-              <select className="input text-[12px]" value={link?.owner_tack_item_id || ""} disabled={busy}
+              <select className="input text-sm" value={link?.owner_tack_item_id || ""} disabled={busy}
                 aria-label={`Link ${eq.label || eq.category} to tack`} onChange={(e) => change(eq.id, e.target.value)}>
                 <option value="">No link</option>
                 {/* A link to an item no longer listed here can still be cleared. */}

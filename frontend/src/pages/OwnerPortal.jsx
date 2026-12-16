@@ -183,7 +183,7 @@ function OwnerPortalWorkspace() {
               </div>
               <div>
                 <h2 className="font-display text-2xl text-equine-ink">{arenaBoard.share?.title || "Arena Schedule"}</h2>
-                <div className="text-[12.5px] text-equine-inkMuted">
+                <div className="text-sm text-equine-inkMuted">
                   Shared arena availability and confirmed reservations.
                 </div>
               </div>
@@ -193,10 +193,10 @@ function OwnerPortalWorkspace() {
             </StatusPill>
           </div>
           {arenaBoard.share?.note && (
-            <div className="text-[13px] text-equine-inkMuted leading-relaxed mb-4">{arenaBoard.share.note}</div>
+            <div className="text-sm text-equine-inkMuted leading-relaxed mb-4">{arenaBoard.share.note}</div>
           )}
           {(arenaBoard.blocks || []).length === 0 ? (
-            <div className="text-equine-inkMuted text-[13px] py-6 text-center">No arena blocks shared yet.</div>
+            <div className="text-equine-inkMuted text-sm py-6 text-center">No arena blocks shared yet.</div>
           ) : (
             <div className="space-y-3">
               {(arenaBoard.blocks || []).slice(0, 6).map((block) => (
@@ -204,7 +204,7 @@ function OwnerPortalWorkspace() {
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <div className="font-display text-2xl text-equine-ink">{block.title || block.arena_name || "Arena block"}</div>
-                      <div className="text-[12.5px] text-equine-inkMuted">
+                      <div className="text-sm text-equine-inkMuted">
                         {block.date || "Date TBD"} · {block.start_time || "—"} to {block.end_time || "—"} · {DURATION_LABEL[block.rental_duration] || "Flexible"}
                       </div>
                     </div>
@@ -228,14 +228,14 @@ function OwnerPortalWorkspace() {
             </div>
             <div>
               <h2 className="font-display text-2xl text-equine-ink">Care Timeline</h2>
-              <div className="text-[12.5px] text-equine-inkMuted">
+              <div className="text-sm text-equine-inkMuted">
                 Recorded care for this horse: every care task the barn schedules and records.
               </div>
             </div>
           </div>
           {activeHorse?.guarded && !isMergedHorse(activeHorse) && (
             <Link to={`/owner/horses/${encodeURIComponent(activeHorse.id)}`} data-testid="guardian-horse-open"
-              className="inline-flex min-h-11 items-center text-[12.5px] underline text-equine-ink">
+              className="inline-flex min-h-11 items-center text-sm underline text-equine-ink">
               Documents and details for {activeHorse.name}
             </Link>
           )}
@@ -246,7 +246,7 @@ function OwnerPortalWorkspace() {
                   key={h.id}
                   data-testid={`timeline-horse-${h.id}`}
                   onClick={() => setActiveHorseId(h.id)}
-                  className={`shrink-0 px-3 py-1.5 rounded-full text-[12px] tracking-wide border transition-colors ${
+                  className={`shrink-0 px-3 py-1.5 rounded-full text-sm tracking-wide border transition-colors ${
                     activeHorseId === h.id
                       ? "bg-equine-navy text-white border-equine-navy"
                       : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
@@ -261,12 +261,12 @@ function OwnerPortalWorkspace() {
         {activeHorseId ? (
           <><CuratedTimeline horseId={activeHorseId} />{!isOwner && <HorseIdentityEdit key={activeHorseId} horseId={activeHorseId} />}</>
         ) : (
-          <div className="text-equine-inkMuted text-[13px] py-8 text-center">
+          <div className="text-equine-inkMuted text-sm py-8 text-center">
             No horses linked yet.
           </div>
         )}
         {activeHorse && (
-          <div className="mt-6 pt-5 border-t border-equine-hairline text-[12px] text-equine-inkMuted text-center">
+          <div className="mt-6 pt-5 border-t border-equine-hairline text-sm text-equine-inkMuted text-center">
             Viewing care for <span className="text-equine-ink font-medium">{activeHorse.name}</span>
           </div>
         )}
@@ -357,7 +357,7 @@ function OwnerPortalWorkspace() {
         <Card className="lg:col-span-2">
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Recent updates & requests</h2>{canDecide&&<><OperationalRecoveryStatus editor={decisionEditor}/>{decisionEditor.sourceError&&<p role="alert">{decisionEditor.sourceError}</p>}</>}
           {requests.length === 0 && (
-            <div className="text-[13px] text-equine-inkMuted py-6 text-center">
+            <div className="text-sm text-equine-inkMuted py-6 text-center">
               No requests yet.
             </div>
           )}
@@ -371,22 +371,22 @@ function OwnerPortalWorkspace() {
                   {/* FD-27: a request sent as its author sent it names no horse, and never borrows the active horse's name */}
                   {s.status === "sent" ? "Horse" : (s.horse_name || activeHorse?.name || "Horse")} — <span className="capitalize">{requestType.replace(/_/g, " ")}</span>
                 </div>
-                <div className="text-[12.5px] text-equine-inkMuted">
+                <div className="text-sm text-equine-inkMuted">
                   {requestDetails} · {fmtDate(s.created_at)}
                 </div>
                 {requestType === "arena_use" && (
-                  <div className="text-[12.5px] text-equine-inkMuted mt-1">
+                  <div className="text-sm text-equine-inkMuted mt-1">
                     {s.arena_name || "Arena"} · {s.requested_date || "Date TBD"} {s.requested_time || ""} · {DURATION_LABEL[s.rental_duration] || "Duration TBD"}
                   </div>
                 )}
                 {requestType === "arena_use" && s.status === "pending" && (
                   // FF-19-R003: a request is not a booking until the barn approves it.
-                  <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid={`arena-request-under-review-${s.id}`}>
+                  <div className="text-sm text-equine-inkMuted mt-1" data-testid={`arena-request-under-review-${s.id}`}>
                     Under review: the arena is not booked until the barn approves this request.
                   </div>
                 )}
                 {s.status === "declined" && s.decline_reason && (
-                  <div className="text-[12.5px] text-equine-inkMuted mt-1 italic">
+                  <div className="text-sm text-equine-inkMuted mt-1 italic">
                     Note from the barn: {s.decline_reason}
                   </div>
                 )}
@@ -406,14 +406,14 @@ function OwnerPortalWorkspace() {
                   <button
                     disabled={decisionEditor.disabled} onClick={() => approve(s.id)}
                     data-testid={`approve-${s.id}`}
-                    className="btn-secondary !py-1.5 !px-3 text-[12.5px] inline-flex items-center gap-1"
+                    className="btn-secondary !py-1.5 !px-3 text-sm inline-flex items-center gap-1"
                   >
                     <Check className="w-3.5 h-3.5" /> Approve
                   </button>
                   <button
                     disabled={decisionEditor.disabled} onClick={() => openDecline(s)}
                     data-testid={`decline-${s.id}`}
-                    className="!py-1.5 !px-3 text-[12.5px] inline-flex items-center gap-1 rounded-lg border border-equine-hairline text-equine-inkMuted hover:text-equine-ink hover:border-equine-graphite transition-colors"
+                    className="!py-1.5 !px-3 text-sm inline-flex items-center gap-1 rounded-lg border border-equine-hairline text-equine-inkMuted hover:text-equine-ink hover:border-equine-graphite transition-colors"
                   >
                     <X className="w-3.5 h-3.5" /> Decline
                   </button>
@@ -433,11 +433,11 @@ function OwnerPortalWorkspace() {
           onClick={(e) => { if (e.target === e.currentTarget) decisionEditor.guardLeave(()=>setDeclineVisible(false)); }}
         >
           <div className="bg-equine-card border border-equine-hairline rounded-2xl shadow-xl max-w-md w-full p-6">
-            <div className="uppercase tracking-[0.22em] text-[10.5px] text-equine-inkMuted mb-1">Decline request</div>
+            <div className="uppercase tracking-[0.06em] text-sm text-equine-inkMuted mb-1">Decline request</div>
             <h3 className="font-display text-xl text-equine-ink mb-1">
               {declineFor.horse_name || activeHorse?.name || "Horse"} · <span className="capitalize">{(declineFor.type || declineFor.request_type || "request").replace(/_/g, " ")}</span>
             </h3>
-            <p className="text-[13px] text-equine-inkMuted mb-4">
+            <p className="text-sm text-equine-inkMuted mb-4">
               Add a brief, owner-facing note (optional). Keep it warm and professional — the owner will see this in their portal.
             </p>
             <textarea
@@ -448,12 +448,12 @@ function OwnerPortalWorkspace() {
               rows={3}
               maxLength={500}
               placeholder="e.g. Farrier visit scheduled the same morning — we'll book this for next week."
-              className="w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-[13.5px] text-equine-ink placeholder:text-equine-inkMuted focus:outline-none focus:border-equine-navy"
+              className="w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-[15px] text-equine-ink placeholder:text-equine-inkMuted focus:outline-none focus:border-equine-navy"
             />
             <div className="flex justify-end gap-2 mt-4">
               <button
                 onClick={() => decisionEditor.guardLeave(()=>setDeclineVisible(false))}
-                className="px-4 py-2 text-[13px] text-equine-inkMuted hover:text-equine-ink"
+                className="px-4 py-2 text-sm text-equine-inkMuted hover:text-equine-ink"
               >
                 Cancel
               </button>
@@ -461,7 +461,7 @@ function OwnerPortalWorkspace() {
                 data-testid="decline-confirm-btn"
                 onClick={submitDecline}
                 disabled={decisionEditor.disabled}
-                className="btn-primary !py-2 !px-4 text-[13px] disabled:opacity-60"
+                className="btn-primary !py-2 !px-4 text-sm disabled:opacity-60"
               >
                 {submittingDecline ? "Declining…" : "Decline request"}
               </button>

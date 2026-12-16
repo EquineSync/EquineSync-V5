@@ -52,6 +52,7 @@ logger = logging.getLogger(__name__)
 
 COLLECTION = "agreement_amendments"
 EFFECTS_MAX = 2000
+EFFECTS_LINES_MAX = 100   # lines of "what changes", blank ones included (the lead's review of #2012, point 6)
 CHANGED_LINES_MAX = 400
 # Comparing line by line costs up to the product of the two texts' line counts; past this the texts are shown whole,
 # with no changed lines, so a long repetitive text can't hold the request.
@@ -93,6 +94,8 @@ def _check_terms(terms: Dict[str, Any]) -> Optional[str]:
     import unicodedata
     if any(unicodedata.category(ch) in ("Cc", "Cf") and ch not in "\n\r\t" for ch in effects):
         return "What changes can't contain control characters or invisible formatting. Type it again as plain text."
+    if len(effects.splitlines()) > EFFECTS_LINES_MAX:
+        return f"Say what changes in at most {EFFECTS_LINES_MAX} lines."
     # The envelope's cover page prints it (docusign_envelopes.amendment_cover), and send refuses the marker DocuSign
     # anchors its tabs on: refused here, before the signer approves a change that could never be sent.
     from core.docusign_envelopes import ANCHOR_PREFIX
@@ -111,6 +114,16 @@ SUBJECT = al.Subject(kind="document_request",
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _tidy_effects(effects: Any) -> Any:
+    """What changes as stored: line endings as one newline, a run of blank lines kept to one (1,900 of them made a
+    43-page cover, the lead's review of #2012, point 6), and no blank lines or spaces around it."""
+    if not isinstance(effects, str):
+        return effects
+    import re
+    one = effects.replace("\r\n", "\n").replace("\r", "\n")
+    return re.sub(r"\n(?:[ \t]*\n){2,}", "\n\n", one).strip()
 
 
 def barn_side(barn_id: str) -> str:
@@ -452,11 +465,12 @@ async def signer_told(db, *, request: Dict[str, Any], number: int) -> bool:
 
 
 async def _check_printable(db, request: Dict[str, Any], *, number: int, text_row: Dict[str, Any],
-                           effective_from: Any, effects: Any) -> None:
+                           effective_from: Any, effects: Any, signer: bool = False) -> None:
     """Render the whole document the draft would send, its cover page included, and refuse what wouldn't print, before
-    a proposal or an approval is saved (the lead's review of #2009): the signing marker anywhere but the signature
-    blocks, a cover line not printed in full, or more than the page limit. The barn's countersigner is chosen at send,
-    so a stand-in name holds its place; send checks the printed page again with the real names."""
+    a proposal or an approval is saved (the lead's reviews of #2009 and #2012): the signing marker anywhere but the
+    signature blocks, a character no font can draw, a line cut off at the margin, or more than the page limit. The
+    barn's countersigner is chosen at send, so a stand-in name holds its place; send checks the printed page again
+    with the real names. The signer, approving, is told what they can do, not what staff would (point 4)."""
     from core import docusign_envelopes as envelopes
     block = {"number": number, "original_request_id": (request.get("amendment") or {}).get("original_request_id")
              or request["id"], "effective_from": effective_from,
@@ -474,13 +488,16 @@ async def _check_printable(db, request: Dict[str, Any], *, number: int, text_row
                                 text=text_row["text"], reference=texts.reference(text_row), signers=signers,
                                 cover=envelopes.amendment_cover(block))
     except envelopes.SendRefused as refused:
-        raise HTTPException(422, {"code": refused.code, "message": PRINT_REFUSED.get(refused.code, refused.message)})
+        message = SIGNER_PRINT_REFUSED if signer else PRINT_REFUSED.get(refused.code, refused.message)
+        raise HTTPException(422, {"code": refused.code, "message": message})
 
 
 PRINT_REFUSED = {
     "agreement_text_too_large": "With its cover page, this agreement would be too long to send. Say what changes more "
                                 "briefly, or send a new agreement instead.",
 }
+SIGNER_PRINT_REFUSED = ("This change can't be approved: its updated agreement couldn't be prepared for signing. You can "
+                        "decline it, or ask the barn to propose it again.")
 
 
 TEXT_NOT_CURRENT = "text_not_current"
@@ -523,7 +540,7 @@ async def propose(db, *, request: Dict[str, Any], user: Dict[str, Any], text_ver
     before = record or _baseline(request, signed)
     terms = {"before_text_version_id": signed["version_id"], "before_text_sha256": signed["sha256"],
              "text_version_id": row["id"], "text_version": row["version"], "text_sha256": row["sha256"],
-             "effects": effects.strip() if isinstance(effects, str) else effects}
+             "effects": _tidy_effects(effects)}
     after = al.propose(SUBJECT, before, by=barn_side(request["barn_id"]), terms=terms, effective_from=effective_from,
                        today=today)
     committed = after["versions"][-1]
@@ -646,7 +663,13 @@ def docusign_signing_day(request: Dict[str, Any]) -> Optional[str]:
     """The UTC day DocuSign says the request was signed: its completion's own status time, as the webhook recorded it
     (webhook_last_applied). None when DocuSign gave none: the time we heard isn't the day it was signed (the lead's
     review of #2009, point 4)."""
-    applied = request.get("webhook_last_applied") if isinstance(request.get("webhook_last_applied"), dict) else {}
+    applied = request.get("webhook_last_applied")
+    if not isinstance(applied, dict):
+        # The webhook without its gate records no observation: its completion write stores DocuSign's status time in
+        # provider_status_changed_at, and None when DocuSign gave none (CodeRabbit on #2012, 4928719592).
+        if request.get("local_status") == "completed" and request.get("provider_status_changed_at"):
+            return _utc_day(request["provider_status_changed_at"])
+        return None
     if applied.get("status") != "completed" or not applied.get("changed_at"):
         return None
     return _utc_day(applied["changed_at"])
@@ -705,7 +728,7 @@ async def decide(db, *, request: Dict[str, Any], user: Dict[str, Any], number: i
         raise HTTPException(409, "The proposed text of this change can't be found any more, so it can't be approved. "
                                  "The barn will propose it again.")
     await _check_printable(db, request, number=number, text_row=text_row, effective_from=version["effective_from"],
-                           effects=version["terms"].get("effects"))
+                           effects=version["terms"].get("effects"), signer=True)
     version["new_request_id"] = f"doc_req_{uuid.uuid4().hex[:24]}"
     # The approval is saved first, naming its draft; the draft is then written once. If that write fails, the next read
     # writes it (ensure_drafts), so an approval never stays without its draft and a draft never exists without one.

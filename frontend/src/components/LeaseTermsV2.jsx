@@ -115,18 +115,18 @@ export function LeaseTermsV2Editor({ initial, isOwner, disclosureAgreed, disclos
   );
   const num = (label, value, onChange, testid, props = {}) => (
     <label className="block">
-      <span className="text-[12px]">{label}</span>
+      <span className="text-sm">{label}</span>
       <input type="number" min={props.min ?? 1} max={props.max} value={value ?? ""} disabled={busy}
         onChange={(e) => onChange(wholeOrNull(e.target.value))} className={inputClass} data-testid={testid} />
     </label>
   );
 
   return (
-    <div className="space-y-4 text-[13px]" data-testid="lease-terms-v2-editor">
+    <div className="space-y-4 text-sm" data-testid="lease-terms-v2-editor">
       <fieldset className="space-y-2">
         <legend className="label-eyebrow">What the lessee may do</legend>
         <label className="block">
-          <span className="text-[12px]">Riding</span>
+          <span className="text-sm">Riding</span>
           <select value={r.riding.mode} disabled={busy} className={inputClass} data-testid="terms-riding-mode"
             onChange={(e) => setRights({ riding: { ...r.riding, mode: e.target.value,
               rides_per_week: e.target.value === "per_week" ? (r.riding.rides_per_week || 1) : null } })}>
@@ -146,7 +146,7 @@ export function LeaseTermsV2Editor({ initial, isOwner, disclosureAgreed, disclos
           {check("No sub-leasing", r.no_sublease, (v) => setRights({ no_sublease: v }), "terms-no-sublease")}
         </div>
         <div>
-          <span className="text-[12px] block">Who else may ride while the lease runs</span>
+          <span className="text-sm block">Who else may ride while the lease runs</span>
           {Object.entries(OTHER_RIDER_LABELS).map(([k, l]) => check(l, r.other_riders[k],
             (v) => setRights({ other_riders: { ...r.other_riders, [k]: v } }), `terms-other-${k}`))}
         </div>
@@ -161,12 +161,12 @@ export function LeaseTermsV2Editor({ initial, isOwner, disclosureAgreed, disclos
             q.costs.categories.includes(k), () => setNeeds({ costs: { ...q.costs, categories: toggle(q.costs.categories, k) } }), `terms-cost-${k}`))}
         </div>
         <label className="block">
-          <span className="text-[12px]">Monthly lease fee to the owner ($, optional)</span>
+          <span className="text-sm">Monthly lease fee to the owner ($, optional)</span>
           <input value={feeText} inputMode="decimal" disabled={busy} className={inputClass} data-testid="terms-lease-fee"
             onChange={(e) => setFeeText(e.target.value)} />
         </label>
         <label className="block">
-          <span className="text-[12px]">Minimum training</span>
+          <span className="text-sm">Minimum training</span>
           <select value={q.training_minimum?.level || ""} disabled={busy} className={inputClass} data-testid="terms-training-level"
             onChange={(e) => setNeeds({ training_minimum: e.target.value ? { level: e.target.value, trainer_confirms: Boolean(q.training_minimum?.trainer_confirms) } : null })}>
             <option value="">None</option>
@@ -179,7 +179,7 @@ export function LeaseTermsV2Editor({ initial, isOwner, disclosureAgreed, disclos
         {num("Ridden or worked at least this many times in any 7 days (optional)", q.exercise_minimum_per_week, (n) => setNeeds({ exercise_minimum_per_week: n }), "terms-exercise", { max: 14 })}
         {num("Report injuries or illness to the owner within hours (optional)", q.incident_reporting_hours, (n) => setNeeds({ incident_reporting_hours: n }), "terms-incident", { max: 168 })}
         <label className="block">
-          <span className="text-[12px]">Taking the horse off the property</span>
+          <span className="text-sm">Taking the horse off the property</span>
           <select value={q.off_property || ""} disabled={busy} className={inputClass} data-testid="terms-off-property"
             onChange={(e) => setNeeds({ off_property: e.target.value || null })}>
             <option value="">Not stated</option>
@@ -187,17 +187,17 @@ export function LeaseTermsV2Editor({ initial, isOwner, disclosureAgreed, disclos
           </select>
         </label>
         <label className="block">
-          <span className="text-[12px]">Rider restrictions (one per line)</span>
+          <span className="text-sm">Rider restrictions (one per line)</span>
           <textarea value={restrictions} disabled={busy} rows={2} className={inputClass} data-testid="terms-restrictions"
             onChange={(e) => setRestrictions(e.target.value)} />
         </label>
         <div>
-          <span className="text-[12px] block">The lessee may bring their own</span>
+          <span className="text-sm block">The lessee may bring their own</span>
           {Object.entries(PRO_LABELS).map(([k, l]) => check(l, q.own_professionals[k],
             (v) => setNeeds({ own_professionals: { ...q.own_professionals, [k]: v } }), `terms-pro-${k}`))}
         </div>
         <div>
-          <span className="text-[12px] block">Other requirements</span>
+          <span className="text-sm block">Other requirements</span>
           {(q.custom || []).map((item, i) => (
             <div key={i} className="flex gap-2 mb-1">
               <input value={item.label} placeholder="Requirement" aria-label={`Requirement ${i + 1}`} maxLength={80} disabled={busy}
@@ -206,20 +206,20 @@ export function LeaseTermsV2Editor({ initial, isOwner, disclosureAgreed, disclos
               <input value={item.text || ""} placeholder="Details" aria-label={`Requirement ${i + 1} details`} maxLength={500}
                 disabled={busy} className={inputClass}
                 onChange={(e) => setNeeds({ custom: q.custom.map((c, j) => (j === i ? { ...c, text: e.target.value } : c)) })} />
-              <button type="button" className="underline text-[11px]" disabled={busy} aria-label={`Remove requirement ${i + 1}`}
+              <button type="button" className="underline text-sm" disabled={busy} aria-label={`Remove requirement ${i + 1}`}
                 onClick={() => setNeeds({ custom: q.custom.filter((_, j) => j !== i) })}>remove</button>
             </div>
           ))}
-          <button type="button" className="underline text-[12px]" disabled={busy || (q.custom || []).length >= 20} data-testid="terms-custom-add"
+          <button type="button" className="underline text-sm" disabled={busy || (q.custom || []).length >= 20} data-testid="terms-custom-add"
             onClick={() => setNeeds({ custom: [...(q.custom || []), { label: "", text: "" }] })}>Add a requirement</button>
         </div>
       </fieldset>
 
-      <div className="text-[12px]" data-testid="terms-standing-notices">
+      <div className="text-sm" data-testid="terms-standing-notices">
         {standingNotices.map((n) => <div key={n}>{n}</div>)}
       </div>
       {isOwner && r.compete_and_haul && (
-        <label className="flex items-start gap-2 text-[12px]" data-testid="terms-disclosure">
+        <label className="flex items-start gap-2 text-sm" data-testid="terms-disclosure">
           <input type="checkbox" checked={agree} disabled={busy} onChange={(e) => setAgree(e.target.checked)} data-testid="terms-disclosure-agree" />
           <span>I agree: {disclosureWording}</span>
         </label>

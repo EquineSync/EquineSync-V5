@@ -29,11 +29,11 @@ export default function FindProviderLink({ className = "mb-8" }) {
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
           <h2 className="font-display text-2xl text-equine-ink">Find a provider</h2>
-          <p className="text-[12.5px] text-equine-inkMuted mt-1">
+          <p className="text-sm text-equine-inkMuted mt-1">
             Search vets, farriers and other providers who chose to list themselves in the directory.
           </p>
         </div>
-        <Link to="/directory" className="btn-secondary text-[12px]" data-testid="find-provider-link">Find a provider</Link>
+        <Link to="/directory" className="btn-secondary text-sm" data-testid="find-provider-link">Find a provider</Link>
       </div>
     </Card>
   );

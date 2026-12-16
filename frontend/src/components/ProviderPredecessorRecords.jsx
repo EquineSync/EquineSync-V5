@@ -23,13 +23,13 @@ const DOCUMENT_KIND_LABEL = {
 function Result({ result }) {
   if (!result) return null;
   return (
-    <div className="mt-1 space-y-0.5 text-[13px] text-equine-ivory">
+    <div className="mt-1 space-y-0.5 text-sm text-equine-ivory">
       {result.outcome !== "completed" && <div>{OUTCOME_LABEL[result.outcome] || result.outcome}</div>}
-      {result.performed_on && <div className="text-[12px] text-equine-inkMuted">Done {dayLabel(result.performed_on)}</div>}
+      {result.performed_on && <div className="text-sm text-equine-inkMuted">Done {dayLabel(result.performed_on)}</div>}
       {result.service_performed && <div className="break-words">{result.service_performed}</div>}
       {result.remaining_work && <div className="break-words">Still to do: {result.remaining_work}</div>}
       {result.notes && <div className="whitespace-pre-wrap break-words">{result.notes}</div>}
-      {result.follow_up_due && <div className="text-[12px] text-equine-inkMuted">Follow up by {dayLabel(result.follow_up_due)}</div>}
+      {result.follow_up_due && <div className="text-sm text-equine-inkMuted">Follow up by {dayLabel(result.follow_up_due)}</div>}
     </div>
   );
 }
@@ -39,8 +39,8 @@ function Handover({ handover, index }) {
   const empty = visits.length === 0 && notes.length === 0 && documents.length === 0;
   return (
     <div className="border-t border-equine-silver/10 pt-3 first:border-t-0 first:pt-0" data-testid={`provider-predecessor-handover-${index}`}>
-      <div className="text-[12px] text-equine-inkMuted">{handover.label}{handover.handover_on ? ` Handover date ${dayLabel(handover.handover_on)}.` : ""}</div>
-      {empty && <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid={`provider-predecessor-empty-${index}`}>No earlier records were shared on this horse.</p>}
+      <div className="text-sm text-equine-inkMuted">{handover.label}{handover.handover_on ? ` Handover date ${dayLabel(handover.handover_on)}.` : ""}</div>
+      {empty && <p className="mt-2 text-sm text-equine-inkMuted" data-testid={`provider-predecessor-empty-${index}`}>No earlier records were shared on this horse.</p>}
       {visits.length > 0 && (
         <ul className="mt-2 space-y-2">
           {visits.map((visit) => {
@@ -50,7 +50,7 @@ function Handover({ handover, index }) {
                 <div className="flex items-start justify-between gap-3 flex-wrap">
                   <div className="min-w-0">
                     <div className="text-equine-ivory break-words">{visit.service}</div>
-                    <div className="text-[12px] text-equine-inkMuted break-words">{[CATEGORY_LABEL[visit.category] || visit.category, timingLabel(visit.timing)].filter(Boolean).join(" · ")}</div>
+                    <div className="text-sm text-equine-inkMuted break-words">{[CATEGORY_LABEL[visit.category] || visit.category, timingLabel(visit.timing)].filter(Boolean).join(" · ")}</div>
                   </div>
                   <StatusPill tone={tone}>{label}</StatusPill>
                 </div>
@@ -63,9 +63,9 @@ function Handover({ handover, index }) {
       {notes.length > 0 && (
         <ul className="mt-2 space-y-1.5">
           {notes.map((note) => (
-            <li key={note.id} className="text-[13px]" data-testid={`provider-predecessor-note-${note.id}`}>
+            <li key={note.id} className="text-sm" data-testid={`provider-predecessor-note-${note.id}`}>
               <span className="text-equine-ivory break-words">{note.title || "Visit note"}</span>
-              <span className="text-[12px] text-equine-inkMuted"> · {[CATEGORY_LABEL[note.category] || note.category, note.visit_date ? dayLabel(note.visit_date) : null, note.follow_up_due ? `follow up by ${dayLabel(note.follow_up_due)}` : null].filter(Boolean).join(" · ")}</span>
+              <span className="text-sm text-equine-inkMuted"> · {[CATEGORY_LABEL[note.category] || note.category, note.visit_date ? dayLabel(note.visit_date) : null, note.follow_up_due ? `follow up by ${dayLabel(note.follow_up_due)}` : null].filter(Boolean).join(" · ")}</span>
             </li>
           ))}
         </ul>
@@ -73,9 +73,9 @@ function Handover({ handover, index }) {
       {documents.length > 0 && (
         <ul className="mt-2 space-y-1.5">
           {documents.map((doc) => (
-            <li key={doc.id} className="text-[13px]" data-testid={`provider-predecessor-doc-${doc.id}`}>
+            <li key={doc.id} className="text-sm" data-testid={`provider-predecessor-doc-${doc.id}`}>
               <span className="text-equine-ivory break-words">{doc.title || doc.filename}</span>
-              <span className="text-[12px] text-equine-inkMuted"> · {[DOCUMENT_KIND_LABEL[doc.kind] || doc.kind, doc.uploaded_at ? new Date(doc.uploaded_at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : null].filter(Boolean).join(" · ")}</span>
+              <span className="text-sm text-equine-inkMuted"> · {[DOCUMENT_KIND_LABEL[doc.kind] || doc.kind, doc.uploaded_at ? new Date(doc.uploaded_at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : null].filter(Boolean).join(" · ")}</span>
             </li>
           ))}
         </ul>
@@ -105,15 +105,15 @@ export default function ProviderPredecessorRecords({ horseId }) {
 
   if (failed && !data) {
     return (
-      <div className="text-[13px] text-equine-clay" role="status" data-testid={`provider-predecessor-failed-${horseId}`}>
+      <div className="text-sm text-equine-clay" role="status" data-testid={`provider-predecessor-failed-${horseId}`}>
         Earlier provider records could not be loaded. <button type="button" className="underline" onClick={() => load()}>Try again</button>
       </div>
     );
   }
   if (gone || (data && !(data.handovers || []).length)) {
-    return <p className="text-[13px] text-equine-inkMuted" data-testid={`provider-predecessor-none-${horseId}`}>No earlier records are available for this horse.</p>;
+    return <p className="text-sm text-equine-inkMuted" data-testid={`provider-predecessor-none-${horseId}`}>No earlier records are available for this horse.</p>;
   }
-  if (!data) return <p className="text-[13px] text-equine-inkMuted" data-testid={`provider-predecessor-loading-${horseId}`}>Loading earlier records...</p>;
+  if (!data) return <p className="text-sm text-equine-inkMuted" data-testid={`provider-predecessor-loading-${horseId}`}>Loading earlier records...</p>;
   return (
     <section data-testid={`provider-predecessor-records-${horseId}`} className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
       <div className="label-eyebrow mb-1">Earlier provider records</div>

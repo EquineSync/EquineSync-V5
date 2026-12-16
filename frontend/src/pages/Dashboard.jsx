@@ -255,7 +255,7 @@ function DashboardWorkspace({ actorId, barnId }) {
             <button
               data-testid="walkthrough-launch"
               onClick={() => setWalkthroughOpen(true)}
-              className="inline-flex items-center gap-1.5 text-[11.5px] uppercase tracking-[0.2em] text-equine-inkMuted hover:text-equine-ink transition-colors px-3 py-1.5 rounded-full border border-equine-graphite/40 hover:border-equine-lilac/50"
+              className="inline-flex items-center gap-1.5 text-sm uppercase tracking-[0.06em] text-equine-inkMuted hover:text-equine-ink transition-colors px-3 py-1.5 rounded-full border border-equine-graphite/40 hover:border-equine-lilac/50"
             >
               <Compass className="w-3.5 h-3.5" /> Founder tour
             </button>
@@ -288,7 +288,7 @@ function DashboardWorkspace({ actorId, barnId }) {
         action={
           <Link
             to="/today"
-            className="shrink-0 text-[11px] uppercase tracking-[0.22em] text-equine-inkMuted hover:text-equine-ink inline-flex items-center gap-1.5"
+            className="shrink-0 text-sm uppercase tracking-[0.06em] text-equine-inkMuted hover:text-equine-ink inline-flex items-center gap-1.5"
           >
             Open Today <ArrowRight className="w-3 h-3" />
           </Link>
@@ -352,7 +352,7 @@ function DashboardWorkspace({ actorId, barnId }) {
       <AlertsCard summary={summary} summaryFailed={summaryFailed} />
       {progress?.owner_needed?.length > 0 && (
         /* Founder C66 (b): a to-do for management until each horse has an owner (sent only to setup roles). */
-        <div className="mt-3 rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 text-[13px]" data-testid="dashboard-owner-needed">
+        <div className="mt-3 rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 text-sm" data-testid="dashboard-owner-needed">
           <div className="label-eyebrow mb-1">Owner needed</div>
           <p className="text-equine-inkMuted mb-1">
             {progress.owner_needed.length} {progress.owner_needed.length === 1 ? "horse has" : "horses have"} no owner yet. Choose each owner on the horse's page.
@@ -441,7 +441,7 @@ export function SubscriptionResumeBanner({ user }) {
         <Receipt strokeWidth={1.5} className="w-4 h-4 text-equine-clay" />
       </div>
       <div className="flex-1 min-w-[200px]">
-        <div className="text-equine-ink text-[14px] font-medium leading-snug">
+        <div className="text-equine-ink text-[15px] font-medium leading-snug">
           {/* No plan is named: this read carries the plan's code, not its name, and a code is not for a customer
               to read (R-1c). The Subscription page it points to names the plan. A checkout that expired never
               became a membership, so it is not called one. */}
@@ -449,7 +449,7 @@ export function SubscriptionResumeBanner({ user }) {
             ? "Your checkout expired."
             : <>Your membership is {STATUS_LABEL[sub.status] || sub.status}.</>}
         </div>
-        <div className="text-equine-inkMuted text-[12.5px] mt-0.5">
+        <div className="text-equine-inkMuted text-sm mt-0.5">
           {expiredCheckout
             ? (inApp ? "No plan started." : "No plan started. Start a new checkout on the Subscription page.")
             : "Resume from the Subscription page to keep your facility features."}
@@ -458,7 +458,7 @@ export function SubscriptionResumeBanner({ user }) {
       <Link
         to="/billing/subscription"
         data-testid="dashboard-resume-cta"
-        className="inline-flex items-center gap-1.5 text-[12px] tracking-wide font-medium px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift transition-colors"
+        className="inline-flex items-center gap-1.5 text-sm tracking-wide font-medium px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift transition-colors"
       >
         {expiredCheckout ? (inApp ? "Open Subscription" : "Choose a plan") : "Resume membership"} <ArrowRight className="w-3.5 h-3.5" />
       </Link>
@@ -485,7 +485,7 @@ function SubscriptionUsageSnapshot() {
         <div className="label-eyebrow">Plan usage</div>
         <Link
           to="/billing/subscription"
-          className="text-[11.5px] tracking-wide text-equine-inkMuted hover:text-equine-ink inline-flex items-center gap-1"
+          className="text-sm tracking-wide text-equine-inkMuted hover:text-equine-ink inline-flex items-center gap-1"
           data-testid="dashboard-usage-snapshot-link"
         >
           Manage plan <ArrowRight className="w-3 h-3" />

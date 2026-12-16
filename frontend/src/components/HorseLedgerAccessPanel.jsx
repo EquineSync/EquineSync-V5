@@ -48,7 +48,7 @@ const SECTION_LABEL = {
 function ShareReview({ review, muted, text }) {
   const sections = review.projection?.sections || {};
   return (
-    <div className="space-y-2 text-[12.5px]" data-testid="ledger-share-review">
+    <div className="space-y-2 text-sm" data-testid="ledger-share-review">
       <div className={text}>
         {!review.recipient?.has_account
           ? `${review.recipient?.email} (no account yet)`
@@ -186,14 +186,14 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
 
   if (failed && showFailure && !data) {
     return (
-      <p id={shareAnchor} className="text-[13px] text-equine-inkMuted" data-testid="horse-ledger-access-failed">
+      <p id={shareAnchor} className="text-sm text-equine-inkMuted" data-testid="horse-ledger-access-failed">
         This horse&apos;s ledger access couldn&apos;t be loaded.{" "}
         <button type="button" className="underline min-h-[44px]" onClick={() => { setFailed(false); load(); }}>Try again</button>
       </p>
     );
   }
   if (forbidden && showUnavailable) {
-    return <p id={shareAnchor} className="text-[13px] text-equine-inkMuted" data-testid="horse-ledger-access-unavailable">This horse&apos;s ledger access isn&apos;t available to you.</p>;
+    return <p id={shareAnchor} className="text-sm text-equine-inkMuted" data-testid="horse-ledger-access-unavailable">This horse&apos;s ledger access isn&apos;t available to you.</p>;
   }
   if (forbidden || !data) return null;
 
@@ -204,7 +204,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   const muted = "text-equine-inkMuted";
   const rowFrame = "rounded-lg border border-equine-hairline bg-equine-soft/55 p-4";
   const input = "w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac";
-  const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 hover:text-equine-ink px-4 py-2 rounded disabled:opacity-50";
+  const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 hover:text-equine-ink px-4 py-2 rounded disabled:opacity-50";
 
   const viewerRole = data.viewer_role;
   const isOwner = !!data.owner_controls;
@@ -394,8 +394,8 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     <li className={rowFrame} data-testid={grant.written_elsewhere ? `ledger-grant-elsewhere-${grant.id || grant.status}` : `ledger-grant-${grant.id}`}>
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div className="min-w-0">
-          <div className={`text-[14px] ${text} break-words`}>{grant.written_elsewhere ? elsewhereTitle(grant) : who(grant)}</div>
-          <div className={`text-[12px] ${muted}`}>
+          <div className={`text-[15px] ${text} break-words`}>{grant.written_elsewhere ? elsewhereTitle(grant) : who(grant)}</div>
+          <div className={`text-sm ${muted}`}>
             {grant.written_elsewhere ? elsewhereDetail(grant) : <>{grant.category_label}{grant.granted_by_role ? ` · granted by ${nice(grant.granted_by_role)}` : " · granted"} on {fmtDate(grant.created_at)}
             {grant.ends_at ? ` · until ${fmtDate(grant.ends_at)}` : " · open-ended"}
             {(grant.redactions || []).length ? ` · redacted: ${grant.redactions.map(nice).join(", ")}`
@@ -406,33 +406,33 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <StatusPill tone={STATUS_TONE[grant.status] || "neutral"}>{grant.status}</StatusPill>
-          {peopleShown && !grant.written_elsewhere && <InAppLink to={`/horses/${encodeURIComponent(horseId)}/ledger-view?grant_id=${encodeURIComponent(grant.id)}`} className={`text-[11px] ${muted} underline`} data-testid={`ledger-grant-preview-${grant.id}`}>
+          {peopleShown && !grant.written_elsewhere && <InAppLink to={`/horses/${encodeURIComponent(horseId)}/ledger-view?grant_id=${encodeURIComponent(grant.id)}`} className={`text-sm ${muted} underline`} data-testid={`ledger-grant-preview-${grant.id}`}>
             preview
           </InAppLink>}
-          {peopleShown && !grant.written_elsewhere && <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`ledger-grant-history-${grant.id}`}>
+          {peopleShown && !grant.written_elsewhere && <button type="button" className={`text-sm ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`ledger-grant-history-${grant.id}`}>
             history
           </button>}
           {showActions && grant.can_extend && (
-            <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => { setExtendFor(grant.id); setExtendTo(""); setExtendReview(null); }} data-testid={`ledger-grant-extend-${grant.id}`}>
+            <button type="button" className={`text-sm ${muted} underline`} onClick={() => { setExtendFor(grant.id); setExtendTo(""); setExtendReview(null); }} data-testid={`ledger-grant-extend-${grant.id}`}>
               extend
             </button>
           )}
           {showActions && canRevoke(grant) && (
-            <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => { setRevokeFor(grant.id); setRevokeReason(""); }} data-testid={`ledger-grant-revoke-${grant.id}`}>
+            <button type="button" className={`text-sm ${muted} underline`} onClick={() => { setRevokeFor(grant.id); setRevokeReason(""); }} data-testid={`ledger-grant-revoke-${grant.id}`}>
               end access
             </button>
           )}
         </div>
       </div>
       {openHistory === grant.id && (
-        <ul className={`mt-3 space-y-1 text-[12px] ${muted}`}>
+        <ul className={`mt-3 space-y-1 text-sm ${muted}`}>
           {(grant.history || []).map((h, i) => (
             <li key={i}>{fmtDate(h.at)} · {h.event}{h.event === "extended" && h.previous_ends_at ? ` · from ${fmtDate(h.previous_ends_at)} to ${fmtDate(h.ends_at)}${h.confirmed ? ", confirmed by the person extending" : ""}` : ""}{h.reason ? ` · ${h.reason}` : ""}{h.via ? ` · via ${h.via}` : ""}</li>
           ))}
         </ul>
       )}
       {showActions && asks.filter((a) => a.grant_id === grant.id).map((ask) => (
-        <div key={ask.id} className="mt-3 space-y-2 text-[12.5px]" data-testid={`ledger-access-ask-${ask.id}`}>
+        <div key={ask.id} className="mt-3 space-y-2 text-sm" data-testid={`ledger-access-ask-${ask.id}`}>
           <div className={text}>{ask.provider?.full_name || "The provider"} asked for this access to last until {fmtDate(ask.ends_at)}.</div>
           {ask.note && <div className={`${muted} break-words`} data-testid={`ledger-access-ask-note-${ask.id}`}>They said: {ask.note}</div>}
           <div className={muted}>Nothing changes until you extend it.</div>
@@ -454,14 +454,14 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       ))}
       {extendFor === grant.id && (
         <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2" data-testid={`ledger-extend-form-${grant.id}`}>
-          <label className={`text-[12px] ${muted}`} htmlFor={`ledger-extend-to-${grant.id}`}>New end date (now {fmtDate(grant.ends_at)})</label>
+          <label className={`text-sm ${muted}`} htmlFor={`ledger-extend-to-${grant.id}`}>New end date (now {fmtDate(grant.ends_at)})</label>
           <input id={`ledger-extend-to-${grant.id}`} disabled={editor.busy || editor.pending || editor.locked} type="date" min={dayAfter(grant.ends_at)} value={extendTo} onChange={(e) => { setExtendTo(e.target.value); setExtendReview(null); }} className={input} data-testid="ledger-extend-to" />
           {!extendReview && <button type="button" disabled={saving || editor.disabled} onClick={() => reviewExtend(grant)} className={`${button} ${text}`} data-testid="ledger-extend-review">Review the extension</button>}
           <button type="button" onClick={() => editor.guardLeave(() => { setExtendFor(null); setExtendReview(null); })} className={`${button} ${muted}`}>Cancel</button>
         </div>
       )}
       {extendFor === grant.id && extendReview && (
-        <div className={`mt-2 space-y-2 text-[12.5px]`} data-testid={`ledger-extend-review-${grant.id}`}>
+        <div className={`mt-2 space-y-2 text-sm`} data-testid={`ledger-extend-review-${grant.id}`}>
           <div className={text}>{extendReview.category_label}{extendReview.purpose ? ` · for: ${extendReview.purpose}` : ""}</div>
           <div className={muted} data-testid="ledger-extend-review-dates">Ends {fmtDate(extendReview.ends_at)} instead of {fmtDate(extendReview.previous_ends_at)}. What they see doesn't change; they keep seeing it for longer.</div>
           <div className={muted}>{extendReview.redacted_fields?.length ? `Still hidden from them: ${extendReview.redacted_fields.map(nice).join(", ")}.` : "Nothing hidden."}</div>
@@ -486,8 +486,8 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     <li className={rowFrame} data-testid={`custodian-removal-elsewhere-${row.status}`}>
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div className="min-w-0">
-          <div className={`text-[14px] ${text} break-words`}>A custodian removal at a previous barn</div>
-          <div className={`text-[12px] ${muted}`}>requested {fmtDate(row.created_at)}{row.effective_at ? ` · took effect ${fmtDate(row.effective_at)}` : ""}</div>
+          <div className={`text-[15px] ${text} break-words`}>A custodian removal at a previous barn</div>
+          <div className={`text-sm ${muted}`}>requested {fmtDate(row.created_at)}{row.effective_at ? ` · took effect ${fmtDate(row.effective_at)}` : ""}</div>
         </div>
         <div className="self-start sm:self-auto"><StatusPill tone={REMOVAL_TONE[row.status] || "neutral"}>{nice(row.status)}</StatusPill></div>
       </div>
@@ -496,39 +496,39 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     <li className={rowFrame} data-testid={`custodian-removal-${row.id}`}>
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div className="min-w-0">
-          <div className={`text-[14px] ${text} break-words`}>Remove {peopleShown ? named(row.target, row.target_user_id) : `a ${nice(row.target_role || "custodian")}`}</div>
-          <div className={`text-[12px] ${muted}`}>
+          <div className={`text-[15px] ${text} break-words`}>Remove {peopleShown ? named(row.target, row.target_user_id) : `a ${nice(row.target_role || "custodian")}`}</div>
+          <div className={`text-sm ${muted}`}>
             {peopleShown ? <>asked by {nice(row.initiated_by_role)} on {fmtDate(row.created_at)} · {row.reason}</> : <>requested {fmtDate(row.created_at)}</>}
             {row.successor_user_id ? ` · new authorized party: ${named(row.successor, row.successor_user_id)}` : ""}
           </div>
           {row.status === "blocked_account_standing" && row.account_standing?.remedy && (
-            <div className="text-[12px] text-equine-clay mt-1" data-testid={`custodian-removal-remedy-${row.id}`}>{row.account_standing.remedy}</div>
+            <div className="text-sm text-equine-clay mt-1" data-testid={`custodian-removal-remedy-${row.id}`}>{row.account_standing.remedy}</div>
           )}
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <StatusPill tone={REMOVAL_TONE[row.status] || "neutral"}>{nice(row.status)}</StatusPill>
           {isOwner && (row.status === "pending_owner_approval" || row.status === "blocked_account_standing") && (
-            <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => openApprove(row)} data-testid={`custodian-removal-approve-${row.id}`}>
+            <button type="button" className={`text-sm ${muted} underline`} onClick={() => openApprove(row)} data-testid={`custodian-removal-approve-${row.id}`}>
               approve transfer of care
             </button>
           )}
           {isOwner && row.status === "approving" && (
-            <button type="button" disabled={saving || editor.disabled} className={`text-[11px] ${muted} underline`} onClick={() => run(() => editor.execute("approve_removal", { removal_id: row.id, successor_user_id: row.successor_user_id }), "Transfer of care finished.")} data-testid={`custodian-removal-finish-${row.id}`}>
+            <button type="button" disabled={saving || editor.disabled} className={`text-sm ${muted} underline`} onClick={() => run(() => editor.execute("approve_removal", { removal_id: row.id, successor_user_id: row.successor_user_id }), "Transfer of care finished.")} data-testid={`custodian-removal-finish-${row.id}`}>
               finish transfer of care
             </button>
           )}
           {canUndo && row.status === "approved" && (
-            <button type="button" disabled={saving || editor.disabled} className="text-[11px] text-equine-inkMuted underline" onClick={() => undoRemoval(row)} data-testid={`custodian-removal-undo-${row.id}`}>
+            <button type="button" disabled={saving || editor.disabled} className="text-sm text-equine-inkMuted underline" onClick={() => undoRemoval(row)} data-testid={`custodian-removal-undo-${row.id}`}>
               undo removal
             </button>
           )}
           {canUndo && undoUnfinished(row) && (
-            <button type="button" disabled={saving || editor.disabled} className="text-[11px] text-equine-inkMuted underline" onClick={() => undoRemoval(row)} data-testid={`custodian-removal-finish-undo-${row.id}`}>
+            <button type="button" disabled={saving || editor.disabled} className="text-sm text-equine-inkMuted underline" onClick={() => undoRemoval(row)} data-testid={`custodian-removal-finish-undo-${row.id}`}>
               finish undo
             </button>
           )}
           {peopleShown && (isOwner || row.initiated_by_user_id === user?.id) && (row.status === "pending_owner_approval" || row.status === "blocked_account_standing") && (
-            <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => cancelRemoval(row)} data-testid={`custodian-removal-cancel-${row.id}`}>
+            <button type="button" className={`text-sm ${muted} underline`} onClick={() => cancelRemoval(row)} data-testid={`custodian-removal-cancel-${row.id}`}>
               cancel
             </button>
           )}
@@ -537,7 +537,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       {approveFor === row.id && (
         <div className="mt-3 space-y-2">
           {impact && (
-            <div className={`text-[12.5px] ${muted} space-y-1`} data-testid="custodian-removal-impact">
+            <div className={`text-sm ${muted} space-y-1`} data-testid="custodian-removal-impact">
               {impact.stale && <div className="text-equine-clay" data-testid="custodian-removal-stale">{impact.stale_message}</div>}
               <div>{impact.effect}</div>
               {impact.trainer_handover && <div>{impact.trainer_handover}</div>}
@@ -573,11 +573,11 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   return (
     <div id={showForm ? undefined : shareAnchor} data-testid="horse-ledger-access-panel" data-viewer-role={viewerRole || ""}>
       <CareEditorStatus editor={editor} />
-      {startShare && !canShare && <p className="text-[13px] text-equine-inkMuted mb-2" data-testid="horse-ledger-share-unavailable">Sharing this horse isn&apos;t available to you.</p>}
+      {startShare && !canShare && <p className="text-sm text-equine-inkMuted mb-2" data-testid="horse-ledger-share-unavailable">Sharing this horse isn&apos;t available to you.</p>}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
         <div>
           <div className="label-eyebrow">Ledger access</div>
-          <div className={`text-[12.5px] ${muted}`}>
+          <div className={`text-sm ${muted}`}>
             Who may read this horse&apos;s ledger. {isOwner ? "You see everything about this horse and decide who else does." : "The owner sees everything and may end any access at any time."}
           </div>
         </div>
@@ -589,9 +589,9 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       </div>
 
       <div className={`${rowFrame} mb-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2`} data-testid="horse-listing">
-        <div className={`text-[13px] ${text}`}>
+        <div className={`text-sm ${text}`}>
           Listing: <span className={muted}>{LISTING_LABEL[data.listing?.state] || nice(data.listing?.state)}</span>
-          <span className={`block text-[12px] ${muted}`}>Prospective trainers, facilities, buyers, and lessees can be granted access only while the horse is listed.</span>
+          <span className={`block text-sm ${muted}`}>Prospective trainers, facilities, buyers, and lessees can be granted access only while the horse is listed.</span>
         </div>
         {canSetListing && (
           <div><select value={listing || data.listing?.state || "not_listed"} onChange={(e) => setListingDraft(e.target.value)} disabled={(saving || editor.disabled) || editor.busy || editor.pending || editor.locked} className={`${input} sm:w-56`} data-testid="horse-listing-select">
@@ -603,7 +603,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       {showForm && (
         <form id="share-passport" onSubmit={submitReview} className={`${rowFrame} mb-3 space-y-2`} data-testid="ledger-grant-form">
           <PrivacyNudge context="ledger" tone="light" />
-          <label className={`text-[12px] ${muted} block`}>
+          <label className={`text-sm ${muted} block`}>
             Who is this for
             <select disabled={editor.busy || editor.pending || editor.locked} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className={input} data-testid="ledger-grant-category">
               {categories.map((c) => (
@@ -613,9 +613,9 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
               ))}
             </select>
           </label>
-          {chosen && <div className={`text-[12px] ${muted}`}>Accounts: {chosen.grantee_roles.map(nice).join(", ")}.</div>}
+          {chosen && <div className={`text-sm ${muted}`}>Accounts: {chosen.grantee_roles.map(nice).join(", ")}.</div>}
           <input disabled={editor.busy || editor.pending || editor.locked} value={form.target} onChange={(e) => setForm({ ...form, target: e.target.value })} placeholder="Their email or user id" className={input} data-testid="ledger-grant-target" />
-          <fieldset className={`text-[12px] ${muted}`} data-testid="ledger-grant-redactions">
+          <fieldset className={`text-sm ${muted}`} data-testid="ledger-grant-redactions">
             <legend className="mb-1">Redact (optional — identity only)</legend>
             {hideOptions.map((r) => (
               <label key={r.key} className="flex items-center gap-2 py-1">
@@ -628,16 +628,16 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
             )}
             <div className="mt-1" data-testid="ledger-no-hide-rule">{data.no_hide_rule}</div>
           </fieldset>
-          <label className={`text-[12px] ${muted} block`}>
+          <label className={`text-sm ${muted} block`}>
             What is this access for
             <input disabled={editor.busy || editor.pending || editor.locked} value={form.purpose} maxLength={300} onChange={(e) => setForm({ ...form, purpose: e.target.value })} placeholder="e.g. pre-purchase exam with Dr Lee" className={input} data-testid="ledger-grant-purpose" />
           </label>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <label className={`text-[12px] ${muted}`}>
+            <label className={`text-sm ${muted}`}>
               Ends on (optional; open-ended if blank)
               <input disabled={editor.busy || editor.pending || editor.locked} type="date" value={form.ends_at} onChange={(e) => setForm({ ...form, ends_at: e.target.value })} className={input} data-testid="ledger-grant-ends" />
             </label>
-            <label className={`text-[12px] ${muted}`}>
+            <label className={`text-sm ${muted}`}>
               Note (optional)
               <input disabled={editor.busy || editor.pending || editor.locked} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} className={input} data-testid="ledger-grant-note" />
             </label>
@@ -661,27 +661,27 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       )}
 
       {live.length === 0 && past.length === 0 && held.length === 0 ? (
-        <div className={`text-[13px] ${muted}`} data-testid="ledger-grants-empty">No ledger access granted on this horse.</div>
+        <div className={`text-sm ${muted}`} data-testid="ledger-grants-empty">No ledger access granted on this horse.</div>
       ) : (
         <>
           {live.length > 0 && <ul className="space-y-2">{live.map((g, i) => <React.Fragment key={g.id || `elsewhere-${i}`}>{GrantRow({ grant: g, showActions: true })}</React.Fragment>)}</ul>}
           {held.length > 0 && (
             <ul className="space-y-2" data-testid="held-grants">
               {held.map((g, i) => (
-                <li key={g.id || `elsewhere-${i}`} className={`${rowFrame} text-[13px]`} data-testid={`held-grant-${g.id || `elsewhere-${i}`}`}>
+                <li key={g.id || `elsewhere-${i}`} className={`${rowFrame} text-sm`} data-testid={`held-grant-${g.id || `elsewhere-${i}`}`}>
                   <span className={text}>{g.written_elsewhere ? "Access given at a previous barn" : who(g)}</span>
                   <span className={muted}> · on hold since the horse changed owners{g.held_waiting ? `, ${g.held_waiting}` : ""}.</span>
                 </li>
               ))}
               {/* Keeping a held share leaves its issuer as it was (core/transfer_grant_review.confirm). */}
-              <li className={`text-[12px] ${muted}`} data-testid="held-grants-notes-rule">
+              <li className={`text-sm ${muted}`} data-testid="held-grants-notes-rule">
                 Keeping one of these leaves who gave it unchanged, so it carries the horse's provider visit notes only if that person still decides as the horse's owner.
               </li>
             </ul>
           )}
           {past.length > 0 && (
             <details className="mt-3">
-              <summary className={`text-[12px] ${muted} cursor-pointer`}>Ended access ({past.length})</summary>
+              <summary className={`text-sm ${muted} cursor-pointer`}>Ended access ({past.length})</summary>
               <ul className="space-y-2 mt-2">{past.map((g, i) => <React.Fragment key={g.id || `elsewhere-${i}`}>{GrantRow({ grant: g, showActions: false })}</React.Fragment>)}</ul>
             </details>
           )}
@@ -691,7 +691,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       <div className="mt-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-2">
         <div>
           <div className="label-eyebrow">Transfer of care</div>
-          <div className={`text-[12.5px] ${muted}`}>
+          <div className={`text-sm ${muted}`}>
             Removing a barn owner, barn manager, or trainer needs a stated reason and is final only when the owner approves the new authorized party. Nothing the removed party already holds is taken away.
           </div>
         </div>
@@ -712,14 +712,14 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
         </form>
       )}
       {data.removed_elsewhere?.count > 0 && (
-        <p className={`text-[12.5px] ${muted} mb-2`} data-testid="custodian-removed-elsewhere">
+        <p className={`text-sm ${muted} mb-2`} data-testid="custodian-removed-elsewhere">
           {data.removed_elsewhere.count === 1 ? "One person was" : `${data.removed_elsewhere.count} people were`} removed from this horse&apos;s care at a previous barn{(data.removed_elsewhere.dates || []).length ? ` (${data.removed_elsewhere.dates.map(fmtDate).join(", ")})` : ""}. They stay removed here.
         </p>
       )}
       {openRemovals.length > 0 && <ul className="space-y-2">{openRemovals.map((r, i) => <React.Fragment key={r.id || `elsewhere-${i}`}>{RemovalRow({ row: r })}</React.Fragment>)}</ul>}
       {closedRemovals.length > 0 && (
         <details className="mt-3">
-          <summary className={`text-[12px] ${muted} cursor-pointer`}>Past requests ({closedRemovals.length})</summary>
+          <summary className={`text-sm ${muted} cursor-pointer`}>Past requests ({closedRemovals.length})</summary>
           <ul className="space-y-2 mt-2">{closedRemovals.map((r, i) => <React.Fragment key={r.id || `elsewhere-${i}`}>{RemovalRow({ row: r })}</React.Fragment>)}</ul>
         </details>
       )}
@@ -758,18 +758,18 @@ function AskForTime({ grantId, offer, onChanged }) {
       "Asked. The owner is told.");
   };
   return (
-    <div className="mt-2 space-y-2 text-[12.5px]" data-testid={`my-ledger-ask-${grantId}`}>
+    <div className="mt-2 space-y-2 text-sm" data-testid={`my-ledger-ask-${grantId}`}>
       <div className="text-equine-inkMuted">Access until {fmtDate(offer.ends_at)}.</div>
       {line && <div className="text-equine-ink break-words" role="status" data-testid={`my-ledger-ask-status-${grantId}`}>{line}</div>}
       {request?.status === "open" && (
-        <button type="button" disabled={busy} className="text-[12px] text-equine-inkMuted underline min-h-11" data-testid={`my-ledger-ask-withdraw-${grantId}`}
+        <button type="button" disabled={busy} className="text-sm text-equine-inkMuted underline min-h-11" data-testid={`my-ledger-ask-withdraw-${grantId}`}
           onClick={() => act(() => api.post(`/service-provider/access-requests/${encodeURIComponent(request.id)}/withdraw`), "Request withdrawn.")}>
           Withdraw the request
         </button>
       )}
       {offer.ask_after_visit && <div className="text-equine-inkMuted" data-testid={`my-ledger-ask-after-visit-${grantId}`}>You can ask again after your next completed visit with this horse.</div>}
       {offer.can_ask && !open && (
-        <button type="button" className="text-[12px] text-equine-inkMuted underline min-h-11" onClick={() => setOpen(true)} data-testid={`my-ledger-ask-open-${grantId}`}>Ask for more time</button>
+        <button type="button" className="text-sm text-equine-inkMuted underline min-h-11" onClick={() => setOpen(true)} data-testid={`my-ledger-ask-open-${grantId}`}>Ask for more time</button>
       )}
       {offer.can_ask && open && (
         <div className="space-y-2" data-testid={`my-ledger-ask-form-${grantId}`}>
@@ -779,7 +779,7 @@ function AskForTime({ grantId, offer, onChanged }) {
           <textarea id={`my-ledger-ask-note-${grantId}`} rows={2} maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac" data-testid="my-ledger-ask-note" />
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy} onClick={send} className="btn-secondary min-h-11" data-testid="my-ledger-ask-send">Send the request</button>
-            <button type="button" onClick={() => setOpen(false)} className="text-[12px] text-equine-inkMuted underline min-h-11">Cancel</button>
+            <button type="button" onClick={() => setOpen(false)} className="text-sm text-equine-inkMuted underline min-h-11">Cancel</button>
           </div>
         </div>
       )}
@@ -812,12 +812,12 @@ export function MyLedgerAccessCard({ className = "", askForTime = false }) {
   return (
     <div className={className} data-testid="my-ledger-access-card">
       <div className="label-eyebrow mb-2">Ledger access</div>
-      <div className="text-[12.5px] text-equine-inkMuted mb-3">
+      <div className="text-sm text-equine-inkMuted mb-3">
         Horses whose ledger you may read. The owner may end this access at any time.
       </div>
       <ul className="space-y-2">
         {items.map((g) => (
-          <li key={g.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 text-[13px]" data-testid={`my-ledger-grant-${g.id}`}>
+          <li key={g.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 text-sm" data-testid={`my-ledger-grant-${g.id}`}>
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <span className="text-equine-ink">{g.horse?.name || g.horse_id} · {g.category_label}</span>
               {g.held_note

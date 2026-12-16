@@ -110,20 +110,20 @@ export default function PerformanceAnalytics() {
       />
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading performance analytics...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading performance analytics...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Performance analytics unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : sessions.length === 0 && plans.length === 0 && competitions.length === 0 && rides.length === 0 ? (
         <Empty>
           <BarChart3 strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No performance data yet</div>
-          <div className="text-[13px] text-equine-inkMuted">Log rides, plans, shows, or GPS tracks to populate analytics.</div>
+          <div className="text-sm text-equine-inkMuted">Log rides, plans, shows, or GPS tracks to populate analytics.</div>
         </Empty>
       ) : (
         <>
@@ -150,7 +150,7 @@ export default function PerformanceAnalytics() {
                       <div className="flex flex-col lg:flex-row lg:items-center gap-4">
                         <div className="flex-1 min-w-0">
                           <div className="font-display text-2xl text-equine-ink truncate">{row.trainer}</div>
-                          <div className="text-[12.5px] text-equine-inkMuted">{row.horses} horse{row.horses === 1 ? "" : "s"} in work</div>
+                          <div className="text-sm text-equine-inkMuted">{row.horses} horse{row.horses === 1 ? "" : "s"} in work</div>
                         </div>
                         <InlineStat label="Sessions" value={row.sessions} />
                         <InlineStat label="Avg rating" value={row.averageRating ? row.averageRating.toFixed(1) : "—"} />
@@ -177,7 +177,7 @@ export default function PerformanceAnalytics() {
                       <div className="flex items-start justify-between gap-3 mb-3">
                         <div className="min-w-0">
                           <div className="font-display text-2xl text-equine-ink truncate">{row.horse}</div>
-                          <div className="text-[12.5px] text-equine-inkMuted">
+                          <div className="text-sm text-equine-inkMuted">
                             {row.sessions} sessions - {row.competitions} shows - {row.miles.toFixed(1)} GPS miles
                           </div>
                         </div>
@@ -215,12 +215,12 @@ const Progress = ({ value }) => (
     <div className="h-2 rounded-full bg-equine-hairline overflow-hidden">
       <div className="h-full rounded-full bg-equine-lilac" style={{ width: `${value}%` }} />
     </div>
-    <div className="text-[11px] text-equine-inkMuted mt-1">Performance signal: {value}%</div>
+    <div className="text-sm text-equine-inkMuted mt-1">Performance signal: {value}%</div>
   </div>
 );
 
 const SoftEmpty = ({ text }) => (
-  <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
+  <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-sm text-equine-inkMuted">
     {text}
   </div>
 );
