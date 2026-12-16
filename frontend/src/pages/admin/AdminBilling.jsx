@@ -22,6 +22,7 @@ import { Receipt, Activity, AlertTriangle, Landmark } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
 import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
+import AdminTableScroll from "./AdminTableScroll";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
 import KycPayoutHold from "./KycPayoutHold";
 import KycReviews from "./KycReviews";
@@ -65,7 +66,7 @@ const DUNNING_STAGE_LABEL = {
 
 function TabHeader({ active, onChange }) {
   return (
-    <div className="flex items-center gap-1 mb-4" data-testid="admin-billing-tabs" role="tablist">
+    <div className="flex flex-wrap items-center gap-1 mb-4" data-testid="admin-billing-tabs" role="tablist">
       {TABS.map(({ key, label, Icon }) => (
         <button
           key={key}
@@ -157,6 +158,7 @@ function PaymentsTab() {
           </div>
         )}
         {items && items.length > 0 && (
+          <AdminTableScroll label="Payments table">
           <table className="w-full text-[13px]" data-testid="admin-billing-payments-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
@@ -192,6 +194,7 @@ function PaymentsTab() {
               ))}
             </tbody>
           </table>
+          </AdminTableScroll>
         )}
         {items && items.length > 0 && (
           <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
@@ -287,6 +290,7 @@ function EventsTab() {
           </div>
         )}
         {items && items.length > 0 && (
+          <AdminTableScroll label="Webhook events table">
           <table className="w-full text-[13px]" data-testid="admin-billing-events-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
@@ -323,6 +327,7 @@ function EventsTab() {
               ))}
             </tbody>
           </table>
+          </AdminTableScroll>
         )}
         {items && items.length > 0 && (
           <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
@@ -361,13 +366,13 @@ function StagePill({ label, value, tone }) {
       ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite"
       : tone === "warn"
       ? "bg-equinesync-lilac/40 text-equinesync-graphite border-equinesync-graphite/30"
-      : "bg-equinesync-graphite/5 text-equinesync-graphite/55 border-equinesync-graphite/10";
+      : "bg-equinesync-graphite/5 text-equinesync-graphite/70 border-equinesync-graphite/10";
   return (
     <div
       data-testid={`admin-dunning-stage-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
       className={`rounded-lg border px-3 py-2 ${toneCls}`}
     >
-      <div className="text-[9.5px] tracking-[0.22em] uppercase opacity-80">{label}</div>
+      <div className="text-[9.5px] tracking-[0.22em] uppercase">{label}</div>
       <div className="mt-1 font-display text-xl font-medium leading-tight">{value ?? "—"}</div>
     </div>
   );
@@ -453,6 +458,7 @@ function DunningTab() {
           </div>
         )}
         {items && items.length > 0 && (
+          <AdminTableScroll label="Dunning table">
           <table className="w-full text-[13px]" data-testid="admin-billing-dunning-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
@@ -484,6 +490,7 @@ function DunningTab() {
               ))}
             </tbody>
           </table>
+          </AdminTableScroll>
         )}
         {items && items.length > 0 && (
           <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
