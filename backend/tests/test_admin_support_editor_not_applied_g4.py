@@ -511,10 +511,13 @@ def test_the_positive_observer_completes_from_exact_proof_and_holds_on_a_malform
             assert r.json()["result"]["audit_outcome_recorded"] is True  # settled by the one exact re-read
             assert calls["run"] == 1  # reconciliation replays nothing
             await db[RECEIPTS].update_one({"_id": rid}, {"$set": {"state": "pending"}, "$unset": {"result": ""}})
-            await db.support_tickets.update_one(query, {"$set": {f"_editor_command_proofs.{rid}.ok": False}})
-            held = await c.get("/editor-commands/admin_support_editor/status/d07-done-01")
-            assert held.status_code == 409 and held.json()["detail"]["code"] == "editor_receipt_pending", held.text
-            assert (await db[RECEIPTS].find_one({"_id": rid}))["state"] == "pending"
+            good = (await db.support_tickets.find_one(query))["_editor_command_proofs"][rid]
+            for bad in ({**good, "ok": False}, {**good, "id": "st_another"}, {**good, "audit_action_id": " "},
+                        {**good, "audit_action_id": None}, "done", None):
+                await db.support_tickets.update_one(query, {"$set": {f"_editor_command_proofs.{rid}": bad}})
+                held = await c.get("/editor-commands/admin_support_editor/status/d07-done-01")
+                assert held.status_code == 409 and held.json()["detail"]["code"] == "editor_receipt_pending", (bad, held.text)
+                assert (await db[RECEIPTS].find_one({"_id": rid}))["state"] == "pending", bad
     run_db(check)
 
 

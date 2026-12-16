@@ -1,15 +1,12 @@
 """routes/admin_portal/support.py — Phase Admin-7A.2b per-surface
 split of the locked Admin-1..6 surface.
 
-Behaviour is byte-identical to the previous in-`portal.py` block —
-this file lifts the route handler(s) (and surface-specific helpers /
-constants) into a dedicated module that `portal.py::build_router`
-calls via `register(router, ctx)`.
+`portal.py::build_router` calls `register(router, ctx)`. The route map
+preservation invariant from `test_admin_portal_admin7a.py` guarantees the
+surface keeps registering under the same paths + methods.
 
-Locked behaviour (no role / route / audit / response changes). The
-route map preservation invariant from `test_admin_portal_admin7a.py`
-guarantees the surface keeps registering under the same paths +
-methods.
+The three ticket writes are fail-closed actions (G4): each runs under
+core/admin_action_claims.py and needs an Idempotency-Key.
 """
 from __future__ import annotations
 
@@ -17,7 +14,6 @@ import asyncio
 import logging
 import re as _re_module
 import time
-import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set
 
@@ -93,6 +89,12 @@ _SUPPORT_SAFE_FIELDS = {
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def notes_in_order(notes: Any) -> List[Any]:
+    """A ticket's notes by the time each was written. They are stored in the order they were
+    saved, and a note held up on its way can be saved after a later one."""
+    return sorted(notes or [], key=lambda n: str(n.get("ts") or "") if isinstance(n, dict) else "")
 
 
 async def check_support_change(db, action: str, data: Dict[str, Any]) -> Optional[str]:
@@ -226,6 +228,7 @@ def register(router, ctx) -> None:
         if ticket.get("description"):
             ticket["description"] = _scrub_text(ticket["description"])
         if ticket.get("internal_notes"):
+            ticket["internal_notes"] = notes_in_order(ticket["internal_notes"])
             for n in ticket["internal_notes"]:
                 if isinstance(n, dict) and n.get("body"):
                     n["body"] = _scrub_text(n["body"])
@@ -268,12 +271,12 @@ def register(router, ctx) -> None:
                     "found": {"status": found.get("status")}}
 
         async def effect(attempt) -> Optional[bool]:
-            # Written over the status the intent row names, or not at all.
-            change = {"status": body.status, "updated_at": _now_iso()}
-            if body.status == "resolved":
-                change["resolved_at"] = change["updated_at"]
+            # Written over the status the intent row names, or not at all. $max, here and below: two
+            # writes of different kinds can land in either order, and updated_at never goes back.
+            now = _now_iso()
+            change = {"status": body.status, **({"resolved_at": now} if body.status == "resolved" else {})}
             return claims.matched(await db.support_tickets.update_one(
-                {"_id": oid, **attempt.plan["found"], **attempt.absent()}, attempt.stamp({"$set": change})))
+                {"_id": oid, **attempt.plan["found"], **attempt.absent()}, attempt.stamp({"$set": change, "$max": {"updated_at": now}})))
 
         async def receipt(attempt) -> Dict[str, Any]:
             return {"ok": True, "status": attempt.plan["intent"]["after"]}
@@ -302,7 +305,8 @@ def register(router, ctx) -> None:
             return claims.matched(await db.support_tickets.update_one(
                 {"_id": oid, **attempt.plan["found"], **attempt.absent()},
                 attempt.stamp({"$set": {"assignee_user_id": body.assignee_user_id,
-                                        "assignee_email": assignee["email"], "updated_at": _now_iso()}})))
+                                        "assignee_email": assignee["email"]},
+                               "$max": {"updated_at": _now_iso()}})))
 
         async def receipt(attempt) -> Dict[str, Any]:
             return {"ok": True, "assignee_user_id": attempt.plan["intent"]["after_user_id"]}
@@ -321,19 +325,19 @@ def register(router, ctx) -> None:
 
         # CRITICAL: the note body MUST NEVER reach audit metadata. Only
         # `note_present: true` is logged (founder-locked guardrail), and the
-        # action record keeps the note's id and time, never its text.
+        # action record keeps the note's time, never its text.
         async def prepare() -> Dict[str, Any]:
-            return {"intent": {"note_present": True}, "note_id": f"note_{uuid.uuid4()}", "ts": _now_iso()}
+            return {"intent": {"note_present": True}, "ts": _now_iso()}
 
         async def effect(attempt) -> Optional[bool]:
-            note = {"id": attempt.plan["note_id"], "author_user_id": user.get("id"),
+            note = {"id": attempt.entry_id("note"), "author_user_id": user.get("id"),
                     "author_email": user.get("email"), "ts": attempt.plan["ts"], "body": body.body}
             return claims.matched(await db.support_tickets.update_one(
                 {"_id": oid, **attempt.absent()},
-                attempt.stamp({"$push": {"internal_notes": note}, "$set": {"updated_at": _now_iso()}})))
+                attempt.stamp({"$push": {"internal_notes": note}, "$max": {"updated_at": _now_iso()}})))
 
         async def receipt(attempt) -> Dict[str, Any]:
-            return {"ok": True, "note_id": attempt.plan["note_id"]}
+            return {"ok": True, "note_id": attempt.entry_id("note")}
 
         # A note replaces nothing, so a newer note never refuses an older one.
         return await _run(request, user, oid, "add_note", {"ticket_ref": ticket_ref, "body": body.body},

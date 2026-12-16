@@ -144,7 +144,9 @@ def install(router,db,get_current_user):
                     if review:
                         allowed = recovery.FORM_FIELDS['admin_facility_editor'] | {'status'} if adapter.startswith('admin_facility_') else {'subject','description','status','assignee_user_id','internal_notes'} if adapter=='admin_support_editor' else {'full_name','email','role','role_status','account_status','barn_id'}
                         values={k:row[k] for k in allowed if k in row}
-                        if 'internal_notes' in values:values['internal_notes']=[{k:n[k] for k in ('body','created_at') if k in n} for n in (values['internal_notes'] or [])]
+                        if 'internal_notes' in values:
+                            from routes.admin_portal.support import notes_in_order
+                            values['internal_notes']=[{k:n[k] for k in ('body','ts') if k in n} for n in notes_in_order(values['internal_notes'])]
                         result['review']=[{'label':'current record','values':values}]
                     return result
                 router.add_api_route('/editor-sources/'+adapter,source,methods=['GET'])

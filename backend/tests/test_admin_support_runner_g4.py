@@ -316,6 +316,14 @@ def test_a_note_that_arrives_after_a_newer_one_is_kept_too(desk, monkeypatch):
     assert _value(desk, "notes") == [second, first]
     assert [c["order_group"] for c in _claims(desk)] == [None, None]
     assert not [k for k in _row(desk)[claims.PROOF_FIELD] if k.startswith("order_")]
+    # stored as saved; both views show them as written, each with its time
+    stored = _row(desk)["internal_notes"]
+    assert stored[0]["ts"] > stored[1]["ts"]
+    shown = desk.client.get(desk.url.rstrip("/"), headers=desk.headers).json()["ticket"]["internal_notes"]
+    assert [(n["body"], n["ts"]) for n in shown] == [(n["body"], n["ts"]) for n in reversed(stored)]
+    review = desk.client.get("/api/editor-sources/admin_support_editor", headers=desk.headers,
+                             params={"subject_id": f"st_{desk.oid}", "review": True}).json()["review"][0]["values"]
+    assert review["internal_notes"] == [{"body": n["body"], "ts": n["ts"]} for n in reversed(stored)]
 
 
 def test_a_first_note_that_arrives_after_its_own_retry_landed_is_not_kept_twice(desk, monkeypatch):
@@ -350,11 +358,14 @@ def test_a_note_whose_request_was_lost_holds_up_no_later_note_and_can_be_sent_ag
         return await original(self, *args, **kwargs)
 
     monkeypatch.setattr(AsyncIOMotorCollection, "update_one", lose)
-    assert _post(desk, "notes", key, lost_body).status_code == 503
+    first = _post(desk, "notes", key, lost_body)
+    assert first.status_code == 503, first.text
+    assert NOTE not in str(_claims(desk))  # nor while it is unsettled
     for n in range(2):
         assert _post(desk, "notes", _key(f"next{n}"), next_body).status_code == 200
     again = _post(desk, "notes", key, lost_body)
     assert again.status_code == 200, again.text
+    assert again.json()["audit_action_id"] == first.json()["detail"]["action_id"]  # the same action, not a new one
     assert _value(desk, "notes") == [next_body, next_body, lost_body]
 
 
@@ -405,3 +416,117 @@ def test_an_editor_command_whose_answer_was_lost_is_held_and_then_confirmed_with
         assert answer.status_code == 200 and answer.json()["state"] == "completed", answer.text
     assert _row(desk) == landed and _value(desk, "notes") == [{"body": NOTE}]
     assert desk.db.audit_log.count_documents({"action": ACTIONS["notes"] + ".intent"}) == 1
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_write_that_lands_late_does_not_turn_the_updated_time_back(desk, monkeypatch, route):
+    other = "notes" if route == "assign" else "assign"
+
+    async def scenario(send):
+        hold = _writes(route, desk.bodies[route][0])
+        _install(monkeypatch, [hold])
+        late = send(route, _key("late"), desk.bodies[route][0])
+        await _entered(hold, late)
+        assert (await send(other, _key("early"), desk.bodies[other][0])).status_code == 200
+        updated = _row(desk)["updated_at"]
+        hold.go.set()
+        return updated, await late
+
+    updated, late = _overlap(desk, scenario)
+    assert late.status_code == 200, late.text
+    assert _row(desk)["updated_at"] == updated
+
+
+# ---------------------------------------------------------------------------
+# The drawer's path. Its receipt is not run again, so what a direct retry repairs, it does not:
+# these say what happens today (issue 1953 carries the change that closes such a receipt).
+
+def _envelope(desk, route, body, request_id):
+    base = desk.client.get("/api/editor-sources/admin_support_editor", headers=desk.headers,
+                           params={"subject_id": f"st_{desk.oid}"}).json()["source_version"]
+    record = {"status": "status", "assign": "assignment", "notes": "note"}[route]
+    return {"request_id": request_id, "base_version": base, "data": body,
+            "context": {"subject_id": f"st_{desk.oid}", "source_version": "everyday-editor:v1", "record_id": record}}
+
+
+COMMAND = "/api/editor-commands/admin_support_editor/"
+
+
+def _still_pending(desk, route, envelope):
+    for r in (desk.client.get(f"{COMMAND}{route}/{envelope['request_id']}", headers=desk.headers),
+              desk.client.post(COMMAND + route, headers=desk.headers, json=envelope)):
+        assert r.status_code == 200 and r.json()["state"] == "pending", r.text
+
+
+def test_a_note_lost_through_the_editor_is_not_added_by_sending_it_again(desk, monkeypatch):
+    envelope = _envelope(desk, "notes", {"body": NOTE}, _key("gone"))
+    original, state = AsyncIOMotorCollection.update_one, {"armed": True}
+
+    async def lose(self, *args, **kwargs):
+        if state["armed"] and self.name == "support_tickets":
+            state["armed"] = False
+            raise AutoReconnect("synthetic: the request never reached the server")
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", lose)
+    lost = desk.client.post(COMMAND + "notes", headers=desk.headers, json=envelope)
+    assert state["armed"] is False and lost.status_code == 503, lost.text
+    _still_pending(desk, "notes", envelope)
+    assert _value(desk, "notes") == []
+    [claim] = _claims(desk)
+    assert claim["state"] == claims.UNCERTAIN
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_direct_note_that_lands_while_an_editor_command_is_saving_refuses_the_command(desk, monkeypatch, route):
+    """The command matches the whole ticket it read, so any other write stops it, and its receipt stays pending."""
+    body = {"body": "from the drawer"} if route == "notes" else desk.bodies[route][0]
+    envelope = _envelope(desk, route, body, _key("race"))
+    before = _value(desk, route)
+
+    async def run():
+        transport = httpx.ASGITransport(app=desk.client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as api:
+            hold = _writes(route, body)
+            _install(monkeypatch, [hold])
+            command = asyncio.ensure_future(api.post(COMMAND + route, headers=desk.headers, json=envelope))
+            await _entered(hold, command)
+            direct = await api.post(desk.url + "notes", json={"body": NOTE},
+                                    headers={**desk.headers, claims.HEADER: _key("direct")})
+            hold.go.set()
+            return direct, await command
+
+    direct, command = desk.client.portal.call(run)
+    assert direct.status_code == 200, direct.text
+    assert command.status_code == 409, command.text
+    assert _value(desk, route) == ([{"body": NOTE}] if route == "notes" else before)
+    _still_pending(desk, route, envelope)
+
+
+def test_an_assignee_who_loses_support_access_after_the_first_check_is_refused_inside_the_action(desk, monkeypatch):
+    """Direct: refused, nothing written, and the key is free again once they have access."""
+    import routes.admin_portal.support as support
+    helper, key = desk.bodies["assign"][0]["assignee_user_id"], _key("role")
+    before = _row(desk)
+    desk.db.users.update_one({"id": helper}, {"$set": {"platform_role": "billing_admin"}})
+    refused = _post(desk, "assign", key, {"assignee_user_id": helper})
+    assert refused.status_code == 400 and _row(desk) == before, refused.text
+    desk.db.users.update_one({"id": helper}, {"$set": {"platform_role": "support_admin"}})
+    assert _post(desk, "assign", key, {"assignee_user_id": helper}).status_code == 200
+    # Through the editor: access goes after the receipt is stored, between the command's check and the action's own.
+    desk.db.support_tickets.update_one({"_id": desk.oid}, {"$set": {"assignee_user_id": None}})
+    envelope = _envelope(desk, "assign", {"assignee_user_id": helper}, _key("role-alias"))
+    real, asked = support.check_support_change, []
+
+    async def check(db, action, data):
+        asked.append(action)
+        if len(asked) == 3:  # 1 before the receipt, 2 after it, 3 inside the action
+            desk.db.users.update_one({"id": helper}, {"$set": {"platform_role": "billing_admin"}})
+        return await real(db, action, data)
+
+    monkeypatch.setattr(support, "check_support_change", check)
+    late = desk.client.post(COMMAND + "assign", headers=desk.headers, json=envelope)
+    assert len(asked) == 3 and late.status_code == 400, late.text
+    assert _row(desk)["assignee_user_id"] is None
+    assert _claims(desk)[-1]["state"] == claims.OPEN
+    _still_pending(desk, "assign", envelope)

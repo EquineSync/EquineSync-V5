@@ -739,6 +739,15 @@ def test_a_legacy_unbound_candidate_with_malformed_canonical_fields_holds(monkey
         observe(monkeypatch, row, [claim])
 
 
+def test_a_candidate_without_an_association_whose_id_is_not_its_own_holds(monkeypatch):
+    # nothing else names the resource of such a claim, so only its recomputed id can tell
+    row = receipt_row()
+    claim = stored_claim(row, associated=False)
+    claim["resource_id"] = "another-ticket"
+    with pytest.raises(CommandEvidenceUnavailable):
+        observe(monkeypatch, row, [claim])
+
+
 def test_a_valid_seal_is_the_witness(monkeypatch):
     row = receipt_row()
     claim = stored_claim(row, state=claims.SEALED)
