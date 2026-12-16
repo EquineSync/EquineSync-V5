@@ -2,8 +2,8 @@
 
 Behind ``COMMS_FEATURES=contact_blocks``: with the switch off every route answers 404 and reads nothing.
 
-* ``GET /contact-blocks`` lists the blocks you made in your active barn, newest first. Each has the blocked person's
-  name, when you blocked them, and whether the block applies now. A barn owner or manager, or a trainer with an
+* ``GET /contact-blocks`` lists the blocks you made in your active barn, newest first, and names that barn. Each has
+  the blocked person's name, when you blocked them, and whether the block applies now. A barn owner or manager, or a trainer with an
   agreement with you or assigned to your horse, can never be blocked. So a block of someone who has since gained such
   a ground doesn't apply while it lasts (the check runs at send, core/contact_blocks.py).
 * ``POST /contact-blocks`` ``{conversation_id, message_id}`` blocks the author of a message you received there, read
@@ -115,8 +115,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ).sort([("created_at", -1), ("id", -1)]).to_list(LISTED + 1)
         blocks = [await _view(db, context["barn_id"], user["id"], row) for row in rows[:LISTED]
                   if contact_blocks._id(row.get("id")) and contact_blocks._id(row.get("blocked_user_id"))]
-        # The newest LISTED, never cut short without saying so (CodeRabbit on #1905).
-        return JSONResponse({"blocks": blocks, "complete": len(rows) <= LISTED}, headers=PRIVATE)
+        # The newest LISTED, never cut short without saying so (CodeRabbit on #1905). Blocks are per barn, so it names
+        # the barn it lists, in the inbox's own words for it (Identity's answer on #1672, 7733470436).
+        return JSONResponse({"blocks": blocks, "complete": len(rows) <= LISTED, "barn": context["label"]},
+                            headers=PRIVATE)
 
     @router.post("/contact-blocks")
     async def block_an_author(request: Request, user=Depends(get_current_user)):
