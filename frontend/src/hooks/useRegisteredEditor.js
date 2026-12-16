@@ -19,8 +19,8 @@ const immutableAttempt = attempt => attempt && typeof attempt === "object" && !A
   ? Object.freeze({ ...attempt, ...(attempt.original_scope && typeof attempt.original_scope === "object"
     ? { original_scope: Object.freeze({ ...attempt.original_scope }) } : {}) }) : attempt;
 // The server's two exact messages (core/editor_commands.py). Any other text keeps the action held.
-const notAppliedMessages = ["Nothing was saved by this action. Submit it again.",
-  "Nothing was saved by this action. Review the current record, then submit it again."];
+const reviewMessage = "Nothing was saved by this action. Review the current records before another.";
+const notAppliedMessages = ["Nothing was saved by this action. Submit it again.", reviewMessage];
 const notAppliedEnvelope = receipt => receipt !== null && typeof receipt === "object" && !Array.isArray(receipt)
   && Object.keys(receipt).sort().join(",") === "action,adapter,message,rejection_code,request_id,retry_with_new_request,state"
   && receipt.state === "rejected" && receipt.rejection_code === "command_not_applied"
@@ -224,7 +224,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       if (!exactAttempt()) return null;
       assignPending(null);
       await rejected();
-      if (current()) setError(receipt.message || "Nothing was saved by this action. Review the current records before another.");
+      if (current()) setError(receipt.message || reviewMessage);
       return null;
     }
     if (receipt?.state !== "completed" || !receipt?.result || typeof receipt.result !== "object" || Array.isArray(receipt.result) || !Object.keys(receipt.result).length) {

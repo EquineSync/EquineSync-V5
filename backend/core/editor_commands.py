@@ -89,11 +89,10 @@ RELEASED_WORKSPACE_ADAPTERS = frozenset({"workspace_module", "workspace_invite",
 MODULE_NOT_APPLIED_MESSAGE = "Nothing was saved by this action. Review the current records before another."
 _NOT_APPLIED_SCHEMA = "admin_action_not_applied/v1"
 _NOT_APPLIED_MESSAGE = "Nothing was saved by this action. Submit it again."
-_NOT_APPLIED_REVIEW = "Nothing was saved by this action. Review the current record, then submit it again."
 # The reasons core.admin_action_claims seals with, and what each tells the person. The screen knows both
 # messages by their exact text (useRegisteredEditor.js) and holds the action on any other.
-_NOT_APPLIED_REASONS = {"intent_refused": _NOT_APPLIED_MESSAGE, "refused_before_write": _NOT_APPLIED_REVIEW,
-                        "never_recorded": _NOT_APPLIED_REVIEW, "superseded": _NOT_APPLIED_REVIEW}
+_NOT_APPLIED_REASONS = {"intent_refused": _NOT_APPLIED_MESSAGE, "refused_before_write": MODULE_NOT_APPLIED_MESSAGE,
+                        "never_recorded": MODULE_NOT_APPLIED_MESSAGE, "superseded": MODULE_NOT_APPLIED_MESSAGE}
 _NOT_APPLIED_PROOF_FIELDS = ("schema", "claim_id", "action_id", "reason", "sealed_at")
 
 

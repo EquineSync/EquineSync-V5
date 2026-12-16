@@ -25,7 +25,13 @@ class GuardedCollection:
         row=expected['row']
         # Match the complete BSON record so a concurrent addition or removal,
         # including a privilege change, cannot evade a partial-field predicate.
-        if not await self.raw.find_one({'$and':[query,{'_id':row['_id']}]}):raise HTTPException(409,'The administration target changed.')
+        # Only this read's failure is a refusal: nothing has been sent yet. A failure of the write below, or of the
+        # read after it, says nothing about the record and stays what it is.
+        try:found=await self.raw.find_one({'$and':[query,{'_id':row['_id']}]})
+        except Exception as error:
+            logger.exception('the record could not be read before its write collection=%s',self.name)
+            raise HTTPException(503,'The current record could not be read, so nothing was changed. Try again.') from error
+        if not found:raise HTTPException(409,'The administration target changed.')
         update=deepcopy(update)
         # P01-E (R-420-03): the proof is written in the same atomic update as the
         # effect; stamp it with the audit action running on this task so a later
@@ -165,10 +171,24 @@ async def close_not_applied(db_,user,receipt_row,*,own=False):
     await claims.seal_unapplied(store,claim)
     claim=await _receipt_claim(db_,receipt_row)
     # The seal comes first, and is read back: a lost resolution row must not keep the receipt pending.
-    if claim and claim['state']==claims.SEALED and await audit.intent_unanswered(claim['action_id']):
-        await audit.record_resolution(action=claim['action'],action_id=claim['action_id'],user=user,
-            resource_type=claim['resource_type'],resource_id=claim['resource_id'],applied=False,
-            metadata={'claim_id':claim['_id'],'not_applied':True,'initiated_by':claim['actor'].get('id'),'resolved_by':user.get('id')})
+    if claim and claim['state']==claims.SEALED:await _answer_intent(user,claim)
+
+
+async def _answer_intent(user,claim):
+    """The resolution row of a sealed claim whose intent row has no answer. Where that cannot be read the row is
+    written all the same: its id is the action's own, so there is never a second one."""
+    if await audit.intent_unanswered(claim['action_id']) is False:return
+    await audit.record_resolution(action=claim['action'],action_id=claim['action_id'],user=user,
+        resource_type=claim['resource_type'],resource_id=claim['resource_id'],applied=False,
+        metadata={'claim_id':claim['_id'],'not_applied':True,'initiated_by':claim['actor'].get('id'),'resolved_by':user.get('id')})
+
+
+async def _answer_refused_intent(db_,user,witness):
+    """The runner sealed a refused intent itself. The refusal may be a lost answer, with the row stored."""
+    try:
+        claim=await claims._store(db_).find_one({'_id':witness['claim_id']})
+        if claim and claim['state']==claims.SEALED:await _answer_intent(user,claim)
+    except Exception:logger.exception('answering a refused intent failed claim=%s',witness['claim_id'])
 
 
 async def check_not_applied(db_,user,receipt_row):
@@ -254,7 +274,9 @@ def install(router,db,get_current_user):
             mapped=(adapter,action) in ALIAS_MAP
             async def execute(data,request,user,context,base,request_id):
                 try:return await perform(data,request,user,context,base,request_id)
-                except CommandNotApplied:raise
+                except CommandNotApplied as sealed:
+                    await _answer_refused_intent(db,user,sealed.witness)
+                    raise
                 except Exception as error:
                     # A lost authority keeps its own answer, and an unmatched receipt is held: a later,
                     # authorized check of the receipt may close either.

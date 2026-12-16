@@ -30,10 +30,11 @@ from core import audit, editor_commands  # noqa: E402
 from core.editor_commands import COLLECTION as RECEIPTS  # noqa: E402
 from test_admin_support_runner_g4 import (  # noqa: E402
     ACTIONS, COMMAND, EXPIRED, NOTE, ROUTES, _audit, _claims, _envelope, _key, _post, _row, _value, desk)
+from test_admin_audit_p01e2 import _super_admin  # noqa: E402
 from test_admin_webhook_note_runner_g2 import _entered, _Hold, _install  # noqa: E402
 
 AGAIN = "Nothing was saved by this action. Submit it again."
-REVIEW = "Nothing was saved by this action. Review the current record, then submit it again."
+REVIEW = "Nothing was saved by this action. Review the current records before another."
 __all__ = ["desk"]
 
 
@@ -204,6 +205,51 @@ def test_a_resolution_row_that_cannot_be_stored_does_not_keep_the_receipt_pendin
     assert state["armed"] is False and _audit(desk, action_id, "resolution") == []
 
 
+def test_an_audit_log_that_cannot_be_read_does_not_lose_the_resolution_row(desk, monkeypatch):
+    envelope, action_id = _stopped_after_intent(desk, monkeypatch)
+    real, state = AsyncIOMotorCollection.find, {"failed": 0}
+
+    def unread(self, query=None, *args, **kwargs):
+        if self.name == "audit_log" and "metadata.action_id" in (query or {}):
+            state["failed"] += 1
+            raise AutoReconnect("synthetic: no answer from the server")
+        return real(self, query, *args, **kwargs)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(AsyncIOMotorCollection, "find", unread)
+        _closed(desk, envelope, _check(desk, "status", envelope), claims.REFUSED_REASON)
+    assert state["failed"] == 1 and len(_audit(desk, action_id, "resolution")) == 1
+
+
+def test_an_intent_that_was_stored_although_its_answer_was_lost_is_answered(desk, monkeypatch):
+    envelope, before = _envelope(desk, "status", {"status": "waiting"}, _key("intent")), _row(desk)
+    _failing(monkeypatch, "audit_log", "insert_one",
+             lambda doc, *a: (doc.get("metadata") or {}).get("phase") == "intent", after=True)
+    _closed(desk, envelope, _send(desk, "status", envelope), claims.NOT_APPLIED_REASON, AGAIN)
+    action_id = _claim(desk, envelope)["action_id"]
+    assert len(_audit(desk, action_id, "intent")) == 1 and _row(desk) == before
+    [row] = _audit(desk, action_id, "resolution")
+    assert (row["outcome"], _audit(desk, action_id, "outcome")) == ("refused", [])
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_record_that_cannot_be_read_just_before_its_write_closes_the_receipt(desk, monkeypatch, route):
+    envelope, before = _envelope(desk, route, desk.bodies[route][0], _key("unread")), _row(desk)
+    state = _failing(monkeypatch, "support_tickets", "find_one", lambda q, *a: "$and" in q)
+    _closed(desk, envelope, _send(desk, route, envelope), claims.REFUSED_REASON)
+    assert state["armed"] is False and _row(desk) == before
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_a_record_that_cannot_be_read_just_after_its_write_is_not_called_not_applied(desk, monkeypatch, route):
+    envelope = _envelope(desk, route, desk.bodies[route][0], _key("landed"))
+    state = _failing(monkeypatch, "support_tickets", "find_one",
+                     lambda q, *a: list(q) == ["_id"] and claims.PROOF_FIELD in _row(desk))
+    answer = _send(desk, route, envelope)
+    assert state["armed"] is False and answer.status_code == 503, answer.text
+    assert _check(desk, route, envelope).json()["state"] == "completed"
+
+
 def test_a_live_lease_keeps_the_receipt_pending(desk, monkeypatch):
     live = (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat()
     envelope, action_id = _stopped_after_intent(desk, monkeypatch, until=live)
@@ -249,6 +295,51 @@ def test_a_command_still_running_after_its_receipt_was_closed_cannot_write(desk,
     for answer in (checked, slow):
         _closed(desk, envelope, answer, claims.REFUSED_REASON)
     assert _row(desk) == before
+
+
+def test_a_check_that_read_the_claim_before_its_write_started_cannot_close_it(desk, monkeypatch):
+    """The check is held at its seal; the write's marker is stored meanwhile, under the same state and lease."""
+    envelope = _envelope(desk, "status", {"status": "waiting"}, _key("race"))
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=desk.client.app),
+                                     base_url="http://testserver") as api:
+            marker = _Hold(claims.COLLECTION, "update_one", lambda q, u, *a: "effect_started_at" in (u.get("$set") or {}))
+            seal = _Hold(claims.COLLECTION, "update_one", lambda q, u, *a: (u.get("$set") or {}).get("state") == claims.SEALED)
+            write = _Hold("support_tickets", "update_one", lambda *a: True)
+            _install(monkeypatch, [marker, seal, write])
+            url = f"{COMMAND}status/{envelope['request_id']}"
+            slow = asyncio.ensure_future(api.post(COMMAND + "status", headers=desk.headers, json=envelope))
+            await _entered(marker, slow)
+            desk.db[claims.COLLECTION].update_many({}, {"$set": {"lease_until": EXPIRED}})
+            check = asyncio.ensure_future(api.get(url, headers=desk.headers))
+            await _entered(seal, check)
+            marker.go.set()
+            await _entered(write, slow)
+            seal.go.set()
+            checked, during = await check, _claim(desk, envelope)
+            write.go.set()
+            return checked, during, await slow, await api.get(url, headers=desk.headers)
+
+    checked, during, slow, later = desk.client.portal.call(run)
+    _pending(checked)
+    assert during["state"] == claims.RUNNING and during["effect_started_at"]
+    for answer in (slow, later):
+        assert answer.status_code == 200 and answer.json()["state"] == "completed", answer.text
+    assert _row(desk)["status"] == "waiting" and _claim(desk, envelope)["state"] == claims.COMPLETED
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_after_the_answer_the_version_last_read_is_refused_before_a_receipt_is_stored(desk, monkeypatch, route):
+    first = _left_open(desk, monkeypatch, route)  # the ticket changed while it was refused
+    _closed(desk, first, _check(desk, route, first), claims.REFUSED_REASON)
+    before, again = _row(desk), {**first, "request_id": _key("again")}
+    refused = _send(desk, route, again)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "editor_command_rejected", refused.text
+    assert _receipt(desk, again) is None and len(_claims(desk)) == 1 and _row(desk) == before
+    reviewed = _envelope(desk, route, first["data"], _key("reviewed"))
+    assert reviewed["base_version"] != first["base_version"]
+    assert _send(desk, route, reviewed).json()["state"] == "completed"
 
 
 # ---------------------------------------------------------------------------
@@ -314,6 +405,31 @@ def test_a_receipt_that_does_not_say_it_runs_under_the_runner_stays_pending(desk
     assert _claim(desk, envelope) is None
 
 
+def test_a_check_about_to_close_an_unclaimed_receipt_gives_way_to_the_command(desk, monkeypatch):
+    envelope = _envelope(desk, "notes", {"body": NOTE}, _key("first"))
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=desk.client.app),
+                                     base_url="http://testserver") as api:
+            original = _Hold(claims.COLLECTION, "insert_one", lambda doc, *a: doc.get("state") == claims.RUNNING)
+            sealed = _Hold(claims.COLLECTION, "insert_one", lambda doc, *a: doc.get("state") == claims.SEALED)
+            _install(monkeypatch, [original, sealed])
+            command = asyncio.ensure_future(api.post(COMMAND + "notes", headers=desk.headers, json=envelope))
+            await _entered(original, command)
+            _age(desk, envelope)
+            check = asyncio.ensure_future(api.get(f"{COMMAND}notes/{envelope['request_id']}", headers=desk.headers))
+            await _entered(sealed, check)
+            original.go.set()
+            done = await command
+            sealed.go.set()
+            return done, await check
+
+    for answer in desk.client.portal.call(run):
+        assert answer.status_code == 200 and answer.json()["state"] == "completed", answer.text
+    assert _value(desk, "notes") == [{"body": NOTE}]
+    assert [c["state"] for c in _claims(desk)] == [claims.COMPLETED]
+
+
 def test_a_command_that_arrives_after_its_receipt_was_closed_is_not_applied(desk, monkeypatch):
     envelope, before = _envelope(desk, "notes", {"body": NOTE}, _key("late")), _row(desk)
 
@@ -358,6 +474,31 @@ def test_a_lost_write_that_a_later_action_overtook_is_closed(desk, monkeypatch):
     assert _row(desk) == before
 
 
+def test_an_overtaken_write_still_on_its_way_when_its_receipt_is_closed_changes_nothing(desk, monkeypatch):
+    envelope = _envelope(desk, "status", {"status": "in_progress"}, _key("slow"))
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=desk.client.app),
+                                     base_url="http://testserver") as api:
+            write = _Hold("support_tickets", "update_one", lambda *a: True)
+            _install(monkeypatch, [write])
+            slow = asyncio.ensure_future(api.post(COMMAND + "status", headers=desk.headers, json=envelope))
+            await _entered(write, slow)
+            desk.db[claims.COLLECTION].update_many({}, {"$set": {"lease_until": EXPIRED}})
+            for value in ("resolved", "waiting"):
+                later = await api.post(desk.url + "status", json={"status": value},
+                                       headers={**desk.headers, claims.HEADER: _key(value)})
+                assert later.status_code == 200, later.text
+            checked, before = await api.get(f"{COMMAND}status/{envelope['request_id']}", headers=desk.headers), _row(desk)
+            write.go.set()
+            return checked, before, await slow
+
+    checked, before, slow = desk.client.portal.call(run)
+    for answer in (checked, slow):
+        _closed(desk, envelope, answer, claims.SUPERSEDED_REASON)
+    assert _row(desk) == before and before["status"] == "waiting"
+
+
 @pytest.mark.parametrize("route", ROUTES)
 def test_a_write_that_started_and_was_never_answered_stays_pending(desk, monkeypatch, route):
     envelope = _lost(desk, monkeypatch, route)
@@ -398,6 +539,17 @@ def test_a_person_who_lost_access_gets_that_answer_and_the_receipt_is_left_for_a
         refused = _send(desk, "status", envelope)
     assert refused.status_code == status and _receipt(desk, envelope)["state"] == "pending", refused.text
     assert _claim(desk, envelope) is None
+    _age(desk, envelope)
+    _closed(desk, envelope, _check(desk, "status", envelope), claims.UNRECORDED_REASON)
+
+
+def test_another_administrators_check_finds_no_receipt_and_closes_nothing(desk, monkeypatch):
+    envelope = _left_open(desk, monkeypatch)
+    _, _, other = _super_admin(desk.db)
+    receipt, claim = _receipt(desk, envelope), _claim(desk, envelope)
+    answer = desk.client.get(f"{COMMAND}status/{envelope['request_id']}", headers=other)
+    assert answer.status_code == 404, answer.text
+    assert (_receipt(desk, envelope), _claim(desk, envelope)) == (receipt, claim)
 
 
 def test_a_direct_request_is_never_sealed_and_its_key_still_works(desk, monkeypatch):

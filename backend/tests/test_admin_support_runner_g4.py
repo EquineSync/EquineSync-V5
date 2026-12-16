@@ -453,7 +453,7 @@ COMMAND = "/api/editor-commands/admin_support_editor/"
 
 
 NOT_APPLIED = {"state": "rejected", "rejection_code": "command_not_applied", "retry_with_new_request": True,
-               "message": "Nothing was saved by this action. Review the current record, then submit it again."}
+               "message": "Nothing was saved by this action. Review the current records before another."}
 
 
 def _is_closed(desk, route, envelope, answer):

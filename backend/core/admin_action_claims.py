@@ -172,7 +172,7 @@ RUNNING, OPEN, UNCERTAIN, COMPLETED = "running", "open", "uncertain", "completed
 # can be. Written by the runner when the intent is refused, and by ``seal_unapplied`` and
 # ``seal_unrecorded`` (see "Closing an alias's receipt"). Every later transition refuses it.
 SEALED = "sealed_no_effect"
-# G2: terminal. A later action on the record landed first, so this one can never apply.
+# G2: a later action on the record landed first, so this one can never apply. Only an alias's moves on, to SEALED.
 SUPERSEDED = "superseded"
 STATES = frozenset({RUNNING, OPEN, UNCERTAIN, COMPLETED, SEALED, SUPERSEDED})
 NOT_APPLIED_SCHEMA = "admin_action_not_applied/v1"

@@ -538,15 +538,15 @@ async def outcome_status(action_id: str, _db: Any = None) -> Dict[str, Any]:
     return {"audit_action_id": action_id, "audit_outcome_recorded": False}
 
 
-async def intent_unanswered(action_id: str, _db: Any = None) -> bool:
-    """Whether an action has an intent row and no outcome or resolution row. False also when the
-    store could not be read: the caller's fact does not depend on it."""
+async def intent_unanswered(action_id: str, _db: Any = None) -> Optional[bool]:
+    """Whether an action has an intent row and no outcome or resolution row; None when the store
+    could not be read."""
     try:
         rows = await (_db if _db is not None else db).audit_log.find(
             {"metadata.action_id": action_id}, {"_id": 0, "metadata.phase": 1}).to_list(None)
     except Exception:
         logger.exception("audit.intent_unanswered read failed action_id=%s", action_id)
-        return False
+        return None
     phases = {(row.get("metadata") or {}).get("phase") for row in rows}
     return "intent" in phases and not phases & {"outcome", "resolution"}
 

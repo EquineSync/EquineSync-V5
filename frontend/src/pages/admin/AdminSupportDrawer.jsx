@@ -30,9 +30,9 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
   const [note, setNote] = useState("");
   const [assignee, setAssignee] = useState("");
   const afterSave=()=>{reload();onMutated?.();};
-  const editor=useWorkspaceEditor({adapter:"admin_support_editor",subjectId:ticketRef,recordId:"note",form:{note},setForm:v=>setNote(v.note||""),label:"Support ticket note",onLock:()=>setData(null),onSuccess:afterSave});
-  const assignment=useWorkspaceEditor({adapter:"admin_support_editor",subjectId:ticketRef,recordId:"assignment",form:{assignee},setForm:v=>setAssignee(v.assignee||""),label:"Support ticket assignment",onSuccess:afterSave});
-  const statusEditor=useWorkspaceEditor({adapter:"admin_support_editor",subjectId:ticketRef,recordId:"status",form:{},setForm:()=>{},label:"Support ticket status",onSuccess:afterSave});
+  const editor=useWorkspaceEditor({adapter:"admin_support_editor",subjectId:ticketRef,recordId:"note",form:{note},setForm:v=>setNote(v.note||""),label:"Support ticket note",onLock:()=>setData(null),onSuccess:afterSave,onRejected:()=>reload()});
+  const assignment=useWorkspaceEditor({adapter:"admin_support_editor",subjectId:ticketRef,recordId:"assignment",form:{assignee},setForm:v=>setAssignee(v.assignee||""),label:"Support ticket assignment",onSuccess:afterSave,onRejected:()=>reload()});
+  const statusEditor=useWorkspaceEditor({adapter:"admin_support_editor",subjectId:ticketRef,recordId:"status",form:{},setForm:()=>{},label:"Support ticket status",onSuccess:afterSave,onRejected:()=>reload()});
   const busy=editor.busy || assignment.busy || statusEditor.busy;
   const held=busy || editor.pending || assignment.pending || statusEditor.pending || editor.locked;
   const {capture,requestConfig}=editor;
