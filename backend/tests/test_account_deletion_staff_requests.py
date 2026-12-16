@@ -12,7 +12,7 @@ import pytest
 import test_account_deletion_barn_requests as barn_requests
 import test_owner_arena_request_becomes_booking as booked
 from core import account_lifecycle as al
-from core import leasee_grants
+from core import leasee_grants, platform_assist
 from core.service_request_fence import REQUESTED_AS
 from test_account_deletion_billing import _delete
 from test_care_editor_recovery import run_db
@@ -113,6 +113,15 @@ def test_a_declined_request_is_answered_without_who_it_was_raised_as(client, iso
     declined = client.post(f"/api/service-requests/{rid}/decline", headers=barn_requests._ada(), json={})
     assert declined.status_code == 200, declined.text
     assert declined.json()["status"] == "declined" and REQUESTED_AS not in declined.json()
+
+
+def test_the_support_view_of_a_horse_has_the_whole_request_but_not_who_it_was_raised_as():
+    async def check(db):
+        await db.horses.insert_one(_horse("barn"))
+        row = barn_requests._request(horse_id=HORSE)
+        await db[REQUESTS].insert_one({**row, REQUESTED_AS: "staff"})
+        assert (await platform_assist.horse_view(db, HORSE))["service_requests"] == [row]
+    run_db(check)
 
 
 def test_a_minor_on_an_owner_record_is_refused_as_before_unless_they_work_at_the_barn(client, isolated_app_database):
