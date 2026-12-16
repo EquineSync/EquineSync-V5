@@ -655,3 +655,74 @@ describe("a decision is checked against the rows on screen", () => {
     expect(sent()[1][1]).toMatchObject({ base_version: "v5", data: { notes: "Left a flake over" } });
   });
 });
+
+describe("a decision that was sent is never lost from the private copy, and one that never arrived can be withdrawn", () => {
+  const copy = () => JSON.parse(mockSaved.get(REVIEW) || "{}");
+  const wait = (ms) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
+  // Reloading stops the writes still queued: the next visit finds what was stored at that moment.
+  const reload = async (view) => {
+    const stored_ = [...mockSaved]; view.unmount(); await stored();
+    mockSaved.clear(); stored_.forEach(([id, value]) => mockSaved.set(id, value));
+    return visit(MANAGER);
+  };
+
+  test.each([1, 4, 15])("with words typed, at no moment after it is sent is it missing (each save takes %i ms)", async (ms) => {
+    mockSlow = ms;
+    api.post.mockImplementation(() => new Promise(() => {}));   // sent, and no answer yet
+    const first = visit(MANAGER);
+    await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
+    fireEvent.change(note("r1"), { target: { value: "Which field?" } }); await stored();
+    fireEvent.click(approve("r1"));
+    fireEvent.change(note("r1"), { target: { value: "Which field? The far one" } });   // still typing
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    const id = sent()[0][1].request_id, seen = [];
+    for (let turn = 0; turn < 30; turn += 1) { seen.push(copy().pendingCreate?.request_id || "missing"); await wait(2); }
+    expect([...new Set(seen)]).toEqual([id]);
+    await stored();
+    expect(copy().form.notes.r1).toBe("Which field? The far one");
+    await reload(first);
+    expect(await checkSaved()).toBeInTheDocument();
+    expect(approve("r1")).toBeDisabled();
+    expect(note("r1")).toHaveValue("Which field? The far one");
+    expect(sent()).toHaveLength(1);
+  });
+
+  test("one that never arrived is withdrawn after Check, the note is kept, and the next visit is not held", async () => {
+    mockSlow = 4;
+    const decide = api.post.getMockImplementation(), read = api.get.getMockImplementation();
+    const bodies = [];
+    api.post.mockImplementation(async (url, body) => {
+      if (!url.endsWith("/withdraw")) throw new Error("Network Error");
+      bodies.push(body);
+      return { data: { state: "withdrawn", rejection_code: "withdrawn_before_claim", request_id: body.request_id,
+        adapter: "care_editor_community_review", action: "approve", message: "This action was not sent. Your input is still here." } };
+    });
+    api.get.mockImplementation(async (url, config) => {
+      if (url.includes("/editor-commands/")) throw { response: { status: 404, data: { detail: { code: "editor_receipt_unknown", can_withdraw: true,
+        message: "The original action has no available receipt. Keep this input held." } } } };
+      return read(url, config);
+    });
+    const first = visit(MANAGER);
+    await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
+    fireEvent.change(note("r1"), { target: { value: "Which field?" } }); await stored();
+    fireEvent.click(approve("r1"));
+    const check = await checkSaved(); await stored();
+    expect(screen.queryByRole("button", { name: "Withdraw this action" })).toBeNull();
+    fireEvent.click(check);
+    fireEvent.click(await screen.findByRole("button", { name: "Withdraw this action" }));
+    await screen.findByText("This action was not sent. Your input is still here.");
+    expect(bodies).toEqual([{ request_id: sent()[0][1].request_id, barn_id: "barn-1", context: sent()[0][1].context }]);
+    expect(note("r1")).toHaveValue("Which field?");
+    const second = await reload(first);
+    await screen.findByTestId("community-help-review-r1"); await ready(() => approve("r1"));
+    expect(screen.queryByRole("button", { name: "Check saved action" })).toBeNull();
+    expect(note("r1")).toHaveValue("Which field?");
+    // Sent again, it is a new action and goes through.
+    api.post.mockImplementation(decide); const before = sent().length;
+    fireEvent.click(approve("r1"));
+    await waitFor(() => expect(screen.queryByTestId("community-help-review-r1")).toBeNull());
+    expect(sent()).toHaveLength(before + 1);
+    expect(sent()[before][1].request_id).not.toBe(bodies[0].request_id);
+    second.unmount();
+  });
+});
