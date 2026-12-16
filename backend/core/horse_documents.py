@@ -688,6 +688,47 @@ async def cancel_request(db, user: Dict[str, Any], horse: Dict[str, Any], viewer
     return await db[REQUESTS_COLLECTION].find_one({"id": request_id}, {"_id": 0})
 
 
+# When the person who asked deletes their account (core/account_lifecycle._request_modules). The request is the barn's:
+# it stays open, with its note and dates, and only the name goes.
+PERSON_FIELDS = ("requested_by_user_id",)
+COPIED_TO = (COLLECTION,)   # the other collections ``copies`` names rows in
+DELETED_NAME = "Deleted User"
+
+
+def unforgotten(people: Any) -> Dict[str, Any]:
+    """The requests that still name ``people``, a deleted account's id or a filter on one."""
+    return {"requested_by_user_id": people, "requested_by_name": {"$nin": [None, DELETED_NAME]}}
+
+
+async def _snapshots(db, uid: str) -> List[Tuple[str, str]]:
+    """(document id, field) for each copy of the name a document keeps. One that answered a request, or reopened it when
+    declined, holds that request as it was (core/document_editor_effects: a step's ``before``)."""
+    horses = await db[REQUESTS_COLLECTION].distinct("horse_id", unforgotten(uid))
+    rows = await _coll(db).find({"horse_id": {"$in": horses}, "document_editor_effects": {"$exists": True}},
+                                {"_id": 0, "id": 1, "document_editor_effects": 1}).to_list(None) if horses else []
+    return [(row["id"], f"document_editor_effects.{key}.steps.{number}.before.requested_by_name")
+            for row in rows for key, plan in (row.get("document_editor_effects") or {}).items()
+            for number, step in enumerate(plan.get("steps") or [])
+            if step.get("collection") == REQUESTS_COLLECTION
+            and (step.get("before") or {}).get("requested_by_user_id") == uid
+            and step["before"].get("requested_by_name") not in (None, DELETED_NAME)]
+
+
+async def copies(db, uid: str) -> Dict[str, List[Dict[str, Any]]]:
+    """Collection -> filters for the other rows ``forget_person`` changes. A legal hold on one stops the deletion."""
+    ids = sorted({document_id for document_id, _field in await _snapshots(db, uid)})
+    return {COLLECTION: [{"id": {"$in": ids}}]} if ids else {}
+
+
+async def forget_person(db, uid: str) -> None:
+    """Clear the name of a person whose account is being deleted. The copies and the request get the same name: an
+    unfinished step applies only while the request still matches its copy. The request is last: it is how the hourly
+    pass finds what is left."""
+    for document_id, field in await _snapshots(db, uid):
+        await _coll(db).update_one({"id": document_id}, {"$set": {field: DELETED_NAME}})
+    await db[REQUESTS_COLLECTION].update_many(unforgotten(uid), {"$set": {"requested_by_name": DELETED_NAME}})
+
+
 async def list_requests_for_horse(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
     rows=await db[REQUESTS_COLLECTION].find({"horse_id": horse.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(100)
     return [{k:v for k,v in row.items() if k not in {'document_editor_effects','document_projection_proofs'}} for row in rows]

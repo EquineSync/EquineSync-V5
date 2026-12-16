@@ -357,7 +357,11 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, approve: bool, re
     now = _now()
     decision = {"decided_at": now, "decided_by_user_id": user.get("id"), "decided_by_name": user.get("full_name") or user.get("email")}
     if not approve:
-        await te.update_one(db, COLLECTION, {"id": request_id}, te.proven_update({"$set": {**decision, "status": "declined", "decline_reason": (reason or "").strip()[:500] or None}, "$unset": {"editor_effect_request_id": ""}}, {"id":request_id,"status":"declined"}))
+        # Only while it still waits: withdrawn since it was read above, by the person or by their account's deletion,
+        # it stays withdrawn.
+        declined = await te.update_one(db, COLLECTION, {"id": request_id, "status": "pending"}, te.proven_update({"$set": {**decision, "status": "declined", "decline_reason": (reason or "").strip()[:500] or None}, "$unset": {"editor_effect_request_id": ""}}, {"id":request_id,"status":"declined"}))
+        if not declined.matched_count:
+            raise HTTPException(409, "This request has already been answered")
         await te.record_proof(db,user,{"id":request_id,"status":"declined"})
         return await db[COLLECTION].find_one({"id": request_id}, {"_id": 0})
     requester = await db.users.find_one({"id": row["user_id"]}, {"_id": 0, "password_hash": 0})
