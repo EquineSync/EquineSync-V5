@@ -209,16 +209,31 @@ def land_during(monkeypatch, module, name, call, other_request):
     return landed
 
 
+def refusals_of(monkeypatch, module, name):
+    """What the real step raises, by class. Other refusals say the same words, so the words don't prove which one it was."""
+    real, raised = getattr(module, name), []
+    async def wrapped(*args, **kwargs):
+        try:
+            return await real(*args, **kwargs)
+        except HTTPException as refusal:
+            raised.append(type(refusal))
+            raise
+    monkeypatch.setattr(module, name, wrapped)
+    return raised
+
+
 def equipment(db, item="eq_1"):
     return db.equipment_items.find_one({"id": item}, {"_id": 0})
 
 
 def test_an_equipment_edit_that_loses_a_race_is_released(client, db, second_manager, monkeypatch):
-    from core import turnout_plans
+    from core import onboarding_commands as commands, turnout_plans
+    raised = refusals_of(monkeypatch, commands, "cas_fields")
     landed = land_during(monkeypatch, turnout_plans, "check", 1, lambda: act(
         client, "equipment", "update", "eq_1", {"condition": "repair"}, "rel-win-1", "mgr_two"))
     lost = act(client, "equipment", "update", "eq_1", {"location": "Rack 3"}, "rel-0013")
     assert landed[0].json()["state"] == "completed", landed[0].text
+    assert raised == [commands.FieldConflict]  # the conditional write itself, not a check before it
     body = released(lost, db, "rel-0013", client)
     assert body["message"] == "The record changed while this action was being submitted."
     now = equipment(db)  # the other person's change stands and none of this one is in it
@@ -229,11 +244,13 @@ def test_an_equipment_edit_that_loses_a_race_is_released(client, db, second_mana
 
 
 def test_an_equipment_archive_that_loses_a_race_is_released(client, db, second_manager, monkeypatch):
-    from core import turnout_plans
+    from core import onboarding_commands as commands, turnout_plans
+    raised = refusals_of(monkeypatch, commands, "cas_fields")
     landed = land_during(monkeypatch, turnout_plans, "check", 1, lambda: act(
         client, "equipment", "update", "eq_1", {"condition": "repair"}, "rel-win-2", "mgr_two"))
     lost = act(client, "equipment", "archive", "eq_1", {}, "rel-0015")
     assert landed[0].json()["state"] == "completed", landed[0].text
+    assert raised == [commands.FieldConflict]
     body = released(lost, db, "rel-0015", client, "archive")
     assert body["message"] == "The record changed while this action was being submitted."
     now = equipment(db)
@@ -270,9 +287,11 @@ def lendable(client, db, monkeypatch):
 def test_an_archive_put_back_for_a_loan_is_released(client, db, lendable, monkeypatch):
     from core import tack_loans
     before = equipment(db)
+    raised = refusals_of(monkeypatch, tack_loans, "undo_archive_if_on_loan")
     landed = land_during(monkeypatch, tack_loans, "check_archive", 3, lendable)  # the save's own check, the last one
     refused = act(client, "equipment", "archive", "eq_1", {}, "rel-0018")
     assert landed[0].status_code == 200 and landed[0].json()["state"] == "out", landed[0].text
+    assert raised == [tack_loans.ArchiveUndone]
     body = released(refused, db, "rel-0018", client, "archive")
     assert body["message"] == "This item is out on loan. Record its return before archiving it."
     assert equipment(db) == before  # put back exactly, and the loan stands

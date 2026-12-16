@@ -23,7 +23,8 @@ const refusal = (err, fallback) => {
 };
 const newId = (prefix) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-export default function TackLoansCard({ className = "mb-6" }) {
+// reloadKey: a page that changes the items (Equipment) passes a new value to have the items and loans read again.
+export default function TackLoansCard({ className = "mb-6", reloadKey }) {
   const [caps, setCaps] = useState(null);
   // B7 (equipment_owner): the owner is recorded on the item itself, so these settings never record one.
   const [ownerOnRecord, setOwnerOnRecord] = useState(false);
@@ -44,15 +45,18 @@ export default function TackLoansCard({ className = "mb-6" }) {
   // "Report a problem" only for people who can open maintenance (riders cannot).
   const maintenance = useMaintenanceCapabilities();
   const canReport = Boolean(maintenance?.enabled && maintenance?.can_report);
+  const reads = useRef(0);  // only the newest reading is shown: an older one answering last can't undo it
   const load = useCallback(async () => {
+    const mine = ++reads.current;
+    const newest = () => live.current && mine === reads.current;
     try {
       const [i, l] = await Promise.all([api.get("/tack-loans/items"), api.get("/tack-loans")]);
-      if (!live.current) return;
+      if (!newest()) return;
       setItems(i.data || []); setLoans(l.data || []); setLoadError(false);
       if ((i.data || []).length) api.get("/tack-loans/members").then((m) => { if (live.current) setMembers(m.data || []); }).catch(() => {});
     } catch {
       // A failed read says so; it never claims nothing is on loan.
-      if (live.current) setLoadError(true);
+      if (newest()) setLoadError(true);
     }
   }, []);
   useEffect(() => {
@@ -65,6 +69,13 @@ export default function TackLoansCard({ className = "mb-6" }) {
       .then((r) => { if (live.current) setOwnerOnRecord(Boolean(r?.data?.enabled)); })
       .catch(() => { if (live.current) setOwnerOnRecord(false); });
   }, [load]);
+  const enabled = Boolean(caps?.enabled);
+  const shownKey = useRef(reloadKey);
+  useEffect(() => {
+    if (!enabled || shownKey.current === reloadKey) return;
+    shownKey.current = reloadKey;
+    load();
+  }, [enabled, reloadKey, load]);
   if (!caps?.enabled || (loans !== null && !loadError && items.length === 0 && loans.length === 0)) return null;
 
   const saveProfile = async (item, change) => {

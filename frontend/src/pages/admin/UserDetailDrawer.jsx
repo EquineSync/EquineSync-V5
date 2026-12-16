@@ -74,10 +74,12 @@ function UserDetailBody({
   const isPending  = u?.role_status === "pending_review";
   const isActive   = u?.role_status === "active";
   const isSuspended = u?.account_status === "suspended";
+  // The server refuses to suspend a deleted account: it would hide the account from the removal of its data.
+  const isDeleted = String(u?.account_status || "").trim().toLowerCase() === "deleted";
   const initialAllowed=Boolean(u?.id===userId && (
     (initialAction==="approve"||initialAction==="reject")&&canFullMutate&&isPending ||
     initialAction==="request-info"&&canRequestInfo&&isPending ||
-    initialAction==="suspend"&&canFullMutate&&isActive&&!isSuspended ||
+    initialAction==="suspend"&&canFullMutate&&isActive&&!isSuspended&&!isDeleted ||
     initialAction==="reactivate"&&canFullMutate&&isSuspended));
   useEffect(()=>{
     if(!locked&&initialAllowed&&!openedInitialAction.current&&capture()()) {
@@ -191,7 +193,7 @@ function UserDetailBody({
                   {canRequestInfo && isPending && (
                     <Btn id="request-info" label="Request info" onClick={() => onAction("request-info")} />
                   )}
-                  {canFullMutate && isActive && !isSuspended && (
+                  {canFullMutate && isActive && !isSuspended && !isDeleted && (
                     <Btn id="suspend" label="Suspend" onClick={() => onAction("suspend")} />
                   )}
                   {canFullMutate && isSuspended && (

@@ -5,24 +5,9 @@ const sentryEnv = process.env.EXPO_PUBLIC_SENTRY_ENVIRONMENT
   || process.env.EXPO_PUBLIC_APP_ENV
   || (typeof __DEV__ !== 'undefined' && __DEV__ ? 'development' : 'production');
 
-const sensitiveKeyPattern = /(authorization|cookie|password|token|secret|api[_-]?key|stripe|docusign|storage)/i;
-
-const scrub = (value: unknown): unknown => {
-  if (Array.isArray(value)) {
-    return value.map(scrub);
-  }
-
-  if (!value || typeof value !== 'object') {
-    return value;
-  }
-
-  return Object.fromEntries(
-    Object.entries(value).map(([key, inner]) => [
-      key,
-      sensitiveKeyPattern.test(key) ? '[Filtered]' : scrub(inner),
-    ]),
-  );
-};
+// This retired harness (see README.md) exists to send one proof event, so that is the only error, timing or step its
+// JavaScript sends. The shipping app's rules are in frontend/src/lib/monitoringContent.js.
+const PROOF_MESSAGE = 'EquineSync native Sentry proof event';
 
 export const sentryEnabled = Boolean(process.env.EXPO_PUBLIC_SENTRY_DSN);
 export const sentryProofEnabled = process.env.EXPO_PUBLIC_SENTRY_PROOF_ENABLED === 'true';
@@ -33,14 +18,12 @@ if (sentryEnabled) {
     environment: sentryEnv,
     release: process.env.EXPO_PUBLIC_SENTRY_RELEASE,
     sendDefaultPii: false,
-    tracesSampleRate: Number(process.env.EXPO_PUBLIC_SENTRY_TRACES_SAMPLE_RATE || 0.2),
-    replaysSessionSampleRate: Number(process.env.EXPO_PUBLIC_SENTRY_REPLAY_SESSION_SAMPLE_RATE || 0),
-    replaysOnErrorSampleRate: Number(process.env.EXPO_PUBLIC_SENTRY_REPLAY_ON_ERROR_SAMPLE_RATE || 1.0),
-    beforeSend(event) {
-      event.extra = scrub(event.extra || {}) as typeof event.extra;
-      event.contexts = scrub(event.contexts || {}) as typeof event.contexts;
-      return event;
-    },
+    tracesSampleRate: Number(process.env.EXPO_PUBLIC_SENTRY_TRACES_SAMPLE_RATE || 0),
+    replaysSessionSampleRate: 0,
+    replaysOnErrorSampleRate: 0,
+    beforeBreadcrumb: () => null,
+    beforeSendTransaction: () => null,
+    beforeSend: (event) => (event.message === PROOF_MESSAGE ? event : null),
   });
 
   Sentry.setTag('service', 'equinesync-mobile');
@@ -71,7 +54,7 @@ export const captureNativeMonitoringProof = (proofHash?: string, platform?: stri
       scope.setTag('platform', platform);
     }
     scope.setLevel('info');
-    Sentry.captureMessage('EquineSync native Sentry proof event');
+    Sentry.captureMessage(PROOF_MESSAGE);
   });
 
   return {

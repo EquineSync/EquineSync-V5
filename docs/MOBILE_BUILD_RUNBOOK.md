@@ -166,9 +166,11 @@ ls app/build/outputs/bundle/release/app-release.aab
 
 3. Upload the AAB to the internal testing track in the Play Console (or with `fastlane supply` using the service-account JSON from the vault) and add the pilot testers' Google accounts.
 
-## 9. Push notifications and crash monitoring (FD-2026-09-11-02)
+## 9. Push notifications and error reports (FD-2026-09-11-02)
 
-The shell delivers push through **Firebase Cloud Messaging on both platforms** (`@capacitor-firebase/messaging`, which returns an FCM token on iOS and Android) and reports native crashes through the **Sentry Capacitor SDK**. Both packages are in `frontend/package.json`; `npm ci --legacy-peer-deps` installs them and `npx cap sync` adds the native code.
+The shell delivers push through **Firebase Cloud Messaging on both platforms** (`@capacitor-firebase/messaging`, which returns an FCM token on iOS and Android) and reports errors in the web app it carries through the **Sentry Capacitor SDK**. Both packages are in `frontend/package.json`; `npm ci --legacy-peer-deps` installs them and `npx cap sync` adds the native code.
+
+What a report may contain is set in `frontend/src/lib/monitoringContent.js`, for the website and the shell alike: the error's type, its stack, the route, the kind and time of each step before it, and the browser's user agent, which names the system. Error text, element labels, query strings and other typed words are dropped. Screen recordings are off for sessions and for errors (`REACT_APP_SENTRY_REPLAY_SESSION_SAMPLE_RATE` and `REACT_APP_SENTRY_REPLAY_ON_ERROR_SAMPLE_RATE`, both 0 when unset); those rules do not reach inside a recording, so leave both unset unless a privacy review approves one. Native crash reports are off: `frontend/src/monitoring.js` passes `enableNative: false`, because the native SDK would send its own reports (crash text, native button and screen titles, native requests) without passing that file. So a crash, a hang or a forced stop in native code does not reach Sentry; look for it in App Store Connect and the Play Console. Set `REACT_APP_SENTRY_RELEASE` for a shell build, or its reports carry no version: nothing fills it from the native app any more. Turning native reports on needs rules written in the iOS and Android projects first.
 
 Firebase files, from the vault, never committed (both paths are ignored by git):
 
