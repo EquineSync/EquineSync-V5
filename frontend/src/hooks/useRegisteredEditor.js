@@ -6,6 +6,8 @@ import { operationError, useOperationalContext } from "./useOperationalRecovery"
 import { RECEIPT_NOT_RETURNED, isAuditUnavailable } from "../lib/adminErrorText";
 
 export const REVIEW_REQUIRED = "review-required-after-rejected-payment";
+// Beside "Withdraw this action" the server's own words ("... Keep this input held.") would say the opposite of the button.
+const NO_RECEIPT = "The original action has no available receipt.";
 
 const originalScopeValid = value => value !== null && typeof value === "object" && !Array.isArray(value)
   && Object.keys(value).sort().join(",") === "actor_id,barn_id" && ["actor_id", "barn_id"].every(key =>
@@ -326,9 +328,10 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       // nothing about the change. The server's sentence for that code is about actions ("so it was
       // not performed"), which would read as the change having failed; the attempt stays held.
       if (held()) {
-        setError(isAuditUnavailable(failure) ? RECEIPT_NOT_RETURNED : operationError(failure));
         const detail = failure?.response?.data?.detail;
-        if (detail?.code === "editor_receipt_unknown" && detail.can_withdraw === true) setUnknownAttempt(attempt);
+        const offered = detail?.code === "editor_receipt_unknown" && detail.can_withdraw === true;
+        if (offered) setUnknownAttempt(attempt);
+        setError(offered ? NO_RECEIPT : isAuditUnavailable(failure) ? RECEIPT_NOT_RETURNED : operationError(failure));
       }
       return null;
     }

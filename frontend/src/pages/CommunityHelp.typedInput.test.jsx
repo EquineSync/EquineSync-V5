@@ -709,7 +709,10 @@ describe("a decision that was sent is never lost from the private copy, and one 
     const check = await checkSaved(); await stored();
     expect(screen.queryByRole("button", { name: "Withdraw this action" })).toBeNull();
     fireEvent.click(check);
-    fireEvent.click(await screen.findByRole("button", { name: "Withdraw this action" }));
+    const withdraw = await screen.findByRole("button", { name: "Withdraw this action" });
+    expect(screen.getByText("The original action has no available receipt.")).toBeInTheDocument();
+    expect(screen.queryByText(/Keep this input held/)).toBeNull();
+    fireEvent.click(withdraw);
     await screen.findByText("This action was not sent. Your input is still here.");
     expect(bodies).toEqual([{ request_id: sent()[0][1].request_id, barn_id: "barn-1", context: sent()[0][1].context }]);
     expect(note("r1")).toHaveValue("Which field?");

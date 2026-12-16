@@ -17,7 +17,8 @@ let recovery, options, done, editorNow;
 const ADAPTER = "care_editor_profile";
 const SCOPE = { _expectedUser: "manager", _expectedBarn: "barn-a" };
 const NOT_SENT = "This action was not sent. Your input is still here.";
-const UNKNOWN = "The original action has no available receipt. Keep this input held.";
+const UNKNOWN = "The original action has no available receipt. Keep this input held.";   // the server's words
+const OFFERED = "The original action has no available receipt.";                          // the page's, beside the button
 const base = (id) => ({ request_id: id, adapter: ADAPTER, action: "save" });
 const withdrawn = (id) => ({ ...base(id), state: "withdrawn", rejection_code: "withdrawn_before_claim", message: NOT_SENT });
 const completed = (id) => ({ ...base(id), state: "completed", result: { id: "row-1" } });
@@ -61,19 +62,20 @@ async function lost(answer = unknown()) {
 
 test("offered once Check finds no receipt, and not before", async () => {
   await lost();
-  expect(line()).toBe(UNKNOWN);
+  expect(line()).toBe(OFFERED);
   expect(button()).toBeEnabled();
   expect(screen.getByText("held")).toBeInTheDocument();
 });
 
 test.each([
-  ["the server says this editor has none", unknown({ can_withdraw: false })],
-  ["the server does not say", unknown({})],
-  ["the check itself got no answer", new Error("Network Error")],
-  ["the check was refused", refusal(403, { code: "no_access", message: "No access.", can_withdraw: true })],
-])("not offered when %s", async (_name, answer) => {
+  ["the server says this editor has none", unknown({ can_withdraw: false }), UNKNOWN],
+  ["the server does not say", unknown({}), UNKNOWN],
+  ["the check itself got no answer", new Error("Network Error"), "Network Error"],
+  ["the check was refused", refusal(403, { code: "no_access", message: "No access.", can_withdraw: true }), "No access."],
+])("not offered when %s", async (_name, answer, words) => {
   await lost(answer);
   expect(button()).toBeNull();
+  expect(line()).toBe(words);
   expect(screen.getByText("held")).toBeInTheDocument();
 });
 
@@ -153,6 +155,7 @@ test("no answer to the withdraw keeps it held, and it can be asked again", async
   api.post.mockRejectedValueOnce(new Error("Network Error"));
   await click("Withdraw this action");
   expect(screen.getByText("held")).toBeInTheDocument();
+  expect(line()).toBe("Network Error");
   expect(button()).toBeEnabled();
   api.post.mockResolvedValue({ data: withdrawn(sentId()) });
   await click("Withdraw this action");
