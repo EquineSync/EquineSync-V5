@@ -500,9 +500,9 @@ def _without_the_person(row: Dict[str, Any]) -> Dict[str, Any]:
         cleared["service.description"] = None
     if row.get("visibility"):
         cleared["visibility"] = {"what": None, "with_whom": None}
-    closer = (row.get("closed") or {}).get("by") or {}
-    if closer.get("user_id") == row["requested_by"]["user_id"]:
-        cleared["closed.by.name"] = DELETED_NAME
+    for signed in ("closed", "end_review"):   # a manager can close or review a request of their own
+        if ((row.get(signed) or {}).get("by") or {}).get("user_id") == row["requested_by"]["user_id"]:
+            cleared[f"{signed}.by.name"] = DELETED_NAME
     return cleared
 
 
@@ -521,20 +521,19 @@ def _awaits_the_barn(row: Dict[str, Any]) -> bool:
 
 async def _forget(db, row: Dict[str, Any]) -> None:
     cleared = _without_the_person(row)
-    if row.get("status") != "submitted" or _awaits_the_barn(row):
-        await db[COLLECTION].update_one({"_id": row["_id"]}, {"$set": cleared})
-        return
-    stamp = datetime.now(timezone.utc).isoformat()
-    # As _close: one change from submitted wins, so a review or a cancel at this moment is never overwritten.
-    won = await db[COLLECTION].update_one(
-        {"_id": row["_id"], "status": "submitted", "end_review": row.get("end_review")},
-        {"$set": {**cleared, "status": "withdrawn", "updated_at": stamp,
-                  "closed": {"status": "withdrawn", "at": stamp, "by": SYSTEM, "reason": None},
-                  "status_history": [*_history(row), {"status": "withdrawn", "at": stamp, "by": None}]}})
-    if not won.matched_count:
+    if row.get("status") == "submitted" and not _awaits_the_barn(row):
+        stamp = datetime.now(timezone.utc).isoformat()
+        cleared.update(status="withdrawn", updated_at=stamp,
+                       closed={"status": "withdrawn", "at": stamp, "by": SYSTEM, "reason": None},
+                       status_history=[*_history(row), {"status": "withdrawn", "at": stamp, "by": None}])
+    # As _close: only while it is as it was read, so a review, a cancel or their own withdrawal at this moment is never
+    # overwritten, and a name it wrote is never missed.
+    done = await db[COLLECTION].update_one(
+        {"_id": row["_id"], "status": row.get("status"), "end_review": row.get("end_review")}, {"$set": cleared})
+    if not done.matched_count:
         current = await db[COLLECTION].find_one({"_id": row["_id"]})
         if current:
-            await _forget(db, current)   # the barn's change stands; the words and the name still go
+            await _forget(db, current)   # that change stands; the words and the name still go
 
 
 async def forget_person(db, uid: str) -> None:

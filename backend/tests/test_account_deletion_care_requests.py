@@ -274,6 +274,17 @@ def test_an_ended_change_the_barn_has_reviewed_is_withdrawn_like_the_rest():
     run_db(check)
 
 
+def test_a_manager_who_reviewed_a_change_of_their_own_loses_their_name_there_and_the_review_stays():
+    async def check(db):
+        before = _stored(ENDED, requested_by={"user_id": "cd_manager", "name": "Mo Manager"}, end_review=REVIEW)
+        await db[cor.COLLECTION].insert_one(dict(before))
+        await cor.forget_person(db, "cd_manager")
+        after = await db[cor.COLLECTION].find_one({"id": "r"})
+        by = {"user_id": "cd_manager", "name": NAME}
+        assert after == _withdrawn(before, after, end_review={**REVIEW, "by": by})
+    run_db(check)
+
+
 @pytest.mark.parametrize("dates", [None, {}, {"start_date": "soon", "end_date": "2099-01-01"},
                                    {"start_date": "2099-01-01"}, {"start_date": "2099-01-01", "end_date": "later"}],
                          ids=["none", "empty", "start-unreadable", "no-end", "end-unreadable"])
@@ -311,6 +322,22 @@ def test_a_review_that_lands_first_is_never_overwritten_and_the_words_still_go()
         await db[cor.COLLECTION].update_one({"id": "r"}, {"$set": {"end_review": REVIEW}})
         await cor._forget(db, as_read)
         assert await db[cor.COLLECTION].find_one({"id": "r"}) == _cleared({**as_read, "end_review": REVIEW})
+    run_db(check)
+
+
+@pytest.mark.parametrize("body", [ONGOING, IN_EFFECT], ids=["withdrawn-otherwise", "open-otherwise"])
+def test_their_own_withdrawal_that_lands_first_stands_and_the_name_it_wrote_goes_too(body):
+    async def check(db):
+        await db[cor.COLLECTION].insert_one(_stored(body))
+        as_read = await db[cor.COLLECTION].find_one({"id": "r"})
+        at, by = "2026-12-12T00:00:00+00:00", {"user_id": "cd_owner", "name": "Olive Owner"}
+        theirs = {"status": "withdrawn", "updated_at": at,
+                  "closed": {"status": "withdrawn", "at": at, "by": by, "reason": None},
+                  "status_history": [*as_read["status_history"], {"status": "withdrawn", "at": at, "by": "cd_owner"}]}
+        await db[cor.COLLECTION].update_one({"id": "r"}, {"$set": theirs})
+        await cor._forget(db, as_read)
+        after = await db[cor.COLLECTION].find_one({"id": "r"})
+        assert after == _cleared({**as_read, **theirs, "closed": {**theirs["closed"], "by": {**by, "name": NAME}}})
     run_db(check)
 
 

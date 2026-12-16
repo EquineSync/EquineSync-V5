@@ -390,9 +390,9 @@ def test_the_preview_says_what_goes_and_what_stays():
     removed, kept = [next(s for s in al.DELETION_PREVIEW if s["kind"] == k)["items"] for k in ("removed", "kept")]
     for line in (
             "Your name and the details you wrote on requests you sent to a barn, such as one for the arena, and the "
-            "same name and details on the barn's calendar. One still waiting is declined. A booking the barn made from "
-            "one stays, with its horse, dates and times. On one you sent as barn staff about a horse "
-            "that isn't yours, only your name goes, and one still waiting stays open.",
+            "same name and details on the barn's calendar, unless staff have changed them there. One still waiting is "
+            "declined. A booking the barn made from one stays, with its horse, dates and times. On one you sent as "
+            "barn staff about a horse that isn't yours, only your name goes, and one still waiting stays open.",
             "What you wrote in the care requests and care messages you sent about a horse, and your name on them. The "
             "request itself stays with the horse: its type, its dates, and what the barn answered or noted. One still "
             "open is closed, except a change for set dates that have started and whose end the barn hasn't reviewed.",
@@ -402,5 +402,5 @@ def test_the_preview_says_what_goes_and_what_stays():
             "stays whole, as part of that record."):
         assert line in removed
     assert ("Messages you sent and reports you filed, other than the care messages above, and notices already "
-            "delivered to other people: they stay with the people they were sent to, and where they name you, your "
-            "name stays as it was written.") in kept
+            "delivered to other people: they stay with the people they were sent to. A notice that quotes what you "
+            "wrote still does, and where they name you, your name stays as it was written.") in kept

@@ -1212,13 +1212,14 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "one of its openings and the entry is linked to your account or gives your email address. Its dates and the "
         "barn's own notes stay with the barn.",
         "Your name, and any title, note or details you wrote, on the service, visit and booking requests you sent to "
-        "providers. One still waiting is withdrawn. On a visit or booking request you sent for a barn you manage, only "
-        "your name goes: what you wrote stays with the barn, and a visit request stays open.",
+        "providers. One still waiting is withdrawn. What a visit is for stays as you typed it: the service on a visit "
+        "request, and the title of a visit the provider planned. On a visit or booking request you sent for a barn you "
+        "manage, only your name goes: what you wrote stays with the barn, and a visit request stays open.",
         "Your name, email address and message on any request you made to join a barn. One still waiting is withdrawn.",
         "Your name and the details you wrote on requests you sent to a barn, such as one for the arena, and the same "
-        "name and details on the barn's calendar. One still waiting is declined. A booking the barn made from one "
-        "stays, with its horse, dates and times. On one you sent as barn staff about a horse that isn't yours, only "
-        "your name goes, and one still waiting stays open.",
+        "name and details on the barn's calendar, unless staff have changed them there. One still waiting is declined. "
+        "A booking the barn made from one stays, with its horse, dates and times. On one you sent as barn staff about "
+        "a horse that isn't yours, only your name goes, and one still waiting stays open.",
         "What you wrote in the care requests and care messages you sent about a horse, and your name on them. The "
         "request itself stays with the horse: its type, its dates, and what the barn answered or noted. One still "
         "open is closed, except a change for set dates that have started and whose end the barn hasn't reviewed.",
@@ -1252,8 +1253,8 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "A barn's client and rider records about you, which belong to the barn.",
         "Bills, payments and your plan's history: they are financial records.",
         "Messages you sent and reports you filed, other than the care messages above, and notices already delivered to "
-        "other people: they stay with the people they were sent to, and where they name you, your name stays as it was "
-        "written.",
+        "other people: they stay with the people they were sent to. A notice that quotes what you wrote still does, "
+        "and where they name you, your name stays as it was written.",
         "If you are a provider, the record of each licence check: your licence number, who issued it, and each "
         "decision with its date and reason. A check still waiting is withdrawn, and only EquineSync's reviewers can "
         "see the record: kept for at least seven years.",

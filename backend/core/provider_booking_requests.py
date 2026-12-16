@@ -955,7 +955,8 @@ async def forget_person(db, uid: str) -> None:
     """Clear a person whose account is being deleted, whether or not the feature is on. Each request still open is
     withdrawn as ``withdraw`` does, one sent for a barn included: nobody else can withdraw it. A provider's answer or
     plan at that moment either wins or finds it closed. Then their name and words go. The service, the horses and the
-    times stay, and so does a planned visit, with the title the provider planned it under."""
+    times stay, and so does a planned visit, whose title says what it was for: the provider's name for the service, or
+    the one typed in the request."""
     for row in await db[COLLECTION].find({"requester_user_id": uid, CANCEL_DUE: True}, {"_id": 0}).to_list(None):
         await _finish_cancel(db, row)   # left by an earlier try
     for row in await db[COLLECTION].find(_still_open(uid), {"_id": 0}).to_list(None):

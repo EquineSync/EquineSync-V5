@@ -127,20 +127,26 @@ def _title(name: Optional[str]) -> str:
     return f"Arena rental · {name or 'Owner'}"   # as routes/operations.py writes it when a request is approved
 
 
-async def _entry_ids(db, query: Dict[str, Any], session=None) -> List[str]:
-    rows = await db[CALENDAR].find(query, {"_id": 0, "id": 1}, session=session).to_list(None)
-    return [row["id"] for row in rows if row.get("id")]
+async def _entry_ids(db, requests: List[Dict[str, Any]], session=None) -> List[str]:
+    """The calendar entries made from these requests. One archived long enough ago is gone from the calendar
+    (core/retention.py), but its request still has its id, and other bookings their copy of its title."""
+    entries = await db[CALENDAR].find({"data.source_request_id": {"$in": [row["id"] for row in requests]}},
+                                      {"_id": 0, "id": 1}, session=session).to_list(None)
+    blocks = [(row.get("arena_projection") or {}).get("block") or {} for row in requests]
+    return sorted({entry["id"] for entry in [*entries, *blocks] if entry.get("id")})
 
 
 async def copies(db, uid: str) -> Dict[str, List[Dict[str, Any]]]:
     """Collection -> filters for the other rows ``forget_person`` may change: the calendar entries made from this
     person's requests, and other bookings that keep the title of one. A legal hold on one stops the deletion."""
-    rows = await db[COLLECTION].find(_to_the_barn(uid), {"_id": 0, "id": 1}).to_list(None)
-    asked = [row["id"] for row in rows if row.get("id")]
+    rows = await db[COLLECTION].find(_to_the_barn(uid), {"_id": 0, "id": 1, "arena_projection.block.id": 1}).to_list(
+        None)
+    asked = [row for row in rows if row.get("id")]
     if not asked:
         return {}
-    out: Dict[str, List[Dict[str, Any]]] = {CALENDAR: [{"data.source_request_id": {"$in": asked}}]}
-    entries = await _entry_ids(db, out[CALENDAR][0])
+    out: Dict[str, List[Dict[str, Any]]] = {
+        CALENDAR: [{"data.source_request_id": {"$in": [row["id"] for row in asked]}}]}
+    entries = await _entry_ids(db, asked)
     if entries:
         for name, path in _OVERLAPS:
             out.setdefault(name, []).append({f"{path}.id": {"$in": entries}})
@@ -171,7 +177,7 @@ async def _clear_copies(db, row: Dict[str, Any], *, words: bool) -> None:
             await db[COLLECTION].update_one({"_id": row["_id"], at: copied}, {"$set": {at: cleared}}, session=session)
             at = f"data.{field}"
             await db[CALENDAR].update_many({**of_request, at: copied}, {"$set": {at: cleared}}, session=session)
-        entries = await _entry_ids(db, of_request, session)
+        entries = await _entry_ids(db, [row], session)
         if not (name and entries):
             return
         copy = {"id": {"$in": entries}, "title": _title(name)}

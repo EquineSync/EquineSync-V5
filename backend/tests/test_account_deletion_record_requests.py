@@ -229,17 +229,57 @@ def test_an_open_document_request_stays_open_with_its_note_and_can_still_be_answ
     assert _row(db, docs.REQUESTS_COLLECTION, rid)["status"] == "fulfilled"
 
 
+def _declined_in_the_editor(client, world, upload):  # noqa: F811
+    """The barn declines the document that answered a request, on the page. That opens the request again, and the
+    document keeps a copy of it as it was (core/document_editor_effects.py)."""
+    done = client.post("/api/editor-commands/document_editor_reason/decline", headers=world["mgr"], json={
+        "request_id": f"decline-{upload['id']}", "base_version": "new",
+        "context": {"subject_id": world["hid"], "source_version": "everyday-editor:v1"},
+        "data": {"document_id": upload["id"], "reason": "Illegible scan"}})
+    assert done.status_code == 200, done.text
+    stored = world["db"][docs.COLLECTION].find_one({"id": upload["id"]})
+    [(key, plan)] = stored["document_editor_effects"].items()
+    [step] = plan["steps"]
+    return f"document_editor_effects.{key}", step
+
+
+def _as_copied_before(db, upload, path, name):
+    """The copy as it was made until December 2026, with the name of whoever asked."""
+    db[docs.COLLECTION].update_one({"id": upload["id"]}, {"$set": {f"{path}.steps.0.before.requested_by_name": name}})
+    return db[docs.COLLECTION].find_one({"id": upload["id"]})
+
+
+def _run(db, work):
+    """``work`` on the same database, the way the app calls it."""
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await work(mongo[db.name])
+        finally:
+            mongo.close()
+    return asyncio.run(go())
+
+
+def test_a_document_declined_on_the_page_keeps_a_copy_of_the_request_without_the_name(client, world):  # noqa: F811
+    db, mo = world["db"], _manager(world["db"], world["bid"])
+    rid = _asks(client, world, mo)
+    upload = _upload(client, world["owner"], world["hid"], kind="cvi")
+    _path, step = _declined_in_the_editor(client, world, upload)
+    assert (step["before"]["id"], step["before"]["requested_by_user_id"]) == (rid, "doc_manager")
+    assert "requested_by_name" not in step["before"]
+    request = _row(db, docs.REQUESTS_COLLECTION, rid)
+    assert (request["status"], request["requested_by_name"]) == ("open", "Mo Manager")
+    assert _holding_the_name(db) == [docs.REQUESTS_COLLECTION]
+
+
 def test_a_document_that_kept_a_copy_of_the_request_loses_the_name_in_it_and_nothing_else(
         client, world):  # noqa: F811
     db, hid, mo = world["db"], world["hid"], _manager(world["db"], world["bid"])
     rid = _asks(client, world, mo)
-    upload = _upload(client, world["owner"], hid, kind="cvi")   # it answers the request, and keeps it as it was
-    declined = client.post(f"/api/horses/{hid}/documents/{upload['id']}/decline", headers=world["mgr"],
-                           json={"reason": "Illegible scan"})   # which opens the request again, and keeps it once more
-    assert declined.status_code == 200, declined.text
-    before = db[docs.COLLECTION].find_one({"id": upload["id"]})
-    copies = json.dumps(before["document_editor_effects"], default=str).count('"requested_by_name": "Mo Manager"')
-    assert (copies, _holding_the_name(db)) == (2, [docs.COLLECTION, docs.REQUESTS_COLLECTION])
+    upload = _upload(client, world["owner"], hid, kind="cvi")
+    path, _step = _declined_in_the_editor(client, world, upload)
+    before = _as_copied_before(db, upload, path, "Mo Manager")
+    assert _holding_the_name(db) == [docs.COLLECTION, docs.REQUESTS_COLLECTION]
     assert _delete(client, mo).status_code == 200
     assert _holding_the_name(db) == []
     after = db[docs.COLLECTION].find_one({"id": upload["id"]})
@@ -253,11 +293,44 @@ def test_a_document_that_kept_a_copy_of_the_request_loses_the_name_in_it_and_not
 def test_another_managers_request_about_the_same_horse_keeps_their_name_and_every_copy(client, world):  # noqa: F811
     db, hid, mo = world["db"], world["hid"], _manager(world["db"], world["bid"])
     theirs = _asks(client, world, world["mgr"])
-    _upload(client, world["owner"], hid, kind="cvi")
+    name = _row(db, docs.REQUESTS_COLLECTION, theirs)["requested_by_name"]
+    upload = _upload(client, world["owner"], hid, kind="cvi")
+    path, _step = _declined_in_the_editor(client, world, upload)
+    _as_copied_before(db, upload, path, name)
     _asks(client, world, mo, kind="vaccination_certificate")
     before = (list(db[docs.COLLECTION].find({})), _row(db, docs.REQUESTS_COLLECTION, theirs))
+    assert name and name in json.dumps(before[0], default=str)
     assert _delete(client, mo).status_code == 200
     assert (list(db[docs.COLLECTION].find({})), _row(db, docs.REQUESTS_COLLECTION, theirs)) == before
+
+
+@pytest.mark.parametrize("copied_name", [False, True], ids=["copied-without-the-name", "copied-with-it"])
+def test_a_decline_that_was_not_finished_when_the_name_went_still_opens_the_request_again(
+        client, world, monkeypatch, copied_name):  # noqa: F811
+    """A step changes the request only while it is as it was copied. The name is no part of that."""
+    from core import document_editor_effects as effects
+    db, mo = world["db"], _manager(world["db"], world["bid"])
+    rid = _asks(client, world, mo)
+    upload = _upload(client, world["owner"], world["hid"], kind="cvi")
+    real = effects.repair
+
+    async def stopped(_db, _collection, row, key):   # the decline is saved, and none of its steps has run
+        return row["document_editor_effects"][key]["result"]
+    monkeypatch.setattr(effects, "repair", stopped)
+    path, _step = _declined_in_the_editor(client, world, upload)
+    monkeypatch.setattr(effects, "repair", real)
+    if copied_name:
+        _as_copied_before(db, upload, path, "Mo Manager")
+    assert _row(db, docs.REQUESTS_COLLECTION, rid)["status"] == "fulfilled"
+    assert _delete(client, mo).status_code == 200
+    assert _holding_the_name(db) == []
+
+    async def finish(store):
+        row = await store[docs.COLLECTION].find_one({"id": upload["id"]})
+        return await real(store, docs.COLLECTION, row, path.rsplit(".", 1)[1])
+    assert _run(db, finish) == {"id": upload["id"], "status": "declined"}
+    request = _row(db, docs.REQUESTS_COLLECTION, rid)
+    assert (request["status"], request["requested_by_name"]) == ("open", NAME)
 
 
 def test_if_a_copy_cannot_be_cleared_the_request_still_names_them_so_the_next_try_finds_it(
@@ -265,7 +338,9 @@ def test_if_a_copy_cannot_be_cleared_the_request_still_names_them_so_the_next_tr
     """The request is how the copies are found, so it is cleared last."""
     db, mo = world["db"], _manager(world["db"], world["bid"])
     _asks(client, world, mo)
-    _upload(client, world["owner"], world["hid"], kind="cvi")
+    upload = _upload(client, world["owner"], world["hid"], kind="cvi")
+    path, _step = _declined_in_the_editor(client, world, upload)
+    _as_copied_before(db, upload, path, "Mo Manager")
 
     class _NoWrites:
         def __init__(self, real):
@@ -278,13 +353,7 @@ def test_if_a_copy_cannot_be_cleared_the_request_still_names_them_so_the_next_tr
             raise RuntimeError("synthetic database failure")
 
     def forget():
-        async def run():
-            mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
-            try:
-                await docs.forget_person(mongo[db.name], "doc_manager")
-            finally:
-                mongo.close()
-        asyncio.run(run())
+        _run(db, lambda store: docs.forget_person(store, "doc_manager"))
     real = docs._coll
     monkeypatch.setattr(docs, "_coll", lambda handle: _NoWrites(real(handle)))
     with pytest.raises(RuntimeError, match="synthetic"):

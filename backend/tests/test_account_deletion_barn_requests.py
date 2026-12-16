@@ -227,6 +227,23 @@ def test_a_booking_that_overlaps_theirs_loses_its_copy_of_the_title_and_nothing_
     run_db(check)
 
 
+def test_a_title_copied_from_an_entry_that_has_since_left_the_calendar_is_still_cleared():
+    """An archived entry is removed a month later (core/retention.py). The booking that overlapped it stays."""
+    async def check(db):
+        await db.users.insert_one(dict(LEE))
+        await db[REQUESTS].insert_one(_request())
+        entry = await _approved(db)
+        overlap = {"id": entry, "title": "Arena rental · Lee Leaver", "status": "reserved"}
+        await db[CALENDAR].insert_one({"id": "clinic", "barn_id": "barn", "created_at": THEN, "updated_at": THEN,
+                                       "data": {"title": "Barn clinic", "conflict_details": {"overlaps": [overlap]}}})
+        await db[CALENDAR].delete_one({"id": entry})
+        await al.anonymize_and_deactivate_user(db, LEE, performed_by=LEE)
+        [clinic] = await db[CALENDAR].find({}).to_list(None)
+        assert clinic["data"]["conflict_details"]["overlaps"] == [{**overlap, "title": f"Arena rental · {NAME}"}]
+        assert "Lee Leaver" not in await _all_words(db)
+    run_db(check)
+
+
 def test_staffs_booking_loses_the_name_and_keeps_the_note():
     async def check(db):
         await db.users.insert_one({**LEE, "role": "barn_manager"})
