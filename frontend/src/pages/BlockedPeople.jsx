@@ -25,30 +25,42 @@ export default function BlockedPeople() {
   const { user } = useAuth();
   const adult = Boolean(user) && !isMinorAccount(user) && !riderAgeUnknown(user);
   const [list, setList] = useState(null);           // { blocks, complete, barn }
-  const [unavailable, setUnavailable] = useState(adult ? null : ADULTS_ONLY);
+  const [refusal, setRefusal] = useState(null);     // the server's 404 or 403, in words
   const [loadError, setLoadError] = useState(null);
   const [error, setError] = useState(null);
   const [notice, setNotice] = useState(null);
   const [busyId, setBusyId] = useState(null);
   const sending = useRef(false);
   const noticeRef = useRef(null);
+  // Marked live on every setup, so StrictMode's replayed effects (src/index.js) leave it live (CodeRabbit on #2071).
   const live = useRef(true);
-  useEffect(() => () => { live.current = false; }, []);
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
+  // Only the newest read is shown: an older one answering late (the one StrictMode's replay made obsolete, say) is
+  // dropped.
+  const newest = useRef(0);
 
   const read = useCallback(async () => {
+    const mine = ++newest.current;
     try {
       const { data } = await api.get("/contact-blocks");
-      if (!live.current) return;
+      if (!live.current || mine !== newest.current) return;
       setList({ blocks: data?.blocks || [], complete: data?.complete !== false, barn: data?.barn || "this barn" });
+      setRefusal(null);
       setLoadError(null);
     } catch (err) {
-      if (!live.current) return;
+      if (!live.current || mine !== newest.current) return;
       const status = err?.response?.status;
-      if (status === 404) setUnavailable(NOT_HERE);
-      else if (status === 403) setUnavailable(wordsOf(err, ADULTS_ONLY));
+      if (status === 404) setRefusal(NOT_HERE);
+      else if (status === 403) setRefusal(wordsOf(err, ADULTS_ONLY));
       else setLoadError("Your blocked list couldn't be loaded.");
     }
   }, []);
+  // Not an adult's account now: nothing is read. An account that becomes one here (a rider recording an adult
+  // birthdate in place) reads the list then (CodeRabbit on #2071).
+  const unavailable = adult ? refusal : ADULTS_ONLY;
 
   useEffect(() => { if (adult) read(); }, [adult, read]);
   useEffect(() => { if (notice) noticeRef.current?.focus(); }, [notice]);
@@ -61,6 +73,8 @@ export default function BlockedPeople() {
     setNotice(null);
     try {
       await api.delete(`/contact-blocks/${encodeURIComponent(row.id)}`);
+      // Removed: its row goes now, so a reread that fails never leaves it beside "is unblocked" (CodeRabbit on #2071).
+      if (live.current) setList(prev => prev && { ...prev, blocks: prev.blocks.filter(b => b.id !== row.id) });
       await read();
       if (live.current) setNotice(`${row.name} is unblocked.`);
     } catch (err) {
@@ -124,7 +138,12 @@ export default function BlockedPeople() {
         )}
         {notice && <p ref={noticeRef} tabIndex={-1} className="mt-4 text-[15px] text-equine-ink">{notice}</p>}
         {error && <p role="alert" className="mt-4 text-[15px] text-equine-ink">{error}</p>}
-        {loadError && <p role="alert" className="mt-4 text-[15px] text-equine-ink">{loadError}</p>}
+        {loadError && (
+          <div className="mt-4 space-y-3">
+            <p role="alert" className="text-[15px] text-equine-ink">{loadError}</p>
+            <button type="button" onClick={() => { setLoadError(null); read(); }} className="btn-secondary">Try again</button>
+          </div>
+        )}
       </>
     );
   }

@@ -125,6 +125,54 @@ test("a minor's account is told blocking is for adults, and nothing is read", as
   expect(api.get).not.toHaveBeenCalled();
 });
 
+test("under StrictMode's replayed effects the page shows the newest read's list", async () => {
+  // CodeRabbit on #2071 (4954230757): the app renders in StrictMode (src/index.js), whose replay ran the page's cleanup
+  // and left it loading. The replay's read is the one shown; the first, now obsolete, is dropped.
+  let older;
+  api.get.mockReturnValueOnce(new Promise((resolve) => { older = resolve; })).mockResolvedValueOnce(listed([block()]));
+  render(<React.StrictMode><MemoryRouter><BlockedPeople /></MemoryRouter></React.StrictMode>);
+  await settle();
+  expect(api.get).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("listitem", { name: "Pat Peer" })).toBeInTheDocument();
+  await act(async () => { older(listed([])); });
+  expect(screen.queryByRole("listitem", { name: "Pat Peer" })).toBeInTheDocument();
+});
+
+test("a rider who records an adult birthdate here sees the list without leaving the page", async () => {
+  // CodeRabbit on #2071 (4954230773): the birthdate prompt refreshes the account in place, so the page reads the list
+  // then, and "for adult accounts" no longer covers it.
+  mockUser = { id: "u-rider", role: "rider" };
+  api.get.mockResolvedValue(listed([block()]));
+  const view = render(<MemoryRouter><BlockedPeople /></MemoryRouter>);
+  await settle();
+  expect(screen.getByText("Blocking is available to adult accounts.")).toBeInTheDocument();
+  expect(api.get).not.toHaveBeenCalled();
+  mockUser = { id: "u-rider", role: "rider", birthdate: "1990-01-01", minor_status: "adult" };
+  view.rerender(<MemoryRouter><BlockedPeople /></MemoryRouter>);
+  await settle();
+  expect(screen.queryByText("Blocking is available to adult accounts.")).not.toBeInTheDocument();
+  expect(screen.queryByRole("listitem", { name: "Pat Peer" })).toBeInTheDocument();
+});
+
+test("a confirmed unblock takes its row away even when the list can't be read again, and the list can be read again", async () => {
+  // CodeRabbit on #2071 (4954230783): the page never says someone is unblocked beside their row still "In effect".
+  const tess = block({ id: "cb_2", name: "Tess Trainer" });
+  api.get.mockResolvedValueOnce(listed([block(), tess])).mockRejectedValueOnce(refused(503))
+    .mockResolvedValueOnce(listed([tess]));
+  api.delete.mockResolvedValue({ data: { unblocked: true } });
+  await show();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Unblock Pat Peer" })); });
+  expect(screen.queryByRole("listitem", { name: "Pat Peer" })).not.toBeInTheDocument();
+  expect(screen.getByText("Pat Peer is unblocked.")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("Your blocked list couldn't be loaded.");
+  const retry = screen.queryByRole("button", { name: "Try again" });
+  expect(retry).toBeInTheDocument();
+  await act(async () => { fireEvent.click(retry); });
+  expect(api.get).toHaveBeenCalledTimes(3);
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(screen.queryByRole("listitem", { name: "Tess Trainer" })).toBeInTheDocument();
+});
+
 test("the page links back to Settings", async () => {
   api.get.mockResolvedValue(listed([]));
   await show();
