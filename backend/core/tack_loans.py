@@ -57,6 +57,7 @@ from fastapi import HTTPException
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
+import email_look
 from core.tenancy import resolve_barn_id
 
 FEATURE = "tack_loans"
@@ -740,7 +741,7 @@ async def _email(db, loan: Dict[str, Any], event: str, recipients: List[str], al
         if delivery["user_id"] in already:
             continue  # emailed on an earlier attempt (a guardian copy is marked by the guardian's id)
         result = await send_email(to=delivery["address"], subject=f"EquineSync · {title}", text=f"{summary}\n\n— EquineSync",
-                                  html=f"<p>{html.escape(summary)}</p><p>— EquineSync</p>",
+                                  html=email_look.message(f"<p>{html.escape(summary)}</p><p>— EquineSync</p>"),
                                   preserve_ambiguity=True)  # a timeout after acceptance is "unknown", not resent
         status = (result or {}).get("status", "sent")
         if status == "error":

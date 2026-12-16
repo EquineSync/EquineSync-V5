@@ -13,6 +13,7 @@ from typing import Any, Dict
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+import email_look
 from core import audit, barn_scope
 from core import owner_record_links as links
 from core.config import is_production
@@ -80,7 +81,7 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
         mail = await mailer.send(
             to=row["email"], subject=f"{barn_name} invites you to EquineSync",
             preserve_ambiguity=True,   # R1: a timeout after the provider took it is "unknown", never "error"
-            html=(f"<p>{shown} has your horse on EquineSync and would like you to review its details.</p>"
+            html=email_look.message(f"<p>{shown} has your horse on EquineSync and would like you to review its details.</p>"
                   f"<p><a href=\"{accept_url}\">Accept the invitation</a>. Sign in, or create a free account, with this "
                   f"email address. The link works once and expires in {links.EXPIRES_DAYS} days.</p>"))
         if mail.get("status") == "error":

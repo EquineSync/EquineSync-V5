@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+import email_look
 from core import audit
 from core.account_memberships import without_terminated_principals
 from core.minor_safety import (
@@ -1023,7 +1024,7 @@ async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send:
             continue
         try:   # one guardian's failure never stops the next
             result = await send(to=delivery["address"], subject=subject, text=text,
-                                html=f"<p>{html.escape(text)}</p><p>— EquineSync</p>")
+                                html=email_look.message(f"<p>{html.escape(text)}</p><p>— EquineSync</p>"))
             sent += (result or {}).get("status") != "error"
         except Exception:  # noqa: BLE001 - the invite itself stands
             logger.exception("guardian invite notice failed")
