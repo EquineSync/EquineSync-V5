@@ -635,6 +635,7 @@ def test_a_removed_manager_lists_no_owner_request_on_the_horse_they_were_removed
     _owner_requests(db)
     refused = client.get(OWNER_REQUESTS.format("h_fenced"), headers=h("mgr_removed"))
     assert refused.status_code == 404, refused.text
+    assert refused.json() == client.get(OWNER_REQUESTS.format("h_no_such"), headers=h("mgr_removed")).json()   # as for no horse
     assert "or_fenced" not in refused.text and "Is he sound" not in refused.text
 
 
@@ -647,7 +648,6 @@ def test_the_owner_requests_list_is_as_before_for_a_manager_the_horse_does_not_f
     assert [row["id"] for row in elsewhere.json()["items"]] == ["or_open"]
 
 
-
 def test_a_removed_admin_lists_no_owner_request_on_the_horse_they_were_removed_from(client, db):
     _owner_requests(db)
     db.users.insert_one({"id": "admin_removed", "email": "admin_removed@example.test", "full_name": "Admin_Removed",
@@ -657,6 +657,7 @@ def test_a_removed_admin_lists_no_owner_request_on_the_horse_they_were_removed_f
     admin = {"Authorization": f"Bearer {create_token('admin_removed', 'admin', BARN)}"}
     refused = client.get(OWNER_REQUESTS.format("h_fenced"), headers=admin)
     assert refused.status_code == 404, refused.text
+    assert refused.json() == client.get(OWNER_REQUESTS.format("h_no_such"), headers=admin).json()   # as for no horse
     assert "or_fenced" not in refused.text and "Is he sound" not in refused.text
     elsewhere = client.get(OWNER_REQUESTS.format("h_open"), headers=admin)
     assert [row["id"] for row in elsewhere.json()["items"]] == ["or_open"]
