@@ -421,8 +421,72 @@ def test_a_repair_that_fails_still_answers_the_same_404(client, isolated_app_dat
     assert client.post(route, headers=h(LEDGER_VET), json=body).status_code == 200
     db.horse_provider_assignments.update_one({"id": "vl-hpa"}, {"$set": {"status": "revoked"}})
 
+    calls = []
+
     async def unreachable(*args, **kwargs):
+        calls.append(args)
         raise RuntimeError("database unreachable")
     monkeypatch.setattr(provider_service_closure, "sync_ledger", unreachable)
     again = client.post(route, headers=h(LEDGER_VET), json=body)
     assert (again.status_code, again.json()) == (404, {"detail": "Horse not found"}), again.text
+    assert len(calls) == 1   # the repair was tried, and its failure changed nothing in the answer
+
+
+# The independent review of the follow-up: the repair also takes out an entry a correction away from completed owed,
+# and runs only once the replay is refused, not when the provider's access couldn't be checked (503).
+def test_a_correction_sent_again_after_the_grant_ended_still_takes_the_entry_out(client, isolated_app_database,
+                                                                                 monkeypatch):
+    from core import care_provider_visits as care
+    from test_provider_visit_ledger import VET as LEDGER_VET, h, ledger, plan as plan_one, seed as seed_ledger
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure")
+    monkeypatch.setenv(OPERATIONS_ENV, "1")
+    db = seed_ledger(isolated_app_database)
+    visit = plan_one(client)
+    route = f"/api/service-provider/visits/{visit['id']}/results"
+    done = {"horse_id": "vl-h1", "outcome": "completed", "service_performed": "EWT and rabies",
+            "expected_revision": visit["revision"], "operation_id": "vl-op-done-0001"}
+    assert client.post(route, headers=h(LEDGER_VET), json=done).status_code == 200
+    assert len(ledger(client)) == 1
+    real, calls = care.retract_completed_visit, []
+
+    async def fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("database unreachable")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(care, "retract_completed_visit", fails_once)
+    correction = {"horse_id": "vl-h1", "outcome": "partial", "remaining_work": "Rabies still due", "corrects_version": 1,
+                  "expected_revision": visit["revision"] + 1, "operation_id": "vl-op-fix-0001"}
+    assert client.post(route, headers=h(LEDGER_VET), json=correction).status_code == 200
+    assert len(ledger(client)) == 1                                   # the retraction failed
+    db.horse_provider_assignments.update_one({"id": "vl-hpa"}, {"$set": {"status": "revoked"}})
+    again = client.post(route, headers=h(LEDGER_VET), json=correction)
+    assert (again.status_code, again.json()) == (404, {"detail": "Horse not found"}), again.text
+    assert ledger(client) == [] and len(calls) == 2                   # the entry the correction owed is out
+
+
+def test_a_replay_whose_access_could_not_be_checked_repairs_nothing_yet(client, isolated_app_database, monkeypatch):
+    from fastapi import HTTPException as Refusal
+    from core import provider_service_closure
+    from test_provider_visit_ledger import VET as LEDGER_VET, h, plan as plan_one, seed as seed_ledger
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure")
+    monkeypatch.setenv(OPERATIONS_ENV, "1")
+    seed_ledger(isolated_app_database)
+    visit = plan_one(client)
+    route = f"/api/service-provider/visits/{visit['id']}/results"
+    body = {"horse_id": "vl-h1", "outcome": "completed", "expected_revision": visit["revision"],
+            "operation_id": "vl-op-wait-0001"}
+    assert client.post(route, headers=h(LEDGER_VET), json=body).status_code == 200
+    calls = []
+
+    async def counted(*args, **kwargs):
+        calls.append(args)
+
+    async def unavailable(*args, **kwargs):
+        raise Refusal(503, "Provider access is temporarily unavailable")
+    monkeypatch.setattr(provider_service_closure, "sync_ledger", counted)
+    monkeypatch.setattr(pv, "require_provider_horse_access", unavailable)
+    again = client.post(route, headers=h(LEDGER_VET), json=body)
+    assert again.status_code == 503, again.text
+    assert calls == []   # nothing is written for a replay whose answer isn't decided yet
+
