@@ -44,7 +44,7 @@
 import { api } from "./api";
 import { registerRecoveryLifecycle } from "./recoveryLifecycle";
 import { TaskCompletionProtection, minimalTaskBody, protectedTaskAction, UNSAVED_TASK } from "./taskCompletionProtection";
-import { TERMS_HOLD_WAITING, isTermsHoldRefusal } from "./termsHold";
+import { TERMS_HOLD_REFUSAL, TERMS_HOLD_WAITING, isTermsHoldRefusal } from "./termsHold";
 
 const MAX_TASK_AGE = 14 * 24 * 60 * 60 * 1000;
 
@@ -577,8 +577,15 @@ export const getQueueSummary = () => {
  * nothing unless the server releases it, and the outcome itself is then judged
  * by its own route as usual.
  */
+// An app or tab older than #1587 PR 5b stored the Terms hold's 403 as a refusal, with the hold's exact words. The hold
+// answers before the route runs, so nothing was saved: it may be retried, and agreeing sends it (resumeAfterTermsHold).
+// (A task outcome stored encrypted kept only the status, so it can't be told apart and stays a refusal.)
+const refusedByAnOlderTermsHold = (item) =>
+  item?.state === "failed" && item.errorStatus === AUTHORITY_DENIED && item.error === TERMS_HOLD_REFUSAL;
+
 export const isRetryEligible = (item) => Boolean(item) && !item.commandCopies && !item.tooOld && (
   item.state === "queued"
+  || refusedByAnOlderTermsHold(item)
   || (item.keyRefused && item.keyStatus !== AUTHORITY_DENIED && ["failed", "held"].includes(item.state))
   || (item.state === "failed" && !item.authorityDenied
       && ((item.turnoutReceiptMissing === true && item.errorStatus === 404) || item.errorStatus === SESSION_ENDED)));
@@ -615,8 +622,9 @@ export const confirmAgedCompletion = id => {
 };
 
 /**
- * The person agreed to the Terms (#1587 PR 5b): what the hold refused is due now, not on the ladder, and a stored
- * outcome whose key request the hold refused asks for its key again now.
+ * The person agreed to the Terms (#1587 PR 5b): what the hold refused is due now, not on the ladder, a stored
+ * outcome whose key request the hold refused asks for its key again now, and what an older app stored as refused by
+ * the hold is sent again.
  */
 export const resumeAfterTermsHold = () => {
   const context = currentContext;
@@ -625,6 +633,9 @@ export const resumeAfterTermsHold = () => {
   context.locks.forEach((lock, id) => { if (lock.termsHold) { context.locks.delete(id); unlocked.add(id); } });
   load(context).filter((item) => item.state === "queued" && (item.termsHold || unlocked.has(item.id)))
     .forEach((item) => saveAttempt({ ...item, nextAttemptAt: 0 }, context));
+  load(context).filter((item) => !item.commandCopies && !item.tooOld && refusedByAnOlderTermsHold(item))
+    .forEach((item) => saveAttempt({ ...item, state: "queued", nextAttemptAt: 0, error: null, errorStatus: null,
+      authorityDenied: false }, context, { explicitRetry: true }));
   processQueue().catch(() => {});
 };
 

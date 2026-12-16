@@ -31,6 +31,20 @@ from core.minor_safety import (IDENTITY_FEATURES_ENV, MINOR_STATUS_MINOR_13_TO_1
                                MINOR_STATUS_UNKNOWN, minor_status_from_birthdate, normalize_minor_status)
 
 logger = logging.getLogger(__name__)
+# Accounts whose status couldn't be read, already logged by this process: the app polls, so once is enough. Bounded,
+# so a store full of damaged rows can't grow it without limit.
+_LOGGED: set = set()
+_LOGGED_LIMIT = 10_000
+
+
+def _log_once(kind: str, user: Dict[str, Any], message: str, *args, exc_info: bool = False) -> None:
+    key = (kind, user.get("id"))
+    if key in _LOGGED:
+        return
+    if len(_LOGGED) >= _LOGGED_LIMIT:
+        _LOGGED.clear()
+    _LOGGED.add(key)
+    logger.warning(message, *args, exc_info=exc_info)
 
 SWITCH = "terms_prompt"
 HOLD_SWITCH = "terms_hold"
@@ -43,12 +57,15 @@ HOLD_REFUSAL = ("Please agree to the Terms of Service and Privacy Policy to cont
                 "sign in on the web to read them and agree.")
 # What a held person can still reach (approved by the lead, 15 Dec): sign-in and sign-out, password, sessions and
 # two-step sign-in (all of /api/auth, which also answers /auth/me and the agreement itself), their data export and
-# account deletion. Each is a path or the start of one, never a fragment of another path.
-HOLD_ALLOWED_PATHS = (
-    "/api/auth",
-    "/api/account/export", "/api/account/private-export", "/api/account/private-closure-export",
-    "/api/account/delete", "/api/account/deletion-check", "/api/account/deletion-preview",
-)
+# account deletion. Two more keep those working (the independent review, 17 Dec): recording a date of birth, which
+# comes first because it can show the account is a child's, and sign-out turning off this device's push token.
+# Routes with paths below them are prefixes; the rest are matched exactly, since a longer path is another route
+# (POST /api/account/export/delete is /account/{target_user_id}/delete).
+HOLD_ALLOWED_PREFIXES = ("/api/auth", "/api/account/private-export", "/api/account/private-closure-export")
+HOLD_ALLOWED_EXACT = frozenset({
+    "/api/account/export", "/api/account/delete", "/api/account/deletion-check", "/api/account/deletion-preview",
+    "/api/me/birthdate", "/api/notifications/push-token/disable",
+})
 
 
 def _switches(env: Optional[Mapping[str, str]]) -> set:
@@ -123,7 +140,8 @@ def readable_status(user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     try:
         return status_for(user)
     except Exception:
-        logger.warning("terms_status for account %s can't be read; left out of /auth/me", user.get("id"), exc_info=True)
+        _log_once("me", user, "terms_status for account %s can't be read; left out of /auth/me", user.get("id"),
+                  exc_info=True)
         return None
 
 
@@ -140,7 +158,7 @@ def held(user: Dict[str, Any]) -> bool:
     """With the hold on: no agreement on record, and nothing on record that might be one.
 
     A record that is there but isn't an agreement this code can read, or status that can't be worked out, holds nobody
-    (the lead, 15 Dec) and is logged."""
+    (the lead, 15 Dec) and is logged, once per account in this process."""
     if not hold_enabled():
         return False
     try:
@@ -148,18 +166,20 @@ def held(user: Dict[str, Any]) -> bool:
             return False
         unreadable = [key for key in RECORD_FIELDS if user.get(key) is not None]
     except Exception:
-        logger.warning("terms hold: agreement status for account %s can't be read; not held", user.get("id"),
-                       exc_info=True)
+        _log_once("hold", user, "terms hold: agreement status for account %s can't be read; not held", user.get("id"),
+                  exc_info=True)
         return False
     if unreadable:
-        logger.warning("terms hold: %s on account %s can't be read as an agreement; not held",
-                       ", ".join(unreadable), user.get("id"))
+        _log_once("hold", user, "terms hold: %s on account %s can't be read as an agreement; not held",
+                  ", ".join(unreadable), user.get("id"))
         return False
     return True
 
 
 def hold_allows(path: Optional[str]) -> bool:
-    return bool(path) and any(path == allowed or path.startswith(allowed + "/") for allowed in HOLD_ALLOWED_PATHS)
+    if not path:
+        return False
+    return path in HOLD_ALLOWED_EXACT or any(path == p or path.startswith(p + "/") for p in HOLD_ALLOWED_PREFIXES)
 
 
 def hold_blocks(user: Dict[str, Any], path: Optional[str]) -> bool:

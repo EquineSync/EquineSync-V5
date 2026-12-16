@@ -12,7 +12,6 @@ import { api } from "../lib/api";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 import { isNativeShell } from "../lib/nativeShell";
 import { BUTTON_PRIMARY } from "../lib/siteButtons";
-import { resumeAfterTermsHold } from "../lib/writeQueue";
 import {
   LEGAL_VERSIONS_AHEAD_IN_APP, LEGAL_VERSIONS_AHEAD_ON_WEB, LEGAL_VERSIONS_CHANGED_ON_WEB, pageAhead, serverVersionsOf,
 } from "./Signup";
@@ -29,6 +28,10 @@ export const AGREE_NOTHING = "There's nothing to agree to here.";
 // #1587 PR 5b: beside the agreement when it holds the person (components/TermsGate.jsx). /settings/your-data offers
 // all three and is open to a held person, as its routes are.
 export const AGREE_HELD_YOUR_DATA = "You can still download your data, sign out everywhere or delete your account.";
+// The app can't save files (Your data says so), so in the app the download is on the web.
+export const AGREE_HELD_YOUR_DATA_IN_APP =
+  "You can still sign out everywhere or delete your account. To download your data, sign in on the web.";
+export const AGREE_HELD_SIGN_OUT_FAILED = "Could not sign out. Please try again.";
 export const AGREE_CHANGED_IN_APP =
   "We couldn't confirm this app shows the current Terms of Service and Privacy Policy. Update the app, or sign in on the web, to read them and agree.";
 
@@ -44,6 +47,7 @@ export default function AgreeTerms({ held = false }) {
   // The server refused the versions this loaded page shows: it doesn't ask again.
   const [shut, setShut] = useState(false);
   const [error, setError] = useState(null);           // { words, next }
+  const [signOutFailed, setSignOutFailed] = useState(false);
   const state = agreed ? "current" : user?.terms_status?.state;
 
   const send = async () => {
@@ -54,8 +58,7 @@ export default function AgreeTerms({ held = false }) {
         accept_terms: terms, accept_privacy: privacy, terms_version: TERMS_VERSION, privacy_version: PRIVACY_VERSION,
       });
       setAgreed(true);
-      resumeAfterTermsHold();                          // #1587 PR 5b: work the hold kept waiting is sent now
-      await refreshMe();                               // the reminder (or the hold) goes with the account read again
+      await refreshMe();                               // the reminder (or the hold, and what it kept waiting) goes with it
     } catch (e) {
       const detail = e?.response?.data?.detail;
       if (detail?.code === "legal_versions_changed" && pageAhead(serverVersionsOf(detail))) {
@@ -142,10 +145,19 @@ export default function AgreeTerms({ held = false }) {
           {held && (
             <div className="mt-8 border-t border-equine-hairline pt-5 text-[14px] text-equine-ink">
               <p data-testid="agree-held-your-data">
-                {AGREE_HELD_YOUR_DATA}{" "}
+                {nativeShell ? AGREE_HELD_YOUR_DATA_IN_APP : AGREE_HELD_YOUR_DATA}{" "}
                 <Link to="/settings/your-data" className="underline" data-testid="agree-your-data-link">Your data</Link>
               </p>
-              <button type="button" onClick={logout} className="mt-3 underline" data-testid="agree-sign-out">Sign out</button>
+              <button type="button" className="mt-3 underline" data-testid="agree-sign-out"
+                onClick={() => {
+                  setSignOutFailed(false);
+                  try { Promise.resolve(logout()).catch(() => setSignOutFailed(true)); } catch { setSignOutFailed(true); }
+                }}>
+                Sign out
+              </button>
+              {signOutFailed && (
+                <p role="alert" className="mt-2 text-equine-clay" data-testid="agree-sign-out-error">{AGREE_HELD_SIGN_OUT_FAILED}</p>
+              )}
             </div>
           )}
         </AccountCard>

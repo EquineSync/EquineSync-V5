@@ -143,13 +143,26 @@ test("work the device saved while the person was held sends once they agree (the
 });
 
 test("a refusal by the hold on a session that didn't know re-reads the account once, and the agreement shows", async () => {
+  const start = Date.now();
+  const clock = jest.spyOn(Date, "now").mockReturnValue(start);
   open({ state: "none", ...CURRENT, held: false }, { after: (u) => ({ ...u, terms_status: HELD }) });
   expect(screen.getByTestId("the-page")).toBeInTheDocument();
   act(() => { window.dispatchEvent(new Event(TERMS_HOLD_EVENT)); window.dispatchEvent(new Event(TERMS_HOLD_EVENT)); });
   await waitFor(() => expect(screen.getByTestId("terms-gate")).toBeInTheDocument());
   expect(reread).toHaveBeenCalledTimes(1);
+  clock.mockReturnValue(start + 60_000);
   act(() => { window.dispatchEvent(new Event(TERMS_HOLD_EVENT)); });   // already showing: nothing more to read
   expect(reread).toHaveBeenCalledTimes(1);
+  clock.mockRestore();
+});
+
+test("coming back to a held tab twice at once reads the account once", async () => {
+  let release;
+  open(HELD, { after: (u) => u });
+  reread.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
+  act(() => { window.dispatchEvent(new Event("focus")); window.dispatchEvent(new Event("focus")); });
+  expect(reread).toHaveBeenCalledTimes(1);
+  await act(async () => { release(); });
 });
 
 test("every signed-in route guard renders through the gate: the app's guard and the admin portal", () => {
