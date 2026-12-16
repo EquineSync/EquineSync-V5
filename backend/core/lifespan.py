@@ -31,6 +31,7 @@ from auth_security import ensure_refresh_indexes
 from notifications import (
     start_dispatcher as start_notification_dispatcher,
     ensure_indexes as ensure_notification_indexes,
+    ensure_notification_id_index,
 )
 from core.auth_tokens import ensure_auth_token_indexes
 from core.privileged_session import ensure_indexes as ensure_privileged_session_indexes  # P01-D
@@ -176,6 +177,17 @@ async def _backfill_barn_id(db) -> int:
 # FF-31-R002 PR A: how long shutdown gives message transactions still running (and the declines they started),
 # counted from the start of shutdown; those still running then are cancelled before the database client closes.
 MESSAGE_DRAIN_SECONDS = 10
+
+
+async def ensure_notification_ids(db) -> None:
+    """The unique index on notifications.id, reported as the "notification_ids" startup block."""
+    try:
+        await ensure_notification_id_index(db)
+    except Exception:
+        logger.exception("Could not build the unique index on notifications.id; rows may already share an id")
+        runtime_state.mark_index_block("notification_ids", False)
+        return
+    runtime_state.mark_index_block("notification_ids", True)
 
 
 def register_lifecycle(app, *, send_nudges, operations_router=None):
@@ -332,6 +344,10 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             # misreport the index block as failed.
             if not task_engine_indexed:
                 runtime_state.mark_index_block("task_engine", False)
+
+        # notifications.id is unique (FF-30-R009 follow-up, lead 7736942171). A block of its own: rows already
+        # sharing an id fail this build, which is reported as a failed block and stops no other index or the app.
+        await ensure_notification_ids(db)
 
         # Phase 9B-2 — partial unique index preventing duplicate recurring
         # invoices. Isolated from the Task Engine bootstrap above (matching
