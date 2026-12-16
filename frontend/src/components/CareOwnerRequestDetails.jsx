@@ -15,6 +15,11 @@ export const AFTERWARD_LABELS = { return_to_current: "Back to the current care",
 // END_REVIEW_OUTCOMES in the core.
 export const END_REVIEW_OUTCOMES = { care_plan_updated: "The care plan was updated", no_change: "No change is needed" };
 
+// What an owner's plain care message (GET .../owner-service-requests) says once the server cleared it: its row carries
+// `sender_deleted_at`, and `message` holds at most the "Service type" line the owner portal wrote.
+export const careMessageText = (row) => row.message
+  || (row.sender_deleted_at ? "The message was removed when its sender's account was deleted." : "");
+
 export const careRequestsPath = (horseId, rest = "") => `/horses/${encodeURIComponent(horseId)}/care-requests${rest}`;
 export const requestPath = (horseId, rid, rest = "") => careRequestsPath(horseId, `/${encodeURIComponent(rid)}${rest}`);
 
@@ -97,6 +102,7 @@ export default function CareOwnerRequestDetails({ item, audience = "owner", mine
       {state?.review_required && <Label testid={`care-request-review-required-${item.id}`}>Review required</Label>}
     </div>
     <p className="text-xs text-equine-inkMuted">Asked{item.created_at ? ` ${fmtDateTime(item.created_at)}` : ""}{who ? ` by ${who}` : ""}{lessee ? ", as the horse's lessee" : ""}</p>
+    {item.sender_deleted && <p className="text-equine-inkMuted" data-testid={`care-request-sender-deleted-${item.id}`}>The account that sent this request was deleted. Anything they wrote on it was removed.</p>}
     {item.details && <p className="break-words whitespace-pre-wrap">{item.details}</p>}
     {item.category === "care_change" && item.duration === "ongoing" && <p>Ongoing</p>}
     {item.category === "care_change" && item.duration === "temporary" && item.temporary && <>
@@ -106,13 +112,14 @@ export default function CareOwnerRequestDetails({ item, audience = "owner", mine
       {state?.note && <p className="text-equine-inkMuted">{state.note}</p>}
     </>}
     {item.category === "service" && item.service && <>
-      <p>Service: {item.service.description}{item.service.kind === "custom" ? " (described by the person who asked)" : ""}</p>
+      {item.service.description ? <p>Service: {item.service.description}{item.service.kind === "custom" ? " (described by the person who asked)" : ""}</p>
+        : <p>Service: one the person who asked described themselves</p>}
       {item.price?.state === "listed" && <p data-testid={`care-request-price-${item.id}`}>Listed price: {money(item.price.amount)}. {item.price.note}</p>}
       {item.price?.state === "not_quoted" && <p data-testid={`care-request-price-${item.id}`}>{item.price.note || "Not quoted."}</p>}
     </>}
     {item.category === "visibility" && item.visibility && <>
-      <p>What: {item.visibility.what}</p>
-      <p>With whom: {item.visibility.with_whom}</p>
+      {item.visibility.what && <p>What: {item.visibility.what}</p>}
+      {item.visibility.with_whom && <p>With whom: {item.visibility.with_whom}</p>}
     </>}
     {(item.attachments || []).length > 0 && <p>Documents named: {item.attachments.map(a => a.title || "a document not listed for you").join(", ")}</p>}
     {review && <div className="border-l-2 border-equine-hairline pl-3" data-testid={`care-request-end-review-${item.id}`}>

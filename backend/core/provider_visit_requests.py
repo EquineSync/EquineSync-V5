@@ -700,6 +700,15 @@ async def unfinished_visits(db, uid: str) -> Optional[Dict[str, Any]]:
             "results.0": {"$exists": False}} if rows else None
 
 
+COPIED_TO = (pv.COLLECTION,)   # the other collections ``copies`` names rows in
+
+
+async def copies(db, uid: str) -> Dict[str, List[Dict[str, Any]]]:
+    """Collection -> filters for the other rows ``forget_person`` may change."""
+    visits = await unfinished_visits(db, uid)
+    return {pv.COLLECTION: [visits]} if visits else {}
+
+
 async def _finish_cancel(db, row: Dict[str, Any]) -> None:
     """Cancel the visit planned for a request a deletion withdrew, then take its mark off. The request is withdrawn
     either way: a failure leaves the mark, and the hourly pass tries again."""

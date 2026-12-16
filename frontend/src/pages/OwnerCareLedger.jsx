@@ -54,7 +54,7 @@ import HorsePassportView from "../components/HorsePassportView";
 import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
 import { ownerRequestBody } from "../lib/ownerRequestBody";
 import { browserZone, zoneOptions } from "../lib/barnZones";
-import CareOwnerRequestDetails, { AFTERWARD_LABELS, RequestMessages, answeredOff, careRequestsPath, isRequestFor, listFor, newRequestId,
+import CareOwnerRequestDetails, { AFTERWARD_LABELS, RequestMessages, answeredOff, careMessageText, careRequestsPath, isRequestFor, listFor, newRequestId,
   refused, requestPath, serverText, useRequestMessages } from "../components/CareOwnerRequestDetails";
 import useHashLanding from "../hooks/useHashLanding";
 
@@ -199,7 +199,7 @@ function RecentOwnerRequests({ requests, showEmpty = false }) {
     <h2 className="label-eyebrow mb-3">{words?.title || "Recent requests"}</h2>
     {showEmpty && <p className="text-sm text-equine-inkMuted mb-3">{words?.note || "Showing up to 10 recent care requests for this horse."}</p>}
     {requests?.length ? <ul className="space-y-4">{requests.map(request => <li key={request.id} data-testid={`owner-request-row-${request.id}`} className="space-y-2 text-sm">
-      <div className="flex flex-wrap items-start justify-between gap-2"><p className="break-words">{request.message}</p><Pill status={request.status} /></div>
+      <div className="flex flex-wrap items-start justify-between gap-2"><p className="break-words">{careMessageText(request)}</p><Pill status={request.status} /></div>
       {typeof request.staff_note === "string" && request.staff_note.trim() && <div className="border-l-2 border-equine-hairline pl-3"><div className="text-xs text-equine-inkMuted">Barn team note</div><p className="break-words">{request.staff_note}</p></div>}
     </li>)}</ul> : <p role="status">{words?.empty || "No recent care requests were returned for this horse."}</p>}
   </section>;

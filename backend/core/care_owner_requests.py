@@ -92,6 +92,7 @@ from fastapi import HTTPException
 
 ENV = "CARE_OWNER_REQUESTS_ENABLED"
 COLLECTION = "care_owner_requests"
+DELETED_NAME = "Deleted User"   # on a request whose sender's account was deleted
 CATEGORIES = ("care_change", "service", "visibility")
 AFTERWARD = ("return_to_current", "review")
 MAX_ATTACHMENTS = 5
@@ -160,6 +161,8 @@ def _project(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, A
     out = {k: row.get(k) for k in keep}
     if row.get("requested_as"):
         out["requested_as"] = row["requested_as"]   # C70: the barn sees a lessee's request as one
+    if (row.get("requested_by") or {}).get("name") == DELETED_NAME:
+        out["sender_deleted"] = True   # ``forget_person``: their words are gone, and nothing reaches them
     out["status_history"] = _history(row)
     out["temporary_state"] = temporary_state(row, now)
     return out
@@ -480,7 +483,6 @@ async def cancel(db, *, user, barn_id: str, horse_id: str, rid: str, body: Any, 
 # ---------------- when the person who asked deletes their account (core/account_lifecycle._request_modules) ----------
 
 PERSON_FIELDS = ("requested_by.user_id",)
-DELETED_NAME = "Deleted User"
 SYSTEM = {"user_id": None, "name": None}   # who closed a request the deletion withdrew
 
 

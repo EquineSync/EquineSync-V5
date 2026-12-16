@@ -703,7 +703,8 @@ def unforgotten(people: Any) -> Dict[str, Any]:
 async def _snapshots(db, uid: str) -> List[Tuple[str, str]]:
     """(document id, field) for each copy of the name a document keeps. One that answered a request, or reopened it when
     declined, holds that request as it was (core/document_editor_effects: a step's ``before``)."""
-    horses = await db[REQUESTS_COLLECTION].distinct("horse_id", unforgotten(uid))
+    asked = await db[REQUESTS_COLLECTION].find(unforgotten(uid), {"_id": 0, "horse_id": 1}).to_list(None)
+    horses = sorted({request["horse_id"] for request in asked})
     rows = await _coll(db).find({"horse_id": {"$in": horses}, "document_editor_effects": {"$exists": True}},
                                 {"_id": 0, "id": 1, "document_editor_effects": 1}).to_list(None) if horses else []
     return [(row["id"], f"document_editor_effects.{key}.steps.{number}.before.requested_by_name")
