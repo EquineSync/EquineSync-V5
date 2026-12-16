@@ -31,6 +31,13 @@ def ops(barn, monkeypatch):
     return barn
 
 
+@pytest.fixture
+def ops_off(barn, monkeypatch):
+    """The switch off whatever the shell exports (CodeRabbit on #2056): the barn fixture sets only C55's switch."""
+    monkeypatch.delenv(OPERATIONS_ENV, raising=False)
+    return barn
+
+
 def _post(client, uid, role, horse="h_adult", request_id=RID, **fields):
     body = {"horse_id": horse, **ORDER, **fields}
     if request_id is not None:
@@ -44,7 +51,8 @@ def _audits(db):
 
 # --- the switch ------------------------------------------------------------------------------------------------------
 
-def test_with_the_switch_off_a_request_id_changes_nothing(client, barn):
+def test_with_the_switch_off_a_request_id_changes_nothing(client, ops_off):
+    barn = ops_off
     first, again = _post(client, "manager", "barn_manager"), _post(client, "manager", "barn_manager")
     assert first.status_code == again.status_code == 200, (first.text, again.text)
     assert first.json()["id"] != again.json()["id"]   # as today: a retry is a second order
@@ -54,12 +62,12 @@ def test_with_the_switch_off_a_request_id_changes_nothing(client, barn):
     assert not {"request_id", "request_fingerprint"} & set(first.json())
 
 
-def test_with_the_switch_off_an_unusable_request_id_is_ignored_as_today(client, barn):
+def test_with_the_switch_off_an_unusable_request_id_is_ignored_as_today(client, ops_off):
     made = _post(client, "manager", "barn_manager", request_id="x")
     assert made.status_code == 200, made.text
 
 
-def test_with_the_switch_off_the_probe_answers_as_today(client, barn, monkeypatch):
+def test_with_the_switch_off_the_probe_answers_as_today(client, ops_off, monkeypatch):
     monkeypatch.setenv(orders.QUICK_ENTRY_ENV, "1")
     answer = client.get("/api/care/order-entry", params={"horse_id": "h_adult"}, headers=_headers("manager", "barn_manager"))
     assert answer.status_code == 200 and "operations" not in answer.json()
@@ -408,6 +416,20 @@ def test_the_draft_is_bound_to_the_horse_alone(client, drafts):
     {"submission": {**PENDING, "state": "done"}},
     {"submission": {"state": "unknown", "body": PENDING["body"]}},              # a pending save needs its request id
     {"pendingCreate": {"request_id": RID}},
+    # CodeRabbit on #2056 (finding 4): each value is the form's own text, and a pending save holds what its POST needs.
+    {"form": {**FORM, "name": {"text": "Bute"}}},
+    {"form": {**FORM, "dosage": 1}},
+    {"form": {**FORM, "route": ["IV"]}},
+    {"form": {**FORM, "times": "08:00"}},
+    {"form": {**FORM, "times": ["08:00", 8]}},
+    {"form": {**FORM, "name": "B" * 121}},
+    {"submission": {**PENDING, "body": {}}},
+    {"submission": {**PENDING, "body": {key: value for key, value in PENDING["body"].items() if key != "frequency"}}},
+    {"submission": {**PENDING, "body": {**PENDING["body"], "name": 5}}},
+    {"submission": {**PENDING, "body": {**PENDING["body"], "name": "  "}}},
+    {"submission": {**PENDING, "body": {**PENDING["body"], "route": 5}}},
+    {"submission": {**PENDING, "body": {**PENDING["body"], "times": [None]}}},
+    {"submission": {**PENDING, "body": None}},
 ])
 def test_the_draft_keeps_only_the_forms_own_fields(client, drafts, payload):
     opened = _open(client, "manager", "barn_manager").json()
@@ -516,9 +538,9 @@ def test_a_requests_record_names_its_order_and_keeps_none_of_what_the_order_says
     assert not [value for value in ORDER.values() if value in kept]
 
 
-def test_with_the_switch_off_no_requests_record_is_kept(client, barn):
+def test_with_the_switch_off_no_requests_record_is_kept(client, ops_off):
     assert _post(client, "adult", "horse_owner").status_code == 200
-    assert barn[orders.REQUEST_RECORDS].count_documents({}) == 0
+    assert ops_off[orders.REQUEST_RECORDS].count_documents({}) == 0
 
 
 def test_a_record_missed_at_the_save_is_kept_before_the_old_barn_deletes_its_order(client, ops):
@@ -596,4 +618,96 @@ def test_a_duplicate_merge_moves_a_requests_record_whichever_barn_it_names(clien
     run = _finish(client, started.json()["run"]["id"])
     assert run["state"] == "completed", run
     assert db[orders.REQUEST_RECORDS].find_one({"_id": f"c81r_owner/{RID}"})["horse_id"] == "h_main"
+
+
+# CodeRabbit on #2056 (finding 4): the types are checked, not the form's rules, which an unsent form doesn't meet yet and
+# which a recovered save is not held to again: the dose rule may have changed since it was sent.
+@pytest.mark.parametrize("payload", [
+    {"form": {"name": "Bu"}},                                                        # a form only just started
+    {"form": {**FORM, "dosage": "a scoop", "times": ["", "08:00"]}},
+    {"form": FORM, "submission": {**PENDING, "body": {**PENDING["body"], "dosage": "a scoop"}}},
+    {"form": FORM, "submission": {**PENDING, "body": {"name": "Bute", "dosage": "1 g", "frequency": "daily"}}},
+    {"form": FORM, "submission": None},
+    # The independent review: the form takes any number of times, so the draft does too.
+    {"form": {**FORM, "times": ["08:00"] * 49},
+     "submission": {**PENDING, "body": {**PENDING["body"], "times": ["08:00"] * 49}}},
+])
+def test_an_unsent_form_and_a_recovered_save_are_kept_as_they_are(client, drafts, payload):
+    opened = _open(client, "manager", "barn_manager").json()
+    saved = _put(client, "manager", "barn_manager", opened, payload)
+    assert saved.status_code == 200, saved.text
+
+
+# The lead on #2056 (7752235138): a retry after a duplicate merge, with the same words, saves nothing. #2056's known
+# limits said both horses answer medication_request_reused; run, the horse the merge kept answers with the order
+# itself, which the merge moved to it, and the horse merged away is refused as reused. Either way, nothing new.
+@pytest.mark.parametrize("horse,status,code", [("h_dup", 409, "medication_request_reused"), ("h_main", 200, None)])
+def test_a_retry_after_a_merge_with_the_same_words_saves_nothing(client, isolated_app_database, monkeypatch, horse,
+                                                                 status, code):
+    from core import hlc_features
+    from core.auth import create_token
+    from test_c81_merge_run import BARN as MERGE_BARN, _finish, _merge, _seed as seed_merge
+    monkeypatch.setenv(hlc_features.ENV_VAR, "merge_moves_records")
+    monkeypatch.setenv(orders.AUTHORS_ENV, "1")
+    monkeypatch.setenv(OPERATIONS_ENV, "1")
+    db = isolated_app_database
+    seed_merge(db)
+    owner = {"Authorization": f"Bearer {create_token('c81r_owner', 'horse_owner', MERGE_BARN)}"}
+    post = lambda horse_id: client.post("/api/medications", headers=owner,
+                                        json={"horse_id": horse_id, **ORDER, "request_id": RID})
+    made = post("h_dup")
+    assert made.status_code == 200, made.text
+    started = _merge(client)
+    assert started.status_code == 200, started.text
+    assert _finish(client, started.json()["run"]["id"])["state"] == "completed"
+    again = post(horse)
+    assert again.status_code == status, again.text
+    if code:
+        assert again.json()["detail"] == {"code": code, "message": orders.REQUEST_REUSED}
+    else:
+        assert (again.json()["id"], again.json()["horse_id"]) == (made.json()["id"], "h_main")   # the order the merge moved
+    assert db.medications.count_documents({}) == 1 and _audits(db) == 1
+
+
+# CodeRabbit on #2056 (findings 2 and 3): an order a person's request made is deleted only once its record is kept.
+def _request_made_orders(db, count):
+    """``count`` orders a person's requests made for the horse in the old barn, whose records were all missed."""
+    template = db.medications.find_one({"request_id": RID}, {"_id": 0})
+    db.medications.insert_many([{**template, "id": f"med_bulk_{n}", "request_id": f"order-bulk-{n:06d}"}
+                                for n in range(count)])
+    db[orders.REQUEST_RECORDS].delete_many({})
+
+
+def test_every_order_the_old_barn_deletes_keeps_its_record_past_five_thousand(client, ops):
+    assert _post(client, "adult", "horse_owner").status_code == 200
+    _request_made_orders(ops, 5001)
+    _move(ops, carry=False)
+    _delete_retained(ops)
+    assert ops.medications.count_documents({"barn_id": BARN}) == 0
+    assert ops[orders.REQUEST_RECORDS].count_documents({}) == 5002
+    again = _post(client, "adult", "horse_owner", request_id="order-bulk-005000")   # the last of them, sent again
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "medication_request_other_barn", again.text
+    assert ops.medications.count_documents({}) == 0
+
+
+def test_an_order_saved_while_the_old_barn_deletes_is_never_deleted_without_its_record(client, ops, monkeypatch):
+    assert _post(client, "adult", "horse_owner").status_code == 200
+    _move(ops, carry=False)
+    late = {**ops.medications.find_one({"request_id": RID}, {"_id": 0}), "id": "med_late", "request_id": "order-late-0001"}
+    keep, landed = orders._keep_request_record, []
+
+    async def keep_while_a_save_lands(db, order):
+        if not landed:   # a save authorized before the move lands in the old barn now; its own record write fails
+            landed.append(await db.medications.insert_one(dict(late)))
+            await db.medication_logs.insert_one({"id": "log_late", "barn_id": BARN, "horse_id": "h_adult",
+                                                 "medication_id": "med_late"})   # and a dose is logged for it
+        return await keep(db, order)
+    monkeypatch.setattr(orders, "_keep_request_record", keep_while_a_save_lands)
+    _delete_retained(ops)
+    monkeypatch.setattr(orders, "_keep_request_record", keep)
+    again = _post(client, "adult", "horse_owner", request_id="order-late-0001")
+    assert again.status_code == 409, again.text   # never a second order: the late one is still where it was made
+    assert again.json()["detail"]["code"] == "medication_request_other_barn"
+    assert ops.medications.count_documents({"request_id": "order-late-0001"}) == 1 and _audits(ops) == 1
+    assert ops.medication_logs.count_documents({"medication_id": "med_late"}) == 1   # its log stays with it (review)
 
