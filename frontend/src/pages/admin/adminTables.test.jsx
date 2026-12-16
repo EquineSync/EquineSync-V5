@@ -27,10 +27,14 @@ jest.mock("../../lib/api", () => ({
 
 const AT = "2026-12-13T07:00:00Z";
 const ROW = { id: "row-1", admin_ref: "ref_1", name: "Example Barn", facility_name: "Example Barn", created_at: AT };
+// Each tab's dates, on different days so each is found once.
+const DATES = { payments: { period_start: "2026-12-01T12:00:00Z", period_end: "2026-12-31T12:00:00Z", due_date: "2026-12-15T12:00:00Z" },
+  events: { event_created_at: "2026-12-15T12:00:00Z" },
+  dunning: { dunning_started_at: "2026-12-01T12:00:00Z", dunning_last_transition_at: "2026-12-15T12:00:00Z" } };
 const COUNTS = { warning: 1, final_notice: 0, suspended: 1, restricted: 0 };
 
 const open = async (page, tab) => {
-  api.get.mockResolvedValue({ data: { items: [ROW], total: 1, next_cursor: null, stage_counts: COUNTS } });
+  api.get.mockResolvedValue({ data: { items: [{ ...ROW, ...DATES[tab] }], total: 1, next_cursor: null, stage_counts: COUNTS } });
   await act(async () => { render(<MemoryRouter>{page}</MemoryRouter>); });
   if (tab) await act(async () => { fireEvent.click(screen.getByTestId(`admin-billing-tab-${tab}`)); });
 };
@@ -69,6 +73,14 @@ it.each([
   expect(cells).toHaveLength(names.length);
   [...headers, ...cells].forEach((el) =>
     expect(el.className).not.toMatch(/(^|[\s:])!?(hidden|invisible|collapse|(not-)?sr-only|opacity-\S+|table-cell)(?=\s|$)/));
+});
+
+// A table squeezes a column to its longest word before it scrolls, which would stack a date four lines high.
+it.each([["payments", 3], ["events", 1], ["dunning", 2]])("each date in the Billing %s table stays on one line", async (tab, count) => {
+  await open(<AdminBilling />, tab);
+  const dates = screen.getAllByText(/^Dec \d+, 2026/);
+  expect(dates).toHaveLength(count);
+  dates.forEach((el) => expect(el).toHaveClass("whitespace-nowrap"));
 });
 
 it("one account's payouts scroll inside their card too", async () => {

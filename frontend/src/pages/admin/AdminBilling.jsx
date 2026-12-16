@@ -186,9 +186,10 @@ function PaymentsTab() {
                     {p.status ? <UserStatusBadge value={p.status} /> : <span className="text-equinesync-graphite/35">—</span>}
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/65">
-                    {p.period_start ? formatTs(p.period_start) : "—"} → {p.period_end ? formatTs(p.period_end) : "—"}
+                    <span className="whitespace-nowrap">{p.period_start ? formatTs(p.period_start) : "—"} →</span>{" "}
+                    <span className="whitespace-nowrap">{p.period_end ? formatTs(p.period_end) : "—"}</span>
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65">{formatTs(p.due_date)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(p.due_date)}</td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{p.payment_failure_count ?? 0}</td>
                 </tr>
               ))}
@@ -322,7 +323,7 @@ function EventsTab() {
                     ) : null}
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{ev.retry_count ?? 0}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65">{formatTs(ev.event_created_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(ev.event_created_at)}</td>
                 </tr>
               ))}
             </tbody>
@@ -483,8 +484,8 @@ function DunningTab() {
                   <td className="px-4 py-3">
                     <UserStatusBadge value={d.dunning_stage} />
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65">{formatTs(d.dunning_started_at)}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65">{formatTs(d.dunning_last_transition_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(d.dunning_started_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(d.dunning_last_transition_at)}</td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{formatMoney(d.dunning_fee_cents)}</td>
                 </tr>
               ))}
