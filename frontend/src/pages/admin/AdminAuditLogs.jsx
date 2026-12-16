@@ -17,7 +17,8 @@ import { adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
 import AdminAuditLogDrawer from "./AdminAuditLogDrawer";
 
-const OUTCOMES = ["", "success", "denied", "error"];
+// Values the server stores, each shown in the words its rows show.
+const OUTCOMES = ["", "success", "denied", "refused", "failed", "uncertain", "intent", "failure", "not_found"];
 
 const formatTs = (iso) => {
   if (!iso) return "—";
@@ -110,7 +111,7 @@ export default function AdminAuditLogs() {
             data-testid="admin-audit-logs-outcome-filter"
             className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
           >
-            {OUTCOMES.map((o) => (<option key={o} value={o}>{o || "Any outcome"}</option>))}
+            {OUTCOMES.map((o) => (<option key={o} value={o}>{o.replace(/_/g, " ") || "Any outcome"}</option>))}
           </select>
         </div>
         <div className="text-[11.5px] text-equinesync-graphite/55 ml-auto">{total.toLocaleString()} total</div>
