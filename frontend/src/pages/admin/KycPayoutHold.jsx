@@ -26,10 +26,10 @@ const SETTLED_WORDS = {
   admin_action_mismatch: "Not applied. Review the action and send it again.",
 };
 // Refusals with a 4xx status that still leave the action open.
-const OPEN_CODES = new Set(["admin_action_in_progress", "admin_action_unresolved"]);
+export const OPEN_CODES = new Set(["admin_action_in_progress", "admin_action_unresolved"]);
 
 // This attempt itself applied nothing.
-function refusedOutright(error) {
+export function refusedOutright(error) {
   const status = error?.response?.status;
   const code = error?.response?.data?.detail?.code;
   return Boolean(error?.notSent) || code === "audit_unavailable"
@@ -44,9 +44,9 @@ export function outcomeOf(error, wasUnknown) {
   return !wasUnknown && refusedOutright(error) ? "refused" : "unknown";
 }
 
-const whenText = (iso) => parseDate(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
+export const whenText = (iso) => parseDate(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 
-const needsCode = (error) => privilegedSessionCode(error) === "step_up_required";
+export const needsCode = (error) => privilegedSessionCode(error) === "step_up_required";
 const END_OR_REASON = "Check the reason and the end date, which must still be to come.";
 const refusal = (error) => (error?.notSent ? error.message
   : error?.response?.status === 422 ? END_OR_REASON : adminErrorText(error, "The request was refused."));
@@ -99,11 +99,11 @@ const SENT_WORDS = {
   hold: { done: "Your hold was placed.", noop: "Nothing changed: a hold was already in place." },
   lift: { done: "Your lift was applied.", noop: "Nothing changed: there was no hold to lift." },
 };
-const newKey = () => `payout-hold-${globalThis.crypto?.randomUUID?.()
+export const newKey = (action = "payout-hold") => `${action}-${globalThis.crypto?.randomUUID?.()
   || `${Date.now()}-${Math.random().toString(36).slice(2)}`}`;
 
-const button = "px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px] disabled:opacity-50 aria-disabled:opacity-50";
-const muted = "text-[12px] text-equine-inkMuted";
+export const button = "px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px] disabled:opacity-50 aria-disabled:opacity-50";
+export const muted = "text-[12px] text-equine-inkMuted";
 
 // `entry` is this account's kept state. `onEntry(account, patch)` changes it; `onAnswer(account, patch)` changes it and
 // has the account and the roster read again. `detail` is the account as last read, or null while it is being read or

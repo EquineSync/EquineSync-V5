@@ -49,6 +49,8 @@ FIELDS = {
     "quick_add_horse": {"form"}, "quick_add_incident": {"form"},
     "care_daily_check": {"check_type", "status", "notes", "payload", "submission_id", "submission"},
     "owner_request": {"request_type", "preferred_contact", "message", "submission"},
+    # FF-10-R010: the horse profile's medication order form (C54), and the save it sent whose outcome isn't known yet.
+    "medication_order": {"form", "submission"},
 }
 FORM_FIELDS = {
     "billing_age_confirmation": {"birthdate", "confirm_accuracy", "policy_id"},
@@ -60,6 +62,7 @@ FORM_FIELDS = {
     "quick_add_rider": {"full_name", "age", "skill_level", "goals", "emergency_contact"},
     "quick_add_horse": {"name", "barn_name", "owner_id", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "status", "feed_plan", "turnout_schedule"},
     "quick_add_incident": {"type", "severity", "horse_id", "medication_name", "dose_given", "dose_expected", "route", "last_seen_location", "containment", "title", "occurred_at", "description", "follow_up"},
+    "medication_order": {"name", "dosage", "frequency", "route", "times"},   # the horse is the draft's subject
 }
 # Per-feature allowlists and current-authority checks remain with their owners.
 from core import recovery_profiles, recovery_communications, recovery_onboarding
@@ -370,6 +373,15 @@ def validate_payload(adapter, payload, context=None):
             _object(payload["submission"], {"state", "request_id", "body"})
             if "body" in payload["submission"]:
                 _object(payload["submission"]["body"], {"request_type", "message", "preferred_contact", "service_type"})
+        elif adapter == "medication_order":
+            # The exact order a recovery sends again (FF-10-R010): its request id and the form's own fields, never a
+            # horse, which is the draft's subject. The server's replay rechecks authority before it returns anything.
+            submission = payload["submission"]
+            _object(submission, {"state", "request_id", "body"})
+            _object(submission.get("body"), FORM_FIELDS["medication_order"])
+            from core.medication_orders import valid_request_id
+            if submission.get("state") != "unknown" or not valid_request_id(submission.get("request_id")):
+                fail(422, "recovery_schema_invalid", "Invalid pending order reference.")
         elif adapter == "engine_turnout":
             # Exact complete/skip bodies and source binding are checked by
             # the owning registered module above; this is not a generic send.
@@ -555,6 +567,16 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
         # Bound to the current web careWorkflow route, not a new grant.
         if role not in {"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"}:
             fail(403, "recovery_denied", "This recovery context is unavailable.")
+    elif adapter == "medication_order":
+        # FF-10-R010: the order form's draft is kept exactly where the form is offered, decided as the write decides it
+        # (core/medication_orders.quick_entry), and only while both the form and its request ids are switched on.
+        from core import medication_orders
+        if not (medication_orders.operations_enabled() and medication_orders.quick_entry_enabled()):
+            fail(422, "recovery_adapter_unknown", "This form does not support protected recovery yet.")   # as before
+        if record is not None or context.get("source_version") is not None:
+            fail(422, "recovery_context_invalid", "A medication order draft belongs to its horse alone.")
+        if not (await medication_orders.quick_entry(db, user, subject)).get("can_order"):
+            fail(404, "recovery_denied", "This recovery context is unavailable.")
     elif adapter in {"care_daily_check", "owner_request"}:
         horse = await db.horses.find_one({"id": subject, "barn_id": barn})
         from core.horse_ledger_grants import is_removed_custodian

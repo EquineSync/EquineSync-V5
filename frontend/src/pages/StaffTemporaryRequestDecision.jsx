@@ -1,27 +1,41 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { activeBarn, api, sessionIdentity } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import focusIfLost from "../lib/focusIfLost";
+import { refusalWords } from "../lib/refusalWords";
 
-export function mayDecideService(user, barnId, horse, row) {
-  if (!user?.id || !barnId || horse?.barn_id !== barnId || row?.horse_id !== horse.id || row.barn_id !== barnId
-      || row.kind !== "service" || row.status !== "pending" || typeof row.requested_by !== "string"
-      || !row.requested_by.trim() || row.requested_by === user.id) return false;
+const KINDS = ["service", "care_change"];
+
+function decidesFor(user, barnId, horse) {
+  if (!user?.id || !barnId || horse?.barn_id !== barnId) return false;
   return ["admin", "barn_owner", "barn_manager"].includes(user.role)
     || (user.role === "trainer" && [horse.trainer_id, horse.trainer_user_id].includes(user.id));
 }
 
-function RecordedDecision({ row }) {
-  if (row?.kind !== "service") return <p>Decision status is unavailable.</p>;
+export function mayDecide(user, barnId, horse, row) {
+  return decidesFor(user, barnId, horse) && row?.horse_id === horse.id && row.barn_id === barnId
+    && KINDS.includes(row.kind) && row.status === "pending" && typeof row.requested_by === "string"
+    && Boolean(row.requested_by.trim()) && row.requested_by !== user.id;
+}
+
+// `kind` is what the request was when it was opened: the same id answered as another kind is not this request.
+function RecordedDecision({ row, kind, userId }) {
+  if (!row || row.kind !== kind) return <p>Decision status is unavailable.</p>;
   if (row.status === "pending") return <p>This request is still pending.</p>;
   if (row.status === "withdrawn") return <p>The request is withdrawn.</p>;
   const decision = row.decision;
+  const byAnother = decision?.by && decision.by !== userId && <p>Another staff member recorded this decision.</p>;
   if (decision?.by && row.status === "declined" && decision.reason) {
-    return <><p>Recorded decision: Declined</p><p>{decision.reason}</p></>;
+    return <><p>Recorded decision: Declined</p><p>{decision.reason}</p>{byAnother}</>;
+  }
+  if (decision?.by && kind === "care_change" && row.status === "care_approval_needed") {
+    return <><p>Referral recorded for care-plan review.</p>{byAnother}
+      <p>The horse's care instructions, tasks and medication are as they were. If the change is approved, make it in the horse's care plan.</p></>;
   }
   const dates = decision?.approved_dates;
-  if (decision?.by && row.status === "approved" && decision.approved_arrangement && dates?.start_date && dates?.end_date) {
+  if (decision?.by && kind === "service" && row.status === "approved" && decision.approved_arrangement && dates?.start_date && dates?.end_date) {
     return <>
-      <p>Recorded decision: Approved</p>
+      <p>Recorded decision: Approved</p>{byAnother}
       <p>{decision.approved_arrangement}</p>
       <p>Approved dates{" "}<time dateTime={dates.start_date}>{dates.start_date}</time>{" to "}
         <time dateTime={dates.end_date}>{dates.end_date}</time></p>
@@ -36,8 +50,18 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
   const [phase, setPhase] = useState("draft");
   const [choice, setChoice] = useState("");
   const [notice, setNotice] = useState("");
+  const [kind] = useState(row?.kind);
+  const isCareChange = kind === "care_change";
   const busy = useRef(false);
   const issued = useRef(false);
+  const title = useRef(null);
+  const submitButton = useRef(null);
+  const focusNext = useRef(title);   // the button that opened this goes away; after a refusal, go back to sending
+  useEffect(() => {
+    if (phase !== "draft") return;
+    focusIfLost(focusNext.current?.current);
+    focusNext.current = null;
+  }, [phase]);
   const currentIssuer = () => {
     const identity = sessionIdentity.get();
     return !locked && identity?.userId === user?.id && user?.id && sessionIdentity.credentialsCurrent()
@@ -54,7 +78,7 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
     event.preventDefault();
     const current = capture();
     if (busy.current || issued.current || phase !== "draft" || !current() || !currentIssuer()
-        || !mayDecideService(user, barnId, horse, row) || row.id !== requestId) return;
+        || !mayDecide(user, barnId, horse, row) || row.id !== requestId || row.kind !== kind) return;
     const values = new FormData(event.currentTarget);
     const body = { decision: choice };
     if (choice === "approve") {
@@ -75,7 +99,7 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
       const reason = values.get("reason")?.trim();
       if (!reason) { setNotice("Enter the reason for declining."); return; }
       body.reason = reason;
-    } else { setNotice("Choose a decision."); return; }
+    } else if (choice !== "send_to_care_approval") { setNotice("Choose a decision."); return; }
 
     busy.current = true;
     issued.current = true;
@@ -88,8 +112,15 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
       } catch (error) {
         if (!current() || !currentIssuer()) return;
         const status = error?.response?.status;
+        if (status === 422) {   // nothing was recorded: say what to put right, and keep what was typed
+          issued.current = false;
+          focusNext.current = submitButton;
+          setPhase("draft");
+          setNotice(refusalWords(error, "Check what you entered and try again."));
+          return;
+        }
         if (status === 409) setNotice("The request changed before this decision could be recorded.");
-        else if ([401, 403, 404, 422].includes(status)) setNotice("The decision was refused.");
+        else if ([401, 403, 404].includes(status)) setNotice("The decision was refused.");
         else {
           setNotice("The decision response could not be confirmed.");
           setPhase("uncertain");
@@ -108,46 +139,57 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
     finally { busy.current = false; }
   }
 
-  if (!currentIssuer()) return null;
-  if (phase !== "draft") {
+  if (!currentIssuer() || !decidesFor(user, barnId, horse)) return null;
+  const sending = phase === "sending";
+  if (phase !== "draft" && !sending) {
     return <div className="space-y-2" aria-live="polite">
       {notice && <p>{notice}</p>}
-      {phase === "sending" && <p>Sending decision…</p>}
       {phase === "checking" && <p>Checking the recorded decision…</p>}
-      {phase === "observed" && <RecordedDecision row={row} />}
+      {phase === "observed" && <RecordedDecision row={row} kind={kind} userId={user.id} />}
       {(phase === "uncertain" || (phase === "observed" && (!row || readState !== "ready"))) && (
         <button type="button" className="btn-secondary" onClick={recheck}>Check decision status</button>
       )}
       {phase === "observed" && <button type="button" className="btn-secondary" onClick={close}>Close decision</button>}
     </div>;
   }
-  if (!mayDecideService(user, barnId, horse, row)) return null;
+  if (!mayDecide(user, barnId, horse, row) || row.kind !== kind) return null;
+  const titles = (Array.isArray(row.documents) ? row.documents : []).map(item => item?.title || "a document that isn't available to you");
   return (
-    <form aria-label="Decide temporary service request" onSubmit={submit} className="grid gap-3">
-      <h3 className="font-semibold">Decision for {row.requested}</h3>
-      {row.instructions && <p>Instructions · {row.instructions}</p>}
-      {row.afterward_requested?.mode === "arrangement" && <p>Requested afterward · {row.afterward_requested.arrangement}</p>}
-      {row.afterward_requested?.mode === "staff_review" && <p>Staff review requested afterward.</p>}
-      <label className="grid gap-1">Decision
-        <select className="input" required value={choice} onChange={event => { setChoice(event.target.value); setNotice(""); }}>
-          <option value="">Choose a decision</option><option value="approve">Approve</option><option value="decline">Decline</option>
-        </select>
-      </label>
-      {choice === "approve" && <>
-        <label className="grid gap-1">Approved arrangement<textarea className="input" required maxLength={1000} name="arrangement" /></label>
-        <p>Leave dates blank to use the requested dates.</p>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="grid gap-1">Approved start date (optional)<input className="input" type="date" name="start" /></label>
-          <label className="grid gap-1">Approved end date (optional)<input className="input" type="date" name="end" /></label>
+    <form aria-label={isCareChange ? "Decide temporary care change" : "Decide temporary service request"} onSubmit={submit}>
+      <fieldset disabled={sending} className="grid gap-3">
+        <h3 ref={title} tabIndex={-1} className="font-semibold">Decision for {row.requested}</h3>
+        {row.requested_dates?.start_date && row.requested_dates?.end_date
+          && <p>Requested dates · {row.requested_dates.start_date} to {row.requested_dates.end_date}</p>}
+        {row.instructions && <p>Instructions · {row.instructions}</p>}
+        {row.provider_user_id && <p>Provider asked for · {row.provider_name || "no longer available"}</p>}
+        {titles.length > 0 && <p>Documents attached · {titles.join("; ")}</p>}
+        {row.afterward_requested?.mode === "arrangement" && <p>Requested afterward · {row.afterward_requested.arrangement}</p>}
+        {row.afterward_requested?.mode === "staff_review" && <p>Staff review requested afterward.</p>}
+        <label className="grid gap-1">Decision
+          <select className="input" required value={choice} onChange={event => { setChoice(event.target.value); setNotice(""); }}>
+            <option value="">Choose a decision</option>
+            {isCareChange ? <option value="send_to_care_approval">Send for care approval</option> : <option value="approve">Approve</option>}
+            <option value="decline">Decline</option>
+          </select>
+        </label>
+        {choice === "approve" && <>
+          <label className="grid gap-1">Approved arrangement<textarea className="input" required maxLength={1000} name="arrangement" /></label>
+          <p>Leave dates blank to use the requested dates.</p>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="grid gap-1">Approved start date (optional)<input className="input" type="date" name="start" /></label>
+            <label className="grid gap-1">Approved end date (optional)<input className="input" type="date" name="end" /></label>
+          </div>
+        </>}
+        {choice === "send_to_care_approval" && <p>This records that the change needs care approval. It doesn't change the horse's care instructions, tasks or medication.</p>}
+        {choice === "decline" && <label className="grid gap-1">Reason for declining
+          <textarea className="input" name="reason" maxLength={1000} required /></label>}
+        {notice && <p role="alert">{notice}</p>}
+        <div className="flex gap-2">
+          <button ref={submitButton} className="btn-primary" type="submit">Record decision</button>
+          <button className="btn-secondary" type="button" onClick={close}>Cancel</button>
         </div>
-      </>}
-      {choice === "decline" && <label className="grid gap-1">Reason for declining
-        <textarea className="input" name="reason" maxLength={1000} required /></label>}
-      {notice && <p role="alert">{notice}</p>}
-      <div className="flex gap-2">
-        <button className="btn-primary" type="submit">Record decision</button>
-        <button className="btn-secondary" type="button" onClick={close}>Cancel</button>
-      </div>
+      </fieldset>
+      <p role="status">{sending ? "Sending decision…" : ""}</p>
     </form>
   );
 }

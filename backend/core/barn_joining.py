@@ -52,6 +52,9 @@ APPROVE_REFUSED_OTHER = "This request can no longer be approved. Invite them by 
 OLD_REQUEST = "This barn can no longer approve a trainer's request. Ask them to invite you by email."
 # Lead, 15 Nov 2026: the person's own words in the same case.
 OLD_REQUEST_OTHER = "This barn can no longer approve this request. Ask them to invite you by email."
+# What a deleted account's requests lose (forget_person). The barn, the role, the dates and the barn's answer stay.
+CLEARED = {"requester_name": "Deleted User", "requester_email": None, "message": None}
+PERSON_FIELDS = ("user_id",)
 CREATOR_ROLES = frozenset({"barn_owner", "trainer", "horse_owner"})
 FACILITY_TYPES = ("boarding", "training", "lesson", "private", "breeding", "rehab", "show")
 
@@ -443,3 +446,20 @@ async def move_shared_barn_accounts(db, *, apply: bool, now: Optional[datetime] 
         await backfill_account_memberships_from_users(db, users=[{**user, **fields}])
     return report
 
+
+def unforgotten(people: Any) -> Dict[str, Any]:
+    """The requests still to clear for ``people``, a deleted account's id or a filter on one: those that still hold
+    their name, address or message, or still wait."""
+    return {"user_id": people, "$or": [{"status": "pending"},
+                                       *({field: {"$ne": value}} for field, value in CLEARED.items())]}
+
+
+async def forget_person(db, uid: str) -> None:
+    """Clear a person whose account is being deleted from the requests they made to join a barn. A waiting one is
+    withdrawn in the same write, as ``withdraw`` does; an answered one keeps its answer. ``user_id`` stays: the hourly
+    pass and the legal holds find the rows by it."""
+    await db[COLLECTION].update_many(
+        {"user_id": uid, "status": "pending"},
+        {"$set": {**CLEARED, "status": "withdrawn", "decided_at": _now()}, "$unset": {"editor_effect_request_id": ""}})
+    await db[COLLECTION].update_many(
+        {"user_id": uid, "$or": [{field: {"$ne": value}} for field, value in CLEARED.items()]}, {"$set": CLEARED})

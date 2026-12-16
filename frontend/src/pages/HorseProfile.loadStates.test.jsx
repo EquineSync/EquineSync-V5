@@ -304,6 +304,26 @@ test("C54 quick entry: an order saved from the Medications tab is listed there a
   expect(screen.getByText("Bute")).toBeInTheDocument();   // the orders already there stay
 });
 
+test("FF-10-R010: an order a save sent again returns is listed once, not twice", async () => {
+  mockUser = { id: "mgr-1", role: "barn_manager", barn_id: "barn-a" };
+  api.get.mockImplementation((url) => {
+    if (url === "/care/order-entry") return Promise.resolve({ data: { can_order: true, dosage_pattern: "^\\s*\\d+\\s*g\\s*$" } });
+    if (url.startsWith("/medications")) return Promise.resolve({ data: [{ id: "m1", name: "Bute", dosage: "1 g", frequency: "daily" }] });
+    return url === "/horses/h-1" ? Promise.resolve({ data: HORSE }) : Promise.resolve({ data: [] });
+  });
+  api.post.mockResolvedValue({ data: { id: "m1", name: "Bute", dosage: "1 g", frequency: "daily" } });   // the order it made before
+  mount();
+  await screen.findByText("Bella");
+  fireEvent.click(screen.getByTestId("tab-medications"));
+  fireEvent.click(await screen.findByRole("button", { name: "New medication order" }));
+  fireEvent.change(screen.getByLabelText("Medicine"), { target: { value: "Bute" } });
+  fireEvent.change(screen.getByLabelText("Dose"), { target: { value: "1 g" } });
+  fireEvent.change(screen.getByLabelText("How often"), { target: { value: "daily" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Save order" })); });
+  expect(screen.getByText("Bute saved as an order.")).toBeInTheDocument();
+  expect(screen.getAllByText("1 g · daily")).toHaveLength(1);
+});
+
 test("FF-06-R008-A: the Health and Injuries tabs show each entry's label, history and Correct, and a removed one as one line", async () => {
   serve({
     "/horses/h-1": () => Promise.resolve({ data: HORSE }),

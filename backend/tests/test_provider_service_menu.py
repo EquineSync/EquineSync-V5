@@ -385,3 +385,42 @@ def test_the_eligibility_read_answers_exactly_as_a_request_would(client, isolate
 def test_the_eligibility_read_needs_a_horse(client, isolated_app_database, enabled):
     seed(isolated_app_database)
     assert client.get(ELIGIBILITY, headers=h(OWNER)).status_code == 422
+
+
+def test_a_request_the_server_ended_reads_as_withdrawn_to_everyone_and_nothing_else_about_it_is_served(
+        client, isolated_app_database, enabled):
+    """Rows as the next change to core/provider_service_menu.py stores them. Nothing here writes one yet: they are read
+    here first, so the version before that change already serves them as it should (the lead, 15 Dec 2026)."""
+    db = seed(isolated_app_database)
+    ended, withdrawn, waiting = [ask(client, custom_title=f"Help {n}", operation_id=f"op-{n}").json()["id"]
+                                 for n in range(3)]
+    assert client.post(f"/api/me/provider-service-requests/{withdrawn}/withdraw", headers=h(OWNER)).status_code == 200
+    db.provider_service_requests.update_one({"id": ended}, {
+        "$set": {"status": "closed", "closed_reason": "asker_no_longer_speaks",
+                 "closed_at": "2026-12-01T00:00:00+00:00", "requested_through": "guardian",
+                 "on_behalf_of_user_ids": [KID]}, "$inc": {"revision": 1}})
+    db.provider_service_requests.update_one({"id": waiting}, {
+        "$set": {"requested_through": "guardian", "on_behalf_of_user_ids": [KID]}})
+
+    def listed(uid, path, **params):
+        got = client.get(path, headers=h(uid), params=params)
+        assert got.status_code == 200, got.text
+        return {r["id"]: r for r in got.json()["items"]}
+    provider = "/api/service-provider/service-requests"
+    for rows in (listed(VET, provider), listed(OWNER, "/api/me/provider-service-requests")):
+        assert {rid: rows[rid]["status"] for rid in rows} \
+            == {ended: "withdrawn", withdrawn: "withdrawn", waiting: "submitted"}
+        assert set(rows[ended]) == set(rows[withdrawn]) == set(rows[waiting])
+        for row in rows.values():
+            assert not {"requested_through", "on_behalf_of_user_ids", "closed_reason", "closed_at"} & set(row)
+    retried = [ask(client, custom_title=f"Help {n}", operation_id=f"op-{n}").json() for n in range(2)]
+    assert [(r["id"], r["status"]) for r in retried] == [(ended, "withdrawn"), (withdrawn, "withdrawn")]
+    assert set(retried[0]) == set(retried[1]) == set(rows[waiting])
+    assert set(listed(VET, provider, status="withdrawn")) == {ended, withdrawn}
+    assert set(listed(VET, provider, status="submitted")) == {waiting}
+    assert listed(VET, provider, status="closed") == {}
+    refused = client.post(f"{provider}/{ended}/decision", headers=h(VET), json={"decision": "accept"})
+    assert (refused.status_code, refused.json()["detail"]) \
+        == (409, "This request has already been decided or withdrawn.")
+    answered = client.post(f"{provider}/{waiting}/decision", headers=h(VET), json={"decision": "accept"})
+    assert answered.status_code == 200 and not {"requested_through", "on_behalf_of_user_ids"} & set(answered.json())

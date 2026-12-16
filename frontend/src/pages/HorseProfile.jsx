@@ -40,7 +40,7 @@ import HorseVisitPrepPanel, { mayAnswerVisitPrep } from "../components/HorseVisi
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
 import TrainingWeekPanel from "../components/TrainingWeekPanel";
 import RiderRideEntriesPanel from "../components/RiderRideEntriesPanel";
-import MedicationOrderEntry from "../components/MedicationOrderEntry";
+import MedicationOrderEntry, { withOrder } from "../components/MedicationOrderEntry";
 import { CorrectionActions, CorrectionHistory, CorrectionLabel, INJURY_FIELDS, REMOVED_LINE, VET_FIELDS, isRemoved } from "../components/ClinicalCorrection";
 import { RowCorrectionRequests, StaffCorrectionRequestsProvider } from "../components/ClinicalCorrectionRequests";
 
@@ -300,7 +300,7 @@ function HorseProfileBody({id,user}) {
       )}
       {/* C54 quick entry: offered only where the server says this person may order for this horse. */}
       {tab === "Medications" && <MedicationOrderEntry key={id} horseId={horse.id || id} requestConfig={requestConfig}
-        onCreated={(order) => setMeds((m) => [order, ...(m || [])])} />}
+        onCreated={(order) => setMeds((m) => withOrder(m, order))} />}
       {tab === "Medications" && <List items={meds} failed={failedLists.meds} onRetry={retry} render={(m) => <Row title={m.name} sub={[m.dosage, m.frequency, m.route].filter(Boolean).join(" · ")} right={m.prescribing_vet} />} />}
       {tab === "Care Ledger" && <Card><CareLedgerTab key={id} horseId={id} /></Card>}
       {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} /></Card>}
