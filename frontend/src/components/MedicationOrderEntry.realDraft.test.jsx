@@ -34,7 +34,7 @@ jest.setTimeout(30000);
 // snapshot the account held. ``offline`` makes the account unreachable, as a lost connection would.
 let server;
 function recoveryServer() {
-  const state = { draft: null, history: [], offline: false };
+  const state = { draft: null, history: [], offline: false, putsLeft: Infinity };
   const response = () => ({ data: { draft_id: state.draft.id, binding: copy(state.draft.binding), key_b64: state.draft.key,
     revision: state.draft.revision, snapshot: copy(state.draft.snapshot) } });
   const reach = () => { if (state.offline) throw offline(); };
@@ -62,6 +62,8 @@ function recoveryServer() {
   });
   api.put.mockImplementation(async (path, body) => {
     reach();
+    if (state.putsLeft <= 0) throw offline();   // the connection drops after the writes still allowed
+    state.putsLeft -= 1;
     if (body.expected_revision !== state.draft.revision) throw { response: { status: 409, data: { detail: { code: "recovery_conflict" } } } };
     state.draft.revision += 1;
     state.draft.write_id = body.write_id;
@@ -118,9 +120,9 @@ test("stopping waiting leaves the account holding no pending save, so another de
   const snapshots = await accountSnapshots();
   const last = snapshots.map((value) => value?.submission?.request_id || null).lastIndexOf(pending.request_id);
   const after = snapshots.slice(last + 1);
-  // The account kept the draft without its save before this device cleared it.
+  // The account kept the draft without its save, and without the order's words, before this device cleared it.
   expect(after.some((value) => value && "form" in value && value.submission === null)).toBe(true);
-  expect(after.every((value) => !value?.submission)).toBe(true);
+  expect(after.every((value) => !value?.submission && !value?.form?.name)).toBe(true);
   expect(api.post.mock.calls.filter(([path]) => path === "/medications")).toHaveLength(1);
 });
 
@@ -135,4 +137,18 @@ test("stopping waiting while the account can't be reached still closes the form,
   const snapshots = await accountSnapshots();
   expect(snapshots[snapshots.length - 1]?.submission?.state).toBe("unknown");   // why the person is told so
   expect(api.post.mock.calls.filter(([path]) => path === "/medications")).toHaveLength(1);
+});
+
+// The independent review of the follow-up: the account's copy is kept, then the connection drops before this device's
+// completion reaches the account. Another device restores what the account holds: nothing it could save again.
+test("a connection lost after the account's copy is kept leaves the account nothing that could be saved again", async () => {
+  await unconfirmedSave();
+  server.putsLeft = 1;   // the account's copy, then nothing more
+  await click("Stop waiting for this save");
+  await click("Stop waiting");
+  await screen.findByRole("button", { name: "New medication order" }, WAIT);
+  expect(screen.getByRole("status")).toHaveTextContent(STOPPED);
+  const snapshots = await accountSnapshots();
+  const last = snapshots[snapshots.length - 1];
+  expect(last).toEqual({ form: { name: "", dosage: "", frequency: "", route: "", times: [] }, submission: null });
 });

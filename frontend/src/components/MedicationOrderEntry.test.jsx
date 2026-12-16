@@ -700,7 +700,9 @@ test.each([
 // device only. The account is first asked to keep the draft without its save, so another device no longer offers it;
 // then the draft is cleared either way. "Use the copy" settles the same way.
 const ACCOUNT = "Your account couldn't be updated, so another device may still offer this save.";
-const KEPT_FORM = { name: "Bute", dosage: "1 g", frequency: "daily", route: "", times: [] };
+// The independent review of the follow-up: the account keeps an empty form, so no device restores this order as new input
+// whose Save would make a second order if the first was made.
+const KEPT_FORM = { name: "", dosage: "", frequency: "", route: "", times: [] };
 
 test.each([
   ["Stop waiting", { response: { status: 404, data: { detail: "Horse not found" } } }, ["Stop waiting for this save", "Stop waiting"], STOPPED],

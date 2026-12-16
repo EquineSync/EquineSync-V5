@@ -628,6 +628,9 @@ def test_a_duplicate_merge_moves_a_requests_record_whichever_barn_it_names(clien
     {"form": FORM, "submission": {**PENDING, "body": {**PENDING["body"], "dosage": "a scoop"}}},
     {"form": FORM, "submission": {**PENDING, "body": {"name": "Bute", "dosage": "1 g", "frequency": "daily"}}},
     {"form": FORM, "submission": None},
+    # The independent review: the form takes any number of times, so the draft does too.
+    {"form": {**FORM, "times": ["08:00"] * 49},
+     "submission": {**PENDING, "body": {**PENDING["body"], "times": ["08:00"] * 49}}},
 ])
 def test_an_unsent_form_and_a_recovered_save_are_kept_as_they_are(client, drafts, payload):
     opened = _open(client, "manager", "barn_manager").json()
@@ -696,6 +699,8 @@ def test_an_order_saved_while_the_old_barn_deletes_is_never_deleted_without_its_
     async def keep_while_a_save_lands(db, order):
         if not landed:   # a save authorized before the move lands in the old barn now; its own record write fails
             landed.append(await db.medications.insert_one(dict(late)))
+            await db.medication_logs.insert_one({"id": "log_late", "barn_id": BARN, "horse_id": "h_adult",
+                                                 "medication_id": "med_late"})   # and a dose is logged for it
         return await keep(db, order)
     monkeypatch.setattr(orders, "_keep_request_record", keep_while_a_save_lands)
     _delete_retained(ops)
@@ -704,4 +709,5 @@ def test_an_order_saved_while_the_old_barn_deletes_is_never_deleted_without_its_
     assert again.status_code == 409, again.text   # never a second order: the late one is still where it was made
     assert again.json()["detail"]["code"] == "medication_request_other_barn"
     assert ops.medications.count_documents({"request_id": "order-late-0001"}) == 1 and _audits(ops) == 1
+    assert ops.medication_logs.count_documents({"medication_id": "med_late"}) == 1   # its log stays with it (review)
 
