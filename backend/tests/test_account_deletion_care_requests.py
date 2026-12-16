@@ -315,13 +315,14 @@ def test_a_cancel_that_lands_first_is_never_overwritten_and_the_words_still_go(b
     run_db(check)
 
 
-def test_a_review_that_lands_first_is_never_overwritten_and_the_words_still_go():
+def test_a_review_that_lands_first_is_never_overwritten_and_the_request_is_withdrawn_like_the_rest():
     async def check(db):
         await db[cor.COLLECTION].insert_one(_stored(ENDED))
         as_read = await db[cor.COLLECTION].find_one({"id": "r"})
         await db[cor.COLLECTION].update_one({"id": "r"}, {"$set": {"end_review": REVIEW}})
         await cor._forget(db, as_read)
-        assert await db[cor.COLLECTION].find_one({"id": "r"}) == _cleared({**as_read, "end_review": REVIEW})
+        after = await db[cor.COLLECTION].find_one({"id": "r"})
+        assert after == _withdrawn({**as_read, "end_review": REVIEW}, after)
     run_db(check)
 
 

@@ -68,17 +68,18 @@ def kept_message(message: Any) -> str:
 
 async def _staff_in(db, person: Dict[str, Any], barn_id: str, moment: datetime) -> bool:
     """Whether the person was on this barn's staff at ``moment``. Someone in more than one barn has a role in each
-    (core/active_barn.py). The deletion ends those memberships too, and only one that ended before it has
-    ``ended_at``."""
+    (core/active_barn.py), which counts only once it is current; the copy of their home barn's role never does. The
+    deletion ends those memberships too, and only one that ended before it has ``ended_at``."""
     from core import barn_scope
-    from core.account_memberships import MEMBERSHIP_COLLECTION, MEMBERSHIP_STATUS_ENDED
+    from core.account_memberships import MEMBERSHIP_COLLECTION, MEMBERSHIP_STATUS_ENDED, SOURCE_USERS_MIRROR
     from core.leasee_grants import parse_iso
     from core.tenancy import PRIMARY_BARN_ID
     if (person.get("barn_id") or PRIMARY_BARN_ID) == barn_id:
         return barn_scope.is_barn_staff(person)
     for row in await db[MEMBERSHIP_COLLECTION].find({"user_id": person["id"], "barn_id": barn_id}, {"_id": 0}).to_list(
             None):
-        if not barn_scope.is_barn_staff(row):
+        current = str(row.get("role_status") or "active").strip().lower() == "active"
+        if not current or row.get("source") == SOURCE_USERS_MIRROR or not barn_scope.is_barn_staff(row):
             continue
         ended = parse_iso(row.get("ended_at") or row.get("updated_at"))
         if row.get("membership_status") != MEMBERSHIP_STATUS_ENDED or (ended and ended >= moment):
@@ -88,8 +89,9 @@ async def _staff_in(db, person: Dict[str, Any], barn_id: str, moment: datetime) 
 
 async def _theirs(db, person: Dict[str, Any], horse: Dict[str, Any], moment: datetime) -> bool:
     """Whether the horse was the person's own at ``moment``, by the test routes/operations.create_sr makes when a
-    request is sent. A lease or guardian link that the deletion ended counts, so neither the order of its steps nor a
-    later pass changes the answer."""
+    request is sent, except that a guardian named in an open protected report counts here: this gives them nothing. A
+    lease or guardian link that the deletion ended counts, so neither the order of its steps nor a later pass changes
+    the answer."""
     from core import care_item_instructions as cii, leasee_grants as grants, minor_safety
     uid = person["id"]
     riders = [horse.get("rider_user_id"), *(horse.get("rider_user_ids") or [])]

@@ -233,6 +233,10 @@ OLDER = {
     "not staff, the horse sold": (_staff(named={"owner_user_id": "u-2"}, role="horse_owner"), GONE),
     "staff at another barn": (_staff(barn_id="home", rows=_member("horse_owner")), GONE),
     "staff here by a second membership": (_staff(barn_id="home", role="horse_owner", rows=_member("groom")), THE_BARNS),
+    "staff here once approved": (_staff(barn_id="home", role="horse_owner", rows=_member(
+        "groom", role_status="pending_review")), GONE),
+    "staff here by the copy of a home barn they have left": (_staff(barn_id="home", role="horse_owner", rows=_member(
+        "groom", source="users_mirror")), GONE),
     "staff here until earlier": (_staff(barn_id="home", role="horse_owner", rows=_member(
         "groom", membership_status="ended", ended_at=THEN, updated_at=SOON)), GONE),
 }
@@ -284,6 +288,7 @@ def test_a_lease_the_deletion_ended_is_told_from_one_that_ended_before_it():
                 ({"revoked_at": (moment - timedelta(seconds=1)).isoformat()}, False),
                 ({"revoked_at": None}, False),
                 ({"revoked_at": moment.isoformat(), "activated_at": None}, False),
+                ({"revoked_at": (moment + timedelta(hours=1)).isoformat(), "held_at": THEN}, False),
                 ({"revoked_at": moment.isoformat(), "ends_at": moment.isoformat()}, False),
                 ({"status": "expired", "ends_at": (moment + timedelta(hours=1)).isoformat()}, True),
                 ({"status": "held_for_new_owner_review"}, False)):

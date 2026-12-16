@@ -627,7 +627,8 @@ def effective_status(grant: Dict[str, Any], now: Optional[datetime] = None) -> s
 async def lease_stood(db, uid: str, horse_id: str, moment: datetime) -> bool:
     """Whether the person had a lease on the horse at ``moment``, whatever their role is. This says whose the horse was
     and gives no access (provider_lessee_reads.is_active_lessee decides that). One revoked at ``moment`` or later
-    counts: deleting an account ends its leases."""
+    counts, because deleting an account ends its leases, but not one that was held for the horse's new owner to
+    review (core/transfer_grant_review.py) until it was revoked."""
     for lease in await db[COLLECTION].find(
             {"horse_id": horse_id, "grant_type": GRANT_TYPE, "grantee_user_id": uid}, {"_id": 0}).to_list(None):
         ends, revoked = parse_iso(lease.get("ends_at")), parse_iso(lease.get("revoked_at"))
@@ -635,7 +636,8 @@ async def lease_stood(db, uid: str, horse_id: str, moment: datetime) -> bool:
             continue
         status = lease.get("status")
         if status in (STATUS_ACTIVE, STATUS_EXPIRED) or (
-                status == STATUS_REVOKED and lease.get("activated_at") and revoked and revoked >= moment):
+                status == STATUS_REVOKED and lease.get("activated_at") and revoked and revoked >= moment
+                and not lease.get("held_at")):
             return True
     return False
 
