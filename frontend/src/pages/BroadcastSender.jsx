@@ -188,7 +188,7 @@ function Compose({ people, peopleById, onSent }) {
           <select id="broadcast-saved" className="input-field w-full mt-1 min-h-11" disabled={busy} value={choice} onChange={e => choose(e.target.value)}>
             {saved.map(row => <option key={row.id} value={row.id}>{row.name}</option>)}
           </select>
-          <p className="text-xs mt-1">{count(savedChoice.reviewed_count, "person", "people")} when you last reviewed it, on {fmtDate(savedChoice.reviewed_at)}.</p>
+          <p className="text-sm mt-1">{count(savedChoice.reviewed_count, "person", "people")} when you last reviewed it, on {fmtDate(savedChoice.reviewed_at)}.</p>
           <button type="button" className="underline min-h-11" disabled={busy} onClick={archive}>Remove this saved audience</button>
         </div>
       )}
@@ -205,7 +205,7 @@ function Compose({ people, peopleById, onSent }) {
               </label>
             ))}
           </div>
-          <p className="text-xs mt-1">{count(named.length, "person", "people")} chosen.</p>
+          <p className="text-sm mt-1">{count(named.length, "person", "people")} chosen.</p>
         </div>
       )}
       <button type="button" className="btn-primary min-h-11 mt-3" disabled={busy || !chosen}
@@ -221,7 +221,7 @@ function Compose({ people, peopleById, onSent }) {
         <div className="mt-4">
           <label className="block text-sm font-semibold" htmlFor="broadcast-save-name">Save this audience (optional)</label>
           <input id="broadcast-save-name" className="input-field w-full mt-1" maxLength={MAX_NAME} value={saveName} onChange={e => setSaveName(e.target.value)} />
-          <p className="text-xs mt-1">It is rebuilt each time you use it, so you always review who it reaches now.</p>
+          <p className="text-sm mt-1">It is rebuilt each time you use it, so you always review who it reaches now.</p>
           <button type="button" className="underline min-h-11" disabled={busy || !saveName.trim()} onClick={save}>Save audience</button>
         </div>
       )}
@@ -286,7 +286,7 @@ function Handlers({ row, canChange, staff, peopleById, onChanged }) {
         </div>
       )}
       {error && <p role="alert" className="text-sm mt-2">{error}</p>}
-      <ul className="text-xs mt-3 space-y-1" data-testid="broadcast-handler-history">
+      <ul className="text-sm mt-3 space-y-1" data-testid="broadcast-handler-history">
         {(row.handler_history || []).slice(1).map(entry => (
           <li key={`${entry.at}-${entry.user_id}`}>
             {listed(peopleById, entry.by)} {entry.action === "add" ? "added" : "removed"} {listed(peopleById, entry.user_id)} on {fmtDate(entry.at)}: {entry.reason}
@@ -319,7 +319,7 @@ function SentRow({ row, people, peopleById, onChanged }) {
     <li>
       <Card>
         <button type="button" className="font-semibold underline min-h-11 text-left" aria-expanded={open} onClick={toggle}>{row.subject}</button>
-        <div className="text-xs mt-1">
+        <div className="text-sm mt-1">
           {mine ? "" : `From ${row.sender_name || "someone at your barn"} · `}{fmtDate(row.sent_at)} · {stillDelivering(row) ? "Still being delivered" : `Delivered to ${row.delivered_count} of ${row.recipient_count}`} · Read by {row.read_count} · {count(row.thread_count, "reply", "replies")}
         </div>
         {open && (

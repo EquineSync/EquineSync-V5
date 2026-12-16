@@ -383,6 +383,7 @@ def _values(row, fields=_NAME_FIELDS):
 async def _other_names(db, reader, minors):
     """{student profile id: names} for the young riders' linked records, all read through this barn's student
     profiles. Nothing is read when no rider links one."""
+    from core.account_lifecycle import DELETED_NAME
     from core.tenancy import barn_filter
     wanted = sorted({r["student_profile_id"] for r in minors if r.get("student_profile_id")})
     if not wanted:
@@ -403,15 +404,23 @@ async def _other_names(db, reader, minors):
     for user in await db.users.find({"student_profile_id": {"$in": sids}}, user_fields).to_list(None):
         accounts.setdefault(user["id"], set()).add(user["student_profile_id"])  # the account's own link back
     if accounts:
-        for user in await db.users.find({"id": {"$in": sorted(accounts)}}, user_fields).to_list(None):
+        for user in await db.users.find({"id": {"$in": sorted(accounts)}},
+                                        {**user_fields, "account_status": 1, "deleted_at": 1}).to_list(None):
+            # A deleted account's name is what the deletion wrote there. It is nobody's name, and taking it as one
+            # would withhold the words "deleted" and "user" from all of the barn's text. The date is read too: until
+            # #2058 an admin could suspend a deleted account, which changed its status only.
+            deleted = user.get("account_status") == "deleted" or user.get("deleted_at")
+            placeholder = {DELETED_NAME} if deleted else set()
             for sid in accounts[user["id"]]:
-                raw[sid] |= _values(user)
+                raw[sid] |= _values(user) - placeholder
         for profile in await db.rider_profiles.find({"user_id": {"$in": sorted(accounts)}},
                                                     {"_id": 0, "user_id": 1, "preferred_name": 1, "full_name": 1}).to_list(None):
             for sid in accounts[profile["user_id"]]:
                 raw[sid] |= _values(profile, ("preferred_name", "full_name"))
+    # A link that has ended counts too: the child is the same child, and what was written about them is still there. A
+    # guardian who deletes their account ends their links, and the name they typed must stay withheld.
     guardians = {}
-    links = await db.guardian_links.find(barn_filter(reader, {"student_profile_id": {"$in": sids}, "status": {"$ne": "revoked"}}),
+    links = await db.guardian_links.find(barn_filter(reader, {"student_profile_id": {"$in": sids}}),
                                          {"_id": 0, "guardian_user_id": 1, "student_profile_id": 1}).to_list(None)
     for link in links:
         if link.get("guardian_user_id"):

@@ -72,7 +72,7 @@ export default function ExpenseCorrectionSheet({ record, fields, onSubmit, onClo
     }
   };
 
-  const inputCls = "w-full bg-equine-soft border border-equine-field rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[14px] transition-colors";
+  const inputCls = "w-full bg-equine-soft border border-equine-field rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] transition-colors";
   return (
     <div className="fixed inset-0 z-[60] flex justify-end" data-testid="expense-correct-sheet"
       onKeyDown={(e) => { if (e.key === "Escape" && !saving) onClose(); }}>
@@ -90,7 +90,7 @@ export default function ExpenseCorrectionSheet({ record, fields, onSubmit, onClo
           </button>
         </div>
         <form onSubmit={submit} className="px-6 py-6 space-y-4">
-          <p className="text-[12.5px] text-equine-inkMuted">
+          <p className="text-sm text-equine-inkMuted">
             The first-recorded values and every correction are kept. Saving a correction marks this expense not reviewed until someone reviews it again.
           </p>
           <fieldset disabled={saving} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -117,15 +117,15 @@ export default function ExpenseCorrectionSheet({ record, fields, onSubmit, onClo
               <div className="label-eyebrow mb-1.5">Why are you correcting this?</div>
               <textarea rows={3} value={reason} maxLength={MAX_REASON} onChange={(e) => { setReason(e.target.value); setError(null); }}
                 data-testid="expense-correct-reason" aria-describedby="expense-correct-reason-count" className={`${inputCls} resize-y`} />
-              <div id="expense-correct-reason-count" className="text-[12px] text-equine-inkMuted mt-1">{reason.length}/{MAX_REASON} · required</div>
+              <div id="expense-correct-reason-count" className="text-sm text-equine-inkMuted mt-1">{reason.length}/{MAX_REASON} · required</div>
             </label>
           </fieldset>
           {error && (
             <div role="alert" data-testid="expense-correct-error"
-              className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-clay/10 border border-equine-clay/30 text-equine-ink text-[12.5px] leading-relaxed">
+              className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-clay/10 border border-equine-clay/30 text-equine-ink text-sm leading-relaxed">
               <AlertCircle strokeWidth={1.6} className="w-4 h-4 mt-px shrink-0 text-equine-clay" />
               <span className="flex-1">{error.message}</span>
-              {error.stale && <button type="button" onClick={onReload} className="btn-secondary text-[12px] py-1 px-3" data-testid="expense-correct-reload">Reload</button>}
+              {error.stale && <button type="button" onClick={onReload} className="btn-secondary text-sm py-1 px-3" data-testid="expense-correct-reload">Reload</button>}
             </div>
           )}
           <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">

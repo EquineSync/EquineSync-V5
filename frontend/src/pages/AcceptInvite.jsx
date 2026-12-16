@@ -95,9 +95,9 @@ export default function AcceptInvite() {
             <div className="equine-card p-8 text-center" data-testid="invite-error">
               <AlertTriangle className="mx-auto text-equine-clay mb-3" />
               <h2 className="font-display text-2xl text-equine-ivory mb-2">Invitation unavailable</h2>
-              <p className="text-equine-inkMuted text-[14px]">{error}</p>
+              <p className="text-equine-inkMuted text-[15px]">{error}</p>
               {askAgain && (
-                <p className="mt-3 text-equine-inkMuted text-[14px]" data-testid="invite-ask-again">
+                <p className="mt-3 text-equine-inkMuted text-[15px]" data-testid="invite-ask-again">
                   If you've already joined, sign in. If not, ask the person who invited you to send a new invitation.
                 </p>
               )}
@@ -118,7 +118,7 @@ export default function AcceptInvite() {
               <form onSubmit={submit} className="mt-8 space-y-5" data-testid="accept-form">
                 <div>
                   <label className="label-eyebrow block mb-2">Email</label>
-                  <div className="text-[14px] text-equine-silver bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3">{invite.email}</div>
+                  <div className="text-[15px] text-equine-silver bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3">{invite.email}</div>
                 </div>
                 <div>
                   <label className="label-eyebrow block mb-2">Full name</label>
@@ -130,7 +130,7 @@ export default function AcceptInvite() {
                     <label className="label-eyebrow block mb-2">Date of birth</label>
                     <input type="date" value={birthdate} onChange={(e) => setBirthdate(e.target.value)} required data-testid="accept-birthdate"
                       className="input-field" />
-                    <div className="mt-1 text-[14px] text-equine-inkMuted" data-testid="accept-birthdate-hint">
+                    <div className="mt-1 text-[15px] text-equine-inkMuted" data-testid="accept-birthdate-hint">
                       {invite?.birthdate_required ? "Every account gives a date of birth. Anyone under 18 joins through a parent or guardian." : "Riders under 18 join through a parent or guardian."}
                     </div>
                   </div>
@@ -148,7 +148,7 @@ export default function AcceptInvite() {
                 <button disabled={submitting} data-testid="accept-submit" className={`${BUTTON_PRIMARY} w-full min-h-[48px] text-[15px] disabled:opacity-60`}>
                   <ShieldCheck className="w-4 h-4" /> {submitting ? "Setting up…" : "Accept & enter the barn"}
                 </button>
-                <div className="text-[14px] text-equine-inkMuted text-center">This invitation expires on {fmtDate(invite.expires_at)}.</div>
+                <div className="text-[15px] text-equine-inkMuted text-center">This invitation expires on {fmtDate(invite.expires_at)}.</div>
               </form>
             </>
           )}

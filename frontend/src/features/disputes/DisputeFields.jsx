@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { LINK_TYPES, MAX_LINKS, linkLabel } from "./disputeWords";
 import useFocusMoves from "./useFocusMoves";
 
-export const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-white px-3 py-2 text-[13px] text-equine-ink";
+export const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-white px-3 py-2 text-sm text-equine-ink";
 
 export const AMOUNT = /^\d+(?:\.\d{1,2})?$/;
 
@@ -22,7 +22,7 @@ export function Block({ title, children, testid }) {
 export function Links({ links }) {
   if (!Array.isArray(links) || !links.length) return null;
   return (
-    <ul className="text-[12.5px] text-equine-inkMuted space-y-0.5">
+    <ul className="text-sm text-equine-inkMuted space-y-0.5">
       {links.map((link) => (
         <li key={`${link.type}:${link.id}`} className="break-words">
           {linkLabel(link.type)}: {link.id} {link.verified ? "(verified)" : "(stated by a party, not verified)"}
@@ -34,7 +34,7 @@ export function Links({ links }) {
 
 // Opens the form named `opens`. data-opens: Cancel puts focus back on it (DisputeCaseView).
 export const Opener = ({ label, opens, setForm, busy, testid }) => (
-  <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => setForm(opens)} data-opens={opens} data-testid={testid}>{label}</button>
+  <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => setForm(opens)} data-opens={opens} data-testid={testid}>{label}</button>
 );
 
 // Links a party asserts ({type, id}); the server keeps them as not verified.
@@ -55,12 +55,12 @@ export function LinksEditor({ value, onChange, disabled, testid }) {
           </select>
           <input className={FIELD} value={row.id} maxLength={120} disabled={disabled} aria-label="Record reference"
             onChange={(event) => set(index, { id: event.target.value })} data-testid={`${testid}-id-${index}`} />
-          <button type="button" className="text-[12px] underline text-equine-inkMuted" disabled={disabled}
+          <button type="button" className="text-sm underline text-equine-inkMuted" disabled={disabled}
             onClick={() => onChange(value.filter((_, i) => i !== index))}>Remove</button>
         </div>
       ))}
       {value.length < MAX_LINKS && (
-        <button type="button" className="text-[12px] underline text-equine-inkMuted justify-self-start" disabled={disabled}
+        <button type="button" className="text-sm underline text-equine-inkMuted justify-self-start" disabled={disabled}
           onClick={() => onChange([...value, { type: LINK_TYPES[0][0], id: "" }])} data-testid={`${testid}-add`}>
           Link a record
         </button>
@@ -80,14 +80,14 @@ export function TextStep({ label, hint, maxLength, button, busy, held = false, o
   return (
     <form className="grid gap-2 mt-2" data-testid={testid}
       onSubmit={(event) => { event.preventDefault(); if (ready) onSubmit(text.trim()); }}>
-      <label className="text-[12.5px] text-equine-inkMuted">{label}
+      <label className="text-sm text-equine-inkMuted">{label}
         <textarea className={FIELD} rows={3} maxLength={maxLength} value={text} disabled={busy}
           onChange={(event) => setText(event.target.value)} data-testid={`${testid}-text`} />
       </label>
-      {hint && <p className="text-[12.5px] text-equine-inkMuted">{hint}</p>}
+      {hint && <p className="text-sm text-equine-inkMuted">{hint}</p>}
       <div className="flex gap-3 items-center">
-        <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : button}</button>
-        <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
+        <button type="submit" className="btn-primary text-sm" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : button}</button>
+        <button type="button" className="text-sm underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </form>
   );
@@ -109,18 +109,18 @@ export function ConfirmStep({ label, question, confirm, busy, held = false, onCo
   };
   if (!asking) {
     return (
-      <button ref={root} type="button" className={primary ? "btn-primary text-[12px]" : "btn-secondary text-[12px]"} disabled={busy || held}
+      <button ref={root} type="button" className={primary ? "btn-primary text-sm" : "btn-secondary text-sm"} disabled={busy || held}
         onClick={() => ask(version)} data-testid={testid}>{label}</button>
     );
   }
   return (
     <span className="inline-flex flex-wrap items-center gap-2" data-testid={`${testid}-ask`}>
-      <span ref={root} tabIndex={-1} className="text-[12.5px] text-equine-ink">{question}</span>
-      <button type="button" className="btn-primary text-[12px]" disabled={busy || held}
+      <span ref={root} tabIndex={-1} className="text-sm text-equine-ink">{question}</span>
+      <button type="button" className="btn-primary text-sm" disabled={busy || held}
         onClick={async () => { await onConfirm(); setAskedAt(null); }} data-testid={`${testid}-confirm`}>
         {busy ? "Sending..." : confirm}
       </button>
-      <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={() => ask(null)}>Not now</button>
+      <button type="button" className="text-sm underline text-equine-inkMuted" disabled={busy} onClick={() => ask(null)}>Not now</button>
     </span>
   );
 }

@@ -104,33 +104,33 @@ export function OwnerTackCard({ className = "mt-4" }) {
   return (
     <Card hover={false} className={className} data-testid="owner-tack">
       <div className="label-eyebrow-muted mb-1">{whoseName ? `${whoseName}'s tack` : "My tack"}</div>
-      <div className="text-[12.5px] text-equine-inkMuted mb-3">
+      <div className="text-sm text-equine-inkMuted mb-3">
         {readOnly ? "Your guardian keeps this list for you." : "Your own tack goes with you. The barn where you keep an item sees its name and condition, never your notes."}
       </div>
       <WhoseList caps={caps} whose={whose} setWhose={switchTo} mine="My tack" label="Whose tack" />
-      {items === undefined && <div className="text-[13px] text-equine-inkMuted mb-2" role="status">Loading your tack…</div>}
-      {items === null && <div className="text-[13px] text-equine-clay mb-2" role="alert">Your tack list could not be loaded.</div>}
-      {items && items.length === 0 && <div className="text-[13px] text-equine-inkMuted mb-2">No tack recorded yet.</div>}
+      {items === undefined && <div className="text-sm text-equine-inkMuted mb-2" role="status">Loading your tack…</div>}
+      {items === null && <div className="text-sm text-equine-clay mb-2" role="alert">Your tack list could not be loaded.</div>}
+      {items && items.length === 0 && <div className="text-sm text-equine-inkMuted mb-2">No tack recorded yet.</div>}
       {items && items.length > 0 && (
         <ul className="space-y-2 mb-4">
           {items.map((it) => (
-            <li key={it.id} className="flex items-center gap-2 flex-wrap text-[13px]" data-testid={`owner-tack-${it.id}`}>
+            <li key={it.id} className="flex items-center gap-2 flex-wrap text-sm" data-testid={`owner-tack-${it.id}`}>
               <span className="text-equine-ink font-medium">{it.name}</span>
               <span className="text-equine-inkMuted capitalize">{label(it.category)}</span>
               <StatusPill tone="neutral">{it.kept_at_barn_id ? (it.kept_at_barn_id === barnId ? "Kept at this barn" : "Kept at another barn") : "Kept with me"}</StatusPill>
               {readOnly ? <span className="text-equine-inkMuted">{it.condition ? label(it.condition) : "condition not recorded"}</span> : <>
-              <select className="input text-[12px]" value={it.condition || ""} disabled={busy} aria-label={`Condition of ${it.name}`}
+              <select className="input text-sm" value={it.condition || ""} disabled={busy} aria-label={`Condition of ${it.name}`}
                 onChange={(e) => change(it, { condition: e.target.value || null })}>
                 <option value="">Condition not recorded</option>
                 {(caps.conditions || []).map((c) => <option key={c} value={c}>{label(c)}</option>)}
               </select>
               {barnId && it.kept_at_barn_id !== barnId && (
-                <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => change(it, { kept_at_barn_id: barnId })}>Keep at this barn</button>
+                <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => change(it, { kept_at_barn_id: barnId })}>Keep at this barn</button>
               )}
               {it.kept_at_barn_id && (
-                <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => change(it, { kept_at_barn_id: null })}>Keep with me</button>
+                <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => change(it, { kept_at_barn_id: null })}>Keep with me</button>
               )}
-              <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => archive(it)}>Remove</button>
+              <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => archive(it)}>Remove</button>
               </>}
             </li>
           ))}
@@ -144,7 +144,7 @@ export function OwnerTackCard({ className = "mt-4" }) {
         </select>
         <input className="input sm:col-span-2" value={form.notes} maxLength={1000} placeholder="Notes for you (fit, size, care)" aria-label="Tack notes"
           onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} />
-        <label className="flex items-center gap-2 text-[13px]">
+        <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={form.keptHere && Boolean(barnId)} disabled={!barnId}
             onChange={(e) => setForm((f) => ({ ...f, keptHere: e.target.checked }))} /> Kept at this barn
         </label>
@@ -174,14 +174,14 @@ export function ClientTackKeptHere({ className = "mt-4" }) {
   return (
     <Card hover={false} className={className} data-testid="client-tack-kept-here">
       <div className="label-eyebrow-muted mb-1">Client tack kept here</div>
-      <div className="text-[12.5px] text-equine-inkMuted mb-3">Owned by your clients and recorded by them. It leaves this list if they leave the barn.</div>
-      {rows === undefined && <div className="text-[13px] text-equine-inkMuted" role="status">Loading client tack…</div>}
-      {rows === null && <div className="text-[13px] text-equine-clay" role="alert">Client tack could not be loaded.</div>}
-      {rows && rows.length === 0 && <div className="text-[13px] text-equine-inkMuted">No client tack recorded here.</div>}
+      <div className="text-sm text-equine-inkMuted mb-3">Owned by your clients and recorded by them. It leaves this list if they leave the barn.</div>
+      {rows === undefined && <div className="text-sm text-equine-inkMuted" role="status">Loading client tack…</div>}
+      {rows === null && <div className="text-sm text-equine-clay" role="alert">Client tack could not be loaded.</div>}
+      {rows && rows.length === 0 && <div className="text-sm text-equine-inkMuted">No client tack recorded here.</div>}
       {rows && rows.length > 0 && (
         <ul className="space-y-1">
           {rows.map((r) => (
-            <li key={r.id} className="text-[13px]">
+            <li key={r.id} className="text-sm">
               <span className="text-equine-ink font-medium">{r.name}</span>
               <span className="text-equine-inkMuted"> · {label(r.category)} · {r.condition ? label(r.condition) : "condition not recorded"} · {r.owner_name}</span>
             </li>

@@ -25,7 +25,7 @@ export function RecoveryStatus({ recovery, className = "", busy = false }) {
     completed: "Submitted work recorded", inactive: "",
   };
   if (recovery.status === "inactive") return null;
-  return <div className={`text-[12px] leading-relaxed ${className}`} role="status" data-testid="private-recovery-status">
+  return <div className={`text-sm leading-relaxed ${className}`} role="status" data-testid="private-recovery-status">
     <span>{labels[recovery.status] || "Private recovery needs attention"}</span>
     {recovery.restored && <span> · Saved input restored</span>}
     {recovery.error && <div className="text-equine-clay">{recovery.error}</div>}

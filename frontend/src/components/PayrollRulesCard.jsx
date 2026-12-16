@@ -81,7 +81,7 @@ export default function PayrollRulesCard() {
       <div className="flex flex-wrap gap-2 items-end mb-3">
         {/* The date first: choosing it shows the rules in force then, which the fields that follow change. */}
         {caps.can_set && <>
-          <label className="text-[12px] text-equine-inkMuted">From (start of a workweek)
+          <label className="text-sm text-equine-inkMuted">From (start of a workweek)
             <input type="date" className="input block" required value={form.effective_from} onChange={(e) => {
               // Show the rules in force on that date (a change already scheduled before it, or today's).
               const day = e.target.value;
@@ -94,21 +94,21 @@ export default function PayrollRulesCard() {
             }} />
           </label>
         </>}
-        <label className="text-[12px] text-equine-inkMuted">Breaks
+        <label className="text-sm text-equine-inkMuted">Breaks
           <select className="input block" disabled={!caps.can_set || !form.effective_from} value={form.breaks} onChange={edit("breaks")}>
             <option value="unpaid">Unpaid (subtracted)</option><option value="paid">Paid (not subtracted)</option>
           </select>
         </label>
-        <label className="text-[12px] text-equine-inkMuted">Rounding
+        <label className="text-sm text-equine-inkMuted">Rounding
           <select className="input block" disabled={!caps.can_set || !form.effective_from} value={form.rounding_minutes} onChange={edit("rounding_minutes")}>
             <option value={0}>None</option><option value={5}>Nearest 5 minutes</option><option value={15}>Nearest 15 minutes</option>
           </select>
         </label>
-        <label className="text-[12px] text-equine-inkMuted">Overtime after (hours a week)
+        <label className="text-sm text-equine-inkMuted">Overtime after (hours a week)
           <input type="number" min={1} max={168} className="input block w-28" disabled={!caps.can_set || !form.effective_from} placeholder="None"
             value={form.overtime_weekly_hours} onChange={edit("overtime_weekly_hours")} />
         </label>
-        <label className="text-[12px] text-equine-inkMuted">Week starts
+        <label className="text-sm text-equine-inkMuted">Week starts
           <select className="input block" disabled={!caps.can_set || !form.effective_from} value={form.workweek_starts} onChange={edit("workweek_starts")}>
             {DAYS.map((d) => <option key={d} value={d}>{d[0].toUpperCase() + d.slice(1)}</option>)}
           </select>
@@ -117,27 +117,27 @@ export default function PayrollRulesCard() {
           <button type="button" className="btn-secondary" disabled={busy} onClick={save}>Save pay rules</button>
         </>}
       </div>
-      <div className="text-[12px] text-equine-inkMuted mb-3" data-testid="payroll-rules-effective">
+      <div className="text-sm text-equine-inkMuted mb-3" data-testid="payroll-rules-effective">
         In force since {rules.effective_from === "0001-01-01" ? "the start" : rules.effective_from}. A change applies from its date forward; past weeks keep the rules they had.
         {(rules.scheduled || []).map((r) => ` From ${r.effective_from}: breaks ${r.breaks}, rounding ${r.rounding_minutes || "none"}, overtime after ${r.overtime_weekly_hours ?? "none"}.`).join("")}
       </div>
       <form onSubmit={compute} className="flex flex-wrap gap-2 items-end mb-3" data-testid="payroll-summary-form">
-        <label className="text-[12px] text-equine-inkMuted">From
+        <label className="text-sm text-equine-inkMuted">From
           <input type="date" className="input block" required value={period.start_date} onChange={(e) => setPeriod({ ...period, start_date: e.target.value })} />
         </label>
-        <label className="text-[12px] text-equine-inkMuted">To
+        <label className="text-sm text-equine-inkMuted">To
           <input type="date" className="input block" required value={period.end_date} onChange={(e) => setPeriod({ ...period, end_date: e.target.value })} />
         </label>
         <button type="submit" className="btn-primary">Compute hours</button>
       </form>
       {summary && (
         <div data-testid="payroll-summary">
-          <div className="text-[13px] text-equine-ink font-medium mb-1" data-testid="payroll-estimate-label">{summary.estimate_label}</div>
-          <div className="text-[12px] text-equine-inkMuted mb-2">
+          <div className="text-sm text-equine-ink font-medium mb-1" data-testid="payroll-estimate-label">{summary.estimate_label}</div>
+          <div className="text-sm text-equine-inkMuted mb-2">
             Whole workweeks {summary.weeks_cover.start_date} to {summary.weeks_cover.end_date} ({summary.timezone}).
           </div>
-          {summary.weeks.length === 0 ? <div className="text-[13px] text-equine-inkMuted">No time entries in these weeks.</div> : (
-            <table className="w-full text-[13px]">
+          {summary.weeks.length === 0 ? <div className="text-sm text-equine-inkMuted">No time entries in these weeks.</div> : (
+            <table className="w-full text-sm">
               <thead><tr className="text-left text-equine-inkMuted">
                 <th>Person</th><th>Week of</th><th>Regular (estimate)</th><th>Overtime (estimate)</th><th>Recorded minutes</th><th>Not counted</th>
               </tr></thead>
@@ -154,15 +154,15 @@ export default function PayrollRulesCard() {
             </table>
           )}
           {summary.entries_unreadable_clock_in > 0 && (
-            <div className="text-[12px] text-equine-clay mt-2">{summary.entries_unreadable_clock_in} time entries, from any date, have a clock-in that cannot be read, so their week is unknown and they are not counted. Review them in the list below.</div>
+            <div className="text-sm text-equine-clay mt-2">{summary.entries_unreadable_clock_in} time entries, from any date, have a clock-in that cannot be read, so their week is unknown and they are not counted. Review them in the list below.</div>
           )}
           {summary.entries_unattributed > 0 && (
-            <div className="text-[12px] text-equine-clay mt-2">{summary.entries_unattributed} entries name no staff member and are not counted.</div>
+            <div className="text-sm text-equine-clay mt-2">{summary.entries_unattributed} entries name no staff member and are not counted.</div>
           )}
-          <div className="text-[12px] text-equine-inkMuted mt-2">{summary.basis_note}</div>
+          <div className="text-sm text-equine-inkMuted mt-2">{summary.basis_note}</div>
         </div>
       )}
-      <div className="text-[12px] text-equine-inkMuted mt-2">{Object.values(caps.unavailable || {}).join(" ")}</div>
+      <div className="text-sm text-equine-inkMuted mt-2">{Object.values(caps.unavailable || {}).join(" ")}</div>
     </Card>
   );
 }

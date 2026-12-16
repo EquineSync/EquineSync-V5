@@ -28,6 +28,7 @@ import {
 import { api, parseDate } from "../../lib/api";
 import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import { requestRecoveryLeave } from "../../lib/recoveryLifecycle";
+import AuditOutcomePill from "./AuditOutcomePill";
 import UserStatusBadge from "./UserStatusBadge";
 
 const REASON_CATEGORIES = [
@@ -533,7 +534,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
                     {data.recent_activity.map((a, i) => (
                       <li key={a.id || `${a.action}-${i}`} className="text-[12px] text-equinesync-graphite/75">
                         <span className="text-equinesync-graphite font-medium">{a.action}</span>{" "}
-                        · {formatTs(a.ts)}
+                        · {formatTs(a.ts)} <AuditOutcomePill outcome={a.outcome} />
                       </li>
                     ))}
                   </ul>

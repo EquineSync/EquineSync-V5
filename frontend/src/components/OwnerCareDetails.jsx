@@ -28,7 +28,7 @@ const ROLE_LABELS = { admin: "Barn admin", barn_owner: "Barn owner", barn_manage
 // Founder 14d: where nothing reliable was recorded, say so in these words rather than guess from today's staff. The
 // server sends attribution null for such a row (and no attribution at all with the switch off: then nothing is said).
 function RecordedBy({ by }) {
-  const cls = "text-[12.5px] text-equine-inkMuted mt-1";
+  const cls = "text-sm text-equine-inkMuted mt-1";
   if (!by || typeof by !== "object") return <p className={cls} data-testid="owner-care-recorded-by-unknown">Author not recorded</p>;
   const parts = [by.name || "Individual recorder unknown", ROLE_LABELS[by.role], by.org, by.recorded_at && fmtDate(by.recorded_at)].filter(Boolean);
   return <p className={cls} data-testid="owner-care-recorded-by">Recorded by: {parts.join(" · ")}</p>;

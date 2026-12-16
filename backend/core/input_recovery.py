@@ -263,6 +263,15 @@ def configuration():
         fail(503, "recovery_unavailable", "Protected recovery is not configured. Keep this screen open to retain unsaved input.")
 
 
+def configured():
+    """Whether configuration() succeeds, as one boolean for GET /api/health/ready: no key ID, policy ID or value."""
+    try:
+        configuration()
+    except HTTPException:
+        return False
+    return True
+
+
 def binding_for(row):
     return {key: row.get(key) for key in (
         "user_id", "barn_id", "adapter", "subject_id", "record_id", "source_version", "draft_id", "schema_version",

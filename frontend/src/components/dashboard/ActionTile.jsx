@@ -32,7 +32,7 @@ const ActionTile = ({ icon: Icon, label, value, caption, tone, to, testid }) => 
       </div>
       <div className="label-eyebrow mb-2">{label}</div>
       <div className={`font-display text-[44px] leading-none ${a.val}`}>{value}</div>
-      <div className="text-[12px] text-equine-inkMuted mt-2 tracking-wide">{caption}</div>
+      <div className="text-sm text-equine-inkMuted mt-2 tracking-wide">{caption}</div>
     </Link>
   );
 };

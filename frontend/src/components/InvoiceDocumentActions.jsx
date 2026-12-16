@@ -69,7 +69,7 @@ function DocumentActions({ invoiceId, invoiceNumber }) {
         {busy === "download" ? "Downloading…" : "Download invoice PDF"}
       </button>
     </div>
-    <p className="text-xs text-equine-inkMuted mt-2">The PDF identifies drafts and preserves the original issued copy when available. Use your PDF viewer to print. Check Billing for current balances and corrections.</p>
+    <p className="text-sm text-equine-inkMuted mt-2">The PDF identifies drafts and preserves the original issued copy when available. Use your PDF viewer to print. Check Billing for current balances and corrections.</p>
     {error && <p role="alert" className="text-sm mt-2">{error}</p>}
   </section>;
 }

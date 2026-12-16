@@ -151,23 +151,23 @@ export default function AgreementTextCard({ template, refreshKey = 0 }) {
 
   return (
     <div className="mt-2 border-t border-equine-hairline pt-2" data-testid={`agreement-text-${template.id}`}>
-      <button type="button" className="text-[12.5px] underline text-equine-ink" onClick={() => setOpen(!open)} aria-expanded={open}
+      <button type="button" className="text-sm underline text-equine-ink" onClick={() => setOpen(!open)} aria-expanded={open}
         data-testid="agreement-text-toggle">
         Agreement text · {versions.length ? `version ${history.latest_version}` : "none stored"}
       </button>
       {draftDropped && (
-        <div role="status" className="text-[12.5px] text-equine-ink" data-testid="agreement-text-draft-dropped">
+        <div role="status" className="text-sm text-equine-ink" data-testid="agreement-text-draft-dropped">
           This card was hidden while you were writing, so your unsaved draft was not kept.
         </div>
       )}
       {missed && (
-        <div role="status" className="text-[12.5px] text-equine-ink" data-testid="agreement-text-missed">
+        <div role="status" className="text-sm text-equine-ink" data-testid="agreement-text-missed">
           These versions may be out of date: a newer one may have been stored while you were writing. Save or clear your
           draft to see the latest.
         </div>
       )}
       {open && (
-        <div className="mt-2 space-y-2 text-[12.5px]">
+        <div className="mt-2 space-y-2 text-sm">
           {failing.length > 0 && (
             <div className="text-equine-clay" data-testid="agreement-text-failing">
               A stored version fails its check and is not used. Adding a version supersedes it.

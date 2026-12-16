@@ -54,6 +54,9 @@ logger = logging.getLogger(__name__)
 
 BARN_ADMIN_ROLES = {"admin", "barn_owner"}
 
+# What a deleted account is called. It is nobody's name (core/ai_minor_names leaves it out).
+DELETED_NAME = "Deleted User"
+
 REASON_MINOR_REQUIRES_GUARDIAN = "minor_requires_guardian_action"
 REASON_SOLE_GUARDIAN = "sole_active_guardian"
 REASON_SOLE_BARN_ADMIN = "sole_barn_admin"
@@ -925,6 +928,7 @@ PROVIDER_BROUGHT_IN_STEP = "provider_brought_in"
 # Board #1708: a provider's licence checks are closed, not removed (core/provider_credentials.close_for_deleted_account)
 # so this step is not one of the lists below; close_credentials_of_deleted_accounts finishes it.
 PROVIDER_CREDENTIALS_STEP = "provider_credentials"
+ROLE_PROFILES_STEP = "role_profiles"
 _PERSONAL_LIST_STEPS = {OWNER_TACK_STEP: "owner_tack_items", RECURRING_ORDERS_STEP: "recurring_orders",
                         REPORT_SETTINGS_STEP: "report_settings",
                         PROVIDER_BROUGHT_IN_STEP: "provider_brought_in_records"}   # core.provider_brought_in.RECORDS
@@ -951,8 +955,9 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
     report settings (FF-37-R002), how owners and barns brought a provider in (founder 21m, by provider_user_id, and a
     share's mark on the user row), all
     personal data with no ledger role, and the Gmail connection
-    (revoke_gmail_of_deleted_accounts), their interests in a barn's openings (clear_interests_of_deleted_accounts) and
-    the requests they made to a provider or a barn (clear_requests_of_deleted_accounts).
+    (revoke_gmail_of_deleted_accounts), their interests in a barn's openings (clear_interests_of_deleted_accounts),
+    the requests they made to a provider or a barn (clear_requests_of_deleted_accounts) and the name and address on
+    their role's profile (clear_profiles_of_deleted_accounts).
     Selected: any deleted account that still owns tack items, recurring orders or
     report settings, whether or not its deletion recorded the step,
     so rows written by a request racing the deletion go too. A success clears the step from
@@ -1020,6 +1025,11 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
     if requests["held"]:
         counts["requests_held"] = requests["held"]
     counts["failed"] += requests["failed"]
+    profiles = await clear_profiles_of_deleted_accounts(db, deleted, apply=apply)
+    counts["profiles_open"], counts["profiles_cleared"] = profiles["open"], profiles["cleared"]
+    if profiles["held"]:
+        counts["profiles_held"] = profiles["held"]
+    counts["failed"] += profiles["failed"]
     return counts
 
 
@@ -1088,6 +1098,63 @@ async def clear_requests_of_deleted_accounts(db, deleted: List[str], *, apply: b
     return counts
 
 
+# The profile a person fills in for their role (core/recovery_profiles.SPECS) starts with a copy of the name and address
+# on their account: collection -> (the field naming the person, the copies). Deletion sets the copies to null, never to
+# a placeholder, and changes nothing else there. A rider's profile (rider_profiles) is left out on purpose: its name can
+# be the only record of a young rider's name that keeps it out of what is sent to the AI provider (core/ai_minor_names).
+_PROFILE_COPIES = {
+    **{name: ("user_id", ("full_name", "email")) for name in (
+        "owner_intake_profiles", "barn_owner_intake_profiles", "manager_intake_profiles", "trainer_intake_profiles",
+        "staff_intake_profiles")},
+    "guardian_minor_rider_profiles": ("guardian_user_id", ("guardian_full_name", "guardian_email")),
+}
+
+
+def _profiles_with_copies(name: str, people: Any) -> Dict[str, Any]:
+    """The rows of one of those collections that still hold a copy, for a person's id or an ``$in`` of them."""
+    person, copies = _PROFILE_COPIES[name]
+    return {person: people, "$or": [{field: {"$ne": None}} for field in copies]}
+
+
+async def _clear_profile_copies(db, uid: str) -> int:
+    cleared = 0
+    for name, (_person, copies) in _PROFILE_COPIES.items():
+        done = await db[name].update_many(_profiles_with_copies(name, uid), {"$set": dict.fromkeys(copies)})
+        cleared += int(getattr(done, "modified_count", 0) or 0)
+    return cleared
+
+
+async def clear_profiles_of_deleted_accounts(db, deleted: List[str], *, apply: bool = True) -> Dict[str, int]:
+    """Clear the copies of a deleted person's name and address from their role's profile: accounts deleted before the
+    deletion itself did this, a deletion whose step failed, and a profile first saved while the account was being
+    deleted. An account a legal hold covers for these rows waits. Counts as clear_interests_of_deleted_accounts; a dry
+    run changes nothing."""
+    counts = {"open": 0, "cleared": 0, "held": 0, "failed": 0}
+    due = set()
+    for start in range(0, len(deleted), 500):
+        for name, (person, _copies) in _PROFILE_COPIES.items():
+            rows = _profiles_with_copies(name, {"$in": deleted[start:start + 500]})
+            counts["open"] += await db[name].count_documents(rows)
+            due.update(await db[name].distinct(person, rows))
+    async for user in db.users.find({"account_status": "deleted", "deletion_cleanup_incomplete": ROLE_PROFILES_STEP},
+                                    {"_id": 0, "id": 1}):
+        due.add(user["id"])
+    if not due:
+        return counts
+    held = await held_account_ids(db, due, collections=_PROFILE_COPIES)
+    counts["held"] = len(held)
+    if not apply:
+        return counts
+    for uid in sorted(due - held):
+        try:
+            counts["cleared"] += await _clear_profile_copies(db, uid)
+            await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": ROLE_PROFILES_STEP}})
+        except Exception:
+            logger.exception("account deletion: %s for %s not finished", ROLE_PROFILES_STEP, uid)
+            counts["failed"] += 1
+    return counts
+
+
 async def close_credentials_of_deleted_accounts(db, deleted: List[str], *, apply: bool = True) -> Dict[str, int]:
     """Finish the closing of a deleted provider's licence checks (board #1708) where the deletion could not: its step
     failed, or a row was written by a request racing the deletion. Selected: any deleted account that still has a
@@ -1148,6 +1215,8 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "One still waiting is withdrawn. On a visit request you sent for a barn you manage, only your name goes: the "
         "note and the request stay with the barn.",
         "Your name, email address and message on any request you made to join a barn. One still waiting is withdrawn.",
+        "Your full name and email address on the profile you filled in for your role, if that role is horse owner, "
+        "barn owner, manager, trainer, staff or parent.",
         "Your rider health records, your tack list, your recurring orders and the report settings you saved.",
         "Your Gmail connection, if you connected one.",
         "If you are a provider, the record of how owners and barns brought you in.",
@@ -1166,6 +1235,9 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "owned.",
         "Your account record without the details removed above: your date of birth, location and sign-up profile "
         "stay on it.",
+        "The rest of the profile you filled in for your role, such as a preferred name, goals, notes, an emergency "
+        "contact or a child's details. A rider's profile stays as it is, with the rider's name and email address on "
+        "it.",
         "A barn's client and rider records about you, which belong to the barn.",
         "Bills, payments and your plan's history: they are financial records.",
         "Messages you sent and reports you filed, and notices already delivered to other people: they stay with the "
@@ -1256,6 +1328,8 @@ def deletion_rows() -> Dict[str, tuple]:
         service_openings.INTERESTS: ("user_id",),   # and by address: deletion_targets
         # The requests they made to a provider or a barn lose their name and words, and a waiting one is withdrawn.
         **{name: module.PERSON_FIELDS for name, module in _request_modules()},
+        # The profile for their role loses its copy of their name and address.
+        **{name: (person,) for name, (person, _copies) in _PROFILE_COPIES.items()},
     }
 
 
@@ -1456,7 +1530,7 @@ async def anonymize_and_deactivate_user(
         {
             "$set": {
                 "email": tombstone_email,
-                "full_name": "Deleted User",
+                "full_name": DELETED_NAME,
                 "phone": None,
                 "photo_url": None,
                 "password_hash": unusable_hash,
@@ -1571,6 +1645,11 @@ async def anonymize_and_deactivate_user(
         # personal data with no ledger role, in every barn, so it goes with them (whether or not the switch is on).
         await db.report_settings.delete_many({"owner_user_id": uid})
     await _step(REPORT_SETTINGS_STEP, _report_settings)  # finish_removals_of_deleted_accounts finishes it
+
+    async def _role_profiles():
+        # The copy of the name and address on the profile they filled in for their role, whatever role they have now.
+        await _clear_profile_copies(db, uid)
+    await _step(ROLE_PROFILES_STEP, _role_profiles)  # clear_profiles_of_deleted_accounts finishes it
 
     async def _provider_brought_in():
         # Founder 21m: the record of how owners and barns brought a provider in (core/provider_brought_in) is the

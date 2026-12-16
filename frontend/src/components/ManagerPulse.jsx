@@ -60,7 +60,7 @@ const WORK = {
 function Item({ item, timezone }) {
   const ack = item.acknowledged;
   return (
-    <li className="py-2 border-t border-equine-silver/15 text-[13px] text-equine-ink" data-testid={`manager-pulse-item-${item.id}`}>
+    <li className="py-2 border-t border-equine-silver/15 text-sm text-equine-ink" data-testid={`manager-pulse-item-${item.id}`}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <span className="font-medium">
           {item.title}
@@ -94,28 +94,28 @@ function Source({ source, timezone }) {
   return (
     <section className="mt-4" data-testid={`manager-pulse-source-${source.key}`}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h3 className="text-[14px] font-semibold text-equine-ink">{source.label}</h3>
-        <span className="text-[12px] text-equine-inkMuted">As of <time dateTime={source.as_of}>{when(source.as_of, timezone)}</time></span>
+        <h3 className="text-[15px] font-semibold text-equine-ink">{source.label}</h3>
+        <span className="text-sm text-equine-inkMuted">As of <time dateTime={source.as_of}>{when(source.as_of, timezone)}</time></span>
       </div>
       {source.link && (
-        <Link to={source.link} className="text-[12px] underline text-equine-ink min-h-[44px] inline-flex items-center">Open {source.label}</Link>
+        <Link to={source.link} className="text-sm underline text-equine-ink min-h-[44px] inline-flex items-center">Open {source.label}</Link>
       )}
       {help ? (
-        <p className="text-[13px] text-equine-ink">
+        <p className="text-sm text-equine-ink">
           {source.state !== "on" ? "Need help is off. Nothing here turns it on."
             : source.reaches_nobody ? "Need help is on, but it reaches nobody: none of its recipients can take a request now."
             : "Need help is on."}
         </p>
       ) : source.items.length === 0 ? (
         // With some left out, the line below says what isn't shown; "Nothing open." would contradict it.
-        notInBarn(source) ? null : <p className="text-[13px] text-equine-inkMuted">Nothing open.</p>
+        notInBarn(source) ? null : <p className="text-sm text-equine-inkMuted">Nothing open.</p>
       ) : (
         <ul>{source.items.map((item) => <Item key={item.id} item={item} timezone={timezone} />)}</ul>
       )}
       {/* Said plainly: Today's missed-care list holds unacknowledged misses only, and alerts and requests have no one
           page, so nowhere shows every item past the first 200. */}
-      {source.more && <p className="text-[12px] text-equine-inkMuted">More than are shown here.</p>}
-      {notInBarn(source) && <p className="text-[12px] text-equine-inkMuted">{notInBarn(source)}</p>}
+      {source.more && <p className="text-sm text-equine-inkMuted">More than are shown here.</p>}
+      {notInBarn(source) && <p className="text-sm text-equine-inkMuted">{notInBarn(source)}</p>}
     </section>
   );
 }
@@ -183,10 +183,10 @@ export default function ManagerPulse({ className = "", timezone, careVersion = 0
   return (
     <div className={`rounded-xl border border-equine-silver/20 bg-white p-4 ${className}`} data-testid="manager-pulse">
       <h2 className="text-[16px] font-semibold text-equine-ink">Manager pulse</h2>
-      {state.phase === "loading" && <p className="text-[13px] text-equine-inkMuted" role="status">Checking…</p>}
+      {state.phase === "loading" && <p className="text-sm text-equine-inkMuted" role="status">Checking…</p>}
       {state.phase === "signedOut" && <SignInAgain testid="manager-pulse" />}
       {state.phase === "failed" && (
-        <div role="alert" className="text-[13px] text-equine-ink mt-2">
+        <div role="alert" className="text-sm text-equine-ink mt-2">
           The manager pulse couldn't be loaded.
           <button type="button" className="ml-2 underline min-h-[44px]" onClick={load}>Retry</button>
         </div>
