@@ -19,10 +19,10 @@ test("calendar network breadcrumbs, Axios errors and traced request bodies are e
       expect(hooks.beforeSend(wrapped, { originalException: { config: request } })).toBeNull();
       expect(hooks.beforeSend({ request, extra: { data: credential } })).toBeNull();
       const transaction = { request: { url: "/lessons" }, spans: [
-        { description: "POST " + endpoint, data: { body: credential } },
-        { description: "GET /api/lessons" },
+        { op: "http.client", description: "POST " + endpoint, data: { body: credential } },
+        { op: "http.client", description: "GET /api/lessons" },
       ] };
-      expect(hooks.beforeSendTransaction(transaction).spans).toEqual([{ description: "GET /api/lessons" }]);
+      expect(hooks.beforeSendTransaction(transaction).spans.map(span => span.description)).toEqual(["GET /api/lessons"]);
       expect(hooks.beforeBreadcrumb({ category: "xhr", data: { url: "/api/lessons" } })).toBeTruthy();
     });
   } finally {

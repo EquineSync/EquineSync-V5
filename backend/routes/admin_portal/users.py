@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from core import audit
 from core import platform_authority, privileged_session
+from core.admin_action_claims import matched
 from core.permissions import (
     PLATFORM_ROLES,
     platform_role,
@@ -103,6 +104,18 @@ def _normalise_note(note: Optional[str]) -> Optional[str]:
     return text
 
 
+# What each action that writes ``account_status`` answers for a deleted account. Either one would take the account out of
+# the purge and the hourly deletion steps, which look for "deleted".
+_DELETED_REFUSAL = {
+    "suspend": "This account was deleted, so it can't be suspended.",
+    "reactivate": "This account was deleted, so it can't be reactivated.",
+}
+
+
+def _is_deleted(user_doc: Dict[str, Any]) -> bool:
+    return str(user_doc.get("account_status") or "").strip().lower() == "deleted"
+
+
 def _check_user_mutation_allowed(actor: Dict[str, Any], target: Dict[str, Any],
                                  action: str) -> None:
     """Raise 403 if `actor` cannot perform `action` on `target`.
@@ -135,8 +148,8 @@ def _check_user_mutation_allowed(actor: Dict[str, Any], target: Dict[str, Any],
             raise HTTPException(403, f"Your platform role cannot {action} users.")
         # The lead's ruling of 15 Nov (I1 record): a deleted account's details are already removed, so reactivating it
         # restores nothing, and it would leave an active empty account the 90-day purge then skips for good.
-        if action == "reactivate" and str(target.get("account_status") or "").strip().lower() == "deleted":
-            raise HTTPException(409, "This account was deleted, so it can't be reactivated.")
+        if action in _DELETED_REFUSAL and _is_deleted(target):
+            raise HTTPException(409, _DELETED_REFUSAL[action])
         return
 
     # Unknown action — defensive default-deny.
@@ -183,6 +196,12 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
             raise HTTPException(404, "User not found.")
         return target
 
+    async def _raise_not_applied(user_id: str, action: str) -> None:
+        """The write matched no account, so nothing was saved. Say why from a fresh read."""
+        if _is_deleted(await _fetch_target_user(user_id)):  # 404 when the account is gone
+            raise HTTPException(409, _DELETED_REFUSAL[action])
+        raise HTTPException(409, "This account changed before the action could be saved. Nothing was changed.")
+
     async def _apply_user_mutation(*, user_id: str, action: str,
                                    actor: Dict[str, Any], request: Request,
                                    set_doc: Dict[str, Any],
@@ -198,7 +217,11 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
         fail-closed: an ``admin.user.<action>.intent`` row must be acknowledged
         before the update, and the ``admin.user.<action>`` row becomes the
         linked outcome; the result carries ``audit_action_id`` and whether
-        that outcome row was confirmed."""
+        that outcome row was confirmed.
+
+        An action in ``_DELETED_REFUSAL`` is written only while the account is not
+        deleted: a deletion that lands after the read below is never overwritten, and
+        the action is refused without a success row."""
         before = await _fetch_target_user(user_id)
         _check_user_mutation_allowed(actor, before, action)
 
@@ -214,6 +237,9 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
             "note_present": bool(note),
             "target_email_masked": (before.get("email") or "").split("@")[0][:3] + "…",
         }
+        target = {"id": user_id}
+        if action in _DELETED_REFUSAL:
+            target["account_status"] = {"$ne": "deleted"}
         if required:
             async with audit.required_action(
                 action=action_name, user=actor, request=request, resource_type="user", resource_id=user_id,
@@ -223,11 +249,16 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
                 # so the effect boundary is before the write; the read-back after it is
                 # the proof. An exception past this point is recorded "uncertain".
                 act.effect_started()
-                await db.users.update_one({"id": user_id}, {"$set": set_doc})
+                result = await db.users.update_one(target, {"$set": set_doc})
+                if action in _DELETED_REFUSAL and matched(result) is False:
+                    act.no_effect()  # the store said it matched nothing: "refused", not "uncertain"
+                    await _raise_not_applied(user_id, action)
                 after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
                 act.note(before=_user_status_snapshot(before), after=_user_status_snapshot(after or {}), **common)
             return {**(after or before), **act.summary()}
-        await db.users.update_one({"id": user_id}, {"$set": set_doc})
+        result = await db.users.update_one(target, {"$set": set_doc})
+        if action in _DELETED_REFUSAL and matched(result) is False:
+            await _raise_not_applied(user_id, action)
         after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
         await audit.record(
             action=action_name,

@@ -6,7 +6,7 @@ import InboxGmail, { InboxGmailCallback } from "./InboxGmail";
 import InboxGmailEntry from "../components/InboxGmailEntry";
 import { api } from "../lib/api";
 import { draftKey, importRequestId, parseSenders } from "../lib/inboxGmail";
-import { redactOAuthUrl } from "../monitoring";
+import { cleanUrl } from "../lib/monitoringContent";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() } }));
 
@@ -293,9 +293,9 @@ test("sign-in goes only to Google", async () => {
 });
 
 test("monitoring drops the sign-in code and state from callback addresses", () => {
-  expect(redactOAuthUrl("https://www.equine-sync.com/settings/inbox/gmail/callback?code=abc&state=x")).toBe("https://www.equine-sync.com/settings/inbox/gmail/callback");
-  expect(redactOAuthUrl("/settings/inbox/gmail/callback?code=abc")).toBe("/settings/inbox/gmail/callback");
-  expect(redactOAuthUrl("/billing?session=1")).toBe("/billing?session=1");
+  expect(cleanUrl("https://www.equine-sync.com/settings/inbox/gmail/callback?code=abc&state=x")).toBe("https://www.equine-sync.com/settings/inbox/gmail/callback");
+  expect(cleanUrl("/settings/inbox/gmail/callback?code=abc")).toBe("/settings/inbox/gmail/callback");
+  expect(cleanUrl("/billing?session=1")).toBe("/billing");
 });
 
 // FF-40-R002: the importer opens the exact PDF the import kept, before any draft. The real openProtectedFile runs: one

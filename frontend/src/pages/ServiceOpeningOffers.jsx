@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { api } from "../lib/api";
+import { refusalWords } from "../lib/refusalWords";
 
 function contact(row, openingId, state) {
   if (!row?.id || row.opening_id !== openingId || row.state !== state || typeof row.contact_name !== "string") {
@@ -40,6 +41,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   const [writeStatus, setWriteStatus] = useState("");
   const [deadline, setDeadline] = useState("");
   const deadlineInput = useRef(null);
+  const title = useRef(null);
   const writing = useRef(false);
   const generation = useRef(0);
 
@@ -88,10 +90,14 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   }, [barnId, capture, id, onAvailability, path, requestConfig, service]);
   useEffect(() => { load(); }, [load]);
 
-  const next = detail?.open && detail.free > 0 ? detail.waiting[0] : null;
+  const canOffer = Boolean(detail?.open && detail.free > 0);
+  const next = canOffer ? detail.waiting[0] : null;
   function offer() {
-    if (!next) return;
-    const target = exception ? detail.waiting.slice(1).find(row => row.id === exception.id) : next;
+    if (!canOffer) return;
+    // An expired offer left the queue, so the server takes a new one like any other out of order: with its reason.
+    const target = exception
+      ? [...detail.waiting.slice(1), ...detail.offers.filter(row => row.state === "expired")].find(row => row.id === exception.id)
+      : next;
     const reason = exception?.reason.trim();
     if (!target || (exception && !reason)) return;
     const body = exception ? { exception_reason: reason } : {};
@@ -140,6 +146,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     writing.current = true;
     onWritingChange(true);
     const copy = writeCopy[action];
+    const before = { detail, exception };
     setException(null);
     setWithdrawalId(null);
     setPhase("saving");
@@ -157,6 +164,17 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     } catch (error) {
       if (!current()) return;
       const status = error?.response?.status;
+      if (action === "offer" && status === 422) {   // nothing was recorded: say what to put right, and keep the typing
+        setDetail(before.detail);
+        setException(before.exception);
+        onAvailability(id, before.detail.free);
+        setWriteStatus("");
+        setPhase("ready");
+        const words = refusalWords(error, "The offer could not be recorded. Check the deadline and reason.");
+        // An ordinary offer goes to whoever was first when this list was read. Someone else may be first now.
+        setMessage(before.exception ? words : `${words} If the queue has changed, refresh offers to see it.`);
+        return;
+      }
       setPhase("error");
       setWriteStatus("");
       if ([401, 403, 404].includes(status)) setMessage("This opening is unavailable.");
@@ -171,7 +189,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   if (locked) return <p role="alert">This opening is unavailable.</p>;
   return (
     <section aria-label={"Offers for " + label} className="mt-4 grid gap-3 border-t border-equine-hairline pt-4">
-      <h3 className="font-serif text-lg text-equine-ink">Place offers</h3>
+      <h3 ref={title} tabIndex={-1} className="font-serif text-lg text-equine-ink">Place offers</h3>
       {phase === "loading" && <p role="status">Loading offers…</p>}
       {writeStatus && <p role="status">{writeStatus}</p>}
       {message && <p role="alert">{message}</p>}
@@ -197,6 +215,12 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
                         {row.steps.map(step => <li key={step}>{step}</li>)}
                       </ul>
                     </>
+                  )}
+                  {canOffer && row.state === "expired" && !exception && (
+                    <button type="button" className="btn-secondary" aria-label={`Offer again to ${row.name}`}
+                      onClick={() => { setException({ id: row.id, name: row.name, reason: "", again: true }); setMessage(""); }}>
+                      Offer again
+                    </button>
                   )}
                   {isLiveOffer(row) && (
                     <div className="flex flex-wrap gap-2">
@@ -238,7 +262,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
               ))}
             </ol>
           ) : <p>No waiting inquiries.</p>}
-          {next && (
+          {(next || (canOffer && exception)) && (
             <>
               <label className="grid gap-1">
                 Offer deadline (optional, {deadlineFormat.resolvedOptions().timeZone})
@@ -247,16 +271,16 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
               </label>
               {exception ? (
                 <fieldset className="grid gap-2">
-                  <legend>Offer out of order to {exception.name}</legend>
-                  <label className="grid gap-1">Exception reason
-                    <textarea className="rounded border border-equine-hairline p-2" required maxLength={500}
+                  <legend>{exception.again ? "Offer again to" : "Offer out of order to"} {exception.name}</legend>
+                  <label className="grid gap-1">{exception.again ? "Reason for offering again" : "Exception reason"}
+                    <textarea autoFocus className="rounded border border-equine-hairline p-2" required maxLength={500}
                       value={exception.reason} onChange={event => setException({ ...exception, reason: event.target.value })} />
                   </label>
                   <div className="flex flex-wrap gap-2">
                     <button type="button" className="btn-primary" disabled={!exception.reason.trim()} onClick={offer}>
-                      Confirm out-of-order offer
+                      {exception.again ? "Confirm new offer" : "Confirm out-of-order offer"}
                     </button>
-                    <button type="button" className="btn-secondary" onClick={() => { setException(null); setMessage(""); }}>
+                    <button type="button" className="btn-secondary" onClick={() => { setException(null); setMessage(""); title.current?.focus(); }}>
                       Cancel
                     </button>
                   </div>

@@ -11,6 +11,8 @@ Any signed-in person:
 Horse side (the owner; the barn's management and the horse's trainer; staff with health:read):
   POST /horses/{horse_id}/temporary-requests                       the owner asks
   GET  /horses/{horse_id}/temporary-requests
+  GET  /horses/{horse_id}/temporary-requests/options               the owner: whether they may ask, and the providers
+                                                                   and documents a request could name
   POST /horses/{horse_id}/temporary-requests/{request_id}/decision  manager or trainer
   POST /horses/{horse_id}/temporary-requests/{request_id}/withdraw  the requester, while pending
 
@@ -99,6 +101,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horses/{horse_id}/temporary-requests", dependencies=gated)
     async def for_horse(horse_id: str, user=Depends(get_current_user)):
         return {"items": await tr.for_horse(db, await _horse(user, horse_id), user)}
+
+    @router.get("/horses/{horse_id}/temporary-requests/options", dependencies=gated)
+    async def options(horse_id: str, user=Depends(get_current_user)):
+        return await tr.options(db, user, await _horse(user, horse_id))
 
     @router.post("/horses/{horse_id}/temporary-requests/{request_id}/decision", dependencies=gated)
     async def decide(horse_id: str, request_id: str, body: DecisionIn, request: Request,

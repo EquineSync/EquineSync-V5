@@ -4,6 +4,8 @@ import { activeBarn, api, sessionIdentity } from "../lib/api";
 import OwnerTemporaryRequestHistory from "./OwnerTemporaryRequestHistory";
 
 let mockUser;
+let history;
+let options;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../lib/api", () => ({
   ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() },
@@ -41,7 +43,10 @@ beforeEach(() => {
   mockUser = { id: "o1", role: "horse_owner", barn_id: "b1", minor_status: "adult" };
   activeBarn.set("b1");
   sessionIdentity.set(mockUser);
-  api.get.mockResolvedValue(response([]));
+  history = jest.fn().mockResolvedValue(response([]));
+  options = jest.fn(horse => Promise.resolve({ data: { horse_id: horse, may_ask: true, why_not: null,
+    providers: [], documents: [], max_documents: 10 } }));
+  api.get.mockImplementation((url, config) => (url.endsWith("/options") ? options(url.split("/")[2], config) : history(url, config)));
   api.post.mockResolvedValue({ status: 201, data: receipt });
 });
 afterEach(() => { sessionIdentity.set(null); activeBarn.clear(); });
@@ -49,7 +54,7 @@ afterEach(() => { sessionIdentity.set(null); activeBarn.clear(); });
 test.each(["arrangement", "staff_review"])("one explicit %s submission confirms the exact pending ID in horse history", async mode => {
   let acknowledge;
   api.post.mockImplementation(() => new Promise(resolve => { acknowledge = resolve; }));
-  api.get.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response([receipt]));
+  history.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response([receipt]));
   mount();
   const region = await form();
   fill(region, mode);
@@ -65,7 +70,7 @@ test.each(["arrangement", "staff_review"])("one explicit %s submission confirms 
   await act(async () => acknowledge({ status: 201, data: receipt }));
   expect(await screen.findByText("Request confirmed in history.")).toBeInTheDocument();
   expect(screen.getByText("Pending")).toBeInTheDocument();
-  expect(api.get.mock.calls.map(([url]) => url)).toEqual([path, path]);
+  expect(history.mock.calls.map(([url]) => url)).toEqual([path, path]);
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
@@ -83,7 +88,7 @@ test("required service, dates in order and a described arrangement are enforced 
 });
 
 test("a similar pending row cannot confirm a returned ID; refresh can later find it", async () => {
-  api.get.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response([{ ...receipt, id: "different" }]))
+  history.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response([{ ...receipt, id: "different" }]))
     .mockResolvedValueOnce(response([receipt]));
   mount();
   const region = await form();
@@ -91,13 +96,13 @@ test("a similar pending row cannot confirm a returned ID; refresh can later find
   submit(region);
   fireEvent.click(await screen.findByRole("button", { name: "Refresh request history" }));
   expect(await screen.findByText("Request confirmed in history.")).toBeInTheDocument();
-  expect(api.get).toHaveBeenCalledTimes(3);
+  expect(history).toHaveBeenCalledTimes(3);
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
 test.each([true, false])("lost acknowledgement permits only a GET even with a matching row: %s", async matches => {
   api.post.mockRejectedValue(new Error("Connection lost"));
-  api.get.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response(matches ? [receipt] : []));
+  history.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response(matches ? [receipt] : []));
   mount();
   const region = await form();
   fill(region);
@@ -106,7 +111,7 @@ test.each([true, false])("lost acknowledgement permits only a GET even with a ma
   await screen.findByText(/could not confirm whether/i);
   expect(screen.queryByText("Request confirmed in history.")).toBeNull();
   expect(screen.queryByRole("button", { name: "Submit request" })).toBeNull();
-  expect(api.get.mock.calls.map(([url]) => url)).toEqual([path, path]);
+  expect(history.mock.calls.map(([url]) => url)).toEqual([path, path]);
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
@@ -123,15 +128,17 @@ test.each([403, 404])("a %s on submission withholds the form and server detail",
 });
 
 test("switch off on the first read withholds submission, and minor owners see history only", async () => {
-  api.get.mockRejectedValueOnce({ response: { status: 404 } });
+  history.mockRejectedValueOnce({ response: { status: 404 } });
   const view = mount();
   await screen.findByText(/aren't available/i);
   expect(screen.queryByRole("form")).toBeNull();
   view.unmount();
-  mockUser = { ...mockUser, minor_status: "minor" };
+  mockUser = { ...mockUser, minor_status: "minor_13_to_17" };
   sessionIdentity.set(mockUser);
+  options.mockImplementation(async horse => ({ data: { horse_id: horse, may_ask: false, why_not: "minor", providers: [], documents: [], max_documents: 10 } }));
   mount();
   await screen.findByText("No temporary requests for this horse.");
+  await screen.findByText(/can't be made from an account for someone under 18/);
   expect(screen.queryByRole("form")).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
 });
@@ -158,7 +165,7 @@ test("a late acknowledgement after selecting another horse cannot refresh or con
   await act(async () => finish({ status: 201, data: receipt }));
   expect(screen.queryByText("Request confirmed in history.")).toBeNull();
   expect(screen.queryByDisplayValue(requested)).toBeNull();
-  expect(api.get.mock.calls.map(([url]) => url)).toEqual([path, "/horses/rowan/temporary-requests"]);
+  expect(history.mock.calls.map(([url]) => url)).toEqual([path, "/horses/rowan/temporary-requests"]);
 });
 
 describe("owner care-change requests", () => {
@@ -179,7 +186,7 @@ describe("owner care-change requests", () => {
   test.each(["staff_review", "arrangement"])("one pending care change with %s is confirmed by exact ID", async mode => {
     let acknowledge;
     api.post.mockImplementation(() => new Promise(resolve => { acknowledge = resolve; }));
-    api.get.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response([{ ...pending, id: "other" }]))
+    history.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response([{ ...pending, id: "other" }]))
       .mockResolvedValueOnce(response([pending]));
     mount();
     const region = await careForm(mode);
@@ -198,13 +205,13 @@ describe("owner care-change requests", () => {
     expect(screen.queryByText(reviewMessage)).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Refresh request history" }));
     expect(await screen.findByText(reviewMessage)).toBeInTheDocument();
-    expect(api.get.mock.calls.map(([url]) => url)).toEqual([path, path, path]);
+    expect(history.mock.calls.map(([url]) => url)).toEqual([path, path, path]);
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
   test("a request decided before readback is confirmed without claiming it still awaits review", async () => {
     api.post.mockResolvedValue({ status: 201, data: pending });
-    api.get.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response([{ ...pending, status: "declined" }]));
+    history.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response([{ ...pending, status: "declined" }]));
     mount();
     submit(await careForm());
     await screen.findByText("Request confirmed in history.");
@@ -229,14 +236,14 @@ describe("owner care-change requests", () => {
 
   test("lost acknowledgement permits only a history read even with matching care text", async () => {
     api.post.mockRejectedValue(new Error("Connection lost"));
-    api.get.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response([pending]));
+    history.mockResolvedValueOnce(response([])).mockResolvedValueOnce(response([pending]));
     mount();
     submit(await careForm());
     fireEvent.click(await screen.findByRole("button", { name: "Refresh request history" }));
     await screen.findByText(/could not confirm whether/i);
     expect(screen.queryByText(reviewMessage)).toBeNull();
     expect(screen.queryByRole("button", { name: "Submit request" })).toBeNull();
-    expect(api.get.mock.calls.map(([url]) => url)).toEqual([path, path]);
+    expect(history.mock.calls.map(([url]) => url)).toEqual([path, path]);
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
@@ -258,7 +265,7 @@ describe("owner care-change requests", () => {
     await screen.findByText("No temporary requests for this horse.");
     await act(async () => finish({ status: 201, data: pending }));
     expect(screen.queryByText(reviewMessage)).toBeNull();
-    expect(api.get.mock.calls.map(([url]) => url)).toEqual([path, "/horses/rowan/temporary-requests"]);
+    expect(history.mock.calls.map(([url]) => url)).toEqual([path, "/horses/rowan/temporary-requests"]);
   });
 
   test("a refused care request clears the draft and keeps server details private", async () => {

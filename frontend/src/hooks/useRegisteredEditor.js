@@ -32,11 +32,13 @@ const scopeHeld = "This action's original context is unavailable. Keep the saved
 // its exact input in the private draft, and once the receipt read finds the claim
 // the identical command is sent once. The server never runs a claimed command again:
 // it authorizes, repairs (a lost link, an email that failed to queue) and records it.
+// holdsInput(form), optional: whether the person has typed anything in the form. With it, only typed input or a held
+// action is kept, restored and asked about on leaving, not a value the page filled in or a form emptied by its own send.
 export default function useRegisteredEditor({ adapter, subjectId, recordId = null, recoveryDraftId,
   sourceVersion = "everyday-editor:v1", routePrefix = "", form, setForm, emptyForm = {},
   baseVersion = "new", setBaseVersion, enabled = true, label,
   onSuccess, onRestore, onLock, onDiscard, onRejected, retainOnSuccess, recoveryMetadata = {}, retainedSnapshot, dirty: dirtyOverride,
-  retainOriginalScope = false, validateDomainResult, resendOnRecovery = false }) {
+  holdsInput, retainOriginalScope = false, validateDomainResult, resendOnRecovery = false }) {
   const domainProtocol = retainOriginalScope === true;
   const resend = resendOnRecovery === true && !domainProtocol;
   const [pendingCreate, setPending] = useState(null);
@@ -105,7 +107,9 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
   const recovery = useProtectedDraft({ adapter, subjectId: subjectId || scope.barnId, recordId, sourceVersion,
     ...(recoveryDraftId ? { draftId: recoveryDraftId } : {}),
     enabled: enabled && !locked, value: recoveryValue, resetToken: epoch, label,
-    dirty: hasPending(pendingCreate) || restored || (dirtyOverride === undefined ? JSON.stringify(form) !== formBaseline.current : Boolean(dirtyOverride)),
+    dirty: hasPending(pendingCreate) || (holdsInput ? Boolean(holdsInput(form))
+      : restored || (dirtyOverride === undefined ? JSON.stringify(form) !== formBaseline.current : Boolean(dirtyOverride))),
+    ...(holdsInput ? { isEmptyCopy: saved => !hasPending(saved?.pendingCreate) && !holdsInput({ ...emptyForm, ...saved?.form }) } : {}),
     onRestore: saved => {
       if (locked) return;
       setRestored(true); setForm({ ...emptyForm, ...saved.form }); setBaseVersion?.(saved.baseVersion || "new");

@@ -38,6 +38,7 @@ a seeded local database. Nothing from production data appears in a screenshot
 
 ## Out of this matrix
 
-The native shell, push notifications, and native crash monitoring are delivered under
-FD-2026-09-11-02 and measured by RF16 and the FCM tests, not here. Offline is the narrow field
+The native shell, push notifications, and the shell's web error reports are delivered under
+FD-2026-09-11-02 and measured by RF16 and the FCM tests, not here. Native crash reports are off
+(`docs/MOBILE_BUILD_RUNBOOK.md` section 9). Offline is the narrow field
 core of FD-2026-09-09-22 (`docs/OFFLINE_SECURITY_MODEL.md`).

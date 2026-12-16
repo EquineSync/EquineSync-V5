@@ -16,11 +16,11 @@ jest.mock("../components/OwnerTackCard", () => () => null);
 jest.mock("../components/TackRecommendationsCard", () => ({ MyTackRecommendations: () => null }));
 jest.mock("../components/RecurringSuppliesCard", () => ({ RecurringOrdersCard: () => null }));
 
-const copy = "Care-instruction changes follow care approval: record this change through the horse's care plan. Nothing here changed the horse's instructions.";
+const copy = "Staff sent this change for care approval. If it is approved, the barn records it in the horse's care plan. Nothing here changed the horse's instructions.";
 const horses = ["fern", "rowan"].map(id => ({ id, name: id, owned: true }));
 const care = { id: "care1", horse_id: "fern", kind: "care_change", status: "care_approval_needed",
-  note: "Synthetic private note", instructions: "Synthetic private instructions",
-  requested: "Synthetic private request", decision: { reason: "Synthetic private reason" } };
+  note: "Synthetic private note", instructions: "Synthetic instructions",
+  requested: "Synthetic request", decision: { by: "Synthetic private decider", reason: "Synthetic reason" } };
 const response = items => ({ data: { items } });
 const path = id => "/horses/" + id + "/temporary-requests";
 const page = () => <MemoryRouter><OwnerHorses /></MemoryRouter>;
@@ -34,6 +34,8 @@ beforeEach(() => {
   read = jest.fn().mockResolvedValue(response([care]));
   api.get.mockImplementation((url, config) => {
     if (url === "/owner/horses") return Promise.resolve(response(horses));
+    if (url.endsWith("/options")) return Promise.resolve({ data: { horse_id: url.split("/")[2], may_ask: false, why_not: "minor",
+      providers: [], documents: [], max_documents: 10 } });
     return url === "/temporary-requests/capabilities" ? Promise.resolve({ data: { available: true } }) : read(url, config);
   });
 });
@@ -108,7 +110,7 @@ test.each(["horse", "account", "barn"])("a late care row cannot restore the expl
 describe("approved service end dates", () => {
   const endedCopy = "This request has ended. Nothing was restored or marked done automatically; check the horse's current instructions and the approved arrangement afterward.";
   const service = { id: "service1", horse_id: "fern", kind: "service", status: "approved", phase: "ended",
-    decision: { approved_dates: { start_date: "2026-12-10", end_date: "2026-12-13" }, approved_arrangement: "Synthetic private arrangement" },
+    decision: { approved_dates: { start_date: "2026-12-10", end_date: "2026-12-13" }, approved_arrangement: "Synthetic arrangement" },
     note: "Synthetic private response note" };
 
   test("the matching ended service gets the fixed explanation in the original history GET", async () => {

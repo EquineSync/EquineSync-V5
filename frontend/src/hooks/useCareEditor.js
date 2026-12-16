@@ -4,7 +4,9 @@ import useRegisteredEditor, { REVIEW_REQUIRED } from "./useRegisteredEditor";
 
 // Domain forms retain their raw fields and explicit validation. Restoring a
 // private snapshot never invokes the command or restores transient approval.
-export default function useCareEditor({ name, subjectId, recordId = null, form, setForm, emptyForm = {}, enabled = true, label, onRestore, onLock, onDiscard, onSuccess, resendOnRecovery = false }) {
+// holdsInput: see useRegisteredEditor. versionFirst: after a recorded action the version is read before onSuccess reads
+// the rows, not after, so the next action is never checked against a version newer than the rows on screen.
+export default function useCareEditor({ name, subjectId, recordId = null, form, setForm, emptyForm = {}, enabled = true, label, onRestore, onLock, onDiscard, onSuccess, holdsInput, versionFirst = false, resendOnRecovery = false }) {
   const routePrefix = name === "access_guardian" ? "/student-profiles" : name.startsWith("community_") ? "/community-help" : name === "transfer" ? "/horse-transfers" : "";
   const completed = useRef(null);
   const submitted = useRef(null);
@@ -39,7 +41,7 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
   const [repairBusy, setRepairBusy] = useState(false);
   const repairGate = useRef(false);
   const editor = useRegisteredEditor({ adapter: `care_editor_${name}`, subjectId, recordId,
-    form, setForm, emptyForm, enabled, label, baseVersion, setBaseVersion, routePrefix, resendOnRecovery,
+    form, setForm, emptyForm, enabled, label, baseVersion, setBaseVersion, routePrefix, resendOnRecovery, holdsInput,
     recoveryMetadata: metadata.current,
     retainedSnapshot: (snapshot, receipt, attempt) => {
       const acknowledged = metadata.current.submittedAction?.action === attempt.action ? metadata.current.submittedAction : null;
@@ -49,7 +51,9 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
     },
     onRestore: saved => { metadata.current.acknowledged = saved.acknowledged || null; metadata.current.submittedAction = saved.submittedAction || null; closeReviews(); showReview(null); onRestore?.(saved); }, onLock: () => { metadata.current.acknowledged = null; metadata.current.submittedAction = null; closeReviews(); showReview(null); onLock?.(); }, onDiscard: () => { metadata.current.acknowledged = null; metadata.current.submittedAction = null; completed.current = null; onDiscard?.(); }, onSuccess: async (result, action) => {
       completed.current = submitted.current && submitted.current.action === action ? submitted.current : null;
-      await onSuccess?.(result, action); await refreshSource();
+      if (versionFirst) await refreshSource();
+      await onSuccess?.(result, action);
+      if (!versionFirst) await refreshSource();
     }, retainOnSuccess: () => true });
   const editorRef = useRef(editor); editorRef.current = editor;
   const baseRef = useRef(baseVersion); baseRef.current = baseVersion;

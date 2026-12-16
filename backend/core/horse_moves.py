@@ -762,6 +762,9 @@ async def delete_retained(db, user, move_id: str) -> Dict[str, Any]:
     row = await _load(db, user, move_id)
     if not view(user, row)["can_delete_retained"]:
         raise HTTPException(403, "Only the management of the barn the horse left can delete what it kept")
+    # FF-10-R010: an order a person's request made keeps its record, so a retry of that save is never made twice.
+    from core import medication_orders
+    await medication_orders.keep_request_records(db, row["horse_id"], row["source_barn_id"])
     await te.claim_move(db, row)
     source, horse_id = row["source_barn_id"], row["horse_id"]
     deleted: Dict[str, int] = {}
