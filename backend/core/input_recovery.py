@@ -397,6 +397,11 @@ def validate_payload(adapter, payload, context=None):
             pass
         else:
             _object(payload["submission"], {"state", "request_id", "started_at"})
+    if adapter == "medication_order":   # each value's type and length (CodeRabbit on #2056): core/medication_orders
+        from core.medication_orders import draft_problem
+        problem = draft_problem(payload)
+        if problem:
+            fail(422, "recovery_schema_invalid", problem)
     if adapter == "invoice_send_attempts" and "attempts" in payload:
         if not isinstance(payload["attempts"], dict):
             fail(422, "recovery_schema_invalid", "Invoice send attempts must be an object.")
