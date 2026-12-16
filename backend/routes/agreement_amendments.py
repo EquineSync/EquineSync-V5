@@ -110,8 +110,10 @@ def build_router(*, db=None, get_current_user) -> APIRouter:
     async def void_draft(request_id: str, number: int, request: Request, user=Depends(get_current_user)):
         switched_on()
         doc = await staff_request(user, request_id)
-        record = await amendments.void_draft(database, request=doc, user=user, number=number)
-        await note("agreement_amendment.draft_voided", user, request, doc, agreement_id=record["id"], number=number)
+        record, how = await amendments.void_draft(database, request=doc, user=user, number=number)
+        # how DocuSign had it: not_sent, voided, already_voided or missing (core/agreement_amendments.void_draft)
+        await note("agreement_amendment.draft_voided", user, request, doc, agreement_id=record["id"], number=number,
+                   docusign=how)
         return {"request_id": doc["id"], **amendments.view(record)}
 
     @router.get("/owner-portal/documents/{request_id}/amendment")

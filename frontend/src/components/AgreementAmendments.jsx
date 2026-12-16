@@ -32,10 +32,15 @@ function standing(v, today) {
   return "Where it stands isn't known";
 }
 
-function when(v, today) {
+// The first change is change 1 on screen; version 1 is the signed agreement itself (the lead's review of #2009).
+// Paths and keys keep the number stored.
+const shownNumber = number => number - 1;
+
+// onlyWithdraw: its signer can no longer open it, so proposing again would be refused (the lead's review of #2002).
+function when(v, today, onlyWithdraw = false) {
   if (pastDate(v, today)) {
-    return `It would have taken effect ${fmtDate(v.effective_from)}; it can't be approved now. `
-      + "Withdraw it, then propose it again with a new date.";
+    return `It would have taken effect ${fmtDate(v.effective_from)}; it can't be approved now.`
+      + (onlyWithdraw ? "" : " Withdraw it, then propose it again with a new date.");
   }
   if (v.status === "proposed") return `Would take effect ${fmtDate(v.effective_from)}, or the day it's signed if that's later.`;
   if (approvedUnsigned(v)) return `Takes effect ${fmtDate(v.effective_from)}, or the day it's signed if that's later.`;
@@ -50,11 +55,12 @@ function when(v, today) {
 // An amendment's own draft request: what it is, and once it ended unsigned, that it lapsed and why (as the versions say).
 function draftWords(request) {
   const { number, effective_from: startsOn } = request.amendment;
-  if (request.local_status === "completed") return `Change ${number} to an earlier signed agreement.`;
+  const shown = shownNumber(number);
+  if (request.local_status === "completed") return `Change ${shown} to an earlier signed agreement.`;
   if (LAPSED[request.local_status]) {
-    return `Change ${number} to a signed agreement. ${LAPSED[request.local_status]}. The signed agreement stands.`;
+    return `Change ${shown} to a signed agreement. ${LAPSED[request.local_status]}. The signed agreement stands.`;
   }
-  return `Change ${number} to a signed agreement, approved by its signer. Once signed, it takes effect `
+  return `Change ${shown} to a signed agreement, approved by its signer. Once signed, it takes effect `
     + `${fmtDate(startsOn)}, or the day it's signed if that's later.`;
 }
 
@@ -157,6 +163,8 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
   const rows = versions.length || signedVersion == null ? versions
     : [{ number: 1, status: "accepted", text_version: signedVersion }];
   const waiting = versions.find(v => v.status === "proposed");
+  // Its signer can no longer open My Documents here: withdrawing it is the one answer that works (#2002 point 4).
+  const cantOpen = Boolean(waiting) && record?.pending?.number === waiting.number && record.pending.signer_can_open === false;
   const unsigned = versions.find(approvedUnsigned);
   const amended = versions.find(signedChange);
 
@@ -217,6 +225,8 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
       proposeArea = <p className="text-sm text-equine-ink">This agreement was amended and the change is signed: propose further changes to the newest signed agreement.</p>;
     } else if (unsigned) {
       proposeArea = <p className="text-sm text-equine-ink">A change can be proposed once this one is signed, or after it lapses.</p>;
+    } else if (waiting && cantOpen) {
+      proposeArea = null;   // only withdrawing works: the change's own line says so
     } else if (waiting) {
       proposeArea = <p className="text-sm text-equine-ink">A change waits for the signer's decision. Withdraw it to propose another.</p>;
     } else if (record.may_propose === false) {
@@ -285,11 +295,12 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
               {rows.map(v => (
                 <li key={v.number} className="rounded-lg border border-equine-hairline p-2">
                   <p className="text-sm text-equine-ink font-medium">
-                    {when(v, today) ? `${standing(v, today)}. ${when(v, today)}` : standing(v, today)}
+                    {when(v, today, cantOpen) ? `${standing(v, today)}. ${when(v, today, cantOpen)}` : standing(v, today)}
                   </p>
                   <p className="text-sm text-equine-inkMuted">Stored text version {v.text_version}</p>
-                  {v.number > 1 && v.effects && <p className="text-sm text-equine-ink break-words">What changes: {v.effects}</p>}
-                  {v.status === "proposed" && record.pending?.number === v.number && record.pending.signer_told === false && (
+                  {v.number > 1 && v.effects && <p className="text-[14px] text-equine-ink break-words whitespace-pre-wrap">What changes: {v.effects}</p>}
+                  {v.status === "proposed" && record.pending?.number === v.number && record.pending.signer_told === false
+                    && !cantOpen && (
                     <p className="text-sm text-equine-ink">
                       The signer wasn't told in the app. Tell them another way, or withdraw it and propose again.
                     </p>
@@ -297,17 +308,17 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
                   {v.status === "proposed" && record.pending?.number === v.number && record.pending.signer_can_open === false && (
                     <p className="text-sm text-equine-ink">
                       The signer can no longer open My Documents in this barn, so they can't approve this change.
-                      Withdraw it, and send a new agreement instead.
+                      Withdraw it.
                     </p>
                   )}
                   {v.status === "proposed" && (
-                    <button type="button" onClick={() => act(`${v.number}/withdraw`, `Change ${v.number} was withdrawn.`, "It couldn't be withdrawn. Try again.")}
-                      aria-disabled={busy || undefined} aria-label={`Withdraw change ${v.number}`}
+                    <button type="button" onClick={() => act(`${v.number}/withdraw`, `Change ${shownNumber(v.number)} was withdrawn.`, "It couldn't be withdrawn. Try again.")}
+                      aria-disabled={busy || undefined} aria-label={`Withdraw change ${shownNumber(v.number)}`}
                       className="btn-secondary text-sm py-2 px-4 min-h-11 mt-1 aria-disabled:opacity-50">Withdraw</button>
                   )}
                   {approvedUnsigned(v) && (
-                    <button type="button" onClick={() => act(`${v.number}/void-draft`, `The unsent draft of change ${v.number} was voided.`, "Its draft couldn't be voided. Try again.")}
-                      aria-disabled={busy || undefined} aria-label={`Void the unsent draft of change ${v.number}`}
+                    <button type="button" onClick={() => act(`${v.number}/void-draft`, `The unsent draft of change ${shownNumber(v.number)} was voided.`, "Its draft couldn't be voided. Try again.")}
+                      aria-disabled={busy || undefined} aria-label={`Void the unsent draft of change ${shownNumber(v.number)}`}
                       className="btn-secondary text-sm py-2 px-4 min-h-11 mt-1 aria-disabled:opacity-50">Void the unsent draft</button>
                   )}
                 </li>
