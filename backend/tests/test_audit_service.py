@@ -195,26 +195,44 @@ def test_record_denial_schedules_write_on_running_loop():
 
 
 # --------------------------------------------------------------------------
-# ensure_audit_indexes() — requests the expected three indexes
+# ensure_audit_indexes() — requests the expected indexes, each group on its own
 # --------------------------------------------------------------------------
 class _IdxColl:
-    def __init__(self):
-        self.requested = []
+    def __init__(self, refuse=()):
+        self.requested, self.options, self.refuse = [], {}, refuse
 
-    async def create_index(self, spec):
+    async def create_index(self, spec, **options):
+        if spec in self.refuse:
+            raise RuntimeError("simulated index failure")
         self.requested.append(spec)
+        if options:
+            self.options[str(spec)] = options
 
 
 class _IdxDB:
-    def __init__(self):
-        self.audit_log = _IdxColl()
+    def __init__(self, refuse=()):
+        self.audit_log = _IdxColl(refuse)
 
 
-def test_ensure_audit_indexes_requests_expected_three():
+_LISTS = [
+    [("barn_id", 1), ("ts", -1)],
+    [("action", 1), ("ts", -1)],
+    [("actor_user_id", 1), ("ts", -1)],
+]
+
+
+def test_ensure_audit_indexes_requests_the_expected_four():
     fake = _IdxDB()
     asyncio.run(audit.ensure_audit_indexes(fake))
-    assert fake.audit_log.requested == [
-        [("barn_id", 1), ("ts", -1)],
-        [("action", 1), ("ts", -1)],
-        [("actor_user_id", 1), ("ts", -1)],
-    ]
+    assert fake.audit_log.requested == [*_LISTS, "metadata.action_id"]
+    assert fake.audit_log.options == {"metadata.action_id": {"name": "metadata_action_id_1", "sparse": True}}
+
+
+@pytest.mark.parametrize("refused,made", [
+    (["metadata.action_id"], _LISTS),
+    (_LISTS[:1], ["metadata.action_id"]),
+], ids=["the action id index", "a list index"])
+def test_one_audit_index_that_cannot_be_made_does_not_stop_the_others(refused, made):
+    fake = _IdxDB(refused)
+    asyncio.run(audit.ensure_audit_indexes(fake))
+    assert fake.audit_log.requested == made
