@@ -454,40 +454,52 @@ async def only_record_of_a_name(db, account, *, guardian=False):
     typed value, whether clearing it would let a young rider's name through to the AI provider.
 
     It would when, in some barn, a rider this account is linked to is not known to be an adult, and that barn's own
-    records of the riders it is linked to there (the rider records and their student profiles) would not withhold every
-    name part of the value. ``account`` is the rider's own, or with ``guardian`` a guardian's, linked as _other_names
-    reads them. A horse of the same name makes no difference: the horse can leave the barn."""
-    named = {"_id": 0, "id": 1, "barn_id": 1, **{f: 1 for f in _NAME_FIELDS}}
+    records of the riders it is linked to there who might be minors (the rider records and their student profiles) would
+    not withhold all that the value does. ``account`` is the rider's own, or with ``guardian`` a guardian's, linked as
+    _other_names reads them. Where there is doubt the name stays, because one that is cleared can't be brought back:
+    - a student profile that no rider record names counts by its own age, since the barn can link it again;
+    - a horse of the same name makes no difference, since the horse can leave;
+    - a guardian's form doesn't say which child it means, so a grown-up child's records don't speak for a younger one."""
+    from core.minor_safety import MINOR_STATUS_ADULT, minor_status_for_student
     if guardian:
         links = await db.guardian_links.find({"guardian_user_id": account},
                                              {"_id": 0, "barn_id": 1, "student_profile_id": 1}).to_list(None)
         linked = {(link.get("barn_id"), link.get("student_profile_id")) for link in links}
         sids = [sid for _barn, sid in linked if sid]
-        students = [s for s in await db.student_profiles.find({"id": {"$in": sids}}, named).to_list(None)
+        students = [s for s in await db.student_profiles.find({"id": {"$in": sids}}, {"_id": 0}).to_list(None)
                     if (s.get("barn_id"), s["id"]) in linked]
     else:
         own = await db.users.find_one({"id": account}, {"_id": 0, "student_profile_id": 1}) or {}
         ways = [{link: account} for link in _ACCOUNT_LINKS]
         if own.get("student_profile_id"):
             ways.append({"id": own["student_profile_id"]})   # the account's own link back
-        students = await db.student_profiles.find({"$or": ways}, named).to_list(None)
+        students = await db.student_profiles.find({"$or": ways}, {"_id": 0}).to_list(None)
     barns = {}
     for student in students:
         if student.get("barn_id"):
-            barns.setdefault(student["barn_id"], {}).setdefault(student["id"], set()).update(_values(student))
+            barns.setdefault(student["barn_id"], {})[student["id"]] = student
     cleaners = []
-    for barn, names in barns.items():
-        riders = await db.riders.find({"barn_id": barn, "student_profile_id": {"$in": sorted(names)}},
+    for barn, profiles in barns.items():
+        riders = await db.riders.find({"barn_id": barn, "student_profile_id": {"$in": sorted(profiles)}},
                                       _RIDER_FIELDS).to_list(None)
         young = await _not_known_adults(db, {"barn_id": barn}, riders)
+        alone = set(profiles) - {rider["student_profile_id"] for rider in riders}
+        young += [{"student_profile_id": sid} for sid in sorted(alone)
+                  if minor_status_for_student(profiles[sid]) != MINOR_STATUS_ADULT]
         for rider in young:
-            rider["other_names"] = [n for n in (_typed_name(v, ()) for v in names[rider["student_profile_id"]]) if n]
+            typed = _values(profiles[rider["student_profile_id"]])
+            rider["other_names"] = [name for name in (_typed_name(v, ()) for v in typed) if name]
         if young:
             cleaners.append(redactor(young))
 
     def needed(value):
-        parts = (_typed_name(value, ()) or "").split()
-        return any(clean(part, None) != THE_RIDER for clean in cleaners for part in parts)
+        name = _typed_name(value, ())
+        if not name:
+            return False
+        pieces, titled = _name_pieces(name)   # everything the redactor withholds because of this name
+        asked = [*pieces, *(one + HONORIFICS[0] for one in titled)]
+        return any(char.isalpha() for clean in cleaners for piece in asked
+                   for char in clean(piece, None).replace(THE_RIDER, ""))
     return needed
 
 

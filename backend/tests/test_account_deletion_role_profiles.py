@@ -93,7 +93,7 @@ class _NoProfileWrites:
 
 # ---- what a deletion clears ------------------------------------------------------------------------------------------
 
-def test_a_profile_saved_on_the_screen_loses_the_name_and_address_and_nothing_else(
+def test_a_profile_saved_on_the_screen_loses_the_names_and_address_and_nothing_else(
         client, isolated_app_database, stripe):  # noqa: F811  (the fixture)
     db = isolated_app_database
     user, headers = _owner(client)
@@ -126,7 +126,7 @@ def test_every_roles_profile_is_cleared_and_another_persons_is_not(name):
     run_db(check)
 
 
-def test_someone_who_changed_role_has_both_profiles_cleared():
+def test_someone_who_changed_role_has_every_profile_cleared():
     async def check(db):
         await db.users.insert_one(dict(LEE))
         names = (OWNERS, RIDERS, GUARDIANS)
@@ -157,14 +157,15 @@ def test_every_field_a_screen_saves_about_a_person_is_cleared():
 def test_the_page_says_what_is_cleared_and_what_stays():
     assert _line("removed", "Your full name, preferred name and email address on the profile") == (
         "Your full name, preferred name and email address on the profile you filled in for your role, and any "
-        "emergency contact on it. If you are a parent, also your child's name, birthdate, age range and allergy "
-        "notes. A line under Kept says when a rider's or a child's name stays.")
+        "emergency contact on it. If you are a parent, also your child's name, birthdate, age range and medical or "
+        "allergy notes. A line under Kept says when a rider's or a child's name stays.")
     assert _line("kept", "The rest of the profile you filled in") == (
         "The rest of the profile you filled in for your role, such as goals and notes.")
     assert _line("kept", "A name on a rider profile") == (
         "A name on a rider profile, if a barn has that rider, doesn't have them down as an adult, and doesn't have "
         "that name in its own records. This covers your own rider profile and a child's name you entered as a "
-        "guardian. It is kept only so that name stays out of what is sent to AI.")
+        "guardian. It is kept only so that name stays out of what is sent to AI. A child's name can also stay "
+        "because of another child you were linked to at that barn, as the profile doesn't say which child it means.")
 
 
 # ---- holds, failures and the hourly pass -----------------------------------------------------------------------------

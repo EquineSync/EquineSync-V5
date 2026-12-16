@@ -1243,8 +1243,8 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "note and the request stay with the barn.",
         "Your name, email address and message on any request you made to join a barn. One still waiting is withdrawn.",
         "Your full name, preferred name and email address on the profile you filled in for your role, and any "
-        "emergency contact on it. If you are a parent, also your child's name, birthdate, age range and allergy "
-        "notes. A line under Kept says when a rider's or a child's name stays.",
+        "emergency contact on it. If you are a parent, also your child's name, birthdate, age range and medical or "
+        "allergy notes. A line under Kept says when a rider's or a child's name stays.",
         "Your rider health records, your tack list, your recurring orders and the report settings you saved.",
         "Your Gmail connection, if you connected one.",
         "If you are a provider, the record of how owners and barns brought you in.",
@@ -1266,7 +1266,8 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "The rest of the profile you filled in for your role, such as goals and notes.",
         "A name on a rider profile, if a barn has that rider, doesn't have them down as an adult, and doesn't have "
         "that name in its own records. This covers your own rider profile and a child's name you entered as a "
-        "guardian. It is kept only so that name stays out of what is sent to AI.",
+        "guardian. It is kept only so that name stays out of what is sent to AI. A child's name can also stay "
+        "because of another child you were linked to at that barn, as the profile doesn't say which child it means.",
         "A barn's client and rider records about you, which belong to the barn.",
         "Bills, payments and your plan's history: they are financial records.",
         "Messages you sent and reports you filed, and notices already delivered to other people: they stay with the "
