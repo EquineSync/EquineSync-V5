@@ -43,7 +43,7 @@ import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { visitBy } from "../lib/visitAttribution";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
-import CareOwnerRequestDetails, { END_REVIEW_OUTCOMES, RequestMessages, answeredOff, careMessageText, careRequestsPath, isRequestFor, listFor,
+import CareOwnerRequestDetails, { CARE_MESSAGE_REMOVED, END_REVIEW_OUTCOMES, RequestMessages, answeredOff, careRequestsPath, isRequestFor, listFor,
   newRequestId, refused, requestPath, serverText, useRequestMessages } from "../components/CareOwnerRequestDetails";
 
 const SECTION_LABELS = {
@@ -2214,7 +2214,7 @@ function OwnerRequestsSection({ horseId }) {
                 <div className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted">
                   {r.request_type} · {r.preferred_contact}
                 </div>
-                <div className="text-equine-silver/85 truncate">{careMessageText(r)}</div>
+                <div className="text-equine-silver/85 truncate">{r.message || (r.sender_deleted_at && CARE_MESSAGE_REMOVED)}</div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <select

@@ -1,0 +1,437 @@
+"""Deleting an account clears the person from their requests to a barn and from their care messages about a horse
+(core/service_request_deletion.py). The words and the name go, from the barn's calendar too. A booking stays, and so do
+the horse's request and all the barn wrote on it.
+
+Through the real app and a real MongoDB wherever a route is what matters. The races and the failures call the code on a
+fresh database each, with the row as it was read before the other change landed.
+"""
+import json
+
+import pytest
+from fastapi import HTTPException
+
+import test_owner_arena_request_becomes_booking as booked
+import test_owner_record_pages as portal
+import test_owner_request_status_type_and_staff_note as care
+from core import account_lifecycle as al
+from core import arena_admission
+from core import service_request_deletion as srd
+from core.service_editor_commands import arena_reservation_data
+from test_account_deletion_billing import _delete
+from test_care_editor_recovery import run_db
+
+REQUESTS, CALENDAR = srd.COLLECTION, srd.CALENDAR
+NAME = "Deleted User"
+WORDS = booked.ARENA["details"]
+THEN = "2026-12-01T00:00:00+00:00"
+DAY = "2027-01-04"
+LEE = {"id": "u-1", "email": "lee@example.com", "full_name": "Lee Leaver", "role": "horse_owner",
+       "account_status": "active"}
+
+
+def _olive():
+    return booked._headers("a14_owner", "horse_owner")
+
+
+def _ada():
+    return booked._headers("a14_admin", "admin")
+
+
+def _ask(client, headers, **over):
+    asked = client.post("/api/service-requests", headers=headers, json={**booked.ARENA, **over})
+    assert asked.status_code == 200, asked.text
+    return asked.json()["id"]
+
+
+def _approve(client, rid, headers=None):
+    return client.post(f"/api/service-requests/{rid}/approve", headers=headers or _ada())
+
+
+def _row(db, rid):
+    return db[REQUESTS].find_one({"id": rid}, {"_id": 0})
+
+
+def _left(db, *words):
+    """Which of the words any request or calendar entry still holds, in any field."""
+    stored = json.dumps([list(db[name].find({})) for name in (REQUESTS, CALENDAR)], default=str, ensure_ascii=False)
+    return [word for word in words if word in stored]
+
+
+def _second_admin(db):
+    """So the one leaving is not the barn's only manager."""
+    db.users.insert_one({"id": "a14_stays", "email": "a14_stays@example.test", "full_name": "Stays", "role": "admin",
+                         "barn_id": booked.BARN, "email_verified": True, "account_status": "active",
+                         "role_status": "active"})
+    return booked._headers("a14_stays", "admin")
+
+
+# ---- a request to the barn, through the app --------------------------------------------------------------------------
+
+def test_a_waiting_request_is_declined_with_no_name_or_words_and_cannot_be_approved(client, isolated_app_database):
+    db = isolated_app_database
+    booked._seed(db)
+    rid = _ask(client, _olive())
+    before, notices = _row(db, rid), db.notifications.count_documents({})
+    assert _delete(client, _olive()).status_code == 200
+    after = _row(db, rid)
+    assert after["declined_at"] and after[srd.CLEARED_AT]
+    assert after == {**before, "requester_name": NAME, "details": None, "status": "declined",
+                     "declined_at": after["declined_at"], "declined_by_user_id": None, "decline_reason": None,
+                     srd.CLEARED_AT: after[srd.CLEARED_AT]}
+    assert _left(db, "Olive Owner", WORDS) == []
+    listed = client.get("/api/service-requests", headers=_ada()).json()
+    assert [(r["id"], r["status"], r["requester_name"], r["details"]) for r in listed] \
+        == [(rid, "declined", NAME, None)]
+    refused = _approve(client, rid)
+    assert (refused.status_code, refused.json()["detail"]) == (409, "Request is already declined")
+    assert (db[CALENDAR].count_documents({}), db.notifications.count_documents({})) == (0, notices)
+    [logged] = db.audit_log.find({"action": "service_request.declined", "resource_id": rid})
+    assert logged["metadata"]["because"] == "requester_account_deleted"
+    assert "Olive Owner" not in json.dumps(logged, default=str)
+
+
+def test_a_booking_made_from_a_request_stays_without_the_name_or_the_words(client, isolated_app_database):
+    db = isolated_app_database
+    booked._seed(db)
+    rid = _ask(client, _olive())
+    assert _approve(client, rid).status_code == 200
+    request, [entry] = _row(db, rid), list(db[CALENDAR].find({}))
+    assert _left(db, "Olive Owner", WORDS) == ["Olive Owner", WORDS]
+    assert _delete(client, _olive()).status_code == 200
+    gone = {"title": f"Arena rental · {NAME}", "owner_name": NAME, "notes": ""}
+    [after] = list(db[CALENDAR].find({}))
+    assert after == {**entry, "data": {**entry["data"], **gone}}   # its arena, horse, date and times included
+    row, kept = _row(db, rid), request["arena_projection"]
+    block = {**kept["block"], "data": {**kept["block"]["data"], **gone}}
+    assert row == {**request, "requester_name": NAME, "details": None, srd.CLEARED_AT: row[srd.CLEARED_AT],
+                   "arena_projection": {**kept, "block": block}}
+    assert row["status"] == "approved"
+    assert _left(db, "Olive Owner", WORDS) == []
+    assert db.audit_log.count_documents({"action": "service_request.declined"}) == 0
+
+
+def test_what_staff_changed_on_the_booking_stays_as_they_wrote_it(client, isolated_app_database):
+    db = isolated_app_database
+    booked._seed(db)
+    assert _approve(client, _ask(client, _olive())).status_code == 200
+    db[CALENDAR].update_one({}, {"$set": {"data.title": "Clinic day", "data.notes": "Gate B is locked"}})
+    assert _delete(client, _olive()).status_code == 200
+    data = db[CALENDAR].find_one({})["data"]
+    assert (data["title"], data["notes"], data["owner_name"]) == ("Clinic day", "Gate B is locked", NAME)
+
+
+def test_a_request_that_is_not_for_the_arena_is_cleared_and_answered_ones_keep_their_answer(
+        client, isolated_app_database):
+    db = isolated_app_database
+    booked._seed(db)
+    waiting, declined = [_ask(client, _olive(), type="farrier_visit", details=words) for words in ("One", "Two")]
+    assert client.post(f"/api/service-requests/{declined}/decline", headers=_ada(),
+                       json={"reason": "The farrier is away"}).status_code == 200
+    answered = _row(db, declined)
+    assert _delete(client, _olive()).status_code == 200
+    assert (_row(db, waiting)["status"], _row(db, waiting)["details"]) == ("declined", None)
+    after = _row(db, declined)
+    assert after == {**answered, "requester_name": NAME, "details": None, srd.CLEARED_AT: after[srd.CLEARED_AT]}
+    assert (after["decline_reason"], after["declined_by_user_id"]) == ("The farrier is away", "a14_admin")
+
+
+def test_a_request_raised_by_barn_staff_stays_open_with_its_words_and_loses_only_the_name(
+        client, isolated_app_database):
+    db = isolated_app_database
+    booked._seed(db)
+    stays = _second_admin(db)
+    rid = _ask(client, _ada())
+    before = _row(db, rid)
+    assert _delete(client, _ada()).status_code == 200
+    after = _row(db, rid)
+    assert after == {**before, "requester_name": NAME, srd.CLEARED_AT: after[srd.CLEARED_AT]}
+    assert (after["status"], after["details"]) == ("pending", WORDS)
+    assert _approve(client, rid, stays).status_code == 200   # the barn's request can still be answered
+    data = db[CALENDAR].find_one({})["data"]
+    assert (data["title"], data["owner_name"], data["notes"]) == (f"Arena rental · {NAME}", NAME, WORDS)
+    assert _left(db, "Ada Admin") == []
+
+
+def test_another_persons_request_is_left_alone(client, isolated_app_database):
+    db = isolated_app_database
+    booked._seed(db)
+    db.horses.insert_one({"id": "horse_other", "barn_id": booked.BARN, "name": "Juno", "status": "active",
+                          "owner_user_id": "a14_other"})
+    rid = _ask(client, booked._headers("a14_other", "horse_owner"), horse_id="horse_other")
+    _ask(client, _olive(), requested_time="15:00")
+    assert _approve(client, rid).status_code == 200
+    before, entry = _row(db, rid), db[CALENDAR].find_one({"data.source_request_id": rid})
+    assert _delete(client, _olive()).status_code == 200
+    assert (_row(db, rid), db[CALENDAR].find_one({"data.source_request_id": rid})) == (before, entry)
+
+
+# ---- the calendar's copies -------------------------------------------------------------------------------------------
+
+def _request(rid="r", **over):
+    """As routes/operations.py stores a request for the arena."""
+    return {"id": rid, "barn_id": "barn", "type": "arena_use", "details": WORDS, "arena_name": "Indoor",
+            "requested_date": DAY, "requested_time": "09:00", "rental_duration": "1_hour", "horse_id": "h-1",
+            "horse_name": "Bella", "requested_by": "u-1", "requester_name": "Lee Leaver", "status": "pending",
+            "created_at": THEN, **over}
+
+
+async def _approved(db, rid="r"):
+    """Approve as the route does: the request's copy and the calendar entry in one arena transaction."""
+    row = await db[REQUESTS].find_one({"id": rid}, {"_id": 0})
+    entry = f"entry-{rid}"
+    block = {"_id": entry, "id": entry, "barn_id": "barn", "data": arena_reservation_data(row), "created_at": THEN,
+             "updated_at": THEN}
+    await arena_admission.approve_request(
+        db, row, {"status": "approved", "approved_at": THEN, "approved_by_user_id": "m-1"},
+        {"state": "pending", "block": block})
+    return entry
+
+
+async def _all_words(db):
+    rows = [row for name in (REQUESTS, CALENDAR) for row in await db[name].find({}).to_list(None)]
+    return json.dumps(rows, default=str, ensure_ascii=False)
+
+
+def test_a_booking_that_overlaps_theirs_loses_its_copy_of_the_title_and_nothing_else():
+    async def check(db):
+        await db.users.insert_one(dict(LEE))
+        await db[REQUESTS].insert_one(_request())
+        entry = await _approved(db)
+        await arena_admission.create(db, {"id": "clinic", "barn_id": "barn", "created_at": THEN, "updated_at": THEN,
+                                          "data": {"arena_name": "Indoor", "title": "Barn clinic", "date": DAY,
+                                                   "start_time": "09:30", "end_time": "10:30", "status": "reserved",
+                                                   "conflict_override_reason": "Both agreed to share"}})
+        path = "data.conflict_details.overlaps"
+        before = await db[CALENDAR].find_one({"id": "clinic"}, {"_id": 0})
+        [copied] = before["data"]["conflict_details"]["overlaps"]
+        assert (copied["id"], copied["title"]) == (entry, "Arena rental · Lee Leaver")
+        # A booking of someone with the same name, and one whose title staff had changed before this copied it.
+        others = [{"id": "entry-other", "title": "Arena rental · Lee Leaver", "status": "reserved"},
+                  {"id": entry, "title": "Clinic day", "status": "reserved"}]
+        await db[CALENDAR].update_one({"id": "clinic"}, {"$push": {path: {"$each": others}}})
+        # A request that was approved while it overlapped theirs keeps the same copy in its own row.
+        own_copy = {"id": "entry-later", "data": {"conflict_details": {"overlaps": [dict(copied), *others]}}}
+        await db[REQUESTS].insert_one(_request(
+            "later", requested_by="u-2", requester_name="Sam Stays", status="approved",
+            arena_projection={"state": "complete", "block": own_copy}))
+        await al.anonymize_and_deactivate_user(db, LEE, performed_by=LEE)
+        left = [{**copied, "title": f"Arena rental · {NAME}"}, *others]
+        after = await db[CALENDAR].find_one({"id": "clinic"}, {"_id": 0})
+        assert after["data"].pop("conflict_details")["overlaps"] == left
+        before["data"].pop("conflict_details")
+        assert after == before
+        later = await db[REQUESTS].find_one({"id": "later"})
+        assert later["arena_projection"]["block"]["data"]["conflict_details"]["overlaps"] == left
+        assert (later["requester_name"], later["details"]) == ("Sam Stays", WORDS)
+    run_db(check)
+
+
+def test_staffs_booking_loses_the_name_and_keeps_the_note():
+    async def check(db):
+        await db.users.insert_one({**LEE, "role": "barn_manager"})
+        await db[REQUESTS].insert_one(_request())
+        await _approved(db)
+        await srd.forget_person(db, "u-1")
+        data = (await db[CALENDAR].find_one({}))["data"]
+        assert (data["title"], data["owner_name"], data["notes"]) == (f"Arena rental · {NAME}", NAME, WORDS)
+        row = await db[REQUESTS].find_one({})
+        assert (row["status"], row["details"], row["requester_name"]) == ("approved", WORDS, NAME)
+        assert "Lee Leaver" not in await _all_words(db)
+    run_db(check)
+
+
+def test_a_request_with_no_name_on_it_still_loses_its_words_and_gains_no_name():
+    async def check(db):
+        await db.users.insert_one(dict(LEE))
+        await db[REQUESTS].insert_one(_request(requester_name=None))
+        await _approved(db)
+        await srd.forget_person(db, "u-1")
+        data, row = (await db[CALENDAR].find_one({}))["data"], await db[REQUESTS].find_one({})
+        assert (data["title"], data["owner_name"], data["notes"]) == ("Arena rental · Owner", "", "")
+        assert (row["requester_name"], row["details"]) == (None, None)
+    run_db(check)
+
+
+# ---- another change at the same moment -------------------------------------------------------------------------------
+
+def test_a_request_approved_just_before_the_deletion_declines_it_stays_approved_and_its_booking_is_cleared():
+    async def check(db):
+        await db.users.insert_one(dict(LEE))
+        await db[REQUESTS].insert_one(_request())
+        as_read = await db[REQUESTS].find_one({})
+        await _approved(db)
+        await srd._forget_barn_request(db, as_read, staff=False)
+        row = await db[REQUESTS].find_one({})
+        assert (row["status"], row["requester_name"], row["details"]) == ("approved", NAME, None)
+        assert row[srd.CLEARED_AT] and "declined_at" not in row
+        assert await db.audit_log.count_documents({}) == 0
+        stored = await _all_words(db)
+        assert "Lee Leaver" not in stored and WORDS not in stored
+        assert await db[CALENDAR].count_documents({}) == 1
+    run_db(check)
+
+
+def test_staffs_request_approved_while_it_is_being_cleared_leaves_no_name_on_the_calendar(monkeypatch):
+    clear_copies, approvals = srd._clear_copies, []
+
+    async def then_approved(db, row, *, words):
+        await clear_copies(db, row, words=words)
+        if not approvals:   # between the copies being cleared and the row being stamped
+            approvals.append(await _approved(db))
+    monkeypatch.setattr(srd, "_clear_copies", then_approved)
+
+    async def check(db):
+        await db.users.insert_one({**LEE, "role": "barn_manager"})
+        await db[REQUESTS].insert_one(_request())
+        await srd.forget_person(db, "u-1")
+        assert approvals == ["entry-r"]
+        row = await db[REQUESTS].find_one({})
+        assert (row["status"], row["requester_name"], row["details"]) == ("approved", NAME, WORDS)
+        assert "Lee Leaver" not in await _all_words(db)
+        assert await db[REQUESTS].count_documents(srd.unforgotten("u-1")) == 0
+    run_db(check)
+
+
+def test_when_the_calendar_cannot_be_cleared_the_account_is_not_deleted_and_a_second_try_finishes(monkeypatch):
+    real = arena_admission.transaction
+
+    async def busy(db, barn_id, callback):
+        raise HTTPException(503, "synthetic: the arena is busy")
+
+    async def check(db):
+        await db.users.insert_one(dict(LEE))
+        await db[REQUESTS].insert_one(_request())
+        await _approved(db)
+        before = await _all_words(db)
+        monkeypatch.setattr(arena_admission, "transaction", busy)
+        with pytest.raises(RuntimeError, match="arena calendar"):
+            await al.anonymize_and_deactivate_user(db, LEE, performed_by=LEE)
+        assert await db.users.find_one({"id": "u-1"}, {"_id": 0}) == LEE
+        assert await _all_words(db) == before
+        monkeypatch.setattr(arena_admission, "transaction", real)
+        await al.anonymize_and_deactivate_user(db, LEE, performed_by=LEE)
+        assert (await db.users.find_one({"id": "u-1"}))["account_status"] == "deleted"
+        stored = await _all_words(db)
+        assert "Lee Leaver" not in stored and WORDS not in stored
+    run_db(check)
+
+
+# ---- a care message about a horse ------------------------------------------------------------------------------------
+
+URL = "/api/horse-ledger/h_lows/owner-service-requests"
+GROOMING = "Service type: grooming\nDetails: Do her mane, and call me on 555-0100"
+
+
+def _owner():
+    return care._headers(*care.OWNER)
+
+
+def _manager():
+    return care._headers(*care.ADMIN)
+
+
+def _say(client, message, **over):
+    said = client.post(URL, headers=_owner(), json={"request_type": "care_follow_up", "message": message, **over})
+    assert said.status_code == 200, said.text
+    return said.json()["id"]
+
+
+def test_an_open_care_message_loses_its_words_and_is_resolved_and_the_barns_note_stays(client, isolated_app_database):
+    db = isolated_app_database
+    question = care._world(client, db)
+    grooming = _say(client, GROOMING, preferred_contact="phone")
+    assert client.patch(f"{URL}/{grooming}", headers=_manager(),
+                        json={"status": "in_progress", "staff_note": "The groom has Friday free."}).status_code == 200
+    before = {rid: _row(db, rid) for rid in (question, grooming)}
+    assert {row["status"] for row in before.values()} == {"new", "in_progress"}
+    notices = db.notifications.count_documents({})
+    assert _delete(client, _owner()).status_code == 200
+    for rid, kept in ((question, ""), (grooming, "Service type: grooming")):
+        after = _row(db, rid)
+        assert after == {**before[rid], "message": kept, "preferred_contact": "app", "status": "resolved",
+                         "resolved_at": after["resolved_at"], "resolved_by_user_id": None,
+                         "updated_at": after["updated_at"], srd.CLEARED_AT: after[srd.CLEARED_AT]}
+        assert after["resolved_at"] == after["updated_at"] == after[srd.CLEARED_AT]
+    assert _row(db, grooming)["staff_note"] == "The groom has Friday free."
+    assert db.notifications.count_documents({}) == notices
+    shown = client.get(URL, headers=_manager())
+    assert shown.status_code == 200, shown.text
+    assert {r["id"]: (r["message"], r["status"], bool(r[srd.CLEARED_AT])) for r in shown.json()["items"]} \
+        == {question: ("", "resolved", True), grooming: ("Service type: grooming", "resolved", True)}
+
+
+def test_a_resolved_message_keeps_when_and_by_whom_and_another_owners_message_stays_word_for_word(
+        client, isolated_app_database):
+    db = isolated_app_database
+    rid = care._world(client, db)
+    assert client.patch(f"{URL}/{rid}", headers=_manager(), json={"status": "resolved"}).status_code == 200
+    before = _row(db, rid)
+    assert before["resolved_at"] and before["resolved_by_user_id"] == care.ADMIN[0]
+    theirs = {**before, "id": "osr_other", "owner_user_id": "lows_other", "message": "Please check her feet",
+              "status": "new", "resolved_at": None, "resolved_by_user_id": None}
+    db[REQUESTS].insert_one(dict(theirs))
+    assert _delete(client, _owner()).status_code == 200
+    after = _row(db, rid)
+    assert after == {**before, "message": "", srd.CLEARED_AT: after[srd.CLEARED_AT]}
+    assert _row(db, "osr_other") == theirs
+
+
+def test_the_barn_can_still_note_and_reopen_a_cleared_message(client, isolated_app_database):
+    db = isolated_app_database
+    rid = care._world(client, db)
+    assert _delete(client, _owner()).status_code == 200
+    reopened = care._editor(client, {"request_id": rid, "status": "in_progress", "staff_note": "Passed to the vet."},
+                            "lows-editor-cleared-0001")
+    assert reopened.status_code == 200, reopened.text
+    row = _row(db, rid)
+    assert (row["status"], row["staff_note"], row["message"]) == ("in_progress", "Passed to the vet.", "")
+
+
+def test_the_hourly_pass_leaves_a_message_the_barn_reopened_open():
+    async def check(db):
+        await db.users.insert_one({**LEE, "account_status": "deleted"})
+        row = {"id": "osr_1", "source": srd.CARE, "horse_id": "h-1", "barn_id": "barn", "owner_user_id": "u-1",
+               "request_type": "question", "message": "", "preferred_contact": "app", "status": "in_progress",
+               "staff_note": "Passed to the vet.", "created_at": THEN, "updated_at": THEN, srd.CLEARED_AT: THEN}
+        await db[REQUESTS].insert_one(dict(row))
+        counts = await al.finish_removals_of_deleted_accounts(db)
+        assert (counts["requests_open"], counts["failed"]) == (0, 0)
+        assert await db[REQUESTS].find_one({}, {"_id": 0}) == row
+    run_db(check)
+
+
+def test_a_message_resolved_at_the_same_moment_keeps_the_barns_decision():
+    async def check(db):
+        row = {"id": "osr_1", "source": srd.CARE, "horse_id": "h-1", "barn_id": "barn", "owner_user_id": "u-1",
+               "request_type": "question", "message": "Call me on 555-0100", "preferred_contact": "phone",
+               "status": "new", "staff_note": None, "resolved_at": None, "resolved_by_user_id": None}
+        await db[REQUESTS].insert_one(dict(row))
+        as_read = await db[REQUESTS].find_one({})
+        barns = {"status": "resolved", "resolved_at": THEN, "resolved_by_user_id": "m-1", "staff_note": "Done."}
+        await db[REQUESTS].update_one({}, {"$set": barns})
+        await srd._forget_care_message(db, as_read)
+        after = await db[REQUESTS].find_one({}, {"_id": 0})
+        assert after == {**row, **barns, "message": "", "preferred_contact": "app",
+                         srd.CLEARED_AT: after[srd.CLEARED_AT]}
+    run_db(check)
+
+
+@pytest.mark.parametrize("kind", ["extra_ride", "grooming", "body_clip", "hand_walk", "lesson", "hauling", "show_prep"])
+def test_each_type_the_owner_portal_sends_is_kept_and_the_details_under_it_go(client, isolated_app_database, kind):
+    db = isolated_app_database
+    portal._seed(db, client)
+    horse = portal._on_record(db, "person")
+    sent = portal._portal_request(client, horse, "person", "horse_owner", kind=kind, details="Call me on 555-0100")
+    assert sent.status_code == 200, sent.text
+    [row] = list(db[REQUESTS].find({}))
+    line = "Service type: " + kind.replace("_", " ")
+    assert row["message"] == f"{line}\nDetails: Call me on 555-0100"
+    assert srd.kept_message(row["message"]) == line
+
+
+@pytest.mark.parametrize("message", [
+    "Service type: grooming, and call me on 555-0100", "Service type: braiding\nDetails: for the show",
+    "service type: grooming", "Please do her mane\nService type: grooming", "Service type: ", "", None, 5],
+    ids=["more-on-the-line", "not-a-type", "typed-by-hand", "not-first", "no-type", "empty", "none", "number"])
+def test_any_other_first_line_is_the_owners_own_words_and_goes(message):
+    assert srd.kept_message(message) == ""

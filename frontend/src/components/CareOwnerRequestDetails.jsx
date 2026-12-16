@@ -15,10 +15,9 @@ export const AFTERWARD_LABELS = { return_to_current: "Back to the current care",
 // END_REVIEW_OUTCOMES in the core.
 export const END_REVIEW_OUTCOMES = { care_plan_updated: "The care plan was updated", no_change: "No change is needed" };
 
-// What an owner's plain care message (GET .../owner-service-requests) says once the server cleared it: its row carries
+// In place of an owner's plain care message (GET .../owner-service-requests) that the server cleared: its row carries
 // `sender_deleted_at`, and `message` holds at most the "Service type" line the owner portal wrote.
-export const careMessageText = (row) => row.message
-  || (row.sender_deleted_at ? "The message was removed when its sender's account was deleted." : "");
+export const CARE_MESSAGE_REMOVED = "The message was removed when its sender's account was deleted.";
 
 export const careRequestsPath = (horseId, rest = "") => `/horses/${encodeURIComponent(horseId)}/care-requests${rest}`;
 export const requestPath = (horseId, rid, rest = "") => careRequestsPath(horseId, `/${encodeURIComponent(rid)}${rest}`);

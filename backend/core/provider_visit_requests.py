@@ -584,7 +584,7 @@ def _operation(row: Dict[str, Any]) -> str:
 
 async def _cancel_unfinished(db, row: Dict[str, Any]) -> bool:
     """Cancel a visit an accept planned for this request but never recorded (it crashed, or lost a race).
-    A visit the provider has since changed or recorded results on is theirs and is left alone."""
+    One with results recorded on it is the provider's and is left alone, and so is one they change while this runs."""
     visit = await db[pv.COLLECTION].find_one({"provider_user_id": row["provider_user_id"],
                                               "operation_id": _operation(row)}, {"_id": 0})
     if not visit or visit.get("status") != "planned" or visit.get("results"):
