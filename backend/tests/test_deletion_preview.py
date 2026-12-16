@@ -208,9 +208,14 @@ def test_kept_is_what_deletion_leaves(deleted):
     _line("kept", "Messages you sent and reports you filed")
     assert db.messages.find_one({"id": "msg_1"})["from_name"] == "Pat Preview"
     assert db.incidents.find_one({"id": "inc_1"})["reported_by"] == "Pat Preview"
-    # "The record of who did what and when (the audit trail), which shows your email address as it was, ..."
-    assert "shows your email address as it was" in _line("kept", "The record of who did what and when")
+    # The audit trail, as core/audit.py fills a line from the request that made it.
+    assert _line("kept", "The record of who did what and when") == (
+        "The record of who did what and when (the audit trail), which shows your email address as it was and the "
+        "internet address and browser you used; billing set-up records; and your rider health consent choices: kept "
+        "for at least seven years.")
     assert db.audit_log.find_one({"id": "a_1"})["actor_email"] == email
+    own = db.audit_log.find_one({"actor_user_id": uid, "action": "account.deletion_completed"})
+    assert own["actor_email"] == email and own["ip"] and own["user_agent"]
     # The barn's own records, and the log routes/backlog.py keeps of changes to them.
     assert _line("kept", "Your name on a barn's own records") == (
         "Your name on a barn's own records, such as shifts, tasks, time clock entries, training plans and forms you "
@@ -224,7 +229,7 @@ def test_kept_is_what_deletion_leaves(deleted):
 
 def test_the_periods_said_are_the_periods_the_code_keeps():
     audit = _line("kept", "The record of who did what and when")
-    # "...billing set-up records and your rider health consent choices: kept for at least seven years": each is a
+    # "...billing set-up records; and your rider health consent choices: kept for at least seven years": each is a
     # legal record, and no pass removes one sooner.
     assert audit.endswith("kept for at least seven years.")
     for collection in ("audit_log", "billing_actions", "payment_profiles", "recurring_billing_rules",

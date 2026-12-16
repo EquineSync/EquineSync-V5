@@ -1262,8 +1262,9 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "see the record: kept for at least seven years.",
         "If you take payments, each review EquineSync records of your payout account (its outcome, its date and the "
         "reviewer's note): kept for at least seven years.",
-        "The record of who did what and when (the audit trail), which shows your email address as it was, billing "
-        "set-up records and your rider health consent choices: kept for at least seven years.",
+        "The record of who did what and when (the audit trail), which shows your email address as it was and the "
+        "internet address and browser you used; billing set-up records; and your rider health consent choices: kept "
+        "for at least seven years.",
         "Your name on a barn's own records, such as shifts, tasks, time clock entries, training plans and forms you "
         "signed, and in that barn's change log: beside the changes you made there, and in its copies of those "
         "records. These belong to the barn.",
