@@ -32,6 +32,9 @@ const STOPPED = "Stopped waiting for that save. It may already have been made: c
 const ACCOUNT_NOT_UPDATED = "Your account couldn't be updated, so another device may still offer this save.";
 // A save's outcome stands when this device couldn't clear its draft: the draft may open again, and sending its save
 // again answers with the order already made (CodeRabbit on #2056).
+// What the account keeps of a save that is let go: an empty form, so no device restores the order as new input whose
+// Save would make a second order if the first was made (the independent review of the follow-up).
+const LET_GO = { form: { name: "", dosage: "", frequency: "", route: "", times: [] }, submission: null };
 const NOT_CLEARED = "Its private draft couldn't be cleared on this device, so it may open again; saving it again won't make a second order.";
 // The barn the horse is in now may be the one the order was made in, if it has come back since.
 const MOVED = "This save had already made an order before the horse moved.";
@@ -60,8 +63,8 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
   const hold = (value) => { held.current = value?.request_id || null; setSubmission(value); };
   const [moved, setMoved] = useState(null);   // { copy, requestId }: that save was made before the horse moved barns
   const [stopping, setStopping] = useState(false);   // the person asked to stop waiting and is asked to confirm
-  // Letting the save go (settleWith): from then on the draft holds no save, so no render writes it back to the account
-  // between the account's copy and this device's cleanup.
+  // Letting the save go (settleWith): from then on the draft holds nothing (LET_GO), so no render writes the save or the
+  // order's words back to the account between the account's copy and this device's cleanup.
   const [lettingGo, setLettingGo] = useState(false);
   // The question takes the focus when it replaces the button that had it, and Keep waiting gives it back (the lead).
   const question = useRef(null);
@@ -74,7 +77,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
   const gate = useRef(false);   // one save at a time, from the first press: keeping the draft is awaited before sending
   const form = { name, dosage, frequency, route, times };
   const recovery = useProtectedDraft({ adapter: ORDER_DRAFT, subjectId: horseId, enabled: operations,
-    value: { form, submission: lettingGo ? null : submission }, label: "Medication order",
+    value: lettingGo ? LET_GO : { form, submission }, label: "Medication order",
     onRestore: (value) => {
       const kept = value?.form || {};
       const text = (field) => (typeof field === "string" ? field : "");   // a value that isn't text opens empty
@@ -171,7 +174,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
     let kept = false;
     try {
       // On the account first: another device that resumes this draft no longer holds the save.
-      await recovery.preserve({ form, submission: null }, { accountAcknowledgement: true });
+      await recovery.preserve(LET_GO, { accountAcknowledgement: true });
       kept = true;
     } catch {
       kept = false;

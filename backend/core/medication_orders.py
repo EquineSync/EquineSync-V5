@@ -65,7 +65,6 @@ class MedicationIn(BaseModel):
 ORDER_FIELDS = tuple(name for name in MedicationIn.model_fields if name != "horse_id")
 # The order form's own text fields and the longest each takes (frontend MedicationOrderEntry), for its private draft.
 DRAFT_TEXT = {"name": 120, "dosage": 40, "frequency": 120, "route": 60}
-DRAFT_TIMES = 48
 
 
 def draft_problem(payload: Dict[str, Any]) -> Optional[str]:
@@ -76,7 +75,7 @@ def draft_problem(payload: Dict[str, Any]) -> Optional[str]:
         return isinstance(value, str) and len(value) <= limit and (blank or bool(value.strip()))
 
     def times(value, blank):
-        return isinstance(value, list) and len(value) <= DRAFT_TIMES and all(text(t, 16, blank) for t in value)
+        return isinstance(value, list) and all(text(t, 16, blank) for t in value)   # as many as the form takes
 
     form = payload.get("form")
     if form is not None:

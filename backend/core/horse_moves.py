@@ -769,7 +769,8 @@ async def delete_retained(db, user, move_id: str) -> Dict[str, Any]:
     await te.claim_move(db, row)
     source, horse_id = row["source_barn_id"], row["horse_id"]
     deleted: Dict[str, int] = {}
-    meds = await db.medications.find({"horse_id": horse_id, "barn_id": source}, {"_id": 0, "id": 1}).to_list(5000)
+    meds = await db.medications.find(medication_orders.deletable_orders(horse_id, source, kept),
+                                     {"_id": 0, "id": 1}).to_list(5000)   # an order kept back keeps its logs too
     med_ids = [m["id"] for m in meds if m.get("id")]
     if med_ids:
         result = await te.delete_many(db, "medication_logs", {"barn_id": source, "medication_id": {"$in": med_ids}})
