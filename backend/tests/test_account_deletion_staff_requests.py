@@ -216,6 +216,7 @@ def _member(role, **over):
 
 OLDER = {
     **{f"staff, {tie}": (_staff(tie), GONE) for tie in TIES},
+    "staff, a minor on the owner record": (_staff("owner-record", minor_status="minor_13_to_17"), GONE),
     "staff, a client's horse": (_staff(named={"owner_user_id": "u-2"}), THE_BARNS),
     "staff, a lease that had run out": (_staff(rows={"horse_access_grants": [
         _lease("u-1", "barn", status="expired", ends_at=THEN)]}), THE_BARNS),
