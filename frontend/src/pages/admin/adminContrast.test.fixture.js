@@ -18,9 +18,9 @@ const colour = (classes, kind, under) => {
  */
 export const contrastOnPages = (classes) => {
   const names = classes.trim().split(/\s+/);
-  const texts = names.filter((name) => /(^|:)text-(?!\[\d)/.test(name));
-  const backs = names.filter((name) => /(^|:)bg-/.test(name));
-  if (texts.length !== 1 || backs.length !== 1 || names.some((name) => /(^|:)opacity-/.test(name))) {
+  const texts = names.filter((name) => /(^|:)!?text-(?!\[\d)/.test(name));
+  const backs = names.filter((name) => /(^|:)!?bg-/.test(name));
+  if (texts.length !== 1 || backs.length !== 1 || names.some((name) => /(^|:)!?opacity-/.test(name))) {
     throw new Error(`cannot measure the contrast of: ${classes}`);
   }
   return Math.min(...["#FFFFFF", palette.frost].map((page) => {

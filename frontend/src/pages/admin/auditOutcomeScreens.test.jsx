@@ -27,7 +27,7 @@ describe("the status badge", () => {
     expect(contrastOnPages(container.firstChild.className)).toBeGreaterThanOrEqual(4.5);
   });
 
-  it.each([["fade", "opacity-50"], ["second colour", "text-equinesync-graphite/30"], ["plain colour", "text-white"], ["second background", "bg-white"]])(
+  it.each([["fade", "opacity-50"], ["second colour", "text-equinesync-graphite/30"], ["plain colour", "text-white"], ["forced colour", "!text-white"], ["second background", "bg-white"]])(
     "the measure refuses a %s instead of passing it", (_, extra) => {
       expect(() => contrastOnPages(`${TONE.active} ${extra}`)).toThrow("cannot measure");
     });
@@ -50,8 +50,8 @@ describe("the audit log table", () => {
     return screen.findByTestId("admin-audit-logs-table");
   };
 
-  // Every class that decides whether something is drawn, at any width.
-  const drawn = (el) => el.className.split(/\s+/).filter((name) => /(^|:)(hidden|block|inline|flex|contents|invisible|table-cell)$/.test(name));
+  // The display, visibility, sr-only and opacity classes, at any width.
+  const drawn = (el) => el.className.split(/\s+/).filter((name) => /(^|:)!?(hidden|visible|invisible|collapse|contents|inline|flow-root|list-item|(not-)?sr-only|(inline-)?(block|flex|grid|table)|table-[a-z-]+|opacity-\S+)$/.test(name));
 
   it("shows each outcome under the action on a narrow screen and in its column from xl up, never both", async () => {
     await open(logRow("al_1", "not_found"));
@@ -81,6 +81,8 @@ describe("the audit log table", () => {
     // A keyboard scrolls it only if it takes focus, and then it needs a name.
     expect(screen.getByRole("region", { name: "Audit log table" })).toBe(table.parentElement);
     expect(table.parentElement).toHaveAttribute("tabindex", "0");
+    // The card cuts off anything outside it, so the focus outline is drawn inside.
+    expect(table.parentElement).toHaveClass("focus-visible:outline-2", "focus-visible:-outline-offset-2");
     expect(table.parentElement).not.toContainElement(screen.getByTestId("admin-audit-logs-pagination"));
   });
 });

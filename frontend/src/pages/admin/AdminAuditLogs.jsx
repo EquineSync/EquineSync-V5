@@ -134,7 +134,8 @@ export default function AdminAuditLogs() {
           </div>
         )}
         {items && items.length > 0 && (
-          <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Audit log table">
+          <div className="overflow-x-auto focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-equinesync-slate"
+               tabIndex={0} role="region" aria-label="Audit log table">
           <table className="w-full text-[13px]" data-testid="admin-audit-logs-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
