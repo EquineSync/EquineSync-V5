@@ -407,8 +407,8 @@ async def _other_names(db, reader, minors):
         for user in await db.users.find({"id": {"$in": sorted(accounts)}},
                                         {**user_fields, "account_status": 1, "deleted_at": 1}).to_list(None):
             # A deleted account's name is what the deletion wrote there. It is nobody's name, and taking it as one
-            # would withhold the words "deleted" and "user" from all of the barn's text. The date is read too: an admin
-            # who suspends a deleted account changes its status only.
+            # would withhold the words "deleted" and "user" from all of the barn's text. The date is read too: until
+            # #2058 an admin could suspend a deleted account, which changed its status only.
             deleted = user.get("account_status") == "deleted" or user.get("deleted_at")
             placeholder = {DELETED_NAME} if deleted else set()
             for sid in accounts[user["id"]]:

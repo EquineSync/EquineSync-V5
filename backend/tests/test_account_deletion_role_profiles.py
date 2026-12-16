@@ -307,7 +307,7 @@ def test_after_a_young_riders_account_is_deleted_their_names_stay_withheld_and_o
         assert await _sent(db, said) == sent
         await al.anonymize_and_deactivate_user(db, rider, performed_by=rider)
         assert (await db.users.find_one({"id": "u-1"}))["full_name"] == "Deleted User"
-        for status in ("deleted", "suspended"):   # an admin can suspend an account that is already deleted
+        for status in ("deleted", "suspended"):   # until #2058 an admin could suspend a deleted account
             await db.users.update_one({"id": "u-1"}, {"$set": {"account_status": status}})
             assert await _sent(db, said) == sent, status
     run_db(check)
