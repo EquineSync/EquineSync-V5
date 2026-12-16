@@ -26,7 +26,16 @@ const SETTLED = {
 const OTHER_BARN = "medication_request_other_barn";
 const STOP_WARNING = "This save may already have been made. If you stop waiting, nothing more is sent for it.";
 const STOPPED = "Stopped waiting for that save. It may already have been made: check the medication list before entering it again.";
-const CANT_STOP = "Stopping didn't go through. Don't save this order again; try Stop waiting again in a moment.";
+// The lead on #2056 (7752235138): stopping, or using the copy, first asks the account to keep the draft without its
+// save, then clears this device's copy either way, so someone who has lost the horse is never stuck. When the account
+// didn't confirm, another device may still hold the save, and the person is told so.
+const ACCOUNT_NOT_UPDATED = "Your account couldn't be updated, so another device may still offer this save.";
+// A save's outcome stands when this device couldn't clear its draft: the draft may open again, and sending its save
+// again answers with the order already made (CodeRabbit on #2056).
+// What the account keeps of a save that is let go: an empty form, so no device restores the order as new input whose
+// Save would make a second order if the first was made (the independent review of the follow-up).
+const LET_GO = { form: { name: "", dosage: "", frequency: "", route: "", times: [] }, submission: null };
+const NOT_CLEARED = "Its private draft couldn't be cleared on this device, so it may open again; saving it again won't make a second order.";
 // The barn the horse is in now may be the one the order was made in, if it has come back since.
 const MOVED = "This save had already made an order before the horse moved.";
 const SECOND_THERE = "The barn it is in now already has the copy the move carried, so saving it again makes a second order there.";
@@ -54,14 +63,26 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
   const hold = (value) => { held.current = value?.request_id || null; setSubmission(value); };
   const [moved, setMoved] = useState(null);   // { copy, requestId }: that save was made before the horse moved barns
   const [stopping, setStopping] = useState(false);   // the person asked to stop waiting and is asked to confirm
+  // Letting the save go (settleWith): from then on the draft holds nothing (LET_GO), so no render writes the save or the
+  // order's words back to the account between the account's copy and this device's cleanup.
+  const [lettingGo, setLettingGo] = useState(false);
+  // The question takes the focus when it replaces the button that had it, and Keep waiting gives it back (the lead).
+  const question = useRef(null);
+  const stopButton = useRef(null);
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (stopping) question.current?.focus();
+    else if (refocus.current) { refocus.current = false; stopButton.current?.focus(); }
+  }, [stopping]);
   const gate = useRef(false);   // one save at a time, from the first press: keeping the draft is awaited before sending
   const form = { name, dosage, frequency, route, times };
   const recovery = useProtectedDraft({ adapter: ORDER_DRAFT, subjectId: horseId, enabled: operations,
-    value: { form, submission }, label: "Medication order",
+    value: lettingGo ? LET_GO : { form, submission }, label: "Medication order",
     onRestore: (value) => {
       const kept = value?.form || {};
-      setName(kept.name || ""); setDosage(kept.dosage || ""); setFrequency(kept.frequency || ""); setRoute(kept.route || "");
-      setTimes(Array.isArray(kept.times) ? kept.times : []);
+      const text = (field) => (typeof field === "string" ? field : "");   // a value that isn't text opens empty
+      setName(text(kept.name)); setDosage(text(kept.dosage)); setFrequency(text(kept.frequency)); setRoute(text(kept.route));
+      setTimes(Array.isArray(kept.times) ? kept.times.filter((t) => typeof t === "string") : []);
       hold(value?.submission || null);   // another copy of the draft: its own save, and no choice made for another
       setStopping(false);
       setRefused(null);
@@ -82,6 +103,10 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
   const waiting = operations && submission;   // an unconfirmed save is sent again exactly as it was
   // The move's choices answer one request: an answer that lands after another copy of the draft was chosen offers none.
   const movedNow = waiting && moved && moved.requestId === submission.request_id ? moved : null;
+  // Whether this device's copy of the draft was cleared: useProtectedDraft answers false when its cleanup failed.
+  const clearDraft = async () => {
+    try { return (await recovery.complete()) === true; } catch { return false; }
+  };
   // ``renew``: the same order under a new request (a moved horse's "Save it again"), kept in the draft before it is sent.
   const send = async ({ renew = false } = {}) => {
     if (gate.current || (!waiting && problem) || (operations && !recovery.ready)) return false;
@@ -109,20 +134,18 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
       const made = await api.post("/medications", pending ? { horse_id: horseId, ...pending.body, request_id: pending.request_id }
         : { horse_id: horseId, ...order() }, requestConfig);
       if (pending && held.current !== pending.request_id) return false;   // another copy of the draft is the form's now
-      if (operations) {
-        await recovery.complete();
-        hold(null);
-      }
-      onCreated(made.data);
+      const cleared = operations ? await clearDraft() : true;
+      if (operations) hold(null);
+      onCreated(made.data, cleared ? null : NOT_CLEARED);
       return true;
     } catch (e) {
       if (pending && sent && held.current !== pending.request_id) return false;   // that answer isn't the copy's now
       const status = e?.response?.status;
       const detail = e?.response?.data?.detail;
       if (pending && status === 409 && SETTLED[detail?.code]) {   // this request made an order: nothing is left to send
-        await recovery.complete();
+        const cleared = await clearDraft();
         hold(null);
-        onSettled(SETTLED[detail.code]);
+        onSettled(cleared ? SETTLED[detail.code] : `${SETTLED[detail.code]} ${NOT_CLEARED}`);
         return true;   // nothing is left to save: the leave dialog may go on
       }
       if (pending && status === 409 && detail?.code === OTHER_BARN) {   // the person chooses what becomes of it
@@ -147,30 +170,32 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
     if (gate.current) return;
     gate.current = true;
     setBusy(true);
-    let cleared = false;
+    setLettingGo(true);
+    let kept = false;
     try {
-      cleared = (await recovery.complete()) === true;   // useProtectedDraft answers false when its cleanup failed
+      // On the account first: another device that resumes this draft no longer holds the save.
+      await recovery.preserve(LET_GO, { accountAcknowledgement: true });
+      kept = true;
     } catch {
-      cleared = false;
+      kept = false;
+    }
+    try {
+      await clearDraft();   // this device's copy, either way
     } finally {
       gate.current = false;
       setBusy(false);
     }
-    if (!cleared) {
-      setStopping(false);
-      setRefused(CANT_STOP);
-      return;
-    }
     hold(null);
     setMoved(null);
     setStopping(false);
-    onSettled(notice);
+    setLettingGo(false);
+    onSettled(kept ? notice : `${notice} ${ACCOUNT_NOT_UPDATED}`);
   };
   const close = () => (operations ? recovery.guardLeave(onClose) : onClose());
   const setTime = (i, value) => setTimes((all) => all.map((t, j) => (j === i ? value : t)));
   return (
     <form onSubmit={save} onChange={() => { setTouched(true); setRefused(null); }} className="space-y-2" data-testid="med-order-form">
-      {operations && <RecoveryStatus recovery={recovery} />}
+      {operations && <RecoveryStatus recovery={recovery} busy={busy} />}
       {waiting && !refused && !movedNow && <p role="alert" className="text-sm text-equine-clay">{UNCONFIRMED}</p>}
       <label className="block text-sm text-equine-ink">Medicine
         <input value={name} maxLength={120} disabled={busy || Boolean(waiting)} onChange={(e) => setName(e.target.value)} className={FIELD} />
@@ -218,16 +243,16 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
       )}
       {waiting && (stopping ? (
         <div className="space-y-1.5">
-          <p className="text-sm text-equine-ink">{STOP_WARNING}</p>
+          <p ref={question} tabIndex={-1} className="text-sm text-equine-ink">{STOP_WARNING}</p>
           <div className="flex gap-2">
             <button type="button" className="btn-secondary text-sm !py-1.5 !px-3 min-h-11" disabled={busy || !recovery.ready}
               onClick={() => settleWith(STOPPED)}>Stop waiting</button>
             <button type="button" className="btn-secondary text-sm !py-1.5 !px-3 min-h-11" disabled={busy}
-              onClick={() => setStopping(false)}>Keep waiting</button>
+              onClick={() => { refocus.current = true; setStopping(false); }}>Keep waiting</button>
           </div>
         </div>
       ) : (
-        <button type="button" className="btn-secondary text-sm !py-1.5 !px-3 min-h-11" disabled={busy || !recovery.ready}
+        <button ref={stopButton} type="button" className="btn-secondary text-sm !py-1.5 !px-3 min-h-11" disabled={busy || !recovery.ready}
           onClick={() => setStopping(true)}>Stop waiting for this save</button>
       ))}
       <div className="flex gap-2">
@@ -261,9 +286,9 @@ export default function MedicationOrderEntry({ horseId, requestConfig, onCreated
     return () => { live = false; };
   }, [horseId, requestConfig]);
   if (!answer?.can_order) return null;
-  const created = (order) => {
+  const created = (order, also) => {
     setOpen(false);
-    setNotice(`${order?.name || "The order"} saved as an order.`);
+    setNotice(`${order?.name || "The order"} saved as an order.${also ? ` ${also}` : ""}`);
     onCreated(order);
   };
   const settled = (said) => { setOpen(false); setNotice(said); };
