@@ -228,7 +228,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
       {asking && (
         <>
         <div className="label-eyebrow mb-2" data-testid="owner-provider-services-ask">Ask for a service</div>
-        <p className="text-[13px] text-equine-inkMuted">
+        <p className="text-sm text-equine-inkMuted">
           Ask a provider with a visit for this horse for a service on their menu, or describe what you need. A request doesn&apos;t book a visit or charge anything: the provider accepts or declines it, and gives a reason for a decline. Only the horse&apos;s adult owner or co-owner can send one.
         </p>
         {providers.length > 0 && (
@@ -242,36 +242,36 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
           </div>
         )}
 
-        {open && !shown && <p className="mt-2 text-[13px] text-equine-inkMuted" role="status">Loading services...</p>}
+        {open && !shown && <p className="mt-2 text-sm text-equine-inkMuted" role="status">Loading services...</p>}
         {shown?.error && (
-          <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-provider-menu-error">
+          <p className="mt-2 text-sm text-equine-clay break-words" role="status" data-testid="owner-provider-menu-error">
             {shown.error} <button type="button" className="underline" onClick={() => { setMenu(null); loadMenu(open); }}>Try again</button>
           </p>
         )}
         {shown?.data && (
           <div className="mt-3 space-y-3" data-testid="owner-provider-menu">
-            <p className="text-[13px] text-equine-ivory break-words">
+            <p className="text-sm text-equine-ivory break-words">
               Sold and provided by {providerName}, who reviews each request.
             </p>
             {services.length === 0 && (
-              <p className="text-[13px] text-equine-inkMuted" data-testid="owner-provider-menu-empty">No services on this provider&apos;s menu right now. You can still make a custom request.</p>
+              <p className="text-sm text-equine-inkMuted" data-testid="owner-provider-menu-empty">No services on this provider&apos;s menu right now. You can still make a custom request.</p>
             )}
             <ul className="space-y-3">
               {services.map((service) => (
                 <li key={service.id} className="rounded border border-equine-silver/10 p-3" data-testid={`owner-provider-service-${service.id}`}>
                   <div className="text-equine-ivory break-words">{service.name}</div>
-                  <div className="text-[12px] text-equine-inkMuted break-words">
+                  <div className="text-sm text-equine-inkMuted break-words">
                     {[LOCATION_LABEL[service.location_type] || service.location_type, priceLabel(service)].filter(Boolean).join(" · ")}
                   </div>
-                  {service.description && <p className="text-[13px] text-equine-ivory mt-1 whitespace-pre-wrap break-words">{service.description}</p>}
+                  {service.description && <p className="text-sm text-equine-ivory mt-1 whitespace-pre-wrap break-words">{service.description}</p>}
                   {service.terms && (
-                    <div className="mt-1 text-[12px] text-equine-inkMuted">
+                    <div className="mt-1 text-sm text-equine-inkMuted">
                       <div>Terms{service.terms_version ? ` (version ${service.terms_version})` : ""}</div>
                       <p className="whitespace-pre-wrap break-words text-equine-ivory">{service.terms}</p>
                     </div>
                   )}
                   {service.agreement_link && (
-                    <a href={service.agreement_link} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-[12px] underline text-equine-inkMuted break-all">Open the agreement</a>
+                    <a href={service.agreement_link} target="_blank" rel="noopener noreferrer" className="mt-1 inline-block text-sm underline text-equine-inkMuted break-all">Open the agreement</a>
                   )}
                   {choice !== service.id && (
                     <div><button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => choose(service.id)} data-testid={`owner-provider-service-ask-${service.id}`}>Ask for this service</button></div>
@@ -281,23 +281,23 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
             </ul>
             {choice !== CUSTOM && (
               <div>
-                {shown.data.custom_request?.note && <p className="text-[13px] text-equine-inkMuted">{shown.data.custom_request.note}</p>}
+                {shown.data.custom_request?.note && <p className="text-sm text-equine-inkMuted">{shown.data.custom_request.note}</p>}
                 <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => choose(CUSTOM)} data-testid="owner-provider-custom-open">Make a custom request</button>
               </div>
             )}
             {choice && (choice === CUSTOM || chosen) && (
               <form onSubmit={send} className="space-y-2 rounded border border-equine-silver/10 p-3" data-testid="owner-provider-request-form">
-                <div className="text-[13px] text-equine-ivory break-words">
+                <div className="text-sm text-equine-ivory break-words">
                   {choice === CUSTOM ? `A custom request to ${providerName}` : `Ask ${providerName} for ${chosen.name}`}
                 </div>
                 <fieldset disabled={sending} className="space-y-2">
                   {choice === CUSTOM && (
-                    <label className="block text-[12px] text-equine-inkMuted">What you need
+                    <label className="block text-sm text-equine-inkMuted">What you need
                       <input className="input-luxe w-full" maxLength={200} value={form.custom_title}
                         onChange={(event) => setForm((before) => ({ ...before, custom_title: event.target.value }))} data-testid="owner-provider-request-title" />
                     </label>
                   )}
-                  <label className="block text-[12px] text-equine-inkMuted">{choice === CUSTOM ? "Details" : "Details (optional)"}
+                  <label className="block text-sm text-equine-inkMuted">{choice === CUSTOM ? "Details" : "Details (optional)"}
                     <textarea className="input-luxe w-full" rows={3} maxLength={4000} value={form.details}
                       onChange={(event) => setForm((before) => ({ ...before, details: event.target.value }))} data-testid="owner-provider-request-details" />
                   </label>
@@ -309,7 +309,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
               </form>
             )}
             {/* Outside the form: a refusal stays on screen when the service it was about has left the menu. */}
-            {formNotice && <p className="text-[13px] text-equine-clay break-words" role="status" data-testid="owner-provider-request-notice">{formNotice}</p>}
+            {formNotice && <p className="text-sm text-equine-clay break-words" role="status" data-testid="owner-provider-request-notice">{formNotice}</p>}
           </div>
         )}
         </>
@@ -319,7 +319,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
         <div className={asking ? "mt-4" : ""} data-testid="owner-provider-requests">
           <div className="label-eyebrow mb-2">Your service requests for this horse</div>
           {failed && (
-            <p className="mb-2 text-[13px] text-equine-clay" data-testid="owner-provider-requests-stale">
+            <p className="mb-2 text-sm text-equine-clay" data-testid="owner-provider-requests-stale">
               This may be out of date. <button type="button" className="underline" onClick={() => loadRequests()}>Try again</button>
             </p>
           )}
@@ -331,7 +331,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
                   <div className="flex items-start justify-between gap-3 flex-wrap">
                     <div className="min-w-0">
                       <div className="text-equine-ivory break-words">{requestTitle(row)}{!row.service && " (custom request)"}</div>
-                      <div className="text-[12px] text-equine-inkMuted break-words">
+                      <div className="text-sm text-equine-inkMuted break-words">
                         {[row.provider_name, row.created_at ? `Sent ${fmtDate(row.created_at)}` : null,
                           row.service ? priceLabel(row.service) : null,
                           row.service?.terms_version ? `terms version ${row.service.terms_version}` : null].filter(Boolean).join(" · ")}
@@ -339,9 +339,9 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
                     </div>
                     <StatusPill tone={tone}>{label}</StatusPill>
                   </div>
-                  {row.details && <p className="mt-1 text-[13px] text-equine-ivory whitespace-pre-wrap break-words">{row.details}</p>}
-                  {row.decision?.note && <p className="mt-1 text-[13px] text-equine-ivory break-words">Provider&apos;s note: {row.decision.note}</p>}
-                  {rowNotice?.id === row.id && <p className="mt-1 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-provider-request-row-notice">{rowNotice.text}</p>}
+                  {row.details && <p className="mt-1 text-sm text-equine-ivory whitespace-pre-wrap break-words">{row.details}</p>}
+                  {row.decision?.note && <p className="mt-1 text-sm text-equine-ivory break-words">Provider&apos;s note: {row.decision.note}</p>}
+                  {rowNotice?.id === row.id && <p className="mt-1 text-sm text-equine-clay break-words" role="status" data-testid="owner-provider-request-row-notice">{rowNotice.text}</p>}
                   {row.status === WAITING && (
                     <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => withdraw(row)} data-testid={`owner-provider-request-withdraw-${row.id}`}>
                       {withdrawing === row.id ? "Withdrawing..." : "Withdraw"}

@@ -146,20 +146,20 @@ function ReviewQueueWorkspace({ user }) {
       {retained.error && <p role="alert" className="text-sm mb-3">{retained.error}</p>}
       {retained.items.map(u => <Card key={`retained:${u.id}:${u.updated_at}`} className="mb-3"><h3>Unfinished review confirmation</h3><ReviewNoteEditor update={u} open={noteFor === u.id} onOpen={() => setNoteFor(u.id)} onClose={() => setNoteFor(null)} onSuccess={() => { retained.remove(u.id); ping(); load(); }} /></Card>)}
       {refreshFailed && (
-        <div role="alert" className="mb-3 text-[13px] text-equine-ink" data-testid="owner-updates-refresh-failed">
+        <div role="alert" className="mb-3 text-sm text-equine-ink" data-testid="owner-updates-refresh-failed">
           {items === null ? "Could not load the queue." : "Could not refresh the queue. Showing the last loaded queue; it may be out of date."}{" "}
           <button type="button" onClick={load} className="underline" data-testid="owner-updates-refresh-retry">Retry</button>
         </div>
       )}
       {items === null && !refreshFailed && (
-        <div className="py-12 text-center text-equine-inkMuted text-[13px]">Loading the queue…</div>
+        <div className="py-12 text-center text-equine-inkMuted text-sm">Loading the queue…</div>
       )}
 
       {rows !== null && rows.length === 0 && (
         <Card className="text-center py-12" data-testid="review-empty">
           <ClipboardCheck className="w-7 h-7 text-equine-lilac/70 mx-auto mb-3" strokeWidth={1.5} />
-          <div className="text-[14px] text-equine-ivory">Nothing is waiting for review.</div>
-          <div className="text-[12px] text-equine-inkMuted mt-1">Submitted updates will appear here for approval.</div>
+          <div className="text-[15px] text-equine-ivory">Nothing is waiting for review.</div>
+          <div className="text-sm text-equine-inkMuted mt-1">Submitted updates will appear here for approval.</div>
         </Card>
       )}
 
@@ -172,23 +172,23 @@ function ReviewQueueWorkspace({ user }) {
               <Card key={u.id} hover={false} data-testid={`review-row-${u.id}`}>
                 <div className="flex items-center gap-2 mb-2 flex-wrap">
                   <StatusPill tone="warning">awaiting review</StatusPill>
-                  <span className="text-[12.5px] text-equine-ivory font-medium">{horseName(u.horse_id)}</span>
-                  <span className="text-[10px] uppercase tracking-[0.18em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-steel/30 text-equine-inkMuted capitalize">{u.kind}</span>
-                  <span className="text-[10px] uppercase tracking-[0.18em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-steel/30 text-equine-inkMuted">{u.visibility.replace("_", " ")}</span>
-                  {u.sensitive && <span className="text-[10px] uppercase tracking-[0.18em] text-equine-ink">sensitive</span>}
-                  <span className="ml-auto text-[11px] text-equine-inkMuted">{fmtDate(u.created_at)}</span>
+                  <span className="text-sm text-equine-ivory font-medium">{horseName(u.horse_id)}</span>
+                  <span className="text-sm uppercase tracking-[0.06em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-steel/30 text-equine-inkMuted capitalize">{u.kind}</span>
+                  <span className="text-sm uppercase tracking-[0.06em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-steel/30 text-equine-inkMuted">{u.visibility.replace("_", " ")}</span>
+                  {u.sensitive && <span className="text-sm uppercase tracking-[0.06em] text-equine-ink">sensitive</span>}
+                  <span className="ml-auto text-sm text-equine-inkMuted">{fmtDate(u.created_at)}</span>
                 </div>
 
-                <p className="text-[13.5px] text-equine-ink leading-relaxed whitespace-pre-line mb-3">{u.body}</p>
+                <p className="text-[15px] text-equine-ink leading-relaxed whitespace-pre-line mb-3">{u.body}</p>
 
                 {blocked && (
-                  <div className="flex items-center gap-2 mb-3 text-[12px] text-equine-clay" data-testid={`review-approve-blocked-${u.id}`}>
+                  <div className="flex items-center gap-2 mb-3 text-sm text-equine-clay" data-testid={`review-approve-blocked-${u.id}`}>
                     <ShieldAlert className="w-3.5 h-3.5" /> You authored this — another reviewer must approve.
                   </div>
                 )}
 
                 {u.may_publish !== true && (
-                  <div className="mb-3 text-[12px] text-equine-inkMuted" data-testid={`review-approve-refused-${u.id}`}>
+                  <div className="mb-3 text-sm text-equine-inkMuted" data-testid={`review-approve-refused-${u.id}`}>
                     Only the horse's own trainers and barn management approve this update.
                   </div>
                 )}
@@ -199,7 +199,7 @@ function ReviewQueueWorkspace({ user }) {
                       data-testid={`review-approve-${u.id}`}
                       onClick={() => approve(u)}
                       disabled={busy || blocked}
-                      className="inline-flex items-center gap-1.5 btn-primary !py-1.5 !px-3 text-[12.5px] disabled:opacity-40 disabled:cursor-not-allowed"
+                      className="inline-flex items-center gap-1.5 btn-primary !py-1.5 !px-3 text-sm disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />} Approve
                     </button>

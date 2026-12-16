@@ -37,20 +37,20 @@ export default function RiderRideEntriesPanel({ horseId }) {
   }, [horseId]);
 
   if (failed) {
-    return <p className="text-[13.5px] text-equine-clay mb-4" role="alert">Rides added by riders could not be loaded.</p>;
+    return <p className="text-[15px] text-equine-clay mb-4" role="alert">Rides added by riders could not be loaded.</p>;
   }
   if (!rows || !rows.length) return null;
   return (
     <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4" data-testid="rider-ride-entries">
       <div className="label-eyebrow mb-1">Rides added by riders</div>
-      <p className="text-[12.5px] text-equine-inkMuted mb-2">
+      <p className="text-sm text-equine-inkMuted mb-2">
         Each rider added the day and length of their own ride. These are not lessons or training sessions.
       </p>
       <ul className="divide-y divide-equine-hairline">
         {rows.map((r) => (
           <li key={r.id} className="py-2">
-            <p className="text-[14px] text-equine-ink">{fmtDate(r.ride_date)} · {length(r.duration_seconds)}</p>
-            <p className="text-[12.5px] text-equine-inkMuted">{r.label}</p>
+            <p className="text-[15px] text-equine-ink">{fmtDate(r.ride_date)} · {length(r.duration_seconds)}</p>
+            <p className="text-sm text-equine-inkMuted">{r.label}</p>
           </li>
         ))}
       </ul>

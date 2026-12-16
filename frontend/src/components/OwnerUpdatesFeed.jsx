@@ -52,14 +52,14 @@ export default function OwnerUpdatesFeed({ horses = [] }) {
         </div>
         <div>
           <h2 className="font-display text-2xl text-equine-ink">Updates from your barn</h2>
-          <div className="text-[12.5px] text-equine-inkMuted">
+          <div className="text-sm text-equine-inkMuted">
             Notes your barn team has chosen to share with you.
           </div>
         </div>
       </div>
 
       {items === null && (
-        <div className="py-10 text-center text-equine-inkMuted text-[13px]" data-testid="owner-updates-loading">
+        <div className="py-10 text-center text-equine-inkMuted text-sm" data-testid="owner-updates-loading">
           Gathering recent updates…
         </div>
       )}
@@ -67,8 +67,8 @@ export default function OwnerUpdatesFeed({ horses = [] }) {
       {items !== null && items.length === 0 && (
         <div className="py-10 text-center" data-testid="owner-updates-empty">
           <div className="opacity-60 flex justify-center mb-2"><Logo variant="icon" size={80} /></div>
-          <div className="text-[13.5px] text-equine-ink">No new updates from the barn just yet.</div>
-          <div className="text-[12px] text-equine-inkMuted mt-1">
+          <div className="text-[15px] text-equine-ink">No new updates from the barn just yet.</div>
+          <div className="text-sm text-equine-inkMuted mt-1">
             When your team shares a note about your horse, it will appear here.
           </div>
         </div>
@@ -79,7 +79,7 @@ export default function OwnerUpdatesFeed({ horses = [] }) {
           {groupByDay(items).map(({ date, items: dayItems }) => (
             <section key={date.toISOString()}>
               <div className="flex items-center gap-3 mb-3">
-                <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkMuted font-semibold">
+                <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted font-semibold">
                   {fmtDate(date.toISOString())}
                 </div>
                 <div className="flex-1 h-px bg-equine-hairline" />
@@ -92,12 +92,12 @@ export default function OwnerUpdatesFeed({ horses = [] }) {
                     className="bg-equine-card rounded-xl border border-equine-hairline px-4 py-3"
                   >
                     <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-                      <span className="text-[10px] uppercase tracking-[0.18em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-hairline text-equine-inkMuted">
+                      <span className="text-sm uppercase tracking-[0.06em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-hairline text-equine-inkMuted">
                         {(KIND_META[u.kind] || { label: "Update" }).label}
                       </span>
-                      <span className="text-[12px] text-equine-inkMuted">{horseName(u.horse_id)}</span>
+                      <span className="text-sm text-equine-inkMuted">{horseName(u.horse_id)}</span>
                     </div>
-                    <p className="text-[13.5px] text-equine-ink leading-relaxed whitespace-pre-line">
+                    <p className="text-[15px] text-equine-ink leading-relaxed whitespace-pre-line">
                       {u.body}
                     </p>
                   </div>

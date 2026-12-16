@@ -53,14 +53,14 @@ export default function MessagesForYouCard({ timezone }) {
     <Card hover={false} data-testid="messages-for-you-card">
       <div className="flex items-center justify-between gap-3 mb-4">
         <div className="label-eyebrow">Messages</div>
-        <Link to="/messaging" className="text-[12px] text-equine-inkMuted hover:text-equine-ivory inline-flex items-center gap-1">
+        <Link to="/messaging" className="text-sm text-equine-inkMuted hover:text-equine-ivory inline-flex items-center gap-1">
           Open Messages <ArrowRight className="w-3 h-3" />
         </Link>
       </div>
-      {read.status === "loading" && <p role="status" className="text-[13px] text-equine-inkMuted">Checking your messages…</p>}
+      {read.status === "loading" && <p role="status" className="text-sm text-equine-inkMuted">Checking your messages…</p>}
       {read.status === "signedOut" && <SignInAgain testid="messages-for-you" />}
       {read.status !== "loading" && read.status !== "signedOut" && (
-        <p className="text-[14px] text-equine-ivory" data-testid="messages-for-you-count">
+        <p className="text-[15px] text-equine-ivory" data-testid="messages-for-you-count">
           Messages to you not yet acknowledged: {answered ? answered.count : "Unavailable"}
         </p>
       )}
@@ -72,14 +72,14 @@ export default function MessagesForYouCard({ timezone }) {
       {answered && answered.latest.length > 0 && (
         <ul className="mt-2 space-y-1">
           {answered.latest.map((row) => (
-            <li key={row.id} className="text-[12.5px] text-equine-inkMuted truncate" data-testid={`messages-for-you-subject-${row.id}`}>
+            <li key={row.id} className="text-sm text-equine-inkMuted truncate" data-testid={`messages-for-you-subject-${row.id}`}>
               {row.subject || "Message"}
             </li>
           ))}
         </ul>
       )}
       {asOf && (
-        <p className="mt-3 text-[11.5px] text-equine-inkMuted" data-testid="messages-for-you-as-of">
+        <p className="mt-3 text-sm text-equine-inkMuted" data-testid="messages-for-you-as-of">
           {answered ? "As of" : "Checked"} <time dateTime={asOf}>{barnTime(asOf, timezone, TIME, "")}</time>
         </p>
       )}

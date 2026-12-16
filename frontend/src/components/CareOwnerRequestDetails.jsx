@@ -40,7 +40,7 @@ export const serverText = (error, fallback) => {
 export const newRequestId = () => globalThis.crypto?.randomUUID?.() || `cor-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 
 const Label = ({ children, testid }) => <span data-testid={testid}
-  className="text-[10px] tracking-[0.16em] uppercase px-2 py-0.5 rounded border border-equine-silver/25 text-equine-inkMuted">{children}</span>;
+  className="text-sm tracking-[0.06em] uppercase px-2 py-0.5 rounded border border-equine-silver/25 text-equine-inkMuted">{children}</span>;
 
 export function StatusLabel({ item }) {
   return <Label testid={`care-request-status-${item.id}`}>{STATUS_LABELS[item.status] || String(item.status || "Status not given")}</Label>;
@@ -74,7 +74,7 @@ export function RequestMessages({ state, viewerId }) {
   if (state.state === "failed") return <p role="alert" className="text-sm text-equine-clay">{state.text}</p>;
   if (!state.items.length) return <p className="text-sm text-equine-inkMuted">No messages about this request yet.</p>;
   return <ul className="space-y-2 text-sm" aria-label="Messages about this request">{state.items.map(m => <li key={m.id} className="border-l-2 border-equine-hairline pl-3">
-    <p className="text-xs text-equine-inkMuted">{m.from_user_id === viewerId ? "You" : m.from_name || "Someone in the barn"}{m.created_at ? ` · ${fmtDateTime(m.created_at)}` : ""}</p>
+    <p className="text-sm text-equine-inkMuted">{m.from_user_id === viewerId ? "You" : m.from_name || "Someone in the barn"}{m.created_at ? ` · ${fmtDateTime(m.created_at)}` : ""}</p>
     <p className="whitespace-pre-wrap break-words">{m.body}</p>
   </li>)}</ul>;
 }
@@ -96,7 +96,7 @@ export default function CareOwnerRequestDetails({ item, audience = "owner", mine
       {phase && <Label testid={`care-request-phase-${item.id}`}>{phase[0]}</Label>}
       {state?.review_required && <Label testid={`care-request-review-required-${item.id}`}>Review required</Label>}
     </div>
-    <p className="text-xs text-equine-inkMuted">Asked{item.created_at ? ` ${fmtDateTime(item.created_at)}` : ""}{who ? ` by ${who}` : ""}{lessee ? ", as the horse's lessee" : ""}</p>
+    <p className="text-sm text-equine-inkMuted">Asked{item.created_at ? ` ${fmtDateTime(item.created_at)}` : ""}{who ? ` by ${who}` : ""}{lessee ? ", as the horse's lessee" : ""}</p>
     {item.details && <p className="break-words whitespace-pre-wrap">{item.details}</p>}
     {item.category === "care_change" && item.duration === "ongoing" && <p>Ongoing</p>}
     {item.category === "care_change" && item.duration === "temporary" && item.temporary && <>

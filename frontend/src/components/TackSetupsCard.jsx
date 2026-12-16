@@ -59,13 +59,13 @@ export function TackSetupsCard({ horseId }) {
   return (
     <Card hover={false} className="mb-6" data-testid="tack-setups">
       <div className="label-eyebrow-muted mb-3">Tack setups</div>
-      {rows.length === 0 && <div className="text-[13px] text-equine-inkMuted mb-3">No saved setups for this horse yet.</div>}
+      {rows.length === 0 && <div className="text-sm text-equine-inkMuted mb-3">No saved setups for this horse yet.</div>}
       {rows.map((row) => (
         <div key={row.id} className="mb-3" data-testid={`tack-setup-${row.id}`}>
           <div className="text-equine-ink font-medium">{row.name}{row.activity ? ` · ${row.activity}` : ""}
-            <button type="button" className="btn-secondary text-[11px] ml-2" onClick={() => archive(row)}>Remove</button>
+            <button type="button" className="btn-secondary text-sm ml-2" onClick={() => archive(row)}>Remove</button>
           </div>
-          <ul className="text-[13px] text-equine-inkMuted ml-4 list-disc">
+          <ul className="text-sm text-equine-inkMuted ml-4 list-disc">
             {row.items.map((it) => <li key={it.id}>{it.label}{it.quantity_text ? ` ×${it.quantity_text}` : ""} — {it.storage || "location not recorded"}{it.adjustment_notes ? ` (${it.adjustment_notes})` : ""}
               {it.equipment && <span className="text-equine-inkMuted"> · linked to {it.equipment.name}{it.equipment.archived ? " (archived)" : ""}, {it.equipment.owner_label}</span>}</li>)}
           </ul>
@@ -73,8 +73,8 @@ export function TackSetupsCard({ horseId }) {
       ))}
       <form onSubmit={save} className="space-y-2" data-testid="tack-setup-form">
         <div className="flex flex-wrap gap-2">
-          <label className="text-[12px] text-equine-inkMuted">Setup name<input className="input block" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required maxLength={80} /></label>
-          <label className="text-[12px] text-equine-inkMuted">Activity<input className="input block" value={form.activity} onChange={(e) => setForm({ ...form, activity: e.target.value })} maxLength={80} placeholder="Show jumping" /></label>
+          <label className="text-sm text-equine-inkMuted">Setup name<input className="input block" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required maxLength={80} /></label>
+          <label className="text-sm text-equine-inkMuted">Activity<input className="input block" value={form.activity} onChange={(e) => setForm({ ...form, activity: e.target.value })} maxLength={80} placeholder="Show jumping" /></label>
         </div>
         {form.items.map((it, i) => (
           <div key={i} className="flex flex-wrap gap-2">
@@ -83,9 +83,9 @@ export function TackSetupsCard({ horseId }) {
             <input className="input flex-1" aria-label={`Adjustment for item ${i + 1}`} value={it.adjustment_notes} onChange={(e) => setItem(i, "adjustment_notes", e.target.value)} placeholder="Adjustment notes" />
           </div>
         ))}
-        <button type="button" className="btn-secondary text-[12px]" onClick={() => setForm((f) => ({ ...f, items: [...f.items, blankItem()] }))}>Add item</button>
+        <button type="button" className="btn-secondary text-sm" onClick={() => setForm((f) => ({ ...f, items: [...f.items, blankItem()] }))}>Add item</button>
         {riders.length > 0 && (
-          <label className="text-[12px] text-equine-inkMuted block">Share with riders (they see items and where they are kept)
+          <label className="text-sm text-equine-inkMuted block">Share with riders (they see items and where they are kept)
             <select multiple className="input block" value={form.shared_with}
               onChange={(e) => setForm({ ...form, shared_with: [...e.target.selectedOptions].map((o) => o.value) })}>
               {riders.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
@@ -112,7 +112,7 @@ export function SharedTackSetupsCard() {
       {rows.map((row) => (
         <div key={row.id} className="mb-3">
           <div className="text-equine-ink font-medium">{row.horse_name ? `${row.horse_name}: ` : ""}{row.name}{row.activity ? ` · ${row.activity}` : ""}</div>
-          <ul className="text-[13px] text-equine-inkMuted ml-4 list-disc">
+          <ul className="text-sm text-equine-inkMuted ml-4 list-disc">
             {row.items.map((it, i) => <li key={i}>{it.label} — {it.storage || "ask where it is kept"}{it.adjustment_notes ? ` (${it.adjustment_notes})` : ""}</li>)}
           </ul>
         </div>

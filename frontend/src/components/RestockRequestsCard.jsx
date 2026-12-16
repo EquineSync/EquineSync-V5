@@ -88,54 +88,54 @@ export default function RestockRequestsCard({ items = [] }) {
     <Card hover={false} className="mb-6" data-testid="restock-requests">
       <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
         <div className="label-eyebrow-muted">Restock requests</div>
-        <button type="button" className="btn-secondary text-[12px]" onClick={fromThresholds}>Check reorder levels</button>
+        <button type="button" className="btn-secondary text-sm" onClick={fromThresholds}>Check reorder levels</button>
       </div>
       <form onSubmit={raise} className="flex flex-wrap items-end gap-2 mb-3" data-testid="restock-raise">
-        <label className="text-[12px] text-equine-inkMuted">What is needed
+        <label className="text-sm text-equine-inkMuted">What is needed
           <input className="input block" value={form.item_label} onChange={(e) => setForm({ ...form, item_label: e.target.value })}
             required={!form.inventory_item_id} maxLength={120} />
         </label>
         {items.length > 0 && (
-          <label className="text-[12px] text-equine-inkMuted">Inventory item
+          <label className="text-sm text-equine-inkMuted">Inventory item
             <select className="input block" value={form.inventory_item_id} onChange={(e) => setForm({ ...form, inventory_item_id: e.target.value })}>
               <option value="">None</option>
               {items.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
             </select>
           </label>
         )}
-        <label className="text-[12px] text-equine-inkMuted">Kind
+        <label className="text-sm text-equine-inkMuted">Kind
           <select className="input block" value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}>
             <option value="supply">Supply</option><option value="equipment">Replacement equipment</option>
           </select>
         </label>
-        <label className="text-[12px] text-equine-inkMuted">How much
+        <label className="text-sm text-equine-inkMuted">How much
           <input className="input block w-28" value={form.quantity_text} onChange={(e) => setForm({ ...form, quantity_text: e.target.value })} maxLength={60} />
         </label>
         <button type="submit" className="btn-primary">Raise request</button>
       </form>
-      {loadError ? <div className="text-[13px] text-equine-clay" role="alert">Restock requests could not be loaded. Refresh before acting.</div>
-        : rows === null ? <div className="text-[13px] text-equine-inkMuted">Loading…</div>
-        : open.length === 0 ? <div className="text-[13px] text-equine-inkMuted">No open requests.</div> : (
+      {loadError ? <div className="text-sm text-equine-clay" role="alert">Restock requests could not be loaded. Refresh before acting.</div>
+        : rows === null ? <div className="text-sm text-equine-inkMuted">Loading…</div>
+        : open.length === 0 ? <div className="text-sm text-equine-inkMuted">No open requests.</div> : (
         <div className="space-y-2">
           {open.map((row) => (
-            <div key={row.id} className="flex items-center gap-2 flex-wrap text-[13px]" data-testid={`restock-${row.id}`}>
+            <div key={row.id} className="flex items-center gap-2 flex-wrap text-sm" data-testid={`restock-${row.id}`}>
               <span className="text-equine-ink font-medium">{row.item_label}</span>
               {row.quantity_text && <span className="text-equine-inkMuted">{row.quantity_text}</span>}
               <StatusPill tone={row.status === "ordered" ? "info" : "neutral"}>{row.status}</StatusPill>
               {row.source === "threshold" && <span className="text-equine-inkMuted">from reorder level</span>}
               {row.assignee && <span className="text-equine-inkMuted">· {row.assignee.name}</span>}
               {caps.can_purchase && (NEXT[row.status] || []).map((action) => (
-                <button key={action} type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => act(row, action)}>{LABEL[action]}</button>
+                <button key={action} type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => act(row, action)}>{LABEL[action]}</button>
               ))}
               {caps.can_purchase && people.length > 0 && (
-                <select className="input text-[12px]" value="" disabled={busy} aria-label={`Assign ${row.item_label}`}
+                <select className="input text-sm" value="" disabled={busy} aria-label={`Assign ${row.item_label}`}
                   onChange={(e) => e.target.value && act(row, "assign", { assignee_id: e.target.value })}>
                   <option value="">Assign…</option>
                   {people.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
               )}
               {caps.can_purchase && ["requested", "approved"].includes(row.status) && open.length > 1 && (
-                <select className="input text-[12px]" value="" disabled={busy} aria-label={`Combine ${row.item_label}`}
+                <select className="input text-sm" value="" disabled={busy} aria-label={`Combine ${row.item_label}`}
                   onChange={(e) => e.target.value && act(row, "combine", { into_id: e.target.value })}>
                   <option value="">Same as…</option>
                   {open.filter((other) => other.id !== row.id).map((other) => <option key={other.id} value={other.id}>{other.item_label}</option>)}
@@ -145,7 +145,7 @@ export default function RestockRequestsCard({ items = [] }) {
           ))}
         </div>
       )}
-      <div className="text-[12px] text-equine-inkMuted mt-3">{Object.values(caps.unavailable || {}).join(" ")}</div>
+      <div className="text-sm text-equine-inkMuted mt-3">{Object.values(caps.unavailable || {}).join(" ")}</div>
     </Card>
   );
 }

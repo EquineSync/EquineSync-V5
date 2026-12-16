@@ -13,7 +13,7 @@ const Row = ({ label, value, muted }) => (
  * Discount/Tax rows hidden when 0 so legacy invoices collapse to just a Total.
  */
 export const InvoiceBreakdown = ({ invoiceId, subtotal, discount, taxRate, taxAmount, total, totalLabel = "Total" }) => (
-  <div className="mt-3 space-y-1.5 text-[13px]" data-testid={`invoice-breakdown-${invoiceId}`}>
+  <div className="mt-3 space-y-1.5 text-sm" data-testid={`invoice-breakdown-${invoiceId}`}>
     <Row label="Subtotal" value={money(subtotal)} />
     {discount > 0 && <Row label="Discount" value={`− ${money(discount)}`} muted />}
     {taxAmount > 0 && (

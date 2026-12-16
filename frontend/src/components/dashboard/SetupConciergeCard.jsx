@@ -29,7 +29,7 @@ const SetupConciergeCard = ({ progress, steps }) => {
             <Link
               to="/setup/facility"
               data-testid="resume-setup"
-              className="btn-primary !py-2 !px-4 text-[13px] inline-flex items-center gap-2 whitespace-nowrap"
+              className="btn-primary !py-2 !px-4 text-sm inline-flex items-center gap-2 whitespace-nowrap"
             >
               Resume <ChevronRight className="w-4 h-4" />
             </Link>
@@ -41,11 +41,11 @@ const SetupConciergeCard = ({ progress, steps }) => {
                 style={{ width: `${progress.percent}%` }}
               />
             </div>
-            <span className="text-equine-inkMuted text-[12.5px]">
+            <span className="text-equine-inkMuted text-sm">
               {progress.percent}% complete
             </span>
           </div>
-          <p className="mt-2 text-equine-inkMuted text-[12.5px]" data-testid="setup-self-service-note">
+          <p className="mt-2 text-equine-inkMuted text-sm" data-testid="setup-self-service-note">
             You set this up yourself, at your own pace. For help, <Link to="/support" className="underline underline-offset-4">contact support</Link>.
           </p>
         </div>
@@ -76,10 +76,10 @@ const SetupConciergeCard = ({ progress, steps }) => {
                   : <Ic strokeWidth={1.5} className={`w-4 h-4 flex-shrink-0 ${isInProgress ? "text-equine-lavender" : "text-equine-inkMuted"}`} />
               }
               <div className="min-w-0 flex-1">
-                <div className="text-[12.5px] text-equine-ivory truncate">
+                <div className="text-sm leading-snug text-equine-ivory break-words">
                   {STEP_META[s.id]?.label || s.label}
                 </div>
-                <div className="text-[9.5px] uppercase tracking-[0.18em] text-equine-inkMuted">
+                <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted">
                   {status.replace("_", " ")}
                 </div>
               </div>
@@ -91,7 +91,7 @@ const SetupConciergeCard = ({ progress, steps }) => {
       {/* Reassuring, non-pressuring guidance. Avoid checklist guilt. */}
       <div
         data-testid="setup-guidance"
-        className="mt-5 pt-4 border-t border-equine-hairline/60 text-[12px] text-equine-inkMuted leading-relaxed"
+        className="mt-5 pt-4 border-t border-equine-hairline/60 text-sm text-equine-inkMuted leading-relaxed"
       >
         Many barns begin with <span className="text-equine-ivory">Horses</span> and{" "}
         <span className="text-equine-ivory">Feed Templates</span>, then expand from there.

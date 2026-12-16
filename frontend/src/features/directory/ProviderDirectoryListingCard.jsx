@@ -11,7 +11,7 @@ import { CATEGORY_LABEL, FIELDS, LISTING_STATE, OWN_LISTING, VERSION_STATUS, lab
 // published (core/provider_directory.py: only a reviewer's publish changes the listing's public fields). The card
 // stays away until GET /service-provider/directory/listing answers: 404 while PROVIDER_FEATURES omits `directory`.
 const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-transparent px-3 py-2 text-sm text-equine-ink";
-const SMALL = "text-[12.5px] text-equine-inkMuted";
+const SMALL = "text-sm text-equine-inkMuted";
 
 const blankForm = () => Object.fromEntries(FIELDS.map((field) => [field.name, { value: "", public: field.name === "display_name" }]));
 const joinList = (name, items) => items.join(name === "services" ? "\n" : ", ");
@@ -82,7 +82,7 @@ function FieldValues({ values, testid }) {
   return (
     <dl className="grid gap-1 mt-2" data-testid={testid}>
       {shown.map((field) => (
-        <div key={field.name} className="text-[12.5px] break-words">
+        <div key={field.name} className="text-sm break-words">
           <dt className="inline text-equine-inkMuted">{field.label}: </dt>
           <dd className="inline text-equine-ink">{valueWords(values[field.name])}</dd>
         </div>
@@ -98,7 +98,7 @@ function VersionFields({ fields, testid }) {
   return (
     <dl className="grid gap-1 mt-2" data-testid={testid}>
       {shown.map((field) => (
-        <div key={field.name} className="text-[12.5px] break-words">
+        <div key={field.name} className="text-sm break-words">
           <dt className="inline text-equine-inkMuted">{field.label}: </dt>
           <dd className="inline text-equine-ink">{valueWords(fields[field.name].value)}</dd>
           <span className="text-equine-inkMuted"> ({fields[field.name].public ? "public" : "private"})</span>
@@ -304,7 +304,7 @@ export default function ProviderDirectoryListingCard() {
             </StatusPill>
           </div>
           {decided.decision.at && <p className={`${SMALL} mt-1`}>Decided {fmtDate(decided.decision.at)}</p>}
-          {decided.decision.reason && <p className="text-[12.5px] text-equine-ink mt-1 break-words whitespace-pre-wrap">{decided.decision.reason}</p>}
+          {decided.decision.reason && <p className="text-sm text-equine-ink mt-1 break-words whitespace-pre-wrap">{decided.decision.reason}</p>}
         </section>
       )}
 
@@ -370,7 +370,7 @@ export default function ProviderDirectoryListingCard() {
       {listing && !listing.withdrawn && (
         <div className="border-t border-equine-graphite/30 pt-4 mt-4" data-testid="provider-directory-withdraw-area">
           {!confirmWithdraw ? (
-            <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={Boolean(working)}
+            <button type="button" className="text-sm underline text-equine-inkMuted" disabled={Boolean(working)}
               onClick={() => setConfirmWithdraw(true)} data-testid="provider-directory-withdraw">
               Withdraw from search
             </button>
@@ -385,7 +385,7 @@ export default function ProviderDirectoryListingCard() {
                 <button type="button" className="btn-secondary" disabled={Boolean(working)} onClick={withdraw} data-testid="provider-directory-withdraw-confirm">
                   {working === "withdraw" ? "Withdrawing..." : "Withdraw now"}
                 </button>
-                <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={Boolean(working)}
+                <button type="button" className="text-sm underline text-equine-inkMuted" disabled={Boolean(working)}
                   onClick={() => setConfirmWithdraw(false)}>Keep it</button>
               </div>
             </div>

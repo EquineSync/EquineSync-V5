@@ -59,15 +59,15 @@ export default function TrainerPackagePurchase() {
     <div data-testid="trainer-package-purchase-page">
       <PageHeader eyebrow="Billing" title="Lesson package" subtitle={headline(row, paid)} />
       <Card>
-        {row === undefined && <div className="text-[13px] text-equine-inkMuted">Loading…</div>}
-        {row === null && <div className="text-[13px] text-equine-inkMuted" data-testid="trainer-package-purchase-missing">We could not find this purchase on your account.</div>}
+        {row === undefined && <div className="text-sm text-equine-inkMuted">Loading…</div>}
+        {row === null && <div className="text-sm text-equine-inkMuted" data-testid="trainer-package-purchase-missing">We could not find this purchase on your account.</div>}
         {row && (
           <div data-testid={`trainer-package-purchase-${row.id}`}>
             <div className="flex items-center gap-3 mb-3">
               {row.status === "active" ? <CheckCircle2 className="w-6 h-6 text-equine-sage" /> : <RefreshCw className="w-6 h-6 text-equine-inkMuted" />}
               <div>
                 <div className="text-equine-ivory text-[16px]">{row.package_name}</div>
-                <div className="text-[12.5px] text-equine-inkMuted">{money(row.price)} · {row.lesson_credits_total} lesson credits</div>
+                <div className="text-sm text-equine-inkMuted">{money(row.price)} · {row.lesson_credits_total} lesson credits</div>
               </div>
               <StatusPill tone={PURCHASE_TONE[row.status] || "neutral"}>{row.status}</StatusPill>
             </div>
@@ -75,7 +75,7 @@ export default function TrainerPackagePurchase() {
               // Terms section 6 (FD-2026-09-27-37): the receipt itemises what the
               // buyer paid, the trainer's share and the platform service fee, so a
               // refund conversation has the retained amount in dollars to point at.
-              <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 text-[12.5px] mb-3 rounded-lg border border-equine-graphite/50 px-3 py-2" data-testid="trainer-package-receipt">
+              <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 text-sm mb-3 rounded-lg border border-equine-graphite/50 px-3 py-2" data-testid="trainer-package-receipt">
                 <dt className="text-equine-inkMuted">{row.package_name} — {row.lesson_credits_total} lesson credit{row.lesson_credits_total === 1 ? "" : "s"}</dt>
                 <dd className="text-equine-ivory text-right">{`$${(row.package_price_cents / 100).toFixed(2)}`}</dd>
                 {row.discount_cents > 0 && (
@@ -93,35 +93,35 @@ export default function TrainerPackagePurchase() {
               </dl>
             )}
             {row.last_refund_disclosure && (
-              <div className="text-[13px] text-equine-inkMuted mb-3 rounded-lg border border-equine-graphite/50 px-3 py-2" data-testid="trainer-package-purchase-refund">
+              <div className="text-sm text-equine-inkMuted mb-3 rounded-lg border border-equine-graphite/50 px-3 py-2" data-testid="trainer-package-purchase-refund">
                 {row.last_refund_disclosure}
               </div>
             )}
             {row.status === "pending" && row.payment_rail === "bank_transfer" && (
-              <div className="text-[13px] text-equine-inkMuted" data-testid="trainer-package-purchase-awaiting-settlement">
+              <div className="text-sm text-equine-inkMuted" data-testid="trainer-package-purchase-awaiting-settlement">
                 Your bank transfer is processing. Lesson credits become available once it settles, usually within 4 business days; you will see them here and your trainer will be told. Nothing further is needed from you.
               </div>
             )}
             {row.status === "failed" && row.settlement_status === "verification_failed" && (
-              <div className="text-[13px] text-equine-inkMuted" data-testid="trainer-package-purchase-failed">
+              <div className="text-sm text-equine-inkMuted" data-testid="trainer-package-purchase-failed">
                 Your bank account could not be verified, so no payment was taken and no lesson credits were issued. No fee applies. You can buy the package again with a card or another bank account.
               </div>
             )}
             {row.status === "failed" && row.settlement_status !== "verification_failed" && (
-              <div className="text-[13px] text-equine-inkMuted" data-testid="trainer-package-purchase-failed">
+              <div className="text-sm text-equine-inkMuted" data-testid="trainer-package-purchase-failed">
                 Your bank transfer was returned unpaid. No lesson credits were issued and this purchase is cancelled. A ${((row.returned_payment_fee_due_cents ?? 2500) / 100).toFixed(2)} returned-payment fee applies. You can buy the package again by card.
               </div>
             )}
             {row.status === "pending" && row.payment_rail !== "bank_transfer" && paid && (
-              <div className="text-[13px] text-equine-inkMuted" data-testid="trainer-package-purchase-pending">
+              <div className="text-sm text-equine-inkMuted" data-testid="trainer-package-purchase-pending">
                 {tries < 5 ? "Waiting for the payment confirmation…" : "The payment is still being confirmed. Your credits appear here as soon as it lands; nothing further is needed from you."}
               </div>
             )}
             {row.status === "pending" && !paid && (
-              <div className="text-[13px] text-equine-inkMuted">No charge was made. You can buy again from the Owner Portal.</div>
+              <div className="text-sm text-equine-inkMuted">No charge was made. You can buy again from the Owner Portal.</div>
             )}
             {row.status === "active" && (
-              <div className="text-[13px] text-equine-inkMuted">{row.lesson_credits_remaining} credit{row.lesson_credits_remaining === 1 ? "" : "s"} ready to use.</div>
+              <div className="text-sm text-equine-inkMuted">{row.lesson_credits_remaining} credit{row.lesson_credits_remaining === 1 ? "" : "s"} ready to use.</div>
             )}
           </div>
         )}

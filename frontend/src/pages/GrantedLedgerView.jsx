@@ -92,7 +92,7 @@ function Row({ row }) {
   return (
     <li className="py-2 border-b border-equine-hairline last:border-0">
       <div className="text-equine-ink">{title}{when ? <span className="text-equine-inkMuted"> · {fmtDate(when)}</span> : null}<CorrectionLabel row={row} /></div>
-      {details.length > 0 && <div className="text-[13px] text-equine-inkMuted">{details.join(" · ")}</div>}
+      {details.length > 0 && <div className="text-sm text-equine-inkMuted">{details.join(" · ")}</div>}
       {/* FF-06-R008-A: a share carries each earlier version's values and date, never the reason or who. */}
       <CorrectionHistory row={row} fields={[...VET_FIELDS, ...INJURY_FIELDS]} />
     </li>
@@ -109,7 +109,7 @@ function Section({ title, testid, children }) {
 }
 
 const testidOf = (label) => `ledger-view-${label.toLowerCase().replace(/ /g, "-")}`;
-const NONE = <p className="text-[13px] text-equine-inkMuted">None recorded.</p>;
+const NONE = <p className="text-sm text-equine-inkMuted">None recorded.</p>;
 
 export default function GrantedLedgerView() {
   const { horseId } = useParams();
@@ -160,20 +160,20 @@ export default function GrantedLedgerView() {
             className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{name}</Link>
           : name}</h1>
         {view?.preview && (
-          <p className="text-[13px] text-equine-inkMuted" data-testid="ledger-view-preview">
+          <p className="text-sm text-equine-inkMuted" data-testid="ledger-view-preview">
             {SHARE_STATE_COPY[view.share_state] || "This is what the person you shared it with sees."}
             {view.preview_notes_withheld && ` ${withheldCopy(view.share_state).banner}, which only the horse's owner (or a minor owner's guardian who can share for them) can preview.`}
           </p>
         )}
-        {view?.generated_at && <p className="text-[13px] text-equine-inkMuted">As of {fmtDate(view.generated_at)}</p>}
+        {view?.generated_at && <p className="text-sm text-equine-inkMuted">As of {fmtDate(view.generated_at)}</p>}
       </header>
-      <div className="equine-card p-4 text-[13px] text-equine-ink space-y-1" data-testid="ledger-view-notice">
+      <div className="equine-card p-4 text-sm text-equine-ink space-y-1" data-testid="ledger-view-notice">
         <p>{view?.material_records_notice}</p>
         <p className="text-equine-inkMuted">{hidden.length ? `Hidden in this share: ${hidden.join(", ")}.` : ownerOnly ? "Nothing else is hidden in this share." : "Nothing is hidden in this share."}</p>
       </div>
       <Section title="Care profile" testid="ledger-view-care-profile">
         {profile.length ? (
-          <dl className="space-y-1 text-[13px]">
+          <dl className="space-y-1 text-sm">
             {profile.map(([key, value]) => (
               <div key={key}><dt className="inline text-equine-ink">{words(key)}: </dt><dd className="inline text-equine-inkMuted">{describe(value)}</dd></div>
             ))}
@@ -181,7 +181,7 @@ export default function GrantedLedgerView() {
         ) : NONE}
       </Section>
       <Section title="Allergies" testid="ledger-view-allergies">
-        {allergies.length ? <p className="text-[13px] text-equine-ink">{describe(allergies)}</p> : NONE}
+        {allergies.length ? <p className="text-sm text-equine-ink">{describe(allergies)}</p> : NONE}
       </Section>
       {LISTS.map(([label, pick, key, onlyWhenSent]) => {
         const rows = pick(view || {});
@@ -191,13 +191,13 @@ export default function GrantedLedgerView() {
           <Section key={label} title={label} testid={testidOf(label)}>
             {Array.isArray(rows) && rows.length ? <ul>{rows.map((row, i) => <Row key={row?.id || i} row={row} />)}</ul>
               : section?.owner_only ? (
-                <p className="text-[13px] text-equine-inkMuted" data-testid={`${testidOf(label)}-owner-only`}>
+                <p className="text-sm text-equine-inkMuted" data-testid={`${testidOf(label)}-owner-only`}>
                   {view?.preview_notes_withheld
                     ? `Not shown in your preview. The person this share is with ${withheldCopy(view.share_state).section}.` : OWNER_ONLY}
                 </p>
               ) : NONE}
             {section?.truncated && (
-              <p className="text-[13px] text-equine-inkMuted mt-2" data-testid={`${testidOf(label)}-truncated`}>
+              <p className="text-sm text-equine-inkMuted mt-2" data-testid={`${testidOf(label)}-truncated`}>
                 Showing {section.shown} records. More are recorded than this share shows.
               </p>
             )}

@@ -105,29 +105,29 @@ export default function ProviderServiceRequestsCard() {
                 <div className="text-sm text-equine-ink break-words min-w-0">{requestTitle(row)}{!offered && <span className="text-equine-inkMuted"> (custom request)</span>}</div>
                 <StatusPill tone={tone}>{label}</StatusPill>
               </div>
-              <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">
+              <div className="text-sm text-equine-inkMuted mt-1 break-words">
                 {[row.horse_name, row.requester_name ? `from ${row.requester_name}` : null, row.created_at ? `sent ${fmtDate(row.created_at)}` : null].filter(Boolean).join(" · ")}
               </div>
               {offered && (
-                <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">
+                <div className="text-sm text-equine-inkMuted mt-1 break-words">
                   As offered: {[LOCATION_LABEL[offered.location_type] || offered.location_type, priceLabel(offered), offered.terms_version ? `terms version ${offered.terms_version}` : null].filter(Boolean).join(" · ")}
                 </div>
               )}
-              {row.details && <p className="text-[12.5px] text-equine-ink mt-1 whitespace-pre-wrap break-words">{row.details}</p>}
+              {row.details && <p className="text-sm text-equine-ink mt-1 whitespace-pre-wrap break-words">{row.details}</p>}
               {row.decision?.note && (
-                <p className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Your note: {row.decision.note}</p>
+                <p className="text-sm text-equine-inkMuted mt-1 break-words">Your note: {row.decision.note}</p>
               )}
               {row.status === WAITING && (
                 <div className="mt-2 grid gap-2" data-testid={`provider-service-request-answer-${row.id}`}>
-                  <label className="text-[12.5px] text-equine-inkMuted">Note to the client (needed to decline)
+                  <label className="text-sm text-equine-inkMuted">Note to the client (needed to decline)
                     <textarea className={FIELD} rows={2} maxLength={2000} disabled={busy !== null} value={note}
                       onChange={(event) => setNotes((before) => ({ ...before, [row.id]: event.target.value }))} data-testid={`provider-service-request-note-${row.id}`} />
                   </label>
                   <div className="flex gap-3 flex-wrap">
-                    <button type="button" className="btn-primary text-[12px]" disabled={busy !== null} onClick={() => decide(row, "accept")} data-testid={`provider-service-request-accept-${row.id}`}>
+                    <button type="button" className="btn-primary text-sm" disabled={busy !== null} onClick={() => decide(row, "accept")} data-testid={`provider-service-request-accept-${row.id}`}>
                       {busy === row.id ? "Saving..." : "Accept"}
                     </button>
-                    <button type="button" className="btn-secondary text-[12px]" disabled={busy !== null || !note.trim()} onClick={() => decide(row, "decline")} data-testid={`provider-service-request-decline-${row.id}`}>
+                    <button type="button" className="btn-secondary text-sm" disabled={busy !== null || !note.trim()} onClick={() => decide(row, "decline")} data-testid={`provider-service-request-decline-${row.id}`}>
                       Decline
                     </button>
                   </div>

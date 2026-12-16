@@ -250,7 +250,7 @@ export default function AdvancedReports() {
         <Card hover={false} className="mb-6" data-testid="report-families">
           <div className="label-eyebrow mb-2">Report families</div>
           <h2 className="font-display text-3xl text-equine-ink mb-1">Business records, ready to send</h2>
-          <div className="text-[12.5px] text-equine-inkMuted mb-4">
+          <div className="text-sm text-equine-inkMuted mb-4">
             Finance, provider, horse, task, inventory, and compliance reports as native Excel or PDF files, or as a manifest. Each file covers this barn only and lists the sources you can read.
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
@@ -260,7 +260,7 @@ export default function AdvancedReports() {
                   <div className="text-equine-ink font-medium">{family.label}</div>
                   {!family.readable && <StatusPill tone="warning">no readable sources</StatusPill>}
                 </div>
-                <div className="text-[12px] text-equine-inkMuted mb-3">{family.description}</div>
+                <div className="text-sm text-equine-inkMuted mb-3">{family.description}</div>
                 <div className="flex flex-wrap gap-2">
                   {FAMILY_FORMATS.map((format) => (
                     <button
@@ -268,7 +268,7 @@ export default function AdvancedReports() {
                       type="button"
                       onClick={() => exportFamily(family, format.key)}
                       disabled={!family.readable || familyBusy === `${family.key}:${format.key}`}
-                      className="btn-secondary text-[12px] px-3 py-1.5 disabled:opacity-50"
+                      className="btn-secondary text-sm px-3 py-1.5 disabled:opacity-50"
                       data-testid={`report-family-${family.key}-${format.key}`}
                     >
                       {familyBusy === `${family.key}:${format.key}` ? "Generating" : format.label}
@@ -282,20 +282,20 @@ export default function AdvancedReports() {
       )}
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading reports...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading reports...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Advanced reports unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : !dashboard ? (
         <Empty>
           <BarChart3 strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No report data yet</div>
-          <div className="text-[13px] text-equine-inkMuted">Seed or create records to populate reporting dashboards.</div>
+          <div className="text-sm text-equine-inkMuted">Seed or create records to populate reporting dashboards.</div>
         </Empty>
       ) : (
         <>
@@ -345,7 +345,7 @@ export default function AdvancedReports() {
                 <div className="label-eyebrow-muted mb-2">Data sources</div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
                   {modules.map((module) => (
-                    <label key={module.key} className="flex items-center gap-3 rounded-lg border border-equine-hairline bg-white/70 px-3 py-2.5 text-[13px] text-equine-ink">
+                    <label key={module.key} className="flex items-center gap-3 rounded-lg border border-equine-hairline bg-white/70 px-3 py-2.5 text-sm text-equine-ink">
                       <input
                         type="checkbox"
                         checked={selected.includes(module.key)}
@@ -354,7 +354,7 @@ export default function AdvancedReports() {
                         data-testid={`custom-report-source-${module.key}`}
                       />
                       <span className="flex-1">{module.label}</span>
-                      <span className="text-[11px] text-equine-inkMuted">{module.group}</span>
+                      <span className="text-sm text-equine-inkMuted">{module.group}</span>
                     </label>
                   ))}
                 </div>
@@ -366,8 +366,8 @@ export default function AdvancedReports() {
                     <div className="font-display text-2xl text-equine-ink">{definition.name}</div>
                     <StatusPill tone="success">{definition.status.replace(/_/g, " ")}</StatusPill>
                   </div>
-                  <div className="text-[12.5px] text-equine-inkMuted mb-2">{definition.collections.join(" - ")}</div>
-                  <div className="text-[12px] text-equine-inkMuted">Export manifests: {definition.export_formats.join(", ")}</div>
+                  <div className="text-sm text-equine-inkMuted mb-2">{definition.collections.join(" - ")}</div>
+                  <div className="text-sm text-equine-inkMuted">Export manifests: {definition.export_formats.join(", ")}</div>
                 </div>
               )}
 
@@ -378,11 +378,11 @@ export default function AdvancedReports() {
                     <StatusPill tone="info">{exportManifest.row_count} rows</StatusPill>
                   </div>
                   {exportManifest.complete === false && (
-                    <div className="text-[12.5px] text-equine-clay mb-1" role="status" data-testid="custom-report-export-partial">
+                    <div className="text-sm text-equine-clay mb-1" role="status" data-testid="custom-report-export-partial">
                       Partial export. {exportManifest.message}
                     </div>
                   )}
-                  <div className="text-[12.5px] text-equine-inkMuted">
+                  <div className="text-sm text-equine-inkMuted">
                     {exportManifest.format.toUpperCase()} manifest generated from {exportManifest.module_keys.length} data source(s).
                   </div>
                 </div>
@@ -399,15 +399,15 @@ const Metric = ({ label, value, caption }) => (
   <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
     <div className="label-eyebrow-muted mb-2">{label}</div>
     <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
-    {caption && <div className="text-[12px] text-equine-inkMuted mt-2">{caption}</div>}
+    {caption && <div className="text-sm text-equine-inkMuted mt-2">{caption}</div>}
   </div>
 );
 
 const Bar = ({ label, value, invert }) => (
   <div className="mb-4">
     <div className="flex items-center justify-between mb-1">
-      <div className="text-[12.5px] text-equine-inkMuted">{label}</div>
-      <div className="text-[12.5px] text-equine-ink">{value}%</div>
+      <div className="text-sm text-equine-inkMuted">{label}</div>
+      <div className="text-sm text-equine-ink">{value}%</div>
     </div>
     <div className="h-3 rounded-full bg-equine-hairline overflow-hidden">
       <div

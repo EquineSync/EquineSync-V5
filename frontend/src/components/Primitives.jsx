@@ -50,7 +50,7 @@ export const Stat = ({ label, value, accent = "ivory", caption, testid, icon: Ic
         {Icon && <Icon strokeWidth={1.4} className="text-equine-icy/60 w-4 h-4" />}
       </div>
       <div className={`font-display text-[44px] leading-none ${colors[accent]}`}>{value}</div>
-      {caption && <div className="mt-2.5 text-[11.5px] text-equine-inkMuted tracking-wide">{caption}</div>}
+      {caption && <div className="mt-2.5 text-sm text-equine-inkMuted tracking-wide">{caption}</div>}
     </Card>
   );
 };
