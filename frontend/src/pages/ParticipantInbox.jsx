@@ -11,7 +11,7 @@ import useParticipantReply from "../hooks/useParticipantReply";
 import { CorrectionLineage } from "../components/MessageCorrection";
 import OwnerConversationStart from "../components/OwnerConversationStart";
 import MarkAllRead from "../components/MarkAllRead";
-import { BLOCKED_PEOPLE_PATH } from "../components/BlockedPeopleCard";
+import { BLOCK_EXPLAINED, BLOCKED_PEOPLE_PATH } from "../components/BlockedPeopleCard";
 import { OPENS_NOTE } from "../lib/messageOpens";
 import { conversationHref, conversationTarget, currentConversation, currentInbox, inboxError, messageTime, replyDrafts } from "../lib/participantInbox";
 
@@ -231,7 +231,7 @@ function BlockAuthor({ message, root, request, onBlocked, onUnconfirmed }) {
     <button ref={opener} type="button" className="btn-secondary min-h-11 text-sm" aria-expanded={asking} aria-controls={region}
       onClick={() => { setError(""); setAsking(true); }}>{`Block ${name}`}</button>
     {asking && <div id={region} className="mt-3 rounded-lg border p-3">
-      <p ref={question} tabIndex={-1} className="text-sm">{`Block ${name}? They won't be able to start a conversation with you or reply to you in this barn. Barn owners and managers, and trainers who have an agreement with you or are assigned to your horse, can always reach you.`}</p>
+      <p ref={question} tabIndex={-1} className="text-sm">{`Block ${name}? ${BLOCK_EXPLAINED}`}</p>
       <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" className="btn-primary min-h-11" aria-disabled={busy || undefined} onClick={send}>{busy ? "Blocking…" : `Yes, block ${name}`}</button>
         <button type="button" className="btn-secondary min-h-11" onClick={cancel}>Cancel</button>

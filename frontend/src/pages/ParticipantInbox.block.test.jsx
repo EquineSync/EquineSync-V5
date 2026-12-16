@@ -44,10 +44,11 @@ test("a message you received offers Block, which asks first and says what a bloc
   mount();
   await screen.findByText(thread.messages[0].body);
   await userEvent.click(within(message()).getByRole("button", { name: OPEN }));
-  const question = screen.getByText(new RegExp(`^Block ${name}\\? They won't be able to start a conversation with you`));
+  // The card's words (BlockedPeopleCard): what a block does, in this barn only, and who can always reach you.
+  const question = screen.getByText(new RegExp(`^Block ${name}\\? Someone you block can't start a conversation or reply to you in this barn\\.`));
   expect(question).toHaveFocus();
-  expect(question).toHaveTextContent("Barn owners and managers, and trainers who have an agreement with you or are "
-    + "assigned to your horse, can always reach you.");
+  expect(question).toHaveTextContent("Barn owners and managers, and trainers who work with you or your horse, can always "
+    + "reach you.");
   expect(api.post).not.toHaveBeenCalled();
 });
 
