@@ -163,15 +163,16 @@ test("a link's target never takes focus from where the person moved it, and is d
   Element.prototype.scrollIntoView = scrolled;
   window.history.pushState({}, "", "/owner-documents?document=plain");
   try {
-    await act(async () => { render(<OwnerDocuments />); });
-    const refresh = screen.getByRole("button", { name: /Refresh/ });
-    act(() => { refresh.focus(); });   // the person moved on while the list loaded
+    await act(async () => { render(<><button type="button">Elsewhere</button><OwnerDocuments /></>); });
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    act(() => { elsewhere.focus(); });   // the person moved on while the list loaded
     await act(async () => { answers[0](list); });
-    expect(refresh).toHaveFocus();
+    expect(elsewhere).toHaveFocus();
     expect(scrolled).not.toHaveBeenCalled();
     expect(card("plain")).not.toHaveAttribute("tabindex");
     // Dropped: back on the page, a later read neither asks for it by name nor takes focus.
-    act(() => { refresh.blur(); });
+    act(() => { elsewhere.blur(); });
+    const refresh = screen.getByRole("button", { name: /Refresh/ });
     await act(async () => { fireEvent.click(refresh); });
     await act(async () => { answers[1](list); });
     expect(api.get).toHaveBeenLastCalledWith("/owner-portal/documents");
@@ -179,6 +180,129 @@ test("a link's target never takes focus from where the person moved it, and is d
     expect(scrolled).not.toHaveBeenCalled();
   } finally {
     delete Element.prototype.scrollIntoView;
+    window.history.pushState({}, "", "/");
+  }
+});
+
+// #2002's carried items: a link to a card with nothing waiting says so; the same link opened twice works twice.
+test("a linked card whose change is no longer waiting says so in one line", async () => {
+  window.history.pushState({}, "", "/owner-documents?document=plain");
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    expect(within(card("plain")).getByText(
+      "No change is waiting for your decision on this agreement now. It may have been withdrawn or already decided.",
+    )).toBeInTheDocument();
+    expect(within(card("waiting")).queryByText(/No change is waiting/)).not.toBeInTheDocument();
+  } finally {
+    window.history.pushState({}, "", "/");
+  }
+});
+
+test("a linked card with a change waiting offers it, and says nothing more", async () => {
+  window.history.pushState({}, "", "/owner-documents?document=waiting");
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    expect(within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" })).toHaveFocus();
+    expect(screen.queryByText(/No change is waiting/)).not.toBeInTheDocument();
+  } finally {
+    window.history.pushState({}, "", "/");
+  }
+});
+
+test("an ordinary visit says nothing about changes on cards", async () => {
+  await act(async () => { render(<OwnerDocuments />); });
+  expect(screen.queryByText(/No change is waiting/)).not.toBeInTheDocument();
+});
+
+test("the same notice opened twice while My Documents shows brings its card back into view", async () => {
+  let go;
+  function Grab() { go = useNavigate(); return null; }
+  await act(async () => {
+    render(<MemoryRouter initialEntries={["/owner-documents"]}><Grab /><OwnerDocuments /></MemoryRouter>);
+  });
+  const reviewButton = () => within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" });
+  await act(async () => { go("/owner-documents?document=waiting"); });
+  expect(reviewButton()).toHaveFocus();
+  act(() => { reviewButton().blur(); });
+  await act(async () => { go("/owner-documents?document=waiting"); });
+  expect(reviewButton()).toHaveFocus();
+});
+
+// #2002's points 1, 2, 3 and 7 (7728030090).
+test("a notice opened while My Documents shows reads the list again and waits for that read", async () => {
+  // Point 1: the signed agreement was listed before the change was proposed, so its card has nothing to review yet.
+  const reads = [];
+  api.get.mockImplementation(url => (url === "/owner-portal/documents"
+    ? new Promise(resolve => reads.push(resolve)) : Promise.reject(new Error(`unexpected ${url}`))));
+  let go;
+  function Grab() { go = useNavigate(); return null; }
+  await act(async () => {
+    render(<MemoryRouter initialEntries={["/owner-documents"]}><Grab /><OwnerDocuments /></MemoryRouter>);
+  });
+  await act(async () => { reads.forEach(resolve => resolve({ data: { documents: [doc("plain")], live_signing_enabled: false } })); });
+  const before = reads.length;
+  await act(async () => { go("/owner-documents?document=plain"); });
+  expect(reads.length).toBe(before + 1);   // read again, though the card is already listed
+  expect(card("plain")).not.toHaveFocus();   // the target waits for that read
+  await act(async () => {
+    reads[reads.length - 1]({ data: { documents: [doc("plain", { amendment_waiting: { number: 2 } })], live_signing_enabled: false } });
+  });
+  expect(within(card("plain")).getByRole("button", { name: "Review the proposed change: Agreement plain" })).toHaveFocus();
+});
+
+test("a second change's notice for the same agreement brings its review into view", async () => {
+  // Point 2: decline, a new proposal, then its notice: the same link, a new navigation.
+  let waiting = { number: 2 };
+  api.get.mockImplementation(async (url) => {
+    if (url === "/owner-portal/documents") {
+      return { data: { documents: [doc("plain", waiting ? { amendment_waiting: waiting } : {})], live_signing_enabled: false } };
+    }
+    if (url === "/owner-portal/documents/plain/amendment") return { data: { ...PROPOSAL, number: waiting?.number || 2 } };
+    throw new Error(`unexpected ${url}`);
+  });
+  api.post.mockImplementation(async () => { waiting = null; return { data: { accepted: false } }; });
+  let go;
+  function Grab() { go = useNavigate(); return null; }
+  await act(async () => {
+    render(<MemoryRouter initialEntries={["/owner-documents"]}><Grab /><OwnerDocuments /></MemoryRouter>);
+  });
+  const review = () => within(card("plain")).getByRole("button", { name: "Review the proposed change: Agreement plain" });
+  await act(async () => { go("/owner-documents?document=plain"); });
+  expect(review()).toHaveFocus();
+  await act(async () => { fireEvent.click(review()); });
+  await act(async () => { fireEvent.click(within(card("plain")).getByRole("button", { name: "Decline the change" })); });
+  act(() => { document.activeElement?.blur(); });
+  waiting = { number: 3 };   // a new proposal, and its notice
+  await act(async () => { go("/owner-documents?document=plain"); });
+  expect(review()).toHaveFocus();
+});
+
+test("a notice opened after the list failed to load never says no documents were shared", async () => {
+  // Point 3: both reads fail; the page keeps saying it couldn't load them.
+  api.get.mockRejectedValue({ response: { status: 503, data: { detail: "Documents are unavailable just now." } } });
+  let go;
+  function Grab() { go = useNavigate(); return null; }
+  await act(async () => {
+    render(<MemoryRouter initialEntries={["/owner-documents"]}><Grab /><OwnerDocuments /></MemoryRouter>);
+  });
+  expect(screen.getByText("Documents unavailable")).toBeInTheDocument();
+  await act(async () => { go("/owner-documents?document=plain"); });
+  expect(screen.getByText("Documents unavailable")).toBeInTheDocument();
+  expect(screen.queryByText("No documents shared yet")).not.toBeInTheDocument();
+});
+
+test("Refresh after a failed first load still brings the linked card into view", async () => {
+  // Point 7: a real click puts focus on Refresh; Refresh is the page's own, so the target isn't dropped.
+  api.get.mockRejectedValueOnce({ response: { status: 503, data: { detail: "Try again." } } })
+    .mockResolvedValue({ data: { documents: [doc("plain")], live_signing_enabled: false } });
+  window.history.pushState({}, "", "/owner-documents?document=plain");
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    const refresh = screen.getByRole("button", { name: /Refresh/ });
+    act(() => { refresh.focus(); });
+    await act(async () => { fireEvent.click(refresh); });
+    expect(card("plain")).toHaveFocus();
+  } finally {
     window.history.pushState({}, "", "/");
   }
 });

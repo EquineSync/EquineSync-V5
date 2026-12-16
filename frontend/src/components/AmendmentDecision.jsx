@@ -29,6 +29,9 @@ export default function AmendmentDecision({ doc, onDecided }) {
   const outcomeRef = useRef(null);
   const review = useRef(null);
   const [focusReview, setFocusReview] = useState(false);
+  // An approval refused for its date takes the Approve button away: focus that was on it moves to Decline.
+  const decline = useRef(null);
+  const [focusDecline, setFocusDecline] = useState(false);
   const latestRead = useRef(0);
   const regionId = useId();
   const url = `/owner-portal/documents/${encodeURIComponent(doc?.id)}/amendment`;
@@ -88,6 +91,13 @@ export default function AmendmentDecision({ doc, onDecided }) {
       setFocusReview(false);
     }
   }, [focusReview, outcome]);
+  useEffect(() => {
+    if (!focusDecline || change?.approvable !== false) return;
+    setFocusDecline(false);
+    const active = document.activeElement;
+    // Only when focus went with the button (to the page) or stayed in this card: never from where the person moved it.
+    if (!active || active === document.body || root.current?.contains(active)) decline.current?.focus();
+  }, [focusDecline, change]);
   if (!doc?.amendment_waiting && !outcome) return null;
 
   const toggle = async () => {
@@ -115,7 +125,10 @@ export default function AmendmentDecision({ doc, onDecided }) {
       if (got?.failed?.response?.status === 404) setOutcome({ kind: "gone", number: deciding.number });
       else if (got?.data && got.data.number !== deciding.number) setError(REPLACED);
       // Its date passed meanwhile: said in the signer's words, not the server's "propose it again".
-      else if (accept && got?.data?.approvable === false) setError(PAST_DATE);
+      else if (accept && got?.data?.approvable === false) {
+        setError(PAST_DATE);
+        setFocusDecline(true);
+      }
       else setError(message);
       setBusy(false);
       await onDecided?.();
@@ -196,7 +209,7 @@ export default function AmendmentDecision({ doc, onDecided }) {
                   <button type="button" onClick={() => decide(true)} aria-disabled={busy || undefined}
                     className="btn-primary text-sm py-2 px-4 min-h-11 aria-disabled:opacity-50">Approve the change</button>
                 )}
-                <button type="button" onClick={() => decide(false)} aria-disabled={busy || undefined}
+                <button type="button" ref={decline} onClick={() => decide(false)} aria-disabled={busy || undefined}
                   className="btn-secondary text-sm py-2 px-4 min-h-11 aria-disabled:opacity-50">Decline the change</button>
               </div>
             </>
