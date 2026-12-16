@@ -13,8 +13,9 @@ correction 2 (the closed association), against Care's shared contract on main:
   schema and the exact persisted terminal fields;
 * direct-key and ``NoEffect`` behaviour is unchanged.
 
-The alias adapters' own read-only observer of a seal (``confirmed_not_applied``)
-is not on main yet; its cases come with the adapters.
+The support aliases' own read-only observer of a seal (``confirmed_not_applied``)
+validates the single candidate (state, identity, mapping and any present
+association) before it may answer "no seal"; its cases are the third section.
 
 Most cases drive ``core.admin_action_claims.run`` directly on the in-process
 claim store, recording every write. The last section uses the real local Mongo
@@ -39,8 +40,11 @@ for path in (ROOT / "backend", Path(__file__).resolve().parent):
         sys.path.insert(0, str(path))
 
 from core import admin_action_claims as claims  # noqa: E402
+from core import admin_editor_commands as aec  # noqa: E402
 from core import audit  # noqa: E402
-from core.editor_commands import _not_applied_editor_binding, _not_applied_witness, identity, version  # noqa: E402
+from core.editor_commands import (  # noqa: E402
+    CommandEvidenceUnavailable, _not_applied_editor_binding, _not_applied_witness, identity, version,
+)
 from audit_test_support import FakeAuditColl  # noqa: E402
 
 USER = {"id": "operator-d07", "barn_id": "barn-d07", "platform_role": "super_admin", "role": "admin"}
@@ -661,3 +665,209 @@ def test_real_mongo_seal_confirms_exact_association_and_a_lost_acknowledgement(_
         assert not env.effects and sink.rows == []
 
     _mongo_run(check)
+
+
+# ---------------------------------------------------------------------------
+# confirmed_not_applied (D07-ACK-01): validate the single candidate
+# ---------------------------------------------------------------------------
+
+def stored_claim(row, *, state=claims.RUNNING, associated=True, actor_id=None, action=None, rtype=None):
+    action_name, resource_type = aec.ALIAS_MAP[(row["adapter"], row["action"])]
+    action_name, resource_type = action or action_name, rtype or resource_type
+    actor = {"id": actor_id or row["actor_id"], "platform_role": "super_admin"}
+    cid = claims.claim_identity(actor["id"], action_name, resource_type, RID, row["_id"], alias=True)
+    claim = {"_id": cid, "action": action_name, "resource_type": resource_type, "resource_id": RID, "actor": actor,
+             "fingerprint": version({"canonical": row["request_id"]}), "key_supplied": True, "proof_key": row["_id"],
+             "action_id": "a" * 32, "state": state, "lease": "lease-1",
+             "lease_until": "2026-10-24T00:02:00+00:00", "attempts": 1, "unresolved": None, "plan": None,
+             "effect_started_at": None, "evidence": {}, "created_at": "2026-10-24T00:00:00+00:00"}
+    if associated:
+        claim["association"] = claims.association(_not_applied_editor_binding(row), claim)
+    if state == claims.SEALED:
+        claim.update(reason="intent_refused", sealed_at="2026-10-24T00:00:05.123456+00:00", lease=None,
+                     lease_until=None)
+    return claim
+
+
+class Rows:
+    """A claim store whose lookup answers exactly the given rows (or fails)."""
+
+    def __init__(self, rows=(), fail=None):
+        self.rows, self.fail = list(rows), fail
+
+    def find(self, query, projection=None):
+        if self.fail == "find":
+            raise RuntimeError("synthetic: find failed")
+        rows, fail = self.rows, self.fail
+
+        class Cursor:
+            async def to_list(self, length=None):
+                if fail == "to_list":
+                    raise RuntimeError("synthetic: cursor failed")
+                return [json.loads(json.dumps(r)) for r in rows[:length]]
+        return Cursor()
+
+
+def observe(monkeypatch, row, rows=(), fail=None):
+    monkeypatch.setattr(claims, "_store", lambda db: Rows(rows, fail))
+    return go(aec.confirmed_not_applied(SimpleNamespace(), USER, json.loads(json.dumps(row))))
+
+
+def test_no_candidate_is_no_matching_seal(monkeypatch):
+    assert observe(monkeypatch, receipt_row()) is None
+
+
+@pytest.mark.parametrize("state", [claims.RUNNING, claims.OPEN, claims.UNCERTAIN, claims.COMPLETED])
+@pytest.mark.parametrize("associated", [False, True])
+def test_a_valid_unsealed_candidate_is_no_seal_only_after_validation(monkeypatch, state, associated):
+    row = receipt_row()
+    assert observe(monkeypatch, row, [stored_claim(row, state=state, associated=associated)]) is None
+
+
+@pytest.mark.parametrize("field,value", [("fingerprint", "not-a-sha256"), ("fingerprint", None),
+                                         ("action_id", "a" * 257), ("resource_id", "r" * 257)])
+def test_a_legacy_unbound_candidate_with_malformed_canonical_fields_holds(monkeypatch, field, value):
+    # R-487-D07-02: the candidate's native canonical fields are validated even
+    # without an association; only a well-formed legacy claim is the absence control
+    row = receipt_row()
+    claim = stored_claim(row, associated=False)
+    claim[field] = value
+    if field == "resource_id":
+        claim["_id"] = claims.claim_identity(claim["actor"]["id"], claim["action"], claim["resource_type"], value,
+                                             claim["proof_key"], alias=True)
+    with pytest.raises(CommandEvidenceUnavailable):
+        observe(monkeypatch, row, [claim])
+
+
+def test_a_valid_seal_is_the_witness(monkeypatch):
+    row = receipt_row()
+    claim = stored_claim(row, state=claims.SEALED)
+    witness = observe(monkeypatch, row, [claim])
+    assert witness == claims.witness_of(claim) and witness["sealed_at"] == claim["sealed_at"]
+    assert _not_applied_witness(witness, row) == witness
+
+
+def _mutations():
+    def state(v):
+        return lambda c, r: c.update(state=v) if v is not None else c.pop("state")
+
+    def key(k, v):
+        return lambda c, r: c.update({k: v})
+
+    def assoc(fn):
+        return lambda c, r: fn(c["association"])
+
+    def reorder(c, r):
+        c["association"] = dict(reversed(list(c["association"].items())))
+
+    def recompute(c):
+        c["_id"] = claims.claim_identity(c["actor"]["id"], c["action"], c["resource_type"], c["resource_id"],
+                                         c["proof_key"], alias=True)
+        if "association" in c:
+            c["association"]["claim_id"] = c["_id"]
+            c["association"]["canonical_action"] = c["action"]
+            c["association"]["resource_type"] = c["resource_type"]
+
+    def remap(**fields):
+        def apply(c, r):
+            c.update(fields) if "actor" not in fields else c.update(actor={**c["actor"], "id": fields["actor"]})
+            recompute(c)
+        return apply
+
+    def both(native, assoc_key, value, *, reid=False):
+        def apply(c, r):
+            c[native] = value
+            c["association"][assoc_key] = value
+            if reid:
+                recompute(c)
+        return apply
+
+    return {
+        # R-487-D07-02: malformed values copied consistently into the claim and its
+        # association (self-consistent), which an equality check alone accepts
+        "self_consistent_bad_fingerprint": both("fingerprint", "canonical_fingerprint", "not-a-sha256"),
+        "self_consistent_upper_fingerprint": lambda c, r: both("fingerprint", "canonical_fingerprint",
+                                                               c["fingerprint"].upper())(c, r),
+        "self_consistent_null_fingerprint": both("fingerprint", "canonical_fingerprint", None),
+        "self_consistent_long_resource_id": both("resource_id", "resource_id", "r" * 257, reid=True),
+        "self_consistent_blank_resource_id": both("resource_id", "resource_id", "   ", reid=True),
+        "self_consistent_non_string_resource_id": both("resource_id", "resource_id", 5, reid=True),
+        "self_consistent_long_action_id": both("action_id", "action_id", "b" * 257),
+        "self_consistent_blank_canonical_action": both("action", "canonical_action", "  ", reid=True),
+        "self_consistent_long_resource_type": both("resource_type", "resource_type", "t" * 129, reid=True),
+        "unknown_state": state("finished"), "missing_state": state(None), "non_string_state": state(1),
+        "id_inconsistent": key("resource_id", "another-ticket"), "id_uppercase": lambda c, r: c.update(_id=c["_id"].upper()),
+        "id_short": key("_id", "abc"), "proof_key_wrong": key("proof_key", "f" * 64),
+        "action_id_blank": key("action_id", "  "), "action_id_long": key("action_id", "a" * 257),
+        "action_id_non_string": key("action_id", 7),
+        "wrong_action": remap(action="admin.facility.updated"), "wrong_resource_type": remap(resource_type="facility"),
+        "wrong_actor": remap(actor="someone-else"),
+        "association_null": key("association", None), "association_not_dict": key("association", "x"),
+        "association_missing_field": assoc(lambda a: a.pop("canonical_fingerprint")),
+        "association_extra_field": assoc(lambda a: a.update(schema="admin_action_not_applied/v1")),
+        "association_editor_mismatch": assoc(lambda a: a.update(base_version="2" * 64)),
+        "association_context_mismatch": assoc(lambda a: a["context"].update(record_id="assignment")),
+        "association_canonical_mismatch": assoc(lambda a: a.update(action_id="b" * 32)),
+        "association_reordered": reorder,
+    }
+
+
+MUTATIONS = _mutations()
+
+
+@pytest.mark.parametrize("state", [claims.RUNNING, claims.SEALED])
+@pytest.mark.parametrize("name", sorted(MUTATIONS))
+def test_an_invalid_candidate_holds_and_is_never_no_seal(monkeypatch, name, state):
+    row = receipt_row()
+    claim = stored_claim(row, state=state)
+    MUTATIONS[name](claim, row)
+    with pytest.raises(CommandEvidenceUnavailable):
+        observe(monkeypatch, row, [claim])
+
+
+@pytest.mark.parametrize("change", [
+    lambda c: c.pop("association"), lambda c: c.update(reason="refused"), lambda c: c.pop("reason"),
+    lambda c: c.update(effect_started_at="2026-10-24T00:00:01+00:00"), lambda c: c.update(lease="lease-2"),
+    lambda c: c.update(lease_until="2026-10-24T00:02:00+00:00"), lambda c: c.pop("sealed_at"),
+    lambda c: c.update(sealed_at=12), lambda c: c.update(sealed_at=""), lambda c: c.update(sealed_at="2" * 65),
+], ids=["no_association", "wrong_reason", "no_reason", "effect_marker", "lease", "lease_until", "no_sealed_at",
+        "sealed_at_type", "sealed_at_empty", "sealed_at_long"])
+def test_an_incomplete_seal_holds(monkeypatch, change):
+    row = receipt_row()
+    claim = stored_claim(row, state=claims.SEALED)
+    change(claim)
+    with pytest.raises(CommandEvidenceUnavailable):
+        observe(monkeypatch, row, [claim])
+
+
+@pytest.mark.parametrize("fail", ["find", "to_list"])
+def test_a_failed_claim_read_holds(monkeypatch, fail):
+    with pytest.raises(CommandEvidenceUnavailable):
+        observe(monkeypatch, receipt_row(), fail=fail)
+
+
+def test_two_candidates_hold(monkeypatch):
+    row = receipt_row()
+    with pytest.raises(CommandEvidenceUnavailable):
+        observe(monkeypatch, row, [stored_claim(row), stored_claim(row, state=claims.SEALED)])
+
+
+def test_a_malformed_or_unmapped_receipt_row_holds_before_any_read(monkeypatch):
+    row = receipt_row()
+    with pytest.raises(CommandEvidenceUnavailable):
+        observe(monkeypatch, {**row, "fingerprint": "not-a-hash"}, fail="find")
+    unmapped = receipt_row(adapter="admin_support_editor", action="close", record="status")
+    with pytest.raises(CommandEvidenceUnavailable):
+        observe(monkeypatch, unmapped, fail="find")
+
+
+def test_the_observer_is_read_only(monkeypatch):
+    row = receipt_row()
+    claim = stored_claim(row, state=claims.SEALED)
+
+    class NoWrites(Rows):
+        def __getattr__(self, name):
+            raise AssertionError("confirmed_not_applied used " + name)
+
+    monkeypatch.setattr(claims, "_store", lambda db: NoWrites([claim]))
+    assert go(aec.confirmed_not_applied(SimpleNamespace(), USER, row)) == claims.witness_of(claim)

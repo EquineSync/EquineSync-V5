@@ -26,6 +26,7 @@ from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from core import admin_action_claims as claims
 from core import audit
 from core.permissions import (
     PLATFORM_ROLES,
@@ -90,6 +91,28 @@ _SUPPORT_SAFE_FIELDS = {
 }
 
 
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+async def check_support_change(db, action: str, data: Dict[str, Any]) -> Optional[str]:
+    """Refuse a status or an assignee the ticket cannot take, and return the assignee's
+    email. The editor command asks this too, before it stores its receipt: a refusal after
+    that would leave the receipt unconfirmed and the ticket's controls locked."""
+    if action == "status" and data.get("status") not in _SUPPORT_VALID_STATUSES:
+        raise HTTPException(400, "Invalid status.")
+    if action != "assign" or not data.get("assignee_user_id"):
+        return None
+    assignee = await db.users.find_one({"id": data["assignee_user_id"]}, {"_id": 0, "platform_role": 1, "email": 1})
+    if not assignee:
+        raise HTTPException(400, "Assignee user not found.")
+    # Codex round-1 fix: restrict to support-capable roles only.
+    # billing_admin / read_only_auditor cannot own tickets.
+    if assignee.get("platform_role") not in _SUPPORT_ASSIGNEE_ROLES:
+        raise HTTPException(400, "Assignee must be a support-capable platform admin.")
+    return assignee.get("email")
+
+
 def register(router, ctx) -> None:
     """Register this surface's routes onto `router` with the
     shared `ctx` (db, get_current_user, plus any cross-surface
@@ -107,6 +130,25 @@ def register(router, ctx) -> None:
     def _require_support_access(u: Dict[str, Any]) -> None:
         if platform_role(u) not in _SUPPORT_TAB_ROLES:
             raise HTTPException(403, "Your platform role cannot view support tickets.")
+
+    async def _ticket(oid, *fields: str) -> Dict[str, Any]:
+        row = await db.support_tickets.find_one({"_id": oid}, {"_id": 0, "id": 1, **{f: 1 for f in fields}})
+        if not row:
+            raise HTTPException(404, "Ticket not found.")
+        return row
+
+    async def _run(request, user, oid, action: str, payload: Dict[str, Any], prepare, effect, receipt,
+                   ordered: bool = True) -> Dict[str, Any]:
+        """One ticket write through the shared runner; the ticket carries its proof."""
+        async def complete(attempt) -> Dict[str, Any]:
+            attempt.note(**attempt.plan["intent"])
+            return await receipt(attempt)
+
+        return await claims.run(
+            db, request=request, user=user, action=f"admin.portal.support.{action}",
+            resource_type="support_ticket", resource_id=(await _ticket(oid))["id"], payload=payload,
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, ordered=ordered,
+            landed=lambda attempt: claims.landed_on(db.support_tickets, {"_id": oid}, attempt))
 
     @router.get("/admin/portal/support")
     async def list_support_tickets(
@@ -215,28 +257,29 @@ def register(router, ctx) -> None:
                                     user=Depends(get_current_user)):
         require_platform_role(user)
         _require_support_access(user)
-        if body.status not in _SUPPORT_VALID_STATUSES:
-            raise HTTPException(400, "Invalid status.")
         oid = _resolve_admin_ref("st", ticket_ref)
-        ticket = await db.support_tickets.find_one(
-            {"_id": oid}, {"_id": 0, "id": 1, "status": 1},
-        )
-        if not ticket:
-            raise HTTPException(404, "Ticket not found.")
-        before = ticket.get("status")
-        now_iso = datetime.now(timezone.utc).isoformat()
-        update: Dict[str, Any] = {"status": body.status, "updated_at": now_iso}
-        if body.status == "resolved":
-            update["resolved_at"] = now_iso
-        await db.support_tickets.update_one({"_id": oid}, {"$set": update})
-        await audit.record(
-            action="admin.portal.support.status_change",
-            user=user, request=request,
-            resource_type="support_ticket", resource_id=ticket["id"],
-            outcome="success", status_code=200,
-            metadata={"before": before, "after": body.status},
-        )
-        return {"ok": True, "status": body.status}
+
+        # D-08a: an administrative mutation, fail-closed, under a durable identity
+        # (core/admin_action_claims.py), as are the assignment and the note below.
+        async def prepare() -> Dict[str, Any]:
+            await check_support_change(db, "status", body.model_dump())
+            found = await _ticket(oid, "status")
+            return {"intent": {"before": found.get("status"), "after": body.status},
+                    "found": {"status": found.get("status")}}
+
+        async def effect(attempt) -> Optional[bool]:
+            # Written over the status the intent row names, or not at all.
+            change = {"status": body.status, "updated_at": _now_iso()}
+            if body.status == "resolved":
+                change["resolved_at"] = change["updated_at"]
+            return claims.matched(await db.support_tickets.update_one(
+                {"_id": oid, **attempt.plan["found"], **attempt.absent()}, attempt.stamp({"$set": change})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            return {"ok": True, "status": attempt.plan["intent"]["after"]}
+
+        return await _run(request, user, oid, "status_change", {"ticket_ref": ticket_ref, "status": body.status},
+                          prepare, effect, receipt)
 
     @router.post("/admin/portal/support/{ticket_ref}/assign")
     async def support_assign(ticket_ref: str, body: _SupportAssignBody,
@@ -245,46 +288,28 @@ def register(router, ctx) -> None:
         require_platform_role(user)
         _require_support_access(user)
         oid = _resolve_admin_ref("st", ticket_ref)
-        ticket = await db.support_tickets.find_one(
-            {"_id": oid},
-            {"_id": 0, "id": 1, "assignee_user_id": 1},
-        )
-        if not ticket:
-            raise HTTPException(404, "Ticket not found.")
-        before = ticket.get("assignee_user_id")
-        # Resolve assignee email (defensive; clear if assignee=None).
-        assignee_email: Optional[str] = None
-        if body.assignee_user_id:
-            assignee = await db.users.find_one(
-                {"id": body.assignee_user_id},
-                {"_id": 0, "platform_role": 1, "email": 1},
-            )
-            if not assignee:
-                raise HTTPException(400, "Assignee user not found.")
-            # Codex round-1 fix: restrict to support-capable roles only.
-            # billing_admin / read_only_auditor cannot own tickets.
-            if assignee.get("platform_role") not in _SUPPORT_ASSIGNEE_ROLES:
-                raise HTTPException(
-                    400, "Assignee must be a support-capable platform admin.",
-                )
-            assignee_email = assignee.get("email")
-        await db.support_tickets.update_one(
-            {"_id": oid},
-            {"$set": {
-                "assignee_user_id": body.assignee_user_id,
-                "assignee_email": assignee_email,
-                "updated_at": datetime.now(timezone.utc).isoformat(),
-            }},
-        )
-        await audit.record(
-            action="admin.portal.support.assign",
-            user=user, request=request,
-            resource_type="support_ticket", resource_id=ticket["id"],
-            outcome="success", status_code=200,
-            metadata={"before_user_id": before,
-                      "after_user_id": body.assignee_user_id},
-        )
-        return {"ok": True, "assignee_user_id": body.assignee_user_id}
+        assignee: Dict[str, Optional[str]] = {}
+
+        async def prepare() -> Dict[str, Any]:
+            # The email is written to the ticket and kept off the action record.
+            assignee["email"] = await check_support_change(db, "assign", body.model_dump())
+            found = await _ticket(oid, "assignee_user_id")
+            return {"intent": {"before_user_id": found.get("assignee_user_id"),
+                               "after_user_id": body.assignee_user_id},
+                    "found": {"assignee_user_id": found.get("assignee_user_id")}}
+
+        async def effect(attempt) -> Optional[bool]:
+            return claims.matched(await db.support_tickets.update_one(
+                {"_id": oid, **attempt.plan["found"], **attempt.absent()},
+                attempt.stamp({"$set": {"assignee_user_id": body.assignee_user_id,
+                                        "assignee_email": assignee["email"], "updated_at": _now_iso()}})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            return {"ok": True, "assignee_user_id": attempt.plan["intent"]["after_user_id"]}
+
+        return await _run(request, user, oid, "assign",
+                          {"ticket_ref": ticket_ref, "assignee_user_id": body.assignee_user_id},
+                          prepare, effect, receipt)
 
     @router.post("/admin/portal/support/{ticket_ref}/notes")
     async def support_add_note(ticket_ref: str, body: _SupportNoteBody,
@@ -293,28 +318,23 @@ def register(router, ctx) -> None:
         require_platform_role(user)
         _require_support_access(user)
         oid = _resolve_admin_ref("st", ticket_ref)
-        ticket = await db.support_tickets.find_one({"_id": oid}, {"_id": 0, "id": 1})
-        if not ticket:
-            raise HTTPException(404, "Ticket not found.")
-        note = {
-            "id": f"note_{uuid.uuid4()}",
-            "author_user_id": user.get("id"),
-            "author_email": user.get("email"),
-            "ts": datetime.now(timezone.utc).isoformat(),
-            "body": body.body,
-        }
-        await db.support_tickets.update_one(
-            {"_id": oid},
-            {"$push": {"internal_notes": note},
-             "$set": {"updated_at": note["ts"]}},
-        )
-        # CRITICAL: note body MUST NEVER reach audit metadata. Only
-        # `note_present: true` is logged (founder-locked guardrail).
-        await audit.record(
-            action="admin.portal.support.add_note",
-            user=user, request=request,
-            resource_type="support_ticket", resource_id=ticket["id"],
-            outcome="success", status_code=200,
-            metadata={"note_present": True},
-        )
-        return {"ok": True, "note_id": note["id"]}
+
+        # CRITICAL: the note body MUST NEVER reach audit metadata. Only
+        # `note_present: true` is logged (founder-locked guardrail), and the
+        # action record keeps the note's id and time, never its text.
+        async def prepare() -> Dict[str, Any]:
+            return {"intent": {"note_present": True}, "note_id": f"note_{uuid.uuid4()}", "ts": _now_iso()}
+
+        async def effect(attempt) -> Optional[bool]:
+            note = {"id": attempt.plan["note_id"], "author_user_id": user.get("id"),
+                    "author_email": user.get("email"), "ts": attempt.plan["ts"], "body": body.body}
+            return claims.matched(await db.support_tickets.update_one(
+                {"_id": oid, **attempt.absent()},
+                attempt.stamp({"$push": {"internal_notes": note}, "$set": {"updated_at": _now_iso()}})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            return {"ok": True, "note_id": attempt.plan["note_id"]}
+
+        # A note replaces nothing, so a newer note never refuses an older one.
+        return await _run(request, user, oid, "add_note", {"ticket_ref": ticket_ref, "body": body.body},
+                          prepare, effect, receipt, ordered=False)
