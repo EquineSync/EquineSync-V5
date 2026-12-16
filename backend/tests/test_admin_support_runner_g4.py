@@ -516,17 +516,25 @@ def test_an_assignee_who_loses_support_access_after_the_first_check_is_refused_i
     # Through the editor: access goes after the receipt is stored, between the command's check and the action's own.
     desk.db.support_tickets.update_one({"_id": desk.oid}, {"$set": {"assignee_user_id": None}})
     envelope = _envelope(desk, "assign", {"assignee_user_id": helper}, _key("role-alias"))
-    real, asked = support.check_support_change, []
+    real, before, withdrawn = support.check_support_change, len(_claims(desk)), []
 
     async def check(db, action, data):
-        asked.append(action)
-        if len(asked) == 3:  # 1 before the receipt, 2 after it, 3 inside the action
+        if len(_claims(desk)) > before:  # the action has begun: this is its own check
+            withdrawn.append(action)
             desk.db.users.update_one({"id": helper}, {"$set": {"platform_role": "billing_admin"}})
         return await real(db, action, data)
 
     monkeypatch.setattr(support, "check_support_change", check)
     late = desk.client.post(COMMAND + "assign", headers=desk.headers, json=envelope)
-    assert len(asked) == 3 and late.status_code == 400, late.text
+    assert withdrawn == ["assign"] and late.status_code == 400, late.text
     assert _row(desk)["assignee_user_id"] is None
     assert _claims(desk)[-1]["state"] == claims.OPEN
     _still_pending(desk, "assign", envelope)
+
+
+def test_a_receipt_finds_its_action_through_an_index(desk):
+    """Every receipt read looks its action up by the receipt's id. As for the unsettled read, the plan is what matters."""
+    plan = desk.db.command("explain", {"find": claims.COLLECTION, "filter": {"proof_key": "a" * 64}},
+                           verbosity="queryPlanner")
+    assert "proof_key_1" in str(plan["queryPlanner"]["winningPlan"])
+    assert not desk.db[claims.COLLECTION].index_information()["proof_key_1"].get("unique")
