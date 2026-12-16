@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 from fastapi import HTTPException
 
-from test_community_help import MANAGER, OWNER, _capture_audit, _client, _enable_facility, _report, ch  # noqa: F401
+from test_community_help import MANAGER, OWNER, _capture_audit, _client, _enable_facility, _receipts, _report, _review_command, ch  # noqa: F401
 from test_community_help_v2 import DONE_AT, _join, _seeded
 
 
@@ -109,3 +109,23 @@ def test_a_supported_report_still_completes_the_task(monkeypatch):
     approved = _approve(db, report["id"])
     assert approved.status_code == 200 and "accepted_as" not in approved.json()
     assert len(db.task_completions.rows) == 1
+
+
+def test_an_unread_urgent_change_holds_an_approval_only_where_a_task_is_recorded(monkeypatch):
+    from core import care_instruction_reviews as cir
+    _capture_audit(monkeypatch)
+    db = _seeded()
+    _enable_facility(db)
+    _join(db, OWNER)
+    report = _report(db, OWNER, "task-water").json()["report"]  # no performed_at: factual under the gate
+
+    async def held(*args, **kwargs):
+        raise HTTPException(409, {"code": "instruction_review_required", "message": cir.HOLD_MESSAGE})
+    monkeypatch.setenv(cir.ENV, "1")
+    monkeypatch.setattr(cir, "require_reviewed", held)
+    refused = _review_command(db, MANAGER, "approve", {"record_id": report["id"]}, "gate-off-00001")
+    assert (refused.status_code, refused.json()["detail"]["message"], _receipts(db)) == (409, cir.HOLD_MESSAGE, [])
+    monkeypatch.setenv("FACILITY_FEATURES", "help_completion_gate,community_help_v2")
+    accepted = _review_command(db, MANAGER, "approve", {"record_id": report["id"]}, "gate-on-000001")
+    assert accepted.status_code == 200 and accepted.json()["result"]["accepted_as"] == "factual_report", accepted.text
+    assert _receipts(db) == [("gate-on-000001", "completed")] and db.task_completions.rows == []

@@ -1021,6 +1021,8 @@ def _versions_required(module_key: str) -> bool:
 # the person's held action (core/editor_commands.ModuleActionNotApplied). Check those steps before adding a module.
 # After the mark, only two refusals release it, because each proves nothing of the action is saved: the conditional
 # write matched nothing (commands.FieldConflict) and the archive was put back whole (tack_loans.ArchiveUndone).
+# So no step after the item's own write in _update_record or _archive_record may raise FieldConflict (a second
+# cas_fields there would): the item would be saved and the person told that nothing was.
 SAVES_THAT_MARK_THEIR_WRITE = frozenset({"arena-schedule", "equipment"})
 
 

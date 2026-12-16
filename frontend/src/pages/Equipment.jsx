@@ -97,6 +97,12 @@ export default function Equipment() {
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
+  // The item last acted on. Its refusal is said on its own card too: the notice at the top of the page can be out of
+  // sight from the item. Kept here, because the cards are gone while the list reloads after a refusal.
+  const [actedOn, setActedOn] = useState(null);
+  // Bumped when this list is read again, so the Loans card below is read again too: an item added, archived or
+  // borrowed since the page opened changes what can be lent.
+  const [loansRead, setLoansRead] = useState(0);
   // A released action, accepted reviewed values and a restored draft with nothing held each read the version, then
   // the rows, again. Only the newest load sets the rows, and only the newest version read sets the base
   // (useWorkspaceEditor), so an older answer arriving last can't undo a newer one. A completed action reads
@@ -124,7 +130,7 @@ export default function Equipment() {
     } catch (err) {
       if(current()) setError(loadErrorText(err) || "Could not load equipment.");
     } finally {
-      if(current()) setLoading(false);
+      if(current()) { setLoading(false); if(seq > 1) setLoansRead(seq); }  // the card makes its own first reading
     }
   }, [capture, requestConfig]);
 
@@ -150,6 +156,7 @@ export default function Equipment() {
   const unrecorded = records.filter((record) => !CONDITIONS.includes((record.data || {}).condition)).length;
 
   const setCondition = async (record, condition) => {
+    setActedOn(record.id);
     try {
       const response = await actionEditor.execute("update",{target_id:record.id,data:{condition}});
       if(!response)return;
@@ -161,6 +168,7 @@ export default function Equipment() {
   };
 
   const archiveRecord = async (record) => {
+    setActedOn(record.id);
     try {
       const response = await actionEditor.execute("archive",{target_id:record.id,data:{}});
       if(!response)return;
@@ -211,7 +219,7 @@ export default function Equipment() {
       )}
       </>)}
 
-      <TackLoansCard />
+      <TackLoansCard reloadKey={loansRead} />
       <ClientTackKeptHere />
       <Card hover={false} className="mb-6 p-4">
         <div className="flex flex-col lg:flex-row gap-3 lg:items-center">
@@ -302,6 +310,9 @@ export default function Equipment() {
                     state={{ from: "/equipment" }} className="mt-3 inline-block text-[12.5px] underline" data-testid={`equipment-report-${record.id}`}>
                     Report a problem
                   </Link>
+                )}
+                {canManage && actedOn === record.id && actionEditor.error && (
+                  <p className="mt-4 text-[13px] text-equine-clay break-words" data-testid={`equipment-refused-${record.id}`}>{actionEditor.error}</p>
                 )}
                 <div className="hairline mt-4 pt-3 flex flex-wrap items-center gap-2">
                   {/* Condition buttons only for people who can change it; the current one reads as selected (as the
