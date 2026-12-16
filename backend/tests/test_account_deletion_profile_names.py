@@ -223,11 +223,14 @@ def test_a_name_that_is_no_longer_needed_waits_for_a_legal_hold():
         hold = await retention.place_legal_hold(
             db, reference="Notice synthetic", reason="Synthetic reason",
             scope={"record_id": kept["id"], "collection": RIDERS}, placed_by=SUPPORT)
+        await db.users.update_one({"id": "u-1"}, {"$set": {"deletion_cleanup_incomplete": [STEP]}})
         assert await _pass(db) == (1, 0, 0)
         assert await _rows(db, RIDERS) == [kept]
+        assert (await db.users.find_one({"id": "u-1"}))["deletion_cleanup_incomplete"] == [STEP]   # still to finish
         await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
         assert await _pass(db) == (1, 1, 0)
         assert await _rows(db, RIDERS) == [{**kept, "full_name": None, "preferred_name": None}]
+        assert (await db.users.find_one({"id": "u-1"}))["deletion_cleanup_incomplete"] == []
     run_db(check)
 
 
