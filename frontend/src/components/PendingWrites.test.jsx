@@ -1,10 +1,10 @@
 import React from "react";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import PendingWrites from "./PendingWrites";
-import { subscribe, retryItem, dismiss, reconcileTurnout, SYNCED_TTL_MS } from "../lib/writeQueue";
+import { subscribe, retryItem, dismiss, reconcileTurnout, confirmAgedCompletion, SYNCED_TTL_MS } from "../lib/writeQueue";
 jest.mock("../lib/writeQueue", () => {
   const actual = jest.requireActual("../lib/writeQueue");
-  return { subscribe: jest.fn(), retryItem: jest.fn(), dismiss: jest.fn(), reconcileTurnout: jest.fn(), isTurnoutCommand: row => Boolean(row.body?.turnout_source_version || row.meta?.turnout), isRetryEligible: actual.isRetryEligible, stateLabel: actual.stateLabel, SYNCED_TTL_MS: actual.SYNCED_TTL_MS };
+  return { subscribe: jest.fn(), retryItem: jest.fn(), dismiss: jest.fn(), reconcileTurnout: jest.fn(), confirmAgedCompletion: jest.fn(), isTurnoutCommand: row => Boolean(row.body?.turnout_source_version || row.meta?.turnout), isRetryEligible: actual.isRetryEligible, stateLabel: actual.stateLabel, SYNCED_TTL_MS: actual.SYNCED_TTL_MS };
 });
 beforeEach(() => jest.clearAllMocks());
 afterEach(() => jest.useRealTimers());
@@ -102,4 +102,71 @@ test("saved items leave one by one at their own expiry, and one with no sync tim
   expect(screen.getByText("Second report")).toBeInTheDocument();
   act(() => { jest.advanceTimersByTime(20_000); });   // 05:09:20, the second one's too
   expect(screen.queryByText("Saved to EquineSync")).not.toBeInTheDocument();
+});
+
+// Rows as the queue lists a stored task outcome after a reload or a sign-in: encrypted, with no readable body
+// until this device has its key again. `keyRefused` / `keyWait` say what the key request answered.
+const lockedRow = (extra = {}) => row({ kind: "task_complete", state: "queued", body: undefined, meta: { task_id: "task-1" },
+  protectedBody: { draft_id: "draft-1", revision: 1, nonce_b64: "bm9uY2U=", ciphertext_b64: "Y2lwaGVy" }, enqueuedAt: "2026-12-01T09:30:00Z", ...extra });
+test("an outcome whose key the server refused says so and offers Retry and Dismiss", () => {
+  subscribe.mockImplementation(fn => { fn([lockedRow({ state: "failed", keyRefused: true, keyStatus: 404 })]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText("Needs attention")).toBeInTheDocument();
+  expect(screen.getByText(/the task or its saved key no longer exists, so this device cannot open it\. It was not sent/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" })); expect(retryItem).toHaveBeenCalledWith("saved-command");
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" })); expect(dismiss).toHaveBeenCalledWith("saved-command");
+});
+test("a refused key after a lost reply never claims the outcome was not sent", () => {
+  subscribe.mockImplementation(fn => { fn([lockedRow({ state: "failed", keyRefused: true, keyStatus: 403, unconfirmedAttempt: true })]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText(/your current access no longer lets this device open it\. An earlier attempt may already have been saved/)).toBeInTheDocument();
+  expect(screen.queryByText(/It was not sent/)).not.toBeInTheDocument();
+});
+test.each([[false], [true]])("an outcome waiting for its key says why it cannot go yet, with no action to press (earlier attempt unanswered: %s)", (unanswered) => {
+  subscribe.mockImplementation(fn => { fn([lockedRow({ keyWait: true, keyStatus: 503, ...(unanswered ? { unconfirmedAttempt: true } : {}) })]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText("Waiting to sync")).toBeInTheDocument();
+  expect(screen.getByText(/its key could not be fetched yet, so it cannot be sent for now\. It will be tried again/)).toBeInTheDocument();
+  // An earlier attempt whose reply was lost may have been saved, so the row never says the outcome was not sent.
+  expect(screen.queryByText(/not been sent|was not sent/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+test("an aged outcome that cannot be opened keeps Confirm and Dismiss, with the reason", () => {
+  subscribe.mockImplementation(fn => { fn([lockedRow({ state: "failed", tooOld: true, keyWait: true, keyStatus: null })]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText("Needs attention: too old to send")).toBeInTheDocument();
+  expect(screen.getByText(/its key could not be fetched yet/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Confirm and send" })); expect(confirmAgedCompletion).toHaveBeenCalledWith("saved-command");
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" })); expect(dismiss).toHaveBeenCalledWith("saved-command");
+});
+test("an aged outcome whose key the server refused offers Dismiss only", () => {
+  subscribe.mockImplementation(fn => { fn([lockedRow({ state: "failed", tooOld: true, keyRefused: true, keyStatus: 403 })]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText("Needs attention: too old to send")).toBeInTheDocument();
+  expect(screen.getByText(/your current access no longer lets this device open it/)).toBeInTheDocument();
+  expect(screen.getAllByRole("button").map(button => button.textContent)).toEqual(["Dismiss"]);
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" })); expect(dismiss).toHaveBeenCalledWith("saved-command");
+});
+test.each([["queued", "Waiting to sync"], ["held", "Needs review"]])("a %s outcome that has waited a full retry cycle for its key can be dismissed, with a plain warning", (state, label) => {
+  subscribe.mockImplementation(fn => { fn([lockedRow({ state, keyWait: true, keyStatus: 503, keyOverdue: true })]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText(label)).toBeInTheDocument();
+  expect(screen.getByText(/its key could not be fetched yet, so it cannot be sent for now\. It will be tried again\. If you dismiss it, it will not be sent/)).toBeInTheDocument();
+  expect(screen.getAllByRole("button").map(button => button.textContent)).toEqual(["Dismiss"]);
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" })); expect(dismiss).toHaveBeenCalledWith("saved-command");
+});
+test("a held outcome that cannot be opened is not described as a matching record and cannot be acknowledged away", () => {
+  subscribe.mockImplementation(fn => { fn([lockedRow({ state: "held", keyWait: true, keyStatus: null })]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText("Needs review")).toBeInTheDocument();
+  expect(screen.getByText(/its key could not be fetched yet/)).toBeInTheDocument();
+  expect(screen.queryByText(/a matching record exists/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+test("a held outcome is not acknowledged away in the moment before its key is fetched", () => {
+  subscribe.mockImplementation(fn => { fn([lockedRow({ state: "held" })]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText(/its details cannot be opened until this device has its key again/)).toBeInTheDocument();
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+});
+test("a held outcome whose key the server refused can be retried or dismissed", () => {
+  subscribe.mockImplementation(fn => { fn([lockedRow({ state: "held", keyRefused: true, keyStatus: 409 })]); return () => {}; }); render(<PendingWrites />);
+  expect(screen.getByText(/the server would not release its key \(HTTP 409\), so this device cannot open it/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "OK" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Check saved outcome" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" })); expect(retryItem).toHaveBeenCalledWith("saved-command");
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" })); expect(dismiss).toHaveBeenCalledWith("saved-command");
 });
