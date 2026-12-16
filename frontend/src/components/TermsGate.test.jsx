@@ -8,9 +8,10 @@ import fs from "fs";
 import path from "path";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import TermsGate from "./TermsGate";
+import TermsGate, { TERMS_REREAD_GIVE_UP_MS } from "./TermsGate";
 import AgreeTerms, { AGREE_HELD_SIGN_OUT_FAILED, AGREE_HELD_YOUR_DATA, AGREE_HELD_YOUR_DATA_IN_APP } from "../pages/AgreeTerms";
 import { BirthdateGate } from "./BirthdateRequiredStep";
+import { Dialog, DialogContent, DialogTitle } from "./ui/dialog";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 import { TERMS_HOLD_EVENT, TERMS_HOLD_REFUSAL, TERMS_HOLD_WAITING } from "../lib/termsHold";
 import { api } from "../lib/api";
@@ -34,7 +35,13 @@ const reread = jest.fn();
 
 function Signed({ initial, after, children }) {
   const [user, setUser] = useState(initial);
-  const refreshMe = async () => { reread(); const next = after(user); setUser(next); return next; };
+  const refreshMe = async () => {
+    const pending = reread();
+    if (pending && typeof pending.then === "function") await pending;
+    const next = after(user);
+    setUser(next);
+    return next;
+  };
   return <AuthContext.Provider value={{ user, logout, refreshMe }}>{children}</AuthContext.Provider>;
 }
 
@@ -208,31 +215,102 @@ test("a date of birth is asked before the agreement, and the agreement follows o
   expect(api.post).toHaveBeenCalledWith("/me/birthdate", { birthdate: "1990-02-03" });
 });
 
-function Typing() {
-  const [text, setText] = useState("");
-  return <input data-testid="typed" value={text} onChange={(e) => setText(e.target.value)} />;
+function PageWithDialog() {
+  return (
+    <div data-testid="the-page">
+      <Dialog open>
+        <DialogContent data-testid="page-dialog"><DialogTitle>Edit</DialogTitle>Half a note</DialogContent>
+      </Dialog>
+    </div>
+  );
 }
 
-test("a hold found mid-session keeps the page underneath, so what was typed is still there after agreeing", async () => {
+test("a hold found mid-session takes the page's place, an open dialog with it, and the agreement can be used", async () => {
+  // Kept underneath instead, a dialog's portal stayed over the agreement and couldn't be closed (second review, H-A).
   api.post.mockResolvedValueOnce({ data: { terms_status: AGREED } });
   let next = HELD;
   render(
     <MemoryRouter initialEntries={["/dashboard"]}>
       <Signed initial={{ id: "u1", barn_id: "b1", role: "barn_manager", terms_status: { state: "none", ...CURRENT, held: false } }}
         after={(u) => { const t = next; next = AGREED; return { ...u, terms_status: t }; }}>
-        <TermsGate><Typing /></TermsGate>
+        <TermsGate><PageWithDialog /></TermsGate>
       </Signed>
     </MemoryRouter>,
   );
-  fireEvent.change(screen.getByTestId("typed"), { target: { value: "half a note" } });
+  expect(screen.getByTestId("page-dialog")).toBeInTheDocument();
   act(() => { window.dispatchEvent(new Event(TERMS_HOLD_EVENT)); });
   expect(await screen.findByTestId("terms-gate")).toBeInTheDocument();
-  expect(screen.getByTestId("typed")).not.toBeVisible();                 // hidden and inert, not gone
-  expect(screen.getByTestId("typed")).toHaveValue("half a note");
+  expect(screen.queryByTestId("the-page")).toBeNull();
+  expect(screen.queryByTestId("page-dialog")).toBeNull();
   agree();
-  await waitFor(() => expect(screen.queryByTestId("terms-gate")).toBeNull());
-  expect(screen.getByTestId("typed")).toBeVisible();
-  expect(screen.getByTestId("typed")).toHaveValue("half a note");
+  await waitFor(() => expect(screen.getByTestId("the-page")).toBeInTheDocument());
+});
+
+const storedByAnOlderApp = (id, change) => {
+  const key = `${wq.__queueStorageKeyForTests()}older-app-${Date.now()}`;
+  store[key] = JSON.stringify({ type: "event", id, eventId: key, order: 5e15,
+    change: { ...wq.load().find((x) => x.id === id), ...change } });
+};
+
+test("an app that opens with the account not held sends what an older app stored as refused by the hold", async () => {
+  // The older app had no gate and said to agree on the web; once updated, this app never sees the hold lift.
+  api.post.mockRejectedValueOnce(new Error("network"));
+  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "hay", status: "ok" } });
+  await act(async () => { await wq.processQueue(); });
+  storedByAnOlderApp(id, { state: "failed", error: TERMS_HOLD_REFUSAL, errorStatus: 403, authorityDenied: true });
+  api.post.mockResolvedValueOnce({ status: 200, data: { ok: true, id: "hdcl_3" } });
+  open(AGREED);
+  await waitFor(() => expect(wq.load().find((x) => x.id === id).state).toBe("synced"));
+});
+
+test("with the hold switch off the gate leaves the queue alone", async () => {
+  api.post.mockRejectedValueOnce(new Error("network"));
+  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "hay", status: "ok" } });
+  await act(async () => { await wq.processQueue(); });
+  storedByAnOlderApp(id, { state: "failed", error: TERMS_HOLD_REFUSAL, errorStatus: 403, authorityDenied: true });
+  open({ state: "current", ...CURRENT });                                  // no "held": the hold switch is off
+  await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+  expect(wq.load().find((x) => x.id === id).state).toBe("failed");
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("agreeing lifts the gate at once, even when reading the account again fails, and the work goes", async () => {
+  let agreed = false;
+  api.post.mockImplementation(async (url) => {
+    if (url === "/auth/terms/accept") { agreed = true; return { data: { terms_status: AGREED } }; }
+    if (!agreed) throw Object.assign(new Error("HTTP 403"), { response: { status: 403, data: { detail: TERMS_HOLD_REFUSAL } } });
+    return { status: 200, data: { ok: true, id: "hdcl_8" } };
+  });
+  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body: { check_type: "rug", status: "ok" } });
+  await act(async () => { await wq.processQueue(); });
+  reread.mockImplementation(() => Promise.reject(new Error("offline")));
+  open(HELD, { after: (u) => u });                                       // the account read never comes back
+  agree();
+  await waitFor(() => expect(screen.getByTestId("the-page")).toBeInTheDocument());
+  await waitFor(() => expect(wq.load().find((x) => x.id === id).state).toBe("synced"));
+});
+
+test("a re-read that never answers is given up, so coming back can read again", () => {
+  jest.useFakeTimers();
+  try {
+    reread.mockImplementation(() => new Promise(() => {}));
+    open(HELD);
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    expect(reread).toHaveBeenCalledTimes(1);
+    act(() => { jest.advanceTimersByTime(TERMS_REREAD_GIVE_UP_MS); });
+    act(() => { window.dispatchEvent(new Event("focus")); });
+    expect(reread).toHaveBeenCalledTimes(2);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test("switching back to the tab re-reads a held account too", async () => {
+  open(HELD, { after: (u) => ({ ...u, terms_status: AGREED }) });
+  act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  await waitFor(() => expect(screen.getByTestId("the-page")).toBeInTheDocument());
+  expect(reread).toHaveBeenCalledTimes(1);
 });
 
 test("agreeing elsewhere (another tab, another device, the web): coming back re-reads the account and sends the work", async () => {

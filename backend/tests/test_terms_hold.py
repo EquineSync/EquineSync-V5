@@ -42,6 +42,7 @@ REPO = Path(__file__).resolve().parents[2]
 @pytest.fixture(autouse=True)
 def _switches_off(monkeypatch):
     monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
+    monkeypatch.setattr(terms_prompt, "_LOGGED", set())        # each test starts with nothing logged yet
     from datetime import date
     from core import minor_safety
     monkeypatch.setattr(minor_safety, "_today_utc", lambda: date(2026, 12, 15))   # ages never drift
@@ -198,6 +199,24 @@ def test_a_record_that_can_t_be_read_is_logged_once_per_account_not_on_every_req
     logged = [r.getMessage() for r in caplog.records if r.name == "core.terms_prompt"]
     assert len([m for m in logged if "hold_logged_once" in m]) == 1, logged
     assert len([m for m in logged if "hold_logged_other" in m]) == 1, logged
+
+
+def test_the_two_kinds_of_unreadable_status_are_each_logged_for_the_same_account(
+        client, isolated_app_database, monkeypatch, caplog):
+    _hold_on(monkeypatch)
+    headers = _person(isolated_app_database, "hold_two_kinds", signup_consent="yes")
+
+    def unreadable(user):
+        raise ValueError("a field this code doesn't expect")
+
+    with caplog.at_level(logging.WARNING, logger="core.terms_prompt"):
+        assert client.get(ORDINARY, headers=headers).status_code == 200       # the record isn't an agreement
+        monkeypatch.setattr(terms_prompt, "status_for", unreadable)
+        assert client.get(ORDINARY, headers=headers).status_code == 200       # the status can't be worked out
+    logged = [r.getMessage() for r in caplog.records if r.name == "core.terms_prompt" and "not held" in r.getMessage()]
+    assert len(logged) == 2, logged
+    assert any("can't be read as an agreement" in m for m in logged), logged
+    assert any("agreement status" in m for m in logged), logged
 
 
 def test_status_that_can_t_be_worked_out_holds_nobody_is_logged_and_me_still_answers(
