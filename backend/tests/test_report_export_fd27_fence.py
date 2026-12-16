@@ -129,6 +129,7 @@ def test_the_preview_counts_what_the_download_would_hold(on_mongo, monkeypatch):
         assert answer.status_code == 200, answer.text
         sections = {s["title"]: s for s in answer.json()["sections"]}
         assert sorted(r["id"] for r in sections["Tasks"]["rows"]) == ["t-open", "t-yard"]
+        assert sections["Tasks"]["row_count"] == 2   # the count the download would hold, not the barn's
     on_mongo(scenario, REMOVED)
 
 
@@ -160,3 +161,16 @@ def test_a_query_that_already_names_the_field_keeps_its_own_condition_and_the_fe
         assert fenced == {"$and": [query, {"horse_id": {"$nin": ["h_fenced"]}}]}
         assert sorted(r["id"] for r in await db.service_requests.find(fenced).to_list(None)) == ["sr-open"]
     on_mongo(scenario, REMOVED)
+
+
+def test_a_fenced_horse_that_moved_away_keeps_its_rows_here_out_of_the_export(on_mongo):
+    # fenced_horse_ids reads every barn: a horse that left keeps its old rows here, and those stay fenced too.
+    async def scenario(db, api):
+        await db.horses.insert_one({"id": "h_moved", "barn_id": "barn-elsewhere", "name": "Moved", "owner_id": "owner-3",
+                                    "removed_custodian_user_ids": [REMOVED["id"]], "created_at": STAMP})
+        await db.service_requests.insert_one({"id": "sr-moved", "barn_id": BARN, "horse_id": "h_moved",
+                                              "provider_id": "sp-1", "category": "vet", "status": "new",
+                                              "created_at": STAMP})
+        assert (await exported(api, "provider"))["Service requests"] == ["sr-open"]
+    on_mongo(scenario, REMOVED)
+
