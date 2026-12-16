@@ -92,12 +92,12 @@ export default function IncidentDraft({ horseId, fill }) {
     }
   };
   return <div className="mb-4 space-y-2" aria-label="Draft from your description">
-    <label className="block text-[13px]">Describe what happened in your own words
+    <label className="block text-sm">Describe what happened in your own words
       <textarea className="w-full" rows={3} maxLength={6000} value={words} onChange={e => setWords(e.target.value)}
         placeholder="What happened, where, when, and who was there…" />
     </label>
     <button type="button" disabled={busy || words.trim().length < 3} onClick={draft}>{busy ? "Drafting…" : "Draft the form"}</button>
-    <p className="text-[12px]">A young rider's name is left out of what is sent. Nothing is saved or sent until you save the report.</p>
+    <p className="text-sm">A young rider's name is left out of what is sent. Nothing is saved or sent until you save the report.</p>
     {message && <p role="status">{message}</p>}
   </div>;
 }

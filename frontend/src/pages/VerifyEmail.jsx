@@ -117,7 +117,7 @@ export default function VerifyEmail() {
               <button
                 onClick={() => navigate("/login")}
                 data-testid="verify-back-login"
-                className="mt-6 w-full text-center text-[14px] text-equine-ink hover:underline underline-offset-4"
+                className="mt-6 w-full text-center text-[15px] text-equine-ink hover:underline underline-offset-4"
               >
                 Back to sign in
               </button>

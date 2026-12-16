@@ -124,32 +124,32 @@ export default function EquipmentComparisonCard({ horseId }) {
   return (
     <Card hover={false} className="mt-4" data-testid="equipment-comparison">
       <div className="label-eyebrow-muted mb-1">Compare equipment (AI, optional)</div>
-      <div className="text-[12.5px] text-equine-inkMuted mb-3">
+      <div className="text-sm text-equine-inkMuted mb-3">
         A private draft comparing equipment you may use. It reserves nothing, orders nothing and changes no setup; you check fit.
       </div>
       {!open ? (
         <button type="button" className="btn-secondary" onClick={start} data-testid="comparison-open">Compare equipment</button>
       ) : (
         <>
-          <label className="block text-[13px] mb-2">
+          <label className="block text-sm mb-2">
             <span className="text-equine-inkMuted">What do you need it for?</span>
             <input className="input w-full mt-1" value={need} maxLength={1000} onChange={(e) => { setView(null); setNeed(e.target.value); }}
               placeholder="A saddle for Saturday's jumping lesson" aria-label="What the equipment is for" />
           </label>
-          {context && sources.length === 0 && <div className="text-[13px] text-equine-inkMuted">No equipment you may use is recorded.</div>}
+          {context && sources.length === 0 && <div className="text-sm text-equine-inkMuted">No equipment you may use is recorded.</div>}
           {sources.length > 8 && (
             <input className="input w-full mb-2" value={filter} onChange={(e) => setFilter(e.target.value)}
               placeholder="Filter by name" aria-label="Filter equipment by name" />
           )}
           {context?.truncated && (
-            <div className="text-[12px] text-equine-inkMuted mb-2" data-testid="comparison-truncated">
+            <div className="text-sm text-equine-inkMuted mb-2" data-testid="comparison-truncated">
               Showing {sources.length} of {context.total} items, by name. Items further down the list are not offered here.
             </div>
           )}
           {shown.length > 0 && (
             <div className="space-y-1 mb-3">
               {shown.map((s) => (
-                <label key={s.id} className="flex items-center gap-2 text-[13px] flex-wrap">
+                <label key={s.id} className="flex items-center gap-2 text-sm flex-wrap">
                   <input type="checkbox" checked={chosen.includes(s.id)} onChange={() => toggle(s.id)} data-testid={`comparison-source-${s.item_id}`} />
                   <span className="text-equine-ink">{s.label}</span>
                   <span className="text-equine-inkMuted">
@@ -167,27 +167,27 @@ export default function EquipmentComparisonCard({ horseId }) {
                 onClick={() => readReceipt(attempt.current.id).catch((err) => setMessage(refusalText(err, "Not ready yet.")))}>Check again</button>
             )}
           </div>
-          {caps.configured === false && <div className="text-[13px] text-equine-inkMuted mt-2">AI drafting is not configured here.</div>}
+          {caps.configured === false && <div className="text-sm text-equine-inkMuted mt-2">AI drafting is not configured here.</div>}
         </>
       )}
-      {message && <div className="text-[13px] text-equine-clay mt-2" role="status">{message}</div>}
+      {message && <div className="text-sm text-equine-clay mt-2" role="status">{message}</div>}
       {view && (
         <div className="mt-4 space-y-3" data-testid="comparison-points">
-          {!view.source_current && <div className="text-[13px] text-equine-clay">The equipment changed after this comparison was prepared; the details below are today's.</div>}
+          {!view.source_current && <div className="text-sm text-equine-clay">The equipment changed after this comparison was prepared; the details below are today's.</div>}
           {view.comparison.points.map((p, i) => (
-            <div key={i} className="text-[13px]">
+            <div key={i} className="text-sm">
               <div className="text-equine-ink">{p.text}</div>
               {p.items.map((it) => (
-                <div key={it.item_id} className="text-[12px] text-equine-inkMuted">
+                <div key={it.item_id} className="text-sm text-equine-inkMuted">
                   {it.name}: {it.no_longer_available ? "no longer offered to you"
                     : [it.condition || "condition not recorded", it.location || "location not recorded", loanText(it.loan_status)].join(" · ")}
                 </div>
               ))}
-              {p.fit_checks.length > 0 && <div className="text-[12px] text-equine-inkMuted">Check: {p.fit_checks.join("; ")}</div>}
+              {p.fit_checks.length > 0 && <div className="text-sm text-equine-inkMuted">Check: {p.fit_checks.join("; ")}</div>}
             </div>
           ))}
           {view.comparison.dropped_uncited_points > 0 && (
-            <div className="text-[12px] text-equine-inkMuted">{view.comparison.dropped_uncited_points} point(s) left out because they named no chosen item.</div>
+            <div className="text-sm text-equine-inkMuted">{view.comparison.dropped_uncited_points} point(s) left out because they named no chosen item.</div>
           )}
         </div>
       )}

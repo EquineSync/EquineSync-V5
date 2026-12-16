@@ -161,7 +161,7 @@ export default function TimeClock() {
         <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
           <div className="label-eyebrow-muted mb-2">Recorded hours (derived, not approved payroll)</div>
           <div className="font-display text-4xl text-equine-ink leading-none" data-testid="time-clock-hours">{totals.hours.toFixed(2)}</div>
-          {totals.review > 0 && <div className="mt-2 text-[12px] text-equine-clay" data-testid="time-clock-review">{totals.review} {totals.review === 1 ? "entry has times" : "entries have times"} that need review; not counted.</div>}
+          {totals.review > 0 && <div className="mt-2 text-sm text-equine-clay" data-testid="time-clock-review">{totals.review} {totals.review === 1 ? "entry has times" : "entries have times"} that need review; not counted.</div>}
         </div>
       </div>
 
@@ -173,7 +173,7 @@ export default function TimeClock() {
             <div>
               <div className="label-eyebrow-muted mb-1">Latest payroll export</div>
               <div className="font-display text-2xl text-equine-ink">{exportManifest.filename}</div>
-              <div className="text-[12.5px] text-equine-inkMuted">
+              <div className="text-sm text-equine-inkMuted">
                 {exportManifest.row_count} row(s) · {Number(exportManifest.total_hours || 0).toFixed(2)} total hours
               </div>
             </div>
@@ -183,20 +183,20 @@ export default function TimeClock() {
       )}
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading time clock...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading time clock...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Time clock unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <Clock3 strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No time entries</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add a clock-in record to start payroll-ready tracking.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add a clock-in record to start payroll-ready tracking.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="time-clock-empty-add">
             <Plus className="w-4 h-4" /> Add first entry
           </button>
@@ -212,19 +212,19 @@ export default function TimeClock() {
                   <div className="flex flex-col lg:flex-row lg:items-center gap-4">
                     <div className="flex-1 min-w-0">
                       <div className="font-display text-2xl text-equine-ink truncate">{data.staff_name}</div>
-                      <div className="text-[12.5px] text-equine-inkMuted">{fmtDateTime(data.clock_in)} - {fmtDateTime(data.clock_out)}</div>
-                      {data.notes && <div className="mt-2 text-[13px] text-equine-inkMuted">{data.notes}</div>}
+                      <div className="text-sm text-equine-inkMuted">{fmtDateTime(data.clock_in)} - {fmtDateTime(data.clock_out)}</div>
+                      {data.notes && <div className="mt-2 text-sm text-equine-inkMuted">{data.notes}</div>}
                     </div>
                     {(() => { const d = hoursFor(data); return (
                       <StatusPill tone={d.state === "complete" ? "success" : d.state === "open" ? "warning" : "critical"} data-testid={`time-clock-state-${record.id}`}>
                         {d.state === "open" ? "clocked in" : d.state === "invalid" ? "times need review" : `${d.hours.toFixed(2)} hrs`}
                       </StatusPill>); })()}
                     {open && (
-                      <button type="button" onClick={() => clockOut(record)} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1">
+                      <button type="button" onClick={() => clockOut(record)} className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1">
                         <LogOut className="w-3.5 h-3.5" /> Clock out
                       </button>
                     )}
-                    <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink px-2">Archive</button>
+                    <button type="button" onClick={() => archiveRecord(record)} className="text-sm text-equine-clay hover:text-equine-ink px-2">Archive</button>
                   </div>
                 </div>
               );

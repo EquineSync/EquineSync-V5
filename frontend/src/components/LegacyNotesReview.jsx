@@ -56,7 +56,7 @@ export default function LegacyNotesReview() {
   if (state.hidden || (!state.data && !state.failed)) return null;
   if (state.failed) return (
     <Card hover={false} className="mb-6" data-testid="legacy-notes-review">
-      <p className="text-[13px]" role="status">Notes to review could not be loaded.</p>
+      <p className="text-sm" role="status">Notes to review could not be loaded.</p>
       <button type="button" className="btn-secondary mt-2" onClick={load}>Try again</button>
     </Card>
   );
@@ -66,34 +66,34 @@ export default function LegacyNotesReview() {
   return (
     <Card hover={false} className="mb-6" data-testid="legacy-notes-review">
       <div className="label-eyebrow mb-1 flex items-center gap-2"><History className="w-3.5 h-3.5" /> Notes to review</div>
-      <p className="text-[12.5px] text-equine-inkMuted mb-3">
+      <p className="text-sm text-equine-inkMuted mb-3">
         These notes were written before owners could read care notes. Release each one to the horse's owner, or move a
         task's note to a staff note. {auto ? <>Anything left is released on {fmtDate(auto)}.</> : null}
       </p>
-      {message && <p className="text-[13px] mb-2" role="status" data-testid="legacy-notes-message">{message}</p>}
+      {message && <p className="text-sm mb-2" role="status" data-testid="legacy-notes-message">{message}</p>}
       {stale.length > 0 && (
         <div className="mb-4 rounded border border-equine-clay/40 p-3" data-testid="legacy-notes-stale">
-          <div className="text-[13px] text-equine-ivory mb-1">Moves that did not finish</div>
-          <p className="text-[12px] text-equine-inkMuted mb-2">
+          <div className="text-sm text-equine-ivory mb-1">Moves that did not finish</div>
+          <p className="text-sm text-equine-inkMuted mb-2">
             These notes were being moved to a staff note when something stopped. The owner does not see them. Finish
             the move, or send the note back to the list to release or move it again.
           </p>
           <ul className="divide-y divide-equine-hairline">
             {stale.map((item) => (
               <li key={`${item.kind}:${item.id}`} className="py-2 space-y-1" data-testid={`legacy-stale-${item.id}`}>
-                <div className="text-[13px]">
+                <div className="text-sm">
                   {KIND[item.kind] || "Record"} · {(item.horses || []).map((h) => h.name || "A horse").join(", ")}
                   {item.move_started?.at ? <span className="text-equine-inkMuted"> · move started {fmtDate(item.move_started.at)}{item.move_started.by ? ` by ${item.move_started.by}` : ""}</span> : null}
                 </div>
                 {Object.entries(item.texts || {}).map(([label, text]) => (
-                  <p key={label} className="text-[13px] whitespace-pre-wrap"><span className="text-equine-inkMuted">{label}: </span>{text}</p>
+                  <p key={label} className="text-sm whitespace-pre-wrap"><span className="text-equine-inkMuted">{label}: </span>{text}</p>
                 ))}
                 <div className="flex gap-2">
-                  <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy}
+                  <button type="button" className="btn-secondary text-sm !py-1.5 !px-3" disabled={busy}
                           data-testid={`legacy-stale-resume-${item.id}`}
                           onClick={() => act(`/care/legacy-notes/${item.kind}/${encodeURIComponent(item.id)}/resume-move`, {}, () => "The move is finished; the owner will not see it.")}>
                     Finish the move</button>
-                  <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy}
+                  <button type="button" className="btn-secondary text-sm !py-1.5 !px-3" disabled={busy}
                           data-testid={`legacy-stale-back-${item.id}`}
                           onClick={() => act(`/care/legacy-notes/${item.kind}/${encodeURIComponent(item.id)}/release-claim`, {}, () => "Back on the list to review.")}>
                     Back to the list</button>
@@ -110,7 +110,7 @@ export default function LegacyNotesReview() {
                     data-testid="legacy-notes-release-all">Release all {total}</button>
           ) : (
             <>
-              <span className="text-[13px]">Release all {total} notes to the owners?</span>
+              <span className="text-sm">Release all {total} notes to the owners?</span>
               <button type="button" className="btn-primary" disabled={busy} data-testid="legacy-notes-release-all-confirm"
                       onClick={() => act("/care/legacy-notes/release-all", { expected_count: total, ids: items.map((i) => i.id) },
                         (d) => `${d.released} released${d.changed_meanwhile ? `, ${d.changed_meanwhile} already reviewed by someone else` : ""}.`)}>
@@ -118,37 +118,37 @@ export default function LegacyNotesReview() {
               <button type="button" className="btn-secondary" disabled={busy} onClick={() => setConfirmAll(false)}>Cancel</button>
             </>
           )}
-          {truncated && <span className="text-[12px] text-equine-inkMuted">Showing the first {items.length} of {total}; release them one by one.</span>}
+          {truncated && <span className="text-sm text-equine-inkMuted">Showing the first {items.length} of {total}; release them one by one.</span>}
         </div>
       )}
       <ul className="divide-y divide-equine-hairline">
         {items.map((item) => (
           <li key={`${item.kind}:${item.id}`} className="py-2 space-y-1" data-testid={`legacy-note-${item.kind}-${item.id}`}>
-            <div className="text-[13px] text-equine-ivory">
+            <div className="text-sm text-equine-ivory">
               {KIND[item.kind] || "Record"} · {(item.horses || []).map((h) => h.name || "A horse").join(", ")}
               {item.at ? <span className="text-equine-inkMuted"> · {fmtDate(item.at)}</span> : null}
             </div>
             {Object.entries(item.texts || {}).map(([label, text]) => (
-              <p key={label} className="text-[13px] whitespace-pre-wrap"><span className="text-equine-inkMuted">{label}: </span>{text}</p>
+              <p key={label} className="text-sm whitespace-pre-wrap"><span className="text-equine-inkMuted">{label}: </span>{text}</p>
             ))}
             <div className="flex gap-2">
-              <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy}
+              <button type="button" className="btn-secondary text-sm !py-1.5 !px-3" disabled={busy}
                       data-testid={`legacy-note-release-${item.id}`}
                       onClick={() => act(`/care/legacy-notes/${item.kind}/${encodeURIComponent(item.id)}/release`, {}, () => "Released to the owner.")}>
                 Release</button>
               {item.movable && confirmMove !== item.id && (
-                <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy}
+                <button type="button" className="btn-secondary text-sm !py-1.5 !px-3" disabled={busy}
                         data-testid={`legacy-note-move-${item.id}`} onClick={() => setConfirmMove(item.id)}>
                   Move to a staff note</button>
               )}
               {item.movable && confirmMove === item.id && (
                 <>
-                  <span className="text-[12.5px] self-center">Keep it from the owner as a staff note? This cannot be undone.</span>
-                  <button type="button" className="btn-primary text-[12px] !py-1.5 !px-3" disabled={busy}
+                  <span className="text-sm self-center">Keep it from the owner as a staff note? This cannot be undone.</span>
+                  <button type="button" className="btn-primary text-sm !py-1.5 !px-3" disabled={busy}
                           data-testid={`legacy-note-move-confirm-${item.id}`}
                           onClick={() => act(`/care/legacy-notes/${item.kind}/${encodeURIComponent(item.id)}/move`, {}, () => "Moved to a staff note; the owner will not see it.")}>
                     Yes, move it</button>
-                  <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy} onClick={() => setConfirmMove(null)}>Cancel</button>
+                  <button type="button" className="btn-secondary text-sm !py-1.5 !px-3" disabled={busy} onClick={() => setConfirmMove(null)}>Cancel</button>
                 </>
               )}
             </div>

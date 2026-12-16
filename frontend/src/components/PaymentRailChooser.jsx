@@ -45,16 +45,16 @@ export default function PaymentRailChooser({ id, pricing, rails, sellerLabel = "
     <label className={`flex items-start gap-3 rounded-lg border px-3 py-2.5 cursor-pointer ${rail === value ? "border-equine-lilac bg-equine-lilac/10" : "border-equine-graphite/60"}`} data-testid={testId}>
       <input type="radio" name={`rail-${id}`} value={value} checked={rail === value} disabled={busy} onChange={() => setChoice({ id, rail: value })} className="mt-1" />
       <span className="flex-1 min-w-0">
-        <span className="flex items-center justify-between gap-3 text-[13.5px] text-equine-ink">
+        <span className="flex items-center justify-between gap-3 text-[15px] text-equine-ink">
           <span>{label}</span><span className="font-display">{centsToMoney(amount)}</span>
         </span>
-        {note && <span className="block text-[12px] text-equine-inkMuted mt-0.5">{note}</span>}
+        {note && <span className="block text-sm text-equine-inkMuted mt-0.5">{note}</span>}
       </span>
     </label>
   );
   return (
     <div className="mt-3 space-y-2" data-testid={`rail-chooser-${id}`}>
-      {available.length > 0 ? <><dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 text-[12.5px] rounded-lg border border-equine-hairline px-3 py-2" data-testid={`rail-chooser-breakdown-${id}`}>
+      {available.length > 0 ? <><dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 text-sm rounded-lg border border-equine-hairline px-3 py-2" data-testid={`rail-chooser-breakdown-${id}`}>
         <dt className="text-equine-inkMuted">{sellerLabel}</dt>
         <dd className="text-right text-equine-ink">{centsToMoney(pricing?.proceeds_cents)}</dd>
         <dt className="text-equine-inkMuted">EquineSync platform service fee</dt>
@@ -62,7 +62,7 @@ export default function PaymentRailChooser({ id, pricing, rails, sellerLabel = "
         <dt className="text-equine-ink">You pay</dt>
         <dd className="text-right text-equine-ink font-display">{centsToMoney(price)}</dd>
       </dl>
-      <div className="text-[12.5px] text-equine-inkMuted">Choose a payment method.</div>
+      <div className="text-sm text-equine-inkMuted">Choose a payment method.</div>
       {card && option("card", "Card", price, "Pay securely by card.", `rail-card-${id}`)}
       {bank && option(
             "bank_transfer",
@@ -72,10 +72,10 @@ export default function PaymentRailChooser({ id, pricing, rails, sellerLabel = "
             `rail-bank-${id}`,
       )}</> : <p role="status">Payment options are unavailable. Contact the issuer before trying to pay.</p>}
       <div className="flex gap-2">
-        <button type="button" disabled={busy || !rail} onClick={() => { if (!busy && rail) onConfirm(rail); }} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40" data-testid={`rail-continue-${id}`}>
+        <button type="button" disabled={busy || !rail} onClick={() => { if (!busy && rail) onConfirm(rail); }} className="btn-primary text-sm !py-2 !px-3 disabled:opacity-40" data-testid={`rail-continue-${id}`}>
           {busy ? "Opening checkout…" : "Continue to payment"}
         </button>
-        {onCancel && <button type="button" onClick={onCancel} className="btn-secondary text-[12px] !py-2 !px-3">Cancel</button>}
+        {onCancel && <button type="button" onClick={onCancel} className="btn-secondary text-sm !py-2 !px-3">Cancel</button>}
       </div>
     </div>
   );

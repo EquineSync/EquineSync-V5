@@ -125,7 +125,7 @@ function QuickModuleEditor({ mod, onAnyChange }) {
   };
   const Icon = mod.icon;
   return <Card hover={false} className="!bg-equine-card/80">
-    <div className="flex items-center gap-3 mb-4"><Icon className="w-5 h-5 text-equine-lilac" /><div><div className="font-display text-xl">{mod.title}</div><div className="text-xs">{loaded ? `${rows.length} saved` : "Saved records unavailable"}</div></div></div>
+    <div className="flex items-center gap-3 mb-4"><Icon className="w-5 h-5 text-equine-lilac" /><div><div className="font-display text-xl">{mod.title}</div><div className="text-sm">{loaded ? `${rows.length} saved` : "Saved records unavailable"}</div></div></div>
     <OperationalRecoveryStatus editor={editor} />
     <fieldset disabled={editor.disabled}>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
@@ -184,14 +184,14 @@ function LocationShareEditor({ onAnyChange }) {
       <div className="flex gap-2"><button type="button" onClick={() => saveShare(false)} data-testid="location-share-disable" className="btn-secondary">Private</button><button type="button" onClick={() => saveShare(true)} data-testid="location-share-enable" className="btn-primary">Share board</button></div>
       <button type="button" className="btn-secondary" onClick={reviewSource}>Review current sharing values</button>
     </fieldset>
-    {share && <p className="text-xs mt-3">Current saved status: {share.enabled ? "shared" : "private"} · {share.share_path || "/barn-locations"}</p>}
+    {share && <p className="text-sm mt-3">Current saved status: {share.enabled ? "shared" : "private"} · {share.share_path || "/barn-locations"}</p>}
     {currentSource && <div className="border rounded p-3 space-y-2"><p>Current saved board: {currentSource.data?.title} · {currentSource.data?.enabled ? "shared" : "private"}</p><p className="whitespace-pre-wrap break-words">{currentSource.data?.note}</p>
       <button type="button" disabled={editor.disabled} className="btn-secondary" onClick={async () => {
         const current = capture();
         try { await editor.recovery.preserve({ form, baseVersion: currentSource.source_version, pendingCreate: null }); if (current()) { setBaseVersion(currentSource.source_version); setCurrentSource(null); } }
         catch (error) { if (current()) editor.setError(error.message); }
       }}>Keep my edits against this version</button>
-      <p className="text-xs">Then choose Private or Share board to save. This review does not change visibility.</p>
+      <p className="text-sm">Then choose Private or Share board to save. This review does not change visibility.</p>
     </div>}
   </Card>;
 }

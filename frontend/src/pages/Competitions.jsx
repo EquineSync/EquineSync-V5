@@ -101,20 +101,20 @@ export default function Competitions() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading shows…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading shows…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Shows unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <CalendarDays strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No shows tracked</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add a competition or show entry to start the calendar.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add a competition or show entry to start the calendar.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="competitions-empty-add">
             <Plus className="w-4 h-4" /> Add first show
           </button>
@@ -134,17 +134,17 @@ export default function Competitions() {
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="font-display text-2xl text-equine-ink truncate">{data.show_name}</div>
-                      <div className="text-[12.5px] text-equine-inkMuted">
+                      <div className="text-sm text-equine-inkMuted">
                         {data.horse_name || "Horse TBD"}{data.rider_name ? ` · ${data.rider_name}` : ""}
                       </div>
-                      {data.results && <div className="mt-2 text-[13px] text-equine-inkMuted"><span className="label-eyebrow-muted">Result notes (unverified) </span>{data.results}</div>}
+                      {data.results && <div className="mt-2 text-sm text-equine-inkMuted"><span className="label-eyebrow-muted">Result notes (unverified) </span>{data.results}</div>}
                     </div>
                     <StatusPill tone={STATUS_TONE[status]}>{STATUS_LABEL[status] || status}</StatusPill>
                     <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-                      {status !== "submitted" && <button type="button" onClick={() => setStatus(record, "submitted")} className="btn-secondary text-[12px] py-2 px-4" title="Records that you submitted this entry yourself. EquineSync does not send it.">Mark submitted</button>}
-                      {status !== "accepted" && <button type="button" onClick={() => setStatus(record, "accepted")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> Mark accepted</button>}
-                      {status !== "scratched" && <button type="button" onClick={() => setStatus(record, "scratched")} className="btn-secondary text-[12px] py-2 px-4">Scratch</button>}
-                      <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink px-2">Archive</button>
+                      {status !== "submitted" && <button type="button" onClick={() => setStatus(record, "submitted")} className="btn-secondary text-sm py-2 px-4" title="Records that you submitted this entry yourself. EquineSync does not send it.">Mark submitted</button>}
+                      {status !== "accepted" && <button type="button" onClick={() => setStatus(record, "accepted")} className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> Mark accepted</button>}
+                      {status !== "scratched" && <button type="button" onClick={() => setStatus(record, "scratched")} className="btn-secondary text-sm py-2 px-4">Scratch</button>}
+                      <button type="button" onClick={() => archiveRecord(record)} className="text-sm text-equine-clay hover:text-equine-ink px-2">Archive</button>
                     </div>
                   </div>
                 </div>

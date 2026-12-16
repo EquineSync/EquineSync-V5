@@ -57,16 +57,16 @@ function Row({ inv, rails, disputes }) {
     <div className="hairline py-2.5" data-testid={`owner-provider-invoice-${inv.id}`}>
       <div className="flex items-center gap-3 flex-wrap">
         <div className="flex-1 min-w-[160px]">
-          <div className="text-[13.5px] text-equine-ink">{inv.branding?.business_name || inv.provider_name || "Provider"}{inv.horse_name ? ` · ${inv.horse_name}` : ""}</div>
-          <div className="text-[12px] text-equine-inkMuted">{money(inv.total)}{inv.due_date ? ` · Due ${fmtDate(inv.due_date)}` : ""}</div>
+          <div className="text-[15px] text-equine-ink">{inv.branding?.business_name || inv.provider_name || "Provider"}{inv.horse_name ? ` · ${inv.horse_name}` : ""}</div>
+          <div className="text-sm text-equine-inkMuted">{money(inv.total)}{inv.due_date ? ` · Due ${fmtDate(inv.due_date)}` : ""}</div>
         </div>
         <StatusPill tone={TONE[inv.status] || "neutral"}>{label(inv)}</StatusPill>
         {payable && !paying && (
-          <button type="button" onClick={startPay} className="btn-primary text-[12px] !py-1.5 !px-3" data-testid={`owner-provider-invoice-pay-${inv.id}`}>Pay</button>
+          <button type="button" onClick={startPay} className="btn-primary text-sm !py-1.5 !px-3" data-testid={`owner-provider-invoice-pay-${inv.id}`}>Pay</button>
         )}
       </div>
       {inv.settlement_status === "returned" && inv.status === "open" && (
-        <div className="text-[12px] text-equine-clay mt-1" data-testid={`owner-provider-invoice-returned-${inv.id}`}>
+        <div className="text-sm text-equine-clay mt-1" data-testid={`owner-provider-invoice-returned-${inv.id}`}>
           Your bank transfer was returned unpaid; the invoice is still due. A $25.00 returned-payment fee applies.
         </div>
       )}
@@ -75,7 +75,7 @@ function Row({ inv, rails, disputes }) {
       )}
       {inv.financial_projection?.collection_hold && <p role="note">{inv.financial_projection.collection_hold}</p>}
       <InvoiceDisputeControl invoice={inv} disputes={disputes} />
-      {notice && <div className="text-[12.5px] text-equine-clay mt-1" role="status" data-testid={`owner-provider-invoice-notice-${inv.id}`}>{notice}</div>}
+      {notice && <div className="text-sm text-equine-clay mt-1" role="status" data-testid={`owner-provider-invoice-notice-${inv.id}`}>{notice}</div>}
     </div>
   );
 }
@@ -105,7 +105,7 @@ export default function OwnerProviderInvoicesCard({ className = "", endpoint = "
         </div>
         <div>
           <h2 className="font-display text-2xl text-equine-ink">Provider invoices</h2>
-          <div className="text-[12.5px] text-equine-inkMuted">From your vets, farriers and other providers. The price you pay includes the platform service fee.</div>
+          <div className="text-sm text-equine-inkMuted">From your vets, farriers and other providers. The price you pay includes the platform service fee.</div>
         </div>
       </div>
       <div className="space-y-1">

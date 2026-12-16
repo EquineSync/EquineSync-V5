@@ -82,7 +82,7 @@ function InboxWorkspace({ user, barn, view }) {
         <ul className="space-y-3 mt-3">{list.items.map(item => <li key={item.conversation_id}><Link to={view === "unread" ? `/messaging/unread?${new URLSearchParams({ conversation: item.conversation_id })}` : conversationHref(item.conversation_id)} className="block rounded-lg border p-3 min-h-11 break-words focus-visible:outline focus-visible:outline-2" aria-current={target.root === item.conversation_id ? "page" : undefined}>
           <span className="block font-semibold text-[color:var(--es-text)]">{item.messages[0].subject || "Conversation"}</span>
           <span className="block text-sm">{item.participants.map(p => p.is_self ? "You" : p.name).join(", ")}</span>
-          <span className="block text-xs">{item.context.label} · {messageTime(item.messages[item.messages.length - 1].created_at)}</span>
+          <span className="block text-sm text-equine-inkMuted">{item.context.label} · {messageTime(item.messages[item.messages.length - 1].created_at)}</span>
         </Link></li>)}</ul>
         {list.next_cursor && <button className="btn-secondary min-h-11 mt-4" disabled={list.state === "loading"} onClick={() => load(list.next_cursor)}>Show more conversations</button>}
       </Card>
@@ -283,7 +283,7 @@ function Conversation({ root, barn, request, listView, onOpened }) {
       {dto.capabilities.record_open === true && <p className="text-sm mt-2" data-testid="participant-opens-note">{OPENS_NOTE}</p>}
       {ackNotice && <p role="status" className="text-sm mt-3">{ackNotice}</p>}
       <ol className="space-y-4 my-5">{dto.messages.map(m => <li key={m.id} className="border rounded-lg p-4 break-words">
-        <div className="font-semibold">{m.author.is_self ? "You" : m.author.name}</div><div className="text-xs">{messageTime(m.created_at)} · Saved in this conversation</div>
+        <div className="font-semibold">{m.author.is_self ? "You" : m.author.name}</div><div className="text-sm">{messageTime(m.created_at)} · Saved in this conversation</div>
         <p className="whitespace-pre-wrap mt-3 text-[color:var(--es-text)]">{m.body}</p>
         {m.correction && <CorrectionLineage versions={m.correction.versions} correctedAt={m.correction.corrected_at} formatTime={messageTime} testId={`participant-lineage-${m.id}`} />}
         {m.correction && !m.author.is_self && (dto.capabilities.acknowledge === true || m.correction.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} />}

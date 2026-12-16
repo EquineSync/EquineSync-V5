@@ -19,7 +19,7 @@ export function OutsideLink({ url, site }) {
   if (!url) return null;
   // Shown as a plain link, labelled as an outside site; opened only by the person, never fetched by EquineSync.
   return (
-    <div className="text-[12.5px]">
+    <div className="text-sm">
       <span className="text-equine-inkMuted">Outside site ({site}): </span>
       <a href={url} target="_blank" rel="noopener noreferrer nofollow" className="underline break-all">{url}</a>
     </div>
@@ -79,25 +79,25 @@ export function TrainerTackCard({ horseId }) {
   return (
     <Card hover={false} className="mt-4" data-testid="trainer-tack">
       <div className="label-eyebrow-muted mb-1">Owners' tack</div>
-      <div className="text-[12.5px] text-equine-inkMuted mb-3">What this horse's owners have recorded, so you can check what training needs. Read only.</div>
-      {view === undefined && <div className="text-[13px] text-equine-inkMuted" role="status">Loading…</div>}
-      {view && view.owners.length === 0 && <div className="text-[13px] text-equine-inkMuted">No owner you can reach has recorded tack.</div>}
+      <div className="text-sm text-equine-inkMuted mb-3">What this horse's owners have recorded, so you can check what training needs. Read only.</div>
+      {view === undefined && <div className="text-sm text-equine-inkMuted" role="status">Loading…</div>}
+      {view && view.owners.length === 0 && <div className="text-sm text-equine-inkMuted">No owner you can reach has recorded tack.</div>}
       {view && view.owners.map((o) => (
         <div key={o.user_id} className="mb-3" data-testid={`trainer-tack-owner-${o.user_id}`}>
-          <div className="text-[13px] text-equine-ink font-medium">{o.name}</div>
-          {o.items.length === 0 ? <div className="text-[12.5px] text-equine-inkMuted">No tack recorded.</div> : (
-            <ul className="text-[12.5px] text-equine-inkMuted">
+          <div className="text-sm text-equine-ink font-medium">{o.name}</div>
+          {o.items.length === 0 ? <div className="text-sm text-equine-inkMuted">No tack recorded.</div> : (
+            <ul className="text-sm text-equine-inkMuted">
               {o.items.map((i) => <li key={i.id}>{i.name} · {label(i.category)} · {i.condition ? label(i.condition) : "condition not recorded"}</li>)}
             </ul>
           )}
         </div>
       ))}
       {view && view.owners_not_shown > 0 && (
-        <div className="text-[12px] text-equine-inkMuted mb-3">{view.owners_not_shown} owner(s) can't be reached here, for example a minor without a verified guardian.</div>
+        <div className="text-sm text-equine-inkMuted mb-3">{view.owners_not_shown} owner(s) can't be reached here, for example a minor without a verified guardian.</div>
       )}
       {view && view.owners.length > 0 && (
         <div className="grid gap-2 sm:grid-cols-2 border-t border-equine-hairline pt-3">
-          <div className="sm:col-span-2 text-[13px] text-equine-ink">Recommend tack</div>
+          <div className="sm:col-span-2 text-sm text-equine-ink">Recommend tack</div>
           <select className="input" value={form.owner} aria-label="Recommend to" onChange={(e) => setForm((f) => ({ ...f, owner: e.target.value }))}>
             {view.owners.map((o) => <option key={o.user_id} value={o.user_id}>{o.name}</option>)}
           </select>
@@ -157,7 +157,7 @@ export function MyTackRecommendations() {
       <div className="label-eyebrow-muted mb-1">Tack recommendations</div>
       <ul className="space-y-3">
         {rows.map((r) => (
-          <li key={r.id} className="text-[13px]" data-testid={`tack-rec-${r.id}`}>
+          <li key={r.id} className="text-sm" data-testid={`tack-rec-${r.id}`}>
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-equine-ink font-medium">{r.item_name}</span>
               <span className="text-equine-inkMuted">for {r.horse_name} · from {r.from_name}</span>
@@ -167,8 +167,8 @@ export function MyTackRecommendations() {
             <OutsideLink url={r.purchase_url} site={r.purchase_site} />
             {r.status === "open" && !caps.read_only && (
               <div className="flex gap-2 mt-1">
-                <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => decide(r, "bought")}>I bought it</button>
-                <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => decide(r, "not_needed")}>Not needed</button>
+                <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => decide(r, "bought")}>I bought it</button>
+                <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => decide(r, "not_needed")}>Not needed</button>
               </div>
             )}
           </li>

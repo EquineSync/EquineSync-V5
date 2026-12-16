@@ -74,7 +74,7 @@ export const SyncHeaderBadge = () => {
       {visible && (<>
         <div
           data-testid="sync-header-badge"
-          className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-[11.5px] tracking-wide ${
+          className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full border text-sm tracking-wide ${
             failed > 0
               ? "bg-equine-clay/10 border-equine-clay/30 text-equine-clay"
               : "bg-equine-lilac/10 border-equine-lilac/30 text-equine-navy"
