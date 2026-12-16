@@ -958,16 +958,19 @@ def test_only_an_adult_can_block(client, isolated_app_database, switched_on, who
 def test_the_list_shows_your_own_blocks_here_with_whether_each_applies(client, isolated_app_database, switched_on):
     db, headers = _inbox(isolated_app_database)
     owner = headers("owner", "horse_owner")
-    assert client.get("/api/contact-blocks", headers=owner).json() == {"blocks": [], "complete": True}
+    # It names the barn it lists (the active one), in the inbox's own words for it, so the page can say which.
+    assert client.get("/api/contact-blocks", headers=owner).json() == {"blocks": [], "complete": True,
+                                                                       "barn": "Synthetic barn"}
     made = client.post("/api/contact-blocks", headers=owner,
                        json={"conversation_id": "incoming-owner", "message_id": "incoming-owner"}).json()["block"]
     db.contact_blocks.insert_one({"id": "cb_elsewhere", "barn_id": "other-barn", "blocker_user_id": "owner",
                                   "blocked_user_id": "peer", "created_at": "2026-12-07T00:00:00+00:00"})
     listed = client.get("/api/contact-blocks", headers=owner)
     assert listed.status_code == 200 and listed.headers["cache-control"] == "no-store, private"
-    assert listed.json() == {"blocks": [made], "complete": True}
+    assert listed.json() == {"blocks": [made], "complete": True, "barn": "Synthetic barn"}
     # The blocked person learns nothing from their own list.
-    assert client.get("/api/contact-blocks", headers=headers("rider", "rider")).json() == {"blocks": [], "complete": True}
+    assert client.get("/api/contact-blocks", headers=headers("rider", "rider")).json() == {"blocks": [], "complete": True,
+                                                                                           "barn": "Synthetic barn"}
     # A ground gained since: the row stays, and the list says the block doesn't apply now.
     db.users.update_one({"id": "trainer"}, {"$set": {"role": "barn_manager"}})
     db.account_memberships.update_one({"user_id": "trainer"}, {"$set": {"role": "barn_manager"}})
