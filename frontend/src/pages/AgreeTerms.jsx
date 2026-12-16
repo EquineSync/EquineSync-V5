@@ -1,6 +1,7 @@
 // #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where a signed-in person agrees to the current Terms of Service and
 // Privacy Policy. /auth/me says where they stand (terms_status). The page sends the versions it shows beside the boxes,
-// as sign-up does, and the server checks them and records the agreement apart from sign-up's receipt. It holds nobody.
+// as sign-up does, and the server checks them and records the agreement apart from sign-up's receipt. PR 5b's TermsGate
+// shows it in a page's place while the person is held (`held`).
 // A refusal of the versions is handled as on sign-up: a page older than the server is shut and says to reload (on the
 // web) or to update the app; a page newer than the server says to try again later and keeps the boxes.
 import React, { useState } from "react";
@@ -11,6 +12,7 @@ import { api } from "../lib/api";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 import { isNativeShell } from "../lib/nativeShell";
 import { BUTTON_PRIMARY } from "../lib/siteButtons";
+import { resumeAfterTermsHold } from "../lib/writeQueue";
 import {
   LEGAL_VERSIONS_AHEAD_IN_APP, LEGAL_VERSIONS_AHEAD_ON_WEB, LEGAL_VERSIONS_CHANGED_ON_WEB, pageAhead, serverVersionsOf,
 } from "./Signup";
@@ -24,13 +26,16 @@ export const AGREE_NOT_ASKED =
 export const AGREE_NOTHING = "There's nothing to agree to here.";
 // The lead (#1587, 15 Dec): an older app bundle can't load the current text, so the person updates the app or agrees on
 // the web; the words name both.
+// #1587 PR 5b: beside the agreement when it holds the person (components/TermsGate.jsx). /settings/your-data offers
+// all three and is open to a held person, as its routes are.
+export const AGREE_HELD_YOUR_DATA = "You can still download your data, sign out everywhere or delete your account.";
 export const AGREE_CHANGED_IN_APP =
   "We couldn't confirm this app shows the current Terms of Service and Privacy Policy. Update the app, or sign in on the web, to read them and agree.";
 
 const PATH = "/agree";
 
-export default function AgreeTerms() {
-  const { user, refreshMe } = useAuth();
+export default function AgreeTerms({ held = false }) {
+  const { user, refreshMe, logout } = useAuth();
   const nativeShell = isNativeShell();
   const [terms, setTerms] = useState(false);
   const [privacy, setPrivacy] = useState(false);
@@ -49,7 +54,8 @@ export default function AgreeTerms() {
         accept_terms: terms, accept_privacy: privacy, terms_version: TERMS_VERSION, privacy_version: PRIVACY_VERSION,
       });
       setAgreed(true);
-      await refreshMe();                               // the reminder elsewhere goes with the account read again
+      resumeAfterTermsHold();                          // #1587 PR 5b: work the hold kept waiting is sent now
+      await refreshMe();                               // the reminder (or the hold) goes with the account read again
     } catch (e) {
       const detail = e?.response?.data?.detail;
       if (detail?.code === "legal_versions_changed" && pageAhead(serverVersionsOf(detail))) {
@@ -132,6 +138,15 @@ export default function AgreeTerms() {
             <Link to="/dashboard" className={`${BUTTON_PRIMARY} mt-8 px-6 py-3 text-[15px]`} data-testid="agree-continue">
               Continue
             </Link>
+          )}
+          {held && (
+            <div className="mt-8 border-t border-equine-hairline pt-5 text-[14px] text-equine-ink">
+              <p data-testid="agree-held-your-data">
+                {AGREE_HELD_YOUR_DATA}{" "}
+                <Link to="/settings/your-data" className="underline" data-testid="agree-your-data-link">Your data</Link>
+              </p>
+              <button type="button" onClick={logout} className="mt-3 underline" data-testid="agree-sign-out">Sign out</button>
+            </div>
           )}
         </AccountCard>
       </main>

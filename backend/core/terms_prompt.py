@@ -14,9 +14,15 @@ Where a person stands (`status_for`):
   child. An account whose age isn't known is asked as an adult.
 Sign-up's receipt and an agreement here are kept apart, so each says where it was given (`source`); the newer one
 names what was agreed.
+
+PR 5b, behind IDENTITY_FEATURES=terms_hold with terms_prompt also on (without it there is no way to agree): a person
+with no agreement on record is held (`held`). core.auth.get_current_user refuses them every route but the allowed paths
+(`hold_allows`), as it does an account awaiting review, and the payment gate gives the same answer. The lead (#1587,
+15 Dec): if agreement status can't be read, the person isn't held, and it is logged.
 """
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any, Dict, Mapping, Optional
 
@@ -24,20 +30,45 @@ from core import signup_requirements as rules
 from core.minor_safety import (IDENTITY_FEATURES_ENV, MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNDER_13,
                                MINOR_STATUS_UNKNOWN, minor_status_from_birthdate, normalize_minor_status)
 
+logger = logging.getLogger(__name__)
+
 SWITCH = "terms_prompt"
+HOLD_SWITCH = "terms_hold"
 SOURCE = "sign_in_prompt"
 NOT_ASKED = frozenset({MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNDER_13})
+RECORD_FIELDS = ("signup_consent", "terms_acceptance")
+# Text, as the review hold's refusal is, so a client that shows only a text refusal (mobile/App.tsx, which has no
+# agreement form) shows these words. frontend/src/lib/termsHold.js matches them exactly.
+HOLD_REFUSAL = ("Please agree to the Terms of Service and Privacy Policy to continue. If you can't agree here, "
+                "sign in on the web to read them and agree.")
+# What a held person can still reach (approved by the lead, 15 Dec): sign-in and sign-out, password, sessions and
+# two-step sign-in (all of /api/auth, which also answers /auth/me and the agreement itself), their data export and
+# account deletion. Each is a path or the start of one, never a fragment of another path.
+HOLD_ALLOWED_PATHS = (
+    "/api/auth",
+    "/api/account/export", "/api/account/private-export", "/api/account/private-closure-export",
+    "/api/account/delete", "/api/account/deletion-check", "/api/account/deletion-preview",
+)
+
+
+def _switches(env: Optional[Mapping[str, str]]) -> set:
+    raw = (env if env is not None else os.environ).get(IDENTITY_FEATURES_ENV) or ""
+    return {part.strip().lower() for part in raw.split(",") if part.strip()}
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
-    raw = (env if env is not None else os.environ).get(IDENTITY_FEATURES_ENV) or ""
-    return SWITCH in {part.strip().lower() for part in raw.split(",") if part.strip()}
+    return SWITCH in _switches(env)
+
+
+def hold_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    """The hold's own name, and the prompt's: without a way to agree nobody may be held."""
+    return {SWITCH, HOLD_SWITCH} <= _switches(env)
 
 
 def _agreements(user: Dict[str, Any]) -> list:
     """The agreements on record, each with both accepted times."""
     out = []
-    for key in ("signup_consent", "terms_acceptance"):
+    for key in RECORD_FIELDS:
         record = user.get(key)
         if isinstance(record, dict) and record.get("terms_accepted_at") and record.get("privacy_accepted_at"):
             out.append(record)
@@ -85,3 +116,52 @@ def acceptance_record(*, now_iso: str, ip: Optional[str], prior_state: str) -> D
         "prior_state": prior_state,
         "ip": ip,
     }
+
+
+def readable_status(user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """`status_for` for /auth/me, or None, logged, when it can't be worked out: the person can still sign in."""
+    try:
+        return status_for(user)
+    except Exception:
+        logger.warning("terms_status for account %s can't be read; left out of /auth/me", user.get("id"), exc_info=True)
+        return None
+
+
+def me_status(user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """What /auth/me and the agreement's answer say: where the person stands and, with the hold on, whether it holds
+    them. None when it can't be read."""
+    status = readable_status(user)
+    if status is not None and hold_enabled():
+        status["held"] = held(user)
+    return status
+
+
+def held(user: Dict[str, Any]) -> bool:
+    """With the hold on: no agreement on record, and nothing on record that might be one.
+
+    A record that is there but isn't an agreement this code can read, or status that can't be worked out, holds nobody
+    (the lead, 15 Dec) and is logged."""
+    if not hold_enabled():
+        return False
+    try:
+        if status_for(user)["state"] != "none":
+            return False
+        unreadable = [key for key in RECORD_FIELDS if user.get(key) is not None]
+    except Exception:
+        logger.warning("terms hold: agreement status for account %s can't be read; not held", user.get("id"),
+                       exc_info=True)
+        return False
+    if unreadable:
+        logger.warning("terms hold: %s on account %s can't be read as an agreement; not held",
+                       ", ".join(unreadable), user.get("id"))
+        return False
+    return True
+
+
+def hold_allows(path: Optional[str]) -> bool:
+    return bool(path) and any(path == allowed or path.startswith(allowed + "/") for allowed in HOLD_ALLOWED_PATHS)
+
+
+def hold_blocks(user: Dict[str, Any], path: Optional[str]) -> bool:
+    """core.auth.get_current_user and the payment gate refuse a held person every path but the allowed ones."""
+    return not hold_allows(path) and held(user)
