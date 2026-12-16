@@ -194,7 +194,7 @@ def test_kept_is_what_deletion_leaves(deleted):
     # joined by an invitation has none.
     assert _line("kept", "If you agreed to the Terms of Service") == (
         "If you agreed to the Terms of Service and the Privacy Policy, the record of it: which versions, the dates, "
-        "and the internet address you agreed from. It is the evidence that you agreed.")
+        "and the internet address you agreed from. It is the evidence that you agreed: kept for at least seven years.")
     agreed = row["signup_consent"]
     assert (agreed["terms_version"], agreed["privacy_version"]) == (TERMS_VERSION, PRIVACY_VERSION)
     assert agreed["terms_accepted_at"] and agreed["privacy_accepted_at"] and agreed["ip"]
@@ -256,9 +256,12 @@ def test_the_periods_said_are_the_periods_the_code_keeps():
     assert reviews == ("If you take payments, each review EquineSync records of your payout account (its outcome, its "
                        "date and the reviewer's note): kept for at least seven years.")
     assert retention.LEGAL_RECORD_COLLECTIONS["provider_kyc_reviews"] == "created_at"
+    # The agreement to the Terms is on the users row, which no pass removes; the clean-up test below reads the field.
+    agreed = _line("kept", "If you agreed to the Terms of Service")
+    assert agreed.endswith("kept for at least seven years.")
     for section in DELETION_PREVIEW:
         for line in section["items"]:
-            if line not in (audit, checks, reviews):
+            if line not in (audit, checks, reviews, agreed):
                 assert not any(word in line for word in ("days", "year", "month")), line
     # The legal page's unbuilt promises never appear here (lead, 12 Nov 2026).
     text = " ".join(item for s in DELETION_PREVIEW for item in s["items"])
@@ -417,6 +420,31 @@ def test_a_legal_hold_stops_the_deletion_and_the_later_clean_up(monkeypatch):
         assert await db.owner_tack_items.count_documents({"owner_user_id": "dp-held"}) == 0
     run_db(check)
 
+
+
+def test_the_later_clean_up_of_a_deleted_account_keeps_the_agreement(monkeypatch):
+    """The 90-day clean-up stamps the account row and leaves its signup_consent, which is kept for seven years."""
+    async def quiet(**kwargs):
+        return None
+    monkeypatch.setattr("core.audit.record", quiet)
+
+    async def no_purge(db_, user_id, *, at):
+        return {}
+    monkeypatch.setattr("core.rider_health.purge_for_account", no_purge)
+    past = (datetime.now(timezone.utc) - timedelta(days=retention.DELETED_ACCOUNT_PURGE_DAYS + 1)).isoformat()
+    agreed = {"terms_version": TERMS_VERSION, "privacy_version": PRIVACY_VERSION, "terms_accepted_at": past,
+              "privacy_accepted_at": past, "ip": "203.0.113.9"}
+
+    async def check(db):
+        user = await _deleted_person(db, "dp-agreed")
+        await db.users.update_one({"id": "dp-agreed"}, {"$set": {"signup_consent": agreed}})
+        await al.anonymize_and_deactivate_user(db, user, performed_by=user)
+        await db.users.update_one({"id": "dp-agreed"}, {"$set": {"deleted_at": past}})
+        await retention.run_retention_job(db, apply=True, trigger="admin",
+                                          actor={"id": "support-1", "role": "super_admin", "full_name": "Support"})
+        row = await db.users.find_one({"id": "dp-agreed"})
+        assert row["retention_purged_at"] and row["signup_consent"] == agreed
+    run_db(check)
 
 
 def test_an_invited_by_id_from_an_invitation_stays(monkeypatch):

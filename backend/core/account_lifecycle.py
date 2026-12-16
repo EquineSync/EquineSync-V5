@@ -1247,8 +1247,10 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "owned.",
         "Your account record without the details removed above: your date of birth, location and sign-up profile "
         "stay on it.",
+        # A consent record, which the Privacy Policy keeps for seven years. It is on the account row (signup_consent),
+        # so the 90-day clean-up of deleted accounts (core/retention.py) must leave it there.
         "If you agreed to the Terms of Service and the Privacy Policy, the record of it: which versions, the dates, "
-        "and the internet address you agreed from. It is the evidence that you agreed.",
+        "and the internet address you agreed from. It is the evidence that you agreed: kept for at least seven years.",
         "The rest of the profile you filled in for your role, such as a preferred name, goals, notes, an emergency "
         "contact or a child's details. A rider's profile stays as it is, with the rider's name and email address on "
         "it.",
