@@ -308,23 +308,29 @@ def redactor(riders, *, ordinary=frozenset()):
     return clean
 
 
+_RIDER_FIELDS = {"_id": 0, "id": 1, "full_name": 1, "preferred_name": 1, "name": 1, "barn_id": 1,
+                 "student_profile_id": 1, "minor_status": 1, "age": 1, "birthdate": 1}
+
+
+async def _not_known_adults(db, reader, riders):
+    from core.rider_access import adult_on_every_record
+    from core.training_event_guardians import adult_rider_ids
+    adults = await adult_rider_ids(db, reader, [r["id"] for r in riders if r.get("id")])
+    return [r for r in riders if r.get("id") not in adults or not await adult_on_every_record(db, r)]
+
+
 async def barn_minor_names(db, reader, max_riders=None):
     """Every rider in the barn not known to be an adult. Their names are withheld
     from everything sent, wherever they appear (founder B21, applied barn-wide so a
     name in any note, reason or title cannot slip through). Adult means on every
     record: a stale typed age under 18 keeps the name withheld (FF-16-R003 review)."""
-    from core.rider_access import adult_on_every_record
     from core.tenancy import barn_filter
-    from core.training_event_guardians import adult_rider_ids
     everyone = barn_filter(reader, {})
     if await db.riders.count_documents(everyone) > (max_riders or MAX_RIDERS):
         # Never a partial list: a name the check could not cover must not be sent.
         fail("This barn has too many riders to check names safely. Enter the details by hand.", 422)
-    riders = await db.riders.find(everyone, {"_id": 0, "id": 1, "full_name": 1, "preferred_name": 1, "name": 1,
-                                             "barn_id": 1, "student_profile_id": 1, "minor_status": 1,
-                                             "age": 1, "birthdate": 1}).to_list((max_riders or MAX_RIDERS))
-    adults = await adult_rider_ids(db, reader, [r["id"] for r in riders if r.get("id")])
-    minors = [r for r in riders if r.get("id") not in adults or not await adult_on_every_record(db, r)]
+    riders = await db.riders.find(everyone, _RIDER_FIELDS).to_list((max_riders or MAX_RIDERS))
+    minors = await _not_known_adults(db, reader, riders)
     known = await _other_names(db, reader, minors)
     for rider in minors:
         rider["other_names"] = sorted(known.get(rider.get("student_profile_id"), ()))
@@ -441,6 +447,48 @@ async def _other_names(db, reader, minors):
     for sid, values in raw.items():
         names[sid] = {name for name in (_typed_name(v, blocked) for v in values) if name}
     return names
+
+
+async def only_record_of_a_name(db, account, *, guardian=False):
+    """Which names on a deleted account's profile must outlive it (founder, 16 Dec 2026): a function that says, for one
+    typed value, whether clearing it would let a young rider's name through to the AI provider.
+
+    It would when, in some barn, a rider this account is linked to is not known to be an adult, and that barn's own
+    records of the riders it is linked to there (the rider records and their student profiles) would not withhold every
+    name part of the value. ``account`` is the rider's own, or with ``guardian`` a guardian's, linked as _other_names
+    reads them. A horse of the same name makes no difference: the horse can leave the barn."""
+    named = {"_id": 0, "id": 1, "barn_id": 1, **{f: 1 for f in _NAME_FIELDS}}
+    if guardian:
+        links = await db.guardian_links.find({"guardian_user_id": account},
+                                             {"_id": 0, "barn_id": 1, "student_profile_id": 1}).to_list(None)
+        linked = {(link.get("barn_id"), link.get("student_profile_id")) for link in links}
+        sids = [sid for _barn, sid in linked if sid]
+        students = [s for s in await db.student_profiles.find({"id": {"$in": sids}}, named).to_list(None)
+                    if (s.get("barn_id"), s["id"]) in linked]
+    else:
+        own = await db.users.find_one({"id": account}, {"_id": 0, "student_profile_id": 1}) or {}
+        ways = [{link: account} for link in _ACCOUNT_LINKS]
+        if own.get("student_profile_id"):
+            ways.append({"id": own["student_profile_id"]})   # the account's own link back
+        students = await db.student_profiles.find({"$or": ways}, named).to_list(None)
+    barns = {}
+    for student in students:
+        if student.get("barn_id"):
+            barns.setdefault(student["barn_id"], {}).setdefault(student["id"], set()).update(_values(student))
+    cleaners = []
+    for barn, names in barns.items():
+        riders = await db.riders.find({"barn_id": barn, "student_profile_id": {"$in": sorted(names)}},
+                                      _RIDER_FIELDS).to_list(None)
+        young = await _not_known_adults(db, {"barn_id": barn}, riders)
+        for rider in young:
+            rider["other_names"] = [n for n in (_typed_name(v, ()) for v in names[rider["student_profile_id"]]) if n]
+        if young:
+            cleaners.append(redactor(young))
+
+    def needed(value):
+        parts = (_typed_name(value, ()) or "").split()
+        return any(clean(part, None) != THE_RIDER for clean in cleaners for part in parts)
+    return needed
 
 
 async def redact_intake(db, reader, value, limit=INTAKE_MAX):

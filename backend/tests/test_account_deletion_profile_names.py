@@ -1,0 +1,295 @@
+"""Which names on a deleted account's rider or guardian profile must stay (core/ai_minor_names.only_record_of_a_name;
+founder, 16 Dec 2026): a name is cleared unless it is all that keeps a young rider's name out of what is sent to the AI
+provider, and the hourly pass clears one that stayed once that is no longer so.
+
+Every case is asked twice: which names are left on the profile, and whether the AI provider would be sent the same words
+as before the deletion.
+"""
+import re
+
+import pytest
+
+from core import account_lifecycle as al
+from core import retention
+from core.ai_minor_names import THE_RIDER, barn_minor_names, redactor
+from test_account_deletion_role_profiles import GUARDIANS, LEE, RIDERS, STEP, _profile, _rows, _told
+from test_care_editor_recovery import run_db
+from test_legal_hold_blocks_deletion import SUPPORT
+
+ADULT, CHILD = "1990-01-01", "2016-04-01"
+BARNS = ("b_far", "b_near")
+SAID = "Pip, Pippa Grant, Flip, Zoe and Charlie rode. Grant left. The user deleted the entry. 花子 waited."
+
+
+def _rider(rid="r-1", sid="s-1", barn="b_far", **over):
+    return {"id": rid, "barn_id": barn, "full_name": "P. Grant", "student_profile_id": sid, **over}
+
+
+def _student(sid="s-1", barn="b_far", **over):
+    return {"id": sid, "barn_id": barn, "linked_user_id": "u-1", **over}
+
+
+def _link(sid="s-1", barn="b_far", **over):
+    return {"id": f"gl-{sid}-{barn}", "guardian_user_id": "u-1", "student_profile_id": sid, "barn_id": barn,
+            "status": "active", **over}
+
+
+async def _sent(db):
+    """What each barn's AI drafts would be sent of one note. A name withheld part by part counts as withheld once."""
+    async def of(barn):
+        return redactor(await barn_minor_names(db, {"id": "m-1", "role": "barn_manager", "barn_id": barn}))(SAID)
+    return {barn: re.sub(f"{THE_RIDER}(?: {THE_RIDER})+", THE_RIDER, await of(barn)) for barn in BARNS}
+
+
+async def _seed(db, user, **rows):
+    await db.users.insert_one(dict(user))
+    for name, some in rows.items():
+        await db[name].insert_many([dict(row) for row in some])
+
+
+async def _delete_and_compare(db, user):
+    before = await _sent(db)
+    await al.anonymize_and_deactivate_user(db, user, performed_by=user)
+    assert await _sent(db) == before
+    assert not (await db.users.find_one({"id": user["id"]})).get("deletion_cleanup_incomplete")
+
+
+# ---- a rider's own names ---------------------------------------------------------------------------------------------
+
+BOTH = {"full_name", "preferred_name"}
+RIDER_CASES = {
+    # case: (the barn's rows, what stays of "Pippa Grant" and "Pip")
+    "the barn's records have neither": ({"riders": [_rider()], "student_profiles": [_student()]}, BOTH),
+    "the rider record has the full name": (
+        {"riders": [_rider(full_name="Grant, PIPPA")], "student_profiles": [_student()]}, {"preferred_name"}),
+    "the rider record has the preferred name": (
+        {"riders": [_rider(preferred_name="Pip")], "student_profiles": [_student()]}, {"full_name"}),
+    "the student profile has the preferred name": (
+        {"riders": [_rider()], "student_profiles": [_student(display_name="Pip (age 9)")]}, {"full_name"}),
+    "the two records have a part each": (
+        {"riders": [_rider()], "student_profiles": [_student(first_name="Pippa", nickname="Pip")]}, set()),
+    "known to be an adult": (
+        {"riders": [_rider(birthdate=ADULT)], "student_profiles": [_student(birthdate=ADULT)]}, set()),
+    "an adult on the rider record only": (
+        {"riders": [_rider(birthdate=ADULT)], "student_profiles": [_student()]}, BOTH),
+    "a child on the rider record only": (
+        {"riders": [_rider(birthdate=CHILD)], "student_profiles": [_student(birthdate=ADULT)]}, BOTH),
+    "a student profile no rider record names": (
+        {"riders": [_rider(sid="s-other")], "student_profiles": [_student()]}, set()),
+    "no barn has the rider": ({"riders": [_rider()], "student_profiles": [_student(linked_user_id="u-9")]}, set()),
+    "linked by an older field": (
+        {"riders": [_rider()], "student_profiles": [_student(linked_user_id=None, rider_user_id="u-1")]}, BOTH),
+    "another young rider in the barn has the name": (
+        {"riders": [_rider(), _rider("r-2", "s-2", full_name="Pip Grant")],
+         "student_profiles": [_student(), _student("s-2", linked_user_id="u-9")]}, BOTH),
+    "one of two barns has the names": (
+        {"riders": [_rider(full_name="Pippa Grant", preferred_name="Pip"), _rider("r-2", "s-2", "b_near")],
+         "student_profiles": [_student(), _student("s-2", "b_near")]}, BOTH),
+    "both of two barns have the names": (
+        {"riders": [_rider(full_name="Pippa Grant", preferred_name="Pip"),
+                    _rider("r-2", "s-2", "b_near", full_name="Pip Pippa Grant")],
+         "student_profiles": [_student(), _student("s-2", "b_near")]}, set()),
+}
+
+
+@pytest.mark.parametrize("case", sorted(RIDER_CASES))
+def test_a_riders_names_stay_only_while_the_barns_own_records_would_not_withhold_them(case):
+    rows, stays = RIDER_CASES[case]
+
+    async def check(db):
+        user = {**LEE, "role": "rider", "full_name": "Pippa Grant"}
+        mine = _profile(RIDERS, user)
+        await _seed(db, user, **rows, **{RIDERS: [mine]})
+        await _delete_and_compare(db, user)
+        gone = dict.fromkeys(("email", "emergency_contact_name", "emergency_contact_phone", *(BOTH - stays)))
+        assert await _rows(db, RIDERS) == [{**mine, **gone}]
+    run_db(check)
+
+
+def test_the_accounts_own_link_to_a_student_profile_counts():
+    async def check(db):
+        user = {**LEE, "role": "rider", "full_name": "Pippa Grant", "student_profile_id": "s-1"}
+        await _seed(db, user, riders=[_rider()], student_profiles=[_student(linked_user_id=None)],
+                    rider_profiles=[_profile(RIDERS, user)])
+        await _delete_and_compare(db, user)
+        left, = await _rows(db, RIDERS)
+        assert (left["full_name"], left["preferred_name"]) == ("Pippa Grant", "Pip")
+    run_db(check)
+
+
+@pytest.mark.parametrize("typed, stays", [
+    ("the kid", False),       # no name in it
+    ("Charlie", True),        # a horse's name too, but the horse can leave
+    ("花子", True),
+    ("P", False),             # an initial is never withheld
+])
+def test_what_counts_as_a_name(typed, stays):
+    async def check(db):
+        user = {**LEE, "role": "rider", "full_name": "Grant"}
+        await _seed(db, user, riders=[_rider()], student_profiles=[_student()],
+                    rider_profiles=[_profile(RIDERS, user, preferred_name=typed)],
+                    horses=[{"id": "h-1", "barn_id": "b_far", "name": "Charlie"}])
+        await _delete_and_compare(db, user)
+        left, = await _rows(db, RIDERS)
+        assert left["preferred_name"] == (typed if stays else None)
+        assert left["full_name"] is None   # the barn's "P. Grant" has it
+        await db.horses.delete_many({})
+        assert ("Charlie" in (await _sent(db))["b_far"]) is (typed != "Charlie")
+    run_db(check)
+
+
+# ---- a child's name a guardian typed ---------------------------------------------------------------------------------
+
+MOTHER = {**LEE, "role": "parent"}
+GUARDIAN_CASES = {
+    # case: (the barn's rows, whether "Flip" stays)
+    "the barn's records don't have it": (
+        {"riders": [_rider()], "student_profiles": [_student()], "guardian_links": [_link()]}, True),
+    "a link that had already ended": (
+        {"riders": [_rider()], "student_profiles": [_student()], "guardian_links": [_link(status="revoked")]}, True),
+    "the rider record has it": (
+        {"riders": [_rider(full_name="Flip Grant")], "student_profiles": [_student()],
+         "guardian_links": [_link()]}, False),
+    "the record of one of two linked children has it": (
+        {"riders": [_rider(), _rider("r-2", "s-2", full_name="Flip Grant")],
+         "student_profiles": [_student(), _student("s-2")], "guardian_links": [_link(), _link("s-2")]}, False),
+    "a child of somebody else has it": (
+        {"riders": [_rider(), _rider("r-2", "s-2", full_name="Flip Moss")],
+         "student_profiles": [_student(), _student("s-2")], "guardian_links": [_link()]}, True),
+    "the child is grown up": (
+        {"riders": [_rider(birthdate=ADULT)], "student_profiles": [_student(birthdate=ADULT)],
+         "guardian_links": [_link()]}, False),
+    "a link in a barn that does not have the child": (
+        {"riders": [_rider()], "student_profiles": [_student()], "guardian_links": [_link(barn="b_near")]}, False),
+    "no link at all": ({"riders": [_rider()], "student_profiles": [_student()]}, False),
+}
+
+
+@pytest.mark.parametrize("case", sorted(GUARDIAN_CASES))
+def test_a_childs_name_stays_only_while_the_barns_own_records_would_not_withhold_it(case):
+    rows, stays = GUARDIAN_CASES[case]
+
+    async def check(db):
+        rows_ = {**rows, "student_profiles": [{**s, "linked_user_id": None} for s in rows["student_profiles"]]}
+        mine = _profile(GUARDIANS, MOTHER)
+        await _seed(db, MOTHER, **rows_, **{GUARDIANS: [mine]})
+        await _delete_and_compare(db, MOTHER)
+        left, = await _rows(db, GUARDIANS)
+        assert left["minor_display_name"] == ("Flip" if stays else None)
+        assert [left[f] for f in ("minor_birthdate", "minor_age_range", "medical_allergy_notes")] == [None] * 3
+        assert left["goals"] == mine["goals"]
+    run_db(check)
+
+
+# ---- the hourly pass, failures and races -----------------------------------------------------------------------------
+
+async def _pass(db, **kw):
+    return _told(await al.finish_removals_of_deleted_accounts(db, **kw))
+
+
+async def _kept(db):
+    """A young rider whose account was deleted, with both names still needed."""
+    user = {**LEE, "role": "rider", "full_name": "Pippa Grant"}
+    mine = _profile(RIDERS, user)
+    await _seed(db, user, riders=[_rider()], student_profiles=[_student()], rider_profiles=[mine])
+    await al.anonymize_and_deactivate_user(db, user, performed_by=user)
+    return {**mine, "email": None, "emergency_contact_name": None, "emergency_contact_phone": None}
+
+
+def test_the_hourly_pass_clears_each_name_once_it_is_no_longer_needed():
+    async def check(db):
+        kept = await _kept(db)
+        assert await _pass(db) == (0, 0, 0)           # a name that must stay is not waiting to be cleared
+        assert await _rows(db, RIDERS) == [kept]
+        await db.riders.update_one({"id": "r-1"}, {"$set": {"preferred_name": "Pip"}})
+        assert await _pass(db, apply=False) == (1, 0, 0)
+        assert await _rows(db, RIDERS) == [kept]      # a dry run changes nothing
+        before = await _sent(db)
+        assert await _pass(db) == (1, 1, 0)
+        assert await _sent(db) == before
+        assert await _rows(db, RIDERS) == [{**kept, "preferred_name": None}]
+        await db.riders.update_one({"id": "r-1"}, {"$set": {"birthdate": ADULT}})
+        await db.student_profiles.update_one({"id": "s-1"}, {"$set": {"birthdate": ADULT}})
+        assert await _pass(db) == (1, 1, 0)
+        assert await _rows(db, RIDERS) == [{**kept, "preferred_name": None, "full_name": None}]
+        assert await _pass(db) == (0, 0, 0)
+    run_db(check)
+
+
+def test_a_name_that_is_no_longer_needed_waits_for_a_legal_hold():
+    async def check(db):
+        kept = await _kept(db)
+        await db.riders.update_one({"id": "r-1"}, {"$set": {"full_name": "Pippa Grant", "preferred_name": "Pip"}})
+        hold = await retention.place_legal_hold(
+            db, reference="Notice synthetic", reason="Synthetic reason",
+            scope={"record_id": kept["id"], "collection": RIDERS}, placed_by=SUPPORT)
+        assert await _pass(db) == (1, 0, 0)
+        assert await _rows(db, RIDERS) == [kept]
+        await retention.lift_legal_hold(db, hold["id"], lifted_by=SUPPORT)
+        assert await _pass(db) == (1, 1, 0)
+        assert await _rows(db, RIDERS) == [{**kept, "full_name": None, "preferred_name": None}]
+    run_db(check)
+
+
+class _Wrapped:
+    """The real database, with ``method`` of one collection replaced by ``run(real_method, *args)``."""
+
+    def __init__(self, real, collection, method, run):
+        self._real, self._collection, self._method, self._run = real, collection, method, run
+
+    def __getitem__(self, name):
+        real = self._real[name]
+        if name != self._collection:
+            return real
+        outer = self
+
+        class _One:
+            def __getattr__(_, attr):
+                found = getattr(real, attr)
+                return found if attr != outer._method else lambda *a, **kw: outer._run(found, *a, **kw)
+        return _One()
+
+    def __getattr__(self, name):
+        return self[name]
+
+
+def test_if_the_barns_records_cannot_be_read_everything_but_the_names_still_goes():
+    """The names wait, recorded for the hourly pass, and nothing is guessed."""
+    def unreadable(_find, *args, **kwargs):
+        raise RuntimeError("synthetic database failure")
+
+    async def check(db):
+        user = {**LEE, "role": "rider", "full_name": "Pippa Grant"}
+        mine = _profile(RIDERS, user)
+        await _seed(db, user, riders=[_rider(full_name="Pip Pippa Grant")], student_profiles=[_student()],
+                    rider_profiles=[mine])
+        await al.anonymize_and_deactivate_user(
+            _Wrapped(db, "student_profiles", "find", unreadable), user, performed_by=user)
+        left = await db.users.find_one({"id": "u-1"})
+        assert left["account_status"] == "deleted" and STEP in left["deletion_cleanup_incomplete"]
+        waiting = {**mine, "email": None, "emergency_contact_name": None, "emergency_contact_phone": None}
+        assert await _rows(db, RIDERS) == [waiting]
+        assert await _pass(_Wrapped(db, "student_profiles", "find", unreadable)) == (0, 0, 1)
+        assert await _rows(db, RIDERS) == [waiting]
+        assert await _pass(db) == (1, 1, 0)
+        assert await _rows(db, RIDERS) == [{**waiting, "full_name": None, "preferred_name": None}]
+        assert STEP not in (await db.users.find_one({"id": "u-1"}))["deletion_cleanup_incomplete"]
+    run_db(check)
+
+
+def test_a_name_saved_after_the_old_one_was_judged_is_judged_itself():
+    async def check(db):
+        kept = await _kept(db)
+        await db.riders.update_one({"id": "r-1"}, {"$set": {"preferred_name": "Pip"}})
+
+        async def a_save_lands_first(update_one, query, change, *args, **kwargs):
+            if "preferred_name" in change["$set"]:
+                await update_one({"id": kept["id"]}, {"$set": {"preferred_name": "Zoe"}})
+            return await update_one(query, change, *args, **kwargs)
+        assert await _pass(_Wrapped(db, RIDERS, "update_one", a_save_lands_first)) == (1, 0, 0)
+        assert await _rows(db, RIDERS) == [{**kept, "preferred_name": "Zoe"}]
+        assert "Zoe" not in (await _sent(db))["b_far"]
+        await db.riders.update_one({"id": "r-1"}, {"$set": {"preferred_name": "Zoe"}})
+        assert await _pass(db) == (1, 1, 0)
+        assert await _rows(db, RIDERS) == [{**kept, "preferred_name": None}]
+    run_db(check)

@@ -1,6 +1,6 @@
-"""Deleting an account clears the copy of the person's name and address from the profile they filled in for their role
-(core/account_lifecycle.py; lead, 15 Dec 2026), and leaves a young rider's names withheld from the AI provider
-(core/ai_minor_names.py).
+"""Deleting an account clears the person's details from the profile they filled in for their role, a child's included
+(core/account_lifecycle.py; founder, 16 Dec 2026), and leaves a young rider's names withheld from the AI provider
+(core/ai_minor_names.py). Which names must stay for that is in test_account_deletion_profile_names.py.
 
 The profile is saved and the account deleted as the screens do it where the route is what matters; the failures and the
 hourly pass call the deletion on a fresh database each. Each profile is the one its own route starts a person with.
@@ -23,20 +23,33 @@ STEP = "role_profiles"
 LEE = {"id": "u-1", "email": "lee@example.com", "full_name": "Lee Leaver", "account_status": "active"}
 SAM = {"id": "u-2", "email": "sam@example.com", "full_name": "Sam Stays", "account_status": "active"}
 OWN = {"full_name": None, "email": None}
-# collection -> (the module whose route makes the profile, what a deletion leaves in place of the copies)
+TYPED = {"preferred_name": "Leo", "notes": "Two mares, one retired"}
+CONTACT = {"emergency_contact_name": "Kit Moss", "emergency_contact_phone": "555 0142"}
+CHILD = {"minor_display_name": "Flip", "minor_birthdate": "2016-04-01", "minor_age_range": "8_12",
+         "medical_allergy_notes": "Bee stings"}
+# collection -> (the module whose route makes the profile, what the person typed, what a deletion leaves in its place)
 PROFILES = {
-    "owner_intake_profiles": (owner_intake, OWN),
-    "barn_owner_intake_profiles": (barn_owner_intake, OWN),
-    "manager_intake_profiles": (manager_intake, OWN),
-    "trainer_intake_profiles": (trainer_intake, OWN),
-    "staff_intake_profiles": (staff_intake, OWN),
-    "guardian_minor_rider_profiles": (guardian_intake, {"guardian_full_name": None, "guardian_email": None}),
+    "owner_intake_profiles": (owner_intake, TYPED, OWN),
+    "barn_owner_intake_profiles": (barn_owner_intake, TYPED, OWN),
+    "manager_intake_profiles": (manager_intake, TYPED, OWN),
+    "trainer_intake_profiles": (trainer_intake, TYPED, OWN),
+    "staff_intake_profiles": (staff_intake, {**TYPED, "emergency_contact_preference": "Call Kit Moss on 555 0142"},
+                              {**OWN, "emergency_contact_preference": None}),
+    "rider_profiles": (rider_profile, {"preferred_name": "Pip", "goals": "Ride a full course", **CONTACT},
+                       dict.fromkeys((*OWN, "preferred_name", *CONTACT))),
+    "guardian_minor_rider_profiles": (guardian_intake, {"goals": "Ride a full course", **CONTACT, **CHILD},
+                                      dict.fromkeys(("guardian_full_name", "guardian_email", *CONTACT, *CHILD))),
 }
-OWNERS = "owner_intake_profiles"
+OWNERS, RIDERS, GUARDIANS = "owner_intake_profiles", "rider_profiles", "guardian_minor_rider_profiles"
 
 
 def _profile(name, user, **over):
-    return {**PROFILES[name][0]._default_profile(user), **over}
+    module, typed, _gone = PROFILES[name]
+    return {**module._default_profile(user), **typed, **over}
+
+
+def _gone(name):
+    return PROFILES[name][2]
 
 
 def _rows(db, name):
@@ -64,11 +77,11 @@ class _NoProfileWrites:
             return real
 
         class _Failing:
-            async def update_many(_, *args, **kwargs):
+            async def update_one(_, *args, **kwargs):
                 if not self.failed:
                     self.failed += 1
                     raise RuntimeError("synthetic database failure")
-                return await real.update_many(*args, **kwargs)
+                return await real.update_one(*args, **kwargs)
 
             def __getattr__(_, attr):
                 return getattr(real, attr)
@@ -105,8 +118,8 @@ def test_every_roles_profile_is_cleared_and_another_persons_is_not(name):
     async def check(db):
         await db.users.insert_many([dict(LEE), dict(SAM)])
         mine, theirs = _profile(name, LEE), _profile(name, SAM)
-        gone = PROFILES[name][1]
-        assert [mine[field] for field in gone] == ["Lee Leaver", "lee@example.com"]
+        gone = _gone(name)
+        assert all(mine[field] for field in gone) and {"Lee Leaver", "lee@example.com"} <= {mine[f] for f in gone}
         await db[name].insert_many([dict(mine), dict(theirs)])
         await al.anonymize_and_deactivate_user(db, LEE, performed_by=LEE)
         assert await _rows(db, name) == _sorted({**mine, **gone}, theirs)
@@ -116,48 +129,49 @@ def test_every_roles_profile_is_cleared_and_another_persons_is_not(name):
 def test_someone_who_changed_role_has_both_profiles_cleared():
     async def check(db):
         await db.users.insert_one(dict(LEE))
-        names = (OWNERS, "guardian_minor_rider_profiles")
+        names = (OWNERS, RIDERS, GUARDIANS)
         rows = {name: _profile(name, LEE) for name in names}
         for name in names:
             await db[name].insert_one(dict(rows[name]))
         await al.anonymize_and_deactivate_user(db, LEE, performed_by=LEE)
         for name in names:
-            assert await _rows(db, name) == [{**rows[name], **PROFILES[name][1]}], name
+            assert await _rows(db, name) == [{**rows[name], **_gone(name)}], name
     run_db(check)
 
 
-def test_every_role_profile_the_app_saves_is_checked_above_but_a_riders():
+def test_every_role_profile_the_app_saves_is_checked_above():
     """A new role's profile fails here until it is added to PROFILES, and then above until a deletion clears it."""
-    assert {spec["collection"] for spec in SPECS.values()} == {*PROFILES, "rider_profiles"}
+    assert {spec["collection"] for spec in SPECS.values()} == set(PROFILES)
 
 
-def test_the_page_says_what_is_cleared_and_that_a_riders_profile_stays():
+def test_every_field_a_screen_saves_about_a_person_is_cleared():
+    """A new field with a person's details fails here until it is cleared or named below as staying."""
+    stays = {"preferred_name", "preferred_contact", "guardian_preferred_contact"}
+    for spec in SPECS.values():
+        about = {field for field in spec["fields"] if any(
+            word in field for word in ("name", "contact", "birthdate", "age_range", "medical"))}
+        about -= {"facility_name", "facility_search_name", "primary_horse_name"}   # a barn's or a horse's
+        assert about - set(_gone(spec["collection"])) <= stays, spec["collection"]
+
+
+def test_the_page_says_what_is_cleared_and_what_stays():
     assert _line("removed", "Your full name and email address on the profile") == (
-        "Your full name and email address on the profile you filled in for your role, if that role is horse owner, "
-        "barn owner, manager, trainer, staff or parent.")
+        "Your full name and email address on the profile you filled in for your role, and any emergency contact on it.")
+    assert _line("removed", "If you are a rider, your preferred name") == (
+        "If you are a rider, your preferred name on that profile. If you are a parent, your child's name, birthdate, "
+        "age range and allergy notes on it. A line under Kept says when a rider's or a child's name stays.")
     assert _line("kept", "The rest of the profile you filled in") == (
-        "The rest of the profile you filled in for your role, such as a preferred name, goals, notes, an emergency "
-        "contact or a child's details. A rider's profile stays as it is, with the rider's name and email address on "
-        "it.")
-
-    async def check(db):
-        await db.users.insert_one(dict(LEE))
-        rider = {**rider_profile._default_profile(LEE), "preferred_name": "Pip", "emergency_contact_name": "Kit Moss"}
-        child = _profile("guardian_minor_rider_profiles", LEE, minor_display_name="Flip", minor_birthdate="2016-04-01",
-                         emergency_contact_name="Kit Moss", goals="Ride a full course")
-        await db.rider_profiles.insert_one(dict(rider))
-        await db.guardian_minor_rider_profiles.insert_one(dict(child))
-        await al.anonymize_and_deactivate_user(db, LEE, performed_by=LEE)
-        assert (rider["full_name"], rider["email"]) == ("Lee Leaver", "lee@example.com")
-        assert await _rows(db, "rider_profiles") == [rider]
-        assert await _rows(db, "guardian_minor_rider_profiles") \
-            == [{**child, "guardian_full_name": None, "guardian_email": None}]
-    run_db(check)
+        "The rest of the profile you filled in for your role, such as goals and notes, and your preferred name on it "
+        "if you are not a rider.")
+    assert _line("kept", "A name on a rider profile") == (
+        "A name on a rider profile, if a barn has that rider, doesn't have them down as an adult, and doesn't have "
+        "that name in its own records. This covers your own rider profile and a child's name you entered as a "
+        "guardian. It is kept only so that name stays out of what is sent to AI.")
 
 
 # ---- holds, failures and the hourly pass -----------------------------------------------------------------------------
 
-@pytest.mark.parametrize("name", [OWNERS, "guardian_minor_rider_profiles"])
+@pytest.mark.parametrize("name", [OWNERS, RIDERS, GUARDIANS])
 def test_a_hold_on_the_profile_refuses_the_deletion_until_it_is_lifted(client, isolated_app_database, name):
     db = isolated_app_database
     user, headers = _owner(client)
@@ -171,7 +185,7 @@ def test_a_hold_on_the_profile_refuses_the_deletion_until_it_is_lifted(client, i
     assert db[name].find_one({"id": mine["id"]}, {"_id": 0}) == mine
     _lift(db, hold)
     assert _delete(client, headers).status_code == 200
-    assert db[name].find_one({"id": mine["id"]}, {"_id": 0}) == {**mine, **PROFILES[name][1]}
+    assert db[name].find_one({"id": mine["id"]}, {"_id": 0}) == {**mine, **_gone(name)}
 
 
 def test_a_clear_that_fails_does_not_stop_the_deletion_and_the_hourly_pass_finishes_it():
@@ -208,9 +222,9 @@ def test_the_hourly_pass_clears_accounts_deleted_earlier_and_leaves_a_held_one_a
         await db.users.insert_many([{**person, "account_status": "active" if uid == "u-live" else "deleted"}
                                     for uid, person in people.items()])
         owners = {uid: _profile(OWNERS, person, id=uid) for uid, person in people.items()}
-        parents = {uid: _profile("guardian_minor_rider_profiles", person, id=uid) for uid, person in people.items()}
+        parents = {uid: _profile(GUARDIANS, person, id=uid) for uid, person in people.items()}
         await db[OWNERS].insert_many([dict(row) for row in owners.values()])
-        await db.guardian_minor_rider_profiles.insert_many([dict(row) for row in parents.values()])
+        await db[GUARDIANS].insert_many([dict(row) for row in parents.values()])
         hold = await retention.place_legal_hold(
             db, reference="Notice synthetic", reason="Synthetic reason",
             scope={"record_id": "u-held", "collection": OWNERS}, placed_by=SUPPORT)
@@ -221,8 +235,8 @@ def test_the_hourly_pass_clears_accounts_deleted_earlier_and_leaves_a_held_one_a
 
         async def cleared():
             owner = {row["id"] for row in await _rows(db, OWNERS) if row == {**owners[row["id"]], **OWN}}
-            parent = {row["id"] for row in await _rows(db, "guardian_minor_rider_profiles")
-                      if row == {**parents[row["id"]], "guardian_full_name": None, "guardian_email": None}}
+            parent = {row["id"] for row in await _rows(db, GUARDIANS)
+                      if row == {**parents[row["id"]], **_gone(GUARDIANS)}}
             assert owner == parent
             return owner
         assert await run(apply=False) == (4, 0, 1)
@@ -287,11 +301,12 @@ def test_a_child_name_a_guardian_typed_stays_withheld_after_the_guardian_deletes
         await _young_rider(db)
         await db.guardian_links.insert_one({"id": "gl-1", "guardian_user_id": "u-1", "student_profile_id": "s-1",
                                             "barn_id": "b_far", "status": "active"})
-        await db.guardian_minor_rider_profiles.insert_one(
-            _profile("guardian_minor_rider_profiles", LEE, minor_display_name="Flip"))
+        mine = _profile(GUARDIANS, LEE)
+        await db[GUARDIANS].insert_one(dict(mine))
         assert await _sent(db, "Flip rode the grey.") == f"{THE_RIDER} rode the grey."
         await al.anonymize_and_deactivate_user(db, LEE, performed_by=LEE)
         assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "revoked"
+        assert await _rows(db, GUARDIANS) == [{**mine, **_gone(GUARDIANS), "minor_display_name": "Flip"}]
         assert await _sent(db, "Flip rode the grey.") == f"{THE_RIDER} rode the grey."
     run_db(check)
 
