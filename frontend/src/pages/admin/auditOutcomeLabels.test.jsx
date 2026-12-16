@@ -75,7 +75,7 @@ beforeEach(() => jest.clearAllMocks());
 describe.each(LISTS)("%s", (_name, show) => {
   it.each([
     ["refused", 409], ["refused", 403], ["refused", 404], ["failed", null], ["failed", 404], ["uncertain", 502],
-    ["uncertain", 403], ["failure", 500], ["denied", 403], ["not_found", 404], ["partial", 200],
+    ["uncertain", 403], ["failure", 500], ["denied", 403], ["not_found", 404], ["pending", 202], ["partial", 200],
   ])("says %s (status %s) in the audit log page's word", async (outcome, status) => {
     const expected = onLogPage(outcome);
     const [shown] = await show(row(outcome, status));
@@ -102,7 +102,20 @@ describe.each(LISTS)("%s", (_name, show) => {
 });
 
 it.each([[403, "Denied"], [404, "Not found"]])("the feed keeps its word for an old row with only a status (%s)", async (status, text) => {
-  expect(label((await inFeed(row(undefined, status)))[0])).toHaveTextContent(text);
+  const el = label((await inFeed(row(undefined, status)))[0]);
+  expect(el).not.toBeNull();
+  expect(el).toHaveTextContent(text);
+});
+
+it.each([[403], [404]])("the feed trusts a stored success over its status (%s)", async (status) => {
+  expect(label((await inFeed(row("success", status)))[0])).toBeNull();
+});
+
+it("a denied row stands out from the other labels, as it did before", async () => {
+  const [denied, refused, failed] = (await inFeed(row("denied", 403, "a"), row("refused", 403, "b"), row("failed", null, "c"))).map(label);
+  expect(denied).toHaveClass("bg-equinesync-slate");
+  expect(refused).not.toHaveClass("bg-equinesync-slate");
+  expect(failed).not.toHaveClass("bg-equinesync-slate");
 });
 
 // The colours the label's own classes name, read from the Tailwind theme.
@@ -116,8 +129,11 @@ const colour = (el, kind, under) => {
   const part = alpha === undefined ? 1 : Number(alpha) / 100;
   return rgb(palette[name]).map((v, i) => v * part + under[i] * (1 - part));
 };
-it.each([["denied"], ["refused"], ["failed"], ["uncertain"], ["failure"], ["intent"]])("the %s label's words meet the contrast rule", async (outcome) => {
+it.each([["denied"], ["refused"], ["failed"], ["uncertain"], ["failure"], ["intent"], ["pending"], ["not_found"]])("the %s label's words can be read aloud and meet the contrast rule", async (outcome) => {
   const el = label((await inFeed(row(outcome, null)))[0]);
+  expect(el).not.toBeNull();
+  expect(el.closest("[aria-hidden]")).toBeNull();
+  expect(el.className).not.toMatch(/opacity-/);
   for (const page of [[255, 255, 255], rgb(palette.frost)]) {
     const back = colour(el, "bg", page);
     const [light, dark] = [luminance(colour(el, "text", back)), luminance(back)].sort((a, b) => b - a);
@@ -137,7 +153,7 @@ describe("the audit log page's outcome filter", () => {
     const select = await open();
     const offered = [...select.options].map((o) => [o.value, o.textContent]);
     expect(offered.map(([value]) => value)).toEqual(
-      ["", "success", "denied", "refused", "failed", "uncertain", "intent", "failure", "not_found"]);
+      ["", "success", "denied", "refused", "failed", "uncertain", "pending", "intent", "failure", "not_found"]);
     expect(offered[0][1]).toBe("Any outcome");
     offered.slice(1).forEach(([value, text]) => expect(text).toBe(onLogPage(value)));
   });

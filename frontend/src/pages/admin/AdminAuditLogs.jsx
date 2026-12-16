@@ -17,8 +17,8 @@ import { adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
 import AdminAuditLogDrawer from "./AdminAuditLogDrawer";
 
-// Values the server stores, each shown in the words its rows show.
-const OUTCOMES = ["", "success", "denied", "refused", "failed", "uncertain", "intent", "failure", "not_found"];
+// The outcomes admin actions are stored with, each shown in the words its rows show.
+const OUTCOMES = ["", "success", "denied", "refused", "failed", "uncertain", "pending", "intent", "failure", "not_found"];
 
 const formatTs = (iso) => {
   if (!iso) return "—";
