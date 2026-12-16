@@ -22,7 +22,7 @@ from test_legal_hold_blocks_deletion import SUPPORT, _lift, _place
 STEP = "role_profiles"
 LEE = {"id": "u-1", "email": "lee@example.com", "full_name": "Lee Leaver", "account_status": "active"}
 SAM = {"id": "u-2", "email": "sam@example.com", "full_name": "Sam Stays", "account_status": "active"}
-OWN = {"full_name": None, "email": None}
+OWN = {"full_name": None, "preferred_name": None, "email": None}
 TYPED = {"preferred_name": "Leo", "notes": "Two mares, one retired"}
 CONTACT = {"emergency_contact_name": "Kit Moss", "emergency_contact_phone": "555 0142"}
 CHILD = {"minor_display_name": "Flip", "minor_birthdate": "2016-04-01", "minor_age_range": "8_12",
@@ -36,7 +36,7 @@ PROFILES = {
     "staff_intake_profiles": (staff_intake, {**TYPED, "emergency_contact_preference": "Call Kit Moss on 555 0142"},
                               {**OWN, "emergency_contact_preference": None}),
     "rider_profiles": (rider_profile, {"preferred_name": "Pip", "goals": "Ride a full course", **CONTACT},
-                       dict.fromkeys((*OWN, "preferred_name", *CONTACT))),
+                       dict.fromkeys((*OWN, *CONTACT))),
     "guardian_minor_rider_profiles": (guardian_intake, {"goals": "Ride a full course", **CONTACT, **CHILD},
                                       dict.fromkeys(("guardian_full_name", "guardian_email", *CONTACT, *CHILD))),
 }
@@ -146,7 +146,7 @@ def test_every_role_profile_the_app_saves_is_checked_above():
 
 def test_every_field_a_screen_saves_about_a_person_is_cleared():
     """A new field with a person's details fails here until it is cleared or named below as staying."""
-    stays = {"preferred_name", "preferred_contact", "guardian_preferred_contact"}
+    stays = {"preferred_contact", "guardian_preferred_contact"}   # by email, phone or app
     for spec in SPECS.values():
         about = {field for field in spec["fields"] if any(
             word in field for word in ("name", "contact", "birthdate", "age_range", "medical"))}
@@ -155,14 +155,12 @@ def test_every_field_a_screen_saves_about_a_person_is_cleared():
 
 
 def test_the_page_says_what_is_cleared_and_what_stays():
-    assert _line("removed", "Your full name and email address on the profile") == (
-        "Your full name and email address on the profile you filled in for your role, and any emergency contact on it.")
-    assert _line("removed", "If you are a rider, your preferred name") == (
-        "If you are a rider, your preferred name on that profile. If you are a parent, your child's name, birthdate, "
-        "age range and allergy notes on it. A line under Kept says when a rider's or a child's name stays.")
+    assert _line("removed", "Your full name, preferred name and email address on the profile") == (
+        "Your full name, preferred name and email address on the profile you filled in for your role, and any "
+        "emergency contact on it. If you are a parent, also your child's name, birthdate, age range and allergy "
+        "notes. A line under Kept says when a rider's or a child's name stays.")
     assert _line("kept", "The rest of the profile you filled in") == (
-        "The rest of the profile you filled in for your role, such as goals and notes, and your preferred name on it "
-        "if you are not a rider.")
+        "The rest of the profile you filled in for your role, such as goals and notes.")
     assert _line("kept", "A name on a rider profile") == (
         "A name on a rider profile, if a barn has that rider, doesn't have them down as an adult, and doesn't have "
         "that name in its own records. This covers your own rider profile and a child's name you entered as a "
@@ -252,18 +250,19 @@ def test_the_hourly_pass_clears_accounts_deleted_earlier_and_leaves_a_held_one_a
     run_db(check)
 
 
-def test_the_hourly_pass_finds_a_profile_with_only_one_of_the_two_left_and_passes_over_one_with_neither():
+def test_the_hourly_pass_finds_a_profile_with_only_one_of_them_left_and_passes_over_one_with_none():
     async def check(db):
-        people = [{**LEE, "id": uid, "account_status": "deleted"} for uid in ("u-address", "u-name", "u-neither")]
+        people = [{**LEE, "id": uid, "account_status": "deleted"}
+                  for uid in ("u-address", "u-called", "u-name", "u-none")]
         await db.users.insert_many([dict(person) for person in people])
-        address, name, neither = (_profile(OWNERS, person, id=person["id"]) for person in people)
-        address["full_name"], name["email"] = None, None
+        address, called, name, none = ({**_profile(OWNERS, person, id=person["id"]), **OWN} for person in people)
+        address["email"], called["preferred_name"], name["full_name"] = "lee@example.com", "Leo", "Lee Leaver"
         for field in OWN:
-            neither.pop(field)   # a row with no such field stays without it
-        await db[OWNERS].insert_many([dict(row) for row in (address, name, neither)])
+            none.pop(field)   # a row with no such field stays without it
+        await db[OWNERS].insert_many([dict(row) for row in (address, called, name, none)])
         counts = await al.finish_removals_of_deleted_accounts(db)
-        assert _told(counts) == (2, 2, 0)
-        assert await _rows(db, OWNERS) == _sorted({**address, **OWN}, {**name, **OWN}, neither)
+        assert _told(counts) == (3, 3, 0)
+        assert await _rows(db, OWNERS) == _sorted(*({**row, **OWN} for row in (address, called, name)), none)
     run_db(check)
 
 

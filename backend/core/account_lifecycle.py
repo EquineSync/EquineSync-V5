@@ -1105,9 +1105,9 @@ async def clear_requests_of_deleted_accounts(db, deleted: List[str], *, apply: b
 # never to a placeholder, and nothing else there changes.
 _GUARDIAN_PROFILES = "guardian_minor_rider_profiles"
 _PROFILE_FIELDS = {
-    **{name: ("user_id", ("full_name", "email"), ()) for name in (
+    **{name: ("user_id", ("full_name", "preferred_name", "email"), ()) for name in (
         "owner_intake_profiles", "barn_owner_intake_profiles", "manager_intake_profiles", "trainer_intake_profiles")},
-    "staff_intake_profiles": ("user_id", ("full_name", "email", "emergency_contact_preference"), ()),
+    "staff_intake_profiles": ("user_id", ("full_name", "preferred_name", "email", "emergency_contact_preference"), ()),
     "rider_profiles": ("user_id", ("email", "emergency_contact_name", "emergency_contact_phone"),
                        ("full_name", "preferred_name")),
     _GUARDIAN_PROFILES: ("guardian_user_id", (
@@ -1242,9 +1242,9 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "One still waiting is withdrawn. On a visit request you sent for a barn you manage, only your name goes: the "
         "note and the request stay with the barn.",
         "Your name, email address and message on any request you made to join a barn. One still waiting is withdrawn.",
-        "Your full name and email address on the profile you filled in for your role, and any emergency contact on it.",
-        "If you are a rider, your preferred name on that profile. If you are a parent, your child's name, birthdate, "
-        "age range and allergy notes on it. A line under Kept says when a rider's or a child's name stays.",
+        "Your full name, preferred name and email address on the profile you filled in for your role, and any "
+        "emergency contact on it. If you are a parent, also your child's name, birthdate, age range and allergy "
+        "notes. A line under Kept says when a rider's or a child's name stays.",
         "Your rider health records, your tack list, your recurring orders and the report settings you saved.",
         "Your Gmail connection, if you connected one.",
         "If you are a provider, the record of how owners and barns brought you in.",
@@ -1263,8 +1263,7 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "owned.",
         "Your account record without the details removed above: your date of birth, location and sign-up profile "
         "stay on it.",
-        "The rest of the profile you filled in for your role, such as goals and notes, and your preferred name on it "
-        "if you are not a rider.",
+        "The rest of the profile you filled in for your role, such as goals and notes.",
         "A name on a rider profile, if a barn has that rider, doesn't have them down as an adult, and doesn't have "
         "that name in its own records. This covers your own rider profile and a child's name you entered as a "
         "guardian. It is kept only so that name stays out of what is sent to AI.",
