@@ -72,7 +72,7 @@ describe("the audit log table", () => {
   it("says nothing under the action for a row with no outcome", async () => {
     await open(logRow("al_2", undefined));
     const cell = within(screen.getByTestId("admin-audit-logs-row-al_2")).getByText(LONG).closest("td");
-    expect(cell).toHaveTextContent(new RegExp(`^${LONG.replace(/\./g, "\\.")}$`));
+    expect(cell.textContent).toBe(LONG);
   });
 
   it("scrolls sideways inside its card, so no column is out of reach", async () => {
