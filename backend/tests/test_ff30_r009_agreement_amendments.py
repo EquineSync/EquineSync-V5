@@ -846,7 +846,11 @@ def test_a_void_confirmed_by_webhook_meanwhile_is_still_answered_as_done(amend, 
             assert [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"] and audited == 1
         else:
             assert audited == 0
-        assert "amendment_void_claim" not in await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})   # let go
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert "amendment_void_claim" not in draft   # let go
+        if answer == 200:
+            # This void is done: its intent is gone, and how DocuSign had it is on the draft (the follow-up to #2068).
+            assert "amendment_void_intent" not in draft and draft.get("amendment_void_outcome") == "voided"
     amend(scenario)
 
 
@@ -2396,7 +2400,7 @@ def test_a_void_whose_local_write_failed_reaches_docusign_again_after_a_late_vie
             await (await as_("mgr")).post(VOID)
         assert failed == [True]
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
-        assert draft["local_status"] == "provider_attention" and draft[INTENT]["envelope"] == "env-x"
+        assert draft["local_status"] == "provider_attention" and (draft.get(INTENT) or {}).get("envelope") == "env-x"
         assert CLAIM not in draft                                                     # the claim was let go
         await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "viewed", "local_status": "viewed",
                                                                 "provider_attention": False}})
@@ -2405,7 +2409,7 @@ def test_a_void_whose_local_write_failed_reaches_docusign_again_after_a_late_vie
         assert asked == ["env-x", "env-x"]
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
         assert draft["local_status"] == "voided" and INTENT not in draft and CLAIM not in draft
-        assert draft["amendment_void_outcome"] == "already_voided"
+        assert draft.get("amendment_void_outcome") == "already_voided"
         assert [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"]
         assert await _voided_audit(db) == ["already_voided"]
     amend(scenario)
@@ -2429,13 +2433,13 @@ def test_a_void_whose_outcome_is_unknown_reaches_docusign_again(amend, monkeypat
         first = await (await as_("mgr")).post(VOID)
         assert first.status_code == 502 and "couldn't be reached" in first.text, first.text
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
-        assert draft[INTENT]["envelope"] == "env-x" and CLAIM not in draft
+        assert (draft.get(INTENT) or {}).get("envelope") == "env-x" and CLAIM not in draft
         await db[REQUESTS].update_one({"id": new_id}, {"$set": {"provider_attention": False}})
         again = await (await as_("mgr")).post(VOID)
         assert again.status_code == 200, again.text
         assert asked == ["env-x", "env-x"]
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
-        assert draft["local_status"] == "voided" and INTENT not in draft and draft["amendment_void_outcome"] == "voided"
+        assert draft["local_status"] == "voided" and INTENT not in draft and draft.get("amendment_void_outcome") == "voided"
         assert await _voided_audit(db) == ["voided"]
     amend(scenario)
 
@@ -2531,7 +2535,7 @@ def test_a_void_whose_claim_was_taken_over_neither_commits_nor_answers_as_its_ow
         r = await (await as_("mgr")).post(VOID)
         assert r.status_code == 409 and "already being voided" in r.text, r.text
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
-        assert draft["local_status"] == "provider_attention" and draft[CLAIM]["id"] == "the-other-void"
+        assert draft["local_status"] == "provider_attention" and (draft.get(CLAIM) or {}).get("id") == "the-other-void"
         assert await _voided_audit(db) == []
     amend(scenario)
 
@@ -2543,37 +2547,83 @@ def test_an_unsent_drafts_void_records_its_outcome_on_the_draft(amend):
         new_id = await approve(as_)
         r = await (await as_("mgr")).post(VOID)
         assert r.status_code == 200, r.text
-        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["amendment_void_outcome"] == "not_sent"
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})).get("amendment_void_outcome") == "not_sent"
     amend(scenario)
+
+
+def _webhook_on(monkeypatch, gate):
+    for key, value in {"DOCUSIGN_WEBHOOKS_ENABLED": "true", "DOCUSIGN_WEBHOOK_SECRET": "hook-secret",
+                       "DOCUSIGN_CONNECT_CONFIGURATION_ID": "cfg-1", "DOCUSIGN_ACCOUNT_ID": "acct"}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("COMMS_FEATURES", ON + (",signature_webhook_gate" if gate == "on" else ""))
+
+
+async def _sent_event(db):
+    """DocuSign's "sent" event for env-x, through the real webhook route."""
+    import json
+    from core.document_signing import docusign_hmac_signature
+    from routes.document_signatures import build_router
+    app = FastAPI()
+    app.include_router(build_router(get_current_user=lambda: {}, db=db), prefix="/api")
+    payload = {"event": "envelope-sent", "configurationId": "cfg-1", "generatedDateTime": "2027-01-02T10:00:00Z",
+               "data": {"accountId": "acct", "envelopeId": "env-x",
+                        "envelopeSummary": {"status": "sent", "statusChangedDateTime": "2027-01-02T10:00:00Z"}}}
+    body = json.dumps(payload).encode()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as hook:
+        return await hook.post("/api/document-signatures/docusign/webhook", content=body, headers={
+            "Content-Type": "application/json", "X-DocuSign-Signature-1": docusign_hmac_signature(body, "hook-secret")})
 
 
 @pytest.mark.parametrize("gate", ["off", "on"])
 def test_an_event_never_moves_an_amendment_draft_voided_here(amend, monkeypatch, gate):
     # The lead's rule for the older webhook write (CodeRabbit, review 6367495178): an event never moves an amendment
     # draft already voided here, whichever way the webhook gate is set.
-    import json
     from core import docusign_envelopes as envelopes
-    from core.document_signing import docusign_hmac_signature
-    for key, value in {"DOCUSIGN_WEBHOOKS_ENABLED": "true", "DOCUSIGN_WEBHOOK_SECRET": "hook-secret",
-                       "DOCUSIGN_CONNECT_CONFIGURATION_ID": "cfg-1", "DOCUSIGN_ACCOUNT_ID": "acct"}.items():
-        monkeypatch.setenv(key, value)
-    monkeypatch.setenv("COMMS_FEATURES", ON + (",signature_webhook_gate" if gate == "on" else ""))
+    _webhook_on(monkeypatch, gate)
 
     async def scenario(db, as_):
         new_id = await _approved_draft(as_, db, **ATTENTION)
         monkeypatch.setattr(envelopes, "void_envelope", lambda env, envelope_id, *, reason, timeout=15: "voided")
         assert (await (await as_("mgr")).post(VOID)).status_code == 200
-        from routes.document_signatures import build_router
-        app = FastAPI()
-        app.include_router(build_router(get_current_user=lambda: {}, db=db), prefix="/api")
-        payload = {"event": "envelope-sent", "configurationId": "cfg-1", "generatedDateTime": "2027-01-02T10:00:00Z",
-                   "data": {"accountId": "acct", "envelopeId": "env-x",
-                            "envelopeSummary": {"status": "sent", "statusChangedDateTime": "2027-01-02T10:00:00Z"}}}
-        body = json.dumps(payload).encode()
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as hook:
-            r = await hook.post("/api/document-signatures/docusign/webhook", content=body, headers={
-                "Content-Type": "application/json", "X-DocuSign-Signature-1": docusign_hmac_signature(body, "hook-secret")})
+        r = await _sent_event(db)
         assert r.status_code == 200, r.text
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
         assert draft["local_status"] == "voided" and draft["status"] == "voided"
+    amend(scenario)
+
+
+@pytest.mark.parametrize("gate", ["off", "on"])
+def test_an_event_read_before_a_void_committed_never_moves_the_draft(amend, monkeypatch, gate):
+    # The same rule when the webhook read the draft before the void committed here and writes after it: the write
+    # doesn't apply, and the event is refused so DocuSign sends it again, when it meets the draft voided here.
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from core import docusign_envelopes as envelopes
+    _webhook_on(monkeypatch, gate)
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+        monkeypatch.setattr(envelopes, "void_envelope", lambda env, envelope_id, *, reason, timeout=15: "voided")
+        real = AsyncIOMotorCollection.find_one
+        voids = []
+
+        def find_one(self, filter=None, *args, **kwargs):
+            read = real(self, filter, *args, **kwargs)
+            if self.name != REQUESTS or "workflow_kind" not in (filter or {}) or voids:
+                return read
+
+            async def read_then_void():
+                doc = await read
+                voids.append("started")
+                voids.append((await (await as_("mgr")).post(VOID)).status_code)   # commits after the webhook's read
+                return doc
+            return read_then_void()
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
+        r = await _sent_event(db)
+        assert voids == ["started", 200]
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "voided" and draft["status"] == "voided"
+        assert r.status_code == 409 and "retry the event" in r.text, r.text
+        again = await _sent_event(db)
+        assert again.status_code == 200 and again.json().get("outcome") == "voided_here", again.text
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
     amend(scenario)

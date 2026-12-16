@@ -1146,8 +1146,9 @@ def build_webhook_router(*, db=None) -> APIRouter:
                 doc.update(saved)
             return saved is not None
         result = await requests.update_one(scope, {"$set": fields})
-        # Only a conditional status transition needs a compare-and-set result.
-        if "local_status" in scope and not getattr(result, "matched_count", 0):
+        # Only a conditional write needs a compare-and-set result: a status transition, or an amendment draft's
+        # status written only while it isn't voided here (FF-30-R009).
+        if ("local_status" in scope or "voided_reason" in scope) and not getattr(result, "matched_count", 0):
             return False
         doc.update(fields)
         return True
@@ -1402,7 +1403,8 @@ def build_webhook_router(*, db=None) -> APIRouter:
         }
         scope = {"id": doc["id"], **match_filter}
         if doc.get("amends_request_id"):
-            # Read before a void committed here and written after it: the write doesn't apply to that draft.
+            # Read before a void committed here and written after it: the write doesn't apply to that draft, and the
+            # event is refused, so DocuSign sends it again and it meets the draft voided here (above).
             scope["voided_reason"] = {"$ne": VOIDED_HERE}
         if dated and local_status == webhook_gate.ATTENTION:
             current = webhook_gate.current_status(doc)
