@@ -366,7 +366,8 @@ def test_the_hourly_pass_leaves_open_what_the_deletion_leaves_open():
 
     async def check(db):
         await db.users.insert_many([{**LEE, "account_status": "deleted"},
-                                    {**LEE, "id": "u-staff", "role": "barn_manager", "account_status": "deleted"}])
+                                    {**LEE, "id": "u-staff", "role": "barn_manager", "barn_id": "b_far",
+                                     "account_status": "deleted"}])
         barns = _barn("barns", "u-staff")
         change = _typed("change", "u-1", duration="temporary", temporary={
             "start_date": (today - timedelta(days=5)).isoformat(), "end_date": (today + timedelta(days=5)).isoformat(),
@@ -390,8 +391,8 @@ def test_the_preview_says_what_goes_and_what_stays():
     for line in (
             "Your name and the details you wrote on requests you sent to a barn, such as one for the arena, and the "
             "same name and details on the barn's calendar. One still waiting is declined. A booking the barn made from "
-            "one stays, with its horse, dates and times. If you work at the barn, only your name goes, and one still "
-            "waiting stays open.",
+            "one stays, with its horse, dates and times. On one you sent as barn staff about a horse "
+            "that isn't yours, only your name goes, and one still waiting stays open.",
             "What you wrote in the care requests and care messages you sent about a horse, and your name on them. The "
             "request itself stays with the horse: its type, its dates, and what the barn answered or noted. One still "
             "open is closed, except a change for set dates that have started and whose end the barn hasn't reviewed.",

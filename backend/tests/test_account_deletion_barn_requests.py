@@ -26,7 +26,7 @@ WORDS = booked.ARENA["details"]
 THEN = "2026-12-01T00:00:00+00:00"
 DAY = "2027-01-04"
 LEE = {"id": "u-1", "email": "lee@example.com", "full_name": "Lee Leaver", "role": "horse_owner",
-       "account_status": "active"}
+       "barn_id": "barn", "account_status": "active"}
 
 
 def _olive():
@@ -175,9 +175,10 @@ def _request(rid="r", **over):
             "created_at": THEN, **over}
 
 
-async def _approved(db, rid="r"):
-    """Approve as the route does: the request's copy and the calendar entry in one arena transaction."""
-    row = await db[REQUESTS].find_one({"id": rid}, {"_id": 0})
+async def _approved(db, rid="r", row=None):
+    """Approve as the route does: the request's copy and the calendar entry in one arena transaction. ``row`` is the
+    request as the route read it, when that was earlier."""
+    row = row or await db[REQUESTS].find_one({"id": rid}, {"_id": 0})
     entry = f"entry-{rid}"
     block = {"_id": entry, "id": entry, "barn_id": "barn", "data": arena_reservation_data(row), "created_at": THEN,
              "updated_at": THEN}
@@ -289,6 +290,48 @@ def test_staffs_request_approved_while_it_is_being_cleared_leaves_no_name_on_the
         assert (row["status"], row["requester_name"], row["details"]) == ("approved", NAME, WORDS)
         assert "Lee Leaver" not in await _all_words(db)
         assert await db[REQUESTS].count_documents(srd.unforgotten("u-1")) == 0
+    run_db(check)
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "barn_manager"])
+def test_an_approval_that_read_the_name_before_it_was_cleared_is_refused_and_writes_nothing(role):
+    async def check(db):
+        await db.users.insert_one({**LEE, "role": role})
+        await db[REQUESTS].insert_one(_request())
+        as_read = await db[REQUESTS].find_one({}, {"_id": 0})
+        await srd.forget_person(db, "u-1")
+        with pytest.raises(HTTPException) as refused:
+            await _approved(db, row=as_read)
+        assert refused.value.status_code == 409
+        assert await db[CALENDAR].count_documents({}) == 0
+        assert "Lee Leaver" not in await _all_words(db)
+    run_db(check)
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "barn_manager"])
+def test_the_hourly_pass_clears_what_an_approval_wrote_after_the_deletion_had_passed(role):
+    """A request sent while the deletion ran, approved, and overlapped by another booking before the next pass."""
+    async def check(db):
+        person = {**LEE, "role": role}
+        await db.users.insert_one(dict(person))
+        await al.anonymize_and_deactivate_user(db, person, performed_by=person)
+        await db[REQUESTS].insert_one(_request())
+        entry = await _approved(db)
+        await arena_admission.create(db, {"id": "clinic", "barn_id": "barn", "created_at": THEN, "updated_at": THEN,
+                                          "data": {"arena_name": "Indoor", "title": "Barn clinic", "date": DAY,
+                                                   "start_time": "09:30", "end_time": "10:30", "status": "reserved",
+                                                   "conflict_override_reason": "Both agreed to share"}})
+        path = "data.conflict_details.overlaps"
+        named = {path: {"$elemMatch": {"id": entry, "title": "Arena rental · Lee Leaver"}}}
+        assert await db[CALENDAR].count_documents(named) == 1
+        counts = await al.finish_removals_of_deleted_accounts(db)
+        assert (counts["requests_open"], counts["requests_cleared"], counts["failed"]) == (1, 1, 0)
+        assert "Lee Leaver" not in await _all_words(db)
+        clinic = await db[CALENDAR].find_one({"id": "clinic"})
+        assert [(o["id"], o["title"]) for o in clinic["data"]["conflict_details"]["overlaps"]] == [
+            (entry, f"Arena rental · {NAME}")]
+        assert await db[CALENDAR].count_documents({}) == 2
+        assert (await al.finish_removals_of_deleted_accounts(db))["requests_open"] == 0
     run_db(check)
 
 

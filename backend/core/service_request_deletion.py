@@ -3,7 +3,7 @@
 * A request to the barn (routes/operations.py); the person is ``requested_by``. Their name and details go, and a
   waiting one is declined by the system. An approval copies the name and details onto the barn's calendar, and a later
   booking that overlaps it copies its title, so those copies go too. The booking, its horse, type and times stay. One
-  raised by barn staff is the barn's: only the name goes, and a waiting one stays open.
+  raised by barn staff about a horse that isn't theirs is the barn's: only the name goes, and a waiting one stays open.
 * An owner's care message about a horse (routes/horse_ledger.py); the person is ``owner_user_id``. Their words go and
   an open one is resolved. The request, its dates and the barn's reply stay with the horse.
 
@@ -17,6 +17,8 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
+from core.service_request_fence import OWNER, REQUESTED_AS, STAFF
+
 COLLECTION = "service_requests"
 CALENDAR = "arena_schedule_blocks"   # core.arena_admission.BLOCKS
 CARE = "owner_care_ledger"
@@ -26,6 +28,7 @@ CLEARED_AT = "sender_deleted_at"
 DELETED_NAME = "Deleted User"
 SYSTEM_ACTOR = {"id": None, "full_name": "EquineSync", "role": "system"}   # as core/account_lifecycle.py
 CARE_OPEN = ("new", "in_progress")
+GUARDIAN_LEFT = "guardian_account_deleted"   # why core/account_lifecycle.py ended a guardian link
 # The owner portal writes what was asked for as the first line of the message, and for most kinds nowhere else
 # (core/service_editor_commands.register_owner): that line is the request's type, not the owner's words.
 TYPE_LINES = frozenset("Service type: " + kind for kind in (
@@ -57,6 +60,67 @@ def kept_message(message: Any) -> str:
     """What stays of a care message: its "Service type" line, when that is exactly one the owner portal writes."""
     first = message.split("\n", 1)[0] if isinstance(message, str) else ""
     return first if first in TYPE_LINES else ""
+
+
+async def _staff_in(db, person: Dict[str, Any], barn_id: str, moment: datetime) -> bool:
+    """Whether the person was on this barn's staff at ``moment``. Someone in more than one barn has a role in each
+    (core/active_barn.py). The deletion ends those memberships too, and only one that ended before it has
+    ``ended_at``."""
+    from core import barn_scope
+    from core.account_memberships import MEMBERSHIP_COLLECTION, MEMBERSHIP_STATUS_ENDED
+    from core.leasee_grants import parse_iso
+    from core.tenancy import PRIMARY_BARN_ID
+    if (person.get("barn_id") or PRIMARY_BARN_ID) == barn_id:
+        return barn_scope.is_barn_staff(person)
+    for row in await db[MEMBERSHIP_COLLECTION].find({"user_id": person["id"], "barn_id": barn_id}, {"_id": 0}).to_list(
+            None):
+        if not barn_scope.is_barn_staff(row):
+            continue
+        ended = parse_iso(row.get("ended_at") or row.get("updated_at"))
+        if row.get("membership_status") != MEMBERSHIP_STATUS_ENDED or (ended and ended >= moment):
+            return True
+    return False
+
+
+async def _theirs(db, person: Dict[str, Any], horse: Dict[str, Any], moment: datetime) -> bool:
+    """Whether the horse was the person's own at ``moment``, by the test routes/operations.create_sr makes when a
+    request is sent. A lease or guardian link that the deletion ended counts, so neither the order of its steps nor a
+    later pass changes the answer."""
+    from core import care_item_instructions as cii, leasee_grants as grants, minor_safety
+    uid = person["id"]
+    riders = [horse.get("rider_user_id"), *(horse.get("rider_user_ids") or [])]
+    if grants.is_owner_of(person, horse) or uid in riders:
+        return True
+    if await grants.asks_from_an_owner_record(db, person, horse, refuse_a_minor=False) or await grants.lease_stood(
+            db, uid, horse["id"], moment):
+        return True
+    barn_id = horse.get("barn_id") or ""
+    wards, _records, _people = await cii._minor_owners(db, horse, barn_id)
+    for ward in await cii._wards_who_count(db, wards, barn_id):
+        sid = ward["student_profile_id"]
+        student = await db[minor_safety.STUDENT_PROFILE_COLLECTION].find_one({"id": sid}, {"_id": 0})
+        links = await db[minor_safety.GUARDIAN_LINK_COLLECTION].find(
+            {"student_profile_id": sid, "guardian_user_id": uid}, {"_id": 0}).to_list(None)
+        links = [{**link, "status": minor_safety.GUARDIAN_LINK_ACTIVE}
+                 if link.get("revoked_reason") == GUARDIAN_LEFT else link for link in links]
+        if student and not any(cii._link_blocks(link) for link in links) and any(
+                minor_safety.guardian_link_stands(link, student=student, as_of=moment) for link in links):
+            return True
+    return False
+
+
+async def _raised_as(db, person: Dict[str, Any], row: Dict[str, Any]) -> str:
+    """Whether a request to the barn was the person's own or the barn's. One sent before that was saved with it is
+    the barn's only if they were on its staff when the account was deleted and the horse wasn't theirs."""
+    if row.get(REQUESTED_AS) in (OWNER, STAFF):
+        return row[REQUESTED_AS]
+    from core.leasee_grants import parse_iso
+    from core.tenancy import PRIMARY_BARN_ID
+    moment = parse_iso(person.get("deleted_at")) or datetime.now(timezone.utc)
+    if not await _staff_in(db, person, row.get("barn_id") or PRIMARY_BARN_ID, moment):
+        return OWNER
+    horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0}) if row.get("horse_id") else None
+    return OWNER if horse and await _theirs(db, person, horse, moment) else STAFF
 
 
 def _title(name: Optional[str]) -> str:
@@ -161,9 +225,8 @@ async def _forget_care_message(db, row: Dict[str, Any]) -> None:
 
 async def forget_person(db, uid: str) -> None:
     """Clear a person whose account is being deleted from their requests to a barn and their care messages."""
-    from core import barn_scope
-    person = await db.users.find_one({"id": uid}, {"_id": 0, "role": 1})
+    person = await db.users.find_one({"id": uid}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1, "deleted_at": 1})
     for row in await db[COLLECTION].find(_to_the_barn(uid)).to_list(None):
-        await _forget_barn_request(db, row, staff=barn_scope.is_barn_staff(person))
+        await _forget_barn_request(db, row, staff=await _raised_as(db, person or {"id": uid}, row) == STAFF)
     for row in await db[COLLECTION].find(_care(uid)).to_list(None):
         await _forget_care_message(db, row)
