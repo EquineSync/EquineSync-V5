@@ -176,7 +176,7 @@ function ScopedTimeline({horseId,limit,ownerView}) {
   const crossed = Boolean(from && to && from > to);
   // Always on view and never remounted, so a date can be typed digit by digit, and one that found nothing changed.
   const dateFilter = (
-    <div className="flex flex-wrap items-end gap-3 mb-4 text-[12px]" data-testid="timeline-date-filter">
+    <div className="flex flex-wrap items-end gap-3 mb-4 text-sm" data-testid="timeline-date-filter">
       <label className="flex flex-col">
         <span>From</span>
         <input type="date" value={from} max={to || undefined} onChange={(e)=>setFrom(e.target.value)} className="border rounded px-2 py-1" data-testid="timeline-from" />
@@ -193,15 +193,15 @@ function ScopedTimeline({horseId,limit,ownerView}) {
   if(failed)body = <div className="py-6 space-y-3"><p role="alert">Recent care activity is unavailable in this account or facility.</p><button type="button" className="btn-secondary" onClick={refresh}>Refresh recent care</button>
     {showNotes && <button type="button" className="btn-secondary ml-2" onClick={()=>setShowNotes(false)} data-testid="timeline-hide-notes-after-failure">Hide notes</button>}</div>;
   else if (items === null) body = (
-    <div className="py-10 text-center text-equine-inkMuted text-[13px]">
+    <div className="py-10 text-center text-equine-inkMuted text-sm">
       Gathering recent care…
     </div>
   );
   else if (!items.length) body = (
     <div className="py-10 text-center">
       <Sparkles className="w-6 h-6 text-equine-lavender mx-auto mb-2" />
-      <div className="text-[13.5px] text-equine-ink">{crossed ? "The From date is after the To date." : filtered ? "Nothing recorded between these dates." : "No recent care activity returned."}</div>
-      <div className="text-[12px] text-equine-inkMuted mt-1">
+      <div className="text-[15px] text-equine-ink">{crossed ? "The From date is after the To date." : filtered ? "Nothing recorded between these dates." : "No recent care activity returned."}</div>
+      <div className="text-sm text-equine-inkMuted mt-1">
         {filtered ? "Change or clear the dates to see more." : "Recorded care milestones will appear here when available."}
       </div>
     </div>
@@ -216,7 +216,7 @@ function TimelineDays({items,offered,showNotes,toggleNotes,more,zone}) {
 
   return (
     <div data-testid="curated-timeline" className="space-y-7">
-      {more && <p className="text-[12px] text-equine-inkMuted" data-testid="timeline-more">Showing the latest {items.length} in these dates. Narrow the dates to see earlier ones.</p>}
+      {more && <p className="text-sm text-equine-inkMuted" data-testid="timeline-more">Showing the latest {items.length} in these dates. Narrow the dates to see earlier ones.</p>}
       {(offered || showNotes) && <div className="flex justify-end">
         <button type="button" className="btn-secondary" aria-pressed={showNotes} onClick={toggleNotes}
                 data-testid="timeline-show-notes">{showNotes ? "Hide notes" : "Show notes"}</button>
@@ -225,7 +225,7 @@ function TimelineDays({items,offered,showNotes,toggleNotes,more,zone}) {
         <section key={day || "time-not-recorded"} data-testid={day ? undefined : "timeline-time-not-recorded"}>
           <div className="flex items-center gap-3 mb-3">
             <Calendar className="w-3.5 h-3.5 text-equine-inkMuted" />
-            <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkMuted font-semibold">
+            <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted font-semibold">
               {day ? dayHeading(day) : "Time not recorded"}
             </div>
             <div className="flex-1 h-px bg-equine-hairline" />
@@ -243,13 +243,13 @@ function TimelineDays({items,offered,showNotes,toggleNotes,more,zone}) {
                         <Icon strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="text-[13.5px] text-equine-ink font-medium">{phrase(ev)}</div>
-                        <div className="text-[11.5px] text-equine-inkMuted mt-0.5 flex items-center gap-2 flex-wrap">
+                        <div className="text-[15px] text-equine-ink font-medium">{phrase(ev)}</div>
+                        <div className="text-sm text-equine-inkMuted mt-0.5 flex items-center gap-2 flex-wrap">
                           {happened(ev) && !ev.asserted_date && <span>{barnTime(ev.happened_at || ev.occurred_at, zone)}</span>}
                           {detailsFor(ev).map((line, i) => (
                             <React.Fragment key={i}>
                               <span className="text-equine-inkMuted">·</span>
-                              <span className="truncate max-w-[260px]">{line}</span>
+                              <span className="break-words max-w-[260px]">{line}</span>
                             </React.Fragment>
                           ))}
                         </div>

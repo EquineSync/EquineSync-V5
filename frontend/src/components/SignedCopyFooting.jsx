@@ -199,12 +199,12 @@ export default function SignedCopyFooting({ doc }) {
 
   return (
     <div className="mt-2" data-testid={`signed-copy-footing-${doc.id}`}>
-      <button type="button" className="text-[12.5px] underline text-equine-ink min-h-11" onClick={toggle}
+      <button type="button" className="text-sm underline text-equine-ink min-h-11" onClick={toggle}
         aria-expanded={open} aria-controls={panelId}>
         {TITLE}
       </button>
       {open && (
-        <div id={panelId} className="mt-1 space-y-3 text-[12.5px] text-equine-ink">
+        <div id={panelId} className="mt-1 space-y-3 text-sm text-equine-ink">
           {busy && <div role="status" className="text-equine-inkMuted">Reading…</div>}
           {failure && <div role="alert" className="text-equine-clay">{failure === "refused" ? NOT_AVAILABLE : CANNOT_READ}</div>}
           {answer && answer.applies === false && <div>{DOES_NOT_APPLY[answer.why] || DOES_NOT_APPLY.not_kept}</div>}

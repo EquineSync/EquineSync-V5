@@ -2,7 +2,7 @@ import React from "react";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 export default function CareEditorStatus({ editor }) {
   if (!editor || editor.recovery?.status === "inactive") return null;
-  return <div className="my-2 space-y-1 text-[12px]" data-testid="care-editor-recovery">
+  return <div className="my-2 space-y-1 text-sm" data-testid="care-editor-recovery">
     <RecoveryStatus recovery={editor.recovery} />
     {(editor.error || editor.sourceError) && <div role="alert">{editor.error || editor.sourceError}</div>}
     {editor.pending && <button type="button" className="btn-secondary" disabled={editor.busy || editor.locked} onClick={editor.check}>Check saved action</button>}

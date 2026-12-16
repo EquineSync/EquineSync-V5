@@ -66,7 +66,7 @@ function SplitTable({ split, withdrawals = [], unknown = [], parties, contributi
         const originalCount = row.entries?.length;
         const stillEntered = entered.has(row.rider_id) && originalCount
           ? row.entries.filter(entry => entered.get(row.rider_id).has(entry.id)).length : null;
-        return <tr key={row.rider_id}><th scope="row">{cleanName(row.rider_name) ? row.rider_name : "Rider"} <small>({row.rider_id})</small></th>
+        return <tr key={row.rider_id}><th scope="row">{cleanName(row.rider_name) ? row.rider_name : "Rider"} <span className="text-sm">({row.rider_id})</span></th>
           <td>{inputLabel(split.method, split.inputs[row.rider_id])}</td>
           <td>{eventMoney(row.cents)}
             {unknown.includes(row.rider_id) && <p>Participation history unavailable</p>}

@@ -57,7 +57,7 @@ export default function AiOriginalSource({ jobId, source, sourceType, contextKey
   };
 
   if (!eligible || !authorized) return null;
-  return <section aria-label="Original source" className="mb-4 rounded-lg border border-equine-cloud p-3 text-[13px]">
+  return <section aria-label="Original source" className="mb-4 rounded-lg border border-equine-cloud p-3 text-sm">
     <div className="flex items-center gap-3 flex-wrap">
       <button type="button" className="underline" disabled={!available || currentView?.loading} onClick={open}>View original source</button>
       {(currentView?.loading || typeof currentView?.text === "string") && <button type="button" className="underline" onClick={close}>Close original source</button>}

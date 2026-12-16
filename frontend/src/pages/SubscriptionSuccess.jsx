@@ -116,7 +116,7 @@ export default function SubscriptionSuccess() {
                 <>You&apos;re subscribed</>
               )}
             </div>
-            <p className="text-[13.5px] text-equine-inkMuted leading-relaxed">
+            <p className="text-[15px] text-equine-inkMuted leading-relaxed">
               {sub
                 ? "Your plan is active. Manage payment methods, cycle, and cancellation any time from the Subscription page."
                 : "We\u2019re still confirming the final details with Stripe \u2014 this usually takes a few seconds. You can keep using the app meanwhile."}
@@ -135,26 +135,26 @@ export default function SubscriptionSuccess() {
           <Link
             to="/billing/subscription"
             data-testid="success-go-billing"
-            className="inline-flex items-center gap-1.5 text-[12.5px] tracking-wide font-medium px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift transition-colors"
+            className="inline-flex items-center gap-1.5 text-sm tracking-wide font-medium px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift transition-colors"
           >
             Manage subscription <ArrowRight className="w-3.5 h-3.5" />
           </Link>
           <Link
             to="/dashboard"
             data-testid="success-go-dashboard"
-            className="inline-flex items-center gap-1.5 text-[12.5px] tracking-wide px-4 py-2 rounded-full border border-equine-graphite/40 text-equine-ink hover:border-equine-lavenderDeep/40 hover:text-equine-inkMuted transition-colors"
+            className="inline-flex items-center gap-1.5 text-sm tracking-wide px-4 py-2 rounded-full border border-equine-graphite/40 text-equine-ink hover:border-equine-lavenderDeep/40 hover:text-equine-inkMuted transition-colors"
           >
             Back to dashboard
           </Link>
         </div>
 
         {!sub && polls < 5 && (
-          <div className="mt-5 flex items-center gap-2 text-[11.5px] text-equine-inkMuted" data-testid="success-polling">
+          <div className="mt-5 flex items-center gap-2 text-sm text-equine-inkMuted" data-testid="success-polling">
             <RefreshCw className="w-3 h-3 animate-spin" /> Waiting for Stripe webhook confirmation…
           </div>
         )}
         {sessionId && (
-          <div className="mt-3 text-[10.5px] text-equine-inkMuted font-mono" data-testid="success-session-ref">
+          <div className="mt-3 text-sm text-equine-inkMuted font-mono" data-testid="success-session-ref">
             Session ref: {sessionId.slice(0, 18)}…
           </div>
         )}

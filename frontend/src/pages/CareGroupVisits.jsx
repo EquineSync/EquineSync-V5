@@ -18,8 +18,8 @@ const STATUS = { draft: "Taking sign-ups", sent: "Sent to the provider", cancell
 const REQUEST_STATUS = { open: "Waiting for the provider", accepted: "Planned by the provider",
   declined: "Declined by the provider", withdrawn: "Withdrawn", expired: "Past its reply date" };
 
-const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
-const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-[13px] text-equine-inkMuted";
+const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
+const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-sm text-equine-inkMuted";
 const card = "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
 
 const errorText = (e, fallback) => {
@@ -97,7 +97,7 @@ function useLoad(url) {
 function TimingFields({ form, set, prefix }) {
   return (
     <>
-      <label className="grid gap-1 text-[12px] text-equine-inkMuted">When
+      <label className="grid gap-1 text-sm text-equine-inkMuted">When
         <select className={input} value={form.mode} onChange={set("mode")} data-testid={`${prefix}-mode`}>
           <option value="day">A day</option><option value="window">A window</option><option value="exact">An exact time</option>
         </select>
@@ -146,7 +146,7 @@ function CreateForm({ onMade }) {
   return (
     <form onSubmit={submit} className={`${card} grid gap-3`} data-testid="group-visit-create">
       <h2 className="font-serif text-xl text-equine-silver">New group visit</h2>
-      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Provider
+      <label className="grid gap-1 text-sm text-equine-inkMuted">Provider
         <select className={input} value={form.provider_user_id} onChange={set("provider_user_id")} required
           data-testid="group-visit-provider">
           <option value="">Choose a provider</option>
@@ -154,28 +154,28 @@ function CreateForm({ onMade }) {
         </select>
       </label>
       {providersFailed ? (
-        <p role="alert" className="text-[12px] text-equine-inkMuted">Could not load the barn's providers. Reload to try again.</p>
+        <p role="alert" className="text-sm text-equine-inkMuted">Could not load the barn's providers. Reload to try again.</p>
       ) : !providers.length ? (
-        <p className="text-[12px] text-equine-inkMuted">Only providers in the barn's directory who have an account can be chosen.</p>
+        <p className="text-sm text-equine-inkMuted">Only providers in the barn's directory who have an account can be chosen.</p>
       ) : null}
-      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Kind of visit
+      <label className="grid gap-1 text-sm text-equine-inkMuted">Kind of visit
         <select className={input} value={form.category} onChange={set("category")} data-testid="group-visit-category">
           {Object.entries(CATEGORIES).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
         </select>
       </label>
-      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Service
+      <label className="grid gap-1 text-sm text-equine-inkMuted">Service
         <input className={input} value={form.service} onChange={set("service")} required maxLength={200}
           data-testid="group-visit-service" />
       </label>
       <TimingFields form={form} set={set} prefix="group-visit" />
-      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Where at the barn (optional)
+      <label className="grid gap-1 text-sm text-equine-inkMuted">Where at the barn (optional)
         <input className={input} value={form.location} onChange={set("location")} maxLength={200} />
       </label>
-      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Sign-up closes (optional)
+      <label className="grid gap-1 text-sm text-equine-inkMuted">Sign-up closes (optional)
         <input type="datetime-local" className={input} value={form.signup_deadline} onChange={set("signup_deadline")}
           data-testid="group-visit-deadline" />
       </label>
-      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Note for the provider (optional)
+      <label className="grid gap-1 text-sm text-equine-inkMuted">Note for the provider (optional)
         <textarea className={input} value={form.note} onChange={set("note")} maxLength={2000} rows={2} />
       </label>
       {error ? <p role="alert" className="text-equine-inkMuted">{error}</p> : null}
@@ -196,7 +196,7 @@ export function GroupVisitsList() {
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="group-visits-page">
       <Header eyebrow={management ? "Care" : "My horses"} title="Group provider visits" />
-      <p className="text-equine-inkMuted text-[13px]">
+      <p className="text-equine-inkMuted text-sm">
         {management
           ? "Gather horses for one provider visit, open sign-up for their owners, and send the checked horses to the provider as one request."
           : "Visits the barn is gathering horses for. Sign your horse up while sign-up is open; the barn sends the visit to the provider."}
@@ -216,7 +216,7 @@ export function GroupVisitsList() {
             <button type="button" onClick={() => open(g.id)} className={`${card} w-full text-left hover:bg-equine-silver/5`}
               data-testid={`group-visit-row-${g.id}`}>
               <div className="text-equine-silver font-serif text-lg">{g.service}</div>
-              <div className="text-[12px] text-equine-inkMuted mt-1">
+              <div className="text-sm text-equine-inkMuted mt-1">
                 {CATEGORIES[g.category] || g.category} · {timingText(g.timing)} · {STATUS[g.status] || g.status}
                 {management ? ` · ${(g.roster || []).filter((r) => r.checked).length} horses checked` : ""}
               </div>
@@ -240,18 +240,18 @@ function PrepPanel({ gid }) {
   if (!state.prep_available) return <p className="text-equine-inkMuted" data-testid="group-visit-prep-off">Visit preparation lists are not switched on here.</p>;
   return (
     <div className="grid gap-3" data-testid="group-visit-prep">
-      <p className="text-[12px] text-equine-inkMuted">The provider's preparation lists for {fmtDate(state.day)}. Read only: the provider and the people they assigned record on them.</p>
+      <p className="text-sm text-equine-inkMuted">The provider's preparation lists for {fmtDate(state.day)}. Read only: the provider and the people they assigned record on them.</p>
       {state.horses.map((h) => (
         <div key={h.horse_id} className={card} data-testid={`group-visit-prep-${h.horse_id}`}>
           <div className="font-serif text-equine-silver">{h.horse_name || h.horse_id}</div>
           {h.missing.map((m, i) => (
-            <p key={i} className="text-[12px] text-equine-inkMuted" data-testid="group-visit-prep-missing">
+            <p key={i} className="text-sm text-equine-inkMuted" data-testid="group-visit-prep-missing">
               {m.kind === "no_list" ? "No preparation list from the provider for this day."
                 : m.kind === "task_unassigned" ? `Nobody is assigned: ${m.label}` : `Not recorded yet: ${m.label}`}
             </p>
           ))}
           {h.lists.map((l) => (
-            <ul key={l.id} className="mt-2 text-[12px] text-equine-inkMuted grid gap-1">
+            <ul key={l.id} className="mt-2 text-sm text-equine-inkMuted grid gap-1">
               {l.tasks.map((t) => <li key={t.key}>{t.label}: {t.outcome ? t.outcome.replace("_", " ") : "open"}</li>)}
               {l.readiness.map((r) => <li key={r.key}>{r.label}: {r.answer || "not answered"}</li>)}
               {l.reminders.map((r) => <li key={r.key}>{r.label}</li>)}
@@ -280,7 +280,7 @@ function RosterRow({ row, horseName, closed, busy, onSet, onRemove }) {
           {horseName}
         </label>
         {row.late ? (
-          <span className="text-[11px] text-equine-inkMuted" data-testid={`group-visit-late-${row.horse_id}`}>
+          <span className="text-sm text-equine-inkMuted" data-testid={`group-visit-late-${row.horse_id}`}>
             {row.review ? `Late sign-up, ${row.review}` : "Late sign-up: include or decline it before sending"}
           </span>
         ) : null}
@@ -289,11 +289,11 @@ function RosterRow({ row, horseName, closed, busy, onSet, onRemove }) {
             data-testid={`group-visit-decline-${row.horse_id}`}>Decline</button>
         ) : null}
         {row.provider_access === false ? (
-          <span className="text-[11px] text-equine-inkMuted" data-testid={`group-visit-noaccess-${row.horse_id}`}>
+          <span className="text-sm text-equine-inkMuted" data-testid={`group-visit-noaccess-${row.horse_id}`}>
             The provider has no access to this horse, so it is not sent.
           </span>
         ) : null}
-        {row.on_request ? <span className="text-[11px] text-equine-inkMuted">On the request as sent</span> : null}
+        {row.on_request ? <span className="text-sm text-equine-inkMuted">On the request as sent</span> : null}
       </div>
       <div className="flex flex-wrap gap-2 items-center">
         <input className={`${input} sm:max-w-sm`} value={need} disabled={closed}
@@ -409,9 +409,9 @@ function GroupVisitPage({ gid }) {
   };
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="group-visit-page">
-      <Link to={HOME} className="text-equine-deepIce text-[13px]">All group visits</Link>
+      <Link to={HOME} className="text-equine-deepIce text-sm">All group visits</Link>
       <Header eyebrow={`${CATEGORIES[g.category] || g.category} visit`} title={g.service} />
-      <div className={`${card} grid gap-1 text-[13px] text-equine-inkMuted`}>
+      <div className={`${card} grid gap-1 text-sm text-equine-inkMuted`}>
         <div>When: {timingText(g.visit?.timing || g.timing)}</div>
         {g.location ? <div>Where: {g.location}</div> : null}
         <div>Sign-up: {g.signup_deadline ? `closes ${fmtDateTime(g.signup_deadline)}` : "no deadline"}{g.signup_opened_at ? " (owners told)" : ""}</div>
@@ -473,7 +473,7 @@ function GroupVisitPage({ gid }) {
               Open sign-up
             </button>
           ) : null}
-          <label className="grid gap-1 text-[12px] text-equine-inkMuted sm:max-w-xs">Provider replies by
+          <label className="grid gap-1 text-sm text-equine-inkMuted sm:max-w-xs">Provider replies by
             <input type="datetime-local" className={input} value={respondBy} onChange={(e) => setRespondBy(e.target.value)}
               data-testid="group-visit-respond-by" />
           </label>
@@ -561,9 +561,9 @@ function OwnerGroupVisitPage({ gid }) {
   const signable = g.sign_up_horses || [];
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="owner-group-visit-page">
-      <Link to={OWNER_HOME} className="text-equine-deepIce text-[13px]">All group visits</Link>
+      <Link to={OWNER_HOME} className="text-equine-deepIce text-sm">All group visits</Link>
       <Header eyebrow={`${CATEGORIES[g.category] || g.category} visit`} title={g.service} />
-      <div className={`${card} grid gap-1 text-[13px] text-equine-inkMuted`}>
+      <div className={`${card} grid gap-1 text-sm text-equine-inkMuted`}>
         <div>When: {timingText(g.visit?.timing || g.timing)}</div>
         {g.location ? <div>Where: {g.location}</div> : null}
         <div>{STATUS[g.status] || g.status}{g.visit ? " · Planned by the provider" : ""}</div>
@@ -576,7 +576,7 @@ function OwnerGroupVisitPage({ gid }) {
         {!(g.roster || []).length ? <p className="text-equine-inkMuted">None of your horses are on it yet.</p> : null}
         <ul className="grid gap-2">
           {(g.roster || []).map((r) => (
-            <li key={r.horse_id} className={`${card} text-[13px] text-equine-inkMuted`} data-testid={`owner-group-visit-horse-${r.horse_id}`}>
+            <li key={r.horse_id} className={`${card} text-sm text-equine-inkMuted`} data-testid={`owner-group-visit-horse-${r.horse_id}`}>
               <div className="font-serif text-equine-silver">{r.horse_name || r.horse_id}</div>
               <div data-testid={`owner-group-visit-line-${r.horse_id}`}>{ownerLine(g, r)}</div>
               {r.need ? <div>Needs: {r.need}</div> : null}

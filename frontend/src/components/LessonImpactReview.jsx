@@ -9,7 +9,7 @@ import { api } from "../lib/api";
 import { HORSE_ROLE, lessonTime, refusal } from "../lib/lessonReview";
 import { Card } from "./Primitives";
 
-const field = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-[13.5px] min-h-[40px]";
+const field = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-[15px] min-h-[40px]";
 
 export default function LessonImpactReview({ horses = [], isTrainer = false }) {
   const [horseId, setHorseId] = useState("");
@@ -43,26 +43,26 @@ export default function LessonImpactReview({ horses = [], isTrainer = false }) {
   return (
     <Card className="mb-6" data-testid="lesson-impact-review">
       <h2 className="font-display text-2xl mb-1">A horse's lessons</h2>
-      <p className="text-[12.5px] text-equine-inkMuted mb-3">When a horse can't work, see the lessons and training recorded with it, for one day or up to 32 days.</p>
+      <p className="text-sm text-equine-inkMuted mb-3">When a horse can't work, see the lessons and training recorded with it, for one day or up to 32 days.</p>
       <div className="flex flex-wrap items-end gap-2">
-        <label className="flex flex-col gap-1 text-[12.5px] text-equine-inkMuted">Horse
+        <label className="flex flex-col gap-1 text-sm text-equine-inkMuted">Horse
           <select className={field} value={horseId} onChange={(e) => setHorseId(e.target.value)} data-testid="lesson-impact-horse">
             <option value="">Choose a horse</option>
             {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
           </select>
         </label>
-        <label className="flex flex-col gap-1 text-[12.5px] text-equine-inkMuted">From
+        <label className="flex flex-col gap-1 text-sm text-equine-inkMuted">From
           <input type="date" className={field} value={start} onChange={(e) => setStart(e.target.value)} data-testid="lesson-impact-start" />
         </label>
-        <label className="flex flex-col gap-1 text-[12.5px] text-equine-inkMuted">To (optional)
+        <label className="flex flex-col gap-1 text-sm text-equine-inkMuted">To (optional)
           <input type="date" className={field} value={end} onChange={(e) => setEnd(e.target.value)} data-testid="lesson-impact-end" />
         </label>
-        <button type="button" onClick={show} disabled={!horseId || !start || loading} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40"
+        <button type="button" onClick={show} disabled={!horseId || !start || loading} className="btn-primary text-sm !py-2 !px-3 disabled:opacity-40"
                 data-testid="lesson-impact-show">Show</button>
       </div>
-      {error && <p className="mt-2 text-[12.5px] text-equine-clay" role="alert" data-testid="lesson-impact-error">{error}</p>}
+      {error && <p className="mt-2 text-sm text-equine-clay" role="alert" data-testid="lesson-impact-error">{error}</p>}
       {result && (
-        <div className="mt-3 text-[13px]" data-testid="lesson-impact-result">
+        <div className="mt-3 text-sm" data-testid="lesson-impact-result">
           {lessons.length === 0 && training.length === 0 ? (
             <p className="text-equine-ink">{isTrainer ? "None of your open lessons or training, or those you cover, are recorded with"
               : "No open lessons or training are recorded with"} {result.horse?.name || "this horse"} {when}.</p>
@@ -84,7 +84,7 @@ export default function LessonImpactReview({ horses = [], isTrainer = false }) {
               </ul>
             </>
           )}
-          <div className="mt-2 text-[12.5px] text-equine-inkMuted">
+          <div className="mt-2 text-sm text-equine-inkMuted">
             {/* What GET /horses/{id}/lesson-impact leaves out (review finding, 16 Nov); its own limits follow. */}
             <p>This changes no booking. Completed and cancelled sessions aren't listed.
               {isTrainer ? " Only your own lessons and training, and those you cover, are listed." : ""}</p>

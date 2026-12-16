@@ -53,7 +53,7 @@ export default function ReviewDelegatesCard({ className = "" }) {
   return (
     <section className={`equine-card p-6 ${className}`} data-testid="review-delegates">
       <h2 className="text-base text-equine-ink">Who reviews horse documents</h2>
-      <p className="mt-1 text-[12.5px] text-equine-inkMuted">
+      <p className="mt-1 text-sm text-equine-inkMuted">
         These people can accept uploaded documents on the horses whose owner has allowed it.
       </p>
       {people.length === 0 && <p className="mt-3 text-sm text-equine-inkMuted" data-testid="review-delegates-empty">This barn has no managers or trainers yet.</p>}
@@ -69,9 +69,9 @@ export default function ReviewDelegatesCard({ className = "" }) {
                 data-testid={`review-delegate-${person.user_id}`}
               />
               <span>{person.name || "Unnamed"} <span className="text-equine-inkMuted">({person.role === "trainer" ? "trainer" : "manager"})</span></span>
-              {person.delegated && person.set_at && <span className="text-[12.5px] text-equine-inkMuted">since {fmtDate(person.set_at)}</span>}
+              {person.delegated && person.set_at && <span className="text-sm text-equine-inkMuted">since {fmtDate(person.set_at)}</span>}
             </label>
-            {person.lapsed && <p className="ml-7 text-[12.5px] text-equine-inkMuted" data-testid={`review-delegate-lapsed-${person.user_id}`}>This stopped because the person who gave it has left. Turn it on to allow it.</p>}
+            {person.lapsed && <p className="ml-7 text-sm text-equine-inkMuted" data-testid={`review-delegate-lapsed-${person.user_id}`}>This stopped because the person who gave it has left. Turn it on to allow it.</p>}
           </li>
         ))}
       </ul>

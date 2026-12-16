@@ -130,35 +130,35 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
   return (
     <section className={`rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4 ${className}`} data-testid={testid}>
       <div className="label-eyebrow">Visit prep</div>
-      <p className="text-[12.5px] text-equine-inkMuted mt-1">
+      <p className="text-sm text-equine-inkMuted mt-1">
         What a provider asked to have ready before a visit. It is optional: nothing follows from leaving it unanswered,
         and it never completes a care task or records a dose.
       </p>
       {stale ? (
-        <p role="status" className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`${testid}-stale`}>
+        <p role="status" className="text-sm text-equine-inkMuted mt-2" data-testid={`${testid}-stale`}>
           This may be out of date: it could not be read again.
         </p>
       ) : null}
       {refusal && held === 0 ? (
-        <p className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`${testid}-refusal`}>{refusal}</p>
+        <p className="text-sm text-equine-inkMuted mt-2" data-testid={`${testid}-refusal`}>{refusal}</p>
       ) : null}
       {lists.map((list) => (
         <article key={list.id} className="mt-4 border-t border-equine-hairline pt-3" data-testid={`${testid}-list-${list.id}`}>
-          <h3 className="text-equine-ink text-[14px]">
+          <h3 className="text-equine-ink text-[15px]">
             {list.template_name || "Visit prep"} · for {fmtDate(list.day)}
           </h3>
-          <div className="text-[12.5px] text-equine-inkMuted">From {list.professional?.name || "the provider"}</div>
+          <div className="text-sm text-equine-inkMuted">From {list.professional?.name || "the provider"}</div>
           {closed.has(list.id) ? (
-            <p className="text-[12.5px] text-equine-inkMuted mt-1" data-testid={`${testid}-closed-${list.id}`}>{VISIT_PREP_CLOSED}</p>
+            <p className="text-sm text-equine-inkMuted mt-1" data-testid={`${testid}-closed-${list.id}`}>{VISIT_PREP_CLOSED}</p>
           ) : null}
           {list.tasks?.length ? (
             <ul className="mt-2 grid gap-2" aria-label="Tasks">
               {list.tasks.map((item) => {
                 const mine = Boolean(user?.id) && item.assignee_user_id === user.id;
                 return (
-                  <li key={item.key} className="text-[13px]" data-testid={`${testid}-task-${list.id}-${item.key}`}>
+                  <li key={item.key} className="text-sm" data-testid={`${testid}-task-${list.id}-${item.key}`}>
                     <div className="text-equine-ink">{item.label}</div>
-                    <div className="text-[12.5px] text-equine-inkMuted">
+                    <div className="text-sm text-equine-inkMuted">
                       Task · {mine ? "Assigned to you" : "Assigned to another person"} ·{" "}
                       {item.outcome ? `${WORD[item.outcome] || item.outcome}, recorded ${fmtDateTime(item.recorded_at)}` : "Not recorded yet"}
                       {item.note ? ` · “${item.note}”` : ""}
@@ -176,9 +176,9 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
           {list.readiness?.length ? (
             <ul className="mt-2 grid gap-2" aria-label="Questions about the horse">
               {list.readiness.map((item) => (
-                <li key={item.key} className="text-[13px]" data-testid={`${testid}-question-${list.id}-${item.key}`}>
+                <li key={item.key} className="text-sm" data-testid={`${testid}-question-${list.id}-${item.key}`}>
                   <div className="text-equine-ink">{item.label}</div>
-                  <div className="text-[12.5px] text-equine-inkMuted">
+                  <div className="text-sm text-equine-inkMuted">
                     Question ·{" "}
                     {item.answer
                       ? `${WORD[item.answer] || item.answer}, answered ${fmtDateTime(item.recorded_at)} by ${item.recorded_by === user?.id ? "you" : "another person"}`
@@ -197,8 +197,8 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
           {list.reminders?.length ? (
             <ul className="mt-2 grid gap-1" aria-label="Reminders">
               {list.reminders.map((item) => (
-                <li key={item.key} className="text-[13px] text-equine-ink" data-testid={`${testid}-reminder-${list.id}-${item.key}`}>
-                  {item.label} <span className="text-[12.5px] text-equine-inkMuted">· Reminder, for information only</span>
+                <li key={item.key} className="text-sm text-equine-ink" data-testid={`${testid}-reminder-${list.id}-${item.key}`}>
+                  {item.label} <span className="text-sm text-equine-inkMuted">· Reminder, for information only</span>
                 </li>
               ))}
             </ul>
@@ -257,7 +257,7 @@ function Record({ horseId, list, item, choices, scope, latest, saves, onSaved, o
     if (refusal) return null;
     const words = recorded ? "Change" : choices === OUTCOMES ? "Record what happened" : "Answer";
     return (
-      <button type="button" className="btn-secondary text-[12px] mt-1" onClick={() => setOpen(true)} aria-label={`${words}: ${item.label}`}
+      <button type="button" className="btn-secondary text-sm mt-1" onClick={() => setOpen(true)} aria-label={`${words}: ${item.label}`}
         data-testid={`${testid}-open`}>
         {words}
       </button>
@@ -269,22 +269,22 @@ function Record({ horseId, list, item, choices, scope, latest, saves, onSaved, o
       <fieldset className="flex flex-wrap gap-3">
         <legend className="sr-only">{item.label}</legend>
         {choices.map(([key, label]) => (
-          <label key={key} className="inline-flex items-center gap-1.5 text-[13px] text-equine-ink">
+          <label key={key} className="inline-flex items-center gap-1.5 text-sm text-equine-ink">
             <input type="radio" name={`${testid}-value`} value={key} checked={value === key} onChange={() => setValue(key)} />
             {label}
           </label>
         ))}
       </fieldset>
-      <label className="text-[12.5px] text-equine-inkMuted">
+      <label className="text-sm text-equine-inkMuted">
         A note (optional)
         <input className="input w-full mt-1" maxLength={500} value={note} onChange={(e) => setNote(e.target.value)} />
       </label>
-      {said ? <p role="alert" className="text-[12.5px] text-equine-ink" data-testid={`${testid}-error`}>{said}</p> : null}
+      {said ? <p role="alert" className="text-sm text-equine-ink" data-testid={`${testid}-error`}>{said}</p> : null}
       <div className="flex gap-2">
-        <button type="submit" className="btn-primary text-[12px]" disabled={!value || busy || Boolean(refusal)} data-testid={`${testid}-save`}>
+        <button type="submit" className="btn-primary text-sm" disabled={!value || busy || Boolean(refusal)} data-testid={`${testid}-save`}>
           {busy ? "Saving…" : "Save"}
         </button>
-        <button type="button" className="btn-secondary text-[12px]" onClick={() => { setOpen(false); setError(null); }} disabled={busy}>
+        <button type="button" className="btn-secondary text-sm" onClick={() => { setOpen(false); setError(null); }} disabled={busy}>
           Cancel
         </button>
       </div>

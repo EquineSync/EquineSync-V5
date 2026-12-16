@@ -29,13 +29,13 @@ export default function TrainingProgramRunnersCard({ className = "" }) {
     <Card className={className} data-testid="training-program-runners-card">
       <div className="label-eyebrow mb-1">Messaging riders under 18</div>
       <h3 className="font-display text-2xl text-equine-ivory">Runs a training program</h3>
-      <p className="text-[13px] text-equine-inkMuted mt-1 max-w-2xl">
+      <p className="text-sm text-equine-inkMuted mt-1 max-w-2xl">
         Only trainers, and barn owners or managers who run a training program here, can message a rider under 18.
         Everyone else messages the rider's guardian. Turn this on for each owner or manager who runs a program.
       </p>
       <ul className="mt-3 space-y-1.5">
         {people.map(person => (
-          <li key={person.user_id} className="flex items-center justify-between gap-3 text-[13px]" data-testid={`training-program-runner-${person.user_id}`}>
+          <li key={person.user_id} className="flex items-center justify-between gap-3 text-sm" data-testid={`training-program-runner-${person.user_id}`}>
             <span>{person.name} · {ROLE[person.role] || person.role}{person.has_active_program ? " · has an active training program" : ""}</span>
             <label className="inline-flex items-center gap-2 min-h-[44px]" title={person.can_change ? "" : "Only the barn owner (or an admin, for a manager) changes this."}>
               <input type="checkbox" checked={person.on} disabled={!person.can_change || busy === person.user_id}

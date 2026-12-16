@@ -98,13 +98,13 @@ export default function ShiftBriefingCard() {
   return (
     <Card hover={false} className="mb-6" data-testid="shift-briefing">
       <div className="label-eyebrow-muted mb-1">AI shift briefing (optional)</div>
-      <div className="text-[12.5px] text-equine-inkMuted mb-3">
+      <div className="text-sm text-equine-inkMuted mb-3">
         A private draft from the handoffs you choose, last {context.window_days} days. It changes no task and sends nothing; the handoffs stay the record.
       </div>
-      {sources.length === 0 ? <div className="text-[13px] text-equine-inkMuted">No recent handoffs.</div> : (
+      {sources.length === 0 ? <div className="text-sm text-equine-inkMuted">No recent handoffs.</div> : (
         <div className="space-y-1 mb-3">
           {sources.map((s) => (
-            <label key={s.id} className="flex items-center gap-2 text-[13px]">
+            <label key={s.id} className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={chosen.includes(s.id)} onChange={() => toggle(s.id)} data-testid={`briefing-source-${s.id}`} />
               <span>{s.kind === "open_task" ? "Open task: " : ""}{s.label}</span>
             </label>
@@ -118,19 +118,19 @@ export default function ShiftBriefingCard() {
           <button type="button" className="btn-secondary" disabled={busy} onClick={() => readReceipt(attempt.current.id).catch((err) => setMessage(refusalText(err, "Not ready yet.")))}>Check again</button>
         )}
       </div>
-      {context.configured === false && <div className="text-[13px] text-equine-inkMuted mt-2">AI drafting is not configured here.</div>}
-      {message && <div className="text-[13px] text-equine-clay mt-2" role="status">{message}</div>}
+      {context.configured === false && <div className="text-sm text-equine-inkMuted mt-2">AI drafting is not configured here.</div>}
+      {message && <div className="text-sm text-equine-clay mt-2" role="status">{message}</div>}
       {view && (
         <div className="mt-4 space-y-2" data-testid="briefing-points">
-          {!view.source_current && <div className="text-[13px] text-equine-clay">The handoffs changed after this briefing was prepared.</div>}
+          {!view.source_current && <div className="text-sm text-equine-clay">The handoffs changed after this briefing was prepared.</div>}
           {view.briefing.points.map((p, i) => (
-            <div key={i} className="text-[13px]">
+            <div key={i} className="text-sm">
               <div className="text-equine-ink">{p.text}</div>
-              <div className="text-[12px] text-equine-inkMuted">From: {p.sources.map((s) => s.label).join("; ")}</div>
+              <div className="text-sm text-equine-inkMuted">From: {p.sources.map((s) => s.label).join("; ")}</div>
             </div>
           ))}
           {view.briefing.dropped_uncited_points > 0 && (
-            <div className="text-[12px] text-equine-inkMuted">{view.briefing.dropped_uncited_points} point(s) left out because they named no chosen handoff.</div>
+            <div className="text-sm text-equine-inkMuted">{view.briefing.dropped_uncited_points} point(s) left out because they named no chosen handoff.</div>
           )}
         </div>
       )}

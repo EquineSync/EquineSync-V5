@@ -14,6 +14,7 @@ import React, { useEffect, useState } from "react";
 import { X, CreditCard, Building2, History, Mail, ListChecks } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
+import AuditOutcomePill from "./AuditOutcomePill";
 import UserStatusBadge from "./UserStatusBadge";
 import { isStoreManaged, sourceLabel, storeManagedAdminNote } from "../../lib/subscriptionSource";
 
@@ -188,7 +189,7 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
                     {data.recent_activity.map((a, i) => (
                       <li key={a.id || `${a.action}-${i}`} className="text-[12px] text-equinesync-graphite/75">
                         <span className="text-equinesync-graphite font-medium">{a.action}</span>{" "}
-                        · {formatTs(a.ts)}
+                        · {formatTs(a.ts)} <AuditOutcomePill outcome={a.outcome} />
                       </li>
                     ))}
                   </ul>

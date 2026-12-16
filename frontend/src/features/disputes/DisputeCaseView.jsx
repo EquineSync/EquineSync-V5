@@ -59,20 +59,20 @@ export function CaseDetails({ row }) {
   return (
     <div data-testid={`dispute-details-${row.id}`}>
       {row.details_withheld && (
-        <p className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`dispute-withheld-${row.id}`}>
+        <p className="text-sm text-equine-inkMuted mt-2" data-testid={`dispute-withheld-${row.id}`}>
           Some details are withheld from this view: what was said, the evidence and the notes{row.kind === "service_complaint" ? ", and the remedies" : ""}.
         </p>
       )}
-      {row.summary && <Block title="What is disputed"><p className="text-[13px] text-equine-ink whitespace-pre-wrap break-words">{row.summary}</p></Block>}
+      {row.summary && <Block title="What is disputed"><p className="text-sm text-equine-ink whitespace-pre-wrap break-words">{row.summary}</p></Block>}
       {lines.length > 0 && (
         <Block title="Invoice lines named">
-          <ul className="text-[12.5px] text-equine-ink space-y-0.5">
+          <ul className="text-sm text-equine-ink space-y-0.5">
             {lines.map((line) => (
               <li key={line.index}>{line.description || `Line ${Number(line.index) + 1}`}: {dollars(line.disputed_amount)} disputed of {dollars(line.line_amount)}</li>
             ))}
           </ul>
           {row.protective_hold && (
-            <p className="text-[12.5px] text-equine-inkMuted mt-1" data-testid={`dispute-hold-${row.id}`}>
+            <p className="text-sm text-equine-inkMuted mt-1" data-testid={`dispute-hold-${row.id}`}>
               While this case is open, the provider&apos;s automatic payment reminders skip this invoice. It can still be paid.
             </p>
           )}
@@ -81,7 +81,7 @@ export function CaseDetails({ row }) {
       {Array.isArray(row.links) && row.links.length > 0 && <Block title="Linked records"><Links links={row.links} /></Block>}
       {asked.length > 0 && (
         <Block title="Questions from the provider">
-          <ul className="space-y-1 text-[12.5px]">
+          <ul className="space-y-1 text-sm">
             {asked.map((item, index) => (
               <li key={index} className="break-words">
                 <div className="text-equine-ink">Q: {item.question}</div>
@@ -93,14 +93,14 @@ export function CaseDetails({ row }) {
       )}
       {responses.length > 0 && (
         <Block title="Provider's responses">
-          <ul className="space-y-1 text-[12.5px] text-equine-ink">
+          <ul className="space-y-1 text-sm text-equine-ink">
             {responses.map((item, index) => <li key={index} className="whitespace-pre-wrap break-words">{item.text} <span className="text-equine-inkMuted">({when(item.at)})</span></li>)}
           </ul>
         </Block>
       )}
       {evidence.length > 0 && (
         <Block title="Evidence">
-          <ul className="space-y-1 text-[12.5px] text-equine-ink">
+          <ul className="space-y-1 text-sm text-equine-ink">
             {evidence.map((item, index) => (
               <li key={index} className="break-words">
                 <span className="text-equine-inkMuted">{item.party === "respondent" ? "Provider" : row.source === "provider_visit" ? "Horse's owner" : "Payer"}, {when(item.at)}: </span>
@@ -113,13 +113,13 @@ export function CaseDetails({ row }) {
       )}
       {row.outcome && (
         <Block title={`Outcome: ${OUTCOME_STATE[row.outcome.state] || row.outcome.state}`} testid={`dispute-outcome-${row.id}`}>
-          <p className="text-[12.5px] text-equine-ink">{outcomeLine(row.outcome)}</p>
-          {row.outcome.summary && <p className="text-[12.5px] text-equine-ink whitespace-pre-wrap break-words">{row.outcome.summary}</p>}
+          <p className="text-sm text-equine-ink">{outcomeLine(row.outcome)}</p>
+          {row.outcome.summary && <p className="text-sm text-equine-ink whitespace-pre-wrap break-words">{row.outcome.summary}</p>}
         </Block>
       )}
       {history.length > 0 && (
         <Block title="Earlier outcomes">
-          <ul className="space-y-1 text-[12.5px] text-equine-ink">
+          <ul className="space-y-1 text-sm text-equine-ink">
             {history.map((item, index) => (
               <li key={index} className="break-words">
                 {OUTCOME_STATE[item.state] || item.state}: {outcomeLine(item)}
@@ -133,18 +133,18 @@ export function CaseDetails({ row }) {
       <RemedyList row={row} />
       {treatment && (
         <Block title="Correction" testid={`dispute-treatment-${row.id}`}>
-          <p className="text-[12.5px] text-equine-ink">{TREATMENT[treatment.kind] || treatment.kind}: {TREATMENT_STATE[treatment.state] || treatment.state}</p>
-          {treatment.note && <p className="text-[12.5px] text-equine-ink whitespace-pre-wrap break-words">What was done: {treatment.note}</p>}
+          <p className="text-sm text-equine-ink">{TREATMENT[treatment.kind] || treatment.kind}: {TREATMENT_STATE[treatment.state] || treatment.state}</p>
+          {treatment.note && <p className="text-sm text-equine-ink whitespace-pre-wrap break-words">What was done: {treatment.note}</p>}
           <Links links={treatment.links} />
           {(treatment.history || []).map((round, index) => (
-            <p key={index} className="text-[12.5px] text-equine-inkMuted break-words">Earlier correction{round.note ? ` (${round.note})` : ""} was said not done: {round.reason}</p>
+            <p key={index} className="text-sm text-equine-inkMuted break-words">Earlier correction{round.note ? ` (${round.note})` : ""} was said not done: {round.reason}</p>
           ))}
         </Block>
       )}
       {events.length > 0 && (
         <details className="mt-3">
-          <summary className="text-[12.5px] text-equine-inkMuted cursor-pointer">Steps recorded ({events.length})</summary>
-          <ol className="text-[12.5px] text-equine-inkMuted mt-1 space-y-0.5">
+          <summary className="text-sm text-equine-inkMuted cursor-pointer">Steps recorded ({events.length})</summary>
+          <ol className="text-sm text-equine-inkMuted mt-1 space-y-0.5">
             {events.map((event, index) => <li key={index}>{stepWords(event.step)}, {when(event.at)}</li>)}
           </ol>
         </details>
@@ -164,14 +164,14 @@ function EvidenceForm({ busy, held, onSubmit, onCancel, onTyped, testid }) {
   return (
     <form className="grid gap-2 mt-2" data-testid={testid}
       onSubmit={(event) => { event.preventDefault(); if (ready) onSubmit({ note: note.trim() || null, links: sent }); }}>
-      <label className="text-[12.5px] text-equine-inkMuted">A note
+      <label className="text-sm text-equine-inkMuted">A note
         <textarea className={FIELD} rows={3} maxLength={2000} value={note} disabled={busy} onChange={(event) => setNote(event.target.value)} data-testid={`${testid}-note`} />
       </label>
       <LinksEditor value={links} onChange={setLinks} disabled={busy} testid={`${testid}-links`} />
-      <p className="text-[12.5px] text-equine-inkMuted">Evidence is a note and links to records; there is no file upload. Linked records stay marked as not verified.</p>
+      <p className="text-sm text-equine-inkMuted">Evidence is a note and links to records; there is no file upload. Linked records stay marked as not verified.</p>
       <div className="flex gap-3 items-center">
-        <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Add evidence"}</button>
-        <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
+        <button type="submit" className="btn-primary text-sm" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Add evidence"}</button>
+        <button type="button" className="text-sm underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </form>
   );
@@ -200,32 +200,32 @@ function OutcomeForm({ busy, held, onSubmit, onCancel, onTyped, testid }) {
   };
   return (
     <form className="grid gap-2 mt-2 sm:grid-cols-2" onSubmit={send} data-testid={testid}>
-      <label className="text-[12.5px] text-equine-inkMuted">Resolution
+      <label className="text-sm text-equine-inkMuted">Resolution
         <select className={FIELD} value={resolution} disabled={busy} onChange={(event) => setResolution(event.target.value)} data-testid={`${testid}-resolution`}>
           <option value="full">Resolved in full</option>
           <option value="partial">Resolved in part</option>
           <option value="no_change">No change</option>
         </select>
       </label>
-      <label className="text-[12.5px] text-equine-inkMuted">What changes on the invoice
+      <label className="text-sm text-equine-inkMuted">What changes on the invoice
         <select className={FIELD} value={chosen} disabled={busy} onChange={(event) => setTreatment(event.target.value)} data-testid={`${testid}-treatment`}>
           {options.map((kind) => <option key={kind} value={kind}>{TREATMENT[kind]}</option>)}
         </select>
       </label>
       {needsAmount && (
-        <label className="text-[12.5px] text-equine-inkMuted">Amount in dollars
+        <label className="text-sm text-equine-inkMuted">Amount in dollars
           <input className={FIELD} inputMode="decimal" value={amount} disabled={busy} onChange={(event) => setAmount(event.target.value)} placeholder="0.00" data-testid={`${testid}-amount`} />
         </label>
       )}
-      <label className="text-[12.5px] text-equine-inkMuted sm:col-span-2">Explain the outcome
+      <label className="text-sm text-equine-inkMuted sm:col-span-2">Explain the outcome
         <textarea className={FIELD} rows={3} maxLength={2000} value={summary} disabled={busy} onChange={(event) => setSummary(event.target.value)} data-testid={`${testid}-summary`} />
       </label>
-      <p className="text-[12.5px] text-equine-inkMuted sm:col-span-2">
+      <p className="text-sm text-equine-inkMuted sm:col-span-2">
         The payer accepts this outcome or appeals it, and an appeal comes back to you. A refund or a void is not offered here: recording either needs its billing-action id, which no screen shows yet.
       </p>
       <div className="flex gap-3 items-center sm:col-span-2">
-        <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Propose this outcome"}</button>
-        <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
+        <button type="submit" className="btn-primary text-sm" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Propose this outcome"}</button>
+        <button type="button" className="text-sm underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </form>
   );
@@ -247,14 +247,14 @@ function CorrectionForm({ busy, held, onSubmit, onCancel, onTyped, testid }) {
   return (
     <form className="grid gap-2 mt-2" data-testid={testid}
       onSubmit={(event) => { event.preventDefault(); if (ready) onSubmit({ note: note.trim(), links: cleanLinks(links) }); }}>
-      <label className="text-[12.5px] text-equine-inkMuted">Say what was done
+      <label className="text-sm text-equine-inkMuted">Say what was done
         <textarea className={FIELD} rows={3} maxLength={2000} value={note} disabled={busy} onChange={(event) => setNote(event.target.value)} data-testid={`${testid}-note`} />
       </label>
       <LinksEditor value={links} onChange={setLinks} disabled={busy} testid={`${testid}-links`} />
-      <p className="text-[12.5px] text-equine-inkMuted">The payer confirms it, or says it was not done and it comes back to you.</p>
+      <p className="text-sm text-equine-inkMuted">The payer confirms it, or says it was not done and it comes back to you.</p>
       <div className="flex gap-3 items-center">
-        <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Record the correction"}</button>
-        <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
+        <button type="submit" className="btn-primary text-sm" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Record the correction"}</button>
+        <button type="button" className="text-sm underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </form>
   );
@@ -271,8 +271,8 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed, invoiceStatus 
     <div className="grid gap-2">
       {status === "draft" && (
         <div className="flex flex-wrap gap-2 items-center">
-          <button type="button" className="btn-primary text-[12px]" disabled={busy || held} onClick={() => run("submit", undefined)} data-testid={t("submit")}>Send to the provider</button>
-          <span className="text-[12.5px] text-equine-inkMuted">The provider sees it when they open their disputes.</span>
+          <button type="button" className="btn-primary text-sm" disabled={busy || held} onClick={() => run("submit", undefined)} data-testid={t("submit")}>Send to the provider</button>
+          <span className="text-sm text-equine-inkMuted">The provider sees it when they open their disputes.</span>
         </div>
       )}
       {status === "awaiting_information" && (form === "information"
@@ -281,7 +281,7 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed, invoiceStatus 
         : <div><Opener label="Answer the question" opens="information" setForm={setForm} busy={busy} testid={t("information-open")} /></div>)}
       {proposed && (
         <div className="grid gap-2" data-testid={t("proposal")}>
-          <p className="text-[12.5px] text-equine-inkMuted">
+          <p className="text-sm text-equine-inkMuted">
             Accepting takes the proposed outcome as it stands when you confirm. A no-change outcome closes the case; any other outcome waits for the provider&apos;s correction, and any hold stays on until then. An appeal sends it back to the same provider; EquineSync does not decide it.
           </p>
           <div className="flex flex-wrap gap-2">
@@ -295,7 +295,7 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed, invoiceStatus 
       )}
       {treatment === "awaiting_confirmation" && (
         <div className="grid gap-2" data-testid={t("confirmation")}>
-          <p className="text-[12.5px] text-equine-inkMuted">The provider recorded the correction. Confirm it only if it was done; that closes the case. If it was not done, it goes back to the provider.</p>
+          <p className="text-sm text-equine-inkMuted">The provider recorded the correction. Confirm it only if it was done; that closes the case. If it was not done, it goes back to the provider.</p>
           <div className="flex flex-wrap gap-2">
             <ConfirmStep label="Confirm it was done" question="Confirm the correction was done? This closes the case." confirm="Yes, confirm" busy={busy} held={held} primary version={row.version}
               onConfirm={() => run("correction/confirm", undefined, named("correction_at", row.treatment?.recorded_at))} testid={t("confirm")} />
@@ -306,7 +306,7 @@ function PayerSteps({ row, busy, held, form, setForm, run, typed, invoiceStatus 
         </div>
       )}
       {treatment === "awaiting_correction" && UNRECORDED.includes(row.treatment?.kind) && (
-        <p className="text-[12.5px] text-equine-inkMuted" data-testid={t("correction-unrecorded")}>
+        <p className="text-sm text-equine-inkMuted" data-testid={t("correction-unrecorded")}>
           The provider can&apos;t record this {row.treatment.kind} on these screens yet: it needs a billing-action id that no screen shows. You can reopen the accepted outcome, or withdraw the case.
         </p>
       )}
@@ -343,10 +343,10 @@ function ProviderSteps({ row, busy, held, form, setForm, run, typed, invoiceStat
   return (
     <div className="grid gap-2">
       {status === "submitted" && (
-        <div><button type="button" className="btn-primary text-[12px]" disabled={busy || held} onClick={() => run("acknowledge", undefined)} data-testid={t("acknowledge")}>Acknowledge</button></div>
+        <div><button type="button" className="btn-primary text-sm" disabled={busy || held} onClick={() => run("acknowledge", undefined)} data-testid={t("acknowledge")}>Acknowledge</button></div>
       )}
       {status === "received" && (
-        <div><button type="button" className="btn-primary text-[12px]" disabled={busy || held} onClick={() => run("review", undefined)} data-testid={t("review")}>Start the review</button></div>
+        <div><button type="button" className="btn-primary text-sm" disabled={busy || held} onClick={() => run("review", undefined)} data-testid={t("review")}>Start the review</button></div>
       )}
       {discussing && (
         <div className="flex flex-wrap gap-2">
@@ -362,7 +362,7 @@ function ProviderSteps({ row, busy, held, form, setForm, run, typed, invoiceStat
       {discussing && form === "request" && <TextStep label="What information is needed" maxLength={1000} button="Ask" busy={busy} held={held} onTyped={typed} testid={t("request")}
         hint="The case waits for their answer." onSubmit={(text) => run("request-information", { text })} onCancel={() => setForm(null)} />}
       {discussing && status === "under_review" && !complaint && !responded && (
-        <p className="text-[12.5px] text-equine-inkMuted" data-testid={t("needs-response")}>Record a response before proposing an outcome.</p>
+        <p className="text-sm text-equine-inkMuted" data-testid={t("needs-response")}>Record a response before proposing an outcome.</p>
       )}
       {complaint && (
         <ProviderRemedies row={row} invoiceStatus={invoiceStatus} visits={visits} busy={busy} held={held} form={form} setForm={setForm} run={run} typed={typed} />
@@ -371,12 +371,12 @@ function ProviderSteps({ row, busy, held, form, setForm, run, typed, invoiceStat
         <OutcomeForm busy={busy} held={held} onTyped={typed} testid={t("outcome")} onSubmit={(body) => run("outcome", body)} onCancel={() => setForm(null)} />
       )}
       {status === "under_review" && outcome === "proposed" && (
-        <p className="text-[12.5px] text-equine-inkMuted">The payer is deciding on your proposed outcome.</p>
+        <p className="text-sm text-equine-inkMuted">The payer is deciding on your proposed outcome.</p>
       )}
       {treatment?.state === "awaiting_correction" && (
         <div className="grid gap-2" data-testid={t("correction-due")}>
           {UNRECORDED.includes(treatment.kind)
-            ? <p className="text-[12.5px] text-equine-inkMuted" data-testid={t("correction-unrecorded")}>{CANNOT_RECORD[treatment.kind]}</p>
+            ? <p className="text-sm text-equine-inkMuted" data-testid={t("correction-unrecorded")}>{CANNOT_RECORD[treatment.kind]}</p>
             : form === "correction"
               ? <CorrectionForm busy={busy} held={held} onTyped={typed} testid={t("correction")} onSubmit={(body) => run("correction", body)} onCancel={() => setForm(null)} />
               : <div><Opener label="Record the correction" opens="correction" setForm={setForm} busy={busy} testid={t("correction-open")} /></div>}
@@ -387,7 +387,7 @@ function ProviderSteps({ row, busy, held, form, setForm, run, typed, invoiceStat
         </div>
       )}
       {treatment?.state === "awaiting_confirmation" && (
-        <p className="text-[12.5px] text-equine-inkMuted">Your correction is recorded. The payer confirms it, or says it was not done and it comes back to you.</p>
+        <p className="text-sm text-equine-inkMuted">Your correction is recorded. The payer confirms it, or says it was not done and it comes back to you.</p>
       )}
       {OPEN.includes(status) && (form === "evidence"
         ? <EvidenceForm busy={busy} held={held} onTyped={typed} testid={t("evidence")} onSubmit={(body) => run("evidence", body)} onCancel={() => setForm(null)} />
@@ -618,7 +618,7 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
     <div ref={root} data-case={row.id} className="mt-2 border-t border-equine-hairline pt-2" data-testid={`dispute-case-${row.id}`}>
       <CaseDetails row={row} />
       {viewpoint === "reader" && (
-        <p className="text-[12.5px] text-equine-inkMuted mt-3" data-testid={`dispute-reader-${row.id}`}>You can read this case. The payer acts on it.</p>
+        <p className="text-sm text-equine-inkMuted mt-3" data-testid={`dispute-reader-${row.id}`}>You can read this case. The payer acts on it.</p>
       )}
       {(viewpoint === "payer" || viewpoint === "provider") && (
         <div className="mt-3" data-testid={`dispute-steps-${row.id}`}>
@@ -628,11 +628,11 @@ export default function DisputeCaseView({ row, viewpoint, disputes, invoiceStatu
         </div>
       )}
       {(notice || step.formClosed) && (
-        <p ref={noticeAt} tabIndex={-1} role="status" className={`text-[12.5px] mt-2 ${notice?.ok && !step.formClosed ? "text-equine-ink" : "text-equine-clay"}`}
+        <p ref={noticeAt} tabIndex={-1} role="status" className={`text-sm mt-2 ${notice?.ok && !step.formClosed ? "text-equine-ink" : "text-equine-clay"}`}
           data-testid={`dispute-notice-${row.id}`}>{[notice?.text, step.formClosed].filter(Boolean).join(" ")}</p>
       )}
       {held && (
-        <button ref={rereadAt} type="button" className="text-[12.5px] underline text-equine-inkMuted mt-1" disabled={readingNow}
+        <button ref={rereadAt} type="button" className="text-sm underline text-equine-inkMuted mt-1" disabled={readingNow}
           onClick={readAgain} data-testid={`dispute-reread-${row.id}`}>
           {readingNow ? "Reading the case..." : "Read the case again"}
         </button>
@@ -648,14 +648,14 @@ export function CaseHeadline({ row, viewpoint, subject, invoiceStatus, reworkStu
   return (
     <div>
       <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-[13.5px] text-equine-ink">{KIND_LABEL[row.kind] || String(row.kind || "Dispute").replace(/_/g, " ")}</span>
-        {subject && <span className="text-[12.5px] text-equine-inkMuted">· {subject}</span>}
+        <span className="text-[15px] text-equine-ink">{KIND_LABEL[row.kind] || String(row.kind || "Dispute").replace(/_/g, " ")}</span>
+        {subject && <span className="text-sm text-equine-inkMuted">· {subject}</span>}
         <StatusPill tone={tone}>{words}</StatusPill>
       </div>
-      <div id={`dispute-next-${row.id}`} tabIndex={-1} className="text-[12.5px] text-equine-inkMuted mt-0.5" data-testid={`dispute-next-${row.id}`}>
+      <div id={`dispute-next-${row.id}`} tabIndex={-1} className="text-sm text-equine-inkMuted mt-0.5" data-testid={`dispute-next-${row.id}`}>
         {stage ? `${stage}. ` : ""}{nextWords(row, viewpoint, invoiceStatus, reworkStuck)}
       </div>
-      <div className="text-[12px] text-equine-inkMuted">
+      <div className="text-sm text-equine-inkMuted">
         Opened {when(row.created_at)}{Number(row.disputed_amount) > 0 ? ` · ${dollars(row.disputed_amount)} disputed` : ""}{row.closed_at ? ` · closed ${when(row.closed_at)}` : ""}
       </div>
     </div>

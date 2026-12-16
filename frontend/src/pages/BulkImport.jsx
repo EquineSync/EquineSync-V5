@@ -74,14 +74,14 @@ function ImportWorkspace({ user, barn }) {
           value={kind}
           disabled={switching}
           onChange={(e) => chooseKind(e.target.value)}
-          className="w-full md:w-80 bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-[13px] text-equine-silver focus:border-equine-lilac outline-none"
+          className="w-full md:w-80 bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-sm text-equine-silver focus:border-equine-lilac outline-none"
         >
           {kinds.filter((k) => k.status === "active").map((k) => (
             <option key={k.kind} value={k.kind}>{k.label}</option>
           ))}
         </select>
         {current && (
-          <div className="mt-3 text-[12.5px] text-equine-inkMuted" data-testid="bulk-import-columns">
+          <div className="mt-3 text-sm text-equine-inkMuted" data-testid="bulk-import-columns">
             <span className="text-equine-silver">Columns:</span> {current.columns.join(", ")}
             {current.note && <div className="mt-1 text-equine-inkMuted">{current.note}</div>}
             {current.setup_role_required && <div className="mt-1 text-equine-inkMuted">Requires an owner, manager or admin account.</div>}
@@ -99,7 +99,7 @@ function ImportWorkspace({ user, barn }) {
           )}
         </div>
         {lastResult && (
-          <div className={`mt-2 text-[12.5px] ${lastResult.errors || lastResult.held ? "text-equine-clay" : "text-equine-ink"}`} data-testid="bulk-import-result">
+          <div className={`mt-2 text-sm ${lastResult.errors || lastResult.held ? "text-equine-clay" : "text-equine-ink"}`} data-testid="bulk-import-result">
             {lastResult.errors || lastResult.held ? "Partial import · " : ""}Imported {lastResult.created}
             {lastResult.skipped ? ` · ${lastResult.skipped} skipped as duplicates` : ""}
             {lastResult.held ? ` · ${lastResult.held} held for guardian review` : ""}
@@ -111,7 +111,7 @@ function ImportWorkspace({ user, barn }) {
         <Card className="mt-6" hover={false}>
           <div className="label-eyebrow mb-2">Not imported in bulk</div>
           {deferred.map((k) => (
-            <div key={k.kind} className="text-[12.5px] text-equine-inkMuted">
+            <div key={k.kind} className="text-sm text-equine-inkMuted">
               <span className="text-equine-silver">{k.label}.</span> {k.note}
             </div>
           ))}

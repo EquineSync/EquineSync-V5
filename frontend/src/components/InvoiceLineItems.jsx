@@ -8,16 +8,16 @@ import { money } from "../lib/api";
 export const InvoiceLineItems = ({ invoiceId, lines, showSources = false, formatMoney = money }) => {
   if (!lines || lines.length === 0) {
     return (
-      <div className="text-[12.5px] text-equine-inkMuted py-2" data-testid={`invoice-lines-empty-${invoiceId}`}>
+      <div className="text-sm text-equine-inkMuted py-2" data-testid={`invoice-lines-empty-${invoiceId}`}>
         No itemized lines on this invoice.
       </div>
     );
   }
   return (
     <div className="rounded-xl border border-equine-hairline overflow-hidden">
-      <table className="w-full text-[12.5px]" data-testid={`invoice-lines-${invoiceId}`}>
+      <table className="w-full text-sm" data-testid={`invoice-lines-${invoiceId}`}>
         <thead>
-          <tr className="bg-equine-soft/50 text-equine-inkMuted uppercase tracking-[0.14em] text-[10px]">
+          <tr className="bg-equine-soft/50 text-equine-inkMuted uppercase tracking-[0.06em] text-sm">
             <th className="text-left font-semibold px-3 py-2">Description</th>
             <th className="text-right font-semibold px-3 py-2 w-12">Qty</th>
             <th className="text-right font-semibold px-3 py-2 w-24">Unit</th>
@@ -32,8 +32,8 @@ export const InvoiceLineItems = ({ invoiceId, lines, showSources = false, format
               className="border-t border-equine-hairline"
             >
               <td className="px-3 py-2 text-equine-ink">{li.label}
-                <div className="text-[11.5px] text-equine-inkMuted">{li.servicePeriodText || "Service dates not provided"}</div>
-                {showSources && li.sourceLabel && <div className="text-[11.5px] text-equine-inkMuted">{li.sourceLabel}</div>}
+                <div className="text-sm text-equine-inkMuted">{li.servicePeriodText || "Service dates not provided"}</div>
+                {showSources && li.sourceLabel && <div className="text-sm text-equine-inkMuted">{li.sourceLabel}</div>}
               </td>
               <td className="px-3 py-2 text-right text-equine-inkMuted">{li.quantity ?? "—"}</td>
               <td className="px-3 py-2 text-right text-equine-inkMuted">

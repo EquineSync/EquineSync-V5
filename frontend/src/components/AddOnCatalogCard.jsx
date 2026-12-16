@@ -40,18 +40,18 @@ export default function AddOnCatalogCard({ className = "" }) {
       <div className="flex items-start justify-between gap-3 mb-3 flex-wrap">
         <div>
           <h3 className="font-display text-2xl text-equine-ink">Add-ons</h3>
-          <div className="text-[12.5px] text-equine-inkMuted">What can be added to a plan. Ask the barn's billing contact to add one; purchases are not made from this page.</div>
+          <div className="text-sm text-equine-inkMuted">What can be added to a plan. Ask the barn's billing contact to add one; purchases are not made from this page.</div>
         </div>
         <StatusPill tone="neutral">{addons.length} available</StatusPill>
       </div>
       {addons.length === 0 ? (
-        <div className="text-[13px] text-equine-inkMuted py-3" data-testid="subscription-addon-catalog-empty">No add-ons are offered on this plan.</div>
+        <div className="text-sm text-equine-inkMuted py-3" data-testid="subscription-addon-catalog-empty">No add-ons are offered on this plan.</div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
           {addons.map((a) => (
             <div key={a.addon_code} className="rounded-lg border border-equine-hairline bg-equine-hairline/25 px-3 py-2" data-testid={`subscription-addon-${a.addon_code}`}>
-              <div className="text-[13.5px] text-equine-ink">{addonLabel(a.addon_code)}</div>
-              <div className="text-[12px] text-equine-inkMuted">
+              <div className="text-[15px] text-equine-ink">{addonLabel(a.addon_code)}</div>
+              <div className="text-sm text-equine-inkMuted">
                 {[a.limit_field ? `raises the ${LIMIT_LABELS[a.limit_field] || humanize(a.limit_field)}` : null, a.recurring ? "recurring" : "one-time", a.billing_channel ? `billed via ${humanize(a.billing_channel)}` : null].filter(Boolean).join(" · ")}
               </div>
             </div>

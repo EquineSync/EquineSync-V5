@@ -71,7 +71,7 @@ function ScopedFinancialDashboard() {
               {[["Originally issued service", "issued_service_amount_cents"], ["Remaining service balance", "remaining_service_amount_cents"], ["Overdue service balance", "overdue_service_amount_cents"], ["Recorded payments", "recorded_payment_cents"], ["Recorded credits", "recorded_credit_cents"], ["Recorded discounts", "recorded_discount_cents"], ["Recorded refunds", "recorded_refund_cents"], ["Recorded returns", "recorded_return_cents"], ["Returned-payment fees due", "returned_payment_fee_due_cents"], ["Recorded expenses", "expense_amount_cents"]].filter(([, key]) => !OPTIONAL_MONEY_KEYS.includes(key) || group[key] != null).map(([label, key]) =>
                 <div key={key} data-testid={`finance-${group.currency}-${key}`}><div className="label-eyebrow-muted">{label}</div><div className="font-display text-2xl">{key === "overdue_service_amount_cents" && group.aging_status !== "ready" ? "Overdue status unavailable" : reportMoney(group[key], group.currency)}</div></div>)}
             </div>
-            <p className="text-xs mt-3">{agingBasisText(group.aging_bases)}</p>
+            <p className="text-sm mt-3">{agingBasisText(group.aging_bases)}</p>
           </Card>)}
         <p className="text-sm mb-5">Service balances exclude checkout fees. Recorded payments are not a processor settlement report. Profit or loss is unavailable from these records alone.</p>
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
@@ -86,7 +86,7 @@ function ScopedFinancialDashboard() {
             {!report.invoice_rows.length && <p>No invoices in this report.</p>}
           </Card>
           <Card hover={false}><h2 className="font-display text-2xl">Recent expenses</h2>
-            {report.expense_rows.slice(0, 6).map(expense => <div key={expense.id} className="border-b py-3" data-testid={`finance-expense-${expense.id}`}><div>{expense.vendor || "Expense"} · {fmtDate(expense.spent_at)}</div><div>{expense.collection_hold ? "Needs review" : reportMoney(expense.amount_cents, expense.currency)}</div>{Number.isSafeInteger(expense.correction_count) && <div className="text-[12.5px] text-equine-inkMuted" data-testid={`finance-expense-original-${expense.id}`}>Corrected; {expense.original_basis === "before_first_logged_correction" ? "before the first logged correction" : "first recorded as"} {reportMoney(expense.original_amount_cents, expense.original_currency)}</div>}</div>)}
+            {report.expense_rows.slice(0, 6).map(expense => <div key={expense.id} className="border-b py-3" data-testid={`finance-expense-${expense.id}`}><div>{expense.vendor || "Expense"} · {fmtDate(expense.spent_at)}</div><div>{expense.collection_hold ? "Needs review" : reportMoney(expense.amount_cents, expense.currency)}</div>{Number.isSafeInteger(expense.correction_count) && <div className="text-sm text-equine-inkMuted" data-testid={`finance-expense-original-${expense.id}`}>Corrected; {expense.original_basis === "before_first_logged_correction" ? "before the first logged correction" : "first recorded as"} {reportMoney(expense.original_amount_cents, expense.original_currency)}</div>}</div>)}
             {!report.expense_rows.length && <p>No expenses in this report.</p>}
           </Card>
           <Card hover={false}><h2 className="font-display text-2xl">Recorded payment profiles</h2>

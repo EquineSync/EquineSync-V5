@@ -115,7 +115,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
 
   if (!enabled) return null;
   const draftNote = request.amendment && request.amends_request_id && (
-    <p className="mt-2 text-[12.5px] text-equine-ink">{draftWords(request)}</p>
+    <p className="mt-2 text-sm text-equine-ink">{draftWords(request)}</p>
   );
   if (request.local_status !== "completed" || request.guardian_envelope_of) return draftNote || null;
 
@@ -214,29 +214,29 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
   let proposeArea = null;
   if (record) {
     if (amended) {
-      proposeArea = <p className="text-[12.5px] text-equine-ink">This agreement was amended and the change is signed: propose further changes to the newest signed agreement.</p>;
+      proposeArea = <p className="text-sm text-equine-ink">This agreement was amended and the change is signed: propose further changes to the newest signed agreement.</p>;
     } else if (unsigned) {
-      proposeArea = <p className="text-[12.5px] text-equine-ink">A change can be proposed once this one is signed, or after it lapses.</p>;
+      proposeArea = <p className="text-sm text-equine-ink">A change can be proposed once this one is signed, or after it lapses.</p>;
     } else if (waiting) {
-      proposeArea = <p className="text-[12.5px] text-equine-ink">A change waits for the signer's decision. Withdraw it to propose another.</p>;
+      proposeArea = <p className="text-sm text-equine-ink">A change waits for the signer's decision. Withdraw it to propose another.</p>;
     } else if (record.may_propose === false) {
       // The server's own reason (a minor's, a fixed-term or lease agreement, no recorded text, the signer themself).
-      proposeArea = <p className="text-[12.5px] text-equine-ink">{record.cannot_propose_because || "A change can't be proposed to this agreement here."}</p>;
+      proposeArea = <p className="text-sm text-equine-ink">{record.cannot_propose_because || "A change can't be proposed to this agreement here."}</p>;
     } else if (!proposing) {
       proposeArea = (
         <button type="button" onClick={startProposing} aria-label={`Propose a change to ${request.display_name}`}
-          className="btn-secondary text-[12px] py-2 px-4 min-h-11">Propose a change</button>
+          className="btn-secondary text-sm py-2 px-4 min-h-11">Propose a change</button>
       );
     } else if (!proposing.newest || proposing.newest.version <= signedVersion || proposing.newest.hash_verified === false) {
       // Both read the stored texts again on request: the date and explanation typed so far are kept.
       proposeArea = (
         <div className="space-y-2">
-          <p className="text-[12.5px] text-equine-ink">
+          <p className="text-sm text-equine-ink">
             {!proposing.newest || proposing.newest.version <= signedVersion
               ? "Store a newer text of this agreement before proposing a change."
               : "The newest stored text doesn't match its recorded hash, so it can't be proposed."}
           </p>
-          <button type="button" onClick={startProposing} className="btn-secondary text-[12px] py-2 px-4 min-h-11">
+          <button type="button" onClick={startProposing} className="btn-secondary text-sm py-2 px-4 min-h-11">
             Check the stored texts again
           </button>
         </div>
@@ -244,25 +244,25 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
     } else {
       proposeArea = (
         <form onSubmit={propose} className="space-y-2">
-          <p className="text-[12.5px] text-equine-ink">Proposes stored text version {proposing.newest.version}, in place of version {signedVersion}.</p>
+          <p className="text-sm text-equine-ink">Proposes stored text version {proposing.newest.version}, in place of version {signedVersion}.</p>
           <div>
-            <label htmlFor={dateId} className="block text-[12.5px] text-equine-ink">Takes effect on</label>
+            <label htmlFor={dateId} className="block text-sm text-equine-ink">Takes effect on</label>
             <input id={dateId} type="date" min={today} value={startsOn} onChange={e => setStartsOn(e.target.value)}
               className="input min-h-11" />
           </div>
           <div>
-            <label htmlFor={effectsId} className="block text-[12.5px] text-equine-ink">What changes for the signer</label>
+            <label htmlFor={effectsId} className="block text-sm text-equine-ink">What changes for the signer</label>
             <textarea id={effectsId} value={effects} maxLength={EFFECTS_MAX} rows={3} aria-describedby={countId}
               onChange={e => setEffects(e.target.value)} className="input w-full" />
-            <p id={countId} className="text-[12px] text-equine-inkMuted">
+            <p id={countId} className="text-sm text-equine-inkMuted">
               {`${effects.length.toLocaleString("en-US")} of ${EFFECTS_MAX.toLocaleString("en-US")} characters`}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <button type="submit" aria-disabled={busy || undefined} className="btn-primary text-[12px] py-2 px-4 min-h-11 aria-disabled:opacity-50">
+            <button type="submit" aria-disabled={busy || undefined} className="btn-primary text-sm py-2 px-4 min-h-11 aria-disabled:opacity-50">
               {busy ? "Proposing…" : "Propose change"}
             </button>
-            <button type="button" onClick={() => setProposing(null)} className="btn-secondary text-[12px] py-2 px-4 min-h-11">Cancel</button>
+            <button type="button" onClick={() => setProposing(null)} className="btn-secondary text-sm py-2 px-4 min-h-11">Cancel</button>
           </div>
         </form>
       );
@@ -274,28 +274,28 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
       {draftNote}
       <button type="button" onClick={toggle} aria-expanded={open} aria-controls={listId}
         aria-label={`${open ? "Hide amendments" : "Amendments"}: ${request.display_name}`}
-        className="btn-secondary text-[12px] py-2 px-4 min-h-11">
+        className="btn-secondary text-sm py-2 px-4 min-h-11">
         {open ? "Hide amendments" : "Amendments"}
       </button>
       {open && (
         <div id={listId} className="space-y-2" aria-busy={loading || busy || undefined}>
-          {loading && !record && <p role="status" className="text-[12.5px] text-equine-inkMuted">Loading amendments…</p>}
+          {loading && !record && <p role="status" className="text-sm text-equine-inkMuted">Loading amendments…</p>}
           {record && (
             <ul aria-label={`Versions of ${request.display_name}`} className="space-y-2">
               {rows.map(v => (
                 <li key={v.number} className="rounded-lg border border-equine-hairline p-2">
-                  <p className="text-[12.5px] text-equine-ink font-medium">
+                  <p className="text-sm text-equine-ink font-medium">
                     {when(v, today) ? `${standing(v, today)}. ${when(v, today)}` : standing(v, today)}
                   </p>
-                  <p className="text-[12px] text-equine-inkMuted">Stored text version {v.text_version}</p>
-                  {v.number > 1 && v.effects && <p className="text-[12.5px] text-equine-ink break-words">What changes: {v.effects}</p>}
+                  <p className="text-sm text-equine-inkMuted">Stored text version {v.text_version}</p>
+                  {v.number > 1 && v.effects && <p className="text-sm text-equine-ink break-words">What changes: {v.effects}</p>}
                   {v.status === "proposed" && record.pending?.number === v.number && record.pending.signer_told === false && (
-                    <p className="text-[12.5px] text-equine-ink">
+                    <p className="text-sm text-equine-ink">
                       The signer wasn't told in the app. Tell them another way, or withdraw it and propose again.
                     </p>
                   )}
                   {v.status === "proposed" && record.pending?.number === v.number && record.pending.signer_can_open === false && (
-                    <p className="text-[12.5px] text-equine-ink">
+                    <p className="text-sm text-equine-ink">
                       The signer can no longer open My Documents in this barn, so they can't approve this change.
                       Withdraw it, and send a new agreement instead.
                     </p>
@@ -303,21 +303,21 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
                   {v.status === "proposed" && (
                     <button type="button" onClick={() => act(`${v.number}/withdraw`, `Change ${v.number} was withdrawn.`, "It couldn't be withdrawn. Try again.")}
                       aria-disabled={busy || undefined} aria-label={`Withdraw change ${v.number}`}
-                      className="btn-secondary text-[12px] py-2 px-4 min-h-11 mt-1 aria-disabled:opacity-50">Withdraw</button>
+                      className="btn-secondary text-sm py-2 px-4 min-h-11 mt-1 aria-disabled:opacity-50">Withdraw</button>
                   )}
                   {approvedUnsigned(v) && (
                     <button type="button" onClick={() => act(`${v.number}/void-draft`, `The unsent draft of change ${v.number} was voided.`, "Its draft couldn't be voided. Try again.")}
                       aria-disabled={busy || undefined} aria-label={`Void the unsent draft of change ${v.number}`}
-                      className="btn-secondary text-[12px] py-2 px-4 min-h-11 mt-1 aria-disabled:opacity-50">Void the unsent draft</button>
+                      className="btn-secondary text-sm py-2 px-4 min-h-11 mt-1 aria-disabled:opacity-50">Void the unsent draft</button>
                   )}
                 </li>
               ))}
             </ul>
           )}
-          {notice && <p ref={noticeRef} tabIndex={-1} className="text-[12.5px] text-equine-ink">{notice}</p>}
+          {notice && <p ref={noticeRef} tabIndex={-1} className="text-sm text-equine-ink">{notice}</p>}
           {proposeArea}
-          {readError && <div role="alert" className="text-[12.5px] text-equine-clay">{readError}</div>}
-          {error && <div role="alert" className="text-[12.5px] text-equine-clay">{error}</div>}
+          {readError && <div role="alert" className="text-sm text-equine-clay">{readError}</div>}
+          {error && <div role="alert" className="text-sm text-equine-clay">{error}</div>}
         </div>
       )}
     </div>

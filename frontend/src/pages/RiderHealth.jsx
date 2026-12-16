@@ -102,7 +102,7 @@ function HeartRateLine({ parts, words }) {
         )}
       </svg>
       {/* Hover detail for pointer users; the same numbers are in the summary and the table, so it is not announced. */}
-      <figcaption className="text-[12.5px] text-equine-inkMuted mt-1 min-h-[1.25rem]" aria-hidden="true">
+      <figcaption className="text-sm text-equine-inkMuted mt-1 min-h-[1.25rem]" aria-hidden="true">
         {hover ? `${fmtTime(hover.at)}: ${hover.value} beats per minute${hover.confidence != null ? `, device confidence ${hover.confidence}` : ""}`
           : geometry.loY === geometry.hiY ? "Every reading was the same." : "Lowest and highest heart rate are the two guide lines."}
       </figcaption>
@@ -143,37 +143,37 @@ function RideDetail({ sessionId, refresh, pending, onPageChanged, reads, rereadA
   const partConfidence = ride.segments.map((s) => confidenceOf(s.readings));
   return (
     <div className="mt-4" data-testid="rider-health-ride">
-      <p className="text-[13.5px] text-equine-ink">
+      <p className="text-[15px] text-equine-ink">
         {corrected
           ? <>{fmtDate(corrected.started_at)}, {fmtTime(corrected.started_at)} · {duration(secondsBetween(corrected.started_at, corrected.ended_at))} (with your corrections)</>
           : <>{fmtDate(ride.started_at)}, {fmtTime(ride.started_at)} · {lengthWords(ride)}</>}
       </p>
       {stopped.length > 0 && (
-        <p className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="rider-health-stopped-note">
+        <p className="text-sm text-equine-inkMuted mt-1" data-testid="rider-health-stopped-note">
           {stopped.map((t) => t.label).join(" and ")} {stopped.length > 1 ? "are" : "is"} not being saved now. These
           readings stay, visible only to you, until you delete them.
         </p>
       )}
       {data.truncated && (
-        <p className="text-[12.5px] text-equine-ink mt-1" role="status">
+        <p className="text-sm text-equine-ink mt-1" role="status">
           This ride is very long, so only its first readings are shown, and the numbers below cover those readings only.
         </p>
       )}
       {words && <HeartRateLine parts={parts} words={words} />}
-      <div className="mt-3 space-y-1 text-[13.5px] text-equine-ink" data-testid="rider-health-ride-summary">
+      <div className="mt-3 space-y-1 text-[15px] text-equine-ink" data-testid="rider-health-ride-summary">
         {words && <p>{words}</p>}
         {energyWords(ride.summary) && <p>{energyWords(ride.summary)}</p>}
         {!words && !energyWords(ride.summary) && <p className="text-equine-inkMuted">No heart rate or energy readings were saved for this ride.</p>}
-        {confidence && <p className="text-[12.5px] text-equine-inkMuted" data-testid="rider-health-confidence">{confidenceWords(confidence)}</p>}
+        {confidence && <p className="text-sm text-equine-inkMuted" data-testid="rider-health-confidence">{confidenceWords(confidence)}</p>}
       </div>
       {ride.missing_segments?.length > 0 && (
-        <p className="text-[12.5px] text-equine-inkMuted mt-2">Gaps: {ride.missing_segments.map(gapWords).join("; ")}.</p>
+        <p className="text-sm text-equine-inkMuted mt-2">Gaps: {ride.missing_segments.map(gapWords).join("; ")}.</p>
       )}
       <button type="button" className="btn-secondary mt-3 text-sm" onClick={() => setShowTable((v) => !v)} aria-expanded={showTable}>
         {showTable ? "Hide the numbers by part" : "Show the numbers by part"}
       </button>
       {showTable && (
-        <table className="mt-3 w-full text-[13px] text-equine-ink" data-testid="rider-health-ride-table">
+        <table className="mt-3 w-full text-sm text-equine-ink" data-testid="rider-health-ride-table">
           <thead>
             <tr className="text-left text-equine-inkMuted">
               <th className="py-1 pr-3 font-medium">Part</th>
@@ -264,15 +264,15 @@ function DeleteControl({ onDone }) {
       {choice && (
         <div className="mt-3 rounded-lg border border-equine-clay bg-equine-card px-3 py-2" role="group" aria-labelledby="rider-health-delete-question"
           data-testid="rider-health-delete-confirm">
-          <p id="rider-health-delete-question" className="text-[13.5px] text-equine-ink">{confirmText}</p>
+          <p id="rider-health-delete-question" className="text-[15px] text-equine-ink">{confirmText}</p>
           <div className="flex gap-2 mt-2">
             <button type="button" className="btn-primary text-sm" disabled={busy} onClick={run}>{busy ? "Deleting…" : "Delete"}</button>
             <button type="button" ref={confirmButton} className="btn-secondary text-sm" disabled={busy} onClick={() => close(choice)}>Keep them</button>
           </div>
         </div>
       )}
-      {result && <p className="text-[13.5px] text-equine-ink mt-2" role="status">{result}</p>}
-      {error && <p className="text-[13.5px] text-equine-clay mt-2" role="alert">{error}</p>}
+      {result && <p className="text-[15px] text-equine-ink mt-2" role="status">{result}</p>}
+      {error && <p className="text-[15px] text-equine-clay mt-2" role="alert">{error}</p>}
     </div>
   );
 }
@@ -357,7 +357,7 @@ export default function RiderHealth() {
     return (
       <div>
         <PageHeader eyebrow="Settings" title="Rider health" />
-        <Card><p className="text-[13.5px] text-equine-inkMuted" data-testid="rider-health-unavailable">Rider health is not available on this account.</p></Card>
+        <Card><p className="text-[15px] text-equine-inkMuted" data-testid="rider-health-unavailable">Rider health is not available on this account.</p></Card>
       </div>
     );
   }
@@ -368,7 +368,7 @@ export default function RiderHealth() {
         subtitle="Ride readings from Apple Health that are saved for you appear here. Only you can see them." />
       {loadError && (
         <div className="mb-4 flex items-center gap-3" role="alert">
-          <p className="text-[13.5px] text-equine-clay">{loadError}</p>
+          <p className="text-[15px] text-equine-clay">{loadError}</p>
           <button type="button" className="btn-secondary text-sm" onClick={load}>Try again</button>
         </div>
       )}
@@ -383,8 +383,8 @@ export default function RiderHealth() {
                 return (
                   <li key={t.key} className="flex items-start justify-between gap-4 flex-wrap">
                     <div>
-                      <p className="text-[14px] text-equine-ink font-medium">{t.label}</p>
-                      <p className="text-[12.5px] text-equine-inkMuted">{t.detail}</p>
+                      <p className="text-[15px] text-equine-ink font-medium">{t.label}</p>
+                      <p className="text-sm text-equine-inkMuted">{t.detail}</p>
                     </div>
                     <div className="flex items-center gap-2">
                       <StatusPill tone={s.on ? "success" : "neutral"}>{s.text}</StatusPill>
@@ -396,19 +396,19 @@ export default function RiderHealth() {
                 );
               })}
             </ul>
-            <p className="text-[12.5px] text-equine-inkMuted mt-3" data-testid="rider-health-not-yet">
+            <p className="text-sm text-equine-inkMuted mt-3" data-testid="rider-health-not-yet">
               Turning these on will open for adults once the wording that explains them is ready. You can always turn one off.
             </p>
-            <p className="text-[12.5px] text-equine-inkMuted mt-2">
+            <p className="text-sm text-equine-inkMuted mt-2">
               Turning a type off stops new readings. Readings already saved stay, visible only to you, until you delete them.
             </p>
-            {notice && <p className="text-[13.5px] text-equine-ink mt-2" role="status">{notice}</p>}
+            {notice && <p className="text-[15px] text-equine-ink mt-2" role="status">{notice}</p>}
           </Card>
 
           <Card className="mt-6">
             <div className="label-eyebrow">Your rides</div>
             {sessions.length === 0 ? (
-              <p className="text-[13.5px] text-equine-inkMuted mt-3" data-testid="rider-health-no-rides">No rides saved yet.</p>
+              <p className="text-[15px] text-equine-inkMuted mt-3" data-testid="rider-health-no-rides">No rides saved yet.</p>
             ) : (
               <>
                 <ul className="mt-3 divide-y divide-equine-hairline" data-testid="rider-health-rides">
@@ -419,10 +419,10 @@ export default function RiderHealth() {
                       <li key={s.id} className="py-3">
                         <button type="button" className="w-full text-left" aria-expanded={open === s.id}
                           onClick={() => setOpen(open === s.id ? null : s.id)}>
-                          <span className="text-[14px] text-equine-ink">{fmtDate(times.started_at)}, {fmtTime(times.started_at)}</span>
-                          <span className="text-[12.5px] text-equine-inkMuted"> · {times.ended_at ? duration(seconds) : "still recording"} · {savedTypes(s.sample_counts)}</span>
+                          <span className="text-[15px] text-equine-ink">{fmtDate(times.started_at)}, {fmtTime(times.started_at)}</span>
+                          <span className="text-sm text-equine-inkMuted"> · {times.ended_at ? duration(seconds) : "still recording"} · {savedTypes(s.sample_counts)}</span>
                           {s.missing_segments?.length > 0 && (
-                            <span className="text-[12.5px] text-equine-inkMuted"> · {s.missing_segments.map(gapWords).join("; ")}</span>
+                            <span className="text-sm text-equine-inkMuted"> · {s.missing_segments.map(gapWords).join("; ")}</span>
                           )}
                         </button>
                         {open === s.id && <RideDetail sessionId={s.id} refresh={refresh} pending={pending.current} onPageChanged={load}
@@ -433,7 +433,7 @@ export default function RiderHealth() {
                   })}
                 </ul>
                 {sessions.length >= LIST_LIMIT && (
-                  <p className="text-[12.5px] text-equine-inkMuted mt-2">Showing your {LIST_LIMIT} most recent rides.</p>
+                  <p className="text-sm text-equine-inkMuted mt-2">Showing your {LIST_LIMIT} most recent rides.</p>
                 )}
               </>
             )}
@@ -441,7 +441,7 @@ export default function RiderHealth() {
 
           <Card className="mt-6">
             <div className="label-eyebrow">Delete readings</div>
-            <p className="text-[13.5px] text-equine-inkMuted mt-2">
+            <p className="text-[15px] text-equine-inkMuted mt-2">
               Deleting removes the readings for good. A record that you deleted them, with no readings in it, is kept.
             </p>
             <DeleteControl onDone={(type) => {
