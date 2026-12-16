@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import html
 import os
+import re
+from functools import lru_cache
 from pathlib import Path
 
 PAGE = "#E8E3EF"      # Lilac Atmosphere, its lighter end
@@ -20,12 +22,12 @@ TEXT = "#2A2A32"
 MUTED = "#666674"
 ACCENT = "#6E5A99"    # Deep Lilac: links, small labels and "Sync"
 
-SANS = "'Source Sans 3','Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,Helvetica,Arial,sans-serif"
-SERIF = "'Libre Bodoni',Georgia,'Times New Roman',serif"
+SANS = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif"
+SERIF = "Georgia,'Times New Roman',serif"
 
 #: The logo on its own white plate, so it stays readable where a mail app turns the card dark.
 LOGO_PATH = "/brand/email/signature-lockup-512.png"
-LOGO_WIDTH, LOGO_HEIGHT = 230, 45
+LOGO_WIDTH = 230   # no height: EMAIL_LOGO_URL may name a picture of another shape
 
 P = f"margin:0 0 18px 0;font-family:{SANS};font-size:16px;line-height:1.6;color:{TEXT};"
 LINK = f"color:{ACCENT};text-decoration:underline;"
@@ -47,7 +49,7 @@ def logo_address() -> str:
         return value if value.startswith(("https://", "http://")) else ""
 
     chosen = address("EMAIL_LOGO_URL")
-    if chosen and not chosen.endswith("/icon-192.png"):
+    if chosen and not re.search(r"/icon-192\.png(?:[?#]|$)", chosen):
         return html.escape(chosen, quote=True)
     return html.escape((address("APP_BASE_URL", "PUBLIC_APP_URL") or "https://www.equine-sync.com") + LOGO_PATH, quote=True)
 
@@ -57,18 +59,25 @@ def logo(logo_url: str) -> str:
     picture's own words ("EquineSync") show in the same type."""
     if not logo_url:
         return f'<span style="font-family:{SERIF};font-size:26px;line-height:1.2;">{WORDMARK}</span>'
-    return (f'<img src="{logo_url}" alt="EquineSync" width="{LOGO_WIDTH}" height="{LOGO_HEIGHT}" '
+    return (f'<img src="{logo_url}" alt="EquineSync" width="{LOGO_WIDTH}" '
             f'style="display:block;width:{LOGO_WIDTH}px;max-width:100%;height:auto;border:0;'
             f'font-family:{SERIF};font-size:26px;line-height:1.2;color:{TEXT};" />')
 
 
+@lru_cache(maxsize=1)
+def _frame() -> str:
+    return _FRAME.read_text(encoding="utf-8")
+
+
 def page(content: str) -> str:
     """A whole email: ``content``, which is HTML, on the card. Adds no words of its own."""
-    return _FRAME.read_text(encoding="utf-8").replace("{content}", content)
+    return _frame().replace("{content}", content)
 
 
-def message(content: str) -> str:
-    """The logo above a short message written as plain ``<p>`` and ``<a href>`` tags, in the shared look. Its words are unchanged."""
+def message(content: str, *, picture: bool = True) -> str:
+    """The logo above a short message written as plain ``<p>`` and ``<a href>`` tags, in the shared look. Its words are unchanged.
+
+    ``picture=False`` writes the name in type instead: an email that must hold no web address has no logo to load."""
     styled = content.replace("<p>", f'<p style="{P}">').replace("<a href=", f'<a style="{LINK}" href=')
-    return page(f'{logo(logo_address())}<div style="margin:20px 0 24px 0;border-top:1px solid {LINE};font-size:0;line-height:0;">'
+    return page(f'{logo(logo_address() if picture else "")}<div style="margin:20px 0 24px 0;border-top:1px solid {LINE};font-size:0;line-height:0;">'
                 f"&nbsp;</div>{styled}")

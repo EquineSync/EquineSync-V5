@@ -1024,7 +1024,8 @@ async def tell_guardians_of_invite(db: Any, *, email: str, barn_name: str, send:
             continue
         try:   # one guardian's failure never stops the next
             result = await send(to=delivery["address"], subject=subject, text=text,
-                                html=email_look.message(f"<p>{html.escape(text)}</p><p>— EquineSync</p>"))
+                                html=email_look.message(f"<p>{html.escape(text)}</p><p>— EquineSync</p>",
+                                                        picture=False))   # this notice never holds a link
             sent += (result or {}).get("status") != "error"
         except Exception:  # noqa: BLE001 - the invite itself stands
             logger.exception("guardian invite notice failed")

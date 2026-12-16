@@ -1,5 +1,5 @@
 """Every email is in the light look: the brand's colours, readable text, nothing under 14px. Pure rendering."""
-import json
+import ast
 import re
 from html.parser import HTMLParser
 from pathlib import Path
@@ -117,16 +117,35 @@ def test_the_checks_catch_the_old_look():
     assert _light(look["ground"]) < 0.4 and "#7A7A7A" not in _approved()
 
 
+def _code_built_html(source):
+    """Each piece of HTML written in code and given the name ``html``: a keyword argument or a variable."""
+    for node in ast.walk(ast.parse(source)):
+        value = node.value if isinstance(node, ast.keyword) and node.arg == "html" else None
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "html" for t in node.targets):
+            value = node.value
+        if value is None:
+            continue
+        if isinstance(value, ast.Call) and ast.unparse(value.func).startswith("email_look."):
+            continue
+        texts = [n.value for n in ast.walk(value) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+        if any(re.search(r"<(p|div|a|span|table|body|h\d)\b", text) for text in texts):
+            yield node.value.lineno
+
+
 def test_no_email_is_sent_outside_the_look():
     """An email's HTML built in code goes through email_look. A new one that does not is named here."""
-    bare = []
-    for path in sorted(BACKEND.rglob("*.py")):
-        if {"tests", "scripts"} & set(path.relative_to(BACKEND).parts) or ".venv" in path.parts:
-            continue
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if re.search(r"\bhtml=\(?\s*(?:f|rf)?[\"']", line):
-                bare.append(f"{path.relative_to(BACKEND)}: {line.strip()[:80]}")
+    bare = [f"{path.relative_to(BACKEND)}:{line}" for path in sorted(BACKEND.rglob("*.py"))
+            if not {"tests", "scripts", ".venv"} & set(path.relative_to(BACKEND).parts)
+            for line in _code_built_html(path.read_text(encoding="utf-8"))]
     assert bare == []
+
+
+@pytest.mark.parametrize("source", [
+    'send(html=f"<p>{x}</p>")', 'send(\n    html=(\n        f"<p>Hi {x}</p>"\n        "<p>y</p>"),\n)',
+    'html = f"""\n<div style=\'color: #232734;\'>Hi</div>"""', 'send(html="<p>a</p>" + tail)'])
+def test_the_bare_email_check_sees_every_way_of_writing_one(source):
+    assert list(_code_built_html(source))
+    assert not list(_code_built_html('send(html=email_look.message(f"<p>{x}</p>"))'))
 
 
 def test_a_short_message_keeps_its_words():
@@ -134,9 +153,15 @@ def test_a_short_message_keeps_its_words():
     assert [text for text, _ in words(html)] == ["EquineSync", "Robin & Halo", "— EquineSync"]
 
 
+def test_a_message_without_the_picture_holds_no_web_address():
+    html = email_look.message("<p>Robin</p>", picture=False)
+    assert "http" not in html and "<img" not in html and [t for t, _ in words(html)][:2] == ["Equine", "Sync"]
+
+
 @pytest.mark.parametrize("setting, expected", [
     (None, "https://app.example.com/brand/email/signature-lockup-512.png"),
     ("https://cdn.example.com/icon-192.png", "https://app.example.com/brand/email/signature-lockup-512.png"),
+    ("https://cdn.example.com/icon-192.png?v=2", "https://app.example.com/brand/email/signature-lockup-512.png"),
     ("https://cdn.example.com/logo.png", "https://cdn.example.com/logo.png"),
     ("not an address", "https://app.example.com/brand/email/signature-lockup-512.png"),
 ])

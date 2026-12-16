@@ -429,19 +429,24 @@ def _open_digest(app_base_url: str, section_label: str, title: str) -> list:
             f'<h1 style="{email_look.TITLE}">{title}</h1>']
 
 
+def _digest_block(content: str, style: str = "") -> str:
+    """Content under a line. A table cell, because Outlook ignores padding on a div."""
+    return (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
+            f'<td style="padding:18px 0 12px 0;border-top:1px solid {email_look.LINE};{style}">{content}</td></tr></table>')
+
+
 def _digest_section(name: str, paragraphs: list) -> str:
     """One horse, or one subject, under a line. The paragraphs are HTML."""
     rows = "".join(f'<p style="{_DIGEST_LINE}">{line}</p>' for line in paragraphs)
-    return (f'<div style="padding:18px 0 12px 0;border-top:1px solid {email_look.LINE};">'
-            f'<div style="margin:0 0 6px 0;{email_look.LABEL}">{name}</div>{rows}</div>')
+    return _digest_block(f'<div style="margin:0 0 6px 0;{email_look.LABEL}">{name}</div>{rows}')
 
 
 def _close_digest(app_base_url: str, reason: str) -> str:
     settings_url = (app_base_url.rstrip("/") + "/settings") if app_base_url else "/settings"
-    return (f'<div style="margin-top:14px;padding-top:18px;border-top:1px solid {email_look.LINE};{email_look.SMALL}">'
+    return _digest_block(
             f'<div style="margin-bottom:5px;font-family:{email_look.SERIF};font-size:18px;">{email_look.WORDMARK}</div>'
             f'{reason} '
-            f'<a style="{email_look.LINK}" href="{settings_url}">Manage preferences</a>.</div>')
+            f'<a style="{email_look.LINK}" href="{settings_url}">Manage preferences</a>.', email_look.SMALL)
 
 
 _DIGEST_LINE = email_look.P.replace("margin:0 0 18px 0", "margin:0 0 8px 0")
