@@ -6,8 +6,9 @@ holds nobody: behind IDENTITY_FEATURES=terms_prompt, /auth/me says where the per
 POST /auth/terms/accept records an agreement, checked as sign-up checks it (both boxes, the current versions). The hold
 itself is PR 5b, behind its own switch.
 
-A child's own login is not asked: the scope note has a verified guardian agree for each child (PR 4), and the lead has
-not yet answered whether a child's login is held. Adults and accounts of unknown age are asked.
+A child's own login is not asked, and the lead (#1587, 15 Dec) answered that the hold never applies to a child's
+account: a verified guardian agrees for each child (PR 4). Who is a child is decided from the age the account records,
+with the existing helpers. Adults and accounts of unknown age are asked.
 In-process, real app; each switch-off case shows main's behaviour."""
 from __future__ import annotations
 
@@ -207,7 +208,8 @@ def test_switch_on_agreeing_records_the_versions_shown_and_what_came_before(
     assert _status(client, headers)["terms_status"]["state"] == "current"
     agreed = [c for c in audit if c.get("action") == "auth.terms_accepted"]
     assert len(agreed) == 1
-    assert agreed[0]["metadata"] == {**CURRENT, "prior_state": prior}    # the trail keeps no IP
+    # The details don't repeat the IP: core/audit.py records the request's IP in a field of its own.
+    assert agreed[0]["metadata"] == {**CURRENT, "prior_state": prior}
 
 
 @pytest.mark.parametrize("choices", [
