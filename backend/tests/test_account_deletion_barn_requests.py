@@ -20,7 +20,7 @@ from core.service_editor_commands import arena_reservation_data
 from test_account_deletion_billing import _delete
 from test_care_editor_recovery import run_db
 
-REQUESTS, CALENDAR = srd.COLLECTION, srd.CALENDAR
+REQUESTS, CALENDAR, LOG = srd.COLLECTION, srd.CALENDAR, srd.LOG
 NAME = "Deleted User"
 WORDS = booked.ARENA["details"]
 THEN = "2026-12-01T00:00:00+00:00"
@@ -52,8 +52,9 @@ def _row(db, rid):
 
 
 def _left(db, *words):
-    """Which of the words any request or calendar entry still holds, in any field."""
-    stored = json.dumps([list(db[name].find({})) for name in (REQUESTS, CALENDAR)], default=str, ensure_ascii=False)
+    """Which of the words any request, calendar entry or line of the change log still holds, in any field."""
+    stored = json.dumps([list(db[name].find({})) for name in (REQUESTS, CALENDAR, LOG)], default=str,
+                        ensure_ascii=False)
     return [word for word in words if word in stored]
 
 
@@ -189,7 +190,7 @@ async def _approved(db, rid="r", row=None):
 
 
 async def _all_words(db):
-    rows = [row for name in (REQUESTS, CALENDAR) for row in await db[name].find({}).to_list(None)]
+    rows = [row for name in (REQUESTS, CALENDAR, LOG) for row in await db[name].find({}).to_list(None)]
     return json.dumps(rows, default=str, ensure_ascii=False)
 
 
@@ -262,11 +263,231 @@ def test_a_request_with_no_name_on_it_still_loses_its_words_and_gains_no_name():
     async def check(db):
         await db.users.insert_one(dict(LEE))
         await db[REQUESTS].insert_one(_request(requester_name=None))
-        await _approved(db)
+        entry = await _approved(db)
+        line = _clinic_line({"id": entry, "title": "Arena rental · Owner", "status": "reserved"})
+        await db[LOG].insert_one(dict(line))
         await srd.forget_person(db, "u-1")
+        assert await db[LOG].find_one({}, {"_id": 0}) == line   # that title names nobody
         data, row = (await db[CALENDAR].find_one({}))["data"], await db[REQUESTS].find_one({})
         assert (data["title"], data["owner_name"], data["notes"]) == ("Arena rental · Owner", "", "")
         assert (row["requester_name"], row["details"]) == (None, None)
+    run_db(check)
+
+
+# ---- the calendar's change log ---------------------------------------------------------------------------------------
+
+ENTRIES = "/api/feature-modules/arena-schedule/records"
+
+
+def test_the_calendars_change_log_loses_the_name_and_the_words_and_keeps_every_line(client, isolated_app_database):
+    """Staff change the booking, after another that overlaps it was made: the line about that one has the old title.
+    The log keeps who did what and all that staff wrote."""
+    db = isolated_app_database
+    booked._seed(db)
+    db.horses.insert_one({"id": "horse_other", "barn_id": booked.BARN, "name": "Juno", "status": "active",
+                          "owner_user_id": "a14_other"})
+    hers = _ask(client, _olive())
+    his = _ask(client, booked._headers("a14_other", "horse_owner"), horse_id="horse_other", requested_time="15:00")
+    for rid in (hers, his):
+        assert _approve(client, rid).status_code == 200
+    clinic = client.post(ENTRIES, headers=_ada(), json={"data": {
+        "arena_name": "Indoor", "title": "Barn clinic", "date": booked.ARENA["requested_date"], "start_time": "09:30",
+        "end_time": "10:30", "status": "reserved", "conflict_override_reason": "Both agreed to share"}})
+    assert clinic.status_code == 200, clinic.text
+    for rid in (hers, his):
+        entry = db[CALENDAR].find_one({"data.source_request_id": rid})["id"]
+        changed = client.patch(f"{ENTRIES}/{entry}", headers=_ada(), json={"data": {
+            "title": "Clinic day", "notes": "Gate B is locked", "conflict_override_reason": "Both agreed to share"}})
+        assert changed.status_code == 200, changed.text
+    made, edited, other = list(db[LOG].find({}).sort("created_at", 1))
+    [copied] = made["after"]["data"]["conflict_details"]["overlaps"]
+    assert copied["title"] == "Arena rental · Olive Owner"
+    for line, name in ((edited, "Olive Owner"), (other, "Oscar Other")):
+        was, now = line["before"]["data"], line["after"]["data"]
+        assert (was["title"], was["owner_name"], was["notes"]) == (f"Arena rental · {name}", name, WORDS)
+        assert (now["title"], now["owner_name"], now["notes"]) == ("Clinic day", name, "Gate B is locked")
+    assert _delete(client, _olive()).status_code == 200
+    after = {line["id"]: line for line in db[LOG].find({})}
+    copied["title"] = f"Arena rental · {NAME}"
+    assert after.pop(made["id"]) == made
+    assert after.pop(other["id"]) == other   # another person's, whose words are the same
+    [(line_id, line)] = after.items()
+    gone = {"title": f"Arena rental · {NAME}", "owner_name": NAME, "notes": ""}
+    assert line_id == edited["id"] and edited["actor_name"] == "Ada Admin"
+    assert line == {
+        **edited, "before": {**edited["before"], "data": {**edited["before"]["data"], **gone}},
+        "after": {**edited["after"], "data": {**edited["after"]["data"], "owner_name": NAME}}}
+
+
+def _line(entry, **after):
+    """A line of the log, as routes/backlog.py writes one for an edit."""
+    return {"id": "line", "barn_id": "barn", "action": "record_updated", "module_key": "arena-schedule",
+            "collection": CALENDAR, "record_id": entry["id"], "actor_id": "m-1", "actor_name": "Mo Manager",
+            "before": entry, "after": {**entry, "data": {**entry["data"], **after}}, "created_at": THEN}
+
+
+def _clinic_line(*overlaps):
+    """The same, about another booking, which lists the ones it overlaps."""
+    return {**_line({"id": "clinic", "data": {"title": "Barn clinic", "conflict_details": {
+        "overlaps": [dict(overlap) for overlap in overlaps]}}}, start_time="09:45"), "id": "line-2"}
+
+
+def test_another_bookings_line_loses_only_the_title_it_copied_though_staff_have_since_changed_the_booking():
+    async def check(db):
+        await db.users.insert_one(dict(LEE))
+        await db[REQUESTS].insert_one(_request())
+        entry = await _approved(db)
+        await db[CALENDAR].update_one({"id": entry}, {"$set": {"data.title": "Clinic day"}})
+        copied = {"id": entry, "title": "Arena rental · Lee Leaver", "status": "reserved"}
+        # A booking of someone with the same name, and this one again as staff had renamed it.
+        others = [{**copied, "id": "entry-other"}, {**copied, "title": "Clinic day"}]
+        await db[LOG].insert_one(_clinic_line(copied, *others))
+        await srd.forget_person(db, "u-1")
+        line = await db[LOG].find_one({}, {"_id": 0})
+        assert line == _clinic_line({**copied, "title": f"Arena rental · {NAME}"}, *others)
+        assert line["before"]["data"]["conflict_details"] == line["after"]["data"]["conflict_details"]
+        assert (await db[CALENDAR].find_one({"id": entry}))["data"]["title"] == "Clinic day"
+    run_db(check)
+
+
+def test_staffs_request_keeps_its_note_in_the_log_and_loses_the_name():
+    async def check(db):
+        await db.users.insert_one({**LEE, "role": "barn_manager"})
+        await db[REQUESTS].insert_one(_request())
+        await _approved(db)
+        entry = await db[CALENDAR].find_one({}, {"_id": 0})
+        await db[LOG].insert_one(_line(entry, start_time="10:00"))
+        await srd.forget_person(db, "u-1")
+        line = await db[LOG].find_one({}, {"_id": 0})
+        gone = {"title": f"Arena rental · {NAME}", "owner_name": NAME}
+        assert line == _line({**entry, "data": {**entry["data"], **gone}}, start_time="10:00")
+        assert line["before"]["data"]["notes"] == WORDS
+    run_db(check)
+
+
+def test_a_line_written_just_after_the_calendar_was_cleared_is_cleared_too(monkeypatch):
+    """An edit saves the entry first and its line after, so the line can arrive once the deletion has the calendar. So
+    can one about a booking that overlaps it."""
+    real = arena_admission.transaction
+
+    async def then_logged(db, barn_id, callback):
+        entry = await db[CALENDAR].find_one({}, {"_id": 0})
+        result = await real(db, barn_id, callback)
+        await db[LOG].insert_many([_line(entry, start_time="10:00"), _clinic_line(
+            {"id": entry["id"], "title": entry["data"]["title"], "status": "reserved"})])
+        return result
+
+    async def check(db):
+        await db.users.insert_one(dict(LEE))
+        await db[REQUESTS].insert_one(_request())
+        await _approved(db)
+        monkeypatch.setattr(arena_admission, "transaction", then_logged)
+        await srd.forget_person(db, "u-1")
+        assert await db[LOG].count_documents({}) == 2
+        stored = await _all_words(db)
+        assert "Lee Leaver" not in stored and WORDS not in stored
+    run_db(check)
+
+
+def test_an_edit_that_read_the_booking_before_it_was_cleared_is_refused_and_writes_no_line(
+        client, isolated_app_database, monkeypatch):
+    db, real = isolated_app_database, arena_admission.update
+    booked._seed(db)
+    assert _approve(client, _ask(client, _olive())).status_code == 200
+    entry = db[CALENDAR].find_one({})["id"]
+
+    async def cleared_first(db_, current, fields):
+        await srd.forget_person(db_, "a14_owner")
+        return await real(db_, current, fields)
+    monkeypatch.setattr(arena_admission, "update", cleared_first)
+    refused = client.patch(f"{ENTRIES}/{entry}", headers=_ada(), json={"data": {"start_time": "11:00"}})
+    assert refused.status_code == 409, refused.text
+    assert db[LOG].count_documents({}) == 0
+    assert _left(db, "Olive Owner", WORDS) == []
+
+
+class _Stops:
+    """The real database, except that the write to a request or to the log that ``at`` picks fails."""
+
+    def __init__(self, real, at):
+        self._real, self._at = real, at
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def __getitem__(self, name):
+        real, at = self._real[name], self._at
+        if name not in (REQUESTS, LOG):
+            return real
+
+        class Rows:
+            def __getattr__(self, attr):
+                return getattr(real, attr)
+
+            async def update_one(self, query, change, **kwargs):
+                if at(name, change.get("$set", {})):
+                    raise RuntimeError("synthetic database failure")
+                return await real.update_one(query, change, **kwargs)
+
+            async def update_many(self, query, change, **kwargs):
+                if at(name, change.get("$set", {})):
+                    raise RuntimeError("synthetic database failure")
+                return await real.update_many(query, change, **kwargs)
+        return Rows()
+
+
+def _logs(name, change, part):
+    return name == LOG and any(part in field for field in change)
+
+
+# Where the run stops -> the write that fails, and which copies in the log still have the name: the booking's own line
+# as it was before and after the edit, and the line about a booking that overlaps it.
+STOPS = {
+    "after the calendar": (lambda *write: _logs(*write, "before."), ["before", "after", "other"]),
+    "half way through the log": (lambda *write: _logs(*write, "after."), ["after", "other"]),
+    "before the lines about other bookings": (lambda *write: _logs(*write, ".overlaps"), ["other"]),
+    "before the request's own words": (lambda name, change: name == REQUESTS and srd.CLEARED_AT in change, []),
+}
+
+
+@pytest.mark.parametrize("by", ["deletion", "hourly-pass"])
+@pytest.mark.parametrize("stop", list(STOPS), ids=lambda name: name.replace(" ", "-").replace("'", ""))
+def test_a_run_that_stops_part_way_still_has_the_words_it_needs_to_finish(stop, by):
+    """The calendar is cleared first, then the log, and the request's own name and words last."""
+    at, still_named = STOPS[stop]
+    person = {**LEE, "account_status": "deleted" if by == "hourly-pass" else "active"}
+
+    async def run(db):
+        if by == "deletion":
+            return await al.anonymize_and_deactivate_user(db, person, performed_by=person)
+        return await al.finish_removals_of_deleted_accounts(db)
+
+    async def check(db):
+        await db.users.insert_one(dict(person))
+        await db[REQUESTS].insert_one(_request())
+        await _approved(db)
+        entry = await db[CALENDAR].find_one({}, {"_id": 0})
+        title = {"id": entry["id"], "title": entry["data"]["title"], "status": "reserved"}
+        await db[LOG].insert_many([_line(entry, start_time="10:00"), _clinic_line(title)])
+        if by == "deletion":
+            with pytest.raises(RuntimeError, match="synthetic"):
+                await run(_Stops(db, at))
+            assert await db.users.find_one({"id": "u-1"}, {"_id": 0}) == person
+        else:
+            assert (await run(_Stops(db, at)))["failed"] == 1
+        booking, row = [await db[name].find_one({}) for name in (CALENDAR, REQUESTS)]
+        line, other = [await db[LOG].find_one({"id": line_id}) for line_id in ("line", "line-2")]
+        assert (booking["data"]["owner_name"], booking["data"]["notes"]) == (NAME, "")
+        copies = {"before": line["before"], "after": line["after"], "other": other}
+        assert [kept for kept, copy in copies.items() if "Lee Leaver" in json.dumps(copy, default=str)] == still_named
+        assert (row["requester_name"], row["details"], row.get(srd.CLEARED_AT)) == ("Lee Leaver", WORDS, None)
+        done = await run(db)
+        if by == "hourly-pass":
+            assert (done["requests_cleared"], done["failed"]) == (1, 0)
+        stored = await _all_words(db)
+        assert "Lee Leaver" not in stored and WORDS not in stored
+        assert (await db[REQUESTS].find_one({}))[srd.CLEARED_AT]
+        assert await db[LOG].count_documents({}) == 2
     run_db(check)
 
 

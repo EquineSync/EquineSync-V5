@@ -1,8 +1,9 @@
 """What deleting an account clears from ``service_requests``, which holds two kinds of row told apart by ``source``.
 
 * A request to the barn (routes/operations.py); the person is ``requested_by``. Their name and details go, and a
-  waiting one is declined by the system. An approval copies the name and details onto the barn's calendar, and a later
-  booking that overlaps it copies its title, so those copies go too. The booking, its horse, type and times stay. One
+  waiting one is declined by the system. An approval copies the name and details onto the barn's calendar, a later
+  booking that overlaps it copies its title, and the barn's change log keeps each booking as it was before and after a
+  change, so those copies go too. The booking, its horse, type and times stay, and so does every line of the log. One
   raised by barn staff about a horse that isn't theirs is the barn's: only the name goes, and a waiting one stays open.
 * An owner's care message about a horse (routes/horse_ledger.py); the person is ``owner_user_id``. Their words go and
   an open one is resolved. The request, its dates and the barn's reply stay with the horse.
@@ -21,9 +22,10 @@ from core.service_request_fence import OWNER, REQUESTED_AS, STAFF
 
 COLLECTION = "service_requests"
 CALENDAR = "arena_schedule_blocks"   # core.arena_admission.BLOCKS
+LOG = "backlog_audit_events"   # routes/backlog.py: who changed one of the barn's records, when, and what it was
 CARE = "owner_care_ledger"
 PERSON_FIELDS = ("requested_by", "owner_user_id")
-COPIED_TO = (CALENDAR,)   # the other collections ``copies`` names rows in
+COPIED_TO = (CALENDAR, LOG)   # the other collections ``copies`` names rows in
 CLEARED_AT = "sender_deleted_at"
 DELETED_NAME = "Deleted User"
 SYSTEM_ACTOR = {"id": None, "full_name": "EquineSync", "role": "system"}   # as core/account_lifecycle.py
@@ -37,6 +39,8 @@ TYPE_LINES = frozenset("Service type: " + kind for kind in (
 # that its own request keeps.
 _OVERLAPS = ((CALENDAR, "data.conflict_details.overlaps"),
              (COLLECTION, "arena_projection.block.data.conflict_details.overlaps"))
+_LOGGED = ("before.data", "after.data")   # the two copies of a calendar entry that a line of the log keeps
+_LOGGED_OVERLAPS = tuple((LOG, f"{at}.conflict_details.overlaps") for at in _LOGGED)
 
 
 def _now() -> str:
@@ -138,25 +142,42 @@ async def _entry_ids(db, requests: List[Dict[str, Any]], session=None) -> List[s
 
 async def copies(db, uid: str) -> Dict[str, List[Dict[str, Any]]]:
     """Collection -> filters for the other rows ``forget_person`` may change: the calendar entries made from this
-    person's requests, and other bookings that keep the title of one. A legal hold on one stops the deletion."""
+    person's requests, other bookings that keep the title of one, and the lines of the barn's change log that keep
+    either. A legal hold on one stops the deletion."""
     rows = await db[COLLECTION].find(_to_the_barn(uid), {"_id": 0, "id": 1, "arena_projection.block.id": 1}).to_list(
         None)
     asked = [row for row in rows if row.get("id")]
     if not asked:
         return {}
+    ids = {"$in": [row["id"] for row in asked]}
     out: Dict[str, List[Dict[str, Any]]] = {
-        CALENDAR: [{"data.source_request_id": {"$in": [row["id"] for row in asked]}}]}
+        CALENDAR: [{"data.source_request_id": ids}],
+        LOG: [{"collection": CALENDAR, f"{at}.source_request_id": ids} for at in _LOGGED]}
     entries = await _entry_ids(db, asked)
     if entries:
-        for name, path in _OVERLAPS:
+        for name, path in (*_OVERLAPS, *_LOGGED_OVERLAPS):
             out.setdefault(name, []).append({f"{path}.id": {"$in": entries}})
     return out
+
+
+async def _clear_titles(db, places, barn_id: str, name: str, entries: List[str], session=None) -> None:
+    """Take the person out of the titles that other bookings keep of these entries. The title looked for is the one the
+    approval wrote, as staff may have changed the entry's since, and the id must match too: two people can have one
+    name."""
+    copy = {"id": {"$in": entries}, "title": _title(name)}
+    for collection, path in places:
+        await db[collection].update_many(
+            {"barn_id": {"$in": [barn_id, None]}, path: {"$elemMatch": copy}},
+            {"$set": {f"{path}.$[copy].title": _title(DELETED_NAME)}},
+            array_filters=[{f"copy.{key}": value for key, value in copy.items()}], session=session)
 
 
 async def _clear_copies(db, row: Dict[str, Any], *, words: bool) -> None:
     """Take the person off the calendar entry made from this request. Staff can edit an entry, so each field changes
     only while it still holds what the approval copied. All in the transaction every arena booking is made in: one made
-    at the same moment either comes first, and its copy of the title is found here, or copies the cleared title."""
+    at the same moment either comes first, and its copy of the title is found here, or copies the cleared title. The
+    log comes next, because an edit writes its line once it has been saved. The request's own name and words go last of
+    all (``_forget_barn_request``): a copy is known by them, so a run that stops part-way can still be finished."""
     from core import arena_admission
     from core.tenancy import PRIMARY_BARN_ID
     barn_id = row.get("barn_id") or PRIMARY_BARN_ID
@@ -178,18 +199,20 @@ async def _clear_copies(db, row: Dict[str, Any], *, words: bool) -> None:
             at = f"data.{field}"
             await db[CALENDAR].update_many({**of_request, at: copied}, {"$set": {at: cleared}}, session=session)
         entries = await _entry_ids(db, [row], session)
-        if not (name and entries):
-            return
-        copy = {"id": {"$in": entries}, "title": _title(name)}
-        for collection, path in _OVERLAPS:
-            await db[collection].update_many(
-                {"barn_id": {"$in": [barn_id, None]}, path: {"$elemMatch": copy}}, {"$set": {
-                    f"{path}.$[copy].title": _title(DELETED_NAME)}},
-                array_filters=[{f"copy.{key}": value for key, value in copy.items()}], session=session)
+        if name and entries:
+            await _clear_titles(db, _OVERLAPS, barn_id, name, entries, session)
     try:
         await arena_admission.transaction(db, barn_id, apply)
     except HTTPException as exc:   # worded for someone booking an arena, not for someone deleting an account
         raise RuntimeError("the arena calendar's copies of a deleted person's request were not cleared") from exc
+    for at in _LOGGED:
+        of_request = {"collection": CALENDAR, "barn_id": {"$in": [barn_id, None]},
+                      f"{at}.source_request_id": row["id"]}
+        for field, copied, cleared in changes:
+            await db[LOG].update_many({**of_request, f"{at}.{field}": copied}, {"$set": {f"{at}.{field}": cleared}})
+    entries = await _entry_ids(db, [row])
+    if name and entries:
+        await _clear_titles(db, _LOGGED_OVERLAPS, barn_id, name, entries)
 
 
 async def _forget_barn_request(db, row: Dict[str, Any], *, staff: bool) -> None:

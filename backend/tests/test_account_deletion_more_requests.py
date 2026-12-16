@@ -218,6 +218,12 @@ COPIES = {
     "another-persons-request": ("barn", {"type": "arena_use", "status": "approved"}, srd.COLLECTION, lambda: {
         **_barn("other", "u-2", type="arena_use", status="approved", requester_name="Sam Stays", details=None),
         "arena_projection": {"state": "complete", "block": {"id": "entry-2", "data": _overlapping()}}}),
+    "change-log": ("barn", {"type": "arena_use", "status": "approved"}, srd.LOG, lambda: {
+        "id": "line", "barn_id": "b_far", "collection": srd.CALENDAR, "record_id": "entry", "before": _entry(),
+        "after": {**_entry(), "data": {**_entry()["data"], "notes": "Gate B"}}, "created_at": THEN}),
+    "change-log-of-another-booking": ("barn", {"type": "arena_use", "status": "approved"}, srd.LOG, lambda: {
+        "id": "line", "barn_id": "b_far", "collection": srd.CALENDAR, "record_id": "clinic", "before": None,
+        "after": {"id": "clinic", "data": {"title": "Barn clinic", **_overlapping()}}, "created_at": THEN}),
     "document": ("document", {"status": "fulfilled"}, docs.COLLECTION, lambda: {
         "id": "doc", "barn_id": "b_far", "horse_id": "h-1", "kind": "cvi", "status": "uploaded", "request_id": "r",
         "document_editor_effects": {"k1": {"state": "complete", "steps": [
@@ -298,7 +304,7 @@ def test_the_deletion_names_every_field_its_filters_use_and_every_collection_it_
     assert "requester_user_id" in rows[pbr.COLLECTION]
     for name in (ccr.COLLECTION, docs.REQUESTS_COLLECTION, ta.REQUESTS):
         assert rows[name] == ("requested_by_user_id",), name
-    assert {srd.CALENDAR, docs.COLLECTION, pbr.pv.COLLECTION} <= set(rows) | al._other_collections()
+    assert {srd.CALENDAR, srd.LOG, docs.COLLECTION, pbr.pv.COLLECTION} <= set(rows) | al._other_collections()
 
 
 # ---- the hourly pass: accounts deleted before this shipped -----------------------------------------------------------
@@ -390,9 +396,10 @@ def test_the_preview_says_what_goes_and_what_stays():
     removed, kept = [next(s for s in al.DELETION_PREVIEW if s["kind"] == k)["items"] for k in ("removed", "kept")]
     for line in (
             "Your name and the details you wrote on requests you sent to a barn, such as one for the arena, and the "
-            "same name and details on the barn's calendar, unless staff have changed them there. One still waiting is "
-            "declined. A booking the barn made from one stays, with its horse, dates and times. On one you sent as "
-            "barn staff about a horse that isn't yours, only your name goes, and one still waiting stays open.",
+            "copies of them on the barn's calendar and in the barn's change log, unless staff have rewritten them. One "
+            "still waiting is declined. A booking the barn made from one stays, with its horse, dates and times. On "
+            "one you sent as barn staff about a horse that isn't yours, only your name goes, and one still waiting "
+            "stays open.",
             "What you wrote in the care requests and care messages you sent about a horse, and your name on them. The "
             "request itself stays with the horse: its type, its dates, and what the barn answered or noted. One still "
             "open is closed, except a change for set dates that have started and whose end the barn hasn't reviewed.",

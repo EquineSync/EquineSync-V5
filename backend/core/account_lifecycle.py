@@ -1216,10 +1216,10 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "request, and the title of a visit the provider planned. On a visit or booking request you sent for a barn you "
         "manage, only your name goes: what you wrote stays with the barn, and a visit request stays open.",
         "Your name, email address and message on any request you made to join a barn. One still waiting is withdrawn.",
-        "Your name and the details you wrote on requests you sent to a barn, such as one for the arena, and the same "
-        "name and details on the barn's calendar, unless staff have changed them there. One still waiting is declined. "
-        "A booking the barn made from one stays, with its horse, dates and times. On one you sent as barn staff about "
-        "a horse that isn't yours, only your name goes, and one still waiting stays open.",
+        "Your name and the details you wrote on requests you sent to a barn, such as one for the arena, and the "
+        "copies of them on the barn's calendar and in the barn's change log, unless staff have rewritten them. One "
+        "still waiting is declined. A booking the barn made from one stays, with its horse, dates and times. On one you "
+        "sent as barn staff about a horse that isn't yours, only your name goes, and one still waiting stays open.",
         "What you wrote in the care requests and care messages you sent about a horse, and your name on them. The "
         "request itself stays with the horse: its type, its dates, and what the barn answered or noted. One still "
         "open is closed, except a change for set dates that have started and whose end the barn hasn't reviewed.",
