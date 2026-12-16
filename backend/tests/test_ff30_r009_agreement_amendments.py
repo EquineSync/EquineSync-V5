@@ -1465,7 +1465,7 @@ def test_an_amendments_envelope_opens_with_a_cover_page_naming_what_it_amends(am
         flat = " ".join(amendment.split())
         # No change number (the lead's review of #2009, point 5): the first change ever isn't "Change 2".
         assert "A change to a signed agreement" in flat and "Change 2" not in flat
-        assert "It amends Boarding agreement (request req-1), signed on stored text version 1 on 2026-11-02 (UTC)." in flat
+        assert "It amends Boarding agreement (request req-1), stored text version 1, completed on 2026-11-02 (UTC)." in flat
         assert (f"Proposed to take effect {LATER}; it takes effect on that day or the day this is signed (UTC), "
                 "whichever is later.") in flat
         assert f"What changes: {EFFECTS}" in flat
@@ -1552,10 +1552,19 @@ def test_what_changes_refuses_control_and_invisible_characters(amend, effects):
     amend(scenario)
 
 
-def test_what_changes_keeps_its_line_breaks(amend):
+def test_what_changes_keeps_its_line_breaks(amend, ds):  # noqa: F811
+    # Point 7 of the lead's review of #2012: checked on the page sent, not only by the answer to propose.
     async def scenario(db, as_):
         r = await propose(as_, db, effects="Board moves to the 5th.\nTurnout is unchanged.")
         assert r.status_code == 200, r.text
+        new_id = await approve(as_)
+        v2 = await newer(db)
+        sent = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                             json={"agreement_text_version_id": v2["id"], "agreement_text_sha256": v2["sha256"]})
+        assert sent.status_code == 200, sent.text
+        from test_docusign_sending import pdf_text
+        lines = [line.strip() for line in pdf_text(ds.created[-1]).splitlines()]
+        assert "What changes: Board moves to the 5th." in lines and "Turnout is unchanged." in lines
     amend(scenario)
 
 
@@ -1592,7 +1601,7 @@ def test_a_cover_line_that_wont_print_in_full_is_refused_at_render():
     with pytest.raises(envelopes.SendRefused) as refused:
         envelopes.render_pdf(title="Boarding agreement", text="1. Board.", reference=REF, signers=SIGNERS,
                              cover=_cover(effects="Board moves.\x00 Nothing else changes."))
-    assert refused.value.code == "cover_not_printed"
+    assert refused.value.code == "unprintable_character" and "U+0000" in refused.value.message
 
 
 def test_the_cover_is_a_page_of_its_own_and_prints_what_changes_as_typed():
@@ -1609,10 +1618,10 @@ def test_the_cover_is_a_page_of_its_own_and_prints_what_changes_as_typed():
 def test_the_cover_says_its_days_are_utc_and_leaves_off_a_day_it_doesnt_know():
     # Points 3 and 4: the signing day says UTC; with no completion time from DocuSign there is no day.
     lines = _cover()
-    assert lines[1] == "It amends Boarding agreement (request req-1), signed on stored text version 1 on 2026-11-02 (UTC)."
+    assert lines[1] == "It amends Boarding agreement (request req-1), stored text version 1, completed on 2026-11-02 (UTC)."
     unknown = _cover(amends={"request_id": "req-1", "display_name": "Boarding agreement", "text_version": 1,
                              "signed_on": None})
-    assert unknown[1] == "It amends Boarding agreement (request req-1), signed on stored text version 1."
+    assert unknown[1] == "It amends Boarding agreement (request req-1), stored text version 1."
     assert "the day this is signed (UTC)" in lines[2]
 
 
@@ -1637,8 +1646,8 @@ def test_a_change_to_a_changed_agreement_names_the_one_it_changes_and_the_first(
     lines = _cover(number=3, amends={"request_id": "req-2", "display_name": "Boarding agreement", "text_version": 2,
                                      "signed_on": "2026-12-01"})
     assert lines[0] == "A change to a signed agreement"
-    assert lines[1] == "It amends Boarding agreement (request req-2), signed on stored text version 2 on 2026-12-01 (UTC)."
-    assert lines[2] == "That agreement itself changed the one first signed as request req-1."
+    assert lines[1] == "It amends Boarding agreement (request req-2), stored text version 2, completed on 2026-12-01 (UTC)."
+    assert lines[2] == "That agreement is itself a change; the first agreement in its chain is request req-1."
 
 
 @pytest.mark.parametrize("missing", ["amends", "effects"])
@@ -1713,3 +1722,371 @@ def test_propose_refuses_a_change_whose_cover_would_overrun_the_page_limit(amend
         assert r.status_code == 422 and r.json()["detail"]["code"] == "agreement_text_too_large", r.text
         assert await db["agreement_amendments"].count_documents({}) == 0
     amend(scenario)
+
+
+
+# --- C2d: the lead's review of #2012 (7733560654) -------------------------------------------------------------------------
+
+async def _send_draft(as_, db, new_id):
+    v2 = await newer(db)
+    return await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                         json={"agreement_text_version_id": v2["id"], "agreement_text_sha256": v2["sha256"]})
+
+
+@pytest.mark.parametrize("found", [True, False], ids=["found", "none-there"])
+@pytest.mark.parametrize("kind, code", [("outdated", "amendment_draft_outdated"),
+                                        ("minor", "amendment_guardian_copies_not_ready"),
+                                        ("printed", "reserved_marker_in_text")])
+def test_a_refused_send_looks_for_an_earlier_unconfirmed_envelope_first(amend, ds, kind, code, found):  # noqa: F811
+    # Point 1: after an unknown outcome, the draft is never stuck. An earlier envelope is found and recorded; with none
+    # there, the refusal stands and the attempt is settled, so the draft can be voided.
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        ds.create_result = RuntimeError("timed out")
+        first = await _send_draft(as_, db, new_id)
+        assert first.status_code == 502 and first.json()["detail"]["code"] == "docusign_outcome_unknown", first.text
+        ds.create_result = None
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        attempt = draft["docusign_send"]["uncertain"][0]["attempt_id"]
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"docusign_send.claimed_at": stale}})
+        if kind == "outdated":
+            await db[REQUESTS].update_one({"id": new_id}, {"$unset": {"amendment.amends": ""}})
+        elif kind == "minor":
+            await db.student_profiles.insert_one({"id": "stu-1", "barn_id": BARN, "user_id": "owner",
+                                                  "birthdate": years_ago(15)})
+            await db[REQUESTS].update_one({"id": new_id}, {"$set": {"subject_student_profile_id": "stu-1"}})
+        else:
+            await db[REQUESTS].update_one({"id": new_id}, {"$set": {"display_name": "Boarding /e\u00ads_sig_1/"}})
+        created = len(ds.created)
+        if found:
+            ds.existing = [{"envelope_id": "env-first-attempt", "status": "sent", "attempt_id": attempt,
+                            "created": "2026-12-15T09:00:00Z"}]
+        r = await _send_draft(as_, db, new_id)
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert len(ds.created) == created   # nothing new was posted
+        if found:
+            assert r.status_code == 200, r.text
+            assert draft["provider_envelope_id"] == "env-first-attempt" and draft["docusign_send"]["uncertain"] == []
+        else:
+            assert r.status_code in (409, 422) and r.json()["detail"]["code"] == code, r.text
+            assert draft["docusign_send"]["uncertain"] == [] and draft["provider_envelope_id"] is None
+            voided = await (await as_("mgr")).post(VOID_PATH)
+            assert voided.status_code == 200, voided.text
+    amend(scenario)
+
+
+VOID_PATH = "/api/document-signatures/requests/req-1/amendments/2/void-draft"
+
+
+@pytest.mark.parametrize("sample", ["बोर्ड पाँच तारीख को", "تنتقل الرسوم إلى اليوم الخامس", "ค่าดูแลม้าวันที่ห้า",
+                                    "Board moves \u2764\ufe0f", "马房费用改到五号", "Pensión: el día cinco",
+                                    "Family \U0001F468\u200d\U0001F469\u200d\U0001F467", "Board \u200emoves\u200f \u2764\ufe0e",
+                                    "Board moves \u2764\U000E0067\U000E007F", "Board moves x\u0301 \u2764\ufe0f"],
+                         ids=["hindi", "arabic", "thai", "emoji", "chinese", "spanish", "joined-emoji", "marks",
+                              "tag-characters", "mark-on-an-x"])
+def test_text_that_prints_is_never_refused(sample):
+    # Point 2: text extracted from the PDF isn't the text printed for every script; what prints is never refused.
+    from core import docusign_envelopes as envelopes
+    pdf = envelopes.render_pdf(title="Boarding agreement", text=f"1. {sample}", reference=REF, signers=SIGNERS,
+                               cover=_cover(effects=sample))
+    assert pdf.startswith(b"%PDF")
+
+
+@pytest.mark.parametrize("char, code", [("\ue000", "U+E000"), ("\U00020000", "U+20000"), ("\uffff", "U+FFFF")],
+                         ids=["private-use", "no-font", "noncharacter"])
+@pytest.mark.parametrize("where, named", [("text", "The agreement text"), ("cover", "The cover page"),
+                                          ("title", "The agreement's title")])
+def test_a_character_no_font_can_show_is_refused_and_named(where, named, char, code):
+    # Point 2: what is really lost is refused, and the character named (it may itself show as nothing).
+    from core import docusign_envelopes as envelopes
+    odd = f"Board moves {char} to the 5th."
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title=odd if where == "title" else "Boarding agreement",
+                             text=odd if where == "text" else "1. Board.", reference=REF,
+                             signers=SIGNERS, cover=_cover(effects=odd) if where == "cover" else None)
+    assert refused.value.code == "unprintable_character", refused.value.message
+    assert refused.value.message.startswith(f"{named} has a character that can't be printed: {code}.")
+
+
+def test_a_lost_character_is_named_among_many():
+    # The character named is the one lost, wherever it falls among the characters checked.
+    from core import docusign_envelopes as envelopes
+    many = "".join(chr(0x4E00 + i) for i in range(300))
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text=f"1. {many} \ue000 {many[::-1]}", reference=REF,
+                             signers=SIGNERS)
+    assert refused.value.message.startswith("The agreement text has a character that can't be printed: U+E000.")
+
+
+def test_a_control_character_in_the_agreement_text_is_refused_and_named():
+    # A NUL drops the rest of its line from the page with no error from the renderer.
+    from core import docusign_envelopes as envelopes
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text="1. Board.\x00 2. Turnout.", reference=REF, signers=SIGNERS)
+    assert refused.value.code == "unprintable_character" and "U+0000" in refused.value.message
+
+
+def test_a_long_web_address_in_the_agreement_text_wraps_and_prints_whole():
+    # The lead's review of #2012: an unbroken run wider than the line was cut off in the agreement's own text.
+    from core import docusign_envelopes as envelopes
+    url = "https://example.test/" + "a" * 150
+    pdf = envelopes.render_pdf(title="Boarding agreement", text=f"1. See {url} for the rules.", reference=REF,
+                               signers=SIGNERS)
+    assert url in "".join("".join(_pages(pdf)).split())
+
+
+def test_a_run_that_fits_is_printed_unbroken():
+    # Only a run that would be cut off is broken: one that fits reads back from the page as stored, which the fixed-term
+    # offer's appearance check relies on (boarding_agreement_terms.document_appearance).
+    from core import docusign_envelopes as envelopes
+    import pymupdf
+    url = "https://example.test/rules/" + "b" * 20
+    pdf = envelopes.render_pdf(title="Boarding agreement", text=f"1. See {url} for the rules.", reference=REF,
+                               signers=SIGNERS)
+    with pymupdf.open(stream=pdf, filetype="pdf") as printed:
+        assert url in printed[0].get_text()
+
+
+def test_a_run_that_still_cannot_fit_is_refused(monkeypatch):
+    # The check behind the wrapping: anything printed past the margin is refused, never cut off.
+    from core import docusign_envelopes as envelopes
+    monkeypatch.setattr(envelopes, "_BREAK_AFTER", 100000)
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text="1. " + "x" * 400, reference=REF, signers=SIGNERS)
+    assert refused.value.code == "line_overflow"
+
+
+def test_the_signer_is_told_what_they_can_do_when_an_approval_cant_be_printed(amend, monkeypatch):
+    # Point 4: the signer never sees staff advice.
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        monkeypatch.setattr(envelopes, "MAX_PAGES", 1)
+        owner = await as_("owner")
+        shown = (await owner.get(SIGNER)).json()
+        r = await owner.post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": shown["terms_hash"]})
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"]["message"] == ("This change can't be approved: its updated agreement couldn't be "
+                                                 "prepared for signing. You can decline it, or ask the barn to propose "
+                                                 "it again.")
+    amend(scenario)
+
+
+def test_blank_lines_in_what_changes_are_capped(amend):
+    # Point 6: 1,900 blank lines made a 43-page document. Runs of blank lines are kept to one, and lines to 100.
+    async def scenario(db, as_):
+        r = await propose(as_, db, effects="Board moves to the 5th." + "\r\n" * 950 + "\n" * 950 + "Turnout is unchanged.")
+        assert r.status_code == 200, r.text
+        record = await db["agreement_amendments"].find_one({}, {"_id": 0})
+        assert record["versions"][1]["terms"]["effects"] == "Board moves to the 5th.\n\nTurnout is unchanged."
+        assert (await (await as_("mgr")).post(f"{STAFF}/2/withdraw")).status_code == 200
+        too_many = await propose(as_, db, effects="\n".join(f"{n}. A change." for n in range(101)))
+        assert too_many.status_code == 422 and too_many.json()["detail"] == "Say what changes in at most 100 lines."
+    amend(scenario)
+
+
+def test_a_marker_hidden_by_a_soft_hyphen_is_refused_as_typed(monkeypatch):
+    # CodeRabbit on #2012 (4928719604): typed text is folded as the printed text is read, so a marker hidden behind a
+    # soft hyphen is refused before rendering, never left to make up the printed count (with a NUL dropping the real
+    # signature blocks, the count came out right). The printed check is set aside to show the typed one alone.
+    from core import docusign_envelopes as envelopes
+    monkeypatch.setattr(envelopes, "check_printed", lambda *args, **kwargs: None)
+    hidden = "/e\u00ads_sig_1/ /e\u00ads_date_1/ /e\u00ads_sig_2/ /e\u00ads_date_2/"
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text=hidden + " the rest", reference=REF, signers=SIGNERS)
+    assert refused.value.code == "reserved_marker_in_text"
+
+
+@pytest.mark.parametrize("changed_at, day", [("2026-11-01T23:30:00-05:00", "2026-11-02"), (None, None)],
+                         ids=["status-time", "no-status-time"])
+def test_the_completion_day_is_read_from_the_ungated_webhooks_record_too(amend, changed_at, day):
+    # CodeRabbit on #2012 (4928719592): without the webhook gate, the completion writer keeps DocuSign's status time in
+    # provider_status_changed_at (None without one) and no webhook_last_applied.
+    async def scenario(db, as_):
+        await db[REQUESTS].update_one({"id": "req-1"}, {
+            "$set": {"provider_status_changed_at": changed_at,
+                     "provider_event_at": changed_at or "2026-11-09T10:00:00+00:00"},
+            "$unset": {"webhook_last_applied": ""}})
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["amendment"]["amends"]["signed_on"] == day
+    amend(scenario)
+
+
+def test_a_status_time_is_a_signing_day_only_once_completed():
+    from core.agreement_amendments import docusign_signing_day
+    assert docusign_signing_day({"local_status": "sent", "provider_status_changed_at": "2026-11-02T10:00:00Z"}) is None
+    assert docusign_signing_day({"local_status": "completed",
+                                 "provider_status_changed_at": "2026-11-02T10:00:00Z"}) == "2026-11-02"
+
+
+# --- C2d, the lead's review of #2028 (7737098154) -------------------------------------------------------------------------
+
+async def _uncertain_draft(as_, db, ds):
+    """A draft whose first send timed out (an attempt in ``uncertain``), its claim gone stale: the next send may look."""
+    assert (await propose(as_, db)).status_code == 200
+    new_id = await approve(as_)
+    ds.create_result = RuntimeError("timed out")
+    first = await _send_draft(as_, db, new_id)
+    assert first.status_code == 502 and first.json()["detail"]["code"] == "docusign_outcome_unknown", first.text
+    ds.create_result = None
+    draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+    stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+    await db[REQUESTS].update_one({"id": new_id}, {"$set": {"docusign_send.claimed_at": stale}})
+    return new_id, draft["docusign_send"]["uncertain"][0]["attempt_id"]
+
+
+async def _refusal_before_send(as_, db, kind):
+    """Makes the next send refused before send() is reached (routes/docusign_sending.py), and sends: what it answers."""
+    template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+    if kind in ("text_changed", "version_changed"):
+        v3 = await texts.add_version(db, template=template, text=NEWER + "3. Farrier every six weeks.\n",
+                                     created_by="mgr", expected_latest_version=2)
+        reviewed = v3 if kind == "text_changed" else await newer(db)
+        draft = await db[REQUESTS].find_one({"amends_request_id": "req-1"}, {"_id": 0})
+        return await (await as_("mgr")).post(f"/api/document-signatures/requests/{draft['id']}/docusign-send", json={
+            "agreement_text_version_id": reviewed["id"], "agreement_text_sha256": reviewed["sha256"]})
+    if kind == "signer_left":
+        await db.users.update_one({"id": "owner"}, {"$set": {"email": ""}})
+    else:   # template_gone
+        await db.document_templates.delete_one({"id": "tpl-1"})
+    draft = await db[REQUESTS].find_one({"amends_request_id": "req-1"}, {"_id": 0})
+    return await _send_draft(as_, db, draft["id"])
+
+
+# Each refusal's answer as it is without an earlier attempt: (status, what the detail carries).
+REFUSED_BEFORE_SEND = {"text_changed": (409, {"code": "amendment_text_changed", "approved_version": 2,
+                                              "current_version": 3}),
+                       "version_changed": (409, {"code": "agreement_text_version_changed", "current_version": 3}),
+                       "signer_left": (409, {"code": "signer_unavailable"}),
+                       "template_gone": (404, "Document template not found")}
+
+
+@pytest.mark.parametrize("found", [True, False], ids=["found", "none-there"])
+@pytest.mark.parametrize("kind", sorted(REFUSED_BEFORE_SEND))
+def test_every_refusal_looks_for_an_earlier_unconfirmed_envelope_first(amend, ds, kind, found):  # noqa: F811
+    # Point 2 of the review of #2028: while an attempt is uncertain, a refusal made before send() (the text changed, the
+    # signer left, the template gone) looks the attempt up first. Found, it is recorded; none there, the refusal stands
+    # as it was and the attempt is settled, so the draft can be voided.
+    async def scenario(db, as_):
+        new_id, attempt = await _uncertain_draft(as_, db, ds)
+        created = len(ds.created)
+        if found:
+            ds.existing = [{"envelope_id": "env-first-attempt", "status": "sent", "attempt_id": attempt,
+                            "created": "2026-12-15T09:00:00Z"}]
+        r = await _refusal_before_send(as_, db, kind)
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert len(ds.created) == created   # nothing new was posted
+        if found:
+            assert r.status_code == 200, r.text
+            assert draft["provider_envelope_id"] == "env-first-attempt" and draft["docusign_send"]["uncertain"] == []
+        else:
+            status, carried = REFUSED_BEFORE_SEND[kind]
+            detail = r.json()["detail"]
+            assert r.status_code == status, r.text
+            # Answered as it was raised: its own keys, or its plain message.
+            assert detail == carried if isinstance(carried, str) else carried.items() <= detail.items(), r.text
+            assert draft["docusign_send"]["uncertain"] == [] and draft["provider_envelope_id"] is None
+            assert (await (await as_("mgr")).post(VOID_PATH)).status_code == 200
+    amend(scenario)
+
+
+def test_a_lookup_that_fails_keeps_the_earlier_attempt(amend, ds):  # noqa: F811
+    # A failed lookup is never "none there": the attempt stays uncertain, so the draft is not voided over it.
+    async def scenario(db, as_):
+        new_id, attempt = await _uncertain_draft(as_, db, ds)
+        ds.lookup_error = RuntimeError("DocuSign down")
+        r = await _refusal_before_send(as_, db, "signer_left")
+        assert r.status_code == 502 and r.json()["detail"]["code"] == "docusign_unreachable", r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert [u["attempt_id"] for u in draft["docusign_send"]["uncertain"]] == [attempt]
+        assert (await (await as_("mgr")).post(VOID_PATH)).status_code == 409
+    amend(scenario)
+
+
+ARABIC = "يدفع الإيجار شهرياً مسبقاً"
+
+
+@pytest.mark.parametrize("emoji", ["❤️", "©️", "™️"], ids=["heart", "copyright", "trade-mark"])
+def test_arabic_marks_that_print_are_never_refused_beside_an_emoji(emoji):
+    # Point 1 of the review of #2028: tanwin prints after its own letters, so it isn't refused when an emoji's variation
+    # selector (a harmless glyph 0) sets the check looking for a lost character.
+    from core import docusign_envelopes as envelopes
+    pdf = envelopes.render_pdf(title="Boarding agreement", text=f"1. {ARABIC}\n2. لطفاً ممنون {emoji}", reference=REF,
+                               signers=SIGNERS, cover=_cover(effects=f"Board moves {emoji}"))
+    assert pdf.startswith(b"%PDF")
+
+
+def test_a_missing_character_beside_marks_that_print_is_still_named():
+    from core import docusign_envelopes as envelopes
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text=f"1. {ARABIC} ❤️ ", reference=REF,
+                             signers=SIGNERS)
+    assert refused.value.message.startswith("The agreement text has a character that can't be printed: U+E000.")
+
+
+@pytest.mark.parametrize("after", ["‎", ""], ids=["with-a-direction-mark", "alone"])
+def test_a_mark_with_no_glyph_on_its_letter_is_refused_and_named(after):
+    # Point 3: an invisible character that draws nothing no longer lets a real loss through.
+    from core import docusign_envelopes as envelopes
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text=f"1. ש́{after}", reference=REF, signers=SIGNERS)
+    assert refused.value.message.startswith("The agreement text has a character that can't be printed: U+0301.")
+
+
+def test_a_loss_no_character_explains_is_still_refused(monkeypatch):
+    # Point 3: a glyph 0 that neither a named character nor an invisible one accounts for is refused all the same.
+    from core import docusign_envelopes as envelopes
+    monkeypatch.setattr(envelopes, "_glyphs_in_context", lambda *args, **kwargs: (set(), 0))
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text="1. Board .", reference=REF, signers=SIGNERS)
+    assert refused.value.code == "unprintable_character" and "U+" not in refused.value.message
+
+
+def test_a_form_feed_prints_as_a_line_break():
+    # Point 4: text copied from a PDF carries form feeds; one prints as a line break, as stored text keeps it.
+    from core import docusign_envelopes as envelopes
+    pdf = envelopes.render_pdf(title="Boarding agreement", text="1. Board.\f2. Turnout.", reference=REF, signers=SIGNERS)
+    lines = [line.strip() for line in "".join(_pages(pdf)).splitlines()]
+    assert "1. Board." in lines and "2. Turnout." in lines
+
+
+@pytest.mark.parametrize("char, code", [("\v", "U+000B"), ("\x1b", "U+001B")], ids=["vertical-tab", "escape"])
+def test_other_control_characters_are_still_refused(char, code):
+    from core import docusign_envelopes as envelopes
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text=f"1. Board.{char}2. Turnout.", reference=REF,
+                             signers=SIGNERS)
+    assert refused.value.code == "unprintable_character" and code in refused.value.message
+
+
+def test_a_fixed_term_offer_whose_longest_run_fits_prints_as_before(monkeypatch):
+    # Point 4 of the review of #2028: nothing is wrapped unless a run would be cut off, so a fixed-term offer whose run
+    # ends just inside the margin renders once, as on main, and reads back word for word, as its appearance check needs.
+    # (Past the margin the text is clipped, on main too: the ink stops there and the page reads the run back short.)
+    from core import boarding_agreement_terms as boarding
+    from core import docusign_envelopes as envelopes
+    term = {"effective_from": "2025-10-01", "effective_through": "2026-12-31", "continuation": "none"}
+    run = "BoardRef" + "a" * 76   # no break opportunity in it: a "/" in a web address is one
+    text = f"1. Rules: {run}\n2. Board is paid monthly."
+    passes = []
+    real = envelopes._rendered
+    monkeypatch.setattr(envelopes, "_rendered", lambda **kwargs: passes.append(kwargs["wrap"]) or real(**kwargs))
+    pdf = envelopes.render_pdf(title="Boarding agreement", text=text, reference=REF, signers=SIGNERS, boarding_term=term)
+    assert passes == [False]
+    assert run in "".join(_pages(pdf)).split()
+    assert boarding.document_appearance(pdf, offered_wording=" ".join((text, *boarding.term_lines(term)))) is not None
+
+
+def test_a_run_cut_at_the_margin_is_wrapped_though_it_ends_on_the_page():
+    # The text is clipped at the margin (on main too: the ink stops there), so a run that ends past it but still on the
+    # page is cut off unless it is wrapped. 90 letters reach x 587.6 of 612.
+    from core import docusign_envelopes as envelopes
+    run = "BoardRef" + "a" * 82
+    pdf = envelopes.render_pdf(title="Boarding agreement", text=f"1. Rules: {run}\n2. Board is paid monthly.",
+                               reference=REF, signers=SIGNERS)
+    assert run in "".join("".join(_pages(pdf)).split())
