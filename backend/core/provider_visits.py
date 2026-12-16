@@ -443,9 +443,9 @@ async def record_result(db, user: Dict[str, Any], visit_id: str, *, horse_id: st
                         operation_id: Optional[str], expected_revision: int, repair=None):
     """Returns (row, created); a replayed operation for the same horse
     returns the visit as it is, and the same id for another horse is refused.
-    ``repair``: awaited with the visit when a replay is refused because the
-    provider may no longer record for the horse, so what the first send owed
-    (the care ledger's entry: routes/provider_visits) is still written."""
+    ``repair``: awaited with the visit when a replay is refused (404) because
+    the provider may no longer record for the horse, so what the first send
+    owed (the care ledger's entry: routes/provider_visits) is still written."""
     op = _operation(operation_id)
     row = await _own(db, user, visit_id)
     replay = [r for r in row.get("results") or [] if op and r.get("operation_id") == op]
@@ -455,10 +455,11 @@ async def record_result(db, user: Dict[str, Any], visit_id: str, *, horse_id: st
         if operations_enabled():   # returned only to a provider who may still record for this horse
             try:
                 await require_provider_horse_access(db, user, horse_id)
-            except HTTPException:
+            except HTTPException as refused:
                 # The lead on #2054: a result sent again is how a failed care-ledger write is repaired. The entry is
-                # written from the result as it was saved; the answer is the same refusal.
-                if repair is not None:
+                # written from the result as it was saved; the answer is the same refusal. Only a refusal (404): an
+                # access check that couldn't be made (503) has decided nothing yet.
+                if repair is not None and refused.status_code == 404:
                     try:
                         await repair(row)
                     except Exception:
@@ -506,7 +507,8 @@ async def _name_requests(db, rows: List[Dict[str, Any]], out: List[Dict[str, Any
     visits) finds its visit. Only where the request names this visit back and asked about this horse: the
     provider chooses the operation id of a visit they plan directly, so the id alone proves nothing (as
     provider_visit_requests.visit_changed), and a visit planned first under a request's id is then the one its
-    accept returns."""
+    accept returns. With CARE_ORDER_OPERATIONS_ENABLED on, only when that visit is the same plan (horses, category,
+    service): another plan under the request's id refuses the accept with 409 (plan, _same_plan)."""
     asked = {r["id"]: r["operation_id"][len(REQUEST_OPERATION_PREFIX):] for r in rows
              if isinstance(r.get("operation_id"), str) and r["operation_id"].startswith(REQUEST_OPERATION_PREFIX)}
     if not asked:
