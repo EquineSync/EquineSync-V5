@@ -611,6 +611,7 @@ def test_the_preview_says_so():
     removed = next(s for s in al.DELETION_PREVIEW if s["kind"] == "removed")["items"]
     assert ("Your name, and any title, note or details you wrote, on the service, visit and booking requests you sent "
             "to providers. One still waiting is withdrawn. On a visit or booking request you sent for a barn you "
-            "manage, only your name goes: what you wrote stays with the barn, and a visit request stays open.") in removed
+            "manage, only your name goes: what you wrote stays with the barn, and a visit request stays "
+            "open.") in removed
     assert ("Your name, email address and message on any request you made to join a barn. One still waiting is "
             "withdrawn.") in removed
