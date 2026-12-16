@@ -9,7 +9,7 @@ import AdminSupportDrawer from "./AdminSupportDrawer";
 import UserDetailDrawer from "./UserDetailDrawer";
 import UserStatusBadge from "./UserStatusBadge";
 import { api } from "../../lib/api";
-import tailwind from "../../../tailwind.config.js";
+import { contrastOnPages } from "./adminContrast.testutil";
 
 // An action that was refused, failed, or may not have finished must not read like one that worked.
 // core/audit.py stores "refused", "failed" and "uncertain", and an "<action>.intent" row with outcome
@@ -118,27 +118,12 @@ it("a denied row stands out from the other labels, as it did before", async () =
   expect(failed).not.toHaveClass("bg-equinesync-slate");
 });
 
-// The colours the label's own classes name, read from the Tailwind theme.
-const palette = tailwind.theme.extend.colors.equinesync;
-const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-const luminance = (c) => c.map((v) => v / 255)
-  .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
-  .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
-const colour = (el, kind, under) => {
-  const [, name, alpha] = el.className.match(new RegExp(`(?:^|\\s)${kind}-equinesync-([a-z]+)(?:/(\\d+))?(?=\\s|$)`));
-  const part = alpha === undefined ? 1 : Number(alpha) / 100;
-  return rgb(palette[name]).map((v, i) => v * part + under[i] * (1 - part));
-};
 it.each([["denied"], ["refused"], ["failed"], ["uncertain"], ["failure"], ["intent"], ["pending"], ["not_found"]])("the %s label's words can be read aloud and meet the contrast rule", async (outcome) => {
   const el = label((await inFeed(row(outcome, null)))[0]);
   expect(el).not.toBeNull();
   expect(el.closest("[aria-hidden]")).toBeNull();
   expect(el.className).not.toMatch(/opacity-/);
-  for (const page of [[255, 255, 255], rgb(palette.frost)]) {
-    const back = colour(el, "bg", page);
-    const [light, dark] = [luminance(colour(el, "text", back)), luminance(back)].sort((a, b) => b - a);
-    expect((light + 0.05) / (dark + 0.05)).toBeGreaterThanOrEqual(4.5);
-  }
+  expect(contrastOnPages(el.className)).toBeGreaterThanOrEqual(4.5);
 });
 
 describe("the audit log page's outcome filter", () => {

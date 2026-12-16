@@ -23,7 +23,7 @@ const formatTs = (iso) => {
 
 const ActionPill = ({ action }) => (
   <span
-    className="px-2 py-0.5 rounded-full text-[10.5px] tracking-wide uppercase bg-equinesync-lilac/20 text-equinesync-graphite/75 font-medium"
+    className="max-w-full [overflow-wrap:anywhere] px-2 py-0.5 rounded-xl text-[10.5px] tracking-wide uppercase bg-equinesync-lilac/20 text-equinesync-graphite/75 font-medium"
     data-testid={`admin-activity-action-${action}`}
   >
     {action}
