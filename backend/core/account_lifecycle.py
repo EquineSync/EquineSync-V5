@@ -394,6 +394,8 @@ _ACCOUNT_CONSENT_EXPORT_FIELDS = (
     "terms_version", "privacy_version", "versions_presented", "terms_accepted_at", "privacy_accepted_at", "source",
     "ip",
 )
+# #1587 PR 5a: an agreement given at sign-in also says where the person stood before it.
+_ACCOUNT_TERMS_ACCEPTANCE_EXPORT_FIELDS = _ACCOUNT_CONSENT_EXPORT_FIELDS + ("prior_state",)
 
 
 def _export_account_fields(
@@ -423,6 +425,7 @@ def _account_export_row(user: Dict[str, Any]) -> Dict[str, Any]:
     for key, fields, list_fields in (
         ("profile", _ACCOUNT_PROFILE_EXPORT_FIELDS, _ACCOUNT_PROFILE_EXPORT_LIST_FIELDS),
         ("signup_consent", _ACCOUNT_CONSENT_EXPORT_FIELDS, ()),
+        ("terms_acceptance", _ACCOUNT_TERMS_ACCEPTANCE_EXPORT_FIELDS, ()),
     ):
         if key not in user:
             continue

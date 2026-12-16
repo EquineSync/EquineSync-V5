@@ -22,6 +22,7 @@ import OurStory from "./pages/OurStory";
 import { HowItWorksPage, JoinPage, PricingPage } from "./pages/SitePages";
 import Signup from "./pages/Signup";
 import LegalPage from "./pages/LegalPage";
+import AgreeTerms from "./pages/AgreeTerms";
 import Enrollment from "./pages/Enrollment";
 import Forbidden from "./pages/Forbidden";
 import Horses from "./pages/Horses";
@@ -357,6 +358,9 @@ function App() {
             <Route path="/login" element={<Login />} />
             <Route path="/terms" element={<LegalPage doc="terms" />} />
             <Route path="/privacy" element={<LegalPage doc="privacy" />} />
+            {/* #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where a signed-in person agrees to the current versions. Like
+                every signed-in page it sits behind the payment gate; the reminder that links here is in the shell. */}
+            <Route path="/agree" element={<Protected><PaymentGate><AgreeTerms /></PaymentGate></Protected>} />
             <Route path="/accept-invite" element={<AcceptInvite />} />
             <Route path="/recover-private-export" element={<PrivateClosureExportDownload />} />
             <Route path="/reset-password" element={<ResetPassword />} />
