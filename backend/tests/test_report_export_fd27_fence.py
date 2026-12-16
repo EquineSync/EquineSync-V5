@@ -151,3 +151,12 @@ def test_the_other_sources_are_left_as_they_are(on_mongo, collection):
         query = {"barn_id": BARN, "archived_at": {"$exists": False}}
         assert await rx.horse_fence_scoped(db, REMOVED, collection, dict(query), BARN) == query
     on_mongo(scenario, REMOVED)
+
+
+def test_a_query_that_already_names_the_field_keeps_its_own_condition_and_the_fence(on_mongo):
+    async def scenario(db, api):
+        query = {"barn_id": BARN, "horse_id": "h_open"}
+        fenced = await rx.horse_fence_scoped(db, REMOVED, "service_requests", dict(query), BARN)
+        assert fenced == {"$and": [query, {"horse_id": {"$nin": ["h_fenced"]}}]}
+        assert sorted(r["id"] for r in await db.service_requests.find(fenced).to_list(None)) == ["sr-open"]
+    on_mongo(scenario, REMOVED)
