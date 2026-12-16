@@ -51,6 +51,7 @@ test.each([
   ["a rider with no age on file", { id: "u-rider", role: "rider" }],
 ])("%s never sees the card, and nothing is read", async (_, user) => {
   mockUser = user;
+  api.get.mockResolvedValue({ data: { blocks: [], complete: true, barn: "Synthetic barn" } });   // were it read
   const { container } = show();
   await settle();
   expect(container).toBeEmptyDOMElement();
