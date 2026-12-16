@@ -96,6 +96,8 @@ def deleted(client, isolated_app_database, monkeypatch):
     db.incidents.insert_one({"id": "inc_1", "barn_id": barn, "reported_by_user_id": uid, "reported_by": "Pat Preview"})
     db.audit_log.insert_one({"id": "a_1", "actor_user_id": uid, "actor_email": email, "action": "horse.updated",
                              "barn_id": barn})
+    db.backlog_audit_events.insert_one({"id": "log_1", "actor_id": uid, "actor_name": "Pat Preview", "barn_id": barn,
+                                        "action": "owner_form_signed", "collection": "digital_forms"})
     # Founder 21m (core/provider_brought_in): how owners and barns brought this person in as a provider, and a record
     # naming them as the one who brought another provider in.
     db.users.update_one({"id": uid}, {"$set": {"provider_brought_in": [{"via": "ledger_share", "grant_id": "g_1",
@@ -187,6 +189,10 @@ def test_kept_is_what_deletion_leaves(deleted):
     # "The record of who did what and when (the audit trail), which shows your email address as it was, ..."
     assert "shows your email address as it was" in _line("kept", "The record of who did what and when")
     assert db.audit_log.find_one({"id": "a_1"})["actor_email"] == email
+    # The log routes/backlog.py keeps of changes to the barn's own records.
+    assert _line("kept", "A barn's own change log") \
+        == "A barn's own change log, which shows your name beside the changes you made there."
+    assert db.backlog_audit_events.find_one({"id": "log_1"})["actor_name"] == "Pat Preview"
 
 
 def test_the_periods_said_are_the_periods_the_code_keeps():
@@ -202,7 +208,7 @@ def test_the_periods_said_are_the_periods_the_code_keeps():
     removable = set(retention.SOFT_DELETE_COLLECTIONS) | set(retention.DELETED_ACCOUNT_COLLECTIONS) | \
         set(retention.LEGAL_RECORD_COLLECTIONS)
     for collection in ("horses", "users", "owners", "riders", "student_profiles", "invoices", "payments",
-                       "subscriptions", "messages", "incidents"):
+                       "subscriptions", "messages", "incidents", "backlog_audit_events"):
         assert collection not in removable, collection
     # A deleted provider's licence checks are a legal record too (board #1708): kept seven years from the deletion,
     # which core/provider_credentials stamps as retention_from.

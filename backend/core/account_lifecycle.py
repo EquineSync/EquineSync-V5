@@ -1262,6 +1262,7 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "reviewer's note): kept for at least seven years.",
         "The record of who did what and when (the audit trail), which shows your email address as it was, billing "
         "set-up records and your rider health consent choices: kept for at least seven years.",
+        "A barn's own change log, which shows your name beside the changes you made there.",
     ]},
     {"kind": "held", "title": "Held", "items": [
         "A legal hold, which EquineSync places when records must be kept for a legal reason, stops an account "
