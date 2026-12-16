@@ -328,7 +328,8 @@ def test_a_plan_sent_again_with_other_horses_category_or_service_is_refused(clie
     first = plan(client, operation_id="op-visit-0001")
     assert first.status_code == 201, first.text
     again = plan(client, operation_id="op-visit-0001", **change)
-    assert (again.status_code, again.json()["detail"]) == (409, "That operation id was used for another visit."), again.text
+    assert again.status_code == 409, again.text
+    assert again.json()["detail"] == "That operation id was used for another visit."
     assert first.json()["id"] not in again.text and "Spring vaccinations" not in again.text
     assert db.provider_visits.count_documents({}) == 1
     assert db.audit_log.count_documents({"action": "provider.visit.planned"}) == 1
@@ -341,7 +342,8 @@ def test_a_plan_sent_again_with_another_time_or_the_same_horses_in_another_order
     db = seed(isolated_app_database)
     first = plan(client, operation_id="op-visit-0001")
     again = plan(client, operation_id="op-visit-0001", **change)
-    assert (again.status_code, again.json()["id"]) == (201, first.json()["id"]), again.text
+    assert again.status_code == 201, again.text
+    assert again.json()["id"] == first.json()["id"]
     assert db.provider_visits.count_documents({}) == 1
 
 
@@ -405,7 +407,8 @@ def test_with_the_switch_off_a_plan_sent_again_with_another_body_is_the_first_vi
     seed(isolated_app_database)
     first = plan(client, operation_id="op-visit-0001")
     again = plan(client, operation_id="op-visit-0001", service="Dental float")
-    assert (again.status_code, again.json()["id"]) == (201, first.json()["id"])
+    assert again.status_code == 201, again.text
+    assert again.json()["id"] == first.json()["id"]
 
 
 def test_a_repair_that_fails_still_answers_the_same_404(client, isolated_app_database, monkeypatch):
