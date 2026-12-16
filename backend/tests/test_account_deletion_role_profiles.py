@@ -163,9 +163,9 @@ def test_the_page_says_what_is_cleared_and_what_stays():
         "The rest of the profile you filled in for your role, such as goals and notes.")
     assert _line("kept", "A name on a rider profile") == (
         "A name on a rider profile, if a barn has that rider, doesn't have them down as an adult, and doesn't have "
-        "that name in its own records. This covers your own rider profile and a child's name you entered as a "
-        "guardian. It is kept only so that name stays out of what is sent to AI. If you were linked to "
-        "more than one child at that barn, a child's name can stay because of any one of them, as your profile "
+        "that name, written the same way, in its own records. This covers your own rider profile and a child's name "
+        "you entered as a guardian. It is kept only so that name stays out of what is sent to AI. If you were linked "
+        "to more than one child at that barn, a child's name can stay because of any one of them, as your profile "
         "doesn't say which child it means.")
 
 

@@ -386,6 +386,14 @@ def _values(row, fields=_NAME_FIELDS):
     return {row[f] for f in fields if isinstance(row.get(f), str) and row[f].strip()}
 
 
+async def _horse_words(db, reader):
+    """Every word of the barn's horse names, folded."""
+    from core.tenancy import barn_filter
+    horses = await db.horses.find(barn_filter(reader, {}), {"_id": 0, "name": 1, "barn_name": 1}).to_list(None)
+    return frozenset(plain(part).lower() for horse in horses for field in ("name", "barn_name")
+                     if isinstance(horse.get(field), str) for part in _parts(horse[field]))
+
+
 async def _other_names(db, reader, minors):
     """{student profile id: names} for the young riders' linked records, all read through this barn's student
     profiles. Nothing is read when no rider links one."""
@@ -437,12 +445,7 @@ async def _other_names(db, reader, minors):
                                                                    "minor_display_name": 1}).to_list(None):
             for sid in guardians[intake["guardian_user_id"]]:
                 raw[sid] |= _values(intake, ("minor_display_name",))
-    blocked = set()
-    if any(raw.values()):
-        for horse in await db.horses.find(barn_filter(reader, {}), {"_id": 0, "name": 1, "barn_name": 1}).to_list(None):
-            for field in ("name", "barn_name"):
-                if isinstance(horse.get(field), str):
-                    blocked |= {plain(p).lower() for p in _parts(horse[field])}
+    blocked = await _horse_words(db, reader) if any(raw.values()) else frozenset()
     names = {}
     for sid, values in raw.items():
         names[sid] = {name for name in (_typed_name(v, blocked) for v in values) if name}
@@ -457,8 +460,9 @@ async def only_record_of_a_name(db, account, *, guardian=False):
     records of the riders it is linked to there who might be minors (the rider records and their student profiles) would
     not withhold all that the value does. ``account`` is the rider's own, or with ``guardian`` a guardian's, linked as
     _other_names reads them. Where there is doubt the name stays, because one that is cleared can't be brought back:
-    - a student profile that no rider record names counts by its own age, since the barn can link it again;
-    - a horse of the same name makes no difference, since the horse can leave;
+    - a student profile that no rider record names counts by its own age, since the barn can link it again. Its names
+      are not withheld until then, so they never count for another child;
+    - the horses' names are left out as _other_names leaves them out, and then not, since a horse can leave;
     - a guardian's form doesn't say which child it means, so a grown-up child's records don't speak for a younger
       one."""
     from core.minor_safety import MINOR_STATUS_ADULT, minor_status_for_student
@@ -479,29 +483,38 @@ async def only_record_of_a_name(db, account, *, guardian=False):
     for student in students:
         if student.get("barn_id"):
             barns.setdefault(student["barn_id"], {})[student["id"]] = student
-    cleaners = []
+    checks = []   # (the words that don't count as a name, what is withheld without the value)
     for barn, profiles in barns.items():
         riders = await db.riders.find({"barn_id": barn, "student_profile_id": {"$in": sorted(profiles)}},
                                       _RIDER_FIELDS).to_list(None)
         young = await _not_known_adults(db, {"barn_id": barn}, riders)
         alone = set(profiles) - {rider["student_profile_id"] for rider in riders}
-        young += [{"student_profile_id": sid} for sid in sorted(alone)
-                  if minor_status_for_student(profiles[sid]) != MINOR_STATUS_ADULT]
-        for rider in young:
-            typed = _values(profiles[rider["student_profile_id"]])
-            rider["other_names"] = [name for name in (_typed_name(v, ()) for v in typed) if name]
-        if young:
-            cleaners.append(redactor(young))
+        groups = [young] if young else [[{"student_profile_id": sid}] for sid in sorted(alone)
+                                        if minor_status_for_student(profiles[sid]) != MINOR_STATUS_ADULT]
+        if not groups:
+            continue
+        for blocked in {frozenset(), await _horse_words(db, {"barn_id": barn})}:
+            typed = {sid: [name for name in (_typed_name(v, blocked) for v in _values(row)) if name]
+                     for sid, row in profiles.items()}
+            checks += [(blocked, redactor([{**rider, "other_names": typed[rider["student_profile_id"]]}
+                                           for rider in group])) for group in groups]
 
     def needed(value):
-        name = _typed_name(value, ())
-        if not name:
-            return False
-        pieces, titled = _name_pieces(name)   # everything the redactor withholds because of this name
-        asked = [*pieces, *(one + HONORIFICS[0] for one in titled)]
-        return any(char.isalpha() for clean in cleaners for piece in asked
-                   for char in clean(piece, None).replace(THE_RIDER, ""))
+        return any(_lets_through(clean, _typed_name(value, blocked)) for blocked, clean in checks)
     return needed
+
+
+def _lets_through(clean, name):
+    """Whether ``clean`` leaves any letter of what the redactor withholds because of ``name``. Each piece is asked
+    about as it would stand inside a sentence: between underscores a name of one character is no longer a word (翔 in
+    "佐藤 翔が来た"), as it isn't before a particle. A lone character is asked about as the word it has to be."""
+    if not name:
+        return False
+    pieces, titled = _name_pieces(name)
+    asked = [*(piece if _letters(piece) < 2 else f"_{piece}_" for piece in pieces),
+             *(one + honorific for one in titled for honorific in HONORIFICS)]
+    return any(unicodedata.category(char)[0] in "LM"
+               for words in asked for char in clean(words, None).replace(THE_RIDER, ""))
 
 
 async def redact_intake(db, reader, value, limit=INTAKE_MAX):

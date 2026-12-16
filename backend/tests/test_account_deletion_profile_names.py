@@ -19,7 +19,7 @@ from test_legal_hold_blocks_deletion import SUPPORT
 ADULT, CHILD = "1990-01-01", "2016-04-01"
 BARNS = ("b_far", "b_near")
 SAID = ("Pip, Pippa Grant, Flip, Zoe and Charlie rode. Grant left. The user deleted the entry. 花子 waited. 花ちゃんと翔くんが来た。"
-        "王先生も来た。")
+        "王先生も来た。花さんも来た。佐藤 翔が来た。김 수가 왔다. रीता आई।")
 
 
 def _rider(rid="r-1", sid="s-1", barn="b_far", **over):
@@ -27,7 +27,7 @@ def _rider(rid="r-1", sid="s-1", barn="b_far", **over):
 
 
 def _student(sid="s-1", barn="b_far", **over):
-    return {"id": sid, "barn_id": barn, "linked_user_id": "u-1", **over}
+    return {"id": sid, "barn_id": barn, "linked_user_id": "u-1", "display_name": "P. Grant", **over}
 
 
 def _link(sid="s-1", barn="b_far", **over):
@@ -85,6 +85,9 @@ RIDER_CASES = {
         {"riders": [], "student_profiles": [_student(display_name="Pippa Grant")]}, {"preferred_name"}),
     "a student profile no rider record names, grown up": (
         {"riders": [], "student_profiles": [_student(birthdate=ADULT)]}, set()),
+    "only a student profile no rider record names has the names": (   # nothing withholds them until it is linked
+        {"riders": [_rider()],
+         "student_profiles": [_student(), _student("s-2", display_name="Pip Pippa Grant")]}, BOTH),
     "no barn has the rider": ({"riders": [_rider()], "student_profiles": [_student(linked_user_id="u-9")]}, set()),
     "linked by an older field": (
         {"riders": [_rider()], "student_profiles": [_student(linked_user_id=None, rider_user_id="u-1")]}, BOTH),
@@ -169,6 +172,26 @@ def test_a_short_name_stays_if_the_barns_record_would_not_withhold_it_before_an_
     run_db(check)
 
 
+@pytest.mark.parametrize("held, shown, horse, typed, said", [
+    ("佐藤翔", "P. Grant", None, "佐藤 翔", "佐藤 翔が来た"),
+    ("Kim Su 김 수", "P. Grant", None, "김 수", "김 수가 왔다"),
+    ("山田花子", "花ちゃん", None, "花子", "花さん"),
+    ("रीत", "P. Grant", None, "रीता", "रीता"),
+    ("Charlie Wang 王明", "P. Grant", "Charlie", "Charlie 王明", "王先生"),
+], ids=["without the space", "in two scripts", "with one honorific", "without its last vowel", "beside a horse's name"])
+def test_a_name_the_barn_writes_another_way_stays_if_that_withholds_less(held, shown, horse, typed, said):
+    async def check(db):
+        user = {**LEE, "role": "rider", "full_name": "Grant"}
+        await _seed(db, user, riders=[_rider(full_name=held)], student_profiles=[_student(display_name=shown)],
+                    rider_profiles=[_profile(RIDERS, user, preferred_name=typed)],
+                    horses=[{"id": "h-1", "barn_id": "b_far", "name": horse}] if horse else [])
+        await _delete_and_compare(db, user)
+        left, = await _rows(db, RIDERS)
+        assert left["preferred_name"] == typed
+        assert said in SAID and said not in (await _sent(db))["b_far"]
+    run_db(check)
+
+
 # ---- a child's name a guardian typed ---------------------------------------------------------------------------------
 
 MOTHER = {**LEE, "role": "parent"}
@@ -184,6 +207,18 @@ GUARDIAN_CASES = {
     "the record of one of two linked children has it": (
         {"riders": [_rider(), _rider("r-2", "s-2", full_name="Flip Grant")],
          "student_profiles": [_student(), _student("s-2")], "guardian_links": [_link(), _link("s-2")]}, False),
+    "only a child no rider record names has it": (   # nothing withholds that child's names until the barn links it
+        {"riders": [_rider(full_name="Bea Grant")],
+         "student_profiles": [_student(display_name="Bea Grant"), _student("s-2", display_name="Flip Grant")],
+         "guardian_links": [_link(), _link("s-2")]}, True),
+    "the rider record has it, and no rider record names another child": (
+        {"riders": [_rider(full_name="Flip Grant")],
+         "student_profiles": [_student(), _student("s-2", display_name="Bea Grant")],
+         "guardian_links": [_link(), _link("s-2")]}, False),
+    "no rider record names either child, and one has it": (   # the barn may link the other one
+        {"riders": [],
+         "student_profiles": [_student(display_name="Flip Grant"), _student("s-2", display_name="Bea Grant")],
+         "guardian_links": [_link(), _link("s-2")]}, True),
     "a child of somebody else has it": (
         {"riders": [_rider(), _rider("r-2", "s-2", full_name="Flip Moss")],
          "student_profiles": [_student(), _student("s-2")], "guardian_links": [_link()]}, True),
