@@ -10,6 +10,10 @@ row like scripts/bootstrap_platform_admin.py.
 
 Refuses an empty name or one over 80 characters; prints BEFORE and AFTER with
 the password hash and every secret field excluded.
+
+Refuses a student's or rider's login unless the person is known to be an adult:
+its name is copied from the student profile the barn keeps, and no route changes
+either, so changing it here would leave the two different.
 """
 from __future__ import annotations
 
@@ -28,6 +32,9 @@ sys.path.insert(0, str(ROOT))
 load_dotenv(ROOT / ".env")
 
 from core.helpers import USER_SECRET_FIELDS  # noqa: E402
+from core.minor_communication import account_minor_status  # noqa: E402
+from core.minor_safety import MINOR_STATUS_ADULT  # noqa: E402
+from core.tenancy import resolve_barn_id  # noqa: E402
 
 MAX_LEN = 80
 
@@ -62,6 +69,11 @@ async def _main():
     if not user:
         print(f"ERROR: no user found with email={email}", file=sys.stderr)
         sys.exit(3)
+    # An account with no student profile or rider record counts as an adult's.
+    if await account_minor_status(db, barn_id=resolve_barn_id(user), user_id=user["id"]) != MINOR_STATUS_ADULT:
+        print("ERROR: this is a student's or rider's login and the person isn't known to be an adult. "
+              "Nothing was changed.", file=sys.stderr)
+        sys.exit(4)
     before = user.get("full_name") or "(none)"
     print(f"BEFORE: user={user.get('id')} email={email} full_name={before!r}")
     now = datetime.now(timezone.utc).isoformat()
