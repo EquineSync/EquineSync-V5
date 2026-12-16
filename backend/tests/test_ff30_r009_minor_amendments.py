@@ -365,7 +365,7 @@ def test_a_minors_agreement_completed_before_its_consent_counts_is_not_amended(m
     async def scenario(db, as_):
         await db[REQUESTS].update_one({"id": "req-1"}, {"$unset": {"guardian_consent": ""}})
         r = await propose(as_, db)
-        assert r.status_code == 409, r.text
+        assert r.status_code == 409 and "hasn't been counted yet" in r.text, r.text
         assert await db[AMENDMENTS].count_documents({}) == 0
     minor(scenario)
 
