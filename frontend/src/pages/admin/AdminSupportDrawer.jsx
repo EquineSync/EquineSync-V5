@@ -41,7 +41,7 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
     if (!ticketRef) return;
     const current=capture();
     setLoading(true);
-    api.get(`/admin/portal/support/${ticketRef}`,requestConfig)
+    return api.get(`/admin/portal/support/${ticketRef}`,requestConfig)
       .then((r) => { if(current()){setData(r.data); setErr(null);} })
       .catch((e) => {if(current())setErr(adminReadError(e, "Could not load ticket."));})
       .finally(() => {if(current())setLoading(false);});

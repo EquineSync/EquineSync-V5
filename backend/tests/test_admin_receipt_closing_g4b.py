@@ -93,6 +93,20 @@ def _failing(monkeypatch, collection, method, when, *, after=False):
     return state
 
 
+def _unread_audit(monkeypatch):
+    """The audit log takes rows, but an action's rows cannot be read back."""
+    real, state = AsyncIOMotorCollection.find, {"failed": 0}
+
+    def unread(self, query=None, *args, **kwargs):
+        if self.name == "audit_log" and "metadata.action_id" in (query or {}):
+            state["failed"] += 1
+            raise AutoReconnect("synthetic: no answer from the server")
+        return real(self, query, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "find", unread)
+    return state
+
+
 def _left_open(desk, monkeypatch, route="status", request_id="left-open"):
     """A refused command whose receipt was not closed, as the code before this change left it: its
     claim released open, its refused outcome row written."""
@@ -207,16 +221,8 @@ def test_a_resolution_row_that_cannot_be_stored_does_not_keep_the_receipt_pendin
 
 def test_an_audit_log_that_cannot_be_read_does_not_lose_the_resolution_row(desk, monkeypatch):
     envelope, action_id = _stopped_after_intent(desk, monkeypatch)
-    real, state = AsyncIOMotorCollection.find, {"failed": 0}
-
-    def unread(self, query=None, *args, **kwargs):
-        if self.name == "audit_log" and "metadata.action_id" in (query or {}):
-            state["failed"] += 1
-            raise AutoReconnect("synthetic: no answer from the server")
-        return real(self, query, *args, **kwargs)
-
     with monkeypatch.context() as broken:
-        broken.setattr(AsyncIOMotorCollection, "find", unread)
+        state = _unread_audit(broken)
         _closed(desk, envelope, _check(desk, "status", envelope), claims.REFUSED_REASON)
     assert state["failed"] == 1 and len(_audit(desk, action_id, "resolution")) == 1
 
@@ -393,6 +399,15 @@ def test_a_receipt_without_a_claim_closes_only_after_the_lease_time(desk, monkey
     _closed(desk, envelope, _check(desk, "status", envelope), claims.UNRECORDED_REASON)
 
 
+def test_an_action_that_was_never_recorded_gets_no_audit_row_of_its_own(desk, monkeypatch):
+    envelope = _unclaimed(desk, monkeypatch)
+    _age(desk, envelope)
+    with monkeypatch.context() as broken:
+        _unread_audit(broken)
+        _closed(desk, envelope, _check(desk, "status", envelope), claims.UNRECORDED_REASON)
+    assert desk.db.audit_log.count_documents({"metadata.action_id": _claim(desk, envelope)["action_id"]}) == 0
+
+
 @pytest.mark.parametrize("stored", [None, {}, {"runner": "another"}], ids=["none", "empty", "another"])
 def test_a_receipt_that_does_not_say_it_runs_under_the_runner_stays_pending(desk, monkeypatch, stored):
     """A receipt from before its command moved has no claim either, and its write may have run."""
@@ -563,6 +578,31 @@ def test_a_direct_request_is_never_sealed_and_its_key_still_works(desk, monkeypa
 
 # ---------------------------------------------------------------------------
 # The rule's edges
+
+def test_a_failed_read_before_any_guarded_write_is_a_refusal_and_sends_nothing():
+    """Facility and user commands use the same guard, and their receipt stays pending: no word of trying again."""
+    sent = []
+
+    class Raw:
+        async def find_one(self, *args):
+            raise AutoReconnect("synthetic: no answer from the server")
+
+        async def update_one(self, *args):
+            sent.append(args)
+
+    async def run():
+        token = commands._guard.set({"collection": "barns", "row": {"_id": 1}, "proof_key": "k", "proof": {}})
+        try:
+            await commands.GuardedCollection(Raw(), "barns").update_one({"_id": 1}, {"$set": {"name": "x"}})
+        finally:
+            commands._guard.reset(token)
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(run())
+    assert (refused.value.status_code, refused.value.detail) == (
+        503, "The current record could not be read, so nothing was changed.")
+    assert sent == []
+
 
 def test_both_lists_of_reasons_are_the_same_and_each_has_its_message():
     assert editor_commands._NOT_APPLIED_REASONS == {

@@ -30,7 +30,7 @@ class GuardedCollection:
         try:found=await self.raw.find_one({'$and':[query,{'_id':row['_id']}]})
         except Exception as error:
             logger.exception('the record could not be read before its write collection=%s',self.name)
-            raise HTTPException(503,'The current record could not be read, so nothing was changed. Try again.') from error
+            raise HTTPException(503,'The current record could not be read, so nothing was changed.') from error
         if not found:raise HTTPException(409,'The administration target changed.')
         update=deepcopy(update)
         # P01-E (R-420-03): the proof is written in the same atomic update as the
@@ -176,7 +176,9 @@ async def close_not_applied(db_,user,receipt_row,*,own=False):
 
 async def _answer_intent(user,claim):
     """The resolution row of a sealed claim whose intent row has no answer. Where that cannot be read the row is
-    written all the same: its id is the action's own, so there is never a second one."""
+    written all the same: its id is the action's own, so there is never a second one. An action that stored no
+    claim has no intent row."""
+    if claim['reason']==claims.UNRECORDED_REASON:return
     if await audit.intent_unanswered(claim['action_id']) is False:return
     await audit.record_resolution(action=claim['action'],action_id=claim['action_id'],user=user,
         resource_type=claim['resource_type'],resource_id=claim['resource_id'],applied=False,
