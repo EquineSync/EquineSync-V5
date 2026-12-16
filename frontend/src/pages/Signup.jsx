@@ -315,7 +315,7 @@ const keptFormOf = (form) => Object.fromEntries(
 const keptProfileOf = (profile) => (profile && typeof profile === "object" && !Array.isArray(profile)
   ? Object.fromEntries(Object.entries(profile).filter(([, v]) => keptValue(v)))
   : {});
-const serverVersionsOf = (detail) => (
+export const serverVersionsOf = (detail) => (
   typeof detail?.terms_version === "string" && typeof detail?.privacy_version === "string"
     ? { terms_version: detail.terms_version, privacy_version: detail.privacy_version }
     : null);
@@ -323,7 +323,7 @@ const pageShows = (server) => !!server && server.terms_version === TERMS_VERSION
 // Versions are ISO dates, so they compare as text. Ahead: this page shows a newer version of one document than the
 // server named and the same or newer of the other, so no reload or update can bring it closer. Missing versions, or
 // the page's own (which a correct server never names in a refusal), aren't ahead.
-const pageAhead = (server) => !!server && !pageShows(server)
+export const pageAhead = (server) => !!server && !pageShows(server)
   && TERMS_VERSION >= server.terms_version && PRIVACY_VERSION >= server.privacy_version;
 
 // The refusal of this loaded page's versions: the server's versions and when. A reload loads the page afresh and
