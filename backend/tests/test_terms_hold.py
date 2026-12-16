@@ -208,11 +208,18 @@ def test_status_that_can_t_be_worked_out_holds_nobody_is_logged_and_me_still_ans
     def unreadable(user):
         raise ValueError("a field this code doesn't expect")
 
+    def answer(path):
+        try:
+            return client.get(path, headers=headers)
+        except ValueError as raised:      # the test client re-raises what the app raised; a real client gets a 500
+            return raised
+
     monkeypatch.setattr(terms_prompt, "status_for", unreadable)
     with caplog.at_level(logging.WARNING, logger="core.terms_prompt"):
-        assert client.get(ORDINARY, headers=headers).status_code == 200
-        me = _me(client, headers)
-    assert "terms_status" not in me                                      # not a 500: the person can still sign in
+        route, me = answer(ORDINARY), answer("/api/auth/me")
+    assert getattr(route, "status_code", None) == 200, route
+    assert getattr(me, "status_code", None) == 200, me                  # not a 500: the person can still sign in
+    assert "terms_status" not in me.json()
     logged = [r.getMessage() for r in caplog.records if r.name == "core.terms_prompt"]
     assert any("hold_unreadable" in m and "not held" in m for m in logged), logged
     assert any("hold_unreadable" in m and "terms_status" in m for m in logged), logged
