@@ -784,9 +784,11 @@ def void_envelope(env: Mapping[str, str], envelope_id: str, *, reason: str, time
     if response.status_code in (200, 201):
         return "voided"
     try:
-        code = str((response.json() or {}).get("errorCode") or "")
+        body = response.json()
     except ValueError:
-        code = ""
+        body = None
+    # Read only from an object: any other answer carries no error code (CodeRabbit on #1999).
+    code = str(body.get("errorCode") or "") if isinstance(body, dict) else ""
     # Final only when DocuSign says the envelope's state cannot be voided
     # (completed, declined, already voided). A token problem, a rate limit or
     # a timeout is retried.
@@ -798,9 +800,13 @@ def void_envelope(env: Mapping[str, str], envelope_id: str, *, reason: str, time
     raise RuntimeError("docusign_void_failed")
 
 
+ENVELOPE_MISSING = "missing"   # envelope_status: DocuSign has no such envelope
+
+
 def envelope_status(env: Mapping[str, str], envelope_id: str, *, timeout: int = 15) -> str:
-    """The envelope's status at DocuSign, in lower case (for example "voided" or "completed"). Raises RuntimeError
-    when DocuSign cannot be asked or does not answer with one."""
+    """The envelope's status at DocuSign, in lower case (for example "voided" or "completed"), or ENVELOPE_MISSING when
+    DocuSign answers 404: it has no such envelope (the lead's #1999 item 3). Raises RuntimeError when DocuSign cannot
+    be asked or does not answer with one."""
     import requests
     s = _session(env)
     try:
@@ -808,12 +814,15 @@ def envelope_status(env: Mapping[str, str], envelope_id: str, *, timeout: int = 
                                 timeout=timeout)
     except requests.RequestException:
         raise RuntimeError("docusign_envelope_lookup_failed") from None
+    if response.status_code == 404:
+        return ENVELOPE_MISSING
     if response.status_code != 200:
         raise RuntimeError("docusign_envelope_lookup_failed")
     try:
-        status = (response.json() or {}).get("status")
+        body = response.json()
     except ValueError:
         raise RuntimeError("docusign_envelope_lookup_failed") from None
+    status = body.get("status") if isinstance(body, dict) else None   # only from an object (CodeRabbit on #1999)
     if not isinstance(status, str) or not status.strip():
         raise RuntimeError("docusign_envelope_lookup_failed")
     return status.strip().lower()
