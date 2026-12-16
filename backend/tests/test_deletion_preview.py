@@ -190,10 +190,11 @@ def test_kept_is_what_deletion_leaves(deleted):
     row = db.users.find_one({"id": uid})
     assert row["birthdate"] == "2000-02-03" and row["location"] == "Synthetic Town"
     assert row["profile"]["display_name"] == "Coach Pat"
-    # The sign-up form's record of the two agreements, as core/signup_requirements.consent_record writes it.
-    assert _line("kept", "Your agreement to the Terms of Service") == (
-        "Your agreement to the Terms of Service and the Privacy Policy: which versions, the dates, and the internet "
-        "address you agreed from. It is the evidence that you agreed.")
+    # The sign-up form's record of the two agreements, as core/signup_requirements.consent_record writes it. Someone who
+    # joined by an invitation has none.
+    assert _line("kept", "If you agreed to the Terms of Service") == (
+        "If you agreed to the Terms of Service and the Privacy Policy, the record of it: which versions, the dates, "
+        "and the internet address you agreed from. It is the evidence that you agreed.")
     agreed = row["signup_consent"]
     assert (agreed["terms_version"], agreed["privacy_version"]) == (TERMS_VERSION, PRIVACY_VERSION)
     assert agreed["terms_accepted_at"] and agreed["privacy_accepted_at"] and agreed["ip"]

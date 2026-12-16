@@ -135,7 +135,8 @@ def _title(name: Optional[str]) -> str:
 
 async def _entry_ids(db, requests: List[Dict[str, Any]], session=None) -> List[str]:
     """The calendar entries made from these requests. One archived long enough ago is gone from the calendar
-    (core/retention.py), but its request still has its id, and other bookings their copy of its title."""
+    (core/retention.py), but its request still has its id if it was approved since 14 Oct 2026, and other bookings
+    their copy of its title."""
     entries = await db[CALENDAR].find({"data.source_request_id": {"$in": [row["id"] for row in requests]}},
                                       {"_id": 0, "id": 1}, session=session).to_list(None)
     blocks = [(row.get("arena_projection") or {}).get("block") or {} for row in requests]
