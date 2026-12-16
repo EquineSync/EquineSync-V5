@@ -283,7 +283,8 @@ def test_the_hourly_pass_clears_each_name_once_it_is_no_longer_needed():
 def test_a_childs_name_kept_for_one_of_two_children_goes_once_that_child_no_longer_needs_it(change):
     async def check(db):
         await _seed(db, MOTHER, riders=[_rider(birthdate=ADULT), _rider("r-2", "s-2", full_name="Bea Grant")],
-                    student_profiles=[_student(linked_user_id=None, birthdate=ADULT), _student("s-2", linked_user_id=None)],
+                    student_profiles=[_student(linked_user_id=None, birthdate=ADULT),
+                                      _student("s-2", linked_user_id=None)],
                     guardian_links=[_link(), _link("s-2")], **{GUARDIANS: [_profile(GUARDIANS, MOTHER)]})
         await _delete_and_compare(db, MOTHER)
         kept, = await _rows(db, GUARDIANS)

@@ -459,7 +459,8 @@ async def only_record_of_a_name(db, account, *, guardian=False):
     _other_names reads them. Where there is doubt the name stays, because one that is cleared can't be brought back:
     - a student profile that no rider record names counts by its own age, since the barn can link it again;
     - a horse of the same name makes no difference, since the horse can leave;
-    - a guardian's form doesn't say which child it means, so a grown-up child's records don't speak for a younger one."""
+    - a guardian's form doesn't say which child it means, so a grown-up child's records don't speak for a younger
+      one."""
     from core.minor_safety import MINOR_STATUS_ADULT, minor_status_for_student
     if guardian:
         links = await db.guardian_links.find({"guardian_user_id": account},
