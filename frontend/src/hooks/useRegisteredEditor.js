@@ -18,11 +18,13 @@ const originalAttemptValid = attempt => attempt !== null && typeof attempt === "
 const immutableAttempt = attempt => attempt && typeof attempt === "object" && !Array.isArray(attempt)
   ? Object.freeze({ ...attempt, ...(attempt.original_scope && typeof attempt.original_scope === "object"
     ? { original_scope: Object.freeze({ ...attempt.original_scope }) } : {}) }) : attempt;
-const notAppliedMessage = "Nothing was saved by this action. Submit it again.";
+// The server's two exact messages (core/editor_commands.py). Any other text keeps the action held.
+const notAppliedMessages = ["Nothing was saved by this action. Submit it again.",
+  "Nothing was saved by this action. Review the current record, then submit it again."];
 const notAppliedEnvelope = receipt => receipt !== null && typeof receipt === "object" && !Array.isArray(receipt)
   && Object.keys(receipt).sort().join(",") === "action,adapter,message,rejection_code,request_id,retry_with_new_request,state"
   && receipt.state === "rejected" && receipt.rejection_code === "command_not_applied"
-  && receipt.retry_with_new_request === true && receipt.message === notAppliedMessage;
+  && receipt.retry_with_new_request === true && notAppliedMessages.includes(receipt.message);
 const usableBaseline = value => typeof value === "string" && value.length > 0 && value.length <= 256;
 const scopeHeld = "This action's original context is unavailable. Keep the saved input and check its original receipt; do not submit it again.";
 
@@ -183,7 +185,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       const clearedCurrent = () => current() && pendingRef.current === null
         && attemptGeneration.current === hold.clearedGeneration;
       await rejected();  // a callback cannot undo the confirmed no-effect receipt
-      if (clearedCurrent()) setError(notAppliedMessage);
+      if (clearedCurrent()) setError(receipt.message);
       return null;
     }
     if (receipt.state === "rejected" && adapter === "financial_reconciliation" && attempt.action === "adjust"

@@ -438,8 +438,8 @@ def test_a_write_that_lands_late_does_not_turn_the_updated_time_back(desk, monke
 
 
 # ---------------------------------------------------------------------------
-# The drawer's path. Its receipt is not run again, so what a direct retry repairs, it does not:
-# these say what happens today (issue 1953 carries the change that closes such a receipt).
+# The drawer's path. Its receipt is not run again, so what a direct retry repairs, it does not. Where
+# nothing was applied its receipt closes (test_admin_receipt_closing_g4b.py); a lost write stays pending.
 
 def _envelope(desk, route, body, request_id):
     base = desk.client.get("/api/editor-sources/admin_support_editor", headers=desk.headers,
@@ -450,6 +450,16 @@ def _envelope(desk, route, body, request_id):
 
 
 COMMAND = "/api/editor-commands/admin_support_editor/"
+
+
+NOT_APPLIED = {"state": "rejected", "rejection_code": "command_not_applied", "retry_with_new_request": True,
+               "message": "Nothing was saved by this action. Review the current record, then submit it again."}
+
+
+def _is_closed(desk, route, envelope, answer):
+    check = desk.client.get(f"{COMMAND}{route}/{envelope['request_id']}", headers=desk.headers)
+    for r in (answer, check):
+        assert r.status_code == 200 and {k: r.json().get(k) for k in NOT_APPLIED} == NOT_APPLIED, r.text
 
 
 def _still_pending(desk, route, envelope):
@@ -479,7 +489,7 @@ def test_a_note_lost_through_the_editor_is_not_added_by_sending_it_again(desk, m
 
 @pytest.mark.parametrize("route", ROUTES)
 def test_a_direct_note_that_lands_while_an_editor_command_is_saving_refuses_the_command(desk, monkeypatch, route):
-    """The command matches the whole ticket it read, so any other write stops it, and its receipt stays pending."""
+    """The command matches the whole ticket it read, so any other write stops it, and its receipt closes."""
     body = {"body": "from the drawer"} if route == "notes" else desk.bodies[route][0]
     envelope = _envelope(desk, route, body, _key("race"))
     before = _value(desk, route)
@@ -498,9 +508,8 @@ def test_a_direct_note_that_lands_while_an_editor_command_is_saving_refuses_the_
 
     direct, command = desk.client.portal.call(run)
     assert direct.status_code == 200, direct.text
-    assert command.status_code == 409, command.text
     assert _value(desk, route) == ([{"body": NOTE}] if route == "notes" else before)
-    _still_pending(desk, route, envelope)
+    _is_closed(desk, route, envelope, command)
 
 
 def test_an_assignee_who_loses_support_access_after_the_first_check_is_refused_inside_the_action(desk, monkeypatch):
@@ -526,10 +535,9 @@ def test_an_assignee_who_loses_support_access_after_the_first_check_is_refused_i
 
     monkeypatch.setattr(support, "check_support_change", check)
     late = desk.client.post(COMMAND + "assign", headers=desk.headers, json=envelope)
-    assert withdrawn == ["assign"] and late.status_code == 400, late.text
+    assert withdrawn == ["assign"]
     assert _row(desk)["assignee_user_id"] is None
-    assert _claims(desk)[-1]["state"] == claims.OPEN
-    _still_pending(desk, "assign", envelope)
+    _is_closed(desk, "assign", envelope, late)
 
 
 def test_a_receipt_finds_its_action_through_an_index(desk):
