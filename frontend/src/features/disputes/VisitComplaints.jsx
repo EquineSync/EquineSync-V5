@@ -42,7 +42,7 @@ export default function VisitComplaints({ visit, disputes }) {
       )}
       <div ref={root}>
         {raise && !raising && (
-          <button ref={button} type="button" className="mt-2 text-[12.5px] underline text-equine-inkMuted"
+          <button ref={button} type="button" className="mt-2 text-sm underline text-equine-inkMuted"
             onClick={() => { move(into); setRaising(true); setDone(null); }} data-testid={`owner-visit-complain-${visit.id}`}>
             {cases.length ? "Raise another complaint" : "Raise a complaint"}
           </button>
@@ -52,7 +52,7 @@ export default function VisitComplaints({ visit, disputes }) {
             onDone={(row) => { move(() => said.current, undefined, null); setRaising(false); setDone(row); }} />
         )}
         {stands && (
-          <p ref={said} tabIndex={-1} role="status" className="text-[12.5px] text-equine-ink mt-1" data-testid={`owner-visit-complaint-done-${visit.id}`}>
+          <p ref={said} tabIndex={-1} role="status" className="text-sm text-equine-ink mt-1" data-testid={`owner-visit-complaint-done-${visit.id}`}>
             {CAME_OF_IT[done.status] || SENT}
           </p>
         )}

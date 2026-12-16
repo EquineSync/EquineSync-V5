@@ -34,9 +34,9 @@ const AlertRow = ({ icon: Icon, tone, attention = true, title, desc, to, testid 
         />
       </div>
       <div className="flex-1 min-w-0">
-        <div className="text-equine-ivory text-[14px]">{title}</div>
+        <div className="text-equine-ivory text-[15px]">{title}</div>
         {/* R003-3 (SQ4): a row says only what was read; with nothing more to say it shows no second line. */}
-        {desc && <div className="text-equine-inkMuted text-[12.5px] mt-0.5">{desc}</div>}
+        {desc && <div className="text-equine-inkMuted text-sm mt-0.5">{desc}</div>}
       </div>
       <ChevronRight strokeWidth={1.5} className="w-4 h-4 text-equine-inkMuted mt-3 flex-shrink-0" />
     </Link>

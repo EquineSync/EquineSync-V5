@@ -79,13 +79,13 @@ export function PendingWriteList({ items, testid }) {
     <div data-testid={testid} className="mb-3 space-y-1.5">
       {items.map((x) => (
         <div key={x.id} data-testid={`${testid}-${x.state}`}
-             className={`flex items-center justify-between gap-3 text-[12px] px-3 py-2 rounded border ${
+             className={`flex items-center justify-between gap-3 text-sm px-3 py-2 rounded border ${
                x.state === "failed" ? "border-equine-clay/40 bg-equine-clay/5 text-equine-clay"
                : x.state === "held" ? "border-equine-amber/40 bg-equine-amber/5 text-equine-clay"
                : x.state === "synced" ? "border-equine-sage/40 bg-equine-sage/5 text-equine-inkMuted"
                : "border-equine-lilac/30 bg-equine-lilac/5 text-equine-inkMuted"}`}>
           <span>
-            <span className="uppercase tracking-[0.14em] text-[10.5px] mr-2">{x.tooOld ? "Needs attention: too old to send" : stateLabel(x.state)}</span>
+            <span className="uppercase tracking-[0.06em] text-sm mr-2">{x.tooOld ? "Needs attention: too old to send" : stateLabel(x.state)}</span>
             {x.meta?.label || x.kind.replace(/_/g, " ")}{x.tooOld && x.meta?.task_id ? ` · ${x.meta.task_id}` : ""}
             {recordedAt(x) && <span>{` · recorded ${recordedAt(x)}`}</span>}
             {x.state === "failed" && failedText(x) ? ` — ${failedText(x)}` : ""}

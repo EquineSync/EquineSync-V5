@@ -33,7 +33,7 @@ function VisitRow({ horseId, visit, busy, saving, notice, disputes, onShare, onS
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
           <div className="text-equine-ivory break-words">{visit.service}</div>
-          <div className="text-[12px] text-equine-inkMuted break-words">
+          <div className="text-sm text-equine-inkMuted break-words">
             {[visitBy(visit), CATEGORY_LABEL[visit.category] || visit.category, visit.visit_mode === "virtual" ? "Virtual" : null,
               timingLabel(visit.timing)].filter(Boolean).join(" · ")}
           </div>
@@ -41,27 +41,27 @@ function VisitRow({ horseId, visit, busy, saving, notice, disputes, onShare, onS
         <StatusPill tone={tone}>{label}</StatusPill>
       </div>
       {result && (
-        <div className="mt-2 space-y-0.5 text-[13px] text-equine-ivory">
+        <div className="mt-2 space-y-0.5 text-sm text-equine-ivory">
           {result.outcome !== "completed" && <div>{OUTCOME_LABEL[result.outcome] || result.outcome}</div>}
-          {result.performed_on && <div className="text-[12px] text-equine-inkMuted">Done {dayLabel(result.performed_on)}</div>}
+          {result.performed_on && <div className="text-sm text-equine-inkMuted">Done {dayLabel(result.performed_on)}</div>}
           {result.service_performed && <div className="break-words">{result.service_performed}</div>}
           {result.remaining_work && <div className="break-words">Still to do: {result.remaining_work}</div>}
           {result.notes && <div className="whitespace-pre-wrap break-words">{result.notes}</div>}
-          {result.follow_up_due && <div className="text-[12px] text-equine-inkMuted">Follow up by {dayLabel(result.follow_up_due)}</div>}
+          {result.follow_up_due && <div className="text-sm text-equine-inkMuted">Follow up by {dayLabel(result.follow_up_due)}</div>}
         </div>
       )}
       {/* FF-06-R008-B: the owner side asks the provider to correct this result (drawn only where the server allows). */}
       {result && <AskForCorrection row={visit} collection="provider_visits" resultVersion={result.version} />}
-      {choice?.shared && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-shared-${visit.id}`}>Shared with the barn.</div>}
-      {choice?.earlier_shown && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-earlier-${visit.id}`}>The barn's Care Ledger still shows the earlier version of these notes.</div>}
-      {choice?.on_hold && choice?.can_withdraw && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-on-hold-${visit.id}`}>Sharing was approved on this visit, but it isn't on the barn's Care Ledger right now.</div>}
-      {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-visits-notice">{notice}</p>}
+      {choice?.shared && <div className="mt-2 text-sm text-equine-inkMuted" data-testid={`owner-visit-shared-${visit.id}`}>Shared with the barn.</div>}
+      {choice?.earlier_shown && <div className="mt-2 text-sm text-equine-inkMuted" data-testid={`owner-visit-earlier-${visit.id}`}>The barn's Care Ledger still shows the earlier version of these notes.</div>}
+      {choice?.on_hold && choice?.can_withdraw && <div className="mt-2 text-sm text-equine-inkMuted" data-testid={`owner-visit-on-hold-${visit.id}`}>Sharing was approved on this visit, but it isn't on the barn's Care Ledger right now.</div>}
+      {notice && <p className="mt-2 text-sm text-equine-clay break-words" role="status" data-testid="owner-visits-notice">{notice}</p>}
       {choice?.can_share && !asking && (
         <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => setAsking(true)} data-testid={`owner-visit-share-${visit.id}`}>Share with the barn</button>
       )}
       {choice?.can_share && asking && (
         <div className="mt-2 space-y-2" data-testid={`owner-visit-confirm-${visit.id}`}>
-          <p className="text-[13px] text-equine-ivory">The barn's Care Ledger for this horse will show what was done, what's still to do and the notes above. The provider is told, and you can stop sharing at any time.</p>
+          <p className="text-sm text-equine-ivory">The barn's Care Ledger for this horse will show what was done, what's still to do and the notes above. The provider is told, and you can stop sharing at any time.</p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onShare(horseId, visit)) setAsking(false); }} data-testid={`owner-visit-share-yes-${visit.id}`}>{saving ? "Saving..." : "Yes, share it"}</button>
             <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setAsking(false); onClear(); }}>Not now</button>
@@ -161,7 +161,7 @@ export default function OwnerProviderVisitsPanel({ horseId, onProviders }) {
   if (failed && !ready && landing !== null) {
     return (
       <section id="provider-visits" data-testid="owner-provider-visits-failed" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
-        <p className="text-[13px] text-equine-ivory">Provider visits could not be loaded.</p>
+        <p className="text-sm text-equine-ivory">Provider visits could not be loaded.</p>
         <button type="button" className="btn-secondary mt-2" onClick={() => load()}>Try again</button>
       </section>
     );
@@ -171,12 +171,12 @@ export default function OwnerProviderVisitsPanel({ horseId, onProviders }) {
     <section ref={panel} id="provider-visits" data-testid="owner-provider-visits" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">
       <div className="label-eyebrow mb-2">Provider visits</div>
       {failed && (
-        <p className="mb-2 text-[13px] text-equine-clay" data-testid="owner-visits-stale">
+        <p className="mb-2 text-sm text-equine-clay" data-testid="owner-visits-stale">
           This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try again</button>
         </p>
       )}
       {disputes.failed && (
-        <p className="mb-2 text-[13px] text-equine-clay" data-testid="owner-visits-complaints-failed">
+        <p className="mb-2 text-sm text-equine-clay" data-testid="owner-visits-complaints-failed">
           Your complaints about these visits could not be loaded{disputes.available ? " again" : ""}. <button type="button" className="underline" onClick={disputes.load}>Try again</button>
         </p>
       )}

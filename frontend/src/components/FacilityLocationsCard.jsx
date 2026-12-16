@@ -64,10 +64,10 @@ export default function FacilityLocationsCard({ caps, canManage }) {
   return (
     <Card hover={false} className="mb-6" data-testid="facility-locations">
       <div className="label-eyebrow-muted mb-3">Locations</div>
-      {rows.length === 0 ? <div className="text-[13px] text-equine-inkMuted mb-3">No locations are set up yet.</div> : (
+      {rows.length === 0 ? <div className="text-sm text-equine-inkMuted mb-3">No locations are set up yet.</div> : (
         <div className="space-y-1 mb-3">
           {rows.map((row) => (
-            <div key={row.id} className="flex items-center gap-2 flex-wrap text-[13px]" data-testid={`location-${row.name}`}>
+            <div key={row.id} className="flex items-center gap-2 flex-wrap text-sm" data-testid={`location-${row.name}`}>
               <span className="text-equine-ink font-medium">{row.name}</span>
               <span className="text-equine-inkMuted">{label(row.kind)}{row.parent_id ? ` in ${nameOf(row.parent_id) || "another location"}` : ""}{row.capacity ? ` · holds ${row.capacity}` : ""}</span>
               <StatusPill tone={STATUS_TONE[row.status] || "neutral"}>{label(row.status)}</StatusPill>
@@ -77,28 +77,28 @@ export default function FacilityLocationsCard({ caps, canManage }) {
         </div>
       )}
       {(caps.unlinked_stalls || []).length > 0 && (
-        <div className="text-[13px] text-equine-clay mb-3" data-testid="locations-unlinked">
+        <div className="text-sm text-equine-clay mb-3" data-testid="locations-unlinked">
           Stalls on the map with no location: {caps.unlinked_stalls.join(", ")}. Their capacity and status are not checked.
         </div>
       )}
       {canManage && (
         <>
           <form onSubmit={add} className="flex flex-wrap items-end gap-2 mb-3" data-testid="location-add">
-            <label className="text-[12px] text-equine-inkMuted">Name
+            <label className="text-sm text-equine-inkMuted">Name
               <input className="input block" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required maxLength={80} />
             </label>
-            <label className="text-[12px] text-equine-inkMuted">Kind
+            <label className="text-sm text-equine-inkMuted">Kind
               <select className="input block" value={form.kind} onChange={(e) => setForm({ ...form, kind: e.target.value })}>
                 {(caps.kinds || []).map((k) => <option key={k} value={k}>{label(k)}</option>)}
               </select>
             </label>
-            <label className="text-[12px] text-equine-inkMuted">Inside
+            <label className="text-sm text-equine-inkMuted">Inside
               <select className="input block" value={form.parent_id} onChange={(e) => setForm({ ...form, parent_id: e.target.value })}>
                 <option value="">Nothing</option>
                 {rows.filter((r) => r.status !== "retired").map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
               </select>
             </label>
-            <label className="text-[12px] text-equine-inkMuted">Holds
+            <label className="text-sm text-equine-inkMuted">Holds
               <input className="input block w-20" type="number" min={1} max={500} value={form.capacity} placeholder="—"
                 onChange={(e) => setForm({ ...form, capacity: e.target.value })} />
             </label>
@@ -106,19 +106,19 @@ export default function FacilityLocationsCard({ caps, canManage }) {
           </form>
           {rows.length > 0 && (
             <form onSubmit={changeStatus} className="flex flex-wrap items-end gap-2" data-testid="location-status">
-              <label className="text-[12px] text-equine-inkMuted">Location
+              <label className="text-sm text-equine-inkMuted">Location
                 <select className="input block" value={change.id} required
                   onChange={(e) => setChange({ ...change, id: e.target.value, status: rows.find((r) => r.id === e.target.value)?.status || "active" })}>
                   <option value="">Choose</option>
                   {rows.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
                 </select>
               </label>
-              <label className="text-[12px] text-equine-inkMuted">Status
+              <label className="text-sm text-equine-inkMuted">Status
                 <select className="input block" value={change.status} onChange={(e) => setChange({ ...change, status: e.target.value })}>
                   {(caps.statuses || []).map((s) => <option key={s} value={s}>{label(s)}</option>)}
                 </select>
               </label>
-              <label className="text-[12px] text-equine-inkMuted flex-1">Why
+              <label className="text-sm text-equine-inkMuted flex-1">Why
                 <input className="input block w-full" value={change.reason} onChange={(e) => setChange({ ...change, reason: e.target.value })} required maxLength={500} />
               </label>
               <button type="submit" className="btn-secondary" disabled={busy}>Change status</button>

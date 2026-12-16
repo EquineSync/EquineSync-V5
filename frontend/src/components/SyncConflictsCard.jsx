@@ -49,10 +49,10 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
     <section data-testid="sync-conflicts-card" className="mb-5 rounded-lg border border-equine-amber/40 bg-equine-amber/5 p-4">
       <div className="flex items-center justify-between mb-2">
         <div className="label-eyebrow">{title}</div>
-        {items.length > 0 && <span className="text-[11px] text-equine-inkMuted" data-testid="sync-conflicts-count">{items.length}</span>}
+        {items.length > 0 && <span className="text-sm text-equine-inkMuted" data-testid="sync-conflicts-count">{items.length}</span>}
       </div>
       {items.length > 0 && (
-        <p className="text-[12.5px] text-equine-inkMuted mb-3">
+        <p className="text-sm text-equine-inkMuted mb-3">
           These field notes arrived while a matching record already existed. They were not saved twice; choose what to keep.
         </p>
       )}
@@ -60,14 +60,14 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
         <ReadProblem kind="failed" what="Held writes" testid="sync-conflicts" onRetry={load} retrying={read.retrying} />
       )}
       {read.status === "signedOut" && <SignInAgain testid="sync-conflicts" />}
-      {error && read.status !== "signedOut" && <div role="alert" className="text-[12px] text-equine-clay mb-2">{error}</div>}
+      {error && read.status !== "signedOut" && <div role="alert" className="text-sm text-equine-clay mb-2">{error}</div>}
       <ul className="space-y-2">
         {items.map((c) => (
           <li key={c.id} data-testid={`sync-conflict-${c.id}`} className="rounded border border-equine-silver/15 bg-equine-black/30 px-3 py-2">
-            <div className="text-[13px] text-equine-ivory">
+            <div className="text-sm text-equine-ivory">
               {kindLabel(c.kind)}{c.item_label ? ` · ${c.item_label}` : ""}
             </div>
-            <div className="text-[11.5px] text-equine-inkMuted mt-0.5">
+            <div className="text-sm text-equine-inkMuted mt-0.5">
               {c.incoming_written_id ? "Written and flagged as a possible duplicate. " : "Held, not written. "}
               {c.differences?.length ? `Differs in: ${c.differences.join(", ")}.` : "No field differences."}
               {c.queued_at ? ` Queued ${fmtDateTime(c.queued_at)}.` : ""}
@@ -76,19 +76,19 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
               <div className="flex flex-wrap gap-2 mt-2">
                 <button type="button" disabled={busy === c.id} onClick={() => resolve(c.id, "keep_existing")}
                         data-testid={`sync-conflict-keep-${c.id}`}
-                        className="min-h-9 text-[11px] tracking-[0.16em] uppercase border border-equine-silver/25 px-3 py-1.5 rounded">
+                        className="min-h-9 text-sm tracking-[0.06em] uppercase border border-equine-silver/25 px-3 py-1.5 rounded">
                   {c.incoming_written_id ? "Noted, keep both" : "Keep existing"}
                 </button>
                 {!c.incoming_written_id && (
                   <button type="button" disabled={busy === c.id} onClick={() => resolve(c.id, "both_distinct")}
                           data-testid={`sync-conflict-both-${c.id}`}
-                          className="min-h-9 text-[11px] tracking-[0.16em] uppercase border border-equine-lilac/40 text-equine-ink px-3 py-1.5 rounded">
+                          className="min-h-9 text-sm tracking-[0.06em] uppercase border border-equine-lilac/40 text-equine-ink px-3 py-1.5 rounded">
                     Both were real, save it
                   </button>
                 )}
               </div>
             ) : (
-              <div className="text-[11px] text-equine-inkMuted mt-1" data-testid={`sync-conflict-readonly-${c.id}`}>An admin or barn manager will review this.</div>
+              <div className="text-sm text-equine-inkMuted mt-1" data-testid={`sync-conflict-readonly-${c.id}`}>An admin or barn manager will review this.</div>
             )}
           </li>
         ))}

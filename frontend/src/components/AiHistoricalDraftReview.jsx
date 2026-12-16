@@ -34,7 +34,7 @@ export default function AiHistoricalDraftReview({ draft }) {
   return <section className="mb-3 rounded-lg border border-equine-cloud p-3" data-testid={`ai-history-${draft.draft_id}`}>
     <h3 className="font-semibold">Historical unconfirmed draft</h3>
     <p className="text-sm text-equine-inkMuted">Read only. These suggestions and your saved edits belong to an earlier version. Review the current suggestions separately before any official save.</p>
-    <p className="text-xs break-all my-2">Previous source version: {draft.source_version}</p>
+    <p className="text-sm break-all my-2">Previous source version: {draft.source_version}</p>
     {!result && <button type="button" className="btn-secondary" disabled={busy} onClick={load}>View historical unconfirmed draft</button>}
     {error && <p role="alert">{error}</p>}
     {result && <div data-testid={`ai-history-content-${draft.draft_id}`} className="mt-3 space-y-3">

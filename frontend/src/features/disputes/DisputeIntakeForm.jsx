@@ -117,7 +117,7 @@ export default function DisputeIntakeForm({ invoice, visit, disputes, onDone, on
   return (
     <form className="mt-3 rounded-lg border border-equine-hairline bg-equine-soft/45 p-4 grid gap-3" data-testid={t("form")}
       onSubmit={(event) => { event.preventDefault(); send(false); }}>
-      <p className="text-[12.5px] text-equine-inkMuted">
+      <p className="text-sm text-equine-inkMuted">
         EquineSync records the {words.one} and each step; it does not decide it. {kind === "service_complaint"
           ? "The provider answers and may offer remedies; you accept or decline each one, and close the complaint when it is settled."
           : "The provider answers and may propose an outcome; you accept it or appeal, and an appeal goes back to the same provider."} No one is notified: the provider sees it when they open their disputes.
@@ -126,9 +126,9 @@ export default function DisputeIntakeForm({ invoice, visit, disputes, onDone, on
         <fieldset className="grid gap-1.5" disabled={busy}>
           <legend className="label-eyebrow-muted mb-1">What kind of dispute</legend>
           {kinds.map(([value, label, help]) => (
-            <label key={value} className="flex items-start gap-2 text-[13px] text-equine-ink">
+            <label key={value} className="flex items-start gap-2 text-sm text-equine-ink">
               <input type="radio" name={`dispute-kind-${invoice.id}`} value={value} checked={kind === value} onChange={() => setKind(value)} data-testid={t(`kind-${value}`)} />
-              <span>{label}<span className="block text-[12px] text-equine-inkMuted">{help}</span></span>
+              <span>{label}<span className="block text-sm text-equine-inkMuted">{help}</span></span>
             </label>
           ))}
         </fieldset>
@@ -136,9 +136,9 @@ export default function DisputeIntakeForm({ invoice, visit, disputes, onDone, on
       {lineKind && (
         <fieldset className="grid gap-1.5" disabled={busy} data-testid={t("lines")}>
           <legend className="label-eyebrow-muted mb-1">{kind === "invoice_dispute" ? "Which lines (at least one)" : "Which lines (optional)"}</legend>
-          {items.length === 0 && <p className="text-[12.5px] text-equine-inkMuted">This invoice lists no lines.</p>}
+          {items.length === 0 && <p className="text-sm text-equine-inkMuted">This invoice lists no lines.</p>}
           {items.map((item, index) => (
-            <div key={index} className="flex flex-wrap items-center gap-2 text-[13px] text-equine-ink">
+            <div key={index} className="flex flex-wrap items-center gap-2 text-sm text-equine-ink">
               <label className="flex items-center gap-2">
                 <input type="checkbox" checked={index in chosen} onChange={() => toggle(index)} data-testid={t(`line-${index}`)} />
                 {item?.description || `Line ${index + 1}`} · {dollars(item?.amount)}
@@ -149,26 +149,26 @@ export default function DisputeIntakeForm({ invoice, visit, disputes, onDone, on
               )}
             </div>
           ))}
-          <p className="text-[12.5px] text-equine-inkMuted">
+          <p className="text-sm text-equine-inkMuted">
             Leave the amount blank to dispute the whole line. While the case is open, named lines pause the provider&apos;s automatic payment reminders for this invoice. A case does not stop payment: the invoice can still be paid.
           </p>
         </fieldset>
       )}
-      <label className="text-[12.5px] text-equine-inkMuted">{visit ? "Describe what went wrong" : "Describe what is disputed"}
+      <label className="text-sm text-equine-inkMuted">{visit ? "Describe what went wrong" : "Describe what is disputed"}
         <textarea className={FIELD} rows={3} maxLength={2000} value={summary} disabled={busy} onChange={(event) => setSummary(event.target.value)} data-testid={t("summary")} />
       </label>
       <div>
         <div className="label-eyebrow-muted mb-1">Linked records (optional)</div>
         <LinksEditor value={links} onChange={setLinks} disabled={busy} testid={t("links")} />
-        <p className="text-[12px] text-equine-inkMuted mt-1">The {visit ? "visit" : "invoice"} is linked for you. Records you link stay marked as not verified.</p>
+        <p className="text-sm text-equine-inkMuted mt-1">The {visit ? "visit" : "invoice"} is linked for you. Records you link stay marked as not verified.</p>
       </div>
-      {noticeWords && <p ref={root} tabIndex={-1} role="alert" className="text-[12.5px] text-equine-clay" data-testid={t("notice")}>{noticeWords}</p>}
+      {noticeWords && <p ref={root} tabIndex={-1} role="alert" className="text-sm text-equine-clay" data-testid={t("notice")}>{noticeWords}</p>}
       <div className="flex flex-wrap gap-3 items-center">
-        <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={t("send")}>{busy ? "Sending..." : "Send to the provider"}</button>
-        <button type="button" className="btn-secondary text-[12px]" disabled={!ready} onClick={() => send(true)} data-testid={t("draft")}>Save as draft</button>
-        <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
+        <button type="submit" className="btn-primary text-sm" disabled={!ready} data-testid={t("send")}>{busy ? "Sending..." : "Send to the provider"}</button>
+        <button type="button" className="btn-secondary text-sm" disabled={!ready} onClick={() => send(true)} data-testid={t("draft")}>Save as draft</button>
+        <button type="button" className="text-sm underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
-      <p className="text-[12px] text-equine-inkMuted">{visit ? "Only you see a draft, until you send it." : "A draft is yours alone and holds nothing until you send it."}</p>
+      <p className="text-sm text-equine-inkMuted">{visit ? "Only you see a draft, until you send it." : "A draft is yours alone and holds nothing until you send it."}</p>
     </form>
   );
 }

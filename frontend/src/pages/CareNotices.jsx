@@ -26,7 +26,7 @@ const isWords = (value) => typeof value === "string" && value.trim().length > 0;
 
 function Line({ label, children, testid }) {
   return (
-    <div className="flex flex-wrap gap-x-2 text-[13px]" data-testid={testid}>
+    <div className="flex flex-wrap gap-x-2 text-sm" data-testid={testid}>
       <dt className="text-equine-inkMuted">{label}:</dt>{" "}
       <dd className="text-equine-ink">{children}</dd>
     </div>
@@ -63,7 +63,7 @@ function Missing({ items, testid }) {
   const listed = items.filter(isWords);
   if (!listed.length) return <Line label="Missing configuration" testid={testid}>None listed</Line>;
   return (
-    <div className="text-[13px]" data-testid={testid}>
+    <div className="text-sm" data-testid={testid}>
       <dt className="text-equine-inkMuted">Missing configuration:</dt>{" "}
       <dd>
         <ul className="list-disc ml-5 text-equine-ink">
@@ -121,7 +121,7 @@ export function NoticeConfiguration({ data }) {
         {data.sms_used === true && <Line label="SMS" testid="care-notices-sms">Used by a notice listed here</Line>}
         <QuietHours quiet={data.quiet_hours} />
       </dl>
-      {rows && rows.length === 0 && <p className="text-[13px] text-equine-ink" data-testid="care-notices-none">No notices are listed for this barn.</p>}
+      {rows && rows.length === 0 && <p className="text-sm text-equine-ink" data-testid="care-notices-none">No notices are listed for this barn.</p>}
       {rows && rows.length > 0 && (
         <ul className="space-y-3" data-testid="care-notices-rows">
           {rows.map((row, index) => <NoticeRow key={isWords(row.id) ? row.id : index} row={row} index={index} />)}
@@ -158,13 +158,13 @@ export default function CareNotices() {
     <div className="max-w-4xl mx-auto pb-16" data-testid="care-notices-page">
       <PageHeader eyebrow="Care" title="Care notices"
         subtitle="How care reminders, help requests, escalations and status notices are set up for this barn, as the server reports them. Nothing here can be changed." />
-      {read.state === "loading" && <p role="status" className="text-[13px] text-equine-inkMuted">Loading…</p>}
-      {read.state === "forbidden" && <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-forbidden">You don't have access.</p>}
-      {read.state === "signedOut" && <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-signed-out">Sign in again to see this.</p>}
-      {read.state === "missing" && <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-missing">This isn't available here.</p>}
-      {read.state === "locked" && <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-locked">Your sign-in or active barn changed. Reload this page.</p>}
+      {read.state === "loading" && <p role="status" className="text-sm text-equine-inkMuted">Loading…</p>}
+      {read.state === "forbidden" && <p role="alert" className="text-[15px] text-equine-ink" data-testid="care-notices-forbidden">You don't have access.</p>}
+      {read.state === "signedOut" && <p role="alert" className="text-[15px] text-equine-ink" data-testid="care-notices-signed-out">Sign in again to see this.</p>}
+      {read.state === "missing" && <p role="alert" className="text-[15px] text-equine-ink" data-testid="care-notices-missing">This isn't available here.</p>}
+      {read.state === "locked" && <p role="alert" className="text-[15px] text-equine-ink" data-testid="care-notices-locked">Your sign-in or active barn changed. Reload this page.</p>}
       {read.state === "failed" && (
-        <p role="alert" className="text-[14px] text-equine-ink" data-testid="care-notices-failed">
+        <p role="alert" className="text-[15px] text-equine-ink" data-testid="care-notices-failed">
           The care notice set-up could not be loaded.{" "}
           <button type="button" className="underline" onClick={load} data-testid="care-notices-retry">Try again</button>
         </p>

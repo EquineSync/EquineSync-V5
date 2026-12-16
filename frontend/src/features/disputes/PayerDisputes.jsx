@@ -29,12 +29,12 @@ export function InvoiceDisputeControl({ invoice, disputes }) {
   return (
     <div ref={root} className="mt-1.5" data-testid={`owner-provider-invoice-disputes-${invoice.id}`}>
       {open.length > 0 && (
-        <p className="text-[12.5px] text-equine-inkMuted" data-testid={`owner-provider-invoice-open-disputes-${invoice.id}`}>
+        <p className="text-sm text-equine-inkMuted" data-testid={`owner-provider-invoice-open-disputes-${invoice.id}`}>
           {open.length === 1 ? `A dispute on this invoice is open: ${statusOf(open[0])[1].toLowerCase()}.` : `${open.length} disputes on this invoice are open.`} See Disputes below.
         </p>
       )}
       {raise && !raising && (
-        <button ref={button} type="button" className="text-[12.5px] underline text-equine-inkMuted" onClick={() => { move(into); setRaising(true); setDone(null); }}
+        <button ref={button} type="button" className="text-sm underline text-equine-inkMuted" onClick={() => { move(into); setRaising(true); setDone(null); }}
           data-testid={`owner-provider-invoice-raise-${invoice.id}`}>Raise a dispute</button>
       )}
       {raise && raising && (
@@ -43,7 +43,7 @@ export function InvoiceDisputeControl({ invoice, disputes }) {
             ? "Saved as a draft. Only you see it; send it from Disputes below."
             : "Sent. The provider sees it when they open their disputes."); }} />
       )}
-      {done && <p ref={said} tabIndex={-1} role="status" className="text-[12.5px] text-equine-ink mt-1" data-testid={`owner-provider-invoice-dispute-done-${invoice.id}`}>{done}</p>}
+      {done && <p ref={said} tabIndex={-1} role="status" className="text-sm text-equine-ink mt-1" data-testid={`owner-provider-invoice-dispute-done-${invoice.id}`}>{done}</p>}
     </div>
   );
 }
@@ -63,7 +63,7 @@ export function CaseItem({ row, viewpoint, subject, invoiceStatus, disputes, ope
     <li className="rounded-lg border border-equine-hairline p-3" data-testid={`payer-dispute-${row.id}`}>
       <div className="flex items-start justify-between gap-3">
         <CaseHeadline row={row} viewpoint={viewpoint} subject={subject} invoiceStatus={invoiceStatus} />
-        <button type="button" className="text-[12.5px] underline text-equine-inkMuted shrink-0" aria-expanded={open}
+        <button type="button" className="text-sm underline text-equine-inkMuted shrink-0" aria-expanded={open}
           onClick={onToggle} data-testid={`payer-dispute-toggle-${row.id}`}>
           {open ? "Close" : "Open"}
         </button>
@@ -83,11 +83,11 @@ export function PayerDisputesSection({ disputes, invoices }) {
   return (
     <section className="mt-5 pt-4 border-t border-equine-hairline" data-testid="payer-disputes">
       <h3 className="font-display text-xl text-equine-ink">Disputes</h3>
-      <p className="text-[12.5px] text-equine-inkMuted mb-2">
+      <p className="text-sm text-equine-inkMuted mb-2">
         Each dispute is its own case, linked to the invoice or the visit it is about. EquineSync records every step and does not decide them: the provider answers, and on an invoice dispute may propose an outcome, which the payer accepts or appeals; an appeal goes back to the same provider. On a service complaint the provider may offer remedies: the payer, or about a visit the horse&apos;s owner who raised it, accepts or declines each one. No one is notified of a step: the other side sees it when they open their disputes.
       </p>
       {disputes.failed && (
-        <p className="text-[12.5px] text-equine-clay mb-2" data-testid="payer-disputes-failed">
+        <p className="text-sm text-equine-clay mb-2" data-testid="payer-disputes-failed">
           Your disputes could not be loaded again. <button type="button" className="underline" onClick={disputes.load}>Try again</button>
         </p>
       )}

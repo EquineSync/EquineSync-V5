@@ -145,7 +145,7 @@ export default function AmendmentDecision({ doc, onDecided }) {
   if (outcome) {
     return (
       <div ref={root} className="mt-3">
-        <p ref={outcomeRef} tabIndex={-1} className="text-[12.5px] text-equine-ink">{OUTCOME[outcome.kind]}</p>
+        <p ref={outcomeRef} tabIndex={-1} className="text-sm text-equine-ink">{OUTCOME[outcome.kind]}</p>
       </div>
     );
   }
@@ -156,43 +156,43 @@ export default function AmendmentDecision({ doc, onDecided }) {
     <div ref={root} className="mt-3 space-y-2">
       <button type="button" ref={review} data-amendment-review onClick={toggle} aria-expanded={open} aria-controls={regionId}
         aria-label={`${open ? "Hide the proposed change" : "Review the proposed change"}: ${doc.display_name || "Document"}`}
-        className="btn-secondary text-[12px] py-2 px-4 min-h-11">
+        className="btn-secondary text-sm py-2 px-4 min-h-11">
         {open ? "Hide the proposed change" : "Review the proposed change"}
       </button>
       {/* Always present, so the change in its words is announced; the agreement texts stay outside it. */}
-      <p role="status" className={loading ? "text-[12.5px] text-equine-inkMuted" : "sr-only"}>{status}</p>
+      <p role="status" className={loading ? "text-sm text-equine-inkMuted" : "sr-only"}>{status}</p>
       {open && (
         <div id={regionId} className="space-y-2 rounded-xl border border-equine-hairline p-3">
           {change && (
             <>
               <p className="font-medium text-equine-ink">A change to this agreement is proposed</p>
-              <p className="text-[13px] text-equine-ink break-words whitespace-pre-wrap">{change.effects}</p>
+              <p className="text-sm text-equine-ink break-words whitespace-pre-wrap">{change.effects}</p>
               {change.approvable !== false && (
-                <p className="text-[12.5px] text-equine-ink">
+                <p className="text-sm text-equine-ink">
                   {`It would take effect ${fmtDate(change.effective_from)}, or the day you sign the updated agreement if that's later.`}
                 </p>
               )}
               {Array.isArray(change.changed_lines) ? (
                 <ul aria-label="Lines that change" className="space-y-1">
                   {change.changed_lines.map((line, index) => (
-                    <li key={index} className="text-[12.5px] text-equine-ink break-words">
+                    <li key={index} className="text-sm text-equine-ink break-words">
                       {"removed" in line && <div>Removed: {line.removed}</div>}
                       {"added" in line && <div>Added: {line.added}</div>}
                     </li>
                   ))}
                 </ul>
               ) : (
-                <p className="text-[12.5px] text-equine-ink">These texts are too long, or differ in more than 400 lines, to compare line by line here. Read both in full below.</p>
+                <p className="text-sm text-equine-ink">These texts are too long, or differ in more than 400 lines, to compare line by line here. Read both in full below.</p>
               )}
               <details>
-                <summary className="cursor-pointer text-[12.5px] text-equine-ink min-h-11">The text you signed (version {change.before?.version})</summary>
-                <pre className="whitespace-pre-wrap text-[12.5px] text-equine-ink">{change.before?.text}</pre>
+                <summary className="cursor-pointer text-sm text-equine-ink min-h-11">The text you signed (version {change.before?.version})</summary>
+                <pre className="whitespace-pre-wrap text-sm text-equine-ink">{change.before?.text}</pre>
               </details>
               <details>
-                <summary className="cursor-pointer text-[12.5px] text-equine-ink min-h-11">The proposed text (version {change.after?.version})</summary>
-                <pre className="whitespace-pre-wrap text-[12.5px] text-equine-ink">{change.after?.text}</pre>
+                <summary className="cursor-pointer text-sm text-equine-ink min-h-11">The proposed text (version {change.after?.version})</summary>
+                <pre className="whitespace-pre-wrap text-sm text-equine-ink">{change.after?.text}</pre>
               </details>
-              {change.approvable !== false && <p className="text-[12.5px] text-equine-ink">
+              {change.approvable !== false && <p className="text-sm text-equine-ink">
                 {"Approving doesn't change your agreement yet. Nothing changes until you sign the updated agreement. "}
                 {change.signing_live
                   ? "The barn will send you the updated agreement to sign by email."
@@ -200,23 +200,23 @@ export default function AmendmentDecision({ doc, onDecided }) {
               </p>}
               {change.approvable === false && (
                 // An approval is refused once its date has passed (the read's approvable); a decline is still taken.
-                <p className="text-[12.5px] text-equine-ink">
+                <p className="text-sm text-equine-ink">
                   This change can no longer be approved: its date has passed. You can decline it; your signed agreement stands.
                 </p>
               )}
               <div className="flex flex-wrap gap-2">
                 {change.approvable !== false && (
                   <button type="button" onClick={() => decide(true)} aria-disabled={busy || undefined}
-                    className="btn-primary text-[12px] py-2 px-4 min-h-11 aria-disabled:opacity-50">Approve the change</button>
+                    className="btn-primary text-sm py-2 px-4 min-h-11 aria-disabled:opacity-50">Approve the change</button>
                 )}
                 <button type="button" ref={decline} onClick={() => decide(false)} aria-disabled={busy || undefined}
-                  className="btn-secondary text-[12px] py-2 px-4 min-h-11 aria-disabled:opacity-50">Decline the change</button>
+                  className="btn-secondary text-sm py-2 px-4 min-h-11 aria-disabled:opacity-50">Decline the change</button>
               </div>
             </>
           )}
-          {error && <div role="alert" className="text-[12.5px] text-equine-clay">{error}</div>}
+          {error && <div role="alert" className="text-sm text-equine-clay">{error}</div>}
           {error && !change && !loading && (
-            <button type="button" onClick={reload} className="btn-secondary text-[12px] py-2 px-4 min-h-11">
+            <button type="button" onClick={reload} className="btn-secondary text-sm py-2 px-4 min-h-11">
               Load the proposed change again
             </button>
           )}

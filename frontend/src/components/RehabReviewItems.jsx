@@ -16,7 +16,7 @@ import SignInAgain from "./SignInAgain";
 import WidgetReadNote from "./WidgetReadNote";
 import { Card } from "./Primitives";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-sm";
 // Its rows, each a record with its own id, or a failed read (never a row the card cannot show).
 const pick = listWhere((item) => isText(item.task_title) && isTextList(item.reasons) && isText(item.recorded_by_name)
   && isText(item.created_at) && (item.check == null || (isRecord(item.check)
@@ -60,16 +60,16 @@ export default function RehabReviewItems({ horseId = null, className = "", onAva
   return (
     <Card hover={false} className={className} data-testid="rehab-review-items">
       <div className="label-eyebrow mb-1 flex items-center gap-2"><AlertTriangle className="w-3.5 h-3.5 text-equine-clay" aria-hidden="true" /> Rehab sessions over their limits</div>
-      <p className="text-[12px] text-equine-inkMuted mb-1">Each session was recorded as it was logged. Check what happened; resolving it does not change the horse's restrictions.</p>
+      <p className="text-sm text-equine-inkMuted mb-1">Each session was recorded as it was logged. Check what happened; resolving it does not change the horse's restrictions.</p>
       {read.status === "failed" && !read.rows && (
         <ReadProblem kind="failed" what="Rehab sessions over their limits" testid="rehab-review-items" onRetry={load} retrying={read.retrying} />
       )}
       {read.status === "signedOut" && <SignInAgain testid="rehab-review-items" />}
       {items.map((item) => (
         <div key={item.id} className="py-2 hairline" data-testid={`rehab-review-item-${item.id}`}>
-          <div className="text-equine-ivory text-[13.5px]">{item.task_title || "Rehab session"}</div>
-          <div className="text-[12px] text-equine-inkMuted">{(item.reasons || []).map(reasonText).join(" · ")}</div>
-          <div className="text-[12px] text-equine-inkMuted">
+          <div className="text-equine-ivory text-[15px]">{item.task_title || "Rehab session"}</div>
+          <div className="text-sm text-equine-inkMuted">{(item.reasons || []).map(reasonText).join(" · ")}</div>
+          <div className="text-sm text-equine-inkMuted">
             {item.check?.total_minutes != null ? `${item.check.total_minutes} min recorded · ` : ""}
             {item.recorded_by_name || "Staff"} · {fmtDateTime(item.created_at)}
           </div>
@@ -79,14 +79,14 @@ export default function RehabReviewItems({ horseId = null, className = "", onAva
                 data-testid={`rehab-review-note-${item.id}`} className={input} />
               <div className="flex gap-2">
                 <button type="button" disabled={!note.trim() || busy} onClick={() => resolve(item.id)}
-                  data-testid={`rehab-review-resolve-${item.id}`} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40">Resolve</button>
-                <button type="button" onClick={() => { setOpen(null); setNote(""); }} className="btn-secondary text-[12px] !py-2 !px-3">Not now</button>
+                  data-testid={`rehab-review-resolve-${item.id}`} className="btn-primary text-sm !py-2 !px-3 disabled:opacity-40">Resolve</button>
+                <button type="button" onClick={() => { setOpen(null); setNote(""); }} className="btn-secondary text-sm !py-2 !px-3">Not now</button>
               </div>
             </div>
           ) : (
             <button type="button" onClick={() => { setOpen(item.id); setNote(""); }} data-testid={`rehab-review-open-${item.id}`}
               aria-label={`Review ${item.task_title || "rehab session"}`}
-              className="btn-secondary text-[12px] !py-1.5 !px-3 mt-2">Review</button>
+              className="btn-secondary text-sm !py-1.5 !px-3 mt-2">Review</button>
           )}
         </div>
       ))}

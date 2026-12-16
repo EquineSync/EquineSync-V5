@@ -111,13 +111,13 @@ export default function MyWork() {
       <StaffReviewsCard />
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading your work…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading your work…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">My Work unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : (
@@ -130,7 +130,7 @@ export default function MyWork() {
                 </div>
                 <div>
                   <h2 className="font-display text-2xl text-equine-ink">Time Clock</h2>
-                  <div className="text-[12.5px] text-equine-inkMuted">
+                  <div className="text-sm text-equine-inkMuted">
                     {openTimeEntry ? `Clocked in ${fmtDateTime((openTimeEntry.data || {}).clock_in)}` : "No open time entry."}
                   </div>
                 </div>
@@ -158,8 +158,8 @@ export default function MyWork() {
                       <div className="font-display text-xl text-equine-ink">{data.area || "Shift"}</div>
                       <StatusPill tone={state === "active" ? "warning" : state === "complete" ? "success" : "info"}>{state}</StatusPill>
                     </div>
-                    <div className="text-[12.5px] text-equine-inkMuted">{fmtDateTime(data.shift_start)} - {fmtDateTime(data.shift_end)}</div>
-                    {data.notes && <div className="text-[12.5px] text-equine-inkMuted mt-2 leading-relaxed">{data.notes}</div>}
+                    <div className="text-sm text-equine-inkMuted">{fmtDateTime(data.shift_start)} - {fmtDateTime(data.shift_end)}</div>
+                    {data.notes && <div className="text-sm text-equine-inkMuted mt-2 leading-relaxed">{data.notes}</div>}
                   </div>
                 );
               })}
@@ -175,8 +175,8 @@ export default function MyWork() {
                       <div className="font-display text-xl text-equine-ink">{data.title || "Task"}</div>
                       <StatusPill tone={STATUS_TONE[status]}>{status.replace(/_/g, " ")}</StatusPill>
                     </div>
-                    <div className="text-[12.5px] text-equine-inkMuted">Due {fmtDateTime(data.due_at)}</div>
-                    {data.handoff_notes && <div className="text-[12.5px] text-equine-inkMuted mt-2 leading-relaxed">{data.handoff_notes}</div>}
+                    <div className="text-sm text-equine-inkMuted">Due {fmtDateTime(data.due_at)}</div>
+                    {data.handoff_notes && <div className="text-sm text-equine-inkMuted mt-2 leading-relaxed">{data.handoff_notes}</div>}
                     <div className="hairline mt-3 pt-3 flex flex-wrap gap-2">
                       {status !== "in_progress" && <TaskButton onClick={() => updateTask(record, "in_progress")} icon={PlayCircle}>Start</TaskButton>}
                       {status !== "complete" && <TaskButton onClick={() => updateTask(record, "complete")} icon={CheckCircle2}>Complete</TaskButton>}
@@ -196,9 +196,9 @@ export default function MyWork() {
                       <div className="font-display text-xl text-equine-ink">{data.area || "Handoff"}</div>
                       <StatusPill tone={data.status === "reviewed" ? "success" : data.status === "submitted" ? "warning" : "neutral"}>{data.status || "draft"}</StatusPill>
                     </div>
-                    <div className="text-[12.5px] text-equine-inkMuted">{data.shift_date || "No date"} · {data.outgoing_staff || "Outgoing"} to {data.incoming_staff || "Incoming"}</div>
-                    <div className="text-[12.5px] text-equine-inkMuted mt-2 leading-relaxed">{data.summary || "No summary"}</div>
-                    {data.open_items && <div className="text-[12.5px] text-equine-ink mt-2 leading-relaxed">{data.open_items}</div>}
+                    <div className="text-sm text-equine-inkMuted">{data.shift_date || "No date"} · {data.outgoing_staff || "Outgoing"} to {data.incoming_staff || "Incoming"}</div>
+                    <div className="text-sm text-equine-inkMuted mt-2 leading-relaxed">{data.summary || "No summary"}</div>
+                    {data.open_items && <div className="text-sm text-equine-ink mt-2 leading-relaxed">{data.open_items}</div>}
                   </div>
                 );
               })}
@@ -219,7 +219,7 @@ const WorkSection = ({ title, icon: Icon, empty, children }) => {
         <h2 className="font-display text-2xl text-equine-ink">{title}</h2>
       </div>
       {hasChildren ? <div className="space-y-3">{children}</div> : (
-        <div className="rounded-xl border border-dashed border-equine-hairline bg-equine-soft/45 py-8 text-center text-[13px] text-equine-inkMuted">
+        <div className="rounded-xl border border-dashed border-equine-hairline bg-equine-soft/45 py-8 text-center text-sm text-equine-inkMuted">
           {empty}
         </div>
       )}
@@ -228,7 +228,7 @@ const WorkSection = ({ title, icon: Icon, empty, children }) => {
 };
 
 const TaskButton = ({ onClick, icon: Icon, children }) => (
-  <button type="button" onClick={onClick} className="text-[12px] text-equine-navy underline inline-flex items-center gap-1">
+  <button type="button" onClick={onClick} className="text-sm text-equine-navy underline inline-flex items-center gap-1">
     <Icon className="w-3.5 h-3.5" /> {children}
   </button>
 );

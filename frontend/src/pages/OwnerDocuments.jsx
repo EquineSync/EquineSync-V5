@@ -189,7 +189,7 @@ export default function OwnerDocuments() {
       <Card hover={false} className="mb-6 border-equine-lilac/30 bg-equine-lilac/5">
         <div className="flex items-start gap-3">
           <ShieldCheck className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
-          <div className="text-[13px] text-equine-inkMuted leading-relaxed">
+          <div className="text-sm text-equine-inkMuted leading-relaxed">
             {barns
               ? "These are the documents your barns have shared with you, grouped by the barn that asked."
               : "These are the documents your barn has shared with you."} Sending a document for signature isn't available here yet.
@@ -204,30 +204,30 @@ export default function OwnerDocuments() {
       </div>
 
       {!loading && !error && withheld > 0 && (
-        <p className="mb-4 text-[13px] text-equine-inkMuted" data-testid="owner-documents-withheld">
+        <p className="mb-4 text-sm text-equine-inkMuted" data-testid="owner-documents-withheld">
           {withheld === 1
             ? "One of your barns isn't available to you right now, so its documents aren't shown."
             : `${withheld} of your barns aren't available to you right now, so their documents aren't shown.`}
         </p>
       )}
       {refreshFailed && !loading && !error && (
-        <p role="alert" className="mb-4 text-[13px] text-equine-ink">Your documents couldn't be refreshed, so they may be out of date.</p>
+        <p role="alert" className="mb-4 text-sm text-equine-ink">Your documents couldn't be refreshed, so they may be out of date.</p>
       )}
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading documents...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading documents...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Documents unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : documents.length === 0 ? (
         <Empty>
           <FileText strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No documents shared yet</div>
-          <div className="text-[13px] text-equine-inkMuted">Document requests and local acknowledgements will appear here when the barn shares them.</div>
+          <div className="text-sm text-equine-inkMuted">Document requests and local acknowledgements will appear here when the barn shares them.</div>
         </Empty>
       ) : groups ? (
         <div className="space-y-8" data-testid="owner-documents-list">
@@ -237,7 +237,7 @@ export default function OwnerDocuments() {
                 <h2 id={`owner-documents-barn-${barn.barn_id}`} className="font-display text-2xl text-equine-ink">
                   {barn.name || "Your barn"}
                 </h2>
-                {barn.active && <p className="text-[12.5px] text-equine-inkMuted">The barn you're working in</p>}
+                {barn.active && <p className="text-sm text-equine-inkMuted">The barn you're working in</p>}
               </div>
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 {docs.map((doc) => (
@@ -267,7 +267,7 @@ function DocumentCard({ doc, liveSigningEnabled, contexts, onChanged, linked }) 
         <div className="min-w-0">
           <div className="label-eyebrow-muted mb-1">{KIND_LABEL[doc.kind] || "Document"}</div>
           <div className="font-display text-2xl text-equine-ink truncate">{doc.display_name || "Document"}</div>
-          <div className="text-[12.5px] text-equine-inkMuted capitalize">
+          <div className="text-sm text-equine-inkMuted capitalize">
             {String(doc.document_type || "document").replace(/_/g, " ")}
           </div>
         </div>
@@ -277,7 +277,7 @@ function DocumentCard({ doc, liveSigningEnabled, contexts, onChanged, linked }) 
         </div>
       </div>
 
-      <div className="space-y-2 text-[13px] text-equine-inkMuted">
+      <div className="space-y-2 text-sm text-equine-inkMuted">
         {contexts && doc.purpose && <Detail label="Purpose" value={doc.purpose} />}
         {contexts && doc.requested_by_name && <Detail label="Asked by" value={doc.requested_by_name} />}
         {contexts && doc.due_at && <Detail label="Due" value={fmtDate(doc.due_at)} />}
@@ -298,7 +298,7 @@ function DocumentCard({ doc, liveSigningEnabled, contexts, onChanged, linked }) 
       <AmendmentDecision doc={doc} onDecided={onChanged} />
       {/* Reached by a notice's link (only the amendment notice writes one) with nothing waiting: it says so. */}
       {linked && doc.kind === "document_request" && !doc.amendment_waiting && (
-        <p className="mt-3 text-[12.5px] text-equine-ink">
+        <p className="mt-3 text-[14px] text-equine-ink">
           No change is waiting for your decision on this agreement now. It may have been withdrawn or already decided.
         </p>
       )}

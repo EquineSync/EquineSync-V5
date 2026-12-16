@@ -10,6 +10,7 @@ import "./index.css";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { Toaster } from "sonner";
+import { TOAST_TEXT } from "./lib/toastText";
 import { ROLE_GROUPS, canAccessRole, OWNER_HORSE_LIST_ROLES, OWNER_HORSE_ROLES, CARE_WORKFLOW_ROLES } from "./lib/permissions";
 
 import AppShell from "./components/AppShell";
@@ -337,7 +338,7 @@ function App() {
       <BrowserRouter>
         <AuthProvider>
           <InputRecoveryProvider>
-          <Toaster position="top-right" theme="dark" />
+          <Toaster position="top-right" theme="dark" toastOptions={TOAST_TEXT} />
           <AnalyticsRouteTracker />
           <OriginTracker />
           <NativeGmailReturn />

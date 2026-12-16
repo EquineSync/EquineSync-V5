@@ -171,45 +171,45 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
   return (
     <form onSubmit={save} onChange={() => { setTouched(true); setRefused(null); }} className="space-y-2" data-testid="med-order-form">
       {operations && <RecoveryStatus recovery={recovery} />}
-      {waiting && !refused && !movedNow && <p role="alert" className="text-[12px] text-equine-clay">{UNCONFIRMED}</p>}
-      <label className="block text-[12px] text-equine-ink">Medicine
+      {waiting && !refused && !movedNow && <p role="alert" className="text-sm text-equine-clay">{UNCONFIRMED}</p>}
+      <label className="block text-sm text-equine-ink">Medicine
         <input value={name} maxLength={120} disabled={busy || Boolean(waiting)} onChange={(e) => setName(e.target.value)} className={FIELD} />
       </label>
-      <label className="block text-[12px] text-equine-ink">Dose
+      <label className="block text-sm text-equine-ink">Dose
         <input value={dosage} maxLength={40} disabled={busy || Boolean(waiting)} onChange={(e) => setDosage(e.target.value)} className={FIELD} />
       </label>
-      <label className="block text-[12px] text-equine-ink">How often
+      <label className="block text-sm text-equine-ink">How often
         <input value={frequency} maxLength={120} disabled={busy || Boolean(waiting)} onChange={(e) => setFrequency(e.target.value)} className={FIELD} />
       </label>
-      <label className="block text-[12px] text-equine-ink">Route (optional)
+      <label className="block text-sm text-equine-ink">Route (optional)
         <input value={route} maxLength={60} disabled={busy || Boolean(waiting)} onChange={(e) => setRoute(e.target.value)} className={FIELD} />
       </label>
       <fieldset className="space-y-1.5">
-        <legend className="text-[12px] text-equine-ink">Times (optional)</legend>
+        <legend className="text-sm text-equine-ink">Times (optional)</legend>
         {times.map((t, i) => (   // a time's place in the list is its identity: nothing else names it
           <div key={i} className="flex gap-2 items-center">
             <input type="time" aria-label={`Time ${i + 1}`} value={t} disabled={busy || Boolean(waiting)} onChange={(e) => setTime(i, e.target.value)}
               className="bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
-            <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy || Boolean(waiting)}
+            <button type="button" className="btn-secondary text-sm !py-1.5 !px-3 min-h-11" disabled={busy || Boolean(waiting)}
               onClick={() => { setTouched(true); setTimes((all) => all.filter((_, j) => j !== i)); }}>Remove</button>
           </div>
         ))}
-        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy || Boolean(waiting)}
+        <button type="button" className="btn-secondary text-sm !py-1.5 !px-3 min-h-11" disabled={busy || Boolean(waiting)}
           onClick={() => { setTouched(true); setTimes((all) => [...all, ""]); }}>Add a time</button>
       </fieldset>
       {/* Always in the page, so a screen reader announces each change of what is missing. */}
-      <p role="status" className="text-[12px] text-equine-clay">{touched && problem && !waiting ? problem : ""}</p>
-      {refused && <p role="alert" className="text-[12px] text-equine-clay">{refused}</p>}
+      <p role="status" className="text-sm text-equine-clay">{touched && problem && !waiting ? problem : ""}</p>
+      {refused && <p role="alert" className="text-sm text-equine-clay">{refused}</p>}
       {movedNow && (
         <div className="space-y-1.5">
-          <p role="alert" className="text-[12px] text-equine-clay">{MOVED}</p>
-          {movedNow.copy && <p className="text-[12px] text-equine-ink">{SECOND_THERE}</p>}
+          <p role="alert" className="text-sm text-equine-clay">{MOVED}</p>
+          {movedNow.copy && <p className="text-sm text-equine-ink">{SECOND_THERE}</p>}
           <div className="flex flex-wrap gap-2">
             {movedNow.copy && (
-              <button type="button" className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy || !recovery.ready}
+              <button type="button" className="btn-primary text-sm !py-1.5 !px-3 min-h-11" disabled={busy || !recovery.ready}
                 onClick={() => settleWith(USED_COPY)}>Use the copy in its current barn</button>
             )}
-            <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11"
+            <button type="button" className="btn-secondary text-sm !py-1.5 !px-3 min-h-11"
               disabled={busy || (operations && !recovery.ready)} onClick={() => send({ renew: true })}>
               {movedNow.copy ? "Save it again in its current barn" : "Save it in its current barn"}
             </button>
@@ -218,24 +218,24 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onSettled, onClo
       )}
       {waiting && (stopping ? (
         <div className="space-y-1.5">
-          <p className="text-[12px] text-equine-ink">{STOP_WARNING}</p>
+          <p className="text-sm text-equine-ink">{STOP_WARNING}</p>
           <div className="flex gap-2">
-            <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy || !recovery.ready}
+            <button type="button" className="btn-secondary text-sm !py-1.5 !px-3 min-h-11" disabled={busy || !recovery.ready}
               onClick={() => settleWith(STOPPED)}>Stop waiting</button>
-            <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy}
+            <button type="button" className="btn-secondary text-sm !py-1.5 !px-3 min-h-11" disabled={busy}
               onClick={() => setStopping(false)}>Keep waiting</button>
           </div>
         </div>
       ) : (
-        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy || !recovery.ready}
+        <button type="button" className="btn-secondary text-sm !py-1.5 !px-3 min-h-11" disabled={busy || !recovery.ready}
           onClick={() => setStopping(true)}>Stop waiting for this save</button>
       ))}
       <div className="flex gap-2">
-        <button className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11 disabled:opacity-50"
+        <button className="btn-primary text-sm !py-1.5 !px-3 min-h-11 disabled:opacity-50"
           disabled={busy || (!waiting && Boolean(problem)) || (operations && !recovery.ready) || Boolean(movedNow)}>
           Save order
         </button>
-        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy} onClick={close}>Cancel</button>
+        <button type="button" className="btn-secondary text-sm !py-1.5 !px-3 min-h-11" disabled={busy} onClick={close}>Cancel</button>
       </div>
     </form>
   );
@@ -274,9 +274,9 @@ export default function MedicationOrderEntry({ horseId, requestConfig, onCreated
           onClose={() => setOpen(false)} />
       ) : (
         <div className="flex flex-wrap items-center gap-3">
-          <button type="button" className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11"
+          <button type="button" className="btn-primary text-sm !py-1.5 !px-3 min-h-11"
             onClick={() => { setNotice(null); setOpen(true); }}>New medication order</button>
-          {notice && <p role="status" className="text-[12px] text-equine-inkMuted">{notice}</p>}
+          {notice && <p role="status" className="text-sm text-equine-inkMuted">{notice}</p>}
         </div>
       )}
     </Card>

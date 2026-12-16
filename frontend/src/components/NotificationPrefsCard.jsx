@@ -80,7 +80,7 @@ function NotificationPrefsWorkspace() {
         <Bell strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
         <h3 className="font-display text-2xl text-equine-ink">Notification preferences</h3>
       </div>
-      <p className="text-[12.5px] text-equine-inkMuted mb-5 max-w-2xl">
+      <p className="text-sm text-equine-inkMuted mb-5 max-w-2xl">
         Choose how the barn reaches you. Inbox lives in your bell · email arrives in your inbox. Additional delivery channels appear here after they are configured.
       </p>
 
@@ -88,7 +88,7 @@ function NotificationPrefsWorkspace() {
         <div className="flex items-center justify-between bg-equine-soft rounded-xl px-4 py-3">
           <div className="flex items-center gap-2">
             <Inbox className="w-3.5 h-3.5 text-equine-navy" />
-            <span className="text-[13px] text-equine-ink">In-app inbox</span>
+            <span className="text-sm text-equine-ink">In-app inbox</span>
           </div>
           <Toggle
             testid="toggle-inbox-enabled"
@@ -99,7 +99,7 @@ function NotificationPrefsWorkspace() {
         <div className="flex items-center justify-between bg-equine-soft rounded-xl px-4 py-3">
           <div className="flex items-center gap-2">
             <Mail className="w-3.5 h-3.5 text-equine-navy" />
-            <span className="text-[13px] text-equine-ink">Email</span>
+            <span className="text-sm text-equine-ink">Email</span>
           </div>
           <Toggle
             testid="toggle-email-enabled"
@@ -114,8 +114,8 @@ function NotificationPrefsWorkspace() {
           <div className="flex items-start gap-2 min-w-[220px] flex-1">
             <Sunrise className="w-3.5 h-3.5 text-equine-navy mt-0.5" />
             <div>
-              <div className="text-[13px] text-equine-ink">Morning digest</div>
-              <div className="text-[11.5px] text-equine-inkMuted max-w-md">
+              <div className="text-sm text-equine-ink">Morning digest</div>
+              <div className="text-sm text-equine-inkMuted max-w-md">
                 {minorOwner ? "The morning digest and Sunday recap about your horse. A pause covers this account only. It doesn't change what a guardian receives."
                   : `${isOwner ? "One calm email each morning summarising your horse's care, and a Sunday recap. Pause both anytime."
                     : "If you own a horse, or are guardian to a child who does, you may get a morning email and a Sunday recap. Pause both anytime."} If you're a child's guardian, a pause can also hold their copy when no other guardian is getting one.`}
@@ -131,12 +131,12 @@ function NotificationPrefsWorkspace() {
       )}
 
       <div className="overflow-x-auto scrollbar-luxe">
-        <table className="w-full text-[12.5px] min-w-[640px]">
+        <table className="w-full text-sm min-w-[640px]">
           <thead>
             <tr className="text-left text-equine-inkMuted">
-              <th className="py-2 pr-4 font-medium uppercase tracking-[0.18em] text-[10.5px]">Event × category</th>
+              <th className="py-2 pr-4 font-medium uppercase tracking-[0.06em] text-sm">Event × category</th>
               {CATEGORIES.map((c) => (
-                <th key={c} className="py-2 px-1 font-medium uppercase tracking-[0.18em] text-[10px] text-center">
+                <th key={c} className="py-2 px-1 font-medium uppercase tracking-[0.06em] text-sm text-center">
                   {c.replace(/_/g, " ")}
                 </th>
               ))}
@@ -147,7 +147,7 @@ function NotificationPrefsWorkspace() {
               <tr key={et.key} className="border-t border-equine-hairline">
                 <td className="py-3 pr-4 text-equine-ink align-top">
                   <div>{et.label}</div>
-                  <div className="mt-1 flex items-center gap-3 text-[10.5px] uppercase tracking-[0.14em] text-equine-inkMuted">
+                  <div className="mt-1 flex items-center gap-3 text-sm uppercase tracking-[0.06em] text-equine-inkMuted">
                     <span className="inline-flex items-center gap-1">
                       <Inbox className="w-3 h-3 text-equine-inkMuted" /> Inbox
                     </span>
