@@ -33,10 +33,10 @@ behaviours and requires every classification to be explicit:
 Paths are the full mounted paths. The tested boundary (AD-19) is: **every**
 route the admin-portal router mounts, whatever its URL (so the #406 editor
 adapters under ``/api/editor-sources/admin_*`` and ``/api/editor-commands/admin_*``
-cannot escape the inventory), plus ``/api/admin/*`` and ``/api/seed`` on the
-five other wired routers. The customer-tier routes those five routers also
-carry (care schedules, reminders, provider reminder editors) are outside this
-inventory by rule; they are not privileged routes.
+cannot escape the inventory), plus ``/api/admin/*`` on the other wired
+routers. The customer-tier routes those routers also carry (care
+schedules, reminders, provider reminder editors) are outside this inventory by
+rule; they are not privileged routes.
 """
 from __future__ import annotations
 
@@ -175,7 +175,6 @@ _MESSAGING = {
 }
 # critical (permission gates unchanged; D-02 / D-05 are separate decisions)
 _CRITICAL = {
-    ("POST", "/api/admin/tenant-reset"),
     ("POST", "/api/admin/retention/run"),                 # apply runs; dry runs are AC-06-10b (unresolved)
     ("POST", "/api/admin/retention/legal-holds"),
     ("POST", "/api/admin/retention/legal-holds/{hold_id}/lift"),
@@ -278,7 +277,6 @@ UNRESOLVED = frozenset({
     # added by #406 (merged 15 Oct, outside P01-E): private-recovery key rewrap (its inventory
     # read is a fail-closed read now, G1c); rewrap is a critical-action candidate for the Founder to classify
     ("POST", "/api/admin/retention/recovery/rewrap"),
-    ("POST", "/api/seed"),
     # #406 editor-command adapters on the portal router (R-420-04). The four source
     # reads (G1b) and the 11 receipts (G1d) are fail-closed reads now, above; the
     # command aliases below call the same portal handlers, which are themselves

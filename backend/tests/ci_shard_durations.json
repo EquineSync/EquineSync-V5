@@ -42,7 +42,6 @@
  "backend/tests/test_admin_portal_observed_vs_zero_p01g.py": 3.2,
  "backend/tests/test_admin_portal_route_lock_guard.py": 0.0,
  "backend/tests/test_admin_read_rows_and_references_g1a2.py": 3.0,
- "backend/tests/test_admin_routes.py": 0.0,
  "backend/tests/test_admin_webhook_note_runner_g2.py": 4.6,
  "backend/tests/test_adulthood_transition.py": 4.3,
  "backend/tests/test_agreement_explanations.py": 9.0,

@@ -1,4 +1,4 @@
-"""Backend tests for invite flow, analytics events, tenant-reset, onboarding reset, deep-merge progress."""
+"""Backend tests for invite flow, analytics events, onboarding reset, deep-merge progress."""
 import uuid
 import requests
 import pytest
@@ -220,29 +220,3 @@ class TestEvents:
     def test_funnel_forbidden_for_groom(self, groom_h):
         r = requests.get(f"{API}/events/onboarding-funnel", headers=groom_h, timeout=30)
         assert r.status_code == 403
-
-
-# ============ TENANT RESET ============
-class TestTenantReset:
-    def test_requires_confirm(self, admin_h):
-        r = requests.post(f"{API}/admin/tenant-reset", headers=admin_h,
-                          json={"scope": "onboarding", "confirm": "nope"}, timeout=30)
-        assert r.status_code == 400
-
-    def test_groom_forbidden(self, groom_h):
-        r = requests.post(f"{API}/admin/tenant-reset", headers=groom_h,
-                          json={"scope": "onboarding", "confirm": "RESET"}, timeout=30)
-        assert r.status_code == 403
-
-    def test_unknown_scope(self, admin_h):
-        r = requests.post(f"{API}/admin/tenant-reset", headers=admin_h,
-                          json={"scope": "bogus", "confirm": "RESET"}, timeout=30)
-        assert r.status_code == 400
-
-    def test_onboarding_scope(self, admin_h):
-        r = requests.post(f"{API}/admin/tenant-reset", headers=admin_h,
-                          json={"scope": "onboarding", "confirm": "RESET"}, timeout=30)
-        assert r.status_code == 200
-        d = r.json()
-        assert d["ok"] is True
-        assert "onboarding_progress" in d["cleared"]
