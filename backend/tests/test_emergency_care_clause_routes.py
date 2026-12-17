@@ -323,6 +323,42 @@ def test_a_child_known_as_one_only_by_their_rider_profile_isnt_asked(client, wor
     assert _approve(client, world["owner"], version).status_code == 404
 
 
+
+def _link(db, world, client_id, link_id="tcl_ecc"):
+    db.trainer_client_links.insert_one({"id": link_id, "barn_id": world["bid"], "trainer_user_id": world["trainer_id"],
+                                        "client_user_id": client_id, "state": "active", "live": True, TAG: True})
+
+
+@pytest.mark.parametrize("through", ["horse", "trainer-link"])
+def test_a_student_whose_age_the_barn_doesnt_know_isnt_asked(client, world, through):
+    """Their login's own age reads as unknown (the profile records none), which on its own is asked. The barn holds an
+    unknown-age student as a minor until it knows: for a horse there (stopped_as_a_minor), and for a trainer's link
+    there (trainer_clients.relation_counts). Their guardian approves instead."""
+    db, bid = world["db"], world["bid"]
+    if through == "horse":
+        version = _save(client, world["mgr"]).json()["current"]
+        who, uid = world["owner"], world["owner_id"]
+    else:
+        version = _save(client, world["trainer"], TRAINER_BLANKS).json()["current"]
+        who, uid = world["stranger"], world["stranger_id"]
+        _link(db, world, uid)
+    assert [v["id"] for v in _waiting(client, who)] == [version["id"]]
+    db.student_profiles.insert_one({"id": f"s_ecc_{through}", "barn_id": bid, "user_id": uid, TAG: True})
+    db.users.update_one({"id": uid}, {"$set": {"student_profile_id": f"s_ecc_{through}"},
+                                      "$unset": {"birthdate": "", "minor_status": ""}})
+    assert _waiting(client, who) == []
+    assert _approve(client, who, version).status_code == 404
+
+
+def test_a_client_who_left_the_trainers_barn_isnt_asked_through_the_link(client, world):
+    db = world["db"]
+    version = _save(client, world["trainer"], TRAINER_BLANKS).json()["current"]
+    _link(db, world, world["stranger_id"])
+    assert [v["id"] for v in _waiting(client, world["stranger"])] == [version["id"]]
+    db.users.update_one({"id": world["stranger_id"]}, {"$set": {"barn_id": world["other_bid"]}})
+    assert _waiting(client, world["stranger"]) == []
+    assert _approve(client, world["stranger"], version).status_code == 404
+
 @pytest.mark.parametrize("gone", [{"status": "archived"}, {"status": "inactive"}, {"archived_at": "2026-12-01T00:00:00+00:00"},
                                   {"life_status": "deceased"}, {"lifecycle_state": "merged"}],
                          ids=["archived", "inactive", "archived-at", "deceased", "merged"])
@@ -366,8 +402,8 @@ def test_a_barn_kept_in_the_older_record_is_found(client, world):
 
 
 def test_each_save_attempt_has_its_own_audit_rows_and_outcome(client, world, monkeypatch):
-    """The lead (#2098): an audit row keyed by version number could name words never stored. Each attempt has its own
-    intent and outcome (audit.required_action); the version row's own _id refuses the loser of a race."""
+    """An audit row keyed by version number could name words never stored. Each attempt has its own intent and
+    outcome (audit.required_action); the version row's own _id refuses the loser of a race."""
     db = world["db"]
     first = _save(client, world["mgr"]).json()["current"]
     assert db[records.VERSIONS].find_one({"id": first["id"]})["_id"] == f"barn:{world['bid']}:1"
@@ -461,8 +497,8 @@ def test_the_deletion_page_says_approvals_and_saved_versions_are_kept():
 
 
 def test_only_a_barn_or_trainer_with_a_current_unapproved_clause_is_checked_and_one_horse_proves_it(client, world, monkeypatch):
-    """The lead (#2098): drop parties with no current clause, or one already approved, before checking any standing,
-    and stop at the first horse that proves each one."""
+    """Barns and trainers with no current clause, or one already approved, are dropped before any standing is
+    checked, and the first horse that proves one settles it."""
     db = world["db"]
     for n in range(4):
         db.horses.insert_one({"id": f"horse_ecc_many_{n}", "barn_id": world["bid"], "name": f"Many {n}", "status": "active",

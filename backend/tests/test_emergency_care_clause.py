@@ -13,6 +13,9 @@ ALL_IN = {"default_approval_limit": 1500, "default_approvers": ["owner", "manage
 ALL_OUT = {**ALL_IN, "default_approvers": ["owner"], "alternate_contact": False, "exclude_listed_providers": False,
            "include_euthanasia": False, "gross_negligence_exception": False, "default_after_sale": False,
            "printed_copy": False}
+# What validate takes today: every blank as ALL_IN fills it, with "not listed as excluded" left out (refused until the
+# vet lists of #1588 exist). Each refusal test starts from it, so the blank the test changes is the only thing wrong.
+VALID = {**ALL_IN, "exclude_listed_providers": False}
 
 # The approved clause, every bracketed choice taken, with the blanks filled in as ALL_IN fills them.
 APPROVED_ALL_IN = [
@@ -125,8 +128,9 @@ def test_a_trainers_version_names_the_trainer():
     {"surprise": True},
 ], ids=lambda c: f"{next(iter(c))}={next(iter(c.values()))!r}")
 def test_a_blank_filled_in_wrongly_is_refused(change):
+    clause.validate("barn", VALID)                          # the base is taken: only the changed blank is wrong
     with pytest.raises(HTTPException) as refused:
-        clause.validate("barn", {**ALL_IN, **change})
+        clause.validate("barn", {**VALID, **change})
     assert refused.value.status_code == 422
 
 
@@ -143,13 +147,18 @@ def test_not_listed_as_excluded_waits_for_the_vet_lists():
 
 @pytest.mark.parametrize("missing", [f for f in clause.FIELDS if f != "exclude_listed_providers"])
 def test_every_blank_must_be_filled_in(missing):
-    with pytest.raises(HTTPException):
-        clause.validate("barn", {k: v for k, v in ALL_IN.items() if k != missing})
+    clause.validate("barn", VALID)
+    with pytest.raises(HTTPException) as refused:
+        clause.validate("barn", {k: v for k, v in VALID.items() if k != missing})
+    assert refused.value.status_code == 422 and missing in refused.value.detail
 
 
 def test_a_trainers_version_cant_name_a_barns_roles():
-    with pytest.raises(HTTPException):
-        clause.validate("trainer", {**ALL_IN, "default_approvers": ["owner"]})
+    trainers = {k: v for k, v in VALID.items() if k != "default_approvers"}
+    assert clause.validate("trainer", trainers)["default_approvers"] == ["trainer"]
+    with pytest.raises(HTTPException) as refused:
+        clause.validate("trainer", {**trainers, "default_approvers": ["owner"]})
+    assert refused.value.status_code == 422
 
 
 def test_the_hash_names_the_exact_words():
