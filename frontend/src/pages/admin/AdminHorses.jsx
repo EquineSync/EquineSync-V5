@@ -9,6 +9,7 @@ import React, { useEffect, useState } from "react";
 import { Activity, AlertTriangle, Search, Shield, X } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
+import AdminRowOpen from "./AdminRowOpen";
 import AdminTableScroll from "./AdminTableScroll";
 import UserStatusBadge from "./UserStatusBadge";
 
@@ -301,8 +302,10 @@ export default function AdminHorses() {
                       className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost cursor-pointer"
                     >
                       <td className="px-4 py-3">
-                        <div className="text-equinesync-graphite font-medium">{h.name || "-"}</div>
-                        <div className="text-equinesync-graphite/55 text-[11.5px]">{h.id}</div>
+                        <AdminRowOpen onOpen={() => setOpenHorseId(h.id)}>
+                          <span className="block text-equinesync-graphite font-medium">{h.name || "-"}</span>{" "}
+                          <span className="block text-equinesync-graphite/55 text-[11.5px]">{h.id}</span>
+                        </AdminRowOpen>
                       </td>
                       <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell">
                         {h.barn_name || h.barn_id || "-"}

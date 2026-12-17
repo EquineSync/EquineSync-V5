@@ -13,6 +13,7 @@ import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { PLAN_ORDER } from "../../lib/subscriptionBilling";
 import UserStatusBadge from "./UserStatusBadge";
+import AdminRowOpen from "./AdminRowOpen";
 import AdminTableScroll from "./AdminTableScroll";
 import AdminFacilityDrawer from "./AdminFacilityDrawer";
 
@@ -165,8 +166,10 @@ function AdminFacilitiesBody() {
                   className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost cursor-pointer"
                 >
                   <td className="px-4 py-3">
-                    <div className="text-equinesync-graphite font-medium">{b.name || "—"}</div>
-                    <div className="text-equinesync-graphite/55 text-[11.5px]">{b.id}</div>
+                    <AdminRowOpen onOpen={() => setOpenBarnId(b.id)}>
+                      <span className="block text-equinesync-graphite font-medium">{b.name || "—"}</span>{" "}
+                      <span className="block text-equinesync-graphite/55 text-[11.5px]">{b.id}</span>
+                    </AdminRowOpen>
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{b.subscription_tier_code || "—"}</td>
                   <td className="px-4 py-3 hidden md:table-cell">

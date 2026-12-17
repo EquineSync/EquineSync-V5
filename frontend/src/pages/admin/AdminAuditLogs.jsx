@@ -15,6 +15,7 @@ import React, { useEffect, useState } from "react";
 import { api, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
+import AdminRowOpen from "./AdminRowOpen";
 import AdminTableScroll from "./AdminTableScroll";
 import AdminAuditLogDrawer from "./AdminAuditLogDrawer";
 
@@ -156,7 +157,10 @@ export default function AdminAuditLogs() {
                 >
                   <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(row.ts)}</td>
                   <td className="px-4 py-3 text-equinesync-graphite font-medium">
-                    {row.action}
+                    <AdminRowOpen onOpen={() => setOpenRef(row.admin_ref)}
+                                  label={[row.action, row.actor_email, formatTs(row.ts)].filter(Boolean).join(", ")}>
+                      {row.action}
+                    </AdminRowOpen>
                     {/* Below xl the outcome column does not fit beside the menu, so the outcome is here instead. */}
                     {row.outcome && (
                       <div className="mt-1 whitespace-nowrap xl:hidden">
