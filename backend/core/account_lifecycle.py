@@ -226,6 +226,15 @@ def store_keeps_charging(sub: Dict[str, Any]) -> bool:
             and not sub.get("cancel_at_period_end"))
 
 
+def portal_opens_here(user: Dict[str, Any], barn_id: Any) -> bool:
+    """Whether the Stripe portal (POST /api/subscriptions/customer-portal), asked with no scope in this request, opens
+    this barn's plan. That route opens the barn the person is standing in, and only for that barn's management
+    (routes.subscriptions._billing_account), so a barn plan they pay for opens here only when both hold. #1587: the
+    Terms hold's screen offers a barn plan's control only then, and otherwise says where to go."""
+    from core.barn_scope import is_barn_management
+    return bool(barn_id) and barn_id == (user or {}).get("barn_id") and is_barn_management(user)
+
+
 async def deletion_billing_state(db, user: Dict[str, Any]) -> Dict[str, Any]:
     """The plans this person bought that bear on deleting the account:
     - ``stripe``: card plans on their own personal workspace that can still charge (cancelled at Stripe as part of a
@@ -253,8 +262,8 @@ async def deletion_billing_state(db, user: Dict[str, Any]) -> Dict[str, Any]:
         "summary": {
             "plans_to_cancel": [{"plan_tier_code": r.get("plan_tier_code"), "status": r.get("status"),
                                  "current_period_end": r.get("current_period_end")} for r in stripe_rows],
-            "facility_plans": [{"plan_tier_code": r.get("plan_tier_code"), "status": r.get("status")}
-                               for r in facility_rows],
+            "facility_plans": [{"plan_tier_code": r.get("plan_tier_code"), "status": r.get("status"),
+                                "portal_opens_here": portal_opens_here(user, r.get("barn_id"))} for r in facility_rows],
             "store_subscriptions": [{"plan_tier_code": r.get("plan_tier_code"), "manage_through": manage_through_for(r)}
                                     for r in store_rows],
         },

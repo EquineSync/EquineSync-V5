@@ -30,10 +30,19 @@ export const AGREE_HELD_YOUR_DATA = "You can still download your data, sign out 
 export const AGREE_HELD_YOUR_DATA_IN_APP =
   "You can still sign out everywhere or delete your account. To download your data, sign in on the web.";
 export const AGREE_HELD_SIGN_OUT_FAILED = "Could not sign out. Please try again.";
-// The lead (#1587, 17 Dec): a person who won't agree can still stop a paid plan. One control opens the same customer
-// portal as the billing page; the plans come from the deletion check, which the hold allows.
+// The lead (#1587, 17 Dec): a person who won't agree can still stop a paid plan. A control opens the same customer
+// portal as the billing page; the plans come from the deletion check, which the hold allows. The portal opens a plan
+// of the person's own with scope "own", and otherwise the barn they are standing in, for its management only; so a
+// barn plan gets its control only when the check says it opens here, and a plan that can't be opened says where to go.
 export const AGREE_HELD_PLAN = "Manage or cancel your plan";
-const PORTAL_FALLBACK = "Could not open the Stripe portal.";     // the billing page's own words
+export const AGREE_HELD_BARN_PLAN = "Manage or cancel your barn's plan";
+export const HELD_PLAN_UNAVAILABLE =
+  "Your plan can't be cancelled in the app right now. Email support@equine-sync.com to cancel it.";
+export const HELD_BARN_PLAN_ELSEWHERE =
+  "You pay for a barn's EquineSync plan that can't be opened from here. Email support@equine-sync.com to move the barn's billing or end its plan.";
+// A refusal without words of its own for this person (no customer, no plan of their own, a Stripe failure): it never
+// tells someone held to subscribe, since buying stays held.
+export const PORTAL_FALLBACK = "Could not open the Stripe portal. Email support@equine-sync.com to cancel your plan.";
 // The lead (#1587, 15 Dec): an older app bundle can't load the current text, so the person updates the app or agrees on
 // the web; the words name both.
 export const AGREE_CHANGED_IN_APP =
@@ -64,23 +73,34 @@ export default function AgreeTerms({ held = false, onAgreed }) {
       .catch(() => { if (alive) setPlans(null); });   // nothing to offer; the agreement still works
     return () => { alive = false; };
   }, [held]);
-  const barnPlan = (plans?.facility_plans || []).length > 0;
-  const cardPlan = barnPlan || (plans?.plans_to_cancel || []).length > 0;
-  const storePlans = plans?.store_subscriptions || [];
+  const facilityPlans = plans?.facility_plans || [];
+  const ownPlan = (plans?.plans_to_cancel || []).length > 0;
+  const barnHere = facilityPlans.some((p) => p?.portal_opens_here === true);
+  const barnElsewhere = facilityPlans.some((p) => p?.portal_opens_here !== true);   // or an older server, which doesn't say
+  const cardPlan = ownPlan || barnHere;
+  const portalOpens = plans?.portal_available !== false;
+  const stores = [...new Set((plans?.store_subscriptions || []).map((s) => s?.manage_through).filter(Boolean))];
+  const planNotes = [
+    cardPlan && !portalOpens ? HELD_PLAN_UNAVAILABLE : null,
+    cardPlan && portalOpens && nativeShell ? NATIVE_BILLING_NOTE : null,
+    barnElsewhere ? HELD_BARN_PLAN_ELSEWHERE : null,
+    stores.length > 0 ? storeManagedNote(stores.join(" and ")) : null,
+  ].filter(Boolean);
+  const offerPortal = cardPlan && portalOpens && !nativeShell;
 
-  const openPortal = async () => {
+  const openPortal = async (own) => {
     setPlanError(null);
     setPlanBusy(true);
     try {
-      // The barn's plan when they pay one, as the billing page opens it for management; otherwise their own.
       const { data } = await api.post("/subscriptions/customer-portal", {
-        origin_url: window.location.origin, ...(barnPlan ? {} : { scope: "own" }),
+        origin_url: window.location.origin, ...(own ? { scope: "own" } : {}),
       });
       window.location.assign(data.url);
     } catch (e) {
+      // A refusal with a code carries words written for the person (a store plan, a plan needing review, a shared
+      // customer); a plain one does not, so they get the fallback, which says where to go.
       const detail = e?.response?.data?.detail;
-      setPlanError((typeof detail === "string" && detail) || (typeof detail?.message === "string" && detail.message)
-        || PORTAL_FALLBACK);
+      setPlanError((typeof detail?.message === "string" && detail.message) || PORTAL_FALLBACK);
       setPlanBusy(false);
     }
   };
@@ -195,18 +215,20 @@ export default function AgreeTerms({ held = false, onAgreed }) {
               {signOutFailed && (
                 <p role="alert" className="mt-2 text-equine-clay" data-testid="agree-sign-out-error">{AGREE_HELD_SIGN_OUT_FAILED}</p>
               )}
-              {cardPlan && !nativeShell && (
-                <button type="button" onClick={openPortal} disabled={planBusy} className="mt-3 block underline disabled:opacity-60"
-                  data-testid="agree-held-plan">
-                  {planBusy ? "Opening…" : AGREE_HELD_PLAN}
+              {offerPortal && ownPlan && (
+                <button type="button" onClick={() => openPortal(true)} disabled={planBusy}
+                  className="mt-3 block underline disabled:opacity-60" data-testid="agree-held-plan">
+                  {AGREE_HELD_PLAN}
                 </button>
               )}
-              {((cardPlan && nativeShell) || storePlans.length > 0) && (
-                <p className="mt-3 text-equine-inkMuted" data-testid="agree-held-plan-note">
-                  {cardPlan && nativeShell ? NATIVE_BILLING_NOTE : ""}
-                  {cardPlan && nativeShell && storePlans.length > 0 ? " " : ""}
-                  {storePlans.length > 0 ? storeManagedNote(storePlans.map((s) => s.manage_through).join(" and ")) : ""}
-                </p>
+              {offerPortal && barnHere && (
+                <button type="button" onClick={() => openPortal(false)} disabled={planBusy}
+                  className="mt-3 block underline disabled:opacity-60" data-testid="agree-held-barn-plan">
+                  {AGREE_HELD_BARN_PLAN}
+                </button>
+              )}
+              {planNotes.length > 0 && (
+                <p className="mt-3 text-equine-inkMuted" data-testid="agree-held-plan-note">{planNotes.join(" ")}</p>
               )}
               {planError && (
                 <p role="alert" className="mt-2 text-equine-clay" data-testid="agree-held-plan-error">{planError}</p>
