@@ -89,7 +89,10 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
             raise HTTPException(404, "Decision not found")
         row = await decision_row(user, adapter, action, operation_id)
         if not row or row.get("type") != "arena_use":
-            raise HTTPException(404, "Decision not found")
+            raise HTTPException(404, "Decision not found")   # no notice, whatever the reach
+        # #1780 (lead, #1700, 17 Dec): reading or retrying a notice goes by the capability of the decision saved
+        saved = "service_request:approve" if row.get("status") == "approved" else "service_request:decline"
+        await service_request_fence.require_decision_reach(db, user, saved, row)
         return row
 
     notice_path = "/arena-decision-notices/{adapter}/{action}/{operation_id}"
@@ -163,10 +166,18 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
         for action in ('approve','decline'):
             def handlers(adapter, action):
                 async def preflight(body,user,context,base):
+                    # The action's own capability before anything is looked up or claimed (lead, #1700, 17 Dec; live,
+                    # no switch). Here, not in authorize: authorize also reads and withdraws this command's receipt,
+                    # which its maker keeps once they hold only the other decision.
+                    from core.permissions import require
+                    require(user,'service_request:'+action)
                     await verify_source(db,user,base)
                     # FD-27 (lead, #1700, 29 Nov 01:38Z): a request on a fenced horse is answered as an id that does not exist.
-                    row=await db.service_requests.find_one(barn_filter(user,{'id':body.target_id,'status':'pending',**(await service_request_fence.decision_clause(db,user))}))
+                    row=await db.service_requests.find_one(barn_filter(user,{'id':body.target_id,**(await service_request_fence.decision_clause(db,user))}))
                     if not row:raise HTTPException(409,'This request is no longer pending')
+                    # #1780 (lead, #1700, 17 Dec): the delegator's reach too, before the status is read.
+                    await service_request_fence.require_decision_reach(db,user,'service_request:'+action,row)
+                    if row.get('status')!='pending':raise HTTPException(409,'This request is no longer pending')
                     if action=='approve' and row.get('type')=='arena_use':await check_arena_availability(db,row['barn_id'],arena_reservation_data(row))
                 async def execute(body,request,user,context,base,request_id):
                     await preflight(body,user,context,base)
