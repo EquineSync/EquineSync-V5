@@ -27,10 +27,10 @@ jest.mock("../../lib/api", () => ({
 
 const AT = "2026-12-13T07:00:00Z";
 const ROW = { id: "row-1", admin_ref: "ref_1", name: "Example Barn", facility_name: "Example Barn", created_at: AT };
-// Each tab's dates, on different days so each is found once.
-const DATES = { payments: { period_start: "2026-12-01T12:00:00Z", period_end: "2026-12-31T12:00:00Z", due_date: "2026-12-15T12:00:00Z" },
+// Each tab's dates, all in December 2026 in any time zone.
+const DATES = { payments: { period_start: "2026-12-02T12:00:00Z", period_end: "2026-12-30T12:00:00Z", due_date: "2026-12-15T12:00:00Z" },
   events: { event_created_at: "2026-12-15T12:00:00Z" },
-  dunning: { dunning_started_at: "2026-12-01T12:00:00Z", dunning_last_transition_at: "2026-12-15T12:00:00Z" } };
+  dunning: { dunning_started_at: "2026-12-02T12:00:00Z", dunning_last_transition_at: "2026-12-15T12:00:00Z" } };
 const COUNTS = { warning: 1, final_notice: 0, suspended: 1, restricted: 0 };
 
 const open = async (page, tab) => {
