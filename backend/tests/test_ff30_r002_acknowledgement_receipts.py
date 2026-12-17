@@ -19,6 +19,7 @@ from fastapi import FastAPI, Request
 from core import agreement_texts as texts
 from core.document_workflows import build_template_contract
 from core.mongo import mongo_client_kwargs
+from notifications import ensure_notification_id_index
 
 BARN = "barn"
 ON = "acknowledgement_receipts"
@@ -47,6 +48,7 @@ def run(mongo_url, _require_mongo, monkeypatch):
             texts._indexed.discard(db.name)
             try:
                 await texts.ensure_indexes(db)
+                await ensure_notification_id_index(db)   # as start-up does: two presses at once write one notice
                 await db.users.insert_many([{**p, "account_status": "active"} for p in PEOPLE.values()])
                 await db.account_memberships.insert_one({"user_id": "owner", "barn_id": BARN, "role": "horse_owner",
                                                          "membership_status": "active"})
