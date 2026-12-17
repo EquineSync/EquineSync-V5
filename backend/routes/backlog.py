@@ -531,7 +531,7 @@ MODULES: Dict[str, Dict[str, Any]] = {
         ["Competition calendar", "Show-entry tracking", "Performance analytics input"],
     ),
     "ride-gps": _module(
-        "ride-gps", "Mobile & Integrations", "Ride log", "ride_gps_tracks",
+        "ride-gps", "Mobile & Integrations", "Ride Log", "ride_gps_tracks",
         "training:read", "training:write",
         [
             {"key": "horse_name", "label": "Horse", "type": TEXT, "required": True},

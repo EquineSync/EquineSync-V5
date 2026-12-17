@@ -34,7 +34,7 @@ export default function RideGps() {
       const moduleRes = await api.get("/feature-modules/ride-gps");
       setRecords(moduleRes.data.records || []);
     } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load the ride log.");
+      setError(err?.response?.data?.detail || "Could not load the Ride Log.");
     } finally {
       setLoading(false);
     }
@@ -64,7 +64,7 @@ export default function RideGps() {
     <div data-testid="ride-gps-page">
       <PageHeader
         eyebrow="Training"
-        title="Ride log"
+        title="Ride Log"
         subtitle="Each ride's horse, rider, distance, and time."
         action={
           <div className="flex items-center gap-3">
@@ -99,7 +99,7 @@ export default function RideGps() {
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
-            <div className="text-equine-ink mb-2">Ride log unavailable</div>
+            <div className="text-equine-ink mb-2">Ride Log unavailable</div>
             <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
