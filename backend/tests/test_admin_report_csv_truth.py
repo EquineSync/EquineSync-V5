@@ -27,6 +27,7 @@ import pytest
 from test_admin_portal_observed_vs_zero_p01g import _client, _db, _fail
 
 NOT_AVAILABLE = "not available"
+LONG_AGO = "2001-01-01T00:00:00+00:00"
 
 
 @pytest.fixture(autouse=True)
@@ -147,14 +148,23 @@ def test_ct5_a_breakdown_that_stops_halfway_leaves_none_of_its_lines():
     assert {k: v for k, v in report.items() if k.startswith("role_")} == {"role_breakdown": NOT_AVAILABLE}
 
 
-@pytest.mark.parametrize("fails", [False, True], ids=["whole", "missing-a-count"])
-def test_ct6_the_audit_row_says_whether_anything_was_missing(written, fails):
+def test_ct5_a_breakdown_that_stops_halfway_is_not_shown_on_the_screen():
+    db = _seeded(stop_after=1)
+    db.barns.rows.append({**db.barns.rows[0], "id": "b2", "status": "suspended"})
+    screen = _screen(db, "facilities")
+    assert screen["facilities_by_status"] is None and "facilities_by_status" in screen["_unavailable"]
+
+
+@pytest.mark.parametrize("kind,collection,method", [("usage", None, None), ("usage", "horses", "count_documents"),
+                                                    ("users", "users", "aggregate")],
+                         ids=["whole", "missing-a-count", "missing-a-breakdown"])
+def test_ct6_the_audit_row_says_whether_anything_was_missing(written, kind, collection, method):
     db = _seeded()
-    if fails:
-        _fail(db, "horses", "count_documents")
-    _report(db, "usage")
+    if collection:
+        _fail(db, collection, method)
+    _report(db, kind)
     rows = [w for w in written if w["action"] == "admin.portal.read.reports.export"]
-    assert len(rows) == 1 and rows[0]["metadata"]["partial"] is fails
+    assert len(rows) == 1 and rows[0]["metadata"]["partial"] is bool(collection)
 
 
 @pytest.mark.parametrize("field", ["plan_tier_code", "status"])
@@ -176,16 +186,25 @@ def _screen(db, kind: str) -> dict:
 
 
 def _mixed():
-    """Labels that meet: no status beside a stored one, and two Stripe-shaped plans that scrub to one label."""
+    """Labels that meet: no status beside a stored one, and two Stripe-shaped plans that scrub to one label.
+    And rows from before the window, so a report that forgot it gives another number."""
     db = _seeded()
     barn, sub = db.barns.rows[0], db.subscriptions.rows[0]
     db.barns.rows[:] = [{**barn, "id": "b1", "status": None}, {**barn, "id": "b2", "status": None},
-                        {**barn, "id": "b3", "status": "active"}, {**barn, "id": "b4", "status": "suspended"}]
+                        {**barn, "id": "b3", "status": "active"}, {**barn, "id": "b4", "status": "suspended", "created_at": LONG_AGO}]
     db.subscriptions.rows[:] = [
         {**sub, "id": "s1", "status": None, "plan_tier_code": "sub_PLANT0123456789abcdef"},
         {**sub, "id": "s2", "status": "unknown", "plan_tier_code": "sub_PLANT9876543210fedcba"},
-        {**sub, "id": "s3", "status": "active", "plan_tier_code": "professional"}]
+        {**sub, "id": "s3", "status": "active", "plan_tier_code": "professional", "created_at": LONG_AGO}]
+    db.users.rows.append({**db.users.rows[-1], "id": "old", "created_at": LONG_AGO})
+    db.audit_log.rows[:] = _audited(sub["created_at"])
     return db
+
+
+def _audited(recent):
+    """Two that went through, one refused, and one refused long ago."""
+    return [{"id": f"a{i}", "ts": ts, "outcome": outcome} for i, (ts, outcome) in enumerate(
+        ((recent, "success"), (recent, "success"), (recent, "denied"), (LONG_AGO, "denied")))]
 
 
 def test_ct8_the_file_adds_groups_under_one_label_together():
@@ -225,7 +244,7 @@ def test_ct9_the_file_and_the_screen_agree(kind, numbers, breakdowns):
 def test_ct10_only_what_is_inside_the_window_is_new():
     db = _seeded()
     before = _report(db, "users")
-    db.users.rows.append({**db.users.rows[-1], "id": "old", "created_at": "2001-01-01T00:00:00+00:00"})
+    db.users.rows.append({**db.users.rows[-1], "id": "old", "created_at": LONG_AGO})
     after = _report(db, "users")
     assert int(after["total_users"]) == int(before["total_users"]) + 1
     assert after["new_users_30d"] == before["new_users_30d"] == "1"
@@ -235,8 +254,7 @@ def test_ct10_only_people_waiting_and_refused_actions_are_counted_as_such():
     db = _seeded()
     person = db.users.rows[-1]
     db.users.rows.append({**person, "id": "waiting", "role_status": "pending_review"})
-    db.audit_log.rows[:] = [{"id": f"a{i}", "ts": person["created_at"], "outcome": outcome}
-                            for i, outcome in enumerate(("success", "success", "denied"))]
+    db.audit_log.rows[:] = _audited(person["created_at"])
     assert _report(db, "users")["pending_review_users"] == "1"
     usage = _report(db, "usage")
     assert (usage["audit_events_30d"], usage["denied_events_30d"]) == ("3", "1")
