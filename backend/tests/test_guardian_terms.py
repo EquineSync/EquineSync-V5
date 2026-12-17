@@ -518,3 +518,37 @@ def test_the_record_is_in_the_duplicate_review_preview_and_no_clean_up_removes_i
         set(retention.LEGAL_RECORD_COLLECTIONS)
     assert guardian_terms.COLLECTION not in removable
     assert guardian_terms.COLLECTION not in account_lifecycle.deletion_rows()
+
+
+def test_deleting_either_account_and_the_later_clean_up_keep_the_record(monkeypatch):
+    """The lead (point 3): deleting either account keeps the record, under the rule #2070 sets for a person's own
+    agreement, which the 90-day clean-up of deleted accounts leaves where it is."""
+    from datetime import datetime, timedelta, timezone
+    from test_care_editor_recovery import run_db
+
+    async def quiet(**kwargs):
+        return None
+    monkeypatch.setattr("core.audit.record", quiet)
+
+    async def no_purge(db_, user_id, *, at):
+        return {}
+    monkeypatch.setattr("core.rider_health.purge_for_account", no_purge)
+    past = (datetime.now(timezone.utc) - timedelta(days=retention.DELETED_ACCOUNT_PURGE_DAYS + 1)).isoformat()
+    row = {"id": "gta_kept", "guardian_user_id": "dg-parent", "student_profile_id": "sp_kept", "child_user_id": "dg-child",
+           "barn_id": "barn-dg", "guardian_link_id": "gl_kept", **CURRENT, "versions_presented": True,
+           "terms_accepted_at": past, "privacy_accepted_at": past, "source": "guardian_prompt", "prior_state": "none",
+           "ip": "203.0.113.9"}
+
+    async def check(db):
+        await db[guardian_terms.COLLECTION].insert_one(dict(row))
+        for uid in ("dg-parent", "dg-child"):
+            await db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": "Synthetic Person",
+                                       "role": "rider", "barn_id": "barn-dg", "account_status": "active"})
+            person = await db.users.find_one({"id": uid}, {"_id": 0})
+            await account_lifecycle.anonymize_and_deactivate_user(db, person, performed_by=person)
+            await db.users.update_one({"id": uid}, {"$set": {"deleted_at": past}})
+        await retention.run_retention_job(db, apply=True, trigger="admin",
+                                          actor={"id": "support-1", "role": "super_admin", "full_name": "Support"})
+        assert await db.users.count_documents({"retention_purged_at": {"$exists": True}}) == 2
+        assert await db[guardian_terms.COLLECTION].find_one({}, {"_id": 0}) == row
+    run_db(check)
