@@ -510,7 +510,7 @@ def make_require_paid_owner_optional_auth(db, security):
     from auth_security import session_revoked
     from core.auth import pending_account_blocked
     from core.config import JWT_SECRET, JWT_ALG, user_verification_ok
-    from core import paywall_gate
+    from core import paywall_gate, terms_prompt
     from core.active_barn import HEADER as ACTIVE_BARN_HEADER, apply_active_barn
 
     def _route_refuses(user, payload, path) -> bool:
@@ -518,7 +518,7 @@ def make_require_paid_owner_optional_auth(db, security):
         ended = (str(user.get("account_status") or "").strip().lower() in {"suspended", "deleted", "disabled"}
                  or user.get("disabled"))
         return bool(ended or session_revoked(user, payload) or not user_verification_ok(user)
-                    or pending_account_blocked(user, path))
+                    or pending_account_blocked(user, path) or terms_prompt.hold_blocks(user, path))
 
     async def _gate(request: Request, creds=Depends(security)):
         if not creds or _route_key(request) in _OPEN_TO_UNPAID:

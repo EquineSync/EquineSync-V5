@@ -1,6 +1,7 @@
 // #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where a signed-in person agrees to the current Terms of Service and
 // Privacy Policy. /auth/me says where they stand (terms_status). The page sends the versions it shows beside the boxes,
-// as sign-up does, and the server checks them and records the agreement apart from sign-up's receipt. It holds nobody.
+// as sign-up does, and the server checks them and records the agreement apart from sign-up's receipt. PR 5b's TermsGate
+// shows it in a page's place while the person is held (`held`).
 // A refusal of the versions is handled as on sign-up: a page older than the server is shut and says to reload (on the
 // web) or to update the app; a page newer than the server says to try again later and keeps the boxes.
 import React, { useState } from "react";
@@ -24,13 +25,20 @@ export const AGREE_NOT_ASKED =
 export const AGREE_NOTHING = "There's nothing to agree to here.";
 // The lead (#1587, 15 Dec): an older app bundle can't load the current text, so the person updates the app or agrees on
 // the web; the words name both.
+// #1587 PR 5b: beside the agreement when it holds the person (components/TermsGate.jsx). /settings/your-data offers
+// all three and is open to a held person, as its routes are.
+export const AGREE_HELD_YOUR_DATA = "You can still download your data, sign out everywhere or delete your account.";
+// The app can't save files (Your data says so), so in the app the download is on the web.
+export const AGREE_HELD_YOUR_DATA_IN_APP =
+  "You can still sign out everywhere or delete your account. To download your data, sign in on the web.";
+export const AGREE_HELD_SIGN_OUT_FAILED = "Could not sign out. Please try again.";
 export const AGREE_CHANGED_IN_APP =
   "We couldn't confirm this app shows the current Terms of Service and Privacy Policy. Update the app, or sign in on the web, to read them and agree.";
 
 const PATH = "/agree";
 
-export default function AgreeTerms() {
-  const { user, refreshMe } = useAuth();
+export default function AgreeTerms({ held = false, onAgreed }) {
+  const { user, refreshMe, logout } = useAuth();
   const nativeShell = isNativeShell();
   const [terms, setTerms] = useState(false);
   const [privacy, setPrivacy] = useState(false);
@@ -39,6 +47,7 @@ export default function AgreeTerms() {
   // The server refused the versions this loaded page shows: it doesn't ask again.
   const [shut, setShut] = useState(false);
   const [error, setError] = useState(null);           // { words, next }
+  const [signOutFailed, setSignOutFailed] = useState(false);
   const state = agreed ? "current" : user?.terms_status?.state;
 
   const send = async () => {
@@ -49,7 +58,8 @@ export default function AgreeTerms() {
         accept_terms: terms, accept_privacy: privacy, terms_version: TERMS_VERSION, privacy_version: PRIVACY_VERSION,
       });
       setAgreed(true);
-      await refreshMe();                               // the reminder elsewhere goes with the account read again
+      if (onAgreed) onAgreed();                        // #1587 PR 5b: the gate lifts now; the server has recorded it
+      await refreshMe();                               // the reminder goes with the account read again
     } catch (e) {
       const detail = e?.response?.data?.detail;
       if (detail?.code === "legal_versions_changed" && pageAhead(serverVersionsOf(detail))) {
@@ -132,6 +142,24 @@ export default function AgreeTerms() {
             <Link to="/dashboard" className={`${BUTTON_PRIMARY} mt-8 px-6 py-3 text-[15px]`} data-testid="agree-continue">
               Continue
             </Link>
+          )}
+          {held && (
+            <div className="mt-8 border-t border-equine-hairline pt-5 text-[14px] text-equine-ink">
+              <p data-testid="agree-held-your-data">
+                {nativeShell ? AGREE_HELD_YOUR_DATA_IN_APP : AGREE_HELD_YOUR_DATA}{" "}
+                <Link to="/settings/your-data" className="underline" data-testid="agree-your-data-link">Your data</Link>
+              </p>
+              <button type="button" className="mt-3 underline" data-testid="agree-sign-out"
+                onClick={() => {
+                  setSignOutFailed(false);
+                  try { Promise.resolve(logout()).catch(() => setSignOutFailed(true)); } catch { setSignOutFailed(true); }
+                }}>
+                Sign out
+              </button>
+              {signOutFailed && (
+                <p role="alert" className="mt-2 text-equine-clay" data-testid="agree-sign-out-error">{AGREE_HELD_SIGN_OUT_FAILED}</p>
+              )}
+            </div>
           )}
         </AccountCard>
       </main>

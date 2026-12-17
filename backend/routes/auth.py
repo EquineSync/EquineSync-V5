@@ -314,9 +314,12 @@ async def user_safe_with_context(db, user: dict) -> dict:
     elif rider_age_missing(user):
         safe["needs_birthdate"] = True
     # #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where the person stands on the Terms of Service and Privacy Policy.
-    # It reads the records on the user row, which the safe copy leaves out.
+    # It reads the records on the user row, which the safe copy leaves out. PR 5b: with terms_hold on it also says
+    # whether the hold applies; status that can't be read is left out (logged) rather than failing the sign-in.
     if terms_prompt.enabled():
-        safe["terms_status"] = terms_prompt.status_for(user)
+        terms_status = terms_prompt.me_status(user)
+        if terms_status is not None:
+            safe["terms_status"] = terms_status
     # FD-02 limited-trial enforcement: the shell reads the window and the cap.
     # It is the state the write guards enforce: converted is the workspace's paid plan, never the user row. A plan
     # that cannot be read must not stop a sign-in; the state then makes no claim, and the guards answer 503.
@@ -1384,7 +1387,7 @@ def build_router(db) -> APIRouter:
                            user=Depends(get_current_user)):
         # #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): an agreement to the current Terms of Service and Privacy Policy
         # after sign-up, checked as sign-up checks it: the versions shown first (a stale page reloads before anything
-        # else), then each document's own yes, exactly true. It holds nobody; the hold is PR 5b.
+        # else), then each document's own yes, exactly true. A held person reaches it (all of /api/auth is allowed).
         if not terms_prompt.enabled():
             raise HTTPException(404, "Not Found")
         if not terms_prompt.asked(user):
@@ -1406,7 +1409,8 @@ def build_router(db) -> APIRouter:
             metadata={"terms_version": record["terms_version"], "privacy_version": record["privacy_version"],
                       "prior_state": prior_state},
         )
-        return {"terms_status": terms_prompt.status_for({**user, "terms_acceptance": record})}
+        # The hold reads the user row on every request, so the next one on this session is no longer held.
+        return {"terms_status": terms_prompt.me_status({**user, "terms_acceptance": record})}
 
     @router.get("/auth/me")
     async def me(response: Response, user=Depends(get_current_user)):
