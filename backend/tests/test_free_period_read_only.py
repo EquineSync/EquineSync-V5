@@ -31,6 +31,7 @@ from core import paywall_gate as gate
 from test_free_period_gate_paths import (BARN, END, READ_ONLY_WORDS, SECOND, _barn_that_never_paid, _by_editor,
                                          _commanded_read_only, _give, _office, _past_the_gate, _pin, _read_only,
                                          _written_read_only)
+from test_free_period_gate_paths import _no_inherited_billing_origins  # noqa: F401 (autouse: checkout's origin list)
 from test_paywall_gate import PRODUCT, _paid, _signup
 from test_paywall_gate_roles import READ_WITHOUT_THE_FACILITY_GATE, _joins, _let_in, _refused, _switch
 

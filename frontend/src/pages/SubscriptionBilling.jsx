@@ -103,7 +103,7 @@ function SubscriptionBillingWorkspace() {
   const [busyAction, setBusyAction] = useState(""); // "portal" | "checkout:<tier>:<cycle>" | "store:<tier>" | "restore" | "store-manage"
   const [params, setParams] = useSearchParams();
   const { capture, requestConfig, locked } = useOperationalContext(() => { setMe(null); setOwnMe(null); setUsage(null); setPlans([]); setUsageUnread(false); setPlansUnread(false); });
-  useRefreshWhenPaid(me?.subscription?.status);
+  useRefreshWhenPaid(me?.subscription?.status, me?.subscription);
   const managesBilling = canManageBilling(user);   // booleans, so load() does not depend on the user object's identity
   const isHorseOwner = user?.role === "horse_owner";
 
