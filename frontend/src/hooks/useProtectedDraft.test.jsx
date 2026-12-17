@@ -310,3 +310,40 @@ test("a choice that fails gives the draft back its readiness and says why", asyn
   fireEvent.click(screen.getByText("Submit"));
   expect(await screen.findByText("durable")).toBeInTheDocument();
 });
+
+// The independent review of this change.
+test("a second choice while one is being made is ignored, so it can't end the hold early", async () => {
+  render(<Form />); await screen.findByText("ready");
+  const resolves = [];
+  mockSessions[0].resolveConflict = jest.fn(() => new Promise(done => { resolves.push(done); }));
+  let first, second;
+  await act(async () => { first = controls.chooseConflict("one"); second = controls.chooseConflict("two"); });
+  expect(mockSessions[0].resolveConflict).toHaveBeenCalledTimes(1);   // a double click starts one choice
+  expect(controls.ready).toBe(false);
+  await act(async () => { resolves[0]({ text: "copy one" }); await first; await second; });
+  expect(screen.getByLabelText("Private input")).toHaveValue("copy one");
+  expect(controls.ready).toBe(true);
+});
+
+test("a choice whose copy can't be written leaves the draft not ready, as any error does", async () => {
+  render(<Form />); await screen.findByText("ready");
+  mockSessions[0].resolveConflict = async () => {
+    mockSessions[0].options.onState({ status: "error", error: "Changes need attention" });
+    throw new Error("The retained copy could not be selected.");
+  };
+  await act(async () => { await controls.chooseConflict("copy"); });
+  expect(controls.status).toBe("error");
+  expect(controls.ready).toBe(false);
+});
+
+test("a save being kept when a choice starts is refused, not sent from the old copy", async () => {
+  render(<Form />); await screen.findByText("ready");
+  fireEvent.change(screen.getByLabelText("Private input"), { target: { value: "old copy" } });
+  let finish;
+  mockSessions[0].flush = jest.fn(() => new Promise(done => { finish = done; }));
+  await act(async () => { fireEvent.click(screen.getByText("Submit")); });   // the save waits on the durable commit
+  mockSessions[0].resolveConflict = () => new Promise(() => {});
+  await act(async () => { controls.chooseConflict("copy"); });
+  await act(async () => { finish(true); });
+  expect(await screen.findByText("blocked")).toBeInTheDocument();
+});
