@@ -34,6 +34,9 @@ const DATES = { payments: { period_start: "2026-12-02T12:00:00Z", period_end: "2
   dunning: { dunning_started_at: "2026-12-02T12:00:00Z", dunning_last_transition_at: "2026-12-15T12:00:00Z" } };
 const COUNTS = { warning: 1, final_notice: 0, suspended: 1, restricted: 0 };
 
+// Any class that could hide an element at some width.
+const HIDES = /(^|[\s:])!?(hidden|invisible|collapse|(not-)?sr-only|opacity-\S+|table-cell)(?=\s|$)/;
+
 const open = async (page, tab) => {
   api.get.mockResolvedValue({ data: { items: [{ ...ROW, ...DATES[tab] }], total: 1, next_cursor: null, stage_counts: COUNTS } });
   await act(async () => { render(<MemoryRouter>{page}</MemoryRouter>); });
@@ -74,7 +77,7 @@ it.each([
   expect(headers.map((th) => th.textContent)).toEqual(names);
   expect(cells).toHaveLength(names.length);
   [...headers, ...cells].forEach((el) =>
-    expect(el.className).not.toMatch(/(^|[\s:])!?(hidden|invisible|collapse|(not-)?sr-only|opacity-\S+|table-cell)(?=\s|$)/));
+    expect(el.className).not.toMatch(HIDES));
 });
 
 // A table squeezes a column to its longest word before it scrolls, which would stack a date four lines high.
@@ -92,14 +95,16 @@ it("the Horses table shows when a horse was added wherever the table itself show
   const at = table.getAllByRole("columnheader").findIndex((th) => th.textContent === "Created");
   expect(table.getAllByRole("cell")[at]).toHaveClass("whitespace-nowrap");
   [table.getAllByRole("columnheader")[at], table.getAllByRole("cell")[at]].forEach((el) =>
-    expect(el.className).not.toMatch(/(^|[\s:])!?(hidden|invisible|collapse|(not-)?sr-only|opacity-\S+|table-cell)(?=\s|$)/));
+    expect(el.className).not.toMatch(HIDES));
 });
 
 it("a horse's drawer shows when it was added, at any width", async () => {
   await open(<AdminHorses />);
-  api.get.mockResolvedValue({ data: { horse: { id: "row-1", name: "Biscuit", created_at: "2026-12-20T12:00:00Z" }, ledger_summary: {} } });
+  api.get.mockResolvedValue({ data: { horse: { id: "row-1", name: "Biscuit", created_at: "2026-08-15T12:00:00Z" }, ledger_summary: {} } });
   await act(async () => { fireEvent.click(screen.getByTestId("admin-horses-card-row-1")); });
-  expect(screen.getByTestId("admin-horse-drawer-identity")).toHaveTextContent(/Created: Dec 20, 2026/);
+  const line = within(screen.getByTestId("admin-horse-drawer-identity")).getByText("Created:").parentElement;
+  expect(line).toHaveTextContent(/^Created: Aug \d+, 2026/);
+  expect(line.className).not.toMatch(HIDES);
 });
 
 it("the Horses scroll area is not a keyboard stop below 768 px, where cards replace the table", async () => {
