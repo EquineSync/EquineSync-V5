@@ -88,8 +88,9 @@ async def subscription_holds_barn(db, barn_id: Optional[str], subscription_ids: 
     ids = {i for i in subscription_ids if i}
     if not barn_id or not ids:
         return False
+    joined = {"session": session} if session is not None else {}   # every other caller's read stays as it was
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1, "last_inactive_subscription_id": 1},
-                                   session=session)
+                                   **joined)
     if not barn:
         return True
     pointer = barn.get("subscription_id")

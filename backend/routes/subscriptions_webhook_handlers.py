@@ -823,7 +823,8 @@ async def _mirror_inactive_subscription_to_barn(db, *, barn_id: Optional[str], s
     # Only a barn that points at this subscription (or at none) drops to free:
     # an ending subscription never clears a pointer it does not hold. The
     # update is conditional on the pointer just read (compare and set).
-    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1}, session=session)
+    joined = {"session": session} if session is not None else {}   # the webhooks' calls stay as they were
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1}, **joined)
     if not barn:
         return
     pointer = barn.get("subscription_id")
@@ -837,7 +838,7 @@ async def _mirror_inactive_subscription_to_barn(db, *, barn_id: Optional[str], s
             "subscription_updated_at": _now_iso(),
             "last_inactive_subscription_id": stripe_subscription_id,
         }},
-        session=session,
+        **joined,
     )
 
 
