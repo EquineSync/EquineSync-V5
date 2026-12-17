@@ -69,7 +69,8 @@ async def _main():
     if not user:
         print(f"ERROR: no user found with email={email}", file=sys.stderr)
         sys.exit(3)
-    # An account with no student profile or rider record counts as an adult's.
+    # With no age of its own, no student profile and no rider record, an account counts as an adult's unless it is a
+    # rider's: that one's age is unknown, so it is refused.
     if await account_minor_status(db, barn_id=resolve_barn_id(user), user_id=user["id"]) != MINOR_STATUS_ADULT:
         print("ERROR: this is a student's or rider's login and the person isn't known to be an adult. "
               "Nothing was changed.", file=sys.stderr)
