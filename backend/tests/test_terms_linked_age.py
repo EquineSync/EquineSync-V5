@@ -225,9 +225,12 @@ def test_an_existing_login_whose_age_is_only_on_its_profile_is_not_asked_on_an_i
     assert reads.seen == ["invited_teen"]
 
 
-@pytest.mark.parametrize(("sends_agreement", "read"), [(False, False), (True, True)])
+STALE = {"accept_terms": True, "accept_privacy": True, "terms_version": "2020-01-01", "privacy_version": "2020-01-01"}
+
+
+@pytest.mark.parametrize(("sent", "read"), [({}, False), (ACCEPT, True), (STALE, False)], ids=["plain", "agreement", "stale"])
 def test_with_account_terms_off_an_invitation_reads_the_profile_only_for_an_agreement_it_would_keep(
-        client, isolated_app_database, monkeypatch, reads, sends_agreement, read):
+        client, isolated_app_database, monkeypatch, reads, sent, read):
     """With the switch off the form asks nothing, but an existing account's agreement sent on it is still kept (#2084).
     The linked profile is read only then, so a child's own login doesn't keep an adult's agreement; a plain acceptance
     reads nothing, as before #2090. (A horse owner's invitation, so no date of birth is asked.)"""
@@ -237,7 +240,7 @@ def test_with_account_terms_off_an_invitation_reads_the_profile_only_for_an_agre
     _login(db, "invited_off_teen", profile={"birthdate": TEEN})
     db.users.update_one({"id": "invited_off_teen"}, {"$set": {"password_hash": hash_pwd("longenough1")}})
     token = _invitation(db, "invited_off_teen@example.test", role="horse_owner")
-    body = {"token": token, "password": "longenough1", **(ACCEPT if sends_agreement else {})}
+    body = {"token": token, "password": "longenough1", **sent}   # both yeses with versions never published: not kept
     r = client.post("/api/invites/accept", json=body)
     assert r.status_code == 200, r.text
     assert reads.seen == (["invited_off_teen"] if read else [])
