@@ -83,6 +83,18 @@ test("nothing is chosen for a new clause, and no preview is asked for until ever
   expect(screen.getByTestId("emergency-care-clause-save")).toBeDisabled();
 });
 
+test("Save waits for the server's words: nothing can be saved before they are shown", async () => {
+  api.get.mockResolvedValue({ data: MINE() });
+  api.post.mockImplementation(() => new Promise(() => {}));           // the preview never answers
+  render(<EmergencyCareClause />);
+  await screen.findByTestId("emergency-care-clause-incomplete");
+  fillEveryBlank();
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause/preview", BLANKS));
+  expect(screen.getByTestId("emergency-care-clause-save")).toBeDisabled();
+  fireEvent.click(screen.getByTestId("emergency-care-clause-save"));
+  expect(api.post).not.toHaveBeenCalledWith("/emergency-care-clause", expect.anything());
+});
+
 test("a trainer has no barn roles to choose", async () => {
   api.get.mockResolvedValue({ data: MINE({ party: "trainer", party_id: "t1" }) });
   api.post.mockResolvedValue({ data: PREVIEW });
@@ -168,6 +180,14 @@ test("once saved, the dashboard says which version clients are approving", async
   api.get.mockResolvedValue({ data: MINE({ current: CURRENT, approvals: [{ user_id: "a" }, { user_id: "b" }] }) });
   prompt();
   expect(await screen.findByTestId("emergency-care-clause-prompt-current")).toHaveTextContent("Version 1 is with your clients to approve. 2 clients have approved it.");
+});
+
+test("the dashboard shows nothing for an answer that names no barn or trainer", async () => {
+  api.get.mockResolvedValue({ data: { current: null } });
+  const { container } = prompt();
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/emergency-care-clause/mine"));
+  await new Promise((r) => setTimeout(r, 0));
+  expect(container).toBeEmptyDOMElement();
 });
 
 test.each([["switched off", refused(404, "Not Found")], ["not someone who fills one in", refused(403, "no")],
