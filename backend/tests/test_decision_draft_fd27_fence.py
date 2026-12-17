@@ -120,6 +120,7 @@ def test_a_first_snapshot_naming_a_fenced_request_is_refused_as_an_unknown_id(cl
     draft = Draft(client, "mgr_removed", opened_draft(client, "mgr_removed", adapter))
     assert answer(draft.save(form("sr_fenced"))) == (404, UNAVAILABLE)
     assert answer(draft.save(form("sr_no_such_request"))) == (404, UNAVAILABLE)   # the same words
+    assert answer(draft.save(form(" sr_open"))) == (404, UNAVAILABLE)   # looked up exactly as given
     assert draft.save(form("sr_open")).status_code == 200
 
 
@@ -153,6 +154,8 @@ def test_a_draft_from_before_the_removal_opens_and_its_words_can_be_changed_and_
     assert reopened.json()["draft_id"] == draft.opened["draft_id"]
     assert client.get(f"/api/recovery-drafts/{draft.opened['draft_id']}", headers=h("mgr_late")).status_code == 200
     assert draft.save(form("sr_fenced", reason="Second words")).status_code == 200   # the same request, kept
+    exported = client.get(f"/api/recovery-drafts/{draft.opened['draft_id']}/export", headers=h("mgr_late"))
+    assert exported.status_code == 200, exported.text                                 # export stays as it was
 
 
 # ---------------- 3. once the target is cleared and saved, naming it again is a new name ----------------
@@ -167,9 +170,10 @@ def test_once_cleared_naming_the_fenced_request_again_is_a_new_name(client, db):
 
 # ---------------- 4. a decision still being sent when the owner removed them ----------------
 
+@pytest.mark.parametrize("adapter", ADAPTERS)
 @pytest.mark.parametrize("arrived", [True, False], ids=["it went through", "it never arrived"])
-def test_a_decision_being_sent_at_the_removal_settles_and_the_draft_then_clears(client, db, arrived):
-    adapter, operation = "service_decision_portal", "draft-approve-0001"
+def test_a_decision_being_sent_at_the_removal_settles_and_the_draft_then_clears(client, db, arrived, adapter):
+    operation = "draft-approve-0001"
     draft = Draft(client, "mgr_late", opened_draft(client, "mgr_late", adapter))
     held = {"request_id": operation, "action": "approve", "state": "pending"}
     assert draft.save(form("sr_fenced", pendingCreate=held)).status_code == 200
@@ -187,7 +191,8 @@ def test_a_decision_being_sent_at_the_removal_settles_and_the_draft_then_clears(
             "request_id": operation, "barn_id": BARN, "context": CONTEXT})
         assert withdrawn.status_code == 200, withdrawn.text
         assert db.service_requests.find_one({"id": "sr_fenced"})["status"] == "pending"   # never decided
-    assert draft.save(form("", reason="")).status_code == 200      # it settles: the held action taken out
+    assert draft.save(form("sr_fenced")).status_code == 200        # it settles: the held action taken out, the
+    #                                                                   request kept, as the client saves it
     cleared = draft.discard()
     assert cleared.status_code == 200 and cleared.json()["discarded"] is True, cleared.text
 
