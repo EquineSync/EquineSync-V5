@@ -660,6 +660,54 @@ def test_a_commit_that_ran_out_of_time_waiting_for_a_majority_is_not_sent_again(
     on_mongo(scenario)
 
 
+class _LedgerReadFails:
+    """The database the routes write through, whose read of ``billing_actions`` (the ledger read that decides an
+    unconfirmed commit) fails; its writes go through."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def __getitem__(self, name):
+        return getattr(self, name) if name == "billing_actions" else self._db[name]
+
+    def __getattr__(self, name):
+        real = getattr(self._db, name)
+        if name != "billing_actions":
+            return real
+
+        class _Read:
+            async def find_one(self, *args, **kwargs):
+                raise PyMongoError("the ledger read failed (injected)")
+
+        class _Ledger:
+            def __getattr__(self, attribute):
+                return getattr(real, attribute)
+
+            def with_options(self, *args, **kwargs):
+                return _Read()
+        return _Ledger()
+
+
+@pytest.mark.parametrize("action", ["comp_grant", "comp_end"])
+def test_a_ledger_read_that_fails_after_an_unconfirmed_commit_answers_send_it_again(on_mongo, action):
+    """The lead, accepting #2101 (7807824714): when the commit is not confirmed and the ledger read that decides it
+    fails too (losing the primary can cause both), the read's error went straight out as a plain 500. Whether the
+    action was written is unknown, so it is answered as an unconfirmed commit: 503 ``comp_write_unconfirmed``, which
+    says the same request can be sent again, and the audit says uncertain."""
+    given, method, path, body, recorded = ACTIONS[action]
+
+    async def scenario(db, api):
+        if given:
+            await given(db, api)
+        async with api(_Committing(_LedgerReadFails(db), _never_confirmed([]))) as office:
+            unconfirmed = await office.request(method, path, json=body)
+        assert unconfirmed.status_code == 503, unconfirmed.text
+        assert unconfirmed.json()["detail"]["code"] == "comp_write_unconfirmed"
+        outcome = await db.audit_log.find_one({"action": f"admin.billing.{recorded}", "metadata.phase": "outcome"})
+        assert outcome["outcome"] == "uncertain", outcome
+    on_mongo(scenario)
+
+
 # --- at startup: the collections are made only when the database was reached -------------------------------------
 
 @pytest.mark.parametrize("billing_block,ensured", [(True, True), (False, False)])

@@ -176,7 +176,13 @@ async def run_recorded(db, work: Callable[[Any], Awaitable[T]], *, ledger_id: st
         if wrote_nothing is not None and "result" in last and wrote_nothing(last["result"]):
             return last["result"]
         ledger = db.billing_actions.with_options(read_concern=ReadConcern("majority"))
-        if await ledger.find_one({"id": ledger_id}, {"_id": 0, "id": 1}):
+        try:
+            recorded_row = await ledger.find_one({"id": ledger_id}, {"_id": 0, "id": 1})
+        except PyMongoError as read_error:
+            # The read that decides it failed too (losing the primary can cause both): still unknown, so answered as
+            # an unconfirmed commit, which says the same request can be sent again (the lead, accepting #2101).
+            raise WriteUnconfirmed(ledger_id) from read_error
+        if recorded_row:
             if act is not None:
                 act.note(commit_confirmed_by="billing_actions")
             return last.get("result")
