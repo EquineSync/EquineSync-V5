@@ -172,6 +172,8 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
     # #1587 PR 5b (IDENTITY_FEATURES=terms_hold): no Terms agreement on record holds the person, read from the user row
     # on every request, so agreeing ends it on this same session.
     from core import terms_prompt
+    if terms_prompt.hold_enabled():
+        await terms_prompt.load_linked_age(db, user)     # only for an account whose own row records no age
     if terms_prompt.hold_blocks(user, request.url.path if request is not None else None):
         raise HTTPException(status_code=403, detail=terms_prompt.HOLD_REFUSAL)
     # Phase 4A: attach the authoritative barn scope from the user doc

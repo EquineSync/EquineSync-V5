@@ -548,6 +548,10 @@ def make_require_paid_owner_optional_auth(db, security):
         except Exception:
             return None
         user = await db.users.find_one({"id": payload.get("sub")}, {"_id": 0})
+        if user and terms_prompt.hold_enabled():
+            # #1587: the hold reads a login's linked profile when its own row records no age, and so does this mirror,
+            # or it would stand aside for a hold get_current_user doesn't apply. Only such an account is read for.
+            await terms_prompt.load_linked_age(db, user)
         if not user or _route_refuses(user, payload, request.url.path):
             return None
         requested = (request.headers.get(ACTIVE_BARN_HEADER) or "").strip()
