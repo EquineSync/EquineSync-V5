@@ -34,7 +34,7 @@ export default function AcceptInvite() {
   const [termsError, setTermsError] = useState(null);   // { words, next }
   const [termsShut, setTermsShut] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const { setSession } = useAuth();
+  const { setSession, refreshMe } = useAuth();
   // FF-04-R001: each opening of a link on this page is numbered, and ends (before the next is painted) when the link
   // changes or the page is left, so an answer that comes back for an earlier opening (even of the same link) is that
   // opening's, and is ignored.
@@ -89,6 +89,8 @@ export default function AcceptInvite() {
       } else {
         navigate("/", { replace: true });
       }
+      // The answer above is the plain account. /auth/me adds what the app asks for first, the color choice included.
+      refreshMe?.();
     } catch (e) {
       // FF-04-R001: a link was opened here since this was sent: the answer was that earlier opening's.
       if (opening.current !== submittedIn) return;

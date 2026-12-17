@@ -50,7 +50,7 @@ const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
         </div>
         {syncState && (
           <span className={`w-1.5 h-1.5 rounded-full ${
-            syncState === "failed" ? "bg-equine-clay" : "bg-equine-lavender animate-pulse"
+            syncState === "failed" ? "bg-equine-clay" : "bg-equine-inkMuted animate-pulse"
           }`} />
         )}
         {done ? (
@@ -68,7 +68,7 @@ const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
             <button
               data-testid={`rehab-complete-${task.id}`}
               onClick={log}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-navy text-white text-sm hover:bg-equine-navyLift active:scale-95 transition-all"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-action text-equine-onAction text-sm hover:bg-equine-actionHover active:scale-95 transition-all"
             >
               <Check className="w-3.5 h-3.5" strokeWidth={2.5} /> Log
             </button>
