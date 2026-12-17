@@ -28,19 +28,19 @@ export default function ProviderDisputesSection({ disputes, invoices = [], visit
     <Card hover={false} className="mt-6" data-testid="provider-disputes">
       <div className="label-eyebrow mb-2">Disputes</div>
       <h2 className="font-display text-3xl text-equine-ink mb-2">Disputes about your invoices and visits</h2>
-      <p className="text-[13px] text-equine-inkMuted mb-2">
+      <p className="text-sm text-equine-inkMuted mb-2">
         Each was raised by whoever pays one of your invoices, or by a horse&apos;s owner about a visit. You acknowledge it, review it and respond. On an invoice dispute you may propose an outcome; they accept it or appeal, and an appeal comes back to you. On a service complaint you may offer remedies, and they accept or decline each one. EquineSync records every step and does not decide. You are not notified of new cases or steps: they appear here when you open this page or read the list again.
       </p>
-      <button type="button" className="text-[12.5px] underline text-equine-inkMuted mb-4" onClick={disputes.load} data-testid="provider-disputes-reload">
+      <button type="button" className="text-sm underline text-equine-inkMuted mb-4" onClick={disputes.load} data-testid="provider-disputes-reload">
         Read the list again
       </button>
       {disputes.failed && (
-        <p className="text-[12.5px] text-equine-clay mb-3" data-testid="provider-disputes-failed">
+        <p className="text-sm text-equine-clay mb-3" data-testid="provider-disputes-failed">
           Your disputes could not be loaded again. <button type="button" className="underline" onClick={disputes.load}>Try again</button>
         </p>
       )}
       {cases.length === 0 ? (
-        <p className="text-[13px] text-equine-inkMuted" data-testid="provider-disputes-empty">No disputes about your invoices or visits.</p>
+        <p className="text-sm text-equine-inkMuted" data-testid="provider-disputes-empty">No disputes about your invoices or visits.</p>
       ) : (
         <ul className="space-y-3">
           {cases.map((row) => {
@@ -49,7 +49,7 @@ export default function ProviderDisputesSection({ disputes, invoices = [], visit
               <li key={row.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-4" data-testid={`provider-dispute-${row.id}`}>
                 <div className="flex items-start justify-between gap-3">
                   <CaseHeadline row={row} viewpoint="provider" subject={subjectOf(row, invoice)} invoiceStatus={invoice?.status} reworkStuck={reworkStuck(row, visits)} />
-                  <button type="button" className="text-[12.5px] underline text-equine-inkMuted shrink-0" aria-expanded={opened === row.id}
+                  <button type="button" className="text-sm underline text-equine-inkMuted shrink-0" aria-expanded={opened === row.id}
                     onClick={() => setOpened(opened === row.id ? null : row.id)} data-testid={`provider-dispute-toggle-${row.id}`}>
                     {opened === row.id ? "Close" : "Open"}
                   </button>

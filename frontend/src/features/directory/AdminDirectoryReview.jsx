@@ -19,10 +19,10 @@ import { ADMIN, CATEGORY_LABEL, FIELDS, LISTING_STATE, MY_REVIEWS, REVIEW_STATUS
 
 // core/provider_directory.py DECIDER_ROLES (founder Q24-1, 15 Nov 2026: "platform only").
 const DECIDER_ROLES = ["super_admin", "platform_admin"];
-const FIELD = "w-full rounded-lg border border-equinesync-graphite/20 bg-white px-3 py-2 text-[13px] text-equinesync-graphite";
-const LABEL = "block text-[12px] text-equinesync-graphite/70";
-const NOTE = "text-[12.5px] text-equinesync-graphite/75";
-const BUTTON = "px-4 py-2 rounded-lg text-[13px] bg-equinesync-graphite text-equinesync-frost disabled:opacity-50";
+const FIELD = "w-full rounded-lg border border-equinesync-graphite/20 bg-white px-3 py-2 text-sm text-equinesync-graphite";
+const LABEL = "block text-sm text-equinesync-graphite/70";
+const NOTE = "text-sm text-equinesync-graphite/75";
+const BUTTON = "px-4 py-2 rounded-lg text-sm bg-equinesync-graphite text-equinesync-frost disabled:opacity-50";
 const STEP_UP = (verb) => `Enter your authenticator code in the box that opened, then press ${verb} again. Nothing was saved yet.`;
 const EMPTY_DECISION = { decision: null, reason: "" };
 const EMPTY_TOOL = { action: null, reason: "", notice: "" };
@@ -44,7 +44,7 @@ function Fields({ fields }) {
   return (
     <dl className="grid gap-1">
       {shown.map((field) => (
-        <div key={field.name} className="text-[13px] text-equinesync-graphite break-words">
+        <div key={field.name} className="text-sm text-equinesync-graphite break-words">
           <dt className="inline text-equinesync-graphite/70">{field.label}: </dt>
           <dd className="inline">{valueWords(fields[field.name].value)}</dd>
           <span className="text-equinesync-graphite/70"> ({fields[field.name].public ? "public: shown in search once published" : "private: never shown in search"})</span>
@@ -245,7 +245,7 @@ function DirectoryReview() {
     return (
       <section className="mt-10" data-testid="admin-directory">
         <h2 className="font-display text-xl text-equinesync-graphite">Provider directory listings</h2>
-        <p className="mt-2 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80" data-testid="admin-directory-off">{off}</p>
+        <p className="mt-2 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-sm text-equinesync-graphite/80" data-testid="admin-directory-off">{off}</p>
       </section>
     );
   }
@@ -257,7 +257,7 @@ function DirectoryReview() {
     <section className="mt-10" data-testid="admin-directory">
       <div className="mb-4">
         <h2 className="font-display text-xl text-equinesync-graphite">Provider directory listings</h2>
-        <p className="text-[13px] text-equinesync-graphite/65 mt-1 max-w-2xl">
+        <p className="text-sm text-equinesync-graphite/65 mt-1 max-w-2xl">
           Versions providers sent for review, oldest first. Publishing puts the version's public fields in search; rejecting
           changes nothing in search. Either way the provider sees the decision and your reason on their listing card.
           Nobody is notified.
@@ -269,13 +269,13 @@ function DirectoryReview() {
         )}
       </div>
       {failed && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80" data-testid="admin-directory-failed">
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-sm text-equinesync-graphite/80" data-testid="admin-directory-failed">
           The queue could not be loaded. <button type="button" className="underline" onClick={load}>Try again</button>
         </div>
       )}
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden mb-6">
         {items.length === 0 && (
-          <div className="p-8 text-center text-[13px] text-equinesync-graphite/70" data-testid="admin-directory-empty">No version is waiting for review.</div>
+          <div className="p-8 text-center text-sm text-equinesync-graphite/70" data-testid="admin-directory-empty">No version is waiting for review.</div>
         )}
         {items.map((row) => {
           const own = Boolean(user?.id) && row.provider_user_id === user.id;
@@ -285,12 +285,12 @@ function DirectoryReview() {
               <button type="button" onClick={() => choose(row)} aria-expanded={open === row.id} data-testid={`admin-directory-row-${row.id}`}
                 className="w-full text-left px-4 py-3 hover:bg-equinesync-frost flex items-start justify-between gap-3 flex-wrap">
                 <span className="min-w-0">
-                  <span className="block text-[13px] text-equinesync-graphite font-medium break-words">
+                  <span className="block text-sm text-equinesync-graphite font-medium break-words">
                     {valueWords(row.fields?.display_name?.value)} · version {row.number}
                   </span>
-                  <span className="block text-[11.5px] text-equinesync-graphite/70 break-all">Provider account {row.provider_user_id} · listing {row.listing_id}</span>
+                  <span className="block text-sm text-equinesync-graphite/70 break-all">Provider account {row.provider_user_id} · listing {row.listing_id}</span>
                 </span>
-                <span className="text-[12px] text-equinesync-graphite/75">
+                <span className="text-sm text-equinesync-graphite/75">
                   {statusWords}{row.submitted_at ? ` since ${fmtDate(row.submitted_at)}` : ""}
                 </span>
               </button>
@@ -298,7 +298,7 @@ function DirectoryReview() {
                 <div className="p-4 bg-equinesync-frost space-y-3" data-testid={`admin-directory-version-${row.id}`}>
                   <p className={NOTE}>The queue doesn't carry the provider's name or the listing's current state. Private fields are shown to you for review only.</p>
                   <Fields fields={row.fields} />
-                  <button type="button" className="text-[12.5px] underline text-equinesync-graphite" onClick={() => { setListingId(row.listing_id || ""); setResult(null); setReviews(null); }}
+                  <button type="button" className="text-sm underline text-equinesync-graphite" onClick={() => { setListingId(row.listing_id || ""); setResult(null); setReviews(null); }}
                     data-testid={`admin-directory-use-listing-${row.id}`}>
                     Use this listing below
                   </button>
@@ -311,7 +311,7 @@ function DirectoryReview() {
                         {[["publish", "Publish"], ["reject", "Reject"]].map(([value, label]) => (
                           <button key={value} type="button" data-testid={`admin-directory-choose-${value}`} disabled={Boolean(working)}
                             onClick={() => setDecision((before) => ({ ...before, decision: value }))}
-                            className={`px-3 py-1.5 rounded-lg text-[12.5px] border ${decision.decision === value ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite" : "bg-white text-equinesync-graphite border-equinesync-graphite/20"}`}>
+                            className={`px-3 py-1.5 rounded-lg text-sm border ${decision.decision === value ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite" : "bg-white text-equinesync-graphite border-equinesync-graphite/20"}`}>
                             {label}
                           </button>
                         ))}
@@ -332,10 +332,10 @@ function DirectoryReview() {
         })}
       </div>
       {/* Outside the row: a refused decision re-reads the queue, and the version it answered may have left it. */}
-      {decisionNotice && <p className="mb-6 text-[12.5px] text-equinesync-graphite" role="status" data-testid="admin-directory-decision-notice">{noticeWords(decisionNotice, failed)}</p>}
+      {decisionNotice && <p className="mb-6 text-sm text-equinesync-graphite" role="status" data-testid="admin-directory-decision-notice">{noticeWords(decisionNotice, failed)}</p>}
 
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 space-y-3" data-testid="admin-directory-listing-tools">
-        <h3 className="text-[14px] text-equinesync-graphite font-medium">A listing</h3>
+        <h3 className="text-[15px] text-equinesync-graphite font-medium">A listing</h3>
         <p className={NOTE} data-testid="admin-directory-where-ids">
           There is no list of every listing here. Each row in the queue above shows its listing id, but the queue holds only
           versions waiting for review, and a restricted listing is not in search, so no screen finds it again. To lift a
@@ -348,13 +348,13 @@ function DirectoryReview() {
         <div className="flex gap-2 flex-wrap">
           {decides && [["restrict", "Restrict"], ["lift", "Lift a restriction"]].map(([value, label]) => (
             <button key={value} type="button" data-testid={`admin-directory-tool-${value}`} disabled={!target || Boolean(working)} onClick={() => pickTool(value)}
-              className={`px-3 py-1.5 rounded-lg text-[12.5px] border disabled:opacity-50 ${tool.action === value ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite" : "bg-white text-equinesync-graphite border-equinesync-graphite/20"}`}>
+              className={`px-3 py-1.5 rounded-lg text-sm border disabled:opacity-50 ${tool.action === value ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite" : "bg-white text-equinesync-graphite border-equinesync-graphite/20"}`}>
               {label}
             </button>
           ))}
           {reviewsOn && (
             <button type="button" data-testid="admin-directory-tool-reviews" disabled={!target || Boolean(working)} onClick={readReviews}
-              className="px-3 py-1.5 rounded-lg text-[12.5px] border bg-white text-equinesync-graphite border-equinesync-graphite/20 disabled:opacity-50">
+              className="px-3 py-1.5 rounded-lg text-sm border bg-white text-equinesync-graphite border-equinesync-graphite/20 disabled:opacity-50">
               {working === "reviews" ? "Reading..." : "Read held reviews"}
             </button>
           )}
@@ -381,10 +381,10 @@ function DirectoryReview() {
             </button>
           </form>
         )}
-        {toolNotice && <p className="text-[12.5px] text-equinesync-graphite" role="status" data-testid="admin-directory-tool-notice">{noticeWords(toolNotice, failed)}</p>}
+        {toolNotice && <p className="text-sm text-equinesync-graphite" role="status" data-testid="admin-directory-tool-notice">{noticeWords(toolNotice, failed)}</p>}
         {result && (
           <div className="rounded-lg border border-equinesync-graphite/15 p-3 space-y-2" data-testid="admin-directory-listing-result">
-            <p className="text-[13px] text-equinesync-graphite">
+            <p className="text-sm text-equinesync-graphite">
               Listing {result.id}{CATEGORY_LABEL[result.category] ? ` (${CATEGORY_LABEL[result.category]})` : ""}: {resultWords}{result.withdrawn ? "; withdrawn by the provider or the platform" : ""}
             </p>
             {result.state === "restricted" && (
@@ -408,8 +408,8 @@ function DirectoryReview() {
               const [, words] = labelOf(REVIEW_STATUS, row.status);
               return (
                 <div key={row.id} className="rounded-lg border border-equinesync-graphite/15 p-3" data-testid={`admin-directory-review-${row.id}`}>
-                  <p className="text-[13px] text-equinesync-graphite">{words} · rating {row.rating} of 5 · author account {row.author_user_id}{row.created_at ? ` · ${fmtDate(row.created_at)}` : ""}</p>
-                  <p className="text-[13px] text-equinesync-graphite break-words whitespace-pre-wrap mt-1">{row.text || "No written comment."}</p>
+                  <p className="text-sm text-equinesync-graphite">{words} · rating {row.rating} of 5 · author account {row.author_user_id}{row.created_at ? ` · ${fmtDate(row.created_at)}` : ""}</p>
+                  <p className="text-sm text-equinesync-graphite break-words whitespace-pre-wrap mt-1">{row.text || "No written comment."}</p>
                   {row.superseded_by && <p className={`${NOTE} mt-1`}>Superseded by a later review from the same author.</p>}
                 </div>
               );

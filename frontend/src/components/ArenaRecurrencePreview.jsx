@@ -124,32 +124,32 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
   return (
     <section className="mt-5 pt-4 border-t border-equine-hairline" data-testid="arena-recurrence-preview" aria-labelledby="arena-recurrence-title">
       <h3 id="arena-recurrence-title" className="label-eyebrow-muted mb-1">Check a weekly booking</h3>
-      <p className="text-[12.5px] text-equine-inkMuted mb-3">
+      <p className="text-sm text-equine-inkMuted mb-3">
         See each date before booking it: whether the time exists that day and what it would overlap. Nothing is saved.
       </p>
       <form onSubmit={check} className="flex flex-wrap items-end gap-2" data-testid="arena-recurrence-form">
-        <label className="text-[12px] text-equine-inkMuted">Arena to check
+        <label className="text-sm text-equine-inkMuted">Arena to check
           <input className="input block" list="arena-recurrence-arenas" value={form.arena_name} required maxLength={80}
             onChange={(e) => edit({ arena_name: e.target.value })} />
           <datalist id="arena-recurrence-arenas">{arenas.map((name) => <option key={name} value={name} />)}</datalist>
         </label>
-        <label className="text-[12px] text-equine-inkMuted">Starts
+        <label className="text-sm text-equine-inkMuted">Starts
           <input className="input block" type="time" value={form.start_time} required onChange={(e) => edit({ start_time: e.target.value })} />
         </label>
-        <label className="text-[12px] text-equine-inkMuted">Ends
+        <label className="text-sm text-equine-inkMuted">Ends
           <input className="input block" type="time" value={form.end_time} required onChange={(e) => edit({ end_time: e.target.value })} />
         </label>
-        <label className="text-[12px] text-equine-inkMuted">Riders
+        <label className="text-sm text-equine-inkMuted">Riders
           <input className="input block w-24" type="number" min={1} max={200} value={form.riders} placeholder="Not set"
             onChange={(e) => edit({ riders: e.target.value })} />
         </label>
-        <label className="text-[12px] text-equine-inkMuted">From
+        <label className="text-sm text-equine-inkMuted">From
           <input className="input block" type="date" value={form.start_date} required onChange={(e) => edit({ start_date: e.target.value })} />
         </label>
-        <label className="text-[12px] text-equine-inkMuted">Until
+        <label className="text-sm text-equine-inkMuted">Until
           <input className="input block" type="date" value={form.until_date} required onChange={(e) => edit({ until_date: e.target.value })} />
         </label>
-        <fieldset className="text-[12px] text-equine-inkMuted">
+        <fieldset className="text-sm text-equine-inkMuted">
           <legend>Days</legend>
           <div className="flex flex-wrap gap-2 mt-1">
             {DAYS.map(([label, day]) => (
@@ -159,7 +159,7 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
             ))}
           </div>
         </fieldset>
-        <label className="text-[12px] text-equine-inkMuted">If a time happens twice
+        <label className="text-sm text-equine-inkMuted">If a time happens twice
           <select className="input block" value={form.fold} onChange={(e) => edit({ fold: e.target.value })}>
             <option value="">Not chosen: those dates are flagged</option>
             <option value="earlier">The earlier one</option>
@@ -167,21 +167,21 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
           </select>
         </label>
         <button type="submit" className="btn-secondary" disabled={checking}>{checking ? "Checking..." : "Check these dates"}</button>
-        {error && <div className="w-full text-[13px] text-equine-clay" role="alert">{error}</div>}
+        {error && <div className="w-full text-sm text-equine-clay" role="alert">{error}</div>}
       </form>
       <p className="sr-only" role="status" aria-live="polite">{result ? summary : ""}</p>
       {result && (
         <div className="mt-4" data-testid="arena-recurrence-result">
-          <p className="text-[13px] text-equine-ink" data-testid="arena-recurrence-summary">
+          <p className="text-sm text-equine-ink" data-testid="arena-recurrence-summary">
             {summary}{" "}Times are {result.timezone}{result.timezone_configured ? "" : " (barn timezone not set; using the default)"}.
           </p>
           {rows.some((row) => row.resource_configured === false) && (
-            <p className="text-[13px] text-equine-clay mt-1" data-testid="arena-recurrence-unconfigured">
+            <p className="text-sm text-equine-clay mt-1" data-testid="arena-recurrence-unconfigured">
               {form.arena_name.trim()} isn't set up as an arena here, so it has no booking mode or limit from the barn. Check the name, or set it up above.
             </p>
           )}
           {result.truncated && (
-            <p className="text-[13px] text-equine-clay mt-1" data-testid="arena-recurrence-truncated">
+            <p className="text-sm text-equine-clay mt-1" data-testid="arena-recurrence-truncated">
               Only the first {result.preview_limit} dates are shown. Shorten the range to check the rest.
             </p>
           )}
@@ -189,7 +189,7 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
             {rows.map((row) => {
               const status = occurrenceStatus(row, result.riders);
               return (
-                <li key={row.date} className="flex flex-wrap items-center gap-2 text-[13px]" data-testid={`arena-recurrence-${row.date}`}>
+                <li key={row.date} className="flex flex-wrap items-center gap-2 text-sm" data-testid={`arena-recurrence-${row.date}`}>
                   <span className="text-equine-ink font-medium min-w-[10rem]">{dayLabel(row.date)}</span>
                   <StatusPill tone={status.tone}>{status.label}</StatusPill>
                   <span className="text-equine-inkMuted">{status.text}</span>
@@ -197,7 +197,7 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
               );
             })}
           </ul>
-          <p className="text-[12.5px] text-equine-inkMuted mt-3">Nothing was saved. Book each date on the board; saving a weekly series isn't available yet.</p>
+          <p className="text-sm text-equine-inkMuted mt-3">Nothing was saved. Book each date on the board; saving a weekly series isn't available yet.</p>
         </div>
       )}
     </section>

@@ -104,20 +104,20 @@ export default function StaffScheduling() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading staff schedule...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading staff schedule...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Staff schedule unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <CalendarClock strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No shifts scheduled</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add a staff shift with area coverage and handoff notes.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add a staff shift with area coverage and handoff notes.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="staff-scheduling-empty-add">
             <Plus className="w-4 h-4" /> Add first shift
           </button>
@@ -133,21 +133,21 @@ export default function StaffScheduling() {
                   <div className="lg:w-56 flex-shrink-0">
                     <div className="label-eyebrow-muted mb-1">Shift</div>
                     <div className="text-equine-ink font-display text-2xl leading-none">{fmtDateTime(data.shift_start)}</div>
-                    <div className="text-[12px] text-equine-inkMuted mt-1 inline-flex items-center gap-1">
+                    <div className="text-sm text-equine-inkMuted mt-1 inline-flex items-center gap-1">
                       <Clock className="w-3.5 h-3.5" /> Ends {fmtDateTime(data.shift_end)}
                     </div>
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="font-display text-2xl text-equine-ink truncate">{data.staff_name}</div>
-                    <div className="text-[12.5px] text-equine-inkMuted">{data.role || "Role TBD"} - {data.area || "Area TBD"}</div>
+                    <div className="text-sm text-equine-inkMuted">{data.role || "Role TBD"} - {data.area || "Area TBD"}</div>
                     {data.notes && (
-                      <div className="mt-2 text-[13px] text-equine-inkMuted inline-flex items-start gap-2">
+                      <div className="mt-2 text-sm text-equine-inkMuted inline-flex items-start gap-2">
                         <StickyNote className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" /> <span>{data.notes}</span>
                       </div>
                     )}
                   </div>
                   <StatusPill tone={toneFor[state]}>{state}</StatusPill>
-                  <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink lg:self-end">
+                  <button type="button" onClick={() => archiveRecord(record)} className="text-sm text-equine-clay hover:text-equine-ink lg:self-end">
                     Archive
                   </button>
                 </div>

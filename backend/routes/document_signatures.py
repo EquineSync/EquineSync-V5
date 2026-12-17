@@ -1146,8 +1146,9 @@ def build_webhook_router(*, db=None) -> APIRouter:
                 doc.update(saved)
             return saved is not None
         result = await requests.update_one(scope, {"$set": fields})
-        # Only a conditional status transition needs a compare-and-set result.
-        if "local_status" in scope and not getattr(result, "matched_count", 0):
+        # Only a conditional write needs a compare-and-set result: a status transition, or an amendment draft's
+        # status written only while it isn't voided here (FF-30-R009).
+        if ("local_status" in scope or "voided_reason" in scope) and not getattr(result, "matched_count", 0):
             return False
         doc.update(fields)
         return True
@@ -1331,6 +1332,13 @@ def build_webhook_router(*, db=None) -> APIRouter:
             if not doc:
                 return {"accepted": True, "matched": False, "quarantined": True}
 
+        # FF-30-R009: an amendment's draft voided here stays voided. Its void asked DocuSign first, so no later event
+        # moves it, whichever way the webhook gate is set (the lead on #2068, 7787249496).
+        from core.agreement_amendments import VOIDED_HERE
+        if doc.get("amends_request_id") and doc.get("voided_reason") == VOIDED_HERE:
+            # Unfinished guardian voids are still retried, as every other delivery retries them (CodeRabbit on #2077).
+            await guardian_envelopes.settle_after_status(database, {})
+            return {"accepted": True, "matched": True, "status": "voided", "outcome": "voided_here"}
         dated = doc.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE and bool(doc.get("boarding_term"))
         if dated:
             account = str(payload["data"]["accountId"]).strip()
@@ -1396,6 +1404,10 @@ def build_webhook_router(*, db=None) -> APIRouter:
             "updated_at": now,
         }
         scope = {"id": doc["id"], **match_filter}
+        if doc.get("amends_request_id"):
+            # Read before a void committed here and written after it: the write doesn't apply to that draft, and the
+            # event is refused, so DocuSign sends it again and it meets the draft voided here (above).
+            scope["voided_reason"] = {"$ne": VOIDED_HERE}
         if dated and local_status == webhook_gate.ATTENTION:
             current = webhook_gate.current_status(doc)
             if current in webhook_gate.TERMINAL:

@@ -138,5 +138,8 @@ def install(router,db,get_current_user):
                         fresh=await audit.outcome_status(proof['audit_action_id'])
                         result.update(fresh if fresh.get('audit_outcome_recorded') is True else {'audit_action_id':proof['audit_action_id'],'audit_outcome_recorded':None})
                     return {'state':'completed','result':result}
-            register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action=action,model=dict,authorize=recovery.authorize,execute=execute,preflight=preflight,reconcile=reconcile,data_fields=fields,dependencies=route.dependencies)
+            register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action=action,model=dict,authorize=recovery.authorize,execute=execute,preflight=preflight,reconcile=reconcile,data_fields=fields,dependencies=route.dependencies,
+                                    # A platform admin's write routes are the founder-approved APG-01 list
+                                    # (core/platform_authority.py, core/audit_policy.py); this adds none.
+                                    withdrawable=False)
         bind(adapter,action,route,target_param,fields)

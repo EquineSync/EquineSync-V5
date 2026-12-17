@@ -88,7 +88,7 @@ export default function ConnectStatusPanel({ surface, testid = "connect-status-p
       <Card hover={false} className={`mb-10 ${className}`} data-testid={testid}>
         <div className="label-eyebrow mb-1">{config.title}</div>
         {problem === "signedOut" ? <SignInAgain testid={testid} /> : (
-          <div role="alert" className="text-equine-clay text-[13px] py-2 flex items-center gap-3 flex-wrap" data-testid={`${testid}-read-failed`}>
+          <div role="alert" className="text-equine-clay text-sm py-2 flex items-center gap-3 flex-wrap" data-testid={`${testid}-read-failed`}>
             <span>Could not load payout status.</span>
             <button type="button" className="btn-secondary min-h-[44px]" onClick={retry} disabled={retrying} aria-busy={retrying || undefined}>
               {retrying ? "Trying again…" : "Try again"}
@@ -134,19 +134,19 @@ export default function ConnectStatusPanel({ surface, testid = "connect-status-p
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="min-w-0">
           <div className="label-eyebrow mb-1">{config.title}</div>
-          <div className="text-[13px] text-equine-inkMuted">{config.body}</div>
+          <div className="text-sm text-equine-inkMuted">{config.body}</div>
           {eligibility?.reasons?.length > 0 && (
-            <div className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`${testid}-reasons`}>
+            <div className="text-sm text-equine-inkMuted mt-2" data-testid={`${testid}-reasons`}>
               Outstanding: {eligibility.reasons.map(labelFor).join(", ")}
               {dueCount > 0 ? ` (${dueCount} item${dueCount === 1 ? "" : "s"} requested by Stripe)` : ""}
               {eligibility.current_deadline ? ` · deadline ${eligibility.current_deadline}` : ""}
             </div>
           )}
           {status === "admin_hold" && (
-            <div className="text-[12.5px] text-equine-clay mt-2">Payments to this account are on hold by EquineSync; contact support.</div>
+            <div className="text-sm text-equine-clay mt-2">Payments to this account are on hold by EquineSync; contact support.</div>
           )}
           {data.payouts?.last && (
-            <div className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`${testid}-last-payout`}>
+            <div className="text-sm text-equine-inkMuted mt-2" data-testid={`${testid}-last-payout`}>
               Last payout: {(data.payouts.last.amount_cents / 100).toFixed(2)} {(data.payouts.last.currency || "").toUpperCase()} · {data.payouts.last.status}
               {data.payouts.last.arrival_date ? ` · arrives ${data.payouts.last.arrival_date.slice(0, 10)}` : ""}
               {data.payouts.last.failure_code ? ` · ${data.payouts.last.failure_code}` : ""}
@@ -156,12 +156,12 @@ export default function ConnectStatusPanel({ surface, testid = "connect-status-p
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <StatusPill tone={TONE[status] || "neutral"} testid={`${testid}-pill`}>{labelFor(status)}</StatusPill>
           {canOpenLink && (
-            <button type="button" onClick={openOnboarding} disabled={busy} className="btn-primary text-[12px] disabled:opacity-50" data-testid={`${testid}-onboard`}>
+            <button type="button" onClick={openOnboarding} disabled={busy} className="btn-primary text-sm disabled:opacity-50" data-testid={`${testid}-onboard`}>
               {busy ? "Opening…" : actionLabel}
             </button>
           )}
           {!canOpenLink && actionLabel && (
-            <span className="text-[12px] text-equine-inkMuted">{actionLabel}</span>
+            <span className="text-sm text-equine-inkMuted">{actionLabel}</span>
           )}
         </div>
       </div>

@@ -50,22 +50,22 @@ export default function OwnerUpcomingCard() {
         </div>
         <div>
           <h2 className="font-display text-2xl text-equine-ink">Looking ahead</h2>
-          <div className="text-[12.5px] text-equine-inkMuted">Upcoming vet, farrier and rehab visits over the next two weeks.</div>
+          <div className="text-sm text-equine-inkMuted">Upcoming vet, farrier and rehab visits over the next two weeks.</div>
         </div>
       </div>
 
       {items === null && (
-        <div className="py-8 text-center text-equine-inkMuted text-[13px]">Checking the calendar…</div>
+        <div className="py-8 text-center text-equine-inkMuted text-sm">Checking the calendar…</div>
       )}
 
       {error && items !== null && (
-        <div className="py-8 text-center text-equine-inkMuted text-[13px]" data-testid="owner-upcoming-error">
+        <div className="py-8 text-center text-equine-inkMuted text-sm" data-testid="owner-upcoming-error">
           We couldn&apos;t load your schedule right now. Please try again shortly.
         </div>
       )}
 
       {!error && items !== null && items.length === 0 && (
-        <div className="py-8 text-center text-equine-inkMuted text-[13px]" data-testid="owner-upcoming-empty">
+        <div className="py-8 text-center text-equine-inkMuted text-sm" data-testid="owner-upcoming-empty">
           Nothing scheduled in the coming weeks.
         </div>
       )}
@@ -85,15 +85,15 @@ export default function OwnerUpcomingCard() {
                   <Icon strokeWidth={1.5} className="w-3.5 h-3.5 text-equine-navy" />
                 </div>
                 <div className="flex-1 min-w-[160px]">
-                  <div className="text-[13.5px] text-equine-ink">{u.title || meta.label}</div>
-                  <div className="text-[12px] text-equine-inkMuted">
+                  <div className="text-[15px] text-equine-ink">{u.title || meta.label}</div>
+                  <div className="text-sm text-equine-inkMuted">
                     {u.horse_name || "Your horse"} · {u.scheduled_at ? fmtDate(u.scheduled_at) : "—"}
                   </div>
                 </div>
-                <span className="text-[10px] uppercase tracking-[0.18em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-hairline text-equine-inkMuted">
+                <span className="text-sm uppercase tracking-[0.06em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-hairline text-equine-inkMuted">
                   {meta.label}
                 </span>
-                <span className="text-[12px] font-medium text-equine-navy whitespace-nowrap" data-testid={`owner-upcoming-countdown-${u.id}`}>
+                <span className="text-sm font-medium text-equine-navy whitespace-nowrap" data-testid={`owner-upcoming-countdown-${u.id}`}>
                   {u.scheduled_at ? countdown(u.scheduled_at) : ""}
                 </span>
               </div>

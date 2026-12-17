@@ -1,11 +1,15 @@
 import React from "react";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
+import WithdrawAction from "./WithdrawAction";
 export default function CareEditorStatus({ editor }) {
   if (!editor || editor.recovery?.status === "inactive") return null;
-  return <div className="my-2 space-y-1 text-[12px]" data-testid="care-editor-recovery">
+  return <div className="my-2 space-y-1 text-sm" data-testid="care-editor-recovery">
     <RecoveryStatus recovery={editor.recovery} />
     {(editor.error || editor.sourceError) && <div role="alert">{editor.error || editor.sourceError}</div>}
-    {editor.pending && <button type="button" className="btn-secondary" disabled={editor.busy || editor.locked} onClick={editor.check}>Check saved action</button>}
+    {editor.pending && <div className="flex flex-wrap gap-2">
+      <button type="button" className="btn-secondary" disabled={editor.busy || editor.locked} onClick={editor.check}>Check saved action</button>
+      <WithdrawAction editor={editor} />
+    </div>}
     {editor.noticeRepair && <div className="rounded border p-2"><p>The access change is saved. Complete only its remaining saved inbox notices; this does not repeat the access change or send email or SMS.</p><button type="button" className="btn-secondary" disabled={editor.busy || editor.locked} onClick={editor.repairNotices}>Complete saved inbox notices</button></div>}
     {!editor.pending && (editor.sourceError || editor.error) && <button type="button" className="btn-secondary" disabled={editor.busy || editor.locked} onClick={editor.reviewSource}>Review current saved information</button>}
     {editor.sourceReview && !editor.pending && <div className="rounded border p-3" data-testid="care-source-review">

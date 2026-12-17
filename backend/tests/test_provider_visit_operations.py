@@ -263,3 +263,233 @@ def test_what_changed_is_kept_off_every_reader(client, isolated_app_database, op
     owner = client.get("/api/horses/pv-h1/provider-visits", headers=headers(OWNER1, "horse_owner"))
     assert own.status_code == owner.status_code == 200
     assert "change_log" not in own.text and "change_log" not in owner.text
+
+
+# --- the lead on #2054 (7750772813), before the switch goes on -------------------------------------------------------
+# A result sent again is how a failed care-ledger write is repaired (routes/provider_visits: sync_ledger after a
+# replay). With the switch on, a provider whose grant has ended gets the 404 first; the entry the first send owed is
+# still written, and the answer is the same 404.
+def test_a_result_sent_again_after_the_grant_ended_still_repairs_the_care_ledger(client, isolated_app_database,
+                                                                                 monkeypatch):
+    from core import care_provider_visits as care
+    from test_provider_visit_ledger import VET as LEDGER_VET, h, ledger, plan as plan_one, seed as seed_ledger
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure")
+    monkeypatch.setenv(OPERATIONS_ENV, "1")
+    db = seed_ledger(isolated_app_database)
+    real, calls = care.record_completed_visit, []
+
+    async def fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("database unreachable")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(care, "record_completed_visit", fails_once)
+    visit = plan_one(client)
+    route = f"/api/service-provider/visits/{visit['id']}/results"
+    body = {"horse_id": "vl-h1", "outcome": "completed", "service_performed": "EWT and rabies",
+            "notes": "Mild swelling expected at the site.", "expected_revision": visit["revision"],
+            "operation_id": "vl-op-lost-0001"}
+    assert client.post(route, headers=h(LEDGER_VET), json=body).status_code == 200   # the result is saved
+    assert ledger(client) == []                                                       # its ledger write failed
+    db.horse_provider_assignments.update_one({"id": "vl-hpa"}, {"$set": {"status": "revoked"}})
+    never = client.post(f"/api/service-provider/visits/{visit['id']}/results", headers=h(LEDGER_VET),
+                        json={**body, "operation_id": "vl-op-never-0001",   # what a provider without the grant gets
+                              "corrects_version": 1, "expected_revision": visit["revision"] + 1})
+    again = client.post(route, headers=h(LEDGER_VET), json=body)
+    assert (again.status_code, again.json()) == (404, never.json()) and never.status_code == 404, (again.text, never.text)
+    assert "Mild swelling" not in again.text and visit["id"] not in again.text
+    assert len(ledger(client)) == 1                                                   # the entry the first send owed
+    assert len(db.provider_visits.find_one({"id": visit["id"]})["results"]) == 1
+
+
+def test_a_result_sent_again_after_the_grant_ended_writes_no_ledger_entry_a_result_did_not_owe(
+        client, isolated_app_database, monkeypatch):
+    from test_provider_visit_ledger import VET as LEDGER_VET, h, ledger, plan as plan_one, seed as seed_ledger
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure")
+    monkeypatch.setenv(OPERATIONS_ENV, "1")
+    db = seed_ledger(isolated_app_database)
+    visit = plan_one(client)
+    route = f"/api/service-provider/visits/{visit['id']}/results"
+    body = {"horse_id": "vl-h1", "outcome": "partial", "remaining_work": "Second dose in two weeks",
+            "expected_revision": visit["revision"], "operation_id": "vl-op-part-0001"}
+    assert client.post(route, headers=h(LEDGER_VET), json=body).status_code == 200
+    db.horse_provider_assignments.update_one({"id": "vl-hpa"}, {"$set": {"status": "revoked"}})
+    assert client.post(route, headers=h(LEDGER_VET), json=body).status_code == 404
+    assert ledger(client) == []   # only a completed result goes into the ledger, as before
+
+
+# A plan sent again with a different body is refused, as a result already is: with the switch on, 409 when the horses,
+# the category or the service differ from the visit that operation planned. The timing is not compared: a booking
+# request plans again with a new time on purpose.
+@pytest.mark.parametrize("change", [{"horses": ("pv-h1",)}, {"horses": ("pv-h1", "pv-h2", "pv-h3")},
+                                    {"category": "farrier"}, {"service": "Dental float"}])
+def test_a_plan_sent_again_with_other_horses_category_or_service_is_refused(client, isolated_app_database, ops, change):
+    db = seed(isolated_app_database)
+    first = plan(client, operation_id="op-visit-0001")
+    assert first.status_code == 201, first.text
+    again = plan(client, operation_id="op-visit-0001", **change)
+    assert again.status_code == 409, again.text
+    assert again.json()["detail"] == "That operation id was used for another visit."
+    assert first.json()["id"] not in again.text and "Spring vaccinations" not in again.text
+    assert db.provider_visits.count_documents({}) == 1
+    assert db.audit_log.count_documents({"action": "provider.visit.planned"}) == 1
+
+
+@pytest.mark.parametrize("change", [{"timing": {"mode": "exact", "at": future(96)}}, {"horses": ("pv-h2", "pv-h1")},
+                                    {"service": "  Spring vaccinations  "}])
+def test_a_plan_sent_again_with_another_time_or_the_same_horses_in_another_order_is_the_same_visit(
+        client, isolated_app_database, ops, change):
+    db = seed(isolated_app_database)
+    first = plan(client, operation_id="op-visit-0001")
+    again = plan(client, operation_id="op-visit-0001", **change)
+    assert again.status_code == 201, again.text
+    assert again.json()["id"] == first.json()["id"]
+    assert db.provider_visits.count_documents({}) == 1
+
+
+def test_a_plan_sent_again_with_another_body_after_the_grant_ended_is_the_same_404(client, isolated_app_database, ops):
+    db = seed(isolated_app_database)
+    assert plan(client, operation_id="op-visit-0001").status_code == 201
+    _revoke(db)
+    again = plan(client, operation_id="op-visit-0001", service="Dental float")
+    assert again.status_code == 404, again.text   # authority first: nothing says the operation was used
+
+
+def test_a_plan_found_only_when_two_sends_meet_is_compared_too(isolated_app_database, ops):
+    """Two sends under one operation id at once: the second finds the first only when its own insert is refused. That
+    path compares the body too."""
+    db = seed(isolated_app_database)
+    vet = db.users.find_one({"id": VET}, {"_id": 0})
+
+    class _Visits:   # the visits collection, whose first lookup misses: as if the other send had not yet written
+        def __init__(self, inner):
+            self.inner, self.missed = inner, False
+
+        async def find_one(self, *args, **kwargs):
+            if not self.missed:
+                self.missed = True
+                return None
+            return await self.inner.find_one(*args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    class _Db:
+        def __init__(self, inner):
+            self.inner, self.visits = inner, _Visits(inner[pv.COLLECTION])
+
+        def __getitem__(self, name):
+            return self.visits if name == pv.COLLECTION else self.inner[name]
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+    async def run():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        adb = motor[os.environ["DB_NAME"]]
+        try:
+            await pv.plan(adb, vet, horse_ids=["pv-h1"], category="vet", service="Check",
+                          timing={"mode": "day", "day": "2030-05-01"}, operation_id="op-race-visit-2")
+            return await pv.plan(_Db(adb), vet, horse_ids=["pv-h1"], category="farrier", service="Check",
+                                 timing={"mode": "day", "day": "2030-05-01"}, operation_id="op-race-visit-2")
+        finally:
+            motor.close()
+
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(run())
+    assert (refused.value.status_code, refused.value.detail) == (409, "That operation id was used for another visit.")
+    assert db.provider_visits.count_documents({}) == 1
+
+
+def test_with_the_switch_off_a_plan_sent_again_with_another_body_is_the_first_visit_as_before(
+        client, isolated_app_database, visits, monkeypatch):
+    monkeypatch.delenv(OPERATIONS_ENV, raising=False)
+    seed(isolated_app_database)
+    first = plan(client, operation_id="op-visit-0001")
+    again = plan(client, operation_id="op-visit-0001", service="Dental float")
+    assert again.status_code == 201, again.text
+    assert again.json()["id"] == first.json()["id"]
+
+
+def test_a_repair_that_fails_still_answers_the_same_404(client, isolated_app_database, monkeypatch):
+    from core import provider_service_closure
+    from test_provider_visit_ledger import VET as LEDGER_VET, h, plan as plan_one, seed as seed_ledger
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure")
+    monkeypatch.setenv(OPERATIONS_ENV, "1")
+    db = seed_ledger(isolated_app_database)
+    visit = plan_one(client)
+    route = f"/api/service-provider/visits/{visit['id']}/results"
+    body = {"horse_id": "vl-h1", "outcome": "completed", "expected_revision": visit["revision"],
+            "operation_id": "vl-op-fail-0001"}
+    assert client.post(route, headers=h(LEDGER_VET), json=body).status_code == 200
+    db.horse_provider_assignments.update_one({"id": "vl-hpa"}, {"$set": {"status": "revoked"}})
+
+    calls = []
+
+    async def unreachable(*args, **kwargs):
+        calls.append(args)
+        raise RuntimeError("database unreachable")
+    monkeypatch.setattr(provider_service_closure, "sync_ledger", unreachable)
+    again = client.post(route, headers=h(LEDGER_VET), json=body)
+    assert (again.status_code, again.json()) == (404, {"detail": "Horse not found"}), again.text
+    assert len(calls) == 1   # the repair was tried, and its failure changed nothing in the answer
+
+
+# The independent review of the follow-up: the repair also takes out an entry a correction away from completed owed,
+# and runs only once the replay is refused, not when the provider's access couldn't be checked (503).
+def test_a_correction_sent_again_after_the_grant_ended_still_takes_the_entry_out(client, isolated_app_database,
+                                                                                 monkeypatch):
+    from core import care_provider_visits as care
+    from test_provider_visit_ledger import VET as LEDGER_VET, h, ledger, plan as plan_one, seed as seed_ledger
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure")
+    monkeypatch.setenv(OPERATIONS_ENV, "1")
+    db = seed_ledger(isolated_app_database)
+    visit = plan_one(client)
+    route = f"/api/service-provider/visits/{visit['id']}/results"
+    done = {"horse_id": "vl-h1", "outcome": "completed", "service_performed": "EWT and rabies",
+            "expected_revision": visit["revision"], "operation_id": "vl-op-done-0001"}
+    assert client.post(route, headers=h(LEDGER_VET), json=done).status_code == 200
+    assert len(ledger(client)) == 1
+    real, calls = care.retract_completed_visit, []
+
+    async def fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("database unreachable")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(care, "retract_completed_visit", fails_once)
+    correction = {"horse_id": "vl-h1", "outcome": "partial", "remaining_work": "Rabies still due", "corrects_version": 1,
+                  "expected_revision": visit["revision"] + 1, "operation_id": "vl-op-fix-0001"}
+    assert client.post(route, headers=h(LEDGER_VET), json=correction).status_code == 200
+    assert len(ledger(client)) == 1                                   # the retraction failed
+    db.horse_provider_assignments.update_one({"id": "vl-hpa"}, {"$set": {"status": "revoked"}})
+    again = client.post(route, headers=h(LEDGER_VET), json=correction)
+    assert (again.status_code, again.json()) == (404, {"detail": "Horse not found"}), again.text
+    assert ledger(client) == [] and len(calls) == 2                   # the entry the correction owed is out
+
+
+def test_a_replay_whose_access_could_not_be_checked_repairs_nothing_yet(client, isolated_app_database, monkeypatch):
+    from fastapi import HTTPException as Refusal
+    from core import provider_service_closure
+    from test_provider_visit_ledger import VET as LEDGER_VET, h, plan as plan_one, seed as seed_ledger
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure")
+    monkeypatch.setenv(OPERATIONS_ENV, "1")
+    seed_ledger(isolated_app_database)
+    visit = plan_one(client)
+    route = f"/api/service-provider/visits/{visit['id']}/results"
+    body = {"horse_id": "vl-h1", "outcome": "completed", "expected_revision": visit["revision"],
+            "operation_id": "vl-op-wait-0001"}
+    assert client.post(route, headers=h(LEDGER_VET), json=body).status_code == 200
+    calls = []
+
+    async def counted(*args, **kwargs):
+        calls.append(args)
+
+    async def unavailable(*args, **kwargs):
+        raise Refusal(503, "Provider access is temporarily unavailable")
+    monkeypatch.setattr(provider_service_closure, "sync_ledger", counted)
+    monkeypatch.setattr(pv, "require_provider_horse_access", unavailable)
+    again = client.post(route, headers=h(LEDGER_VET), json=body)
+    assert again.status_code == 503, again.text
+    assert calls == []   # nothing is written for a replay whose answer isn't decided yet
+

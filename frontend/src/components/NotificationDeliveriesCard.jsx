@@ -83,8 +83,8 @@ function Outcome({ testid, tone, label, count, step }) {
   return (
     <li className="flex flex-wrap items-center gap-2" data-testid={testid}>
       <StatusPill tone={tone}>{label}</StatusPill>
-      <span className="text-[13px] text-equine-ivory">{plural(count, "person", "people")}</span>
-      {step && <span className="text-[13px] text-equine-inkMuted basis-full" data-testid={`${testid}-step`}>{step}</span>}
+      <span className="text-sm text-equine-ivory">{plural(count, "person", "people")}</span>
+      {step && <span className="text-sm text-equine-inkMuted basis-full" data-testid={`${testid}-step`}>{step}</span>}
     </li>
   );
 }
@@ -102,16 +102,16 @@ function EventRow({ event, guardianManager }) {
   return (
     <li className="py-3 border-t border-equine-silver/10 first:border-t-0" data-testid={`delivery-event-${event.id}`}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <span className="text-equine-ivory text-[14px]">{event.title || "Task"} · {EVENT_WORDS[event.event_type] || "Task notice"}</span>
-        <span className="text-equine-inkMuted text-[12.5px]">{fmtDateTime(event.occurred_at)}</span>
+        <span className="text-equine-ivory text-[15px]">{event.title || "Task"} · {EVENT_WORDS[event.event_type] || "Task notice"}</span>
+        <span className="text-equine-inkMuted text-sm">{fmtDateTime(event.occurred_at)}</span>
       </div>
       {dispatch && (
         <div className="mt-2 flex flex-wrap items-center gap-2" data-testid={`delivery-dispatch-${event.id}`}>
           <StatusPill tone={dispatch[0]}>{dispatch[1]}</StatusPill>
-          <span className="text-[13px] text-equine-inkMuted">{dispatch[2]}</span>
+          <span className="text-sm text-equine-inkMuted">{dispatch[2]}</span>
         </div>
       )}
-      <p className="mt-2 text-[13px] text-equine-ivory" data-testid={`delivery-app-${event.id}`}>
+      <p className="mt-2 text-sm text-equine-ivory" data-testid={`delivery-app-${event.id}`}>
         In the app: {app.created
           ? `${plural(app.created, "notice", "notices")} created${app.guardian_copies ? ` (${app.guardian_copies} of them guardians' copies)` : ""}, ${app.read} read`
           : "no notice created"}
@@ -122,9 +122,9 @@ function EventRow({ event, guardianManager }) {
             count={app.held} step={guardianStep(guardianManager)} />
         </ul>
       )}
-      <div className="mt-2 text-[13px] text-equine-ivory">Email:</div>
+      <div className="mt-2 text-sm text-equine-ivory">Email:</div>
       {emailCount === 0 ? (
-        <p className="text-[13px] text-equine-inkMuted" data-testid={`delivery-email-none-${event.id}`}>No email recorded for this notice.</p>
+        <p className="text-sm text-equine-inkMuted" data-testid={`delivery-email-none-${event.id}`}>No email recorded for this notice.</p>
       ) : (
         <ul className="mt-1 space-y-1.5" data-testid={`delivery-email-${event.id}`}>
           {EMAIL_STATES.filter(([state]) => states[state] > 0).map(([state, tone, label, step]) => (
@@ -188,7 +188,7 @@ function DeliveriesWorkspace({ className = "" }) {
       <h3 className="font-display text-2xl text-equine-ivory mt-1 flex items-center gap-2">
         <Send className="w-5 h-5 text-equine-lilac" aria-hidden="true" /> What each channel did
       </h3>
-      <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">
+      <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">
         Your barn&apos;s recent task notices, with the app and email counted separately, so one never hides the other.
         People aren&apos;t named here. Accepted means the email service took the email; nothing records that it reached an inbox.
         Email goes only to the people this notice is for whose notification settings include it, read again on every pass,
@@ -196,12 +196,12 @@ function DeliveriesWorkspace({ className = "" }) {
         unless an earlier pass of this notice already recorded their email.
       </p>
       {stale && (
-        <p className="text-[13px] text-equine-clay mt-3" role="status" data-testid="notification-deliveries-stale">
+        <p className="text-sm text-equine-clay mt-3" role="status" data-testid="notification-deliveries-stale">
           This couldn&apos;t be refreshed, so it may be out of date. <button type="button" className="underline" onClick={() => load(limit)}>Try again</button>
         </p>
       )}
       {events.length === 0 ? (
-        <p className="text-[13.5px] text-equine-inkMuted mt-4" data-testid="notification-deliveries-empty">No task notices yet.</p>
+        <p className="text-[15px] text-equine-inkMuted mt-4" data-testid="notification-deliveries-empty">No task notices yet.</p>
       ) : (
         <ul className="mt-3" data-testid="notification-deliveries-list">
           {events.map((event) => <EventRow key={event.id} event={event} guardianManager={Boolean(data.guardian_manager)} />)}
@@ -214,7 +214,7 @@ function DeliveriesWorkspace({ className = "" }) {
             Show older notices
           </button>
         )}
-        {data.more && limit >= MOST && <span className="text-[13px] text-equine-inkMuted self-center">Showing the {MOST} most recent.</span>}
+        {data.more && limit >= MOST && <span className="text-sm text-equine-inkMuted self-center">Showing the {MOST} most recent.</span>}
       </div>
     </Card>
   );

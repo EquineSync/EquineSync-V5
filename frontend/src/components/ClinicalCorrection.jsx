@@ -58,7 +58,7 @@ export function CorrectionHistory({ row, fields = [] }) {
   if (!entries.length) return null;
   const labels = Object.fromEntries(fields.map(([k, label]) => [k, label]));
   return (
-    <div className="mt-1.5 text-[12px]">
+    <div className="mt-1.5 text-sm">
       <button type="button" className="text-equine-navy underline min-h-11 px-1" aria-expanded={open}
         onClick={() => setOpen((o) => !o)} data-testid={`correction-history-toggle-${row.id}`}>
         {open ? "Hide history" : `History (${entries.length})`}
@@ -135,17 +135,17 @@ export function CorrectForm({ row: current, kind, fields, onDone, onCancel, requ
   return (
     <form onSubmit={submit} className="mt-2 space-y-2" data-testid={`correction-form-${row.id}`}>
       {fields.map(([k, label, type]) => (
-        <label key={k} className="block text-[12px] text-equine-inkMuted">{label}
+        <label key={k} className="block text-sm text-equine-inkMuted">{label}
           {type === "textarea"
             ? <textarea className="input-field mt-1 w-full" value={values[k]} onChange={(e) => setValues((v) => ({ ...v, [k]: e.target.value }))} data-testid={`correction-field-${k}`} />
             : <input className="input-field mt-1 w-full" type={inputType(type, values[k])} value={values[k]} onChange={(e) => setValues((v) => ({ ...v, [k]: e.target.value }))} data-testid={`correction-field-${k}`} />}
         </label>
       ))}
-      <label className="block text-[12px] text-equine-inkMuted">Why is it being corrected?
+      <label className="block text-sm text-equine-inkMuted">Why is it being corrected?
         <textarea className="input-field mt-1 w-full" required value={reason} onChange={(e) => setReason(e.target.value)} data-testid="correction-reason" />
       </label>
       {vet && (
-        <div className="text-[12px] text-equine-inkMuted space-y-1">
+        <div className="text-sm text-equine-inkMuted space-y-1">
           <div>Check it against the original document.</div>
           {row.document_url && (
             <label className="flex items-center gap-2 min-h-11">
@@ -198,16 +198,16 @@ export function MarkForm({ row: current, kind, replacements, onDone, onCancel, r
   };
   return (
     <form onSubmit={submit} className="mt-2 space-y-2" data-testid={`marking-form-${row.id}`}>
-      <label className="block text-[12px] text-equine-inkMuted">Mark it as
+      <label className="block text-sm text-equine-inkMuted">Mark it as
         <select className="input-field mt-1 w-full" value={state} onChange={(e) => { setState(e.target.value); setReplacedBy(""); }} data-testid="marking-state">
           {MARKS.map((m) => <option key={m} value={m}>{CORRECTION_LABELS[m]}</option>)}
         </select>
       </label>
-      <label className="block text-[12px] text-equine-inkMuted">Why?
+      <label className="block text-sm text-equine-inkMuted">Why?
         <textarea className="input-field mt-1 w-full" required value={reason} onChange={(e) => setReason(e.target.value)} data-testid="marking-reason" />
       </label>
       {choices.length > 0 && (
-        <label className="block text-[12px] text-equine-inkMuted">The entry that replaces it (optional)
+        <label className="block text-sm text-equine-inkMuted">The entry that replaces it (optional)
           <select className="input-field mt-1 w-full" value={replacedBy} onChange={(e) => setReplacedBy(e.target.value)} data-testid="marking-replacement">
             <option value="">None</option>
             {choices.map((r) => <option key={r.id} value={r.id}>{[r.horse_name, r.title, fmtDate(r.date || r.created_at)].filter(Boolean).join(" · ")}</option>)}
@@ -228,7 +228,7 @@ export function CorrectionActions({ row, kind, fields, replacements, onSaved }) 
   const done = () => { setMode(null); onSaved?.(); };
   const vet = kind === "vet-records";
   return (
-    <div className="mt-1.5 text-[12px]" data-testid={`correction-actions-${row.id}`}>
+    <div className="mt-1.5 text-sm" data-testid={`correction-actions-${row.id}`}>
       {mode === null && (
         <div className="flex gap-2">
           <button type="button" className="btn-secondary min-h-11" onClick={() => setMode(vet ? "ask" : "correct")} data-testid={`correct-${row.id}`}

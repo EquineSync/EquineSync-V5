@@ -12,7 +12,7 @@ import { CATEGORIES, CATEGORY_LABEL, FIELDS, MY_REVIEWS, REVIEW_STATUS, SEARCH, 
 // display name; nothing here ranks, rates, boosts or places anyone, and reviews are never published.
 const PAGE_SIZE = 50;
 const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-transparent px-3 py-2 text-sm text-equine-ink";
-const SMALL = "text-[12.5px] text-equine-inkMuted";
+const SMALL = "text-sm text-equine-inkMuted";
 // core/provider_directory.py ORDERING["explanation"], shown if an answer ever comes without it.
 const ORDERING_WORDS = "Every listing that matches the filters is shown in the same alphabetical order of its display name. Nothing is boosted, and there is no paid placement.";
 const NO_FILTERS = { category: "", state: "" };
@@ -197,7 +197,7 @@ function DirectorySearch() {
                 </div>
                 <dl className="grid gap-1 mt-3">
                   {SHOWN.map((field) => (
-                    <div key={field.name} className="text-[12.5px] break-words">
+                    <div key={field.name} className="text-sm break-words">
                       <dt className="inline text-equine-inkMuted">{field.label}: </dt>
                       <dd className="inline text-equine-ink" data-testid={`directory-result-${item.listing_id}-${field.name}`}>
                         {field.name === "website" ? <Website value={item.website} /> : sharedWords(item[field.name])}
@@ -206,7 +206,7 @@ function DirectorySearch() {
                   ))}
                   {/* FF-27-R004: availability is labelled unknown. The directory keeps no availability for any listing
                       (core/provider_directory.py public_view), so every result says so rather than leaving it out. */}
-                  <div className="text-[12.5px] break-words">
+                  <div className="text-sm break-words">
                     <dt className="inline text-equine-inkMuted">Availability: </dt>
                     <dd className="inline text-equine-ink" data-testid={`directory-result-${item.listing_id}-availability`}>
                       Unknown. The directory does not record when a provider is available.
@@ -214,7 +214,7 @@ function DirectorySearch() {
                   </div>
                 </dl>
                 {reviewsOn && reviewing !== item.listing_id && (
-                  <button type="button" className="text-[12.5px] underline text-equine-inkMuted mt-3" disabled={reviewWorking}
+                  <button type="button" className="text-sm underline text-equine-inkMuted mt-3" disabled={reviewWorking}
                     onClick={() => openReview(item.listing_id)} data-testid={`directory-review-open-${item.listing_id}`}>
                     Leave a review
                   </button>
@@ -241,7 +241,7 @@ function DirectorySearch() {
                       <button type="submit" className="btn-primary" disabled={!review.rating || reviewWorking} data-testid={`directory-review-send-${item.listing_id}`}>
                         {reviewWorking ? "Saving..." : "Save review"}
                       </button>
-                      <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={reviewWorking} onClick={() => setReviewing(null)}>Cancel</button>
+                      <button type="button" className="text-sm underline text-equine-inkMuted" disabled={reviewWorking} onClick={() => setReviewing(null)}>Cancel</button>
                     </div>
                   </form>
                 )}
@@ -279,7 +279,7 @@ function DirectorySearch() {
                     <StatusPill tone={tone}>{words}</StatusPill>
                   </div>
                   <p className={`${SMALL} mt-1`}>Your rating: {row.rating} out of 5{row.created_at ? ` · ${fmtDate(row.created_at)}` : ""}</p>
-                  <p className="text-[12.5px] text-equine-ink mt-1 break-words whitespace-pre-wrap">{row.text || "No written comment."}</p>
+                  <p className="text-sm text-equine-ink mt-1 break-words whitespace-pre-wrap">{row.text || "No written comment."}</p>
                   {row.superseded_by && <p className={`${SMALL} mt-1`}>Superseded by your later review of this listing.</p>}
                 </li>
               );

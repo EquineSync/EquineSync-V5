@@ -315,7 +315,7 @@ const keptFormOf = (form) => Object.fromEntries(
 const keptProfileOf = (profile) => (profile && typeof profile === "object" && !Array.isArray(profile)
   ? Object.fromEntries(Object.entries(profile).filter(([, v]) => keptValue(v)))
   : {});
-const serverVersionsOf = (detail) => (
+export const serverVersionsOf = (detail) => (
   typeof detail?.terms_version === "string" && typeof detail?.privacy_version === "string"
     ? { terms_version: detail.terms_version, privacy_version: detail.privacy_version }
     : null);
@@ -323,7 +323,7 @@ const pageShows = (server) => !!server && server.terms_version === TERMS_VERSION
 // Versions are ISO dates, so they compare as text. Ahead: this page shows a newer version of one document than the
 // server named and the same or newer of the other, so no reload or update can bring it closer. Missing versions, or
 // the page's own (which a correct server never names in a refusal), aren't ahead.
-const pageAhead = (server) => !!server && !pageShows(server)
+export const pageAhead = (server) => !!server && !pageShows(server)
   && TERMS_VERSION >= server.terms_version && PRIVACY_VERSION >= server.privacy_version;
 
 // The refusal of this loaded page's versions: the server's versions and when. A reload loads the page afresh and
@@ -392,7 +392,7 @@ const describeSignupError = (detail) => {
 
 // An age refusal names who can act and where (lead, 9 Nov 2026): never a dead end.
 export const SignupError = ({ err, next }) => (err ? (
-  <div className="mt-5 text-[14px]" role="alert" data-testid="signup-error">
+  <div className="mt-5 text-[15px]" role="alert" data-testid="signup-error">
     <div className="text-equine-clay font-medium">{err}</div>
     {next?.path && (
       <a href={next.path} className="mt-2 inline-block text-equine-ink underline" data-testid="signup-error-next">{next.label}</a>
@@ -813,7 +813,7 @@ export default function Signup() {
             <React.Fragment key={label}>
               <div className="flex flex-col sm:flex-row items-center gap-1.5 sm:gap-3">
                 <div
-                  className={`w-7 h-7 rounded-full flex items-center justify-center text-[14px] font-medium border ${
+                  className={`w-7 h-7 rounded-full flex items-center justify-center text-[15px] font-medium border ${
                     i < stepIdx
                       ? "bg-equine-lilac text-equine-charcoal border-equine-lilac"
                       : i === stepIdx
@@ -823,7 +823,7 @@ export default function Signup() {
                 >
                   {i < stepIdx ? <Check className="w-3.5 h-3.5" /> : i + 1}
                 </div>
-                <div className={`text-[14px] ${i === stepIdx ? "font-semibold" : ""} text-equine-charcoal`}>
+                <div className={`text-[15px] ${i === stepIdx ? "font-semibold" : ""} text-equine-charcoal`}>
                   {label}
                 </div>
               </div>
@@ -836,12 +836,12 @@ export default function Signup() {
           {/* Step 1 — account basics */}
           {stepIdx === 0 && (
             <div data-testid="signup-step-account">
-              <div className="text-[14px] font-semibold text-equine-ink mb-3">Step 1 of 3</div>
+              <div className="text-[15px] font-semibold text-equine-ink mb-3">Step 1 of 3</div>
               <h2 className="font-display text-3xl md:text-4xl font-medium text-equine-ink mb-2">Create your account</h2>
-              <p className="text-equine-inkMuted text-[14px] mb-8">A few basics — you can finish your profile later.</p>
+              <p className="text-equine-inkMuted text-[15px] mb-8">A few basics — you can finish your profile later.</p>
               {keptNote && (
                 <div
-                  className="mb-6 rounded-xl border border-equine-lilac bg-equine-black p-4 text-[14px] text-equine-ink"
+                  className="mb-6 rounded-xl border border-equine-lilac bg-equine-black p-4 text-[15px] text-equine-ink"
                   role="status"
                   data-testid="signup-kept-note"
                 >
@@ -853,18 +853,18 @@ export default function Signup() {
                   className="mb-6 rounded-xl border border-equine-lilac bg-equine-black p-4"
                   data-testid="signup-enrollment-context"
                 >
-                  <div className="text-[14px] font-semibold text-equine-ink mb-1">
+                  <div className="text-[15px] font-semibold text-equine-ink mb-1">
                     You&apos;re signing up as
                   </div>
                   <div className="flex items-start justify-between gap-4">
                     <div>
                       <div className="font-display text-xl text-equine-ink">{enrollmentContext.label}</div>
-                      <div className="mt-1 text-[14px] text-equine-inkMuted leading-relaxed">
+                      <div className="mt-1 text-[15px] text-equine-inkMuted leading-relaxed">
                         {enrollmentContext.summary}
                       </div>
                       {enrollmentContext.limitedAccess && (
                         <div
-                          className="mt-2 text-[14px] font-semibold text-equine-ink"
+                          className="mt-2 text-[15px] font-semibold text-equine-ink"
                           data-testid="signup-limited-trial-note"
                         >
                           Seven-day limited trial
@@ -873,7 +873,7 @@ export default function Signup() {
                     </div>
                     <Link
                       to="/enroll"
-                      className="text-[14px] text-equine-ink underline underline-offset-4 hover:no-underline whitespace-nowrap"
+                      className="text-[15px] text-equine-ink underline underline-offset-4 hover:no-underline whitespace-nowrap"
                       data-testid="signup-change-enrollment"
                     >
                       Change
@@ -983,12 +983,12 @@ export default function Signup() {
                       data-testid="signup-birthdate"
                     />
                     {ageRefusal && (
-                      <div className="mt-2 text-[14px]" role="alert" data-testid="signup-age-refusal">
+                      <div className="mt-2 text-[15px]" role="alert" data-testid="signup-age-refusal">
                         <div className="text-equine-ink">{ageRefusal}</div>
                         <a href={GUARDIAN_SIGNUP.path} className="mt-1 inline-block text-equine-ink underline" data-testid="signup-age-refusal-next">{GUARDIAN_SIGNUP.label}</a>
                       </div>
                     )}
-                    <div className="mt-1 text-[14px] text-equine-inkMuted" data-testid="signup-birthdate-hint">
+                    <div className="mt-1 text-[15px] text-equine-inkMuted" data-testid="signup-birthdate-hint">
                       {birthdateRequired
                         ? "Every account gives a date of birth. You sign up yourself only when you are 18 or over; anyone younger joins through a parent or guardian."
                         : "Riders sign up directly only when over 18; younger riders join through a parent or guardian."}
@@ -1022,7 +1022,7 @@ export default function Signup() {
                       aria-describedby={passwordsDiffer ? "signup-password-mismatch" : undefined}
                     />
                     {passwordsDiffer && (
-                      <div id="signup-password-mismatch" className="mt-2 text-[14px] text-equine-ink" data-testid="signup-password-mismatch">
+                      <div id="signup-password-mismatch" className="mt-2 text-[15px] text-equine-ink" data-testid="signup-password-mismatch">
                         The two passwords don&apos;t match yet.
                       </div>
                     )}
@@ -1033,18 +1033,18 @@ export default function Signup() {
               {/* The card above names the path; this one stands in when a link's role has no path of its own. */}
               {!enrollmentContext && role && (
                 <div className="mt-8" data-testid="signup-role-grid">
-                  <div className="text-[14px] font-semibold text-equine-ink mb-3">Selected path</div>
+                  <div className="text-[15px] font-semibold text-equine-ink mb-3">Selected path</div>
                   <div className="text-left p-4 rounded-xl border border-equine-charcoal bg-equine-lilacMist" data-testid={`signup-role-${role.id}`}>
                     <div className="flex items-start justify-between gap-2">
                       <div className="font-display text-lg text-equine-ink">{role.label}</div>
                       {role.pending && (
-                        <span className="text-[14px] text-equine-ink bg-white border border-equine-lilac px-1.5 py-0.5 rounded-full whitespace-nowrap">
+                        <span className="text-[15px] text-equine-ink bg-white border border-equine-lilac px-1.5 py-0.5 rounded-full whitespace-nowrap">
                           Review
                         </span>
                       )}
                     </div>
-                    <div className="text-[14px] text-equine-ink mt-1 leading-relaxed">{role.blurb}</div>
-                    <Link to="/enroll" className="mt-3 inline-flex text-[14px] text-equine-ink underline underline-offset-4 hover:no-underline"
+                    <div className="text-[15px] text-equine-ink mt-1 leading-relaxed">{role.blurb}</div>
+                    <Link to="/enroll" className="mt-3 inline-flex text-[15px] text-equine-ink underline underline-offset-4 hover:no-underline"
                       data-testid="signup-change-role-path">
                       Choose another path
                     </Link>
@@ -1055,7 +1055,7 @@ export default function Signup() {
               <SignupError err={shownErr} next={shownNext} />
 
               <div className="mt-8 flex items-center justify-between">
-                <Link to="/login" className="text-[14px] text-equine-inkMuted hover:text-equine-ink" data-testid="signup-have-account">
+                <Link to="/login" className="text-[15px] text-equine-inkMuted hover:text-equine-ink" data-testid="signup-have-account">
                   Already a member? Sign in
                 </Link>
                 <button
@@ -1074,12 +1074,12 @@ export default function Signup() {
           {stepIdx === 1 && (
             <div data-testid="signup-step-profile">
               <div className="flex items-center justify-between mb-3">
-                <div className="text-[14px] font-semibold text-equine-ink">Step 2 of 3</div>
+                <div className="text-[15px] font-semibold text-equine-ink">Step 2 of 3</div>
                 {!requiresDecidedFields && !enrollmentContext?.limitedAccess && (
                   <button
                     onClick={skipProfile}
                     disabled={submitting || !!refused}
-                    className="text-[14px] text-equine-ink underline underline-offset-4 hover:no-underline disabled:opacity-40 disabled:cursor-not-allowed"
+                    className="text-[15px] text-equine-ink underline underline-offset-4 hover:no-underline disabled:opacity-40 disabled:cursor-not-allowed"
                     data-testid="signup-skip-profile"
                   >
                     Skip & complete later
@@ -1089,7 +1089,7 @@ export default function Signup() {
               <h2 className="font-display text-3xl md:text-4xl font-medium text-equine-ink mb-2">
                 {PROFILE_HEADINGS[profileType?.id] || PROFILE_HEADINGS[form.role]}
               </h2>
-              <p className="text-equine-inkMuted text-[14px] mb-8">
+              <p className="text-equine-inkMuted text-[15px] mb-8">
                 {requiresDecidedFields || enrollmentContext?.limitedAccess
                   ? "Fields marked * are required to open your account; everything else can wait."
                   : "Optional — fill out anything you want now, the rest can wait."}
@@ -1107,7 +1107,7 @@ export default function Signup() {
                           const disciplinesKey = `lesson_disciplines_${LESSON_SUFFIX(o.key)}`;
                           return (
                             <div key={o.key}>
-                              <label className="flex items-center gap-3 text-[14px] text-equine-ink cursor-pointer">
+                              <label className="flex items-center gap-3 text-[15px] text-equine-ink cursor-pointer">
                                 <input type="checkbox" checked={on} onChange={toggle} data-testid={`signup-facility-service-${o.key}`} />
                                 {o.label}
                               </label>
@@ -1172,7 +1172,7 @@ export default function Signup() {
               </div>
 
               <div className="mt-8 space-y-3" data-testid="signup-consent">
-                <label className="flex items-start gap-3 text-[14px] text-equine-ink cursor-pointer">
+                <label className="flex items-start gap-3 text-[15px] text-equine-ink cursor-pointer">
                   <input
                     type="checkbox"
                     checked={form.accept_terms}
@@ -1189,7 +1189,7 @@ export default function Signup() {
                     {" "}(version {TERMS_VERSION}).<span className="text-equine-ink ml-1">*</span>
                   </span>
                 </label>
-                <label className="flex items-start gap-3 text-[14px] text-equine-ink cursor-pointer">
+                <label className="flex items-start gap-3 text-[15px] text-equine-ink cursor-pointer">
                   <input
                     type="checkbox"
                     checked={form.accept_privacy}
@@ -1211,7 +1211,7 @@ export default function Signup() {
               <SignupError err={shownErr} next={shownNext} />
 
               <div className="mt-8 flex items-center justify-between">
-                <button onClick={back} className="text-[14px] text-equine-inkMuted hover:text-equine-ink inline-flex items-center gap-2" data-testid="signup-step-back">
+                <button onClick={back} className="text-[15px] text-equine-inkMuted hover:text-equine-ink inline-flex items-center gap-2" data-testid="signup-step-back">
                   <ArrowLeft className="w-4 h-4" /> Back
                 </button>
                 <button
@@ -1229,20 +1229,20 @@ export default function Signup() {
           {/* Step 3 — limited trial confirmation */}
           {stepIdx === 2 && enrollmentContext?.limitedAccess && (
             <div data-testid="signup-step-limited-trial">
-              <div className="text-[14px] font-semibold text-equine-ink mb-3">Step 3 of 3</div>
+              <div className="text-[15px] font-semibold text-equine-ink mb-3">Step 3 of 3</div>
               <h2 className="font-display text-3xl md:text-4xl font-medium text-equine-ink mb-2">
                 Start your seven-day limited trial
               </h2>
-              <p className="text-equine-inkMuted text-[14px] mb-8 leading-relaxed">
+              <p className="text-equine-inkMuted text-[15px] mb-8 leading-relaxed">
                 If you gave us a facility, trainer or provider contact, we&apos;ll use it to confirm your connection.
                 Barn staff join through an invitation from their barn.
               </p>
 
               <div className="rounded-xl border border-equine-lilac bg-equine-black p-4">
-                <div className="text-[14px] font-semibold text-equine-ink mb-2">
+                <div className="text-[15px] font-semibold text-equine-ink mb-2">
                   What's included in your trial
                 </div>
-                <div className="text-[14px] text-equine-inkMuted leading-relaxed">
+                <div className="text-[15px] text-equine-inkMuted leading-relaxed">
                   This starts as a limited seven-day account with a one-horse cap, not a barn owner,
                   manager, trainer, or service-provider workspace. Your records stay readable after it ends.
                 </div>
@@ -1251,7 +1251,7 @@ export default function Signup() {
               <SignupError err={shownErr} next={shownNext} />
 
               <div className="mt-8 flex items-center justify-between flex-wrap gap-4">
-                <div className="text-[14px] text-equine-inkMuted" data-testid="signup-account-created">Your account is created.</div>
+                <div className="text-[15px] text-equine-inkMuted" data-testid="signup-account-created">Your account is created.</div>
                 <button
                   onClick={finalizeFreeRefreshed}
                   disabled={submitting}
@@ -1267,7 +1267,7 @@ export default function Signup() {
           {/* Step 3 — membership + Stripe (Phase 15.C) */}
           {stepIdx === 2 && !enrollmentContext?.limitedAccess && (
             <div data-testid="signup-step-membership">
-              <div className="text-[14px] font-semibold text-equine-ink mb-3">Step 3 of 3</div>
+              <div className="text-[15px] font-semibold text-equine-ink mb-3">Step 3 of 3</div>
               <div className="flex items-end justify-between flex-wrap gap-4 mb-3">
                 <h2 className="font-display text-3xl md:text-4xl font-medium text-equine-ink">Choose your plan</h2>
                 {/* Monthly / Annual toggle — only meaningful for paid tiers */}
@@ -1283,7 +1283,7 @@ export default function Signup() {
                       type="button"
                       onClick={() => setSignupCycle(c)}
                       data-testid={`signup-cycle-${c}`}
-                      className={`px-4 py-1.5 text-[14px] rounded-full transition-colors ${
+                      className={`px-4 py-1.5 text-[15px] rounded-full transition-colors ${
                         signupCycle === c
                           ? "bg-equine-lilac text-equine-charcoal"
                           : "text-equine-inkMuted hover:text-equine-ink"
@@ -1294,13 +1294,13 @@ export default function Signup() {
                   ))}
                 </div>
               </div>
-              <p className="text-equine-inkMuted text-[14px] mb-8">
+              <p className="text-equine-inkMuted text-[15px] mb-8">
                 Your first paid subscription includes a <span className="text-equine-ink font-semibold">14-day free trial</span>;
                 a provider who joined through an invite upgrades without one. Cancel from your account anytime — invited
                 owner portal access stays free.
               </p>
               {paymentRequired && !nativeShell && !selectedPlanForTier?.contact_sales && (
-                <p className="text-equine-ink text-[14px] -mt-5 mb-8" data-testid="signup-card-before-access">
+                <p className="text-equine-ink text-[15px] -mt-5 mb-8" data-testid="signup-card-before-access">
                   You will be asked for a card at checkout before you can use EquineSync. It is not charged until the
                   14-day trial ends.
                 </p>
@@ -1309,20 +1309,20 @@ export default function Signup() {
                   cycle named is the one the checkout will bill, by the rule launchCheckout sends. */}
               {termsShown && (
                 <PurchaseTerms cycle={checkoutCycle(selectedPlanForTier, signupCycle)} id={purchaseTermsId} testid="signup-purchase-terms"
-                  className="text-equine-ink text-[14px] -mt-5 mb-8" linkClassName="underline text-equine-ink" />
+                  className="text-equine-ink text-[15px] -mt-5 mb-8" linkClassName="underline text-equine-ink" />
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4" data-testid="signup-plan-grid">
                 {plans.length === 0 && (
                   plansFailed ? (
-                    <div className="col-span-full text-equine-ink text-[14px]" role="alert" data-testid="signup-plan-failed">
+                    <div className="col-span-full text-equine-ink text-[15px]" role="alert" data-testid="signup-plan-failed">
                       We couldn&apos;t load the plans. Your account is created, so nothing is lost.{" "}
                       <button type="button" onClick={() => setPlansFailed(false)} className="text-equine-ink underline" data-testid="signup-plan-retry">
                         Try again
                       </button>
                     </div>
                   ) : (
-                    <div className="col-span-full text-equine-inkMuted text-[14px]" data-testid="signup-plan-empty">
+                    <div className="col-span-full text-equine-inkMuted text-[15px]" data-testid="signup-plan-empty">
                       Loading plans…
                     </div>
                   )
@@ -1355,24 +1355,24 @@ export default function Signup() {
                         {isContactSales ? (
                           "Let's talk"
                         ) : isFree ? (
-                          <>$0<span className="text-[14px] text-equine-inkMuted font-sans"> /mo</span></>
+                          <>$0<span className="text-[15px] text-equine-inkMuted font-sans"> /mo</span></>
                         ) : (
                           <>
                             {formatCents(priceCents)}
-                            <span className="text-[14px] text-equine-inkMuted font-sans">
+                            <span className="text-[15px] text-equine-inkMuted font-sans">
                               {` ${CYCLE_SUFFIX[cardCycle]}`}
                             </span>
                           </>
                         )}
                       </div>
                       {cardCycle !== "monthly" && savings != null && !isContactSales && !isFree && (
-                        <div className="mt-1 text-[14px] font-semibold text-equine-ink" data-testid={`signup-savings-${p.tier_code}`}>
+                        <div className="mt-1 text-[15px] font-semibold text-equine-ink" data-testid={`signup-savings-${p.tier_code}`}>
                           Save {savings}%
                         </div>
                       )}
-                      <div className="text-[14px] text-equine-inkMuted mt-2 leading-relaxed flex-1">{p.description}</div>
+                      <div className="text-[15px] text-equine-inkMuted mt-2 leading-relaxed flex-1">{p.description}</div>
                       {featureRows.length > 0 && (
-                        <div className="mt-3 text-[14px] text-equine-inkMuted space-y-1">
+                        <div className="mt-3 text-[15px] text-equine-inkMuted space-y-1">
                           {featureRows.map((row) => (
                             <div key={row} className="flex items-center gap-1.5"><Check className="w-3 h-3 text-equine-ink" /> {row}</div>
                           ))}
@@ -1386,7 +1386,7 @@ export default function Signup() {
               <SignupError err={shownErr} next={shownNext} />
 
               <div className="mt-8 flex items-center justify-between flex-wrap gap-4">
-                <div className="text-[14px] text-equine-inkMuted" data-testid="signup-account-created">Your account is created.</div>
+                <div className="text-[15px] text-equine-inkMuted" data-testid="signup-account-created">Your account is created.</div>
                 {LOCAL_FREE_TIERS.has(tier) ? (
                   <button
                     onClick={launchCheckout}
@@ -1432,7 +1432,7 @@ export default function Signup() {
                       {noCycles && (
                         <div
                           data-testid="signup-billing-setup-pending"
-                          className="text-equine-ink text-[14px] text-right max-w-[280px]"
+                          className="text-equine-ink text-[15px] text-right max-w-[280px]"
                         >
                           Stripe pricing for {selectedPlan?.name || tier} is being configured.
                           Pick a different plan or contact support to subscribe.
@@ -1441,7 +1441,7 @@ export default function Signup() {
                       {!noCycles && !cycleOk && otherOk && (
                         <div
                           data-testid="signup-cycle-fallback-hint"
-                          className="text-equine-inkMuted text-[14px] text-right max-w-[280px]"
+                          className="text-equine-inkMuted text-[15px] text-right max-w-[280px]"
                         >
                           {CYCLE_LABEL[signupCycle]} pricing for {selectedPlan?.name || tier} isn&apos;t available yet —
                           we&apos;ll start you on the {CYCLE_SENTENCE[otherCycle]} cycle instead.
@@ -1467,7 +1467,7 @@ function Field({ label, required, full, htmlFor, children }) {
   const Name = htmlFor ? "label" : "span";
   return (
     <Box className={`block ${full ? "md:col-span-2" : ""}`}>
-      <Name htmlFor={htmlFor} className="block text-[14px] font-medium text-equine-ink mb-1.5">
+      <Name htmlFor={htmlFor} className="block text-[15px] font-medium text-equine-ink mb-1.5">
         {label}
         {required && <span className="text-equine-ink ml-1">*</span>}
       </Name>

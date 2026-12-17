@@ -25,7 +25,7 @@ export default function TurnoutRequests() {
   const section = (title, rows, empty, testid) => (
     <Card hover={false} className="mb-6" data-testid={testid}>
       <h3 className="font-display text-2xl text-equine-ivory mb-3">{title}</h3>
-      {rows.length === 0 ? <div className="text-[13px] text-equine-inkMuted">{empty}</div>
+      {rows.length === 0 ? <div className="text-sm text-equine-inkMuted">{empty}</div>
         : rows.map((r) => <TurnoutRequestRow key={r.id} row={r} busy={busy} onDecide={decide} onWithdraw={withdraw} showHorse />)}
     </Card>
   );
@@ -40,7 +40,7 @@ export default function TurnoutRequests() {
       {box && !box.off && <>
         {section("Waiting on you", box.to_decide, "Nothing is waiting on you.", "turnout-requests-to-decide")}
         {section("Your requests", box.mine, "You have no requests waiting.", "turnout-requests-mine")}
-        {box.truncated && <div className="text-[12px] text-equine-inkMuted" data-testid="turnout-requests-truncated">
+        {box.truncated && <div className="text-sm text-equine-inkMuted" data-testid="turnout-requests-truncated">
           This barn has many waiting requests; only the oldest were checked for ones waiting on you.</div>}
       </>}
     </div>

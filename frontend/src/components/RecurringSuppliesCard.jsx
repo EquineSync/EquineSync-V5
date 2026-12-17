@@ -124,11 +124,11 @@ export function StaffSuppliesCard({ horseId }) {
   return (
     <Card hover={false} className="mt-4" data-testid="staff-supplies">
       <div className="label-eyebrow-muted mb-1">Recommend a recurring supply</div>
-      <div className="text-[12.5px] text-equine-inkMuted mb-3">A supplement, medication or specialized feed this horse needs regularly. The owner is messaged; nothing is ordered.</div>
-      {view === undefined && <div className="text-[13px] text-equine-inkMuted" role="status">Loading…</div>}
-      {view && view.owners.length === 0 && <div className="text-[13px] text-equine-inkMuted">No owner you can reach about this horse.</div>}
+      <div className="text-sm text-equine-inkMuted mb-3">A supplement, medication or specialized feed this horse needs regularly. The owner is messaged; nothing is ordered.</div>
+      {view === undefined && <div className="text-sm text-equine-inkMuted" role="status">Loading…</div>}
+      {view && view.owners.length === 0 && <div className="text-sm text-equine-inkMuted">No owner you can reach about this horse.</div>}
       {view && view.owners_not_shown > 0 && (
-        <div className="text-[12px] text-equine-inkMuted mb-3">{view.owners_not_shown} owner(s) can't be reached here, for example a minor without a verified guardian.</div>
+        <div className="text-sm text-equine-inkMuted mb-3">{view.owners_not_shown} owner(s) can't be reached here, for example a minor without a verified guardian.</div>
       )}
       {view && view.owners.length > 0 && (
         <div className="grid gap-2 sm:grid-cols-2">
@@ -155,11 +155,11 @@ export function StaffSuppliesCard({ horseId }) {
       {recs.length > 0 && (
         <ul className="space-y-2 mt-4 border-t border-equine-hairline pt-3" aria-label="Recommended for this horse">
           {recs.map((r) => (
-            <li key={r.id} className="text-[13px]" data-testid={`staff-supply-rec-${r.id}`}>
+            <li key={r.id} className="text-sm" data-testid={`staff-supply-rec-${r.id}`}>
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-equine-ink font-medium">{r.item_name}</span>
                 <span className="text-equine-inkMuted">{KIND_LABEL[r.kind] || r.kind} · {r.how_often} · {r.status === "open" ? "awaiting the owner" : r.status === "bought" ? (r.delivered_by ? "delivered" : "bought") : "not needed"}</span>
-                {action(r) && <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => confirm(r)}>{action(r)}</button>}
+                {action(r) && <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => confirm(r)}>{action(r)}</button>}
               </div>
               <RecDetails rec={r} />
             </li>
@@ -263,13 +263,13 @@ export function RecurringOrdersCard({ horses = [] }) {
   return (
     <Card hover={false} className="mt-4" data-testid="recurring-orders">
       <div className="label-eyebrow-muted mb-1">{minor ? `${minor.name}'s recurring orders` : "Recurring orders"}</div>
-      <div className="text-[12.5px] text-equine-inkMuted mb-3">{readOnly ? "Your guardian keeps this list for you."
+      <div className="text-sm text-equine-inkMuted mb-3">{readOnly ? "Your guardian keeps this list for you."
         : "Supplements, medication and specialized feed your horses need regularly. Your list; it goes with you."}</div>
       <WhoseList caps={caps} whose={whose} setWhose={switchTo} mine="My recurring orders" label="Whose recurring orders" />
       {open.length > 0 && (
         <ul className="space-y-3 mb-4" aria-label="Recommended supplies">
           {open.map((r) => (
-            <li key={r.id} className="text-[13px]" data-testid={`supply-rec-${r.id}`}>
+            <li key={r.id} className="text-sm" data-testid={`supply-rec-${r.id}`}>
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-equine-ink font-medium">{r.item_name}</span>
                 <span className="text-equine-inkMuted">{KIND_LABEL[r.kind] || r.kind} · {r.how_often} · for {r.horse_name} · from {r.from_name}</span>
@@ -279,28 +279,28 @@ export function RecurringOrdersCard({ horses = [] }) {
               <OutsideLink url={r.purchase_url} site={r.purchase_site} />
               {!caps.read_only && r.status === "open" && (
                 <div className="flex gap-2 mt-1">
-                  <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => decide(r, "bought")}>I bought it</button>
-                  <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => decide(r, "not_needed")}>Not needed</button>
+                  <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => decide(r, "bought")}>I bought it</button>
+                  <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => decide(r, "not_needed")}>Not needed</button>
                 </div>
               )}
               {!caps.read_only && r.status === "bought" && !r.delivered_by && (
-                <button type="button" className="btn-secondary text-[12px] mt-1" disabled={busy} onClick={() => delivered(r)}>It has arrived</button>
+                <button type="button" className="btn-secondary text-sm mt-1" disabled={busy} onClick={() => delivered(r)}>It has arrived</button>
               )}
             </li>
           ))}
         </ul>
       )}
-      {orders === undefined && <div className="text-[13px] text-equine-inkMuted" role="status">Loading…</div>}
-      {orders === null && <div className="text-[13px] text-equine-inkMuted" role="alert">Your recurring orders could not be loaded.</div>}
-      {orders && orders.length === 0 && <div className="text-[13px] text-equine-inkMuted">No recurring orders yet.</div>}
+      {orders === undefined && <div className="text-sm text-equine-inkMuted" role="status">Loading…</div>}
+      {orders === null && <div className="text-sm text-equine-inkMuted" role="alert">Your recurring orders could not be loaded.</div>}
+      {orders && orders.length === 0 && <div className="text-sm text-equine-inkMuted">No recurring orders yet.</div>}
       {orders && orders.length > 0 && (
         <ul className="space-y-2 mb-4">
           {orders.map((o) => (
-            <li key={o.id} className="text-[13px]" data-testid={`recurring-order-${o.id}`}>
+            <li key={o.id} className="text-sm" data-testid={`recurring-order-${o.id}`}>
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-equine-ink font-medium">{o.item_name}</span>
                 <span className="text-equine-inkMuted">{KIND_LABEL[o.kind] || o.kind} · {o.how_often}{o.horse_name ? ` · for ${o.horse_name}` : ""}</span>
-                {!readOnly && <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => archive(o)}>Remove</button>}
+                {!readOnly && <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => archive(o)}>Remove</button>}
               </div>
               <OutsideLink url={o.purchase_url} site={o.purchase_site} />
             </li>

@@ -103,14 +103,14 @@ export default function Payments() {
           <div className="flex items-start gap-3 flex-1">
             <CreditCard className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
             <div>
-              <div className="text-equine-ink text-[14px]">Stripe-ready configuration</div>
-              <div className="text-[12.5px] text-equine-inkMuted mt-1">
+              <div className="text-equine-ink text-[15px]">Stripe-ready configuration</div>
+              <div className="text-sm text-equine-inkMuted mt-1">
                 No credentials or card data are stored here. Live checkout and webhooks stay behind the integration abstraction.
               </div>
-              {readinessItems[0] && <div className="text-[11.5px] text-equine-inkMuted mt-2">{readinessItems[0].ready_for.join(" · ")}</div>}
+              {readinessItems[0] && <div className="text-sm text-equine-inkMuted mt-2">{readinessItems[0].ready_for.join(" · ")}</div>}
             </div>
           </div>
-          <button type="button" onClick={prepareStripe} className="btn-secondary text-[12px] py-2 px-4" data-testid="prepare-stripe">
+          <button type="button" onClick={prepareStripe} className="btn-secondary text-sm py-2 px-4" data-testid="prepare-stripe">
             Prepare Stripe
           </button>
         </div>
@@ -129,20 +129,20 @@ export default function Payments() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading payment profiles…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading payment profiles…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Payments unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <Landmark strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No payment profiles</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add an owner payment profile or auto-pay invite status.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add an owner payment profile or auto-pay invite status.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="payments-empty-add">
             <Plus className="w-4 h-4" /> Add first profile
           </button>
@@ -157,11 +157,11 @@ export default function Payments() {
                 <div className="flex items-start justify-between gap-3 mb-4">
                   <div className="min-w-0">
                     <div className="font-display text-2xl text-equine-ink truncate">{data.owner_name}</div>
-                    <div className="text-[12.5px] text-equine-inkMuted capitalize">{data.provider || "manual"}</div>
+                    <div className="text-sm text-equine-inkMuted capitalize">{data.provider || "manual"}</div>
                   </div>
                   <StatusPill tone={STATUS_TONE[status]}>{status.replace(/_/g, " ")}</StatusPill>
                 </div>
-                <div className="text-[13px] text-equine-inkMuted space-y-2">
+                <div className="text-sm text-equine-inkMuted space-y-2">
                   <div>Customer ref: <span className="text-equine-ink">{data.customer_ref || "—"}</span></div>
                   {data.notes && <div className="text-equine-ink leading-relaxed">{data.notes}</div>}
                 </div>
@@ -172,12 +172,12 @@ export default function Payments() {
                       type="button"
                       onClick={() => setStatus(record, next)}
                       disabled={status === next}
-                      className="text-[11.5px] px-2.5 py-1.5 rounded-full border border-equine-hairline bg-equine-soft text-equine-inkMuted hover:text-equine-ink disabled:opacity-35 disabled:pointer-events-none"
+                      className="text-sm px-2.5 py-1.5 rounded-full border border-equine-hairline bg-equine-soft text-equine-inkMuted hover:text-equine-ink disabled:opacity-35 disabled:pointer-events-none"
                     >
                       {next.replace(/_/g, " ")}
                     </button>
                   ))}
-                  <button type="button" onClick={() => archiveRecord(record)} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">
+                  <button type="button" onClick={() => archiveRecord(record)} className="ml-auto text-sm text-equine-clay hover:text-equine-ink">
                     Archive
                   </button>
                 </div>
