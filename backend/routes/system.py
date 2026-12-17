@@ -20,7 +20,6 @@ from core.config import (
     rate_limit_enabled,
     recovery_mail_paired,
     auto_seed_enabled,
-    allow_seed_route,
 )
 from core.monitoring import sentry_configured
 from core import db_watchdog, runtime_state
@@ -34,9 +33,7 @@ def dependencies_snapshot(env=None) -> dict:
     """Booleans-only posture of cross-cutting subsystems for /api/health.
 
     Pure + env-injectable for testing. Never exposes secret values, URLs, or
-    keys — only derived booleans. ``seed_route_enabled`` reports **effective**
-    route availability (production is always off, regardless of the flag),
-    mirroring the actual seed-route access policy without changing it.
+    keys — only derived booleans.
     """
     e = os.environ if env is None else env
     return {
@@ -44,7 +41,6 @@ def dependencies_snapshot(env=None) -> dict:
         "email_verification_enforced": enforce_email_verification(e),
         "rate_limiting_enabled": rate_limit_enabled(e),
         "auto_seed_enabled": auto_seed_enabled(e),
-        "seed_route_enabled": (not is_production(e)) and allow_seed_route(e),
         "sentry_configured": sentry_configured(e),
     }
 

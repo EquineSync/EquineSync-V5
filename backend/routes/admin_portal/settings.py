@@ -71,7 +71,6 @@ def register(router, ctx) -> None:
                 "enforce_email_verification": _cfg.enforce_email_verification(),
                 "login_lockout_enabled": _cfg.login_lockout_enabled(),
                 "rate_limit_enabled": _cfg.rate_limit_enabled(),
-                "allow_seed_route": _cfg.allow_seed_route(),
                 "auto_seed_enabled": _cfg.auto_seed_enabled(),
             },
             "scheduler": {
