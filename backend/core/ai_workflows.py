@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from typing import Literal
 from pymongo.errors import DuplicateKeyError
-from core.tenancy import resolve_barn_id, make_require_active_facility
+from core.tenancy import resolve_barn_id, make_require_active_facility, require_active_facility_to_write
 from core.active_barn import apply_active_barn
 from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES, can
 from core.ai_minor_names import INTAKE_REDACTED
@@ -187,9 +187,13 @@ async def current_actor(db, user, *, lane=None, session=None, background=False):
     fresh["barn_id"] = resolve_barn_id(fresh)
     await apply_active_barn(db, fresh, resolve_barn_id(user))
     policy()._require_ai_draft_role(fresh)
-    await make_require_active_facility(db, lambda: None)(fresh)
     if lane:
+        # An official save: the recheck is a write's, so a workspace read-only after its free period is refused
+        # here as the gate refuses a write it can see (free period slice 1b's follow-up). Otherwise the gate as before.
+        await require_active_facility_to_write(db, fresh)
         policy()._require_ai_official_save_role(fresh, lane)
+    else:
+        await make_require_active_facility(db, lambda: None)(fresh)
     return fresh
 
 

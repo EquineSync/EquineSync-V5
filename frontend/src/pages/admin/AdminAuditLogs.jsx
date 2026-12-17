@@ -15,6 +15,7 @@ import React, { useEffect, useState } from "react";
 import { api, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
+import AdminTableScroll from "./AdminTableScroll";
 import AdminAuditLogDrawer from "./AdminAuditLogDrawer";
 
 // The outcomes admin actions are stored with, each shown in the words its rows show.
@@ -134,13 +135,14 @@ export default function AdminAuditLogs() {
           </div>
         )}
         {items && items.length > 0 && (
+          <AdminTableScroll label="Audit log table">
           <table className="w-full text-[13px]" data-testid="admin-audit-logs-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
                 <th className="px-4 py-3 font-medium">When</th>
                 <th className="px-4 py-3 font-medium">Action</th>
                 <th className="px-4 py-3 font-medium">Actor</th>
-                <th className="px-4 py-3 font-medium hidden md:table-cell">Outcome</th>
+                <th className="px-4 py-3 font-medium hidden xl:table-cell">Outcome</th>
                 <th className="px-4 py-3 font-medium hidden lg:table-cell">Resource</th>
               </tr>
             </thead>
@@ -153,9 +155,17 @@ export default function AdminAuditLogs() {
                   className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost cursor-pointer"
                 >
                   <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(row.ts)}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite font-medium">{row.action}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite font-medium">
+                    {row.action}
+                    {/* Below xl the outcome column does not fit beside the menu, so the outcome is here instead. */}
+                    {row.outcome && (
+                      <div className="mt-1 whitespace-nowrap xl:hidden">
+                        <span className="sr-only">Outcome: </span><UserStatusBadge value={row.outcome} />
+                      </div>
+                    )}
+                  </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{row.actor_email || "—"}</td>
-                  <td className="px-4 py-3 hidden md:table-cell">
+                  <td className="px-4 py-3 whitespace-nowrap hidden xl:table-cell">
                     {row.outcome ? <UserStatusBadge value={row.outcome} /> : <span className="text-equinesync-graphite/35">—</span>}
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/65 hidden lg:table-cell">
@@ -165,6 +175,7 @@ export default function AdminAuditLogs() {
               ))}
             </tbody>
           </table>
+          </AdminTableScroll>
         )}
         {items && items.length > 0 && (
           <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"

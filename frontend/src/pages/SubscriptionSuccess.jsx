@@ -64,7 +64,7 @@ export default function SubscriptionSuccess() {
       clearInterval(id);
     };
   }, [fetchOnce]);
-  useRefreshWhenPaid(sub?.status);
+  useRefreshWhenPaid(sub?.status, sub);
 
   // The plan catalog, read once, for the plan's name: the subscription carries only the plan's code
   // ("starter_barn"), which is not something to show a customer (rehearsal finding R-1, 16 Nov 2026). The same list
