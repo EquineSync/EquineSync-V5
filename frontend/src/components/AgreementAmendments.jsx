@@ -316,7 +316,7 @@ export default function AgreementAmendments({ request, enabled, onChanged, refre
                   )}
                   {v.status === "proposed" && record.pending?.number === v.number && record.pending.signer_can_open === false && (
                     <p className="text-sm text-equine-ink">
-                      {guardians ? "None of the child's guardians can open My Documents in this barn now, so none can approve this change."
+                      {guardians ? "None of the child's guardians passes the guardian check now, so none can approve this change."
                         : "The signer can no longer open My Documents in this barn, so they can't approve this change."}
                       {" "}Withdraw it.
                     </p>

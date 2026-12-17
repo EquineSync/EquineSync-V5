@@ -505,7 +505,8 @@ test("a minor's agreement says a guardian decides, never the signer", async () =
   cleanup();
   routeGets({ data: { ...versions, pending: { ...waiting, signer_told: true, signer_can_open: false } } });
   await open();
-  expect(screen.getByText("None of the child's guardians can open My Documents in this barn now, so none can approve this "
+  // The owner's Q2 (7804555541): every verified guardian decides as a parent, so only the guardian check leaves none.
+  expect(screen.getByText("None of the child's guardians passes the guardian check now, so none can approve this "
     + "change. Withdraw it.")).toBeInTheDocument();
   expect(screen.queryByText(/signer/)).not.toBeInTheDocument();
 });
