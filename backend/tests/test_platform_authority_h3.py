@@ -182,7 +182,7 @@ def test_h3_enforces_exactly_its_27_rows():
     assert len(groups) == 4
     assert set().union(*groups.values()) == set(H3)
     # ... and with them the switch decides every one of the change table's 69 rows.
-    assert len(every) == 69 and every == set(pa.ENFORCED)
+    assert len(every) == 68 and every == set(pa.ENFORCED)
 
 
 def test_an_eligible_role_runs_nothing_until_a_delegation_exists(monkeypatch):

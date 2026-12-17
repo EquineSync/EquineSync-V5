@@ -64,7 +64,6 @@ def _fetcher(url: str):
                     "email_verification_enforced": True,
                     "rate_limiting_enabled": True,
                     "auto_seed_enabled": False,
-                    "seed_route_enabled": False,
                 },
             },
             "error": "",
@@ -104,8 +103,7 @@ def test_full_public_and_operator_evidence_can_pass():
     }
     assert report["backend_health"]["environment"] == "production"
     assert report["backend_health"]["database"] == "connected"
-    assert report["source_seed_safety"]["production_auto_seed_fail_closed"] is True
-    assert report["source_seed_safety"]["production_seed_route_fail_closed"] is True
+    assert report["source_seed_safety"] == {"production_auto_seed_fail_closed": True}
 
 
 def test_missing_operator_evidence_is_warning_not_auto_passed():
@@ -152,7 +150,7 @@ def test_health_unreachable_is_blocker():
     assert rows["seed_safety"] == "blocked"
 
 
-def test_degraded_database_and_unsafe_seed_flags_are_blockers():
+def test_degraded_database_and_an_unsafe_seed_flag_are_blockers():
     def fetcher(url: str):
         result = dict(_fetcher(url))
         if url == HEALTH_URL:
@@ -161,7 +159,6 @@ def test_degraded_database_and_unsafe_seed_flags_are_blockers():
             body["database"] = "unreachable"
             body["dependencies"] = dict(body["dependencies"])
             body["dependencies"]["auto_seed_enabled"] = True
-            body["dependencies"]["seed_route_enabled"] = True
             result["json"] = body
         return result
 
@@ -172,17 +169,15 @@ def test_degraded_database_and_unsafe_seed_flags_are_blockers():
     assert "health_status_not_ok" in kinds
     assert "database_not_connected" in kinds
     assert "auto_seed_enabled" in kinds
-    assert "seed_route_enabled" in kinds
 
 
-def test_missing_runtime_seed_flags_are_blockers():
+def test_a_missing_runtime_seed_flag_is_a_blocker():
     def fetcher(url: str):
         result = dict(_fetcher(url))
         if url == HEALTH_URL:
             body = dict(result["json"])
             body["dependencies"] = dict(body["dependencies"])
             body["dependencies"].pop("auto_seed_enabled")
-            body["dependencies"].pop("seed_route_enabled")
             result["json"] = body
         return result
 
@@ -193,7 +188,6 @@ def test_missing_runtime_seed_flags_are_blockers():
     assert report["overall_status"] == "blocked"
     assert rows["seed_safety"] == "blocked"
     assert "auto_seed_flag_unverified" in kinds
-    assert "seed_route_flag_unverified" in kinds
 
 
 def test_readiness_non_json_is_blocker():

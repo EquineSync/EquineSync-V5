@@ -5,8 +5,7 @@ Live API + Mongo. Each audited action is driven through the real endpoint and
 the resulting `audit_log` row is asserted. Every poll is bounded by this run's
 start timestamp so an assertion can only pass on a row created by THIS run
 (never a stale row). Teardown deletes audit rows by the exact ids captured
-during the run (covers the anonymous `admin.seed.attempt` row and the shared
-`groom` `permission.denied` row precisely), plus a unique-throwaway-email
+during the run (covers the shared `groom` `permission.denied` row precisely), plus a unique-throwaway-email
 backstop for the high-volume lockout failure rows.
 
 Guardrails proven here:
@@ -204,19 +203,9 @@ def test_password_reset_request_complete_and_email_verify_audited(client, isolat
 # --------------------------------------------------------------------------
 # Admin / destructive + permission.denied
 # --------------------------------------------------------------------------
-def test_seed_attempt_denied_is_audited():
-    r = requests.post(f"{API}/seed", timeout=30)
-    assert r.status_code in (403, 404)
-    row = _capture({"action": "admin.seed.attempt", "resource_id": "seed", "outcome": "denied"})
-    assert row and row["status_code"] in (403, 404)
-    assert "confirm_ok" in row["metadata"]  # flag present, no token/secret stored
-
-
-def test_permission_denied_on_tenant_reset_gate_is_audited():
+def test_permission_denied_on_the_admin_gate_is_audited():
     groom = _login(GROOM["email"], GROOM["password"])
-    r = requests.post(f"{API}/admin/tenant-reset",
-                      json={"scope": "onboarding", "confirm": "RESET"},
-                      headers=_headers(groom["token"]), timeout=30)
+    r = requests.get(f"{API}/admin/barns", headers=_headers(groom["token"]), timeout=30)
     assert r.status_code == 403 and r.json()["detail"] == "Admin only"
     row = _capture({"action": "permission.denied", "actor_email": GROOM["email"],
                     "resource_id": "admin:access"})

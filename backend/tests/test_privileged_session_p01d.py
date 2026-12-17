@@ -747,10 +747,7 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
     assert 'step_up_needed' in body and '_refuse("step_up_required"' in body
     # Every inventory route (canonical and apply-only) has exactly one handler,
     # and that handler calls enforce_step_up in code (not in a comment) before
-    # its first await, i.e. before any read or write it could perform. The seed
-    # route is the named exception: it resolves its optional credentials and
-    # audits the attempt first, and run_seed is its only effect.
-    first_effect_exempt = {"/api/seed": "resolves credentials and audits the attempt before the gate; run_seed is the only effect"}
+    # its first await, i.e. before any read or write it could perform.
     missing, late, ambiguous = [], [], []
     for method, path in sorted(ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS):
         if path in ps.STEP_UP_ALIASES:
@@ -767,7 +764,7 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
         at = gate.start()
         awaited = re.search(r"\bawait\b", body)
         first_await = awaited.start() if awaited else -1
-        if path not in first_effect_exempt and 0 <= first_await < at:
+        if 0 <= first_await < at:
             late.append(f"{method} {path} ({hits[0][0]}): an await precedes the step-up")
     assert not ambiguous, ambiguous
     assert not missing, missing
@@ -800,8 +797,13 @@ def test_pd18_every_platform_gate_enforces_the_session_and_every_sensitive_actio
         audit_policy._P01E_FAIL_CLOSED_ACTIONS | set(audit_policy._D08A_ACTION_SUBTYPE))
     import csv
     approved = ROOT / "docs" / "admin_portal" / "decisions" / "founder_decisions_2026-10-18" / "audit_route_classifications_approved.csv"
+    # Retired since the table was approved: no handler, so neither inventory lists it.
+    retired = {("POST", "/api/seed")}
+    assert not retired & (ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS | audit_policy.ALL_CLASSIFIED)
     with approved.open(encoding="utf-8-sig", newline="") as fh:
         for row in csv.DictReader(fh):
+            if (row["method"], row["path"]) in retired:
+                continue
             if row["approved_audit_class"] == "FAIL_CLOSED_ACTION" and "D03" in row["permission_gate_notes_for_matrix_reconciliation"]:
                 assert (row["method"], row["path"]) in ps.STEP_UP_ACTIONS | ps.STEP_UP_ON_APPLY_ACTIONS, f"D-08a {row['method']} {row['path']}"
     # The verdict-only platform branches are named, and their handlers enforce the verdict.
@@ -827,7 +829,6 @@ _INVENTORY_REQUESTS = {
     "/api/admin/weekly-recap/run-now": (None, {}),
     "/api/admin/billing/kyc/reminders/run": (None, {}),
     "/api/admin/provider-invoices/run": (None, {}),
-    "/api/admin/tenant-reset": (None, {"confirm": "RESET"}),
     "/api/admin/retention/legal-holds": (None, {"reference": "p01d-hold", "reason": "p01d reason", "scope": {"user_id": "u-p01d"}}),
     "/api/admin/retention/legal-holds/{hold_id}/lift": ("hold_p01d", {"note": "p01d"}),
     "/api/admin/portal/users/{user_id}/suspend": ("TARGET", {}),
@@ -861,7 +862,6 @@ _INVENTORY_REQUESTS = {
     "/api/admin/billing/barn-credit/applications/{entry_id}/give-back": ("bce_p01d", {"reason": "p01d give back", "evidence_reference": "p01d-ref"}),
     "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync": ("tpp_p01d", {}),
     "/api/admin/billing/payouts/backfill": (None, {"account_id": "acct_p01d_123456"}),
-    "/api/seed": (None, {"confirm": "SEED"}),
     # R-465-M01: the platform's messaging entry points outside /api/admin.
     "/api/notifications/sms/proof-send": (None, {"phone_number": "+18165550100"}),
     "/api/notifications/drain": (None, {}),
@@ -892,7 +892,6 @@ def _counts(db) -> dict:
 
 def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effects(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
-    monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
     monkeypatch.setenv("PROVIDER_FEATURES", "credentials")  # the credential routes are 404 while it is off
     monkeypatch.setenv("FINANCE_FEATURES", "free_period")  # so are the free-period routes: they check it first
     import notifications as notifications_module
@@ -902,7 +901,7 @@ def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effe
     monkeypatch.setattr(notifications_module, "drain_once", _no_drain)
     email, secret, codes, sess = _platform_account(client, db, role="super_admin")
     me = db.users.find_one({"email": email})
-    db.users.update_one({"id": me["id"]}, {"$set": {"role": "admin"}})  # the seed route also wants the admin role
+    db.users.update_one({"id": me["id"]}, {"$set": {"role": "admin"}})  # the legacy routes also want the barn role admin
     target = _suspend_target(client, db)
     h = _bearer(sess["token"])
     bare = _bearer(create_token(me["id"], "admin", me.get("barn_id"), session_version=0))
@@ -953,7 +952,7 @@ def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effe
     assert r.status_code == 200, r.text
     assert db.users.find_one({"id": target})["account_status"] == "active"
     # The whole inventory is what the packet says it is.
-    assert len(ps.STEP_UP_ACTIONS) == 57 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
+    assert len(ps.STEP_UP_ACTIONS) == 55 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
 
 
 # ---------------------------------------------------------------------------

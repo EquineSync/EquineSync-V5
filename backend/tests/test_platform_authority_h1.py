@@ -1,4 +1,4 @@
-"""FF-42-R001 H1 (APG-01 P01-H, design note #1673): the 27 read and double-gate
+"""FF-42-R001 H1 (APG-01 P01-H, design note #1673): the 26 read and double-gate
 rows decided by `core/platform_authority.py`, behind
 ``IDENTITY_FEATURES=platform_role_matrix``.
 
@@ -55,7 +55,6 @@ DOUBLE_GATE = (
     "GET /api/admin/billing/overview", "GET /api/admin/billing/subscriptions",
     "GET /api/admin/billing/subscriptions/{subscription_id}", "GET /api/admin/billing/stuck-events",
     "GET /api/admin/billing/stuck-emails", "GET /api/admin/barns", "POST /api/admin/subscriptions/email-pass",
-    "POST /api/seed",
 )
 H1 = SECTION_READS + AUDITOR_READS + DOUBLE_GATE
 
@@ -73,18 +72,16 @@ def rows():
 def _today(row) -> Dict[str, Any]:
     """Who runs the route today, read from the matrix's `current_allowed`."""
     cur = row["current_allowed"]
-    barn_admin = "barn role=admin" in cur or cur.startswith("barn role (")
-    if cur.startswith("barn role ("):  # the seed: the barn role alone decides
-        return {"barn_admin": True, "roles": None}
+    barn_admin = "barn role=admin" in cur
     roles = set(PLATFORM) if "platform any" in cur else {CODES[c] for c in re.findall(r"\b(SA|PA|SUP|BA|AUD)\b", cur)}
     return {"barn_admin": barn_admin, "roles": frozenset(roles)}
 
 
 # ---------------------------------------------------------------- the switch
 
-def test_h1_enforces_exactly_its_27_rows():
+def test_h1_enforces_exactly_its_26_rows():
     pa = _pa()
-    assert len(H1) == 27 and len(set(H1)) == 27
+    assert len(H1) == 26 and len(set(H1)) == 26
     assert set(pa.H1) == set(H1) and set(H1) <= set(pa.ENFORCED)  # H3's test holds ENFORCED to H1, H2 and H3 together
     assert set(H1) <= set(pa.AUTHORITY)
     # ... and they are the companion document's first three change groups, route for route.
@@ -132,8 +129,6 @@ def _gate(key: str):
     """(kind, the role set today's gate passes) for a route."""
     if key in AUDITOR_READS:
         return "billing", BILLING_GATE
-    if key == "POST /api/seed":
-        return "seed", None
     if key == "POST /api/admin/subscriptions/email-pass":
         return "platform", EMAIL_PASS_GATE
     if key in DOUBLE_GATE:
@@ -143,11 +138,8 @@ def _gate(key: str):
 
 def test_today_s_gates_are_the_roles_the_matrix_records(rows):
     for key in H1:
-        kind, today = _gate(key)
+        _, today = _gate(key)
         recorded = _today(rows[key])
-        if kind == "seed":
-            assert recorded["roles"] is None and recorded["barn_admin"], key
-            continue
         assert (frozenset(today) or frozenset(PLATFORM)) == recorded["roles"], key
         assert recorded["barn_admin"] == (key in DOUBLE_GATE), key
 
@@ -155,10 +147,8 @@ def test_today_s_gates_are_the_roles_the_matrix_records(rows):
 def _refusal(key: str, on: bool, user: Optional[Dict[str, Any]]):
     """The status and detail the route's gate answers a refused caller with, as its own code words them."""
     kind, today = _gate(key)
-    if user is None and kind != "seed":
+    if user is None:
         return 401, "Not authenticated"
-    if kind == "seed":
-        return 403, "Super admin access required" if on else "Admin access required"
     if not on and key in DOUBLE_GATE and user["role"] != "admin":
         return 403, "Admin only"  # the barn-role gate, before the route's own
     roles = tuple(sorted(_pa().AUTHORITY[key].execute)) if on else today
@@ -174,7 +164,6 @@ class _Who:
 
 
 def _client(monkeypatch, who: _Who, seen: Dict[str, list]) -> TestClient:
-    from routes import admin as admin_routes
     from routes import admin_billing, admin_billing_actions, retention, subscription_emails
     from routes.admin_portal import build_router as portal_router
 
@@ -184,12 +173,6 @@ def _client(monkeypatch, who: _Who, seen: Dict[str, list]) -> TestClient:
         if who.user is None:
             raise HTTPException(401, "Not authenticated")
         return dict(who.user)
-
-    async def track(*a, **k):
-        return None
-
-    async def run_seed(*a, **k):
-        return {"seeded": True}
 
     async def no_pass(*a, **k):
         return {"sent": 0}
@@ -219,7 +202,6 @@ def _client(monkeypatch, who: _Who, seen: Dict[str, list]) -> TestClient:
     monkeypatch.setattr("core.audit.record_denial_awaited", record_denial_awaited)
     monkeypatch.setattr(_RichCursor, "skip", skip, raising=False)
     monkeypatch.setattr(subscription_emails, "run_subscription_email_pass", no_pass)
-    monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
     monkeypatch.setenv("FINANCE_FEATURES", "free_period")  # a free period's reads exist only while it is on
     db = _RichDB()
     app = FastAPI()
@@ -227,9 +209,7 @@ def _client(monkeypatch, who: _Who, seen: Dict[str, list]) -> TestClient:
                    retention.build_router(db=db, get_current_user=get_current_user),
                    admin_billing.build_router(db=db, get_current_user=get_current_user),
                    admin_billing_actions.build_router(db=db, get_current_user=get_current_user),
-                   subscription_emails.build_router(db=db, get_current_user=get_current_user),
-                   admin_routes.build_router(db=db, get_current_user=get_current_user, track=track,
-                                             run_seed=run_seed)):
+                   subscription_emails.build_router(db=db, get_current_user=get_current_user)):
         app.include_router(router, prefix="/api")
     client = TestClient(app, raise_server_exceptions=False)
     client.db = db
@@ -246,12 +226,10 @@ def _user(platform_role: Optional[str], *, barn_admin: bool) -> Dict[str, Any]:
     return u
 
 
-def _call(client: TestClient, key: str, *, body: Any = "default", auth: bool = True):
+def _call(client: TestClient, key: str):
     method, path = key.split(" ", 1)
     path = re.sub(r"\{(\w+)\}", lambda m: f"{m.group(1)}-1", path)
-    if body == "default":
-        body = {"confirm": "SEED"} if path == "/api/seed" else None
-    return client.request(method, path, json=body, headers={"Authorization": "Bearer test"} if auth else {})
+    return client.request(method, path, headers={"Authorization": "Bearer test"})
 
 
 def _detail(response):
@@ -262,7 +240,7 @@ def _detail(response):
 
 
 GATE_WORDS = ("Platform role required: ", "Platform admin access required", "Platform billing authority required",
-              "Admin only", "Admin access required", "Super admin access required", "Not authenticated")
+              "Admin only", "Not authenticated")
 
 
 def _ran(key: str, response, founder) -> bool:
@@ -285,14 +263,10 @@ def _cases(rows, key, on: bool):
         out.append((_user(None, barn_admin=True), False))  # a barn admin is not a platform role
     else:
         today = _today(rows[key])
-        if today["roles"] is None:  # the seed: barn admin, platform role or not
-            out = [(_user(r, barn_admin=False), False) for r in PLATFORM]
-            out.append((_user(None, barn_admin=True), True))
-        else:
-            out = [(_user(r, barn_admin=today["barn_admin"]), r in today["roles"]) for r in PLATFORM]
-            out.append((_user(None, barn_admin=True), False))
-            if today["barn_admin"]:  # the double gate holds: a platform role without the barn role is refused
-                out.append((_user("super_admin", barn_admin=False), False))
+        out = [(_user(r, barn_admin=today["barn_admin"]), r in today["roles"]) for r in PLATFORM]
+        out.append((_user(None, barn_admin=True), False))
+        if today["barn_admin"]:  # the double gate holds: a platform role without the barn role is refused
+            out.append((_user("super_admin", barn_admin=False), False))
     out.append((None, False))
     return out
 
@@ -331,36 +305,6 @@ def test_each_h1_route_runs_for_exactly_its_roles(rows, monkeypatch, key, on):
         elif r.status_code == 403 and len(seen["denials"]) == before:
             wrong.append((label, "refused without an audited denial", got))
     assert not wrong, wrong
-
-
-def test_with_the_switch_on_the_seed_still_refuses_in_production_without_its_flag_or_confirm(monkeypatch):
-    from routes import admin as admin_routes
-
-    monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
-    who, seen = _Who(), {"records": [], "denials": []}
-    client = _client(monkeypatch, who, seen)
-    who.user = _user("super_admin", barn_admin=False)
-    assert _call(client, "POST /api/seed").status_code == 200  # the founder, with everything in order
-
-    assert _call(client, "POST /api/seed", body={}).status_code == 400  # no confirmation token
-    assert _call(client, "POST /api/seed", auth=False).status_code == 401  # not signed in
-    monkeypatch.setenv("ALLOW_SEED_ROUTE", "false")
-    assert _call(client, "POST /api/seed").status_code == 404  # the route's flag is off
-    monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
-    monkeypatch.setattr(admin_routes, "is_production", lambda: True)
-    assert _call(client, "POST /api/seed").status_code == 404  # production, whoever asks
-
-
-def test_with_the_switch_on_the_seed_s_audit_row_names_the_platform_role_that_decided(monkeypatch):
-    monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
-    who, seen = _Who(), {"records": [], "denials": []}
-    client = _client(monkeypatch, who, seen)
-    for platform_role in ("super_admin", "platform_admin"):
-        who.user = _user(platform_role, barn_admin=False)
-        _call(client, "POST /api/seed")
-    attempts = [r for r in seen["records"] if r.get("action") == "admin.seed.attempt"]
-    assert [(a["outcome"], a["metadata"].get("platform_role")) for a in attempts] == [
-        ("success", "super_admin"), ("denied", "platform_admin")]
 
 
 @pytest.mark.parametrize("on, platform_role, writes", [

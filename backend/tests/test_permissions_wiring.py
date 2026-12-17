@@ -45,19 +45,15 @@ def _detail(resp):
         return None
 
 
-# ---------------- admin:access — /admin/tenant-reset ----------------
-def test_tenant_reset_admin_only_message():
-    # Denied roles: send a valid body — require() runs first, so 403 fires
-    # before the confirm-token check (no reset is performed).
+# ---------------- admin:access — /admin/barns ----------------
+def test_admin_access_only_message():
     for creds in (GROOM, OWNER):
-        r = requests.post(f"{API}/admin/tenant-reset", headers=_headers(creds),
-                          json={"scope": "onboarding", "confirm": "RESET"}, timeout=30)
+        r = requests.get(f"{API}/admin/barns", headers=_headers(creds), timeout=30)
         assert r.status_code == 403, r.text
         assert _detail(r) == "Admin only"
-    # admin passes the role gate; a wrong confirm token → 400 (no destructive reset)
-    r = requests.post(f"{API}/admin/tenant-reset", headers=_headers(ADMIN),
-                      json={"scope": "onboarding", "confirm": "WRONG"}, timeout=30)
-    assert r.status_code == 400, r.text  # "Confirmation token required"
+    # a barn admin passes this gate; the route's own platform-role gate answers next, in its own words
+    r = requests.get(f"{API}/admin/barns", headers=_headers(ADMIN), timeout=30)
+    assert _detail(r) != "Admin only", r.text
 
 
 # ---------------- service_request:approve / decline ----------------

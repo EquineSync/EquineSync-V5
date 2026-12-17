@@ -51,7 +51,7 @@ REQUIRED_INPUTS: tuple[ClosureInput, ...] = (
             "Overall status | pass",
             "warning | 0",
             "operator_evidence | pass",
-            "production_seed_route_fail_closed | True",
+            "production_auto_seed_fail_closed | True",
         ),
         ready_summary="Production frontend, API, database, runtime, seed safety, and operator evidence remain represented as passing.",
         blocked_summary="Production environment proof is missing, stale, or no longer clean.",
