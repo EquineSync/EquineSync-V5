@@ -645,9 +645,73 @@ def test_a_second_run_that_read_the_profile_first_never_reopens_a_completed_case
         await db.users.insert_one({"id": "kid-2", "role": "rider", "barn_id": "barn-1", "full_name": "Sam Rider",
                                    "birthdate": _born(30), "minor_status": TEEN, "student_profile_id": "stu-1"})
         monkeypatch.setattr(rider_ages, "waiting_state", the_other_run_finishes)
-        assert (await _call(db, PA, "rider-1", {"birthdate": _born(30), **ADULT})).status_code == 200
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), **ADULT})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["adulthood_step"] == "done", resp.text
         case = await adulthood.case_for(db, "stu-1")
         assert case["status"] == adulthood.COMPLETED
         assert case[adulthood.MADE_ADULT_FIELD]["account_ids"] == ["kid-2"]
         assert len(await _notes(db, "kid-2", "adulthood_completed")) == 1
+        [told] = await _notes(db, "par-1", rider_ages.SUPPORT_AUDIT_ACTION)   # the other run ended this link
+        assert "hasn't changed yet" not in told["summary"] and "as it does at 18" in told["summary"], told["summary"]
+    run_db(check)
+
+
+@pytest.mark.parametrize("days", [20, -1])
+def test_a_case_put_back_with_no_date_follows_the_date_recorded_later(on, days, audit_rows):
+    """Brought to today for a correction while the profile had no date, then given back with none to return to. The
+    correction ended; later the profile's date is recorded. The case follows that date: notices before it, the
+    guardian's access ending on it."""
+    async def check(db):
+        await _seed(db)
+        born = _turns_18(days)
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {"birthdate": born, "minor_status": TEEN}})
+        await db.riders.update_one({"id": "rider-1"}, {"$set": {"birthdate": born}})
+        await db[adulthood.COLLECTION].insert_one({
+            "id": "adt_1", "student_profile_id": "stu-1", "barn_id": "barn-1", "status": adulthood.SCHEDULED,
+            "adult_on": adulthood.today_utc().isoformat(), "majority_age": 18, "notices": {}, "continuations": {},
+            "history": [], adulthood.FOR_MARK_FIELD: {"since": "x", "adult_on": None}})
+        for _hour in range(2):
+            await adulthood.sweep(db)
+        case = await adulthood.case_for(db, "stu-1")
+        if days > 0:
+            day = (adulthood.today_utc() + timedelta(days=days)).isoformat()
+            assert (case["status"], case["adult_on"]) == (adulthood.SCHEDULED, day), case
+            assert adulthood.FOR_MARK_FIELD not in case and await _link_status(db) == "active"
+            assert len(await _notes(db, "par-1", "adulthood_notice_30")) == 1
+        else:
+            assert case["status"] == adulthood.COMPLETED, case
+            assert await _link_status(db) == "revoked"
+    run_db(check)
+
+
+def test_a_withheld_guardian_gets_no_copy_of_the_riders_birthday_notice_through_routing(on, monkeypatch, audit_rows):
+    """With minor notice routing on, the rider's notice is copied to their standing guardians. Routing reads the
+    withholding for one profile; the report here names another profile of the same login."""
+    from core import minor_sender_policy
+
+    async def check(db):
+        await _due_notice(db, False)
+        await _reported(db, "stu-2")
+        monkeypatch.setattr(minor_sender_policy, "in_effect", lambda: True)
+        assert (await adulthood.sweep(db))["failed"] == 0
+        assert await db.notifications.count_documents({"user_id": "par-1"}) == 0
+        assert await db.notifications.count_documents({"user_id": "par-2"}) >= 1
+    run_db(check)
+
+
+def test_a_guardian_withheld_through_the_profile_the_login_itself_names_gets_no_birthday_notice(on, audit_rows):
+    """The login is this profile's linked user and carries another profile id of its own; the report names that one."""
+    async def check(db):
+        await _due_notice(db, False)
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {"linked_user_id": "kid-1"}})
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"student_profile_id": "stu-3"}})
+        await db.student_profiles.insert_one({"id": "stu-3", "barn_id": "barn-2", "display_name": "Sam Rider",
+                                              "status": "lesson_ready"})
+        await db.safeguarding_reports.insert_one({"id": "rep-3", "student_profile_id": "stu-3", "barn_id": "barn-2",
+                                                  "about_user_id": "par-1", "guardian_notice_exception": True,
+                                                  "status": "open"})
+        assert (await adulthood.sweep(db))["failed"] == 0
+        assert not await _notes(db, "par-1", "adulthood_notice_30")
+        assert len(await _notes(db, "par-2", "adulthood_notice_30")) == 1
     run_db(check)

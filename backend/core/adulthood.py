@@ -209,8 +209,9 @@ async def _withheld_for(db, profile: Dict[str, Any]) -> set:
     from core import birthdate_corrections
     from core.rider_access import is_live_record
     ids = {profile["id"]}
-    for uid in await rider_user_ids(db, profile):
-        ids.update(await birthdate_corrections.linked_profile_ids(db, {"id": uid}))
+    logins = await rider_user_ids(db, profile)
+    for login in await db.users.find({"id": {"$in": logins}}, {"_id": 0, "id": 1, "student_profile_id": 1}).to_list(10):
+        ids.update(await birthdate_corrections.linked_profile_ids(db, login))   # its own student_profile_id too
     for row in await db.riders.find({"student_profile_id": profile["id"], "barn_id": profile.get("barn_id")},
                                     {"_id": 0}).to_list(50):
         if is_live_record(row):
@@ -311,12 +312,16 @@ async def _send_due_notice(db, case: Dict[str, Any], *, today: date, waiting: bo
             continue
         await _notify(db, link.get("guardian_user_id"), case_id=case["id"], event_type=event,
                       title=title, summary=summary)
-    for uid in await rider_user_ids(db, profile):   # the same words whoever was told, so they give nothing away
-        await _notify(db, uid, case_id=case["id"], event_type=event,
-                      title=f"Your account becomes an adult account in {days}",
-                      summary=(f"{on_or_by} {case['adult_on']} your account becomes an adult account. Guardian access "
-                               f"ends {then}, except billing or horse care a guardian chooses to continue. You can end "
-                               "that at any time."))
+    from core import in_app_notices
+    # The same words whoever was told, so they give nothing away; and no routed copy to a withheld guardian (routing
+    # reads the withholding for one profile only).
+    with in_app_notices.excluding_guardians(withheld):
+        for uid in await rider_user_ids(db, profile):
+            await _notify(db, uid, case_id=case["id"], event_type=event,
+                          title=f"Your account becomes an adult account in {days}",
+                          summary=(f"{on_or_by} {case['adult_on']} your account becomes an adult account. Guardian "
+                                   f"access ends {then}, except billing or horse care a guardian chooses to continue. "
+                                   "You can end that at any time."))
     return stage
 
 
@@ -534,10 +539,12 @@ async def complete(db, case_id: str, *, today: Optional[date] = None) -> Optiona
         elif state == rider_ages.WAITS or not await drop_waiting_mark(db, profile):
             await _unclaim(db, case)
             return None
-    if mark is None and case.get(FOR_MARK_FIELD) and \
-            normalize_minor_status(profile.get("minor_status")) != MINOR_STATUS_ADULT:
+    held = case.get(FOR_MARK_FIELD) or {}
+    own = own_day(profile)
+    if mark is None and held and normalize_minor_status(profile.get("minor_status")) != MINOR_STATUS_ADULT and \
+            (own is None or (own > today and own.isoformat() == held.get("adult_on"))):
         # Due only for a correction that no longer stands (it ended after the step read it): back to its own date, with
-        # its notices and the guardians' answers.
+        # its notices and the guardians' answers. A date recorded since that gives another day is followed below.
         await _unclaim(db, case)
         return None
     born = _birthdate(profile.get("birthdate"))

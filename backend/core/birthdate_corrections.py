@@ -275,10 +275,16 @@ async def come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Optio
     if (case or {}).get("status") == adulthood.COMPLETED and mark is not None:
         now_ = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": profile_id}, {"_id": 0}) or {}
         if now_.get(rider_ages.WAITS_FIELD) is None and minor_status_for_student(now_, as_of=today) == MINOR_STATUS_ADULT:
-            # Another run finished this step after this one read the profile: never open the case again.
+            # Another run finished this step after this one read the profile: never open the case again. The links
+            # it ended at 18 since the mark count as released here, so their guardians aren't told "hasn't changed".
+            from core.minor_safety import GUARDIAN_LINK_COLLECTION
+            ended = await db[GUARDIAN_LINK_COLLECTION].find(
+                {"student_profile_id": profile_id, "revoked_reason": "minor_reached_18",
+                 "revoked_at": {"$gte": str(mark["since"])}}, {"_id": 0, "guardian_user_id": 1}).to_list(50)
+            gone = {str(link["guardian_user_id"]) for link in ended if link.get("guardian_user_id")}
             return {"student_profile_id": profile_id, "adulthood_case_id": case["id"],
                     "outcome": case.get("outcome") or adulthood.COMPLETED,
-                    RELEASED_KEY: sorted(standing - await _active_guardian_ids(db, profile_id))}
+                    RELEASED_KEY: sorted((standing | gone) - await _active_guardian_ids(db, profile_id))}
     done_already = (case or {}).get("status") == adulthood.COMPLETED and mark is not None \
         and minor_status_for_student(profile, as_of=today) == MINOR_STATUS_ADULT
     if adulthood.enabled() and not done_already:
