@@ -22,4 +22,4 @@ export const isTermsHoldRefusal = (error) =>
   error?.response?.status === 403 && error?.response?.data?.detail === TERMS_HOLD_REFUSAL;
 
 // lib/api.js says a request was refused by the hold; a session that started before the hold re-reads the account.
-export const TERMS_HOLD_EVENT = "equinesync:terms-hold";
+export const TERMS_HOLD_EVENT = "equine:terms-hold";
