@@ -16,7 +16,9 @@ const OUTCOME = {
 const REPLACED = "The change you were deciding on was replaced. The newest proposed change is shown below.";
 const PAST_DATE = "This change can no longer be approved: its date has passed.";
 
-export default function AmendmentDecision({ doc, onDecided }) {
+// onOutcome: told whether an outcome (approved, declined or gone) is shown now, so the card around it says nothing
+// beside it (CodeRabbit on #2077).
+export default function AmendmentDecision({ doc, onDecided, onOutcome }) {
   const [open, setOpen] = useState(false);
   const [change, setChange] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -69,15 +71,22 @@ export default function AmendmentDecision({ doc, onDecided }) {
     const { open: isOpen, number, outcomeNumber } = shown.current;
     if (!waitingNumber) return;
     if (outcomeNumber && waitingNumber !== outcomeNumber) {
-      // Focus on the outcome moves to the card's review once it gives way.
-      if (document.activeElement && document.activeElement === outcomeRef.current) setFocusReview(true);
+      // Focus moves to the card's review once the outcome gives way: from the outcome, from this card, or from the
+      // page, where it lands when an outcome answered late replaced the control it was on (CodeRabbit on #2077).
+      // Never from where the person moved it outside the card.
+      const active = document.activeElement;
+      if (!active || active === document.body || root.current?.contains(active)) setFocusReview(true);
       setOutcome(null);
       setOpen(false);
       setChange(null);
     } else if (isOpen && !outcomeNumber && waitingNumber !== number) {
       reload();
     }
-  }, [waitingNumber, reload]);
+    // Run again when an outcome is set: a decision answered after the list already names a newer change gives way to
+    // it (CodeRabbit on #2068).
+  }, [waitingNumber, reload, outcome?.number]);
+
+  useEffect(() => { onOutcome?.(Boolean(outcome)); }, [outcome, onOutcome]);
 
   useEffect(() => {
     // The decision's controls are gone: focus moves to what happened, unless the person moved it elsewhere meanwhile.
@@ -95,8 +104,9 @@ export default function AmendmentDecision({ doc, onDecided }) {
     if (!focusDecline || change?.approvable !== false) return;
     setFocusDecline(false);
     const active = document.activeElement;
-    // Only when focus went with the button (to the page) or stayed in this card: never from where the person moved it.
-    if (!active || active === document.body || root.current?.contains(active)) decline.current?.focus();
+    // Only when focus went with the removed Approve (to the page): never from where the person moved it, in this card
+    // or elsewhere (CodeRabbit on #2068).
+    if (!active || active === document.body) decline.current?.focus();
   }, [focusDecline, change]);
   if (!doc?.amendment_waiting && !outcome) return null;
 
