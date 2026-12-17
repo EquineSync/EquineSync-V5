@@ -328,7 +328,8 @@ def _client(user: Dict[str, Any], barn: Dict[str, Any]):
                  "/api/student-profiles/{student_id}/guardian-links/{link_id}/revoke",
                  "/api/student-profiles/{student_id}/guardian-links/{link_id}/restrict",
                  "/api/student-profiles/{student_id}/guardian-links/{link_id}/restrict/lift",
-                 "/api/staff-portal/time-clock/clock-in", "/api/staff-portal/time-clock/{record_id}/clock-out"):
+                 "/api/staff-portal/time-clock/clock-in", "/api/staff-portal/time-clock/{record_id}/clock-out",
+                 "/api/emergency-authorization/disclaimer/agree"):
         app.add_api_route(path, _ok, methods=["POST"], dependencies=[Depends(gate)])
 
     @app.post("/api/horses/{horse_id}/notes")
@@ -379,7 +380,9 @@ def test_payments_and_safety_actions_stay_open_while_read_only(monkeypatch):
     client = _client({**STAFF, "role": "rider"}, {"id": "barn-1", "status": "active", "dunning_read_only": True})
     for path in ("/api/invoices/i1/checkout", "/api/billing/trainer-invoices/i1/checkout", "/api/safeguarding/reports",
                  "/api/student-profiles/s1/guardian-links/l1/revoke", "/api/student-profiles/s1/guardian-links/l1/restrict",
-                 "/api/staff-portal/time-clock/clock-in", "/api/staff-portal/time-clock/r1/clock-out"):
+                 "/api/staff-portal/time-clock/clock-in", "/api/staff-portal/time-clock/r1/clock-out",
+                 # #1588: without this agreement the page hides the owner's emergency vet instructions
+                 "/api/emergency-authorization/disclaimer/agree"):
         assert client.post(path).status_code == 200, path
     # Lifting a guardian restriction is not a safety action; another method on an allowed path is not allowed.
     assert client.post("/api/student-profiles/s1/guardian-links/l1/restrict/lift").status_code == 403

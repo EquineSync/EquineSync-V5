@@ -75,6 +75,14 @@ def test_the_texts_are_the_approved_wording():
     assert disclaimer.text_sha256(disclaimer.FULL) != disclaimer.text_sha256(disclaimer.SHORT)
 
 
+def test_the_version_names_these_exact_words():
+    """Changed the words? Change VERSION with them (everyone is then asked for the full text again), then these hashes.
+    An agreement counts only to the words it was given to, version or not (the next test)."""
+    assert (disclaimer.VERSION, disclaimer.text_sha256(disclaimer.FULL), disclaimer.text_sha256(disclaimer.SHORT)) == (
+        "2026-12-17", "9fb1ff959cc433257d3dc58f828c769d8a3cc9022f7031bdc259bc2183ec0445",
+        "3548b905cc32ba4a8b453548de2b78c5c2660180b809f518edb9debc750988ff")
+
+
 # ------------------------------------------------------------------ the schedule, without the app
 
 def _due(full_at=None, short_at=None, *, now):
@@ -114,21 +122,37 @@ def test_with_no_full_text_agreed_a_short_notice_alone_never_counts():
     assert _due(None, START, now=START + DAY) == "full"
 
 
-@pytest.mark.parametrize("entry", [
-    None, "2026-12-17", ["2026-12-17"], {},
-    {"version": disclaimer.VERSION},
-    {"version": disclaimer.VERSION, "agreed_at": "yesterday"},
-    {"version": disclaimer.VERSION, "agreed_at": 1765983600},
-    {"version": disclaimer.VERSION, "agreed_at": "2026-12-17T15:00:00"},            # no time zone
-    {"version": disclaimer.VERSION, "agreed_at": (START + 3 * DAY).isoformat()},     # after now (START + 2 days)
-    {"version": "2026-01-01", "agreed_at": START.isoformat()},                       # another version
-], ids=["none", "string", "list", "empty", "no-time", "bad-time", "number", "naive", "future", "older-version"])
-def test_an_agreement_that_cant_be_read_or_is_to_another_version_counts_as_none(entry):
+REMOVE = object()
+
+
+@pytest.mark.parametrize("damage", [
+    None, "2026-12-17", ["2026-12-17"], {"version": REMOVE, "agreed_at": REMOVE, "text_sha256": REMOVE, "ip": REMOVE},
+    {"agreed_at": REMOVE},
+    {"agreed_at": "yesterday"},
+    {"agreed_at": 1765983600},
+    {"agreed_at": "2026-12-17T15:00:00"},                                   # no time zone
+    {"agreed_at": (START + 3 * DAY).isoformat()},                           # after now (START + 2 days)
+    {"version": "2026-01-01"},                                              # another version
+    {"text_sha256": "0" * 64},                                              # other words
+    {"text_sha256": REMOVE},
+], ids=["none", "string", "list", "empty", "no-time", "bad-time", "number", "naive", "future", "older-version",
+        "other-words", "no-hash"])
+def test_an_agreement_that_cant_be_read_or_is_to_other_words_counts_as_none(damage):
+    def damaged(kind, at):
+        if not isinstance(damage, dict):
+            return damage
+        entry = {**_agreement(kind, at), **damage}
+        return {k: v for k, v in entry.items() if v is not REMOVE}
+
     now = START + 2 * DAY
-    assert disclaimer.due({disclaimer.FIELDS[disclaimer.FULL]: entry}, now) == "full"
-    # A short notice that can't be read is no agreement either: the full text agreed 31 days ago makes the short due.
+    assert disclaimer.due({disclaimer.FIELDS[disclaimer.FULL]: _agreement(disclaimer.FULL, START)}, now) is None
+    assert disclaimer.due({disclaimer.FIELDS[disclaimer.FULL]: damaged(disclaimer.FULL, START)}, now) == "full"
+    # A short notice that doesn't count either: the full text agreed 31 days ago makes the short notice due.
     full = _agreement(disclaimer.FULL, now - 31 * DAY)
-    assert disclaimer.due({disclaimer.FIELDS[disclaimer.FULL]: full, disclaimer.FIELDS[disclaimer.SHORT]: entry}, now) == "short"
+    assert disclaimer.due({disclaimer.FIELDS[disclaimer.FULL]: full,
+                           disclaimer.FIELDS[disclaimer.SHORT]: _agreement(disclaimer.SHORT, START)}, now) is None
+    assert disclaimer.due({disclaimer.FIELDS[disclaimer.FULL]: full,
+                           disclaimer.FIELDS[disclaimer.SHORT]: damaged(disclaimer.SHORT, START)}, now) == "short"
 
 
 # ------------------------------------------------------------------ the routes
@@ -231,6 +255,22 @@ def test_a_short_notice_agreed_before_it_is_due_only_moves_its_own_clock(client,
     assert _shown(client, headers)["due"] is None
     clock["at"] = START + 40 * DAY
     assert _shown(client, headers)["due"] == "short"
+
+
+def test_the_full_text_agreed_when_the_short_notice_is_due_restarts_both_clocks(client, isolated_app_database, clock):
+    headers = _person(isolated_app_database, "vetdisc_full_for_short")
+    assert _agree(client, headers, "full").status_code == 200
+    clock["at"] = START + 30 * DAY
+    assert _shown(client, headers)["due"] == "short"
+    assert _agree(client, headers, "full").status_code == 200
+    clock["at"] = START + 59 * DAY
+    assert _shown(client, headers)["due"] is None
+    clock["at"] = START + 60 * DAY
+    assert _shown(client, headers)["due"] == "short"
+    clock["at"] = START + 209 * DAY
+    assert _shown(client, headers)["due"] == "short"
+    clock["at"] = START + 210 * DAY
+    assert _shown(client, headers)["due"] == "full"
 
 
 def test_an_agreement_to_an_earlier_version_asks_for_the_full_text_again(client, isolated_app_database, clock):

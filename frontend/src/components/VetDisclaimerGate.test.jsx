@@ -94,6 +94,31 @@ test("Escape doesn't dismiss it; leaving the page is the only other way out, and
   expect(screen.queryByTestId("the-record")).toBeNull();
 });
 
+test("while the status is still being read, neither the record nor the pop-up shows", async () => {
+  api.get.mockImplementation(() => new Promise(() => {}));
+  gate();
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(STATUS));
+  expect(screen.queryByTestId("the-record")).toBeNull();
+  expect(screen.queryByTestId("vet-disclaimer")).toBeNull();
+});
+
+test("leaving a page opened on its own goes to the start page", () => {
+  const length = jest.spyOn(window.history, "length", "get").mockReturnValue(1);
+  const back = jest.spyOn(window.history, "back").mockImplementation(() => {});
+  const { location } = window;
+  delete window.location;
+  window.location = { assign: jest.fn() };
+  try {
+    leavePage();
+    expect(window.location.assign).toHaveBeenCalledWith("/");
+    expect(back).not.toHaveBeenCalled();
+  } finally {
+    window.location = location;
+    length.mockRestore();
+    back.mockRestore();
+  }
+});
+
 test("leaving goes back to the page before", () => {
   const back = jest.spyOn(window.history, "back").mockImplementation(() => {});
   window.history.pushState({}, "", "/my-horses/health/h1");
@@ -179,4 +204,15 @@ test("on an incident the owner's vet instructions show only once the disclaimer 
   fireEvent.click(screen.getByTestId("incident-vet-disclaimer-box"));
   fireEvent.click(screen.getByTestId("incident-vet-disclaimer-agree"));
   expect(await screen.findByTestId("incident-vet-authorization")).toHaveTextContent("Authorized up to USD 800");
+});
+
+test("on an incident a failed status read hides the vet instructions and leaves who to call in place", async () => {
+  const incident = { id: "i1", title: "Colic", status: "open", horse_id: "h1", horse_name: "Comet", escalations: [], evidence: [],
+    escalation_levels: ["manager"], emergency_contacts: [{ id: "c1", scope: "barn", person_name: "Dr Vet", relationship: "vet", phone: "555-0200", priority: 1 }] };
+  serve(new Error("offline"), (url) => (url.endsWith("/emergency-authorization") ? RECORD : url === "/tasks" ? [] : incident));
+  render(<IncidentDetail incidentId="i1" />);
+  expect(await screen.findByTestId("incident-vet-disclaimer-unloaded")).toHaveTextContent(DISCLAIMER_UNLOADED);
+  expect(screen.queryByTestId("incident-vet-authorization")).toBeNull();
+  expect(screen.queryByTestId("incident-vet-disclaimer")).toBeNull();
+  expect(screen.getByTestId("incident-call-c1")).toHaveAttribute("href", "tel:555-0200");
 });

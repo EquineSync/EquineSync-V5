@@ -6,8 +6,9 @@ A person agrees before they see the record:
 - the short notice 30 days after their last agreement to either text, and every 30 days after that;
 - the full text again 180 days (six 30-day intervals) after their last agreement to it. The short notice due then is
   skipped, and comes back 30 days after that agreement.
-Only an agreement to the current version counts, so a new version asks everyone for the full text again. An agreement
-that can't be read (not a record, no usable time, a time in the future) counts as none: the full text is shown.
+Only an agreement to the current version and words counts (its version and the hash of the text it was given to), so
+new words ask everyone for the full text again even if the version were left unchanged. An agreement that can't be
+read (not a record, no usable time, a time in the future) counts as none: the full text is shown.
 
 Each agreement is kept on the person's user row, one field per text, with the time, the version, a hash of the exact
 text shown and the IP it was given from. Like the Terms agreement it holds an IP, so it is a secret field
@@ -79,9 +80,10 @@ def now_iso() -> str:
     return _now().isoformat()
 
 
-def _agreed_at(entry: Any, now: datetime) -> Optional[datetime]:
-    """When an agreement to the current version was given, or None when there is no such agreement that can be read."""
-    if not isinstance(entry, dict) or entry.get("version") != VERSION:
+def _agreed_at(entry: Any, kind: str, now: datetime) -> Optional[datetime]:
+    """When an agreement to the current words of `kind` was given, or None when there is no such agreement that can be
+    read."""
+    if not isinstance(entry, dict) or entry.get("version") != VERSION or entry.get("text_sha256") != text_sha256(kind):
         return None
     raw = entry.get("agreed_at")
     if not isinstance(raw, str):
@@ -98,10 +100,10 @@ def _agreed_at(entry: Any, now: datetime) -> Optional[datetime]:
 def due(user: Dict[str, Any], now: Optional[datetime] = None) -> Optional[str]:
     """Which text this person must agree to before they see the record now: FULL, SHORT or None."""
     now = now or _now()
-    full_at = _agreed_at(user.get(FIELDS[FULL]), now)
+    full_at = _agreed_at(user.get(FIELDS[FULL]), FULL, now)
     if full_at is None or now >= full_at + FULL_INTERVAL:
         return FULL
-    short_at = _agreed_at(user.get(FIELDS[SHORT]), now)
+    short_at = _agreed_at(user.get(FIELDS[SHORT]), SHORT, now)
     last = max(full_at, short_at) if short_at else full_at
     return SHORT if now >= last + SHORT_INTERVAL else None
 

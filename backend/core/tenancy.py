@@ -240,6 +240,9 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
     ("POST", "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict"),
     ("POST", "/api/staff-portal/time-clock/clock-in"),
     ("POST", "/api/staff-portal/time-clock/{record_id}/clock-out"),
+    # #1588: agreeing to the Authorization Record's disclaimer, without which the page hides the owner's emergency
+    # vet instructions. It writes only the person's own agreement, never the barn's records.
+    ("POST", "/api/emergency-authorization/disclaimer/agree"),
     # Horse continuity (FF-07-R007; lead 7 Nov, confirmed by the founder 8 Nov 22:29Z): sales between barns,
     # transfers for a minor owner and departures go ahead while the barn is read-only for nonpayment. Each route keeps
     # its own check of who may act; this only stops the barn's nonpayment refusing it. The editor routes are the same
