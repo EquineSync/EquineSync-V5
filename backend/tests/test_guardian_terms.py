@@ -490,6 +490,8 @@ def test_the_guardian_export_has_the_full_record_and_the_childs_only_that_a_guar
         assert private not in text
     assert about["cut_off"]["guardian_terms_agreements_about_me"] is False
     assert given["cut_off"]["guardian_terms_agreements_given"] is False
+    # The file's own note names them when it has the sections (the lead's review of #2102).
+    assert "agreements to the Terms you gave for a child or that a guardian gave for you" in given["note"] and "agreements to the Terms you gave for a child or that a guardian gave for you" in about["note"]
 
 
 def test_with_the_switch_off_the_export_is_unchanged_unless_there_is_a_record(client, isolated_app_database,
@@ -498,11 +500,13 @@ def test_with_the_switch_off_the_export_is_unchanged_unless_there_is_a_record(cl
     body = _export(client, pat)
     assert "guardian_terms_agreements_given" not in body and "guardian_terms_agreements_about_me" not in body
     assert not any(key.startswith("guardian_terms") for key in body["cut_off"])
+    assert "agreements to the Terms you gave for a child or that a guardian gave for you" not in body["note"]
     isolated_app_database[guardian_terms.COLLECTION].insert_one({
         "id": "gta_1", "guardian_user_id": "parent_pat", "student_profile_id": "sp_ava", "child_user_id": child,
         "barn_id": BARN, **CURRENT, "terms_accepted_at": "2026-12-10T00:00:00+00:00",
         "privacy_accepted_at": "2026-12-10T00:00:00+00:00", "ip": "198.51.100.7"})
-    assert len(_export(client, pat)["guardian_terms_agreements_given"]) == 1
+    kept = _export(client, pat)
+    assert len(kept["guardian_terms_agreements_given"]) == 1 and "agreements to the Terms you gave for a child or that a guardian gave for you" in kept["note"]
     about = _export(client, {"Authorization": f"Bearer {create_token(child, 'rider', BARN)}"})
     assert about["guardian_terms_agreements_about_me"] == [
         {**CURRENT, "agreed_at": "2026-12-10T00:00:00+00:00", "agreed_by": "a parent or guardian"}]
