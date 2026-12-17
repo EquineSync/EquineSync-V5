@@ -467,15 +467,16 @@ test("a kept copy chosen while an action was being taken up is saved as before",
 
 // The lead on #2083: a save that keep refuses because a copy was chosen meanwhile is an ordinary refusal, so it holds
 // nothing back either (#2057's holding): the form is saved at its next render, as after any other failed save.
-test("a save refused because a copy was chosen meanwhile holds nothing back", async () => {
+test("a save refused because a choice began meanwhile holds nothing back, even when the choice fails", async () => {
   render(<SendingForm />); await screen.findByText("ready"); await act(async () => {});
   const session = mockSessions[0]; const { write } = session; write.mockClear();
   let commit;
   session.flush = jest.fn(() => new Promise((done) => { commit = done; }));
   let outcome;
   act(() => { outcome = controls.preserve(SENDING, { holdsAction: true }).then(() => "kept", () => "refused"); });
-  session.resolveConflict = async () => ({ form: { text: "Chosen" }, renders: 0, pendingCreate: null });
-  await act(async () => { await controls.chooseConflict("copy"); });   // made and done during the commit
+  // A choice that is made lets the chosen copy's restore clear the hold; one that fails leaves that to the refused save.
+  session.resolveConflict = async () => { throw new Error("The retained copy could not be selected."); };
+  await act(async () => { await controls.chooseConflict("copy"); });   // begun and failed during the commit
   await act(async () => { commit(true); });
   expect(await outcome).toBe("refused");
   await type("Oats");
