@@ -175,3 +175,11 @@ def test_with_the_prompt_alone_the_reminder_and_the_agreement_read_the_linked_ag
     assert _me(client, headers)["terms_status"] == {"state": "not_asked", **CURRENT}
     refused = client.post("/api/auth/terms/accept", headers=headers, json=ACCEPT)
     assert refused.status_code == 403 and refused.json()["detail"]["code"] == "terms_not_asked", refused.text
+
+
+def test_the_linked_age_never_leaves_in_a_response():
+    """Any route that returns the signed-in user through the one serializer leaves the per-request linked age out."""
+    from core.helpers import USER_SECRET_FIELDS, _user_safe
+    user = {"id": "u1", "full_name": "U", terms_prompt.LINKED_AGE: "minor_13_to_17"}
+    assert terms_prompt.LINKED_AGE in USER_SECRET_FIELDS
+    assert _user_safe(user) == {"id": "u1", "full_name": "U"}
