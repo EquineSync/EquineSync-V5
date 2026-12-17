@@ -161,4 +161,5 @@ def test_the_payment_gate_reads_the_linked_age_too(client, isolated_app_database
     db.student_profiles.insert_one({"id": "p_unpaid_teen", "barn_id": user.get("barn_id"), "display_name": "Teen",
                                     "linked_user_id": user["id"], "birthdate": TEEN})
     _hold_on(monkeypatch)
-    assert _call(client, "/api/horses", headers).status_code == 402
+    r = _call(client, "/api/horses", headers)
+    assert r.status_code == 402, r.text
