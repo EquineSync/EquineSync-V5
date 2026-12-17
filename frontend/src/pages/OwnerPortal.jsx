@@ -72,6 +72,7 @@ function OwnerPortalWorkspace() {
   const [horses, setHorses] = useState([]);
   const [requests, setRequests] = useState([]);
   const [requestsLoaded, setRequestsLoaded] = useState(false);
+  const [requestsFailed, setRequestsFailed] = useState(false);
   const [arenaBoard, setArenaBoard] = useState(null);
   const [form, setForm] = useState({
     horse_id: "",
@@ -86,7 +87,7 @@ function OwnerPortalWorkspace() {
   const [declineFor, setDeclineFor] = useState(null);
   const [declineReason, setDeclineReason] = useState("");
   const [declineVisible,setDeclineVisible]=useState(true);
-  const scope=useOperationalContext(()=>{setHorses([]);setRequests([]);setRequestsLoaded(false);setArenaBoard(null);setDeclineFor(null);setDeclineReason("");});
+  const scope=useOperationalContext(()=>{setHorses([]);setRequests([]);setRequestsLoaded(false);setRequestsFailed(false);setArenaBoard(null);setDeclineFor(null);setDeclineReason("");});
   const {capture,requestConfig}=scope;
   const loadGeneration=useRef(0);
 
@@ -109,7 +110,8 @@ function OwnerPortalWorkspace() {
       const arena = api.get("/service-requests",requestConfig).then((r) => normalizeItems(r.data)).catch(() => []);
       Promise.all([ledger, arena]).then(([ledgerRows, arenaRows]) => {if(current()){setRequests(mergeRequests(ledgerRows, arenaRows));setRequestsLoaded(true);}});
     } else {
-      api.get("/service-requests",requestConfig).then((r) => {if(current()){setRequests(r.data);setRequestsLoaded(true);}});
+      api.get("/service-requests",requestConfig).then((r) => {if(current()){setRequests(r.data);setRequestsLoaded(true);setRequestsFailed(false);}})
+        .catch(() => {if(current())setRequestsFailed(true);});
     }
     api.get("/arena-schedule-share",requestConfig)
       .then((r) => {if(current())setArenaBoard(r.data);})
@@ -126,7 +128,9 @@ function OwnerPortalWorkspace() {
   // A restored Decline box names only its request: its horse and kind come from the request as loaded, never the horse
   // picked on the page. One no longer on the list keeps its words and can't be declined (lead, #1700, 17 Dec).
   const declineRequest=declineFor?requests.find((r)=>r.id===declineFor.id)||null:null;
-  const submitDecline=async()=>{if(declineRequest&&await decisionEditor.execute("decline",{target_id:declineFor.id,reason:declineReason.trim()}))toast.success("Request declined with a note.");};
+  // Declined only while it is pending, as the row's own buttons are offered.
+  const canDecline=declineRequest?.status==="pending";
+  const submitDecline=async()=>{if(canDecline&&await decisionEditor.execute("decline",{target_id:declineFor.id,reason:declineReason.trim()}))toast.success("Request declined with a note.");};
   const submittingDecline=decisionEditor.busy;
 
   const activeHorse = useMemo(
@@ -443,7 +447,8 @@ function OwnerPortalWorkspace() {
             <h3 className="font-display text-xl text-equine-ink mb-1">
               {declineRequest ? (
                 <>{declineRequest.horse_name || "Horse"} · <span className="capitalize">{(declineRequest.type || declineRequest.request_type || "request").replace(/_/g, " ")}</span></>
-              ) : requestsLoaded ? "This request is no longer on your list" : "Loading the request…"}
+              ) : requestsFailed ? "Your requests didn't load. Close this and try again."
+                : requestsLoaded ? "This request is no longer on your list" : "Loading the request…"}
             </h3>
             <p className="text-sm text-equine-inkMuted mb-4">
               Add a brief, owner-facing note (optional). Keep it warm and professional — the owner will see this in their portal.
@@ -468,7 +473,7 @@ function OwnerPortalWorkspace() {
               <button
                 data-testid="decline-confirm-btn"
                 onClick={submitDecline}
-                disabled={decisionEditor.disabled || !declineRequest}
+                disabled={decisionEditor.disabled || !canDecline}
                 className="btn-primary !py-2 !px-4 text-sm disabled:opacity-60"
               >
                 {submittingDecline ? "Declining…" : "Decline request"}
