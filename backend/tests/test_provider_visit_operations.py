@@ -495,11 +495,10 @@ def test_a_replay_whose_access_could_not_be_checked_repairs_nothing_yet(client, 
     assert calls == []   # nothing is written for a replay whose answer isn't decided yet
 
 
-
 # --- the server's own operation ids (the lead on #2073) --------------------------------------------------------------
 # A visit request's accept plans its visit under ``visit-request-<request id>`` and a booking request under
 # ``booking-<request id>``. With the switch on, a visit planned directly can't take either; both server paths still do.
-RESERVED = "Choose another operation id."
+RESERVED = "Choose another operation id."   # the words themselves, so a change to them is seen
 
 
 @pytest.mark.parametrize("prefix", ["visit-request-", "booking-"])
@@ -543,6 +542,26 @@ def test_with_the_switch_on_accepting_a_visit_request_still_plans_under_its_own_
     assert took.status_code == 200, took.text
     visit = db.provider_visits.find_one({"id": took.json()["visit_id"]}, {"_id": 0})
     assert visit["operation_id"] == f"visit-request-{rid}" and visit["status"] == "planned"
+
+
+def test_with_the_switch_on_an_accepted_requests_own_id_sent_directly_is_refused_and_tells_nothing(
+        client, isolated_app_database, monkeypatch):
+    """The case the lead's answer on #2073 is for: an id the server has already planned a visit under, sent by the
+    provider to the direct route. Refused before any lookup, so the answer is the same whether that visit exists."""
+    import test_provider_visit_requests as requests
+    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
+    monkeypatch.setenv(OPERATIONS_ENV, "1")
+    db = requests.seed(isolated_app_database)
+    rid = requests.ask(client).json()["id"]
+    vid = requests.accept(client, rid).json()["visit_id"]
+    body = {"horse_ids": ["vq-h1"], "category": "vet", "service": "Spring vaccinations",
+            "timing": {"mode": "exact", "at": requests.later(days=4)}}
+    for operation_id in (f"visit-request-{rid}", "visit-request-pvr_never_asked"):   # used, and never used
+        sent = client.post("/api/service-provider/visits", headers=requests.h(requests.VET),
+                           json={**body, "operation_id": operation_id})
+        assert (sent.status_code, sent.json()) == (422, {"detail": RESERVED}), operation_id
+        assert vid not in sent.text
+    assert [v["id"] for v in db.provider_visits.find({}, {"_id": 0})] == [vid]
 
 
 def test_with_the_switch_on_a_booking_request_still_plans_under_its_own_id(client, isolated_app_database, monkeypatch):

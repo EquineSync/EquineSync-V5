@@ -33,7 +33,8 @@ hide what remains to be done: the outcome and the follow-up date. Barn staff
 do not see what the provider typed (notes, service performed, remaining work).
 
 A client ``operation_id`` makes a create or a result write safe to retry: the
-same id returns the record already written.
+same id returns the record already written. With CARE_ORDER_OPERATIONS_ENABLED
+on, a create under an id the server plans under is refused instead (below).
 
 **FF-10-R010 PR 2** (``CARE_ORDER_OPERATIONS_ENABLED``, the switch of core/medication_orders): a replayed operation
 returns what it wrote only after the provider's grant for its horses is decided again, as a new write decides it. Each
@@ -75,7 +76,7 @@ REQUEST_OPERATION_PREFIX, REQUESTS = "visit-request-", "provider_visit_requests"
 # (``booking-<request id>``, core/provider_booking_requests._plan). With CARE_ORDER_OPERATIONS_ENABLED on, a visit
 # planned directly can't take one (the lead on #2073); both server paths still plan under them, through ``plan``.
 SERVER_OPERATION_PREFIXES = (REQUEST_OPERATION_PREFIX, "booking-")
-SERVER_OPERATION = "Choose another operation id."
+SERVER_OPERATION_REFUSED = "Choose another operation id."
 # Timing outside these years is refused: far-future values cannot be compared.
 EARLIEST, LATEST = datetime(2000, 1, 1, tzinfo=timezone.utc), datetime(2100, 1, 1, tzinfo=timezone.utc)
 _OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
@@ -99,7 +100,7 @@ def refuse_server_operation(operation_id: Optional[str]) -> None:
     """For a visit planned directly (POST /service-provider/visits): with the switch on, an id the server plans under is
     refused. Off, as before."""
     if operations_enabled() and isinstance(operation_id, str) and operation_id.startswith(SERVER_OPERATION_PREFIXES):
-        raise HTTPException(422, SERVER_OPERATION)
+        raise HTTPException(422, SERVER_OPERATION_REFUSED)
 
 
 # Founder 14a (9 Nov 2026): every visit row an authorized reader sees names the provider and their practice, as they
