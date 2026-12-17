@@ -18,10 +18,11 @@ export default function PaymentGate({ children }) {
 }
 
 // Once a billing screen reads a subscription in force, re-read the signed-in account so the gate opens without a
-// reload (the webhook can land after Stripe returns the person to the app).
+// reload (the webhook can land after Stripe returns the person to the app). A workspace read-only after its free period
+// is waiting too: its banner and the plan page's note go once the account is re-read.
 export function useRefreshWhenPaid(status) {
   const { user, refreshMe } = useAuth();
-  const waiting = user?.payment_required === true;
+  const waiting = user?.payment_required === true || user?.free_period_read_only === true;
   useEffect(() => {
     if (waiting && IN_FORCE_STATUSES.has(status) && refreshMe) refreshMe();
   }, [waiting, status, refreshMe]);

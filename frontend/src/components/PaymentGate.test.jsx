@@ -57,6 +57,19 @@ test("a billing screen that reads a plan in force re-reads the account so the ga
   expect(refreshMe).toHaveBeenCalledTimes(1);
 });
 
+// Free period slice 1b's carried fault (#2036, CodeRabbit; the lead: a fault the customer sees at the moment they
+// pay): a workspace read-only after its free period has payment_required false, so it was never re-read after paying,
+// and its banner and the barn-plan note stayed until a reload.
+test("a workspace read-only after its free period is re-read once a plan in force is read", () => {
+  const refreshMe = jest.fn();
+  useAuth.mockReturnValue({ user: { id: "o", payment_required: false, free_period_read_only: true }, refreshMe });
+  const { rerender } = renderHook(({ status }) => useRefreshWhenPaid(status), { initialProps: { status: undefined } });
+  rerender({ status: "incomplete" });
+  expect(refreshMe).not.toHaveBeenCalled();
+  rerender({ status: "active" });
+  expect(refreshMe).toHaveBeenCalledTimes(1);
+});
+
 test("an account that need not pay is not re-read", () => {
   const refreshMe = jest.fn();
   useAuth.mockReturnValue({ user: { id: "o", payment_required: false }, refreshMe });

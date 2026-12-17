@@ -3533,13 +3533,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {"ok": True, "comp": _comp_view(ended), "action": entry, **act.summary()}
 
     # ---- a free period: a comp with an end (core/free_periods.py), behind FINANCE_FEATURES=free_period -------------
-    # Each route checks its authority, then (a write) the step-up, then the switch, as the other switched routes do.
-    # The switch decides only whether the routes exist; the gate reads a row's end whatever it says.
+    # Each route checks the switch first, so while it is off every caller gets the same 404 (the lead, accepting
+    # #1981); then its authority and (a write) the step-up. The switch decides only whether the routes exist; the gate
+    # reads a row's end whatever it says.
 
     _FREE_PERIOD_ACTIONS = ("free_period.grant", "free_period.extend", "free_period.shorten", "free_period.reopen",
                             "free_period.end")
     # POST /comps/{id}/end ends any comp row, a free period's included, and records comp.end: its history shows it.
     _FREE_PERIOD_HISTORY = _FREE_PERIOD_ACTIONS + ("comp.end",)
+    _FREE_PERIOD_HISTORY_SHOWN = 500
 
     def _free_period_switch() -> None:
         if not finance_features.enabled(finance_features.FREE_PERIOD):
@@ -3576,15 +3578,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return view
 
     async def _free_period_answers(rows: Sequence[Dict[str, Any]], at: datetime) -> list:
-        """The list's page: the coverage of all its workspaces read together (paywall_gate.workspaces_covered)."""
+        """The list's page: the coverage of all its rows read together (paywall_gate.workspaces_covered), each row's by
+        its own workspace and holder, so the list answers as one free period's read does."""
         from core import paywall_gate
+        items = [(r.get("barn_id"), r.get("owner_user_id")) for r in rows]
         try:
-            covered = await paywall_gate.workspaces_covered(
-                db, [(r.get("barn_id"), r.get("owner_user_id")) for r in rows])
+            covered = await paywall_gate.workspaces_covered(db, items)
         except Exception:
             logger.exception("free periods: whether the payment gate covers them could not be read")
             covered = {}
-        return [await _free_period_answer(r, at, covered.get(r.get("barn_id"))) for r in rows]
+        return [await _free_period_answer(r, at, covered.get(item)) for r, item in zip(rows, items)]
 
     def _checked_end(text: str, at: datetime) -> datetime:
         """The end a request asks for: an instant after ``at``, and at most 36 months after it."""
@@ -3614,7 +3617,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 _refuse(422, "free_period_target",
                         "barn_id names a person's own account, not a barn. A barn plan goes to a person only by "
                         "user_id, while they are a barn owner with no barn yet.")
-            from core.paywall_gate import checkout_refuses_tier
+            from core.paywall_gate import ROLE_PLANS, checkout_refuses_tier
+            role = ((target.get("person") or {}).get("role") or "").strip().lower()
+            if tier in free_periods.TRAINER_PLANS and target.get("person") and tier not in ROLE_PLANS.get(role, ()):
+                # The lead, accepting #1981: a free period is for a facility or a trainer of any type, so a trainer
+                # plan goes only to a trainer, by the paywall gate's own families (paywall_gate.ROLE_PLANS), whether
+                # or not PAYWALL_GATE_ROLES names the role.
+                _refuse(422, "free_period_target",
+                        f"A trainer plan goes to a trainer's own account. This account's role is {role or 'not set'}, "
+                        "so it is not given one.")
             if target.get("person") and checkout_refuses_tier(target["person"], tier):
                 # As Checkout refuses it: an account the paywall gate covers is sold only its own family's plans, and
                 # any paid plan in force counts as paid there.
@@ -3669,9 +3680,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """Give a workspace a barn plan or a trainer plan free of charge until an instant (core/free_periods.py).
         Never over a plan someone pays for, an open-ended comp, or a free period not ended. Behind
         FINANCE_FEATURES=free_period."""
+        _free_period_switch()
         _require_comp_authority(user)
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        _free_period_switch()
         at = free_periods.now()
         tier = body.plan_tier_code.strip().lower()
         if tier not in free_periods.PLANS:
@@ -3736,9 +3747,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                    user=Depends(get_current_user)):
         """Move a free period's end: later (extend), sooner (shorten), or, once its end has passed, to a new end
         (reopen). One ended with /end is not reopened. Behind FINANCE_FEATURES=free_period."""
+        _free_period_switch()
         _require_comp_authority(user)
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        _free_period_switch()
         at = free_periods.now()
         row = await _free_period_row(subscription_id)
         if row.get("status") != "active":
@@ -3798,9 +3809,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                               user=Depends(get_current_user)):
         """End a free period now, as a comp is ended: the row is cancelled and the workspace drops to free if it still
         points at it. Behind FINANCE_FEATURES=free_period."""
+        _free_period_switch()
         _require_comp_authority(user)
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        _free_period_switch()
         at = free_periods.now()
         row = await _free_period_row(subscription_id)
         if row.get("status") != "active":
@@ -3833,8 +3844,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """One free period and its history, oldest first: what was given, each move of its end, and its end. A free
         period that moved to the barn its holder created keeps the history it had under its old id. The history starts
         at its own grant: an earlier comp's or free period's on the same record is not in it."""
-        _require_billing_read(user, "GET /api/admin/billing/free-periods/{subscription_id}")  # FF-42-R001 H1
         _free_period_switch()
+        _require_billing_read(user, "GET /api/admin/billing/free-periods/{subscription_id}")  # FF-42-R001 H1
         at = free_periods.now()
         row = await _free_period_row(subscription_id)
         mine = [{"subscription_id": row["id"]}]
@@ -3844,9 +3855,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         query: Dict[str, Any] = {"action": {"$in": list(_FREE_PERIOD_HISTORY)}, "$or": mine}
         if row.get("comped_at"):
             query["created_at"] = {"$gte": row["comped_at"]}   # its grant's own row is written at comped_at
+        # The first 500, and whether that is all of it: one more is read to tell (CodeRabbit on #1981; its end, the
+        # last action, could otherwise be the one left out without a word).
         history = await db.billing_actions.find(query, {"_id": 0}).sort(
-            [("created_at", 1), ("_id", 1)]).to_list(500)
-        return {"free_period": await _free_period_answer(row, at), "history": history}
+            [("created_at", 1), ("_id", 1)]).to_list(_FREE_PERIOD_HISTORY_SHOWN + 1)
+        return {"free_period": await _free_period_answer(row, at), "history": history[:_FREE_PERIOD_HISTORY_SHOWN],
+                "history_complete": len(history) <= _FREE_PERIOD_HISTORY_SHOWN}
 
     @router.get("/admin/billing/free-periods")
     async def list_free_periods(state: Optional[str] = None, cursor: Optional[str] = None,
@@ -3854,13 +3868,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """Free periods, newest end first, ``limit`` at a time; ``next_cursor`` names where the next page starts (an
         end and an id). ``state`` keeps those in force (active, end still ahead) or those ended (ended with /end, or
         the end reached)."""
-        _require_billing_read(user, "GET /api/admin/billing/free-periods")  # FF-42-R001 H1
         _free_period_switch()
+        _require_billing_read(user, "GET /api/admin/billing/free-periods")  # FF-42-R001 H1
         if state not in (None, free_periods.IN_FORCE, free_periods.ENDED):
             _refuse(422, "free_period_state", "state is in_force or ended.")
         instant = free_periods.now()
         at = free_periods.stored(instant)
-        clauses: list = [{"billing_provider": comped_plans.PROVIDER, free_periods.FIELD: {"$type": "string"}}]
+        # Only ends of the shape the routes store (free_periods.stored): they compare and sort as text in time order,
+        # which the filter and the cursor rely on. A row changed outside the routes is left out (CodeRabbit on #1981);
+        # it is still read by its id, as ended, and the gate logs it.
+        clauses: list = [{"billing_provider": comped_plans.PROVIDER,
+                          free_periods.FIELD: {"$regex": free_periods.STORED_SHAPE}}]
         if state == free_periods.IN_FORCE:
             clauses.append({"status": "active", free_periods.FIELD: {"$gt": at}})
         elif state == free_periods.ENDED:
