@@ -61,9 +61,15 @@ const detail = (err, fallback) => {
 };
 export const refusalOf = detail;
 
-// The server's answer never came: the request may or may not have landed. Neither a save nor an approval is ever
-// recorded twice, so trying again is safe.
-export const noAnswer = (err) => !err?.response;
+// No answer of ours: none came at all, or a server error (5xx) with no words of ours (an unhandled error, or the proxy
+// in front). Either may follow a write that stood: a save reads the clause back after storing it, and an approval reads
+// what still waits. Neither is ever recorded twice, so trying again is safe. An error in our own words keeps them:
+// audit_unavailable (503) says nothing was stored.
+const inOurWords = (err) => {
+  const d = err?.response?.data?.detail;
+  return typeof d === "string" ? d.trim() !== "" : Boolean(d?.message);
+};
+export const noAnswer = (err) => !err?.response || (err.response.status >= 500 && !inOurWords(err));
 export const SAVE_UNCONFIRMED = "Your clause couldn't be confirmed as saved. Trying again is safe: the same answers are never saved twice.";
 export const APPROVAL_UNCONFIRMED = "Your approval couldn't be confirmed. Trying again is safe: it is never recorded twice.";
 

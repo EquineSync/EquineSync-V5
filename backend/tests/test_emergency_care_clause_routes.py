@@ -428,6 +428,65 @@ def test_each_save_attempt_has_its_own_audit_rows_and_outcome(client, world, mon
     assert {i["barn_id"] for i in intents} == {world["bid"]}                       # the barn's own log
 
 
+
+class _AnswerLost(Exception):
+    """The database stored the row, and its answer never came back."""
+
+
+def _stored_then_lost(monkeypatch, collection):
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    real = AsyncIOMotorCollection.insert_one
+
+    async def insert_one(self, document, *args, **kwargs):
+        result = await real(self, document, *args, **kwargs)
+        if self.name == collection:
+            raise _AnswerLost(collection)
+        return result
+
+    monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", insert_one)
+
+
+def _outcomes(db, action):
+    return [o["outcome"] for o in db.audit_log.find({"action": action, "metadata.phase": "outcome"}, {"_id": 0})]
+
+
+def test_a_save_whose_answer_is_lost_after_it_is_stored_is_logged_as_uncertain(client, world, monkeypatch):
+    """audit.ActionHandle.effect_started before the insert: once the write may have landed, an error is `uncertain`."""
+    db = world["db"]
+    _stored_then_lost(monkeypatch, records.VERSIONS)
+    with pytest.raises(_AnswerLost):
+        _save(client, world["mgr"])
+    assert db[records.VERSIONS].count_documents({"party_id": world["bid"]}) == 1       # it did land
+    assert _outcomes(db, "care.emergency_clause_saved") == ["uncertain"]
+
+
+def test_an_approval_whose_answer_is_lost_after_it_is_stored_is_logged_as_uncertain(client, world, monkeypatch):
+    db = world["db"]
+    version = _save(client, world["mgr"]).json()["current"]
+    _stored_then_lost(monkeypatch, records.APPROVALS)
+    with pytest.raises(_AnswerLost):
+        _approve(client, world["owner"], version)
+    assert db[records.APPROVALS].count_documents({"clause_id": version["id"]}) == 1
+    assert _outcomes(db, "care.emergency_clause_approved") == ["uncertain"]
+
+
+def test_start_up_makes_the_clauses_indexes(world):
+    """core/lifespan calls records.ensure_indexes; the start-up harness (test_dunning_test_environment) stands in for it."""
+    from motor.motor_asyncio import AsyncIOMotorClient
+    db = world["db"]
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await records.ensure_indexes(mongo[db.name])
+        finally:
+            mongo.close()
+    asyncio.run(go())
+    made = {name: (tuple(i["key"]), bool(i.get("unique")))
+            for coll in (records.VERSIONS, records.APPROVALS) for name, i in db[coll].index_information().items()}
+    assert set(made.values()) >= {((("party", 1), ("party_id", 1), ("version", 1)), True), ((("id", 1),), True),
+                                  ((("clause_id", 1), ("user_id", 1)), True), ((("user_id", 1),), False)}
+
 def test_a_trainers_clause_is_logged_by_the_platform_not_a_clients_barn(client, world):
     db = world["db"]
     version = _save(client, world["trainer"], TRAINER_BLANKS).json()["current"]

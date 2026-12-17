@@ -446,15 +446,11 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     await _ensure_index_on_keys(coll, keys)
                 except Exception:
                     logger.exception("transfer-history index creation failed; owner reads stay correct, only slower")
-            # #1597: a barn's or trainer's emergency care clause versions (one row per number per barn or trainer) and their
-            # approvals (one per person and version). The unique indexes keep two saves, or two approvals, made at the
-            # same moment from both landing.
+            # #1597: a barn's or trainer's emergency care clause versions and their approvals
+            # (core/emergency_care_clause_records.ensure_indexes).
             try:
                 from core import emergency_care_clause_records as care_clause
-                await db[care_clause.VERSIONS].create_index([("party", 1), ("party_id", 1), ("version", 1)], unique=True)
-                await db[care_clause.VERSIONS].create_index("id", unique=True)
-                await db[care_clause.APPROVALS].create_index([("clause_id", 1), ("user_id", 1)], unique=True)
-                await db[care_clause.APPROVALS].create_index("user_id")
+                await care_clause.ensure_indexes(db)
             except Exception:
                 logger.exception("emergency care clause index creation failed")
             # Phase 15R-C — provider-neutral subscription/entitlement rows.

@@ -31,7 +31,8 @@ version asks everyone again. Approvals are inserted, never changed, one per pers
 "clause_id:user_id"), with the time and the IP; they are the person's own data (their account export lists them).
 
 Each save and each approval is a required audit action (core/audit.required_action): its intent before anything is
-stored and its outcome after, each attempt with rows of its own. A barn's are in that barn's log; a trainer's in the
+stored and its outcome after, each attempt with rows of its own. An error once the insert has started is logged
+`uncertain` (the row may be there); a save that loses the race for its number is `refused`. A barn's are in that barn's log; a trainer's in the
 platform's own (audit.PLATFORM_AUDIT_BARN_ID), never a client's home barn.
 """
 from __future__ import annotations
@@ -57,6 +58,15 @@ TRAINER_ROLE = "trainer"
 CAP = 500
 Party = Tuple[str, str]
 CHANGED = {"code": "clause_changed", "message": "This clause has changed. Reload the page to read the current version."}
+
+
+async def ensure_indexes(db) -> None:
+    """At start-up (core/lifespan). The fixed _ids already keep one version per number and one approval per person and
+    version; these serve the reads and refuse a duplicate the same way."""
+    await db[VERSIONS].create_index([("party", 1), ("party_id", 1), ("version", 1)], unique=True)
+    await db[VERSIONS].create_index("id", unique=True)
+    await db[APPROVALS].create_index([("clause_id", 1), ("user_id", 1)], unique=True)
+    await db[APPROVALS].create_index("user_id")
 
 
 def enabled() -> bool:
@@ -156,10 +166,12 @@ async def save_version(db, user: Dict[str, Any], blanks: Dict[str, Any], *, requ
                                      resource_type="emergency_care_clause", resource_id=row["id"],
                                      barn_id=_audit_barn(party, party_id), _db=db,
                                      metadata={"party": party, "party_id": party_id, "version": version,
-                                               "sha256": row["sha256"]}):
+                                               "sha256": row["sha256"]}) as act:
+        act.effect_started()            # from here an error may follow a stored row: logged `uncertain`
         try:
             await db[VERSIONS].insert_one(row)
         except DuplicateKeyError:
+            act.no_effect()             # the other save holds this number: nothing of this one was stored
             raise HTTPException(409, "Someone else saved a new version just now. Reload to see it, then try again.")
     return await provider_view(db, user)
 
@@ -303,7 +315,8 @@ async def approve(db, user: Dict[str, Any], clause_id: str, *, sha256: str, ip: 
                                      resource_type="emergency_care_clause", resource_id=clause_id,
                                      barn_id=_audit_barn(version["party"], version["party_id"]), _db=db,
                                      metadata={"party": version["party"], "party_id": version["party_id"],
-                                               "version": version["version"], "sha256": version["sha256"]}):
+                                               "version": version["version"], "sha256": version["sha256"]}) as act:
+        act.effect_started()
         try:
             await db[APPROVALS].insert_one(row)
         except DuplicateKeyError:

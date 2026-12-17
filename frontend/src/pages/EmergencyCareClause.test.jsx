@@ -1,7 +1,7 @@
 // #1597: a barn's owner or manager, or a trainer, fills in the emergency care clause's blanks; its clients approve it.
 import React from "react";
 import { MemoryRouter } from "react-router-dom";
-import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
 import { toast } from "sonner";
@@ -266,6 +266,53 @@ test("a save with no answer says it couldn't be confirmed and that trying again 
   await screen.findByTestId("emergency-care-clause-preview");
   fireEvent.click(screen.getByTestId("emergency-care-clause-save"));
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith(SAVE_UNCONFIRMED));
+});
+
+// A server error with no words of ours (an unhandled error, or the proxy in front) may follow a write that stood: the
+// save reads the clause back after storing it, and an approval reads what still waits. audit_unavailable stored nothing.
+const SERVER_ERROR = Object.assign(new Error("server"), { response: { status: 500, data: "Internal Server Error" } });
+const AUDIT_DOWN = refused(503, { code: "audit_unavailable", message: "The audit store did not confirm this action's record, so it was not performed." });
+
+const approveWith = async (failure) => {
+  api.get.mockResolvedValue({ data: { to_approve: [CURRENT] } });
+  api.post.mockRejectedValue(failure);
+  render(<EmergencyCareClauseApprovals />);
+  fireEvent.click(await screen.findByTestId("emergency-care-clause-read-v1"));
+  fireEvent.click(await screen.findByTestId("emergency-care-clause-box"));
+  fireEvent.click(screen.getByTestId("emergency-care-clause-approve"));
+  return screen.findByTestId("emergency-care-clause-error");
+};
+
+const saveWith = async (failure) => {
+  api.get.mockResolvedValue({ data: MINE() });
+  api.post.mockImplementation(async (url) => { if (url.endsWith("/preview")) return { data: PREVIEW }; throw failure; });
+  render(<EmergencyCareClause />);
+  await screen.findByTestId("emergency-care-clause-incomplete");
+  fillEveryBlank();
+  await screen.findByTestId("emergency-care-clause-preview");
+  fireEvent.click(screen.getByTestId("emergency-care-clause-save"));
+};
+
+test("a server error with no words of ours leaves an approval unconfirmed", async () => {
+  expect(await approveWith(SERVER_ERROR)).toHaveTextContent(APPROVAL_UNCONFIRMED);
+});
+
+test("a proxy's error page leaves an approval unconfirmed", async () => {
+  const gateway = Object.assign(new Error("gateway"), { response: { status: 502, data: "<html>Bad Gateway</html>" } });
+  expect(await approveWith(gateway)).toHaveTextContent(APPROVAL_UNCONFIRMED);
+});
+
+test("a server error with no words of ours leaves a save unconfirmed", async () => {
+  await saveWith(SERVER_ERROR);
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(SAVE_UNCONFIRMED));
+});
+
+test("the audit store being down says so in its own words: nothing was stored", async () => {
+  expect(await approveWith(AUDIT_DOWN)).toHaveTextContent("The audit store did not confirm");
+  cleanup();
+  toast.error.mockReset();
+  await saveWith(AUDIT_DOWN);
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("The audit store did not confirm")));
 });
 
 test("\"not listed as excluded\" isn't offered, and is sent as left out", async () => {

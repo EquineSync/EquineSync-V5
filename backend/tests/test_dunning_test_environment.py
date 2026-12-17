@@ -263,6 +263,9 @@ class _Probe:
                                    ensure_indexes=ensure("identity_duplicates")),
                                agreement_texts=SimpleNamespace(
                                    ensure_indexes=ensure("agreement_texts")),
+                               # #1597: the emergency care clause's indexes (core/emergency_care_clause_records).
+                               emergency_care_clause_records=SimpleNamespace(
+                                   ensure_indexes=ensure("emergency_care_clause")),
                                # FF-14-R002: the allowance-use indexes' own startup step (core/lesson_allowance).
                                lesson_allowance=SimpleNamespace(
                                    at_startup=ensure("lesson_allowance")))
@@ -337,6 +340,7 @@ class _Probe:
         assert self.index_results and all(ok for _, ok in self.index_results)
         assert "runtime.started" in self.dependency_calls
         assert "lesson_allowance" in self.dependency_calls  # FF-14-R002: startup runs the allowance step (stubbed here)
+        assert "emergency_care_clause" in self.dependency_calls  # #1597: startup makes the clause's indexes (stubbed here)
         assert ("database", "ping") in self.db.operations
 
     def install_memory_store(self):
