@@ -134,11 +134,13 @@ def test_the_deletion_calls_stripe_off_the_event_loop_in_its_order_with_its_keys
     r = _delete(client, headers)
     assert r.status_code == 200, r.text
     assert _deleted(db, user)
-    assert [c for c in stripe.calls if c[1]] == []
     order = [c[0] for c in stripe.calls]
-    # Checkouts are expired before any subscription is read, every cancel is confirmed before the pending items go.
-    assert order.index("checkout.sessions.expire") < order.index("subscriptions.list")
-    assert order.index("subscriptions.cancel") < order.index("invoice_items.delete")
+    assert [c for c in stripe.calls if c[1]] == []
+    # The order it always had: a read as the check reads, then every open checkout expired before the plans are read
+    # again, every cancel confirmed before the pending items go, and the pending list read again until it is empty.
+    assert order == ["checkout.sessions.list", "subscriptions.list",
+                     "checkout.sessions.list", "checkout.sessions.expire", "subscriptions.list", "subscriptions.cancel",
+                     "invoice_items.list", "invoice_items.delete", "invoice_items.list"]
     [expire] = [c for c in stripe.calls if c[0] == "checkout.sessions.expire"]
     assert expire[2] == f"account-delete-expire:{user['id']}:cs_open"
     assert [c["id"] for c in stripe.cancels] == [sid] and stripe.pending_items == []
