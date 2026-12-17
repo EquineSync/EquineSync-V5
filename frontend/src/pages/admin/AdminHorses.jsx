@@ -107,6 +107,7 @@ function AdminHorseDrawer({ horseId, open, onClose }) {
                   <div><span className="text-equinesync-graphite/55">Status:</span> {horse.status || "-"}</div>
                   {horse.breed && <div><span className="text-equinesync-graphite/55">Breed:</span> {horse.breed}</div>}
                   {horse.age != null && <div><span className="text-equinesync-graphite/55">Age:</span> {horse.age}</div>}
+                  <div><span className="text-equinesync-graphite/55">Created:</span> {formatTs(horse.created_at)}</div>
                 </div>
               </section>
 

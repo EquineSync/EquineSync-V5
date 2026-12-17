@@ -85,7 +85,7 @@ it.each([["payments", 3], ["events", 1], ["dunning", 2]])("each date in the Bill
   dates.forEach((el) => expect(el).toHaveClass("whitespace-nowrap"));
 });
 
-// Cards stand in for this table below 768 px. Above that it must show Created, which the horse's drawer leaves out.
+// Cards stand in for this table below 768 px, and they leave Created to the horse's drawer.
 it("the Horses table shows when a horse was added wherever the table itself shows", async () => {
   await open(<AdminHorses />);
   const table = within(await screen.findByTestId("admin-horses-table"));
@@ -93,6 +93,13 @@ it("the Horses table shows when a horse was added wherever the table itself show
   expect(table.getAllByRole("cell")[at]).toHaveClass("whitespace-nowrap");
   [table.getAllByRole("columnheader")[at], table.getAllByRole("cell")[at]].forEach((el) =>
     expect(el.className).not.toMatch(/(^|[\s:])!?(hidden|invisible|collapse|(not-)?sr-only|opacity-\S+|table-cell)(?=\s|$)/));
+});
+
+it("a horse's drawer shows when it was added, at any width", async () => {
+  await open(<AdminHorses />);
+  api.get.mockResolvedValue({ data: { horse: { id: "row-1", name: "Biscuit", created_at: "2026-12-20T12:00:00Z" }, ledger_summary: {} } });
+  await act(async () => { fireEvent.click(screen.getByTestId("admin-horses-card-row-1")); });
+  expect(screen.getByTestId("admin-horse-drawer-identity")).toHaveTextContent(/Created: Dec 20, 2026/);
 });
 
 it("the Horses scroll area is not a keyboard stop below 768 px, where cards replace the table", async () => {
