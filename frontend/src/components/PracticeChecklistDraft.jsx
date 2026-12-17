@@ -56,28 +56,28 @@ function Review({ draft, onDone, onDiscard }) {
 
   return (
     <div className="mt-2 space-y-2" data-testid="practice-draft-review">
-      <div className="text-[12.5px] text-equine-inkMuted">
+      <div className="text-sm text-equine-inkMuted">
         Edit each item. Only what you confirm reaches the rider, with a small note: “AI assisted. Trainer confirmed.”
       </div>
       {rows.map((row, i) => (
         <div key={i} className="rounded-lg border border-equine-hairline px-3 py-2">
-          <label className="flex items-center gap-2 text-[12.5px] text-equine-ink">
+          <label className="flex items-center gap-2 text-sm text-equine-ink">
             <input type="checkbox" checked={row.keep} disabled={busy} onChange={(e) => change(i, { keep: e.target.checked })}
               data-testid={`practice-draft-keep-${i}`} />
             Include this item
           </label>
-          <textarea className="input-field mt-1 w-full text-[13px]" rows={2} maxLength={TEXT_LIMIT} value={row.text} disabled={busy}
+          <textarea className="input-field mt-1 w-full text-sm" rows={2} maxLength={TEXT_LIMIT} value={row.text} disabled={busy}
             aria-label={`Item ${i + 1}`} onChange={(e) => change(i, { text: e.target.value })} data-testid={`practice-draft-text-${i}`} />
-          <div className="text-[12px] text-equine-inkMuted">From: {row.from}</div>
+          <div className="text-sm text-equine-inkMuted">From: {row.from}</div>
         </div>
       ))}
-      {message && <div className="text-[12.5px] text-equine-clay" role="status">{message}</div>}
+      {message && <div className="text-sm text-equine-clay" role="status">{message}</div>}
       <div className="flex gap-2 flex-wrap">
-        <button type="button" className="btn-primary text-[12px] !py-2 !px-3" disabled={busy || !chosen.length} onClick={confirm}
+        <button type="button" className="btn-primary text-sm !py-2 !px-3" disabled={busy || !chosen.length} onClick={confirm}
           data-testid="practice-draft-confirm">
           {busy ? "Adding..." : `Confirm and add ${chosen.length} item${chosen.length === 1 ? "" : "s"}`}
         </button>
-        <button type="button" className="btn-secondary text-[12px] !py-2 !px-3" disabled={busy} onClick={onDiscard}
+        <button type="button" className="btn-secondary text-sm !py-2 !px-3" disabled={busy} onClick={onDiscard}
           data-testid="practice-draft-discard">Discard</button>
       </div>
     </div>
@@ -104,7 +104,7 @@ function Draft({ lessonId, riderId }) {
     setDraft({ points: data.summary.points, jobId: data.job.id, riderId });
   };
 
-  if (!choices) return message ? <div className="text-[12.5px] text-equine-inkMuted mt-2" role="status">{message}</div> : null;
+  if (!choices) return message ? <div className="text-sm text-equine-inkMuted mt-2" role="status">{message}</div> : null;
   if (draft) {
     return (
       <Review draft={draft} onDiscard={() => setDraft(null)}
@@ -116,13 +116,13 @@ function Draft({ lessonId, riderId }) {
   }
   return (
     <div className="mt-2 space-y-2">
-      {message && <div className="text-[12.5px] text-equine-ink" role="status" data-testid="practice-draft-saved">{message}</div>}
+      {message && <div className="text-sm text-equine-ink" role="status" data-testid="practice-draft-saved">{message}</div>}
       <fieldset data-testid="practice-draft-choices">
-        <legend className="text-[12.5px] text-equine-inkMuted">
+        <legend className="text-sm text-equine-inkMuted">
           {choices.length ? "The lesson's details are always used. Pick anything else to use:" : "Only the lesson's details will be used."}
         </legend>
         {choices.map((choice) => (
-          <label key={choice.id} className="flex items-center gap-2 text-[13px] text-equine-ink">
+          <label key={choice.id} className="flex items-center gap-2 text-sm text-equine-ink">
             <input type="checkbox" checked={picked.includes(choice.id)} onChange={() => toggle(choice.id)} data-testid={`practice-draft-pick-${choice.id}`} />
             {choice.label}
           </label>
@@ -138,7 +138,7 @@ export default function PracticeChecklistDraft({ lessonId, riderId }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="basis-full" data-testid={`practice-draft-${lessonId}`}>
-      <button type="button" className="text-[12px] text-equine-lilac underline underline-offset-2" onClick={() => setOpen((now) => !now)}
+      <button type="button" className="text-sm text-equine-deepIce underline underline-offset-2" onClick={() => setOpen((now) => !now)}
         aria-expanded={open} data-testid={`practice-draft-toggle-${lessonId}`}>
         {open ? "Hide AI practice checklist" : "AI practice checklist (optional)"}
       </button>

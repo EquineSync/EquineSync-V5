@@ -16,7 +16,7 @@ import re
 from core import care_editor_commands
 
 import logging
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from core.finance_editor_commands import proven_update
@@ -52,11 +52,11 @@ from core.minor_safety import (
     student_workflow_scope,
 )
 from core.permissions import require, require_capability
-from core.horse_scope import fenced_horse_ids, horse_read_filter
-from core.leasee_grants import asks_from_an_owner_record, is_owner_of
+from core.horse_scope import fence_clause, fenced_horse_ids, horse_read_filter
+from core.leasee_grants import asks_from_an_owner_record, is_owner_of, lease_stood
 from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
-from core import audit, barn_grants, barn_scope
+from core import audit, barn_grants, barn_scope, lesson_reach, service_request_fence
 from core import minor_block_notice as block_notice
 from core import provider_messaging as pm
 from core.provider_messaging import compose_message
@@ -79,17 +79,87 @@ def _trainer_owned_filter(user: Dict[str, Any]) -> Dict[str, Any]:
     return barn_filter(user, {"$or": [{"trainer_id": user.get("id")}, {"trainer_user_id": user.get("id")}]})
 
 
+def _on_local_day(value: Any, local_day: date, zone) -> bool:
+    """Whether a stored lesson start falls on the barn's local day (FF-01-R003). As core.own_lessons.with_offset reads
+    it: a date alone is that date, a naive time is the barn's own, and an aware time is turned into the barn's zone."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    text = value.strip()
+    try:
+        if len(text) <= 10:
+            return date.fromisoformat(text) == local_day
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=zone)
+    return moment.astimezone(zone).date() == local_day
+
+
+def _day_window(local_day: date) -> Dict[str, Any]:
+    """The lesson starts a read of one barn-local day takes at all (FF-01-R003), before _on_local_day decides each:
+    those written from two days before the day to three after, as a dashed date and as ISO's basic form's compact
+    date. One clause for the staff list of a day's lessons and the dashboard's lessons tile, so the two read the same
+    starts. Both are string ranges, so a row with no start, or one not text, is never read."""
+    first, last = local_day - timedelta(days=2), local_day + timedelta(days=3)
+    window = {"$gte": first.isoformat(), "$lt": last.isoformat()}
+    basic = {"$type": "string", "$gte": first.isoformat().replace("-", ""),
+             "$lt": last.isoformat().replace("-", "")}
+    return {"$or": [{"start_time": window}, {"start_time": basic}]}
+
+
+# FD-27 (FF-01-R003, lead 23 Nov 2026): a lesson names its horse, a substitute and the horse actually ridden.
+LESSON_HORSE_FIELDS = ("horse_id", "substitute_horse_id", "actual_horse_id")
+
+
+def lesson_horse_fence(fenced) -> Dict[str, Any]:
+    """The clause that leaves out a lesson naming, in any of its horse fields, a horse in ``fenced`` (the reader's
+    core.horse_scope.fenced_horse_ids): top-level keys, one per field, and none for everyone the fence doesn't reach,
+    so their query is unchanged. One clause for the staff list of lessons and the dashboard's lessons tile (lead,
+    #1700, 28 Nov 23:37Z), so the two can't drift."""
+    return {field: {"$nin": list(fenced)} for field in LESSON_HORSE_FIELDS} if fenced else {}
+
+
+# A day is written YYYY-MM-DD and nothing else (date.fromisoformat would also take 20261123 and a week date).
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def _barn_start(text: str, zone) -> str:
+    """start_at for a lesson of the day (one _on_local_day kept): the start as the barn reads it, in the one form a
+    screen parses. A date alone is that date, YYYY-MM-DD. A naive time gets the barn's offset, as
+    core.own_lessons.with_offset gives it. Every time is written out by isoformat(), so a start stored in ISO's basic
+    form or with a space for the T (LessonIn takes both) reads on any browser. A start that cannot be read is sent as
+    stored."""
+    try:
+        if len(text) <= 10:
+            return date.fromisoformat(text).isoformat()
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=zone)
+    return moment.isoformat()
+
+
 def _current_participant_record(row: Optional[Dict[str, Any]]) -> bool:
     """Retired participant records cannot authorize a new substitution."""
     return bool(row and not row.get("deleted_at") and not row.get("archived_at")
                 and str(row.get("status") or "").lower() not in {"deleted", "archived", "inactive"})
 
 
+class _TrainerAssignmentRefused(HTTPException):
+    """The writer could not assign the trainer shared by all rows of a calendar import."""
+
+
+async def _assignable_trainers(db, user, ids, projection):
+    from core.barn_members import SCHEDULE_TRAINER_ROLES, member_rows  # call time: harnesses stub core modules
+    return await member_rows(db, resolve_barn_id(user), SCHEDULE_TRAINER_ROLES, ids, projection)
+
+
 async def _require_same_barn_trainer(db, user: Dict[str, Any], trainer_id: str) -> Dict[str, Any]:
-    from core.barn_members import member_rows  # call time: harnesses stub core modules
-    trainers = await member_rows(db, resolve_barn_id(user), {"trainer"}, [trainer_id], {"_id": 0, "id": 1, "full_name": 1, "email": 1})
+    trainers = await _assignable_trainers(db, user, [trainer_id], {"_id": 0, "id": 1, "full_name": 1, "email": 1})
     if not trainers:
-        raise HTTPException(422, "Unknown trainer")
+        raise _TrainerAssignmentRefused(422, "Unknown trainer")
     trainer = trainers[0]
     return trainer
 
@@ -98,7 +168,7 @@ async def _stamp_trainer_identity(db, user: Dict[str, Any], doc: Dict[str, Any])
     trainer_id = doc.get("trainer_id")
     if _is_trainer(user):
         if trainer_id and trainer_id != user.get("id"):
-            raise HTTPException(403, "Trainer can only assign their own trainer id")
+            raise _TrainerAssignmentRefused(403, "Trainer can only assign their own trainer id")
         doc["trainer_id"] = user.get("id")
         doc["trainer_name"] = user.get("full_name") or user.get("email") or user.get("id")
         return doc
@@ -213,6 +283,7 @@ class SafetyStopLiftIn(BaseModel):
 
 
 SAFETY_STOP_ACTIVE = ["active", "hard_stop"]
+RECORD_FLAGS_MAX = 200  # each kind (horses, riders) in GET /safety-stops/record-flags
 
 
 class LessonSubstitutionIn(BaseModel):
@@ -239,6 +310,12 @@ UNKNOWN_BLOCKS = False
 PARTICIPANT_UNKNOWN = "participant_availability_unknown"
 
 
+def _require_individual_lesson_move(lesson):
+    """A joined group lesson keeps the published occurrence's identity and span."""
+    if lesson.get("group_opening_id"):
+        raise HTTPException(409, "This booking belongs to a group lesson and cannot be moved individually.")
+
+
 class LessonRescheduleIn(BaseModel):
     """Founder finding 27 Sep 2026: a lesson may move at any time until the
     trainer marks it complete, including after its start time."""
@@ -253,6 +330,12 @@ class LessonReopenIn(BaseModel):
     """Undo a completion marked on the wrong lesson; the credit it spent is restored."""
     reason: Optional[str] = None
     request_id: Optional[str] = None  # FF-15-R010: a retry with the same id answers the lesson as it stands
+
+
+class LessonAllowanceReturnIn(BaseModel):
+    """FF-14-R002 (EX5): return the allowance unit a family's late cancel used."""
+    request_id: str = Field(min_length=8, max_length=128)  # a retry with the same id answers the lesson as it stands
+    reason: Optional[str] = Field(None, max_length=500)
 
 
 class TrainingCancelIn(BaseModel):
@@ -284,6 +367,8 @@ class MessageIn(BaseModel):
     guardian_user_ids: Optional[list[str]] = Field(None, max_length=50)
     # G1 WS-E (ES-FEAT-COMMUNICATIONS-010): the sender's confirmed uploads.
     attachment_ids: Optional[list[str]] = None
+    # FF-28-R009 PR 2 (COMMS_FEATURES=message_ack_required): ask the people named to acknowledge it.
+    acknowledgment_required: Optional[bool] = None
 
 
 class AttachmentIntentIn(BaseModel):
@@ -569,12 +654,49 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if source_suitability in {"blocked", "not_suitable", "safety_stop"}:
                 raise HTTPException(409, "Safety Stop blocks lesson/training participation")
 
+    async def _lesson_stop_subjects(user, lesson, rider_id):
+        """The rider row and the horse a lesson's stop check reads: the horse it rides (its substitute horse, if any),
+        with the stop flags only, and its bare id where the row can't be read here (the stops collection still names it)."""
+        rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
+        horse_id = lesson.get("substitute_horse_id") or lesson.get("horse_id")
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}),
+                                         {"_id": 0, "id": 1, "safety_stop_active": 1, "suitability_status": 1}) if horse_id else None
+        return rider, horse or ({"id": horse_id} if horse_id else None), horse_id
+
+    async def _staff_move_stop_warnings(user, lesson):
+        """Founder, 18 Nov 2026 ("Q4 warn"): a staff move of a lesson whose horse or rider has an active safety stop goes
+        ahead with a warning. Each is read by the booking's own check (_enforce_safety_stop), so the move warns exactly
+        where a booking would refuse. Only which one, and whether its status could be read, is returned: never the
+        stop's reason."""
+        rider_id = lesson.get("substitute_rider_id") or lesson.get("rider_id")
+        rider, horse, _ = await _lesson_stop_subjects(user, lesson, rider_id)
+        # As for the horse: a rider whose row can't be read here is still named in the stops collection (review, 19 Nov).
+        rider = rider or ({"id": rider_id} if rider_id else None)
+        from pymongo.errors import PyMongoError
+        warnings = []
+        for subject, record in (("horse", horse), ("rider", rider)):
+            if not record:
+                continue
+            try:
+                await _enforce_safety_stop(user=user, **{subject: record})
+            except HTTPException as refused:   # the check refuses only with 409
+                state = "unreadable" if str(refused.detail).startswith("Safety status is unavailable") else "stopped"
+                warnings.append({"subject": subject, "state": state})
+            except PyMongoError:
+                # A failed stop read is a status that couldn't be read: the warning says so and the move goes ahead,
+                # as a failed availability read does (CodeRabbit, 19 Nov). Logged, so a recurring failure is seen.
+                logger.warning("lesson %s: the %s's safety stops could not be read; the staff move went ahead",
+                               lesson.get("id"), subject)
+                warnings.append({"subject": subject, "state": "unreadable"})
+        return warnings
+
     async def _record_lesson_training_event(
         collection_name: str,
         record_id: str,
         event_type: str,
         user: Dict[str, Any],
         metadata: Dict[str, Any],
+        *, session=None,
     ) -> None:
         await db.lesson_training_events.insert_one({
             "id": new_id(),
@@ -585,7 +707,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "metadata": metadata,
             "created_at": _iso(_now_utc()),
             "created_by_user_id": user["id"],
-        })
+        }, **({"session": session} if session is not None else {}))
 
     async def _require_same_barn_horse(user: Dict[str, Any], horse_id: Optional[str]) -> Optional[Dict[str, Any]]:
         if not horse_id:
@@ -609,7 +731,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # ---------------- Lessons ----------------
 
     @router.get("/lessons")
-    async def list_lessons(response: Response, user=Depends(get_current_user)):
+    async def list_lessons(response: Response, day: Optional[str] = None, user=Depends(get_current_user)):
         if not barn_scope.is_barn_staff(user):
             # Audit finding 3 (2 Oct 2026): a family sees the lessons of the riders it may act for, never the barn's
             # whole schedule. FF-15-R010 (lead, 3 Nov): the same riders, allowlisted projection and order as
@@ -628,7 +750,46 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if _is_trainer(user):
             ids = await _trainer_ids_for(user)  # own, plus the trainers they cover
             q = barn_filter(user, {"$or": [{"trainer_id": {"$in": ids}}, {"trainer_user_id": {"$in": ids}}]})
-        rows = await list_collection("lessons", q, sort_field="start_time")
+        # FD-27 (FF-01-R003, lead 23 Nov 2026): none of a lesson's horses may be one whose owner removed this reader
+        # (as the barn board, routes/dashboard.py): lesson_horse_fence, the clause the dashboard's lessons tile uses.
+        q = {**q, **lesson_horse_fence(await fenced_horse_ids(db, user))}
+        # FF-01-R003 (lead, 23 Nov 2026): an optional barn-local day. A coarse start_time window by the written date,
+        # then the exact local day: without it the list is the newest 500, which can miss today. Offsets run from -12:00
+        # to +14:00, so an aware start's written date can be two days from the barn's: the window is [day-2, day+3), as a
+        # dashed date and, for ISO's basic form (which LessonIn also takes), as the same days' compact dates. Both are
+        # string ranges, so a row with no start, or one not text, is never read. _day_window builds it, for this list
+        # and for the dashboard's lessons tile (routes/dashboard.py) alike.
+        local_day = zone = None
+        if day is not None:
+            try:
+                if not _DAY.fullmatch(day):
+                    raise ValueError(day)
+                local_day = date.fromisoformat(day)
+                window = _day_window(local_day)
+            except (ValueError, OverflowError):
+                raise HTTPException(422, "day must be a date, YYYY-MM-DD")
+            from core import barn_clock
+            zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
+            q = {"$and": [q, window]}
+        if local_day is None:
+            rows = await list_collection("lessons", q, sort_field="start_time")
+        else:
+            # The day is chosen as the window is read, newest first as the list is, before the list's 500 (the day after
+            # sorts first), and the read stops at the day's 500th lesson rather than loading the whole window.
+            from core.helpers import LIST_LIMIT
+            rows = []
+            cursor = db.lessons.find(q, {"_id": 0}).sort("start_time", -1)
+            try:
+                async for row in cursor:
+                    if _on_local_day(row.get("start_time"), local_day, zone):
+                        rows.append(row)
+                        if len(rows) == LIST_LIMIT:
+                            break
+            finally:
+                await cursor.close()
+            # The start as the barn reads it (a naive time gets the barn's offset), so a screen never reads it in its own.
+            for row in rows:
+                row["start_at"] = _barn_start(row["start_time"].strip(), zone)   # _on_local_day kept only strings
         from core import lesson_coverage_safety as coverage
         from core import lesson_outcome
         for row in rows:
@@ -637,6 +798,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             condition = await coverage.status(db, user, row)
             if condition:
                 row["completion_review"] = condition
+        from core import lesson_allowance
+        if _is_trainer(user) and lesson_allowance.on():
+            await lesson_allowance.attach_trainer_uses(db, user, rows)
         return rows
 
     @router.get("/horses/{horse_id}/lesson-impact", dependencies=[Depends(require_capability("training:write", get_current_user))])
@@ -759,6 +923,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if {k: prior.get(k) for k in entry_key} != entry_key or prior.get("by_user_id") != user.get("id"):
                 raise te._changed("request_id_reused", "This request id was already used for different actuals.")
             return _lesson_actuals_view(lesson)
+        # Optional (CodeRabbit, 17 Nov, #1559): the start time the caller's form showed. A lesson moved since is refused,
+        # so nothing is recorded against a time the person did not see. A caller that sends none is as before.
+        seen_start = body.get("lesson_start_time")
+        if seen_start is not None:
+            if not isinstance(seen_start, str) or len(seen_start) > 64:
+                raise HTTPException(422, "lesson_start_time must be the lesson's start time as shown.")
+            if seen_start != lesson.get("start_time"):
+                raise te._changed("start_changed", "This lesson's time changed since you opened it. Review it, then record again.")
         if actual_horse_id is not None:
             if not isinstance(actual_horse_id, str) or not actual_horse_id or len(actual_horse_id) > 100:
                 raise HTTPException(422, "actual_horse_id must be a horse id, or null when not known.")
@@ -766,6 +938,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 raise HTTPException(422, "A late cancellation has no actual horse.")
             if not await db.horses.find_one(horse_read_filter(user, {"id": actual_horse_id}), {"_id": 0, "id": 1}):
                 raise HTTPException(422, "Choose a horse from this barn.")
+        # #1780: the delegator's reach, for every horse the lesson names and the one recorded as ridden
+        await lesson_reach.require(db, user, lesson, also=(actual_horse_id,))
         start_time = lesson.get("start_time")
         # Only actuals recorded for this start time are current; a reschedule begins a fresh record.
         current_entries = [h for h in history if h.get("lesson_start_time") == start_time]
@@ -817,13 +991,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         named = [kinds[k] for k in entry.get("with", []) if k in kinds] or ["a lesson"]
         return f"The {entry['subject']} already has {' and '.join(named)} at this time."
 
-    async def _insert_lesson_in_session(user, doc, session, *, refuse_overlaps=False):
+    async def _insert_lesson_in_session(user, doc, session, *, refuse_overlaps=False, allow_trainer_overlap=False,
+                                        group_join=False):
         """FF-15-R010 slice 3a: the lesson insert, inside the caller's snapshot transaction, fenced against a safety
         stop raised on its rider or horse. Returns the lesson's overlaps (schedule_fences.lesson_overlaps); with
         ``refuse_overlaps`` (an approved lesson request, lead ruling 3 Nov) a recorded trainer, rider or horse
         overlap refuses the lesson (409 trainer_busy / rider_busy / horse_busy), and "unknown" is returned as a
         warning, as a reschedule treats it (founder 2026-10-31T13:33Z). Without it, only a planned ride on the horse
-        refuses (409 horse_busy, ``with: ["planned_ride"]``).
+        refuses (409 horse_busy, ``with: ["planned_ride"]``). ``allow_trainer_overlap`` (a calendar import, founder
+        FQ-C2 C2-2, 18 Nov 2026: a group lesson imports every rider) leaves the trainer's clash out of what
+        ``refuse_overlaps`` refuses when it is a group lesson (_trainer_clash_is_a_group_lesson); the rider's and
+        horse's still refuse, and it is still reported in the overlaps.
 
         The stop check before it reads committed stops; a stop raised after that read would not otherwise stop the
         insert. Both bump the subject's fence (schedule_fences.prepare_subject_fences, which the caller runs before the
@@ -840,11 +1018,22 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             {"_id": 0, "id": 1}, session=session)
         if stopped:
             raise HTTPException(409, "Safety Stop blocks lesson/training participation")
-        overlaps = await schedule_fences.lesson_overlaps(db, user, doc, session)
+        from core.schedule_participant_availability import group_lesson_rows_filter
+        overlap_options = {"lesson_filter": group_lesson_rows_filter()} if group_join else {}
+        overlaps = await schedule_fences.lesson_overlaps(db, user, doc, session, **overlap_options)
         busy = [entry for entry in overlaps if entry["state"] == "recorded_conflict"]
-        if refuse_overlaps and busy:
-            raise HTTPException(409, {"code": f"{busy[0]['subject']}_busy", "overlaps": overlaps,
-                                      "message": f"{_busy_wording(busy[0])} Choose another time or decline."})
+        refused = []
+        for entry in busy:
+            if entry["subject"] == "trainer":
+                if group_join:
+                    if await _trainer_clash_is_same_group(user, doc, entry, session):
+                        continue
+                elif allow_trainer_overlap and await _trainer_clash_is_a_group_lesson(user, doc, entry, session):
+                    continue
+            refused.append(entry)
+        if refuse_overlaps and refused:
+            raise HTTPException(409, {"code": f"{refused[0]['subject']}_busy", "overlaps": overlaps,
+                                      "message": f"{_busy_wording(refused[0])} Choose another time or decline."})
         # Lead ruling 3 Nov: a lessee's planned ride holds the horse even against the trainer's own booking, which only
         # warns of its other overlaps. The ride's rider, time and note are never given. A lesson already over is a
         # record of what happened, so it only warns; one still running could overlap a ride still to come.
@@ -855,14 +1044,107 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await insert_quick_record(db,"lessons",doc,session=session)
         return overlaps
 
-    async def _insert_lesson_fenced(user, doc, also=None, refuse_overlaps=False):
+    async def _trainer_clash_is_a_group_lesson(user, doc, entry, session) -> bool:
+        """For ``allow_trainer_overlap`` (founder FQ-C2 C2-2): the trainer's recorded clash is a group lesson only when it
+        is solely with lessons at this barn. A clash with any other kind, or the trainer teaching at another barn then
+        (core/trainer_elsewhere; this barn's check names that only as "a lesson"), still refuses, and so does an
+        elsewhere read that is incomplete or can't be read. Inside the booking's transaction, as the check it narrows."""
+        if entry.get("with") != ["lesson"]:
+            return False
+        from pymongo.errors import PyMongoError
+        from core import schedule_fences, trainer_elsewhere
+        from core.barn_clock import barn_zone
+        from core.schedule_participant_availability import effective_participants
+        try:
+            trainer = effective_participants(doc).get("trainer")
+            span = schedule_fences.window(doc.get("start_time"), doc.get("duration_min"),
+                                          await barn_zone(db, resolve_barn_id(user)))
+            if not trainer or span is None:
+                return False
+            start = datetime.fromisoformat(span["start_at"])
+            end = start + timedelta(minutes=span["minutes"])
+            away = await trainer_elsewhere.read(db, [trainer], resolve_barn_id(user),
+                                                *trainer_elsewhere.days_around(start, end), session=session)
+        except PyMongoError:
+            raise   # the transaction retries or is not confirmed, as the overlap read does
+        except Exception:   # noqa: BLE001 - unreadable is never a group lesson
+            logger.exception("lesson %s: the trainer's other barns could not be read; the clash is refused", doc.get("id"))
+            return False
+        return not trainer_elsewhere.busy(away, trainer, start, end, {span["date"], span["end_date"]})
+
+    async def _trainer_clash_is_same_group(user, doc, entry, session) -> bool:
+        """A join shares only its exact group/date/span, with every overlap read in the booking transaction.
+
+        The calendar-import permission is deliberately broader. Unknown data,
+        truncated reads, another group, private lessons and teaching elsewhere
+        never qualify for the join's exception. Rider and horse conflicts are
+        still refused by the ordinary participant check.
+        """
+        from core import schedule_fences
+        from core.barn_clock import barn_zone
+        from core.schedule_participant_availability import (effective_participants, group_lesson_rows_filter,
+                                                               _aware, _inactive, _row_time)
+        if not isinstance(doc.get("group_opening_id"), str) or not isinstance(doc.get("group_date"), str):
+            return False
+        if not await _trainer_clash_is_a_group_lesson(user, doc, entry, session):
+            return False
+        zone = await barn_zone(db, resolve_barn_id(user))
+        span = schedule_fences.window(doc.get("start_time"), doc.get("duration_min"), zone)
+        trainer = effective_participants(doc).get("trainer")
+        if span is None or not trainer or doc["group_date"] != span["date"]:
+            return False
+        start = datetime.fromisoformat(span["start_at"])
+        end = start + timedelta(minutes=span["minutes"])
+        low = (date.fromisoformat(span["date"]) - timedelta(days=1)).isoformat()
+        high = (date.fromisoformat(span["end_date"]) + timedelta(days=2)).isoformat()
+        rows = await db.lessons.find(barn_filter(user, {**group_lesson_rows_filter(), "$and": [
+            {"$or": [{key: trainer} for key in ("trainer_id", "trainer_user_id", "substitute_trainer_id")]},
+            {"$or": [{"start_time": {"$gte": low, "$lt": high}},
+                     {"start_time": {"$not": {"$regex": r"^\d{4}-\d{2}-\d{2}"}}}]}]}),
+            {"_id": 0, "id": 1, "group_opening_id": 1, "group_date": 1, "start_time": 1, "duration_min": 1,
+             "trainer_id": 1, "trainer_user_id": 1, "substitute_trainer_id": 1,
+             "status": 1, "cancelled": 1, "completed": 1}, session=session).limit(501).to_list(501)
+        if len(rows) > 500:
+            return False
+        found = False
+        for row in rows:
+            if row.get("id") == doc.get("id") or _inactive(row) or effective_participants(row).get("trainer") != trainer:
+                continue
+            known_start = _aware(row.get("start_time"))
+            if known_start is not None and known_start >= end:
+                continue  # A later start cannot overlap, regardless of an unreadable duration.
+            if "duration_min" not in row:
+                return False  # A legacy default cannot establish an exact recorded group span.
+            try:
+                other = _row_time("lessons", row, zone).get("window")
+            except (TypeError, ValueError, OverflowError):
+                return False
+            if other is None:
+                return False
+            at, other_end = other
+            if at >= end or start >= other_end:
+                continue
+            if (row.get("group_opening_id") != doc["group_opening_id"] or row.get("group_date") != doc["group_date"]
+                    or at != start or other_end != end):
+                return False
+            found = True
+        return found
+
+    async def _insert_lesson_fenced(user, doc, also=None, refuse_overlaps=False, allow_trainer_overlap=False,
+                                    before=None, group_join=False):
         """A lesson insert in its own snapshot transaction (_insert_lesson_in_session). ``also(session, doc)``, when
         given, is the caller's own write in that same transaction (an approved lesson request settling, slice 3b): a
         refusal there leaves no lesson. Returns (the lesson's overlaps, what ``also`` returns)."""
         from core import schedule_fences
 
         async def apply(session):
-            overlaps = await _insert_lesson_in_session(user, doc, session, refuse_overlaps=refuse_overlaps)
+            if before is not None:
+                from core.lesson_booking_writer import BookingReplay
+                replay = await before(session, doc)
+                if isinstance(replay, BookingReplay):
+                    return [], replay
+            overlaps = await _insert_lesson_in_session(user, doc, session, refuse_overlaps=refuse_overlaps,
+                                                       allow_trainer_overlap=allow_trainer_overlap, group_join=group_join)
             return overlaps, (await also(session, doc) if also else None)
 
         return await _lesson_transaction(user, schedule_fences.lesson_subjects(doc), apply,
@@ -901,18 +1183,32 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         except PyMongoError:
             raise HTTPException(503, unconfirmed) from None
 
-    async def _book_lesson(fields: Dict[str, Any], request: Request, user, also):
+    async def _book_lesson(fields: Dict[str, Any], request: Request, user, also, *, allow_trainer_overlap=False,
+                            before=None, group_join=False):
         """FF-15-R010 slice 3b: book a lesson from ``fields`` (a POST /lessons body) on create_lesson's own checks and
         fenced insert, with ``also(session, doc)`` committed in the same transaction. The one path an approved lesson
-        request books by (core/lesson_booking_writer.py)."""
+        request books by (core/lesson_booking_writer.py), which never sets ``allow_trainer_overlap``; a calendar import
+        sets it (founder FQ-C2 C2-2)."""
         from pydantic import ValidationError
         from core import refusal_detail
+        from core.lesson_booking_writer import BookingReplay
+        if group_join:
+            from core import training_features
+            if not (training_features.enabled(training_features.LESSONS)
+                    and training_features.enabled(training_features.GROUP_LESSONS)):
+                raise HTTPException(404, "Not found")
+            if before is None:
+                raise HTTPException(503, "Group lesson booking is unavailable.")
         try:
             body = LessonIn(**fields)
         except ValidationError as error:
             raise HTTPException(422, refusal_detail.detail(error.errors())) from None
         doc = await _prepare_lesson(body, request, user)
-        overlaps, result = await _insert_lesson_fenced(user, doc, also=also, refuse_overlaps=True)
+        overlaps, result = await _insert_lesson_fenced(user, doc, also=also, refuse_overlaps=True,
+                                                       allow_trainer_overlap=allow_trainer_overlap,
+                                                       before=before, group_join=group_join)
+        if isinstance(result, BookingReplay):
+            return {**clean(result.lesson), "overlaps": []}, result.result
         from core import lesson_notices
         await lesson_notices.deliver_safely(db, doc["id"], doc.get("barn_id"))
         return {**clean(doc), "overlaps": overlaps}, result
@@ -922,20 +1218,35 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/lessons", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def create_lesson(body: LessonIn, request: Request, user=Depends(get_current_user)):
+        from core.delegation import ReachUnchecked
         from core.quick_add_commands import refusal_writes_nothing
-        async with refusal_writes_nothing():  # its checks, then one transaction that a refusal aborts
-            doc = await _prepare_lesson(body, request, user)
+        # its checks, then one transaction that a refusal aborts; a reach the store couldn't check is read before both
+        async with refusal_writes_nothing(also=(ReachUnchecked,)):
+            doc = await _prepare_lesson(body, request, user, reach=True)
             overlaps, _ = await _insert_lesson_fenced(user, doc)
+        # The insert has committed. A direct booking is the one way to make a lesson that kept no record of who made
+        # it; an approved request, a group join and a calendar import keep their own. So management can read it where
+        # it reads the rest of the audit trail.
+        await audit.record(action="lesson.created", user=user, request=request, resource_type="lesson",
+                           resource_id=doc["id"], outcome="success", status_code=200,
+                           metadata={"rider_id": doc.get("rider_id"), "trainer_id": doc.get("trainer_id")})
         from core import lesson_notices
         await lesson_notices.deliver_safely(db, doc["id"], doc.get("barn_id"))
         # A trainer's own booking is deliberate (lead ruling 3 Nov): overlaps are reported for a warning, not refused,
         # except a lessee's planned ride on the horse (horse_busy, _insert_lesson_in_session).
         return {**clean(doc), "overlaps": overlaps}
 
-    async def _prepare_lesson(body: LessonIn, request: Request, user) -> Dict[str, Any]:
+    async def _prepare_lesson(body: LessonIn, request: Request, user, *, reach: bool = False) -> Dict[str, Any]:
         """create_lesson's checks: the rider and horse records, safety stops, the trainer, and the guardian gate.
-        Returns the lesson to insert; nothing is written here."""
+        Returns the lesson to insert; nothing is written here. ``reach``: the booking is the writer's own, under
+        training:write (POST /lessons), so a delegate's reach is asked (#1780). A group join books as the family and an
+        approved request or an import as staff who hold training:write by role, so they don't pass it."""
+        # #1736: the lesson's own tie to a student profile is barn management's to write, to a current profile in this
+        # barn. First, so a writer who may not tie is refused before any other check reads anything.
+        from core import student_profile_ties
+        tie = await student_profile_ties.check(db, user, body.student_profile_id, record="lesson")
         doc = body.model_dump()
+        doc["student_profile_id"] = tie   # as checked: without surrounding spaces, or None
         # Best-effort name resolution so list views render without an extra
         # lookup hop. Missing references are tolerated (operationally a
         # rider record may be added later, after the lesson is sketched in).
@@ -956,6 +1267,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             doc["horse_name"] = horse["name"] if horse else None
         else:
             horse = None
+        if reach:   # #1780: the delegator's reach, for the horse or, with none, a source that holds it now
+            await lesson_reach.require(db, user, {"horse_id": body.horse_id})
         await _enforce_safety_stop(
             user=user,
             horse=horse,
@@ -966,11 +1279,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core import lesson_leases
         await lesson_leases.check(db, rider=rider, horse_id=body.horse_id, start_time=body.start_time)  # C68
         await _stamp_trainer_identity(db, user, doc)
-        doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
+        # Who made this lesson: the signed-in person whose act builds the row. Every lesson is built here (a direct
+        # booking, an approved request, a group join, a calendar import), so every new lesson keeps its maker. The
+        # trainer above is who teaches it, which is not always who made it (founder SC-3t, 28 Nov 2026).
+        doc.update({"id": new_id(), "created_at": _iso(_now_utc()), "created_by_user_id": user.get("id")})
         stamp_barn(user, doc)
         students = await _students_for_subjects(
             user=user,
-            student_profile_id=body.student_profile_id,
+            student_profile_id=tie,
             rider=rider,
         )
         guard_scope = _guarded_scope_reference(
@@ -1003,17 +1319,22 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.lessons.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Lesson not found")
+        await lesson_reach.require(db, user, existing)   # #1780: the delegator's reach, for every horse the lesson names
         from core.finance_editor_commands import assert_source_record
         assert_source_record("lessons", existing)
         from core import lesson_op_identity as op_identity
         op = op_identity.request_of("cancel", lesson_id, body)
         cancelled = bool(existing.get("cancelled") or existing.get("status") == "cancelled")
-        from core import lesson_notices
+        from core import lesson_group_vacancies, lesson_notices
         if op_identity.replayed(existing, "cancel", op, user, outcome_holds=cancelled):
             await lesson_notices.deliver_safely(db, lesson_id, existing.get("barn_id"))  # a retry sends what is still owed
+            await lesson_group_vacancies.reconcile_safely(db, existing, router)
             return clean(existing)
         if cancelled:
             raise HTTPException(409, "Lesson is already cancelled")
+        if (lesson_group_vacancies.available() and lesson_group_vacancies.is_group(existing)
+                and (existing.get("completed") or existing.get("status") == "completed")):
+            raise HTTPException(409, "This group lesson is already recorded as completed.")
         now = _iso(_now_utc())
         cancelled_at = body.cancelled_at or now
         updates = {
@@ -1025,20 +1346,29 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "cancel_request": op_identity.stamp(op, user) or None,
             "updated_at": now,
         }
-        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in op_identity.CANCEL_FENCE}}, proven_update(lesson_notices.with_owed({"$set": updates}, "cancelled", lesson_id, user["id"])))
-        if changed.matched_count != 1:
-            raise HTTPException(409, "This session changed. Review the current record before another action.")
-        await _record_lesson_training_event(
-            "lessons",
-            lesson_id,
-            "lesson.cancelled",
-            user,
-            {"reason": body.reason[:500], "cancelled_at": cancelled_at},
-        )
+        match = {**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in op_identity.CANCEL_FENCE}}
+
+        async def apply(session=None):
+            fields = dict(updates)
+            if session is not None and await lesson_group_vacancies.fence_existing(db, existing, session):
+                fields.update(lesson_group_vacancies.mark(existing))
+            txn = {"session": session} if session is not None else {}
+            changed = await db.lessons.update_one(match, proven_update(
+                lesson_notices.with_owed({"$set": fields}, "cancelled", lesson_id, user["id"])), **txn)
+            if changed.matched_count != 1:
+                raise HTTPException(409, "This session changed. Review the current record before another action.")
+            await _record_lesson_training_event("lessons", lesson_id, "lesson.cancelled", user,
+                                               {"reason": body.reason[:500], "cancelled_at": cancelled_at}, **txn)
+
+        if lesson_group_vacancies.mark(existing):
+            await lesson_group_vacancies.transaction(db, apply)
+        else:
+            await apply()
         await lesson_notices.deliver_safely(db, lesson_id, existing.get("barn_id"))
+        await lesson_group_vacancies.reconcile_safely(db, existing, router)
         return clean(await db.lessons.find_one(scope, {"_id": 0}))
 
-    async def _raise_stop_fenced(user, scope, subject, subject_id, stop, reason, now):
+    async def _raise_stop_fenced(user, scope, lesson, subject, subject_id, stop, reason, now):
         """FF-15-R010 slice 1: a stop joins the subject revision fence lesson completion uses, in one transaction.
 
         Completion bumps lesson_completion_authority_revision on the rider and horse rows in its snapshot
@@ -1050,7 +1380,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from pymongo.errors import CollectionInvalid, OperationFailure, PyMongoError
         from pymongo.read_concern import ReadConcern
         from pymongo.write_concern import WriteConcern
-        from core import lesson_notices
+        from core import lesson_group_vacancies, lesson_notices
         collection = "horses" if subject == "horse" else "riders"
         try:
             for name in ("safety_stops", "lessons", "lesson_training_events", collection):  # none can be created in the txn
@@ -1078,11 +1408,18 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 if already:
                     raise HTTPException(409, f"A safety stop is already active for this {subject}")
                 await db.safety_stops.insert_one(dict(stop), session=session)
+                active_lesson = {**scope, "completed": {"$ne": True}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}}
+                vacancy = {}
+                if lesson_group_vacancies.mark(lesson):
+                    current = await db.lessons.find_one(active_lesson, session=session)
+                    if current and lesson_group_vacancies.is_group(current) and await lesson_group_vacancies.fence_existing(db, current, session):
+                        vacancy = lesson_group_vacancies.mark(current)
                 await db.lessons.update_one(
-                    {**scope, "completed": {"$ne": True}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}},
+                    active_lesson,
                     lesson_notices.with_owed({"$set": {"status": "cancelled", "cancelled": True, "cancelled_at": now,
                               "cancelled_by_user_id": user["id"], "cancel_reason": f"Safety stop: {reason[:480]}",
-                              "safety_stop": True, "safety_stop_id": stop["id"], "updated_at": now}},
+                              "safety_stop": True, "safety_stop_id": stop["id"], "updated_at": now,
+                              **vacancy}},
                                              "stopped", stop["id"], user["id"]),
                     session=session)
                 # The training event commits with the stop, so a stop never lacks it (as completion records its own).
@@ -1138,10 +1475,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "raised_at": now,
         }
         stamp_barn(user, stop)
-        from core import lesson_notices
+        from core import lesson_group_vacancies, lesson_notices
         if lesson_notices.on():  # C52: barn management is told of every stop raised
             stop[lesson_notices.STOP_OWED] = True
-        await _raise_stop_fenced(user, scope, subject, subject_id, stop, reason, now)  # records its training event too
+        await _raise_stop_fenced(user, scope, lesson, subject, subject_id, stop, reason, now)  # records its training event too
         await audit.record(
             action="safety_stop.raised", user=user, request=request,
             resource_type="safety_stop", resource_id=stop["id"], outcome="success", status_code=200,
@@ -1152,6 +1489,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await lesson_notices.deliver_stop(db, stop["id"], stop.get("barn_id"))
         except Exception:
             logger.exception("safety stop %s: management notices not delivered; they stay owed", stop["id"])
+        await lesson_group_vacancies.reconcile_safely(db, lesson, router)
         return clean({k: v for k, v in stop.items() if k != lesson_notices.STOP_OWED})
 
     @router.get(
@@ -1164,6 +1502,55 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         barn_scope.require_barn_lead(user)
         extra = {"status": {"$in": SAFETY_STOP_ACTIVE}} if status == "active" else {}
         return await list_collection("safety_stops", barn_filter(user, extra), sort_field="raised_at")
+
+    async def _record_stop_reasons(user, row):
+        """Which of a record's own marks a booking refuses, each field read by the booking's own check
+        (_enforce_safety_stop) with no id, so no stop row is read: marked_stopped, suitability_<value>,
+        status_unreadable."""
+        reasons = []
+        for field in ("safety_stop_active", "suitability_status"):
+            try:
+                await _enforce_safety_stop(user=user, horse={field: row.get(field)})
+            except HTTPException as refused:
+                if str(refused.detail).startswith("Safety status is unavailable"):
+                    reasons += [] if "status_unreadable" in reasons else ["status_unreadable"]
+                elif field == "safety_stop_active":
+                    reasons.append("marked_stopped")
+                else:
+                    reasons.append("suitability_" + row[field].strip().lower())
+        return reasons
+
+    @router.get(
+        "/safety-stops/record-flags",
+        dependencies=[Depends(require_capability("training:read", get_current_user))],
+    )
+    async def list_safety_stop_record_flags(user=Depends(get_current_user)):
+        """Lead, 19 Nov 2026 (after #1575): the horses and riders whose own record stops a booking (a stop flag, a
+        blocked / not_suitable / safety_stop suitability, or marks that can't be read), shown with the barn's stops.
+        No screen sets these (imports and older rows do), and a staff move's "Check the stop" warning points here.
+        For the same people as the stops list; reason codes only, at most RECORD_FLAGS_MAX of each kind."""
+        barn_scope.require_barn_lead(user)
+        # A query's $type also matches an array's elements, so an array ([false], ["suitable"]) slips past the "not a
+        # bool / string" clauses; the booking check refuses one as unreadable, so arrays are matched as such (CodeRabbit).
+        marked = {"$or": [
+            {"safety_stop_active": True},
+            {"safety_stop_active": {"$exists": True, "$not": {"$type": ["bool", "null"]}}},
+            {"safety_stop_active": {"$type": "array"}},
+            {"suitability_status": {"$regex": r"^\s*(blocked|not_suitable|safety_stop)\s*$", "$options": "i"}},
+            {"suitability_status": {"$exists": True, "$not": {"$type": ["string", "null"]}}},
+            {"suitability_status": {"$type": "array"}}]}
+        fields = {"_id": 0, "id": 1, "name": 1, "full_name": 1, "safety_stop_active": 1, "suitability_status": 1}
+        horses = await db.horses.find(horse_read_filter(user, marked), fields).sort(
+            [("name", 1), ("id", 1)]).to_list(RECORD_FLAGS_MAX + 1)
+        riders = await db.riders.find(barn_filter(user, {**marked, "deleted_at": {"$exists": False}}), fields).sort(
+            [("full_name", 1), ("id", 1)]).to_list(RECORD_FLAGS_MAX + 1)
+        flags = []
+        for kind, rows in (("horse", horses), ("rider", riders)):
+            for row in rows[:RECORD_FLAGS_MAX]:   # the query selects only records with at least one mark
+                flags.append({"subject_type": kind, "subject_id": row["id"],
+                              "subject_name": row.get("full_name") or row.get("name") or row["id"],
+                              "reasons": await _record_stop_reasons(user, row)})
+        return {"flags": flags, "truncated": len(horses) > RECORD_FLAGS_MAX or len(riders) > RECORD_FLAGS_MAX}
 
     @router.post(
         "/safety-stops/{stop_id}/lift",
@@ -1243,6 +1630,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                          "rider_id", "horse_id", "trainer_id", "substitution_state", "substitute_rider_id",
                          "substitute_horse_id", "substitute_trainer_id", "substitution_reason", "substituted_at",
                          "substituted_by_user_id", "substitution_guardian_guard_state_token")
+        from core import lesson_openings
+        settle_waitlist = ("rider" in plan["changed"] and lesson_openings._group_on()
+                           and isinstance(existing.get("group_opening_id"), str)
+                           and isinstance(existing.get("group_date"), str))
+        if settle_waitlist:
+            source_fields += ("group_opening_id", "group_date")
         from core import schedule_fences
 
         async def apply(session):
@@ -1263,6 +1656,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             )
             if changed.matched_count != 1:
                 raise HTTPException(409, "This session changed. Review the current record before another action.")
+            if settle_waitlist:
+                from core import lesson_group_waitlist
+                await lesson_group_waitlist.settle_booked(db, user, {**existing, **plan["fields"]},
+                                                         session=session, request=request)
             return overlaps
 
         overlaps = await _lesson_transaction(user, plan["subjects"], apply,
@@ -1291,6 +1688,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if existing.get("cancelled") or existing.get("status") == "cancelled":
             raise HTTPException(409, "Cancelled lessons cannot be substituted")
         substitute_horse = await _require_same_barn_horse(user, body.substitute_horse_id)
+        # #1780: the delegator's reach, for every horse the lesson names and the one it would move to. Here, so the
+        # Lessons screen's command is refused before it is accepted (core/lesson_substitution_guard.py).
+        await lesson_reach.require(db, user, existing, also=((substitute_horse or {}).get("id"),))
         substitute_rider = await _require_same_barn_rider(user, body.substitute_rider_id)
         substitute_trainer = (
             await _require_same_barn_trainer(db, user, body.substitute_trainer_id)
@@ -1360,6 +1760,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         reaches into them, mirroring how it already reaches into
         db.lesson_training_events for its own audit trail.
         """
+        from core import lesson_allowance as allowance
         from core import lesson_coverage_safety as coverage
         from core import lesson_notices
         from core import lesson_op_identity as op_identity
@@ -1368,6 +1769,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         initial = await db.lessons.find_one(scope, {"_id": 0})
         if not initial:
             raise HTTPException(404, "Lesson not found")
+        # #1780: the delegator's reach, for every horse the lesson names (and again in the write, for a horse named since)
+        await lesson_reach.require(db, user, initial, completion=lesson_id)
         trainer_id = initial.get("trainer_id") or initial.get("trainer_user_id")
         now = _iso(_now_utc())
         completed_at = body.completed_at or now
@@ -1395,16 +1798,24 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             try: assert_source_record("lessons", existing)
             except HTTPException:
                 coverage.reject(user,lesson_id,"lesson_source_changed","Completion not recorded. The lesson changed; review its current state.")
+            # #1780: a horse recorded since the first check is asked too; after the source check, so a Lessons screen
+            # command whose lesson changed since its review says so when it is "not applied".
+            await lesson_reach.require_again(db, user, initial, existing, completion=lesson_id)
             if coverage.parties_review(existing):
                 coverage.reject(user,lesson_id,"lesson_parties_review_required","Completion not recorded — the substituted lesson parties and coverage need review.")
-            purchase = await coverage.purchase_for(db, user, existing, session)
+            # FF-14-R002: with allowance_counting on, rider and student agreements are counted, not refused, and
+            # decided first (GP5b): the package checks below are for a package credit this lesson will use.
+            decision = await allowance.decide(db, user, existing, session) if allowance.on() else None
+            if decision is not None and decision.state == "review":
+                coverage.reject(user, lesson_id, allowance.REVIEW_CODE, allowance.REVIEW_MESSAGE)
+            purchase = await coverage.purchase_for(db, user, existing, session) if allowance.package_used(decision) else None
             if purchase:
                 if not coverage.protocol_ready():
                     condition=coverage.protocol_review()
                     coverage.reject(user,lesson_id,condition['code'],condition['message'])
                 if coverage.package_hold(purchase):
                     coverage.reject(user,lesson_id,"lesson_package_review_required","Completion not recorded — package status needs review.")
-            if purchase and await coverage.needs_review(db, user, existing, session):
+            if purchase and await coverage.needs_review(db, user, existing, session, decision=decision):
                 coverage.reject(user, lesson_id, "lesson_coverage_review_required", coverage.MESSAGE)
             await coverage.bind_authority(db,user,existing,session)
             updates = {"completed": True, "completed_at": completed_at,
@@ -1437,6 +1848,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     "lesson_credits_remaining": remaining}
                 updates.update(package_credit_purchase_id=purchase["id"], package_credit_event_id=allocation_id,
                     package_allocation_state="completed", lesson_credits_remaining=remaining)
+            if decision is not None and decision.state == "use":
+                updates.update(await allowance.allocate(db, user, existing, decision, "completed", at=now, session=session))
+                metadata["allowance_use_id"] = updates["allowance_use_id"]
+            updates.update(allowance.outcome(decision))
             changed = await db.lessons.update_one({**current_scope, **{key: existing[key] if key in existing else {"$exists": False}
                 for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}},
                 proven_update(lesson_notices.with_owed({"$set": updates}, "completed", event_id, user["id"])),
@@ -1450,6 +1865,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             result = await db.lessons.find_one(current_scope, {"_id": 0}, session=session)
             return result, rider_id, metadata
 
+        if allowance.on() and not initial.get("completed"):  # a completed lesson's retry writes no use
+            await allowance.prepare_collection(db)  # best-effort; with the switch off, nothing allowance is touched
         result, rider_id, decrement_metadata = await coverage.transaction(db, user, trainer_id, apply, completion_id=lesson_id)
         await lesson_notices.deliver_safely(db, lesson_id, result.get("barn_id"))  # a retry sends what is still owed
         if decrement_metadata is None:  # a retry of the request that completed this lesson
@@ -1472,6 +1889,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.lessons.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Lesson not found")
+        await lesson_reach.require(db, user, existing)   # #1780: the delegator's reach, for every horse the lesson names
         from core.finance_editor_commands import assert_source_record
         assert_source_record("lessons", existing)
         if existing.get("cancelled") or existing.get("status") == "cancelled":
@@ -1485,9 +1903,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if body.duration_min is not None and (body.duration_min <= 0 or body.duration_min > 480):
             raise HTTPException(422, "duration_min must be between 1 and 480")
         checked = await _reschedule_conflicts(user, existing, body.start_time, body.duration_min or existing.get("duration_min"))
+        # Q4 (founder 18 Nov, "warn"): a stop doesn't refuse a staff move to a time to come; it warns. A move to a time
+        # already past is a correction, as _reschedule_conflicts treats it, so it doesn't warn. The stored start has an offset.
+        to_come = datetime.fromisoformat(checked["start_time"].replace("Z", "+00:00")) > datetime.now(timezone.utc)
+        stops = await _staff_move_stop_warnings(user, existing) if to_come else []
         moved = await _move_lesson(scope, existing, start_time=checked["start_time"], duration_min=body.duration_min,
                                    reason=body.reason, user=user, request=request)
-        return {**moved, "conflict_warnings": checked["warnings"]} if checked["warnings"] else moved
+        if checked["warnings"]:
+            moved = {**moved, "conflict_warnings": checked["warnings"]}
+        return {**moved, "safety_stop_warnings": stops} if stops else moved
 
     async def _reschedule_conflicts(user, existing, start_time, duration_min):
         """Founder 2026-10-31T12:48Z: a move to a future time is refused when the shared
@@ -1500,6 +1924,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         a warning (founder 2026-10-31T13:33Z). Returns the start to store: a
         wall-clock time is stored with the barn's offset. The check and the write are separate
         steps, as on the AI apply path; the write's compare-and-set covers the lesson itself."""
+        _require_individual_lesson_move(existing)
         from core.barn_clock import barn_zone
         from core import lesson_arena
         barn_id = resolve_barn_id(user)
@@ -1550,10 +1975,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     from core import lesson_substitution_guard
     lesson_substitution_guard.attach(router, _substitution_plan, _reschedule_in_scope)
 
-    async def _move_lesson(scope, existing, *, start_time, duration_min, reason, user, request, provenance=None):
+    async def _training_substitution_reach(user, existing, body) -> None:
+        """#1780: the delegator's reach for a training substitution, the horse it would move to included, for its
+        editor command's preflight; substitute_training asks the same itself, after the same horse lookup."""
+        substitute_horse = await _require_same_barn_horse(user, body.substitute_horse_id)
+        await lesson_reach.require(db, user, existing, also=((substitute_horse or {}).get("id"),))
+
+    lesson_substitution_guard.attach_training(router, _training_substitution_reach)
+
+    async def _move_lesson(scope, existing, *, start_time, duration_min, reason, user, request, provenance=None, also=None):
         """The one lesson move: compare-and-set on the lesson as read, the time kept in
         reschedule_history, the lesson event and the audit row. ``provenance`` (the
-        AI-proposed, trainer-applied path, FF-38-R007) is recorded on all three."""
+        AI-proposed, trainer-applied path, FF-38-R007) is recorded on all three. ``also(session)``
+        (an approved family move request, FF-15-R008 A2a) commits in the move's own transaction."""
         lesson_id = existing["id"]
         now = _iso(_now_utc())
         entry = {
@@ -1581,6 +2015,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         ahead = at is None or at > datetime.now(timezone.utc)
 
         async def apply(session):
+            # The stored identity is authoritative, even when a caller's preflight row is older.
+            current = await db.lessons.find_one(scope, {"_id": 0, "id": 1, "group_opening_id": 1}, session=session)
+            if current is None:
+                raise HTTPException(409, "This session changed. Review the current record before another action.")
+            _require_individual_lesson_move(current)
             # As a booking: the lesson's fences, then (for a time still to come; a move to a past time is a correction)
             # its trainer, rider and horse re-read at the new time and the write in one snapshot transaction, so a
             # booking made after the checks above cannot be raced. A recorded conflict refuses, as /reschedule does.
@@ -1591,9 +2030,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     raise HTTPException(409, {"code": "lesson_conflict_review_required",
                                               "message": "This time has a conflict. Resolve it or choose another time; it cannot be overridden.",
                                               "blockers": ["participant_conflict_review_required"]})
-            changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}), session=session)
+            changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state", "group_opening_id", "group_date")}}, proven_update({"$set": updates}), session=session)
             if changed.matched_count != 1:
                 raise HTTPException(409, "This session changed. Review the current record before another action.")
+            if also is not None:
+                await also(session)
 
         await _lesson_transaction(user, subjects, apply,
                                   unconfirmed="Move not confirmed. Refresh the lesson before trying again.")
@@ -1610,11 +2051,62 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         )
         return clean(await db.lessons.find_one(scope, {"_id": 0}))
 
+    async def _move_on_request(lesson_id, seen, start_time, duration_min, reason, request, user, also):
+        """FF-15-R008 A2a: an approved family request moves the same lesson by the staff move, with the request settling
+        in its transaction (core/lesson_move_requests.py). The lesson must still be as the family saw it (``seen``: its
+        start, rider and trainer), with no other rider in it, and not yet begun."""
+        scope = await _session_scope(user, lesson_id)
+        existing = await db.lessons.find_one(scope, {"_id": 0})
+        if not existing:
+            raise HTTPException(404, "Lesson not found")
+        from core.finance_editor_commands import assert_source_record
+        assert_source_record("lessons", existing)
+        if existing.get("cancelled") or existing.get("status") == "cancelled":
+            raise HTTPException(409, {"code": "lesson_cancelled", "message": "This lesson is cancelled. Decline the request with a reason."})
+        if existing.get("completed"):
+            raise HTTPException(409, {"code": "lesson_completed", "message": "This lesson is completed. Decline the request with a reason."})
+        if existing.get("start_time") != seen["start_time"]:
+            raise HTTPException(409, {"code": "lesson_moved",
+                                      "message": "This lesson's time changed since the request was made. Decline it with a reason."})
+        if (existing.get("rider_id") != seen["rider_id"]
+                or (existing.get("trainer_id") or existing.get("trainer_user_id")) != seen["trainer_id"]
+                or existing.get("substitute_rider_id") not in (None, "", existing.get("rider_id"))):
+            raise HTTPException(409, {"code": "lesson_changed",
+                                      "message": "This lesson changed since the request was made. Decline it with a reason."})
+        from core import lesson_leases
+        begins = await lesson_leases.start_at(db, existing.get("start_time"), existing.get("barn_id"))
+        if begins is None or begins <= datetime.now(timezone.utc):
+            raise HTTPException(409, {"code": "lesson_started",
+                                      "message": "This lesson has already started. Decline the request with a reason."})
+        # As a booking is checked (_prepare_lesson), and a staff move is not (traced 17 Nov): a family's move doesn't
+        # land a lesson whose rider or horse has a safety stop. The stop's reason is never echoed.
+        rider, horse, horse_id = await _lesson_stop_subjects(user, existing, existing.get("rider_id"))
+        await _enforce_safety_stop(user=user, horse=horse, rider=rider)
+        stop_subjects = [subject for subject in (existing.get("rider_id"), horse_id) if subject]
+
+        async def stops_then_settle(session):
+            # Active stops again, inside the move's transaction (CodeRabbit, 17 Nov): one written after the check above
+            # bumps the same subject fence this move bumps, so it's seen here or the two conflict and this retries.
+            if stop_subjects and await db.safety_stops.find_one(
+                    barn_filter(user, {"subject_id": {"$in": stop_subjects}, "status": {"$in": ["active", "hard_stop"]}}),
+                    {"_id": 0, "id": 1}, session=session):
+                raise HTTPException(409, "Safety Stop blocks lesson/training participation")
+            await also(session)
+
+        checked = await _reschedule_conflicts(user, existing, start_time, duration_min)
+        moved = await _move_lesson(scope, existing, start_time=checked["start_time"], duration_min=duration_min, reason=reason,
+                                   user=user, request=request, also=stops_then_settle)
+        return moved, checked["warnings"]
+
+    from core import lesson_move_requests
+    lesson_move_requests.attach(router, _move_on_request)
+
     @router.post("/lessons/{lesson_id}/reopen", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def reopen_lesson(lesson_id: str, body: LessonReopenIn, request: Request, user=Depends(get_current_user)):
         """Undo a completion. The lesson returns to scheduled and, when the
         completion spent a package credit, that credit is restored to the
         same purchase (a depleted purchase becomes active again)."""
+        from core import lesson_allowance as allowance
         from core import lesson_coverage_safety as coverage
         from core import lesson_notices
         from core import lesson_op_identity as op_identity
@@ -1622,6 +2114,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         initial_scope = await _session_scope(user, lesson_id)
         initial = await db.lessons.find_one(initial_scope, {"_id":0})
         if not initial: raise HTTPException(404,"Lesson not found")
+        await lesson_reach.require(db, user, initial, completion=lesson_id)   # #1780: the delegator's reach, for every horse the lesson names
         trainer_id = initial.get("trainer_id") or initial.get("trainer_user_id")
         now = _iso(_now_utc())
         event_id = new_id()
@@ -1641,6 +2134,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             try: assert_source_record("lessons",existing)
             except HTTPException:
                 coverage.reject(user,lesson_id,"lesson_source_changed","Undo not recorded. The lesson changed; review its current state.")
+            await lesson_reach.require_again(db, user, initial, existing, completion=lesson_id)   # #1780: as in complete, after the source check
             if existing.get("reopen_command"):
                 coverage.reject(user,lesson_id,"lesson_restore_review_required","An earlier undo still needs review. No new undo was recorded.")
             await coverage.bind_authority(db,user,existing,session)
@@ -1682,7 +2176,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 restore={"trainer_package_purchase_id":purchase_id,"lesson_credits_remaining":restored}
             elif existing.get("package_allocation_state")=="held":
                 coverage.reject(user,lesson_id,"lesson_restore_review_required","Delivery is recorded, but its package use needs review before undo.")
-            updates={"reopen_command":None,"completed":False,"completed_at":None,"completed_by_user_id":None,
+            # FF-14-R002: a reopened lesson returns its allowance unit, read from the lesson, so a use written while the
+            # switch was on is returned after it is turned off too.
+            if existing.get("allowance_use_id"):
+                if not await allowance.return_use(db,user,existing,kind="completed",reason="reopened",at=now,session=session):
+                    coverage.reject(user,lesson_id,"lesson_restore_review_required","Undo not recorded. Exact allowance evidence needs review.")
+                restore["allowance_use_id"]=existing["allowance_use_id"]
+            updates={**allowance.cleared(existing),"reopen_command":None,"completed":False,"completed_at":None,"completed_by_user_id":None,
                 "package_credit_purchase_id":None,"package_credit_event_id":None,"package_allocation_state":None,
                 "package_allocation_reason":None,"lesson_credits_remaining":None,"reopened_at":now,"reopened_by_user_id":user["id"],
                 "reopen_reason":(body.reason or "")[:500] or None,"reopen_request":op_identity.stamp(op,user) or None,"updated_at":now,
@@ -1705,6 +2205,100 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             outcome="success",status_code=200,metadata={"reason":(body.reason or "")[:500] or None,**restore})
         return clean(result)
 
+    @router.post("/lessons/{lesson_id}/allowance-return", dependencies=[Depends(require_capability("training:write", get_current_user))])
+    async def return_lesson_allowance(lesson_id: str, body: LessonAllowanceReturnIn, request: Request, user=Depends(get_current_user)):
+        """FF-14-R002, EX5 ("trainer may select for credits to be returned (this applies for any late cancel credit)",
+        21 Nov 2026 20:39:35Z): return the allowance unit a family's late cancel used, in the trainer's coverage
+        transaction. A completed lesson's unit is returned by undoing the completion. Behind allowance_counting, except
+        that a unit used while it was on can still be returned after (as reopen returns one). No screen reaches this
+        yet (round 3)."""
+        from core import lesson_allowance as allowance
+        from core import lesson_coverage_safety as coverage
+        from core.finance_editor_commands import assert_source_record
+        initial = await db.lessons.find_one(await _session_scope(user, lesson_id), {"_id": 0})
+        # Off, only a lesson with a unit used, or a return to answer again, reaches the route (as if it weren't there).
+        if not allowance.on() and not any((initial or {}).get(field) for field in ("allowance_use_id", "allowance_returned_use_id")):
+            raise HTTPException(404, "Not found")
+        if not initial:
+            raise HTTPException(404, "Lesson not found")
+        await lesson_reach.require(db, user, initial)   # #1780: the delegator's reach, for every horse the lesson names
+        trainer_id = initial.get("trainer_id") or initial.get("trainer_user_id")
+        now = _iso(_now_utc())
+        note = (body.reason or "")[:500] or None
+        not_returnable = {"code": "lesson_allowance_not_returnable", "effect": "not_recorded",
+                          "message": "Nothing to return. Only a lesson cancelled late, with an allowance unit used, can have its unit returned here."}
+
+        async def recorded(existing, session=None) -> bool:
+            """Whether this request is the return already recorded on the lesson (same id, actor and note)."""
+            if not existing.get("allowance_returned_use_id"):
+                return False
+            prior = await db[allowance.COLLECTION].find_one(barn_filter(user, {
+                "id": existing["allowance_returned_use_id"], "lesson_id": lesson_id}), {"_id": 0},
+                **({"session": session} if session is not None else {}))
+            if not prior or prior.get("return_request_id") != body.request_id:
+                return False
+            if prior.get("returned_by_user_id") != user["id"] or prior.get("return_note") != note:
+                raise HTTPException(409, {"code": "request_id_reused", "effect": "not_recorded",
+                                          "message": "This request id was already used for a different return."})
+            return True
+
+        # A retry of a recorded return is answered before any write transaction (CodeRabbit on #1642); the check in
+        # apply stays for a retry racing the original.
+        if await recorded(initial):
+            return clean(initial)
+
+        async def apply(session):
+            scope = await _session_scope(user, lesson_id)
+            existing = await db.lessons.find_one(scope, {"_id": 0}, session=session)
+            if not existing:
+                raise HTTPException(404, "Lesson not found")
+            await lesson_reach.require_again(db, user, initial, existing)   # #1780: a horse recorded since the first check is asked too
+            if (existing.get("trainer_id") or existing.get("trainer_user_id")) != trainer_id:
+                raise HTTPException(409, "The lesson trainer changed; refresh this lesson before acting.")
+            if await recorded(existing, session):
+                return existing, None  # a retry of the return that was recorded: nothing written
+            cancelled = bool(existing.get("cancelled") or existing.get("status") == "cancelled")
+            if not (cancelled and existing.get("cancel_late") is True and existing.get("allowance_state") == "used"
+                    and existing.get("allowance_use_id")):
+                raise HTTPException(409, not_returnable)
+            assert_source_record("lessons", existing)
+            await coverage.bind_authority(db, user, existing, session, check_safety=False)
+            use_id = existing["allowance_use_id"]
+            if not await allowance.return_use(db, user, existing, kind="late_cancel", reason="trainer_returned", at=now,
+                                              session=session, request_id=body.request_id, note=note):
+                raise HTTPException(409, not_returnable)
+            changed = await db.lessons.update_one({**scope, "allowance_use_id": use_id, "allowance_state": "used", "cancel_late": True,
+                "updated_at": existing["updated_at"] if "updated_at" in existing else {"$exists": False}},
+                proven_update({"$set": {"allowance_use_id": None, "allowance_state": "returned",
+                                        "allowance_returned_use_id": use_id, "updated_at": now}}), session=session)
+            if changed.matched_count != 1:
+                raise HTTPException(409, "This session changed. Review the current record before another action.")
+            await db.lesson_training_events.insert_one({"id": new_id(), "barn_id": user.get("barn_id") or "primary",
+                "collection": "lessons", "record_id": lesson_id, "event_type": "lesson.allowance_returned",
+                "metadata": {"allowance_use_id": use_id, "rider_id": existing.get("rider_id"), "trainer_id": trainer_id},
+                "created_at": now, "created_by_user_id": user["id"]}, session=session)
+            return await db.lessons.find_one(scope, {"_id": 0}, session=session), use_id
+
+        result, use_id = await coverage.transaction(db, user, trainer_id, apply)
+        if use_id is not None:
+            await audit.record(action="lesson.allowance_returned", user=user, request=request, resource_type="lesson",
+                               resource_id=lesson_id, outcome="success", status_code=200,
+                               metadata={"allowance_use_id": use_id, "trainer_id": trainer_id})
+        return clean(result)
+
+    @router.get("/calendar-import/trainer-options")
+    async def calendar_trainer_options(user=Depends(get_current_user)):
+        from core import calendar_import, calendar_import_authority as authority
+        if not calendar_import.enabled():
+            raise HTTPException(404, "Not found")
+        people = await authority.current_people(db, resolve_barn_id(user), [user.get("id")])
+        if authority.actor_role(user, people) not in calendar_import.IMPORTING_MANAGEMENT:
+            raise HTTPException(403, "Only importing managers can choose a trainer.")
+        trainers = await _assignable_trainers(db, user, None, {"_id": 0, "id": 1, "full_name": 1})
+        options = [{"id": p["id"], "full_name": p.get("full_name") or p["id"]} for p in trainers]
+        options.sort(key=lambda p: (p["full_name"].casefold(), p["id"]))
+        return {"trainers": options}
+
     # Founder, 15 Nov 2026: calendar import, step C1 (core/calendar_import): what each event of a calendar file would
     # become. Writes nothing. 404 unless TRAINING_FEATURES names calendar_import.
     @router.post("/calendar-import/preview")
@@ -1715,6 +2309,99 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not isinstance(body, dict):
             raise HTTPException(422, "Send the calendar file's text as ics.")
         return await calendar_import.preview(db, user, body.get("ics"), trainer_user_id=body.get("trainer_user_id"))
+
+    # Calendar import, step C2: create the rows the importer confirms, each through the normal path and all of its
+    # checks (a lesson by _book_lesson, as an approved lesson request books; past training by _write_training), one at
+    # a time, so a refusal stops that row only. Each record keeps the calendar event's key, so a re-import skips it.
+    @router.post("/calendar-import/commit", dependencies=[Depends(require_capability("training:write", get_current_user))])
+    async def calendar_import_commit(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        from core import calendar_import, calendar_import_authority as authority
+        if not calendar_import.enabled():
+            raise HTTPException(404, "Not found")
+        if not isinstance(body, dict):
+            raise HTTPException(422, "Send the calendar file's text as ics, and the rows to import.")
+        plan = await calendar_import.commit_plan(db, user, body.get("ics"), trainer_user_id=body.get("trainer_user_id"),
+                                                 choices=body.get("rows"))
+
+        async def guard(session):
+            await authority.require_importer(db, user, plan["trainer_id"], session=session)
+
+        return await _finish_calendar_import(plan, request, user, guard)
+
+    async def _finish_calendar_import(plan, request, user, guard=None):
+        from core import calendar_import
+        results = list(plan["results"])
+        status_code = 500
+        try:
+            await _commit_calendar_rows(plan, results, request, user, guard)
+            status_code = 200
+        except HTTPException as error:
+            status_code = error.status_code
+            raise
+        finally:   # every commit is audited, one that stopped partway too: rows written before it stopped are counted
+            counts: Dict[str, int] = {}
+            for row in results:
+                counts[row["status"]] = counts.get(row["status"], 0) + 1
+            # Founder FQ-C2 C2-1: one summary per person for the lessons this run booked (each lesson's own notice
+            # was dropped in its transaction), a run that stopped partway too. Counts only, never titles.
+            from core import lesson_notices
+            notices = None
+            if lesson_notices.on():
+                notices = await calendar_import.send_summary(
+                    db, user, resolve_barn_id(user),
+                    [row["id"] for row in results if row["status"] == "created" and row.get("kind") == calendar_import.LESSON])
+            await audit.record(action="calendar_import.committed", user=user, request=request,
+                               resource_type="calendar_import", resource_id=plan["trainer_id"],
+                               outcome="success" if status_code == 200 else "failure", status_code=status_code,
+                               metadata={"trainer_user_id": plan["trainer_id"], "counts": counts,
+                                         **({"notices": notices} if notices is not None else {})})
+        return {"trainer_user_id": plan["trainer_id"], "results": results, "counts": counts,
+                **({"notices": notices} if notices is not None else {})}
+
+    from routes import calendar_private_links
+    calendar_private_links.attach(router, db, get_current_user, _finish_calendar_import)
+
+    async def _commit_calendar_rows(plan, results, request, user, guard=None) -> None:
+        from pydantic import ValidationError
+        from core import calendar_import, refusal_detail
+        from core.calendar_import_authority import ImportAuthorityChanged
+        for action in plan["actions"]:
+            key, kind, stamp = action["key"], action["kind"], action["stamp"]
+            try:
+                if kind == calendar_import.LESSON:
+                    async def also(session, doc, stamp=stamp):   # in the lesson's own transaction
+                        if guard is not None:
+                            await guard(session)
+                        # Re-checked here, after the rider's, horse's and trainer's fences are bumped: two imports of
+                        # the same calendar at once collide on them, and the retry sees the other's lesson.
+                        # Per trainer, as the preview reads it: an event on two trainers' calendars is each one's.
+                        if await db.lessons.find_one({"barn_id": doc["barn_id"], "id": {"$ne": doc["id"]},
+                                                      "calendar_event_key": stamp["calendar_event_key"],
+                                                      "$or": calendar_import.trainers_records(
+                                                          stamp["calendar_trainer_id"])},
+                                                     {"_id": 1}, session=session):
+                            raise HTTPException(409, calendar_import.ALREADY_IMPORTED)
+                        # FQ-C2 C2-1: this lesson's own "Lesson booked" notice is not owed (only that entry); the
+                        # run sends one summary instead.
+                        await db.lessons.update_one({"id": doc["id"]}, {
+                            "$set": stamp, "$pull": {"notice_outbox": {"op": "booked", "ref": doc["id"]}}},
+                            session=session)
+                    # FQ-C2 C2-2: a group lesson imports every rider; the rider's and horse's clashes still refuse.
+                    lesson, _ = await _book_lesson(action["fields"], request, user, also, allow_trainer_overlap=True)
+                    results.append({"key": key, "status": "created", "kind": kind, "id": lesson["id"], "reasons": []})
+                else:
+                    try:
+                        session_in = TrainingSessionIn(**action["fields"])
+                    except ValidationError as error:
+                        raise HTTPException(422, refusal_detail.detail(error.errors())) from None
+                    doc = await _write_training(session_in, request, user, extra=stamp, calendar_guard=guard)
+                    results.append({"key": key, "status": "created", "kind": kind, "id": doc["id"], "reasons": []})
+            except (ImportAuthorityChanged, _TrainerAssignmentRefused):
+                raise
+            except HTTPException as error:
+                # A refusal particular to this row leaves the others eligible.
+                results.append({"key": key, "status": "refused", "kind": kind,
+                                "detail": calendar_import.refusal_for_import(error.detail), "reasons": []})
 
     @router.get("/training/loggable-horses", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def loggable_training_horses(date: Optional[str] = None, user=Depends(get_current_user)):
@@ -1780,8 +2467,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/training", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def create_training(body: TrainingSessionIn, request: Request, user=Depends(get_current_user)):
+        from core.delegation import ReachUnchecked
         from core.quick_add_commands import refusal_writes_nothing
-        async with refusal_writes_nothing():  # its checks, then one transaction that a refusal aborts
+        # its checks, then one transaction that a refusal aborts; a reach the store couldn't check is read before both
+        async with refusal_writes_nothing(also=(ReachUnchecked,)):
             doc = await _write_training(body, request, user)
         if doc.get("owner_visible"):
             await _record_lesson_training_event(
@@ -1789,12 +2478,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             )
         return clean(doc)
 
-    async def _write_training(body: TrainingSessionIn, request: Request, user) -> Dict[str, Any]:
-        """create_training's checks and fenced insert; returns the session."""
+    async def _write_training(body: TrainingSessionIn, request: Request, user,
+                              extra: Optional[Dict[str, Any]] = None, *, calendar_guard=None) -> Dict[str, Any]:
+        """create_training's checks and fenced insert; returns the session. ``extra``: fields stored with it in the
+        same insert (a calendar import's event key), never ones the checks read."""
         doc = body.model_dump()
         horse = await db.horses.find_one(horse_read_filter(user, {"id": body.horse_id}), {"_id": 0})
         if not horse:
             raise HTTPException(404, "Horse not found")
+        await lesson_reach.require(db, user, {"horse_id": horse["id"]})   # #1780: the delegator's reach for the horse
         from core import training_log_authority  # founder 19d: with the switch on, only a horse this trainer may log on
         needs_grant = await training_log_authority.require_may_log(db, user, horse, body.date, body.trainer_id)
         doc["horse_name"] = horse["name"] if horse else None
@@ -1845,9 +2537,24 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # As a lesson booking: the horse's and trainer's fences, then the stop check and the insert in one snapshot
             # transaction, so a lesson booked, substituted or moved, or a stop raised, on them meanwhile is serialised.
             await _fenced_stop_check(user, subjects, [doc["horse_id"]], session)
+            if calendar_guard is not None:
+                await calendar_guard(session)
+            if extra and extra.get("calendar_event_key"):   # after the fences: two imports at once can't both log it
+                from core import calendar_import
+                if await db.training.find_one(
+                        {"barn_id": doc.get("barn_id"), "calendar_event_key": extra["calendar_event_key"],
+                         "$or": calendar_import.trainers_records(extra["calendar_trainer_id"])}, {"_id": 1},
+                        session=session):   # per trainer, as the preview reads it
+                    raise HTTPException(409, calendar_import.ALREADY_IMPORTED)
+                if await calendar_import.training_already_logged(   # CAL-6: the same session under another event ID
+                        db, doc.get("barn_id"), extra["calendar_trainer_id"], doc["horse_id"],
+                        str(doc.get("date") or "")[:10], session):
+                    raise HTTPException(409, calendar_import.ALREADY_TRAINED)
             await training_secondary_grants.mark_session(db, doc, secondary_grant, session)
             if needs_grant and not doc.get("secondary_grant_id"):   # 19d: only that grant let them, and it's used up
                 raise HTTPException(403, training_log_authority.GRANT_FULL)
+            if extra:   # set after the checks, so nothing they read comes from here
+                doc.update({k: v for k, v in extra.items() if k not in doc})
             await db.training.insert_one(doc, session=session)
 
         await _lesson_transaction(user, subjects, apply,
@@ -1875,6 +2582,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.training.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Training session not found")
+        await lesson_reach.require(db, user, existing)   # #1780: the delegator's reach, for every horse the session names
         from core.finance_editor_commands import assert_source_record
         assert_source_record("training", existing)
         from core import training_secondary_grants  # PR B: a cancelled session gives its grant session back
@@ -1907,39 +2615,74 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     @router.post("/training/{training_id}/share", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def share_training_with_owner(training_id: str, body: TrainingShareIn, user=Depends(get_current_user)):
         """FD-2026-09-18-02 (F-2): publish a trainer-authored session to the
-        owner's ledger, or withdraw it. A trainer may share only their own
-        sessions; barn admins and managers may share any session in the barn.
-        The owner-summary reads ``owner_visible`` / ``visibility``; nothing
-        else about the record changes and internal notes stay internal."""
-        scope = await _session_scope(user, training_id)
-        existing = await db.training.find_one(scope, {"_id": 0})
-        if not existing:
-            raise HTTPException(404, "Training session not found")
-        if existing.get("cancelled") or existing.get("status") == "cancelled":
-            raise HTTPException(409, "Cancelled training sessions cannot be shared with the owner")
-        if bool(existing.get("owner_visible")) == body.owner_visible:
-            return clean(existing)
-        now = _iso(_now_utc())
-        updates: Dict[str, Any] = {
-            "owner_visible": body.owner_visible,
-            "visibility": "owner_visible" if body.owner_visible else "internal",
-            "updated_at": now,
-        }
-        if body.owner_visible:
-            updates["owner_shared_at"] = now
-            updates["owner_shared_by_user_id"] = user["id"]
-        else:
-            updates["owner_unshared_at"] = now
-            updates["owner_unshared_by_user_id"] = user["id"]
-        changed = await db.training.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
-        if changed.matched_count != 1:
-            raise HTTPException(409, "This session changed. Review the current record before another action.")
-        await _record_lesson_training_event(
-            "training", training_id,
-            "training.shared_with_owner" if body.owner_visible else "training.unshared_from_owner",
-            user, {"owner_visible": body.owner_visible},
-        )
-        return clean(await db.training.find_one(scope, {"_id": 0}))
+        owner's ledger, or withdraw it. The explicit Boolean controls owner
+        reads. Correcting its companion visibility text preserves the history
+        of the actual share or withdrawal."""
+        from pymongo.errors import PyMongoError
+        from pymongo.read_concern import ReadConcern
+        from pymongo.write_concern import WriteConcern
+
+        original = None
+        visibility = "owner_visible" if body.owner_visible else "internal"
+
+        def has_requested_choice(row):
+            return row.get("owner_visible") is body.owner_visible and row.get("visibility") == visibility
+
+        def material_session(row):
+            # An ordinary publication can change these fields, including the row's general edit time.
+            publication_fields = {"owner_visible", "visibility", "updated_at", "owner_shared_at",
+                                  "owner_shared_by_user_id", "owner_unshared_at", "owner_unshared_by_user_id"}
+            return {key: value for key, value in row.items() if key not in publication_fields}
+
+        async def apply(session):
+            nonlocal original
+            scope = await _session_scope(user, training_id)
+            existing = await db.training.find_one(scope, {"_id": 0}, session=session)
+            if not existing:
+                raise HTTPException(404, "Training session not found")
+            await lesson_reach.require(db, user, existing)   # #1780: the delegator's reach, for every horse the session names
+            if existing.get("cancelled") or existing.get("status") == "cancelled":
+                raise HTTPException(409, "Cancelled training sessions cannot be shared with the owner")
+            settled = has_requested_choice(existing)
+            if original is None:
+                original = existing
+            elif original != existing:
+                # Retry a changed revision only to return a choice settled by another writer
+                # for the very same work. A substitution can retain the primary horse and trainer.
+                newly_settled = settled and not has_requested_choice(original)
+                if not newly_settled or material_session(original) != material_session(existing):
+                    raise HTTPException(409, "This session changed. Review the current record before another action.")
+            if settled:
+                return clean(existing)
+            stored_choice = existing.get("owner_visible")
+            publication_changed = (stored_choice is True) != body.owner_visible
+            now = _iso(_now_utc())
+            updates: Dict[str, Any] = {
+                "owner_visible": body.owner_visible,
+                "visibility": visibility,
+                "updated_at": now,
+            }
+            if publication_changed:
+                stamp = "owner_shared" if body.owner_visible else "owner_unshared"
+                updates[f"{stamp}_at"] = now
+                updates[f"{stamp}_by_user_id"] = user["id"]
+            changed = await db.training.update_one(scope, proven_update({"$set": updates}), session=session)
+            if changed.matched_count != 1:
+                raise HTTPException(409, "This session changed. Review the current record before another action.")
+            if publication_changed:
+                await _record_lesson_training_event(
+                    "training", training_id,
+                    "training.shared_with_owner" if body.owner_visible else "training.unshared_from_owner",
+                    user, {"owner_visible": body.owner_visible}, session=session,
+                )
+            return clean(await db.training.find_one(scope, {"_id": 0}, session=session))
+
+        try:
+            async with await db.client.start_session() as session:
+                return await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                                      write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+        except PyMongoError:
+            raise HTTPException(503, "Training publication could not be confirmed. Refresh the session before trying again.") from None
 
     @router.post("/training/{training_id}/substitute", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def substitute_training(training_id: str, body: TrainingSubstitutionIn, user=Depends(get_current_user)):
@@ -1952,6 +2695,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if existing.get("cancelled") or existing.get("status") == "cancelled":
             raise HTTPException(409, "Cancelled training sessions cannot be substituted")
         substitute_horse = await _require_same_barn_horse(user, body.substitute_horse_id)
+        # #1780: the delegator's reach, for every horse the session names and the one it would move to
+        await lesson_reach.require(db, user, existing, also=((substitute_horse or {}).get("id"),))
         substitute_trainer = (
             await _require_same_barn_trainer(db, user, body.substitute_trainer_id)
             if body.substitute_trainer_id else None
@@ -2020,14 +2765,35 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # FF-28-R009: what happened for each person a message names.
     from core import message_outcomes
     message_outcomes.register_routes(router, db, get_current_user)
+    # FF-28-R009 PR 1 (dormant, COMMS_FEATURES=opened_state): the staff list carries who opened each message. The
+    # route that records an open is mounted in server.py, its switch ahead of the facility gate.
+    from core import message_opens
+    from core import message_ack_required
 
     @router.get("/messages")
-    async def list_messages(user=Depends(get_current_user)):
+    async def list_messages(response: Response, view: Optional[str] = None, user=Depends(get_current_user)):
         # Audit finding 2 (2 Oct 2026): the inbox was the barn's every message.
         from core.minor_communication import with_minor_reader
         user = await with_minor_reader(db, user)   # founder C47: a minor reads only what names them
-        rows = await list_collection("messages", barn_filter(user, barn_scope.message_visibility_clause(user)), sort_field="created_at")
-        return message_corrections.annotate(user, rows, [sender_echo(message_response_projection(row), row, user.get('id')) for row in rows])
+        # FF-28-R001 Unread (switched): only the rows this reader was sent and hasn't opened. The rows that name them go
+        # into the query, so the list's 500-row cap counts only those.
+        from core import message_unread
+        unread = message_unread.wanted(view)
+        visible = barn_scope.message_visibility_clause(user)
+        if unread:
+            # When this list was read, for Mark all as read (a header: the list's body stays a list).
+            response.headers[message_unread.AS_OF_HEADER] = message_unread.read_time()
+            named = message_unread.addressed(barn_filter(user, visible), user.get("id"))
+            rows = await message_unread.staff_unread_rows(db, named, resolve_barn_id(user), user.get("id"))
+        else:
+            rows = await list_collection("messages", barn_filter(user, visible), sort_field="created_at")
+        from core import attachment_scan
+        rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
+        items = message_corrections.annotate(user, rows, [sender_echo(message_response_projection(row), row, user.get('id')) for row in rows])
+        items = message_ack_required.annotate(rows, items)   # FF-28-R009 PR 2 (switched)
+        # FF-28-R009 PR 1 (dormant): opens are recorded just by reading, so who opened what is for barn staff, as the staff
+        # conversation view is. A participant calling this route directly gets none (CodeRabbit on #1913).
+        return await message_opens.annotate(db, rows, items) if barn_scope.is_barn_staff(user) else items
 
     @router.get("/messages/recipient-contexts")
     async def message_recipient_contexts(q: Optional[str] = None, user=Depends(get_current_user)):
@@ -2040,7 +2806,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def message_recipients(horse_id: str, user=Depends(get_current_user)):
         from core.message_recipients import recipient_scope, public_scope
         from fastapi.responses import JSONResponse
-        return JSONResponse(public_scope(await recipient_scope(db, user, horse_id)), headers={"Cache-Control": "no-store, private"})
+        scope = public_scope(await recipient_scope(db, user, horse_id))
+        if message_ack_required.enabled():   # FF-28-R009 PR 2 (switched); recipient_scope admits only barn staff
+            scope["can_require_acknowledgment"] = True
+        return JSONResponse(scope, headers={"Cache-Control": "no-store, private"})
 
     @router.post("/messages")
     async def create_message(body: MessageIn, request: Request, user=Depends(get_current_user)):
@@ -2049,6 +2818,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # provider send path and this one cannot drift apart.
         from core.communication_commands import send_message_once
         payload = body.model_dump()
+        message_ack_required.take(payload, user)   # FF-28-R009 PR 2 (switched): an unticked box adds nothing
         if not payload.get("horse_id"):
             if payload.get("selected_recipient_ids") or payload.get("recipient_context_version"):
                 raise HTTPException(422, "Choose the current horse-care context before sending to selected contacts.")
@@ -2150,6 +2920,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         stored = await upload_verification.require_stored_object(
             get_provider(), row.get("storage_key"), byte_size=row.get("byte_size"), mime=row.get("mime_type"))
         update = {"status": "uploaded", "uploaded_at": _iso(_now_utc())}
+        from core import attachment_scan
+        update.update(attachment_scan.new_file_fields(update["uploaded_at"]))   # FF-31-R002 PR B: pending its scan
         if supplied_hash is not None:
             update["sha256"] = supplied_hash
         if stored is not None:
@@ -2173,7 +2945,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core.minor_communication import with_minor_reader
         if not message or not barn_scope.message_visible_to(await with_minor_reader(db, user), message) or not any(a.get("id") == attachment_id for a in (message.get("attachments") or [])):
             raise HTTPException(404, "Attachment not found")
-        row = await db.message_attachments.find_one({"id": attachment_id, "message_id": message_id, "status": "uploaded"}, {"_id": 0})
+        from core import attachment_scan
+        row = await db.message_attachments.find_one({"id": attachment_id, "message_id": message_id, "status": "uploaded",
+                                                     **attachment_scan.clean_clause()}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Attachment not found")
         if message.get("participant_reply_v1"):
@@ -2236,7 +3010,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # Audit finding 15: the roles that approve a request see the barn's
         # list; everyone else sees the ones they raised.
         extra = {} if barn_scope.is_barn_lead(user) else {"requested_by": user.get("id")}
-        return await list_collection("service_requests", barn_filter(user, extra), sort_field="created_at")
+        # FD-27 (lead, #1700, 29 Nov 00:37Z): a request names a horse. A reader whom its owner removed sees no request
+        # on it but their own, and that one only as they sent it, by the rule the editor sources share
+        # (core/service_request_fence). For everyone the fence doesn't reach the query is unchanged.
+        extra, fenced = await service_request_fence.reader_scope(db, user, extra)
+        rows = await list_collection("service_requests", barn_filter(user, extra), sort_field="created_at")
+        return service_request_fence.as_the_reader_may_see(rows, fenced)
 
     @router.post("/service-requests")
     async def create_sr(body: ServiceRequestIn, request: Request, user=Depends(get_current_user)):
@@ -2248,21 +3027,23 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # G1 A14 (V5F-068): an owner's arena request comes through this route
         # (structured, so approval books the arena) and only for a horse that
         # is theirs: owner, guardian or active lessee. Others 404, no leak.
-        # FD-2026-10-02-43 item 4: the same rule for every role that is not staff.
-        if not barn_scope.is_barn_staff(user):
-            uid = user.get("id")
-            from core import care_item_instructions as cii  # B7-5: a verified guardian, never the record alone
-            # Cheapest first: the horse's own fields, then the lease, then the guardian lookup.
-            mine = (
-                is_owner_of(user, horse)
-                or horse.get("rider_user_id") == uid
-                or uid in (horse.get("rider_user_ids") or [])
-                or await is_active_lessee(db, user, horse)  # FF-07-R004: the lease decides
-                or await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "")
-                or await asks_from_an_owner_record(db, user, horse)   # the same gate as authorize_horse, last as it can refuse
-            )
-            if not mine:
-                raise HTTPException(404, "Horse not found")
+        # FD-2026-10-02-43 item 4: the same rule for every role that is not staff. Staff may ask about any horse; whether
+        # it is theirs says if the request is their own or the barn's, which deleting their account reads.
+        staff, uid = barn_scope.is_barn_staff(user), user.get("id")
+        from core import care_item_instructions as cii  # B7-5: a verified guardian, never the record alone
+        # Cheapest first: the horse's own fields, then the lease, then the guardian lookup.
+        mine = (
+            is_owner_of(user, horse)
+            or horse.get("rider_user_id") == uid
+            or uid in (horse.get("rider_user_ids") or [])
+            or await is_active_lessee(db, user, horse)  # FF-07-R004: the lease decides
+            or (staff and await lease_stood(db, uid, horse["id"], _now_utc()))  # it gives them no access
+            or await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "")
+            # The same gate as authorize_horse, last as it can refuse. It doesn't refuse staff, who may ask either way.
+            or await asks_from_an_owner_record(db, user, horse, refuse_a_minor=not staff)
+        )
+        if not mine and not staff:
+            raise HTTPException(404, "Horse not found")
         if "lesson" in (body.type or "").lower():  # the type is free text, and a minor on the staff is still a minor
             from core import lesson_booking_requests
             await lesson_booking_requests.refuse_a_minor(db, user)
@@ -2271,6 +3052,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "id": new_id(),
             "requested_by": user["id"],
             "requester_name": user["full_name"],
+            service_request_fence.REQUESTED_AS: service_request_fence.OWNER if mine else service_request_fence.STAFF,
             "status": "pending",
             "created_at": _iso(_now_utc()),
         })
@@ -2304,7 +3086,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         command=active_command.get()
         if command:doc.update({'_id':command['id'],'id':command['id'],'recovery_request_id':command['request_id']})
         await db.service_requests.insert_one(doc)
-        return clean(doc)
+        return service_request_fence.shown(clean(doc))
 
     @router.post(
         "/service-requests/{sr_id}/approve",
@@ -2312,7 +3094,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     )
     async def approve_sr(sr_id: str, request: Request, user=Depends(get_current_user)):
         require(user, "service_request:approve")
-        scope = barn_filter(user, {"id": sr_id})
+        # FD-27 (lead, #1700, 29 Nov 01:38Z): a request on a horse whose owner removed the decider is answered as an id
+        # that does not exist, before the status check, so the 409 never names its status.
+        scope = barn_filter(user, {"id": sr_id, **(await service_request_fence.decision_clause(db, user))})
         existing = await db.service_requests.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Service request not found")
@@ -2380,9 +3164,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             metadata={"type": existing.get("type")},
         )
         approved = await db.service_requests.find_one(scope, {"_id": 0})
-        from core.arena_request_notices import notify_decision
-        await notify_decision(db, approved or existing, "approved")
-        return approved
+        from core.arena_request_notices import finish_decision
+        return service_request_fence.shown(await finish_decision(db, approved, "approved"))
 
     @router.post(
         "/service-requests/{sr_id}/decline",
@@ -2391,7 +3174,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def decline_sr(sr_id: str, request: Request, body: Optional[DeclineSRBody] = None,
                           user=Depends(get_current_user)):
         require(user, "service_request:decline")
-        scope = barn_filter(user, {"id": sr_id})
+        # FD-27 (lead, #1700, 29 Nov 01:38Z): as for approval, a request on a fenced horse is an id that does not exist.
+        scope = barn_filter(user, {"id": sr_id, **(await service_request_fence.decision_clause(db, user))})
         existing = await db.service_requests.find_one(scope, {"_id": 0, "status": 1})
         if not existing:
             raise HTTPException(404, "Service request not found")
@@ -2417,9 +3201,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             metadata={"reason_provided": bool(reason)},
         )
         declined = await db.service_requests.find_one(scope, {"_id": 0})
-        from core.arena_request_notices import notify_decision
-        await notify_decision(db, declined or {}, "declined")
-        return declined
+        from core.arena_request_notices import finish_decision
+        return service_request_fence.shown(await finish_decision(db, declined, "declined"))
 
     # ---------------- Incidents ----------------
 
@@ -2445,12 +3228,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     async def _incident_reader_clause(user: Dict[str, Any]) -> Dict[str, Any]:
         """Audit finding 5 (2 Oct 2026): staff read the barn's incidents; anyone
-        else reads the ones they reported or that concern their own horse."""
+        else reads the ones they reported or that concern their own horse.
+        FD-27 (FF-41-R001, #1700): never an incident about a horse whose owner
+        removed the reader, for the list and every route that reads one first."""
+        fence = await fence_clause(db, user, "horse_id")
         if barn_scope.is_barn_staff(user):
-            return {}
+            return fence
         uid = user.get("id")
         own = await barn_scope.own_horse_ids(db, user, resolve_barn_id(user))
-        return {"$or": [{"reported_by_user_id": uid}, {"horse_id": {"$in": own}}]}
+        return {"$or": [{"reported_by_user_id": uid}, {"horse_id": {"$in": own}}], **fence}
 
     async def _incident_or_404(incident_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
         row = await db.incidents.find_one(barn_filter(user, {"id": incident_id, **(await _incident_reader_clause(user))}), {"_id": 0})
@@ -2500,6 +3286,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         reads that row isn't someone who reads this care. ``stands`` is false once the task's record has moved on."""
         rows = await db.incident_care_exceptions.find(barn_filter(user, {"incident_id": incident_id}), {"_id": 0}).sort(
             "at", 1).to_list(200)
+        fenced = await fenced_horse_ids(db, user)
+        if fenced and rows:  # FD-27: an incident with no horse can stop a fenced horse's care; that row isn't shown
+            hidden = await db.tasks.find(barn_filter(user, {"id": {"$in": [row["task_id"] for row in rows]},
+                                                            "linked_horse_ids": {"$in": fenced}}),
+                                         {"_id": 0, "id": 1}).to_list(200)
+            rows = [row for row in rows if row["task_id"] not in {task["id"] for task in hidden}]
         live = await db.task_completions.find(barn_filter(user, {
             "id": {"$in": [row["completion_id"] for row in rows]}, "voided": {"$ne": True},
             "outcome": {"$in": ["skipped", "refused"]}}), {"_id": 0, "id": 1}).to_list(200)
@@ -2604,6 +3396,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         })
         from core.barn_members import member_ids  # home barn and second-barn memberships, current accounts
         managers = await member_ids(db, resolve_barn_id(user), ["admin", "barn_manager"])
+        if row.get("horse_id"):  # FD-27: never a notice about a horse whose owner removed the reader
+            from core.horse_ledger_grants import FENCE_FIELDS, is_removed_custodian
+            horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0, **FENCE_FIELDS}) or {}
+            managers = [uid for uid in managers if not is_removed_custodian({"id": uid}, horse)]
         from core.community_help import notify_users
         told = await notify_users(
             db, [uid for uid in managers if uid != user["id"]],
@@ -2692,6 +3488,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         repeat = await _fr.find_repeat(db, "incidents", barn_id, body.client_write_id)
         if repeat:
             _fr.require_replay_author(repeat, "reported_by_user_id", user)
+            if repeat.get("horse_id") and repeat["horse_id"] in await fenced_horse_ids(db, user):
+                # FD-27: the horse's owner removed the reporter since, so the replay is their own receipt (what they
+                # sent), never what others have added to the incident.
+                sent = {key: repeat.get(key) for key in IncidentIn.model_fields if key in repeat}
+                return {**sent, "id": repeat["id"], "horse_name": None, "reported_by": repeat.get("reported_by"),
+                        "reported_by_user_id": repeat.get("reported_by_user_id"),
+                        "created_at": repeat.get("created_at"), "duplicate": True}
             return {**clean(repeat), "duplicate": True}
         doc = body.model_dump()
         queued = _fr.is_queued_write(doc)
@@ -2711,6 +3514,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             doc["horse_name"] = horse["name"] if horse else None
         else:
             doc["horse_name"] = None
+        fenced = bool(body.horse_id) and body.horse_id in await fenced_horse_ids(db, user)
         doc.update({"id": new_id(),
                     "status": "open",
                     "reported_by": user["full_name"],
@@ -2737,7 +3541,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 queued_at=body.queued_at, user=user, compare_keys=("type", "title", "severity", "description"),
                 incoming_written_id=doc["id"], item_label=body.type,
             )
-            out["possible_duplicate_conflict_id"] = held["id"]
+            if not fenced:  # FD-27: held for staff review, but never tells a removed custodian of another incident
+                out["possible_duplicate_conflict_id"] = held["id"]
         return out
 
     from core.finance_editor_commands import register as register_finance_editors

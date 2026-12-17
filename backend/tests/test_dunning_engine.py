@@ -46,7 +46,7 @@ def _value(doc: Dict[str, Any], key: str) -> Any:
     return actual
 
 
-_OPERATOR_KEYS = {"$in", "$exists", "$ne"}
+_OPERATOR_KEYS = {"$in", "$nin", "$exists", "$ne"}
 
 
 def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
@@ -60,6 +60,8 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
             # Evaluate every operator present, not just the first one
             # matched — a query can combine $exists and $ne on one field.
             if "$in" in expected and actual not in expected["$in"]:
+                return False
+            if "$nin" in expected and actual in expected["$nin"]:
                 return False
             if "$exists" in expected:
                 present = key in doc and doc[key] is not None
@@ -76,7 +78,10 @@ def _project(doc: Dict[str, Any], projection: Dict[str, Any] | None) -> Dict[str
     if not projection or projection == {"_id": 0}:
         return {k: v for k, v in doc.items() if k != "_id"}
     included = {k for k, v in projection.items() if v and k != "_id"}
-    return {k: doc.get(k) for k in included if k in doc}
+    out = {k: doc.get(k) for k in included if k in doc}
+    if projection.get("_id", 1) and "_id" in doc:   # as MongoDB: _id comes with an inclusion unless it is excluded
+        out["_id"] = doc["_id"]
+    return out
 
 
 class _Cursor:
@@ -108,6 +113,9 @@ class _Collection:
 
     def find(self, query=None, projection=None):
         return _Cursor([row for row in self.rows if _matches(row, query or {})], projection)
+
+    async def count_documents(self, query=None):
+        return sum(1 for row in self.rows if _matches(row, query or {}))
 
     async def insert_one(self, doc):
         self.rows.append(dict(doc))
@@ -158,7 +166,9 @@ class _FakeDB:
         self.billing_actions = _Collection([])
         self.subscription_invoices = _Collection([])
         self.subscription_email_log = _Collection([])
-        self.users = _Collection([])
+        # The barn owner who bought the plan (#960: a buyer with no user row counts as a personal plan).
+        self.users = _Collection([{"id": "owner-1", "role": "barn_owner", "barn_id": "barn-dunning-1"}])
+        self.account_memberships = _Collection([])
 
     def __getitem__(self, name):
         return getattr(self, name)
@@ -173,11 +183,19 @@ class _FakeStripeClient:
     def __init__(self, calls):
         self.calls = calls
         self.v1 = self
-        self.invoice_items = type("InvoiceItems", (), {"create": self._create})()
+        self.invoice_items = type("InvoiceItems", (), {"create": self._create, "list": self._list})()
 
-    def _create(self, params):
+    def _create(self, params, options=None):
         self.calls.append({"kind": "invoice_item", "params": params})
         return _FakeStripeObj({"id": "ii_test_1", "amount": params.get("amount")})
+
+    def _list(self, params):
+        """The customer's invoice items: the ones this stand-in was asked to make (the fee is looked for before one
+        is made, #960 finding 5)."""
+        made = [_FakeStripeObj({"id": "ii_test_1", "metadata": call["params"].get("metadata") or {}})
+                for call in self.calls if call.get("kind") == "invoice_item"
+                and call["params"].get("customer") == params.get("customer")]
+        return type("Listing", (), {"auto_paging_iter": lambda self: iter(made)})()
 
 
 def _sub_row(**overrides):
@@ -624,7 +642,7 @@ def test_dispatcher_sends_dunning_email_and_pulls_queue():
     db.subscriptions.rows.append(_sub_row(
         pending_emails=["dunning_suspended_fee"], dunning_started_at=started,
     ))
-    db.users.rows.append({"id": "owner-1", "email": "owner@example.com", "full_name": "Jamie Rider"})
+    db.users.rows[0].update({"email": "owner@example.com", "full_name": "Jamie Rider"})
 
     sent = []
 

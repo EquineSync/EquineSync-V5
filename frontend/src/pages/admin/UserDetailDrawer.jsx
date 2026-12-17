@@ -7,9 +7,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import { X, Mail, Building2, Heart, History } from "lucide-react";
 import { api, activeBarn, parseDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
+import AuditOutcomePill from "./AuditOutcomePill";
 import UserStatusBadge from "./UserStatusBadge";
+import useAdminPanelFocus from "./useAdminPanelFocus";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
@@ -31,6 +34,7 @@ function UserDetailBody({
   busyAction,       // string | null  — currently-running action
   initialAction,
 }) {
+  const panelTitle = useAdminPanelFocus(userId);
   const {user:actor,capture,requestConfig,locked}=useOperationalContext();
   const openedInitialAction=useRef(false);
   const [detail, setDetail] = useState(null);
@@ -46,19 +50,23 @@ function UserDetailBody({
     setErr(null);
     api.get(`/admin/portal/users/${encodeURIComponent(userId)}`,requestConfig)
       .then((r) => { if (!cancelled&&current()) setDetail(r.data); })
-      .catch((e) => { if (!cancelled&&current()) setErr(e?.response?.data?.detail || "Could not load user."); })
+      .catch((e) => { if (!cancelled&&current()) setErr(adminReadError(e, "Could not load user.")); })
       .finally(() => { if (!cancelled&&current()) setLoading(false); });
     return () => { cancelled = true; };
   }, [open, userId,capture,requestConfig,locked]);
 
   const u = detail?.user;
+  // FF-42-R001 H2: approve / reject / suspend / reactivate follow the detail's `capabilities.users_write`, which
+  // follows the server's own gate (IDENTITY_FEATURES=platform_role_matrix) and arrives with the record; a detail from
+  // an older server without it keeps the role rule below.
+  const usersWrite = typeof detail?.capabilities?.users_write === "boolean" ? detail.capabilities.users_write : null;
   const actorPlatformRole = String((actor?.platform_role || "")).toLowerCase();
   const targetIsSelf = u && actor && u.id === actor.id;
   const targetIsSuperAdmin = u && String((u.platform_role || "")).toLowerCase() === "super_admin";
 
   // Mutation visibility: matches the backend role matrix exactly.
   const canFullMutate =
-    ["super_admin", "platform_admin"].includes(actorPlatformRole) &&
+    (usersWrite ?? ["super_admin", "platform_admin"].includes(actorPlatformRole)) &&
     !targetIsSelf &&
     !(actorPlatformRole !== "super_admin" && targetIsSuperAdmin);
   const canRequestInfo =
@@ -69,10 +77,12 @@ function UserDetailBody({
   const isPending  = u?.role_status === "pending_review";
   const isActive   = u?.role_status === "active";
   const isSuspended = u?.account_status === "suspended";
+  // The server refuses to suspend a deleted account: it would hide the account from the removal of its data.
+  const isDeleted = String(u?.account_status || "").trim().toLowerCase() === "deleted";
   const initialAllowed=Boolean(u?.id===userId && (
     (initialAction==="approve"||initialAction==="reject")&&canFullMutate&&isPending ||
     initialAction==="request-info"&&canRequestInfo&&isPending ||
-    initialAction==="suspend"&&canFullMutate&&isActive&&!isSuspended ||
+    initialAction==="suspend"&&canFullMutate&&isActive&&!isSuspended&&!isDeleted ||
     initialAction==="reactivate"&&canFullMutate&&isSuspended));
   useEffect(()=>{
     if(!locked&&initialAllowed&&!openedInitialAction.current&&capture()()) {
@@ -107,8 +117,8 @@ function UserDetailBody({
             <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               User detail
             </div>
-            <div className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
-              {u?.full_name || u?.email || "—"}
+            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
+              {u?.full_name || u?.email || userId}
             </div>
           </div>
           <button
@@ -186,7 +196,7 @@ function UserDetailBody({
                   {canRequestInfo && isPending && (
                     <Btn id="request-info" label="Request info" onClick={() => onAction("request-info")} />
                   )}
-                  {canFullMutate && isActive && !isSuspended && (
+                  {canFullMutate && isActive && !isSuspended && !isDeleted && (
                     <Btn id="suspend" label="Suspend" onClick={() => onAction("suspend")} />
                   )}
                   {canFullMutate && isSuspended && (
@@ -248,7 +258,7 @@ function UserDetailBody({
                     {detail.recent_audit.map((a, i) => (
                       <li key={a.id || `${a.action}-${i}`} className="text-[12px] text-equinesync-graphite/75">
                         <span className="text-equinesync-graphite font-medium">{a.action}</span>{" "}
-                        · {formatTs(a.ts)}
+                        · {formatTs(a.ts)} <AuditOutcomePill outcome={a.outcome} />
                       </li>
                     ))}
                   </ul>

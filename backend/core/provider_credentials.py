@@ -60,6 +60,20 @@ KIND_FARRIER_CERTIFICATION = "farrier_certification"
 KIND_PROFESSIONAL_LICENSE = "professional_license"
 KIND_CERTIFICATION = "certification"
 KINDS = (KIND_VETERINARY_LICENSE, KIND_FARRIER_CERTIFICATION, KIND_PROFESSIONAL_LICENSE, KIND_CERTIFICATION)
+# The one readable name of each kind, for text another person reads and keeps (the owner's booking notice): never
+# the raw token, and never the label the provider typed. A kind added to KINDS needs its name here (tested).
+KIND_NAMES = {
+    KIND_VETERINARY_LICENSE: "Veterinary licence",
+    KIND_FARRIER_CERTIFICATION: "Farrier certification",
+    KIND_PROFESSIONAL_LICENSE: "Professional licence",
+    KIND_CERTIFICATION: "Certification",
+}
+
+
+def kind_name(kind: Any) -> str:
+    """A kind's readable name; "Credential" for anything that is not a kind this code knows."""
+    return KIND_NAMES.get(kind, "Credential") if isinstance(kind, str) else "Credential"
+
 
 PENDING_REVIEW = "pending_review"
 VERIFIED = "verified"
@@ -88,8 +102,9 @@ TRANSITIONS = {
 # credential, so no suspension, revocation or expiry can be pre-empted.
 WITHDRAWABLE = (PENDING_REVIEW,)
 # Effective states of an existing row with the same licence key that refuse a
-# new claim. An expired one may be renewed; a rejected or withdrawn claim
-# (never verified) may be claimed again.
+# new claim. An expired one may be renewed, and a withdrawn claim (never verified)
+# may be claimed again. A declined one is answered once, not claimed again (Q24-3:
+# the claim route refuses while a row of the number is stored rejected).
 DUPLICATE_BLOCKING = ("pending", "verified", "verified_restricted")
 ADVERSE_BLOCKING = ("suspended", "revoked")
 ADVERSE = ("suspended", "revoked", "expired")
@@ -97,6 +112,23 @@ ADVERSE = ("suspended", "revoked", "expired")
 MAX_PENDING_CLAIMS = 20
 # Rows an owner summary never shows, excluded in the query itself.
 HIDDEN_FROM_SUMMARY = (WITHDRAWN, REJECTED)
+
+# Founder Q24-3, 15 Nov 2026 ("accept"): a declined provider may answer once with new evidence, and a different
+# reviewer decides. "Once" is per licence number since its latest check, across rows. Whether it is used is read from
+# the rows' histories (answer_used). ANSWERS holds one small row per provider, jurisdiction and licence key: every
+# answer and reopen of that number writes it inside its own transaction, so two of them never commit side by side.
+ANSWERS = "provider_credential_answers"
+EVENT_ANSWERED = "answered"
+EVENT_REOPENED = "reopened"
+# What starts a new answer epoch: a recorded check against the authority, or a super admin's reopen.
+EPOCH_EVENTS = ("verify", "reinstate", EVENT_REOPENED)
+EVIDENCE_MAX = 2000
+REOPEN_REASON_MIN = 10
+# What a declined claim allows its provider (``decline_state``): one answer, nothing more once it is used, and
+# "answered" while that answer waits for a different decider.
+DECLINE_ANSWERABLE = "answerable"
+DECLINE_ANSWERED = "answered"
+DECLINE_FINAL = "final"
 
 
 def license_key(number: str) -> str:
@@ -221,6 +253,138 @@ def new_credential(*, provider: Dict[str, Any], kind: str, credential_label: str
     }
 
 
+def _went_to_waiting(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The history entry that last put the claim in the queue: its claim, an answer or a reopen."""
+    for entry in reversed(row.get("history") or []):
+        if entry.get("to") == PENDING_REVIEW:
+            return entry
+    return None
+
+
+def answered(row: Dict[str, Any]) -> bool:
+    """Whether the provider has ever answered a decline on this row (such a claim can't be withdrawn)."""
+    return any(entry.get("event") == EVENT_ANSWERED for entry in row.get("history") or [])
+
+
+def waits_on_answer(row: Dict[str, Any]) -> bool:
+    """Whether the claim is in the queue because its provider answered a decline."""
+    entry = _went_to_waiting(row) if row.get("status") == PENDING_REVIEW else None
+    return bool(entry) and entry.get("event") == EVENT_ANSWERED
+
+
+def declined_by(row: Dict[str, Any]) -> Optional[str]:
+    """Who made the decline a waiting answer answers: they don't decide it (Q24-3). None when no answer waits."""
+    if not waits_on_answer(row):
+        return None
+    seen_answer = False
+    for entry in reversed(row.get("history") or []):
+        if not seen_answer:
+            seen_answer = entry.get("event") == EVENT_ANSWERED
+        elif entry.get("event") == "reject":
+            return entry.get("actor_user_id")
+    return None
+
+
+def epoch_start(rows: Iterable[Dict[str, Any]]) -> str:
+    """When this licence number's current answer epoch began: its latest check (verify or reinstate) or reopen on any
+    row, as a pc.iso string ("" before the first). The answer is once per epoch, so a renewal declined after a check,
+    or a claim declined after a reopen, gets its own."""
+    latest = ""
+    for row in rows:
+        for entry in row.get("history") or []:
+            if entry.get("event") in EPOCH_EVENTS and (entry.get("at") or "") > latest:
+                latest = entry["at"]
+    return latest
+
+
+def answer_used(rows: Iterable[Dict[str, Any]]) -> bool:
+    """Whether this licence number's one answer is used in its current epoch: read from the rows' own histories, so
+    it is true exactly when an answer was recorded since the latest check or reopen."""
+    rows = list(rows)
+    since = epoch_start(rows)
+    return any(entry.get("event") == EVENT_ANSWERED and (entry.get("at") or "") > since
+               for row in rows for entry in row.get("history") or [])
+
+
+def number_lock_id(provider_user_id: Optional[str], jurisdiction: Optional[str], key: Optional[str]) -> str:
+    """The id of a licence number's row in ANSWERS: what every answer and reopen of that number writes inside its
+    transaction, so that of two sent together one commits and the other is run again against what it left."""
+    return f"{provider_user_id}:{jurisdiction}:{key}"
+
+
+def sibling_on_record(row: Dict[str, Any], rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None) -> bool:
+    """Whether another row of this licence number is waiting, verified, suspended or revoked: the states that refuse a
+    new claim (DUPLICATE_BLOCKING, ADVERSE_BLOCKING). A declined row beside one is neither answered nor reopened:
+    that other row is the record (rows main stored before a declined number stopped being claimable again)."""
+    blocking = set(DUPLICATE_BLOCKING) | set(ADVERSE_BLOCKING)
+    return any(other.get("id") != row.get("id") and effective_status(other, now) in blocking for other in rows)
+
+
+def renewal_fields(row_id: Optional[str], rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None
+                   ) -> Dict[str, Any]:
+    """What a claim going (back) to review carries when another row of its licence number has expired: the rows it
+    renews, and their restrictions, which carry forward unless the reviewer explicitly clears them. Nothing when none
+    has expired. One calculation for a new claim, an answer and a reopen."""
+    expired = [r for r in rows if r.get("id") != row_id and effective_status(r, now) == "expired"]
+    if not expired:
+        return {}
+    return {"renewal_of": sorted(r["id"] for r in expired),
+            "prior_restrictions": sorted({x for r in expired for x in (r.get("restrictions") or [])})}
+
+
+def decline_state(row: Dict[str, Any], rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None
+                  ) -> Optional[str]:
+    """What a declined claim allows its provider, given every row of its licence number: one answer, nothing more
+    once it is used (final), or "answered" while that answer waits. None for a claim that is neither declined nor
+    answered and waiting, and for a declined row beside another record of the number."""
+    rows = list(rows)
+    if row.get("status") == REJECTED:
+        if sibling_on_record(row, rows, now):
+            return None
+        return DECLINE_FINAL if answer_used(rows) else DECLINE_ANSWERABLE
+    return DECLINE_ANSWERED if waits_on_answer(row) else None
+
+
+def decline_states(rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None) -> Dict[str, Optional[str]]:
+    """``decline_state`` by id, for all the rows of one or more providers (every row of each licence number)."""
+    groups: Dict[Any, List[Dict[str, Any]]] = {}
+    rows = list(rows)
+    for row in rows:
+        groups.setdefault((row.get("provider_user_id"), row.get("jurisdiction"), row.get("license_key")), []).append(row)
+    return {row.get("id"): decline_state(
+        row, groups[(row.get("provider_user_id"), row.get("jurisdiction"), row.get("license_key"))], now)
+        for row in rows}
+
+
+# Founder Q24-2, 15 Nov 2026 ("Q24-2 3"): a waiting check is overdue after 3 working days (core/working_days).
+OVERDUE_WORKING_DAYS = 3
+
+
+def waiting_instant(row: Dict[str, Any]) -> Optional[datetime]:
+    """When a claim went (back) to waiting, or None when the stored value can't be read: a bad value never breaks the
+    queue or the daily notice (as ``effective_status`` guards its own read)."""
+    value = row.get("waiting_since") or row.get("created_at")
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    try:
+        return parse_instant(value)
+    except (ValueError, TypeError):
+        return None
+
+
+def queue_age(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+    """How long a pending claim has waited for review: since ``waiting_since`` (set when it goes back to waiting) or its
+    ``created_at``, in working days. Nothing for a claim that isn't waiting."""
+    from core import working_days
+    if row.get("status") != PENDING_REVIEW:
+        return {"waiting_since": None, "working_days_waiting": None, "overdue": False}
+    since = row.get("waiting_since") or row.get("created_at")
+    start, current = waiting_instant(row), now or now_utc()
+    return {"waiting_since": iso(start) if start else since,
+            "working_days_waiting": working_days.working_days_between(start, current) if start else None,
+            "overdue": bool(start) and working_days.is_overdue(start, current, OVERDUE_WORKING_DAYS)}
+
+
 def owner_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
     """The provider's own view: everything except reviewer identities."""
     verification = row.get("verification") or None
@@ -231,7 +395,9 @@ def owner_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str,
     out["verification_history"] = [{k: v.get(k) for k in ("reviewed_at", "source", "authority_status_seen",
                                                           "identity_match", "expires_at")}
                                    for v in row.get("verification_history") or []]
-    out["history"] = [{k: h.get(k) for k in ("at", "event", "from", "to", "reason")}
+    # A reopen's reason is the super admin's own note and stays with the reviewers.
+    out["history"] = [{k: (None if k == "reason" and h.get("event") == EVENT_REOPENED else h.get(k))
+                       for k in ("at", "event", "from", "to", "reason")}
                       for h in row.get("history") or []]
     return out
 
@@ -239,6 +405,146 @@ def owner_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str,
 def reviewer_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
     out = {k: v for k, v in row.items() if k != "_id"}
     out["effective_status"] = effective_status(row, now)
+    out["account_deleted"] = account_deleted(row)   # a kept record of a deleted account: read, never decided
+    return out
+
+
+# ---- a deleted account's records (board #1708; the lead's ruling and the Founder's PV-1, both 24 Nov 2026) ----
+# A licence check is a record of a check: FD-2026-09-20-01 AT-10 ("Identity, source, status/restrictions, verifier,
+# and timestamp are retained and reviewable") and the register's seven-year legal class. When the provider's account
+# is deleted each row is kept, minimised to KEPT_AFTER_DELETION, and stamped; core/retention removes it seven years
+# after the stamp (LEGAL_RECORD_COLLECTIONS, on RETENTION_FROM). A living account's rows carry no stamp, so the
+# retention job never selects them.
+DELETED_AT = "provider_deleted_at"
+RETENTION_FROM = "retention_from"
+# core.provider_booking_requests.COLLECTION (that module imports this one, so the name is repeated here). Each
+# booking request keeps a copy of the provider's summary as it read when the owner asked, and shows it to them.
+BOOKING_REQUESTS = "provider_booking_requests"
+EVENT_ACCOUNT_DELETED = "account_deleted"
+ACCOUNT_DELETED_REASON = "The provider's account was deleted."
+ACCOUNT_DELETED_REFUSAL = "This provider's account was deleted, so this record is kept and can't be decided or reopened."
+ACCOUNT_DELETED_ANSWER_REFUSAL = "This account was deleted, so this decline can't be answered."   # to the provider
+# The Founder, PV-1 (saved 2026-11-24T05:27:43Z): "PV-1 keep it for 7 years after deletion, then remove it"; the
+# option's text: "Kept: the licence number, the issuing body, the decision, who decided and when, and the status
+# history. Everything else on the record is removed. Only platform credential reviewers can read it, and the privacy
+# policy says so". The lead's ruling on it, 24 Nov 2026: the kept record is cut to that sentence. AT-10 and the
+# directive's Credential row describe a credential while the account lives, and still apply there.
+# - The sentence: ``license_number``, ``issuer``, ``status``, and ``history`` with each event's time, actor, from, to
+#   and reason (KEPT_IN_HISTORY).
+# - Three reasoned additions: ``kind`` (which credential it was); ``jurisdiction`` and ``license_key`` (a licence
+#   number is only unique within a jurisdiction, and together they are what another account's claim is matched on).
+# - What makes it a record: its id, the tombstoned account's id, the revision, the timestamps and the two stamps.
+# Removed with everything else: restrictions, expiry, the verification evidence, what the provider typed (the
+# credential's label and their own words in the history). This is an allowlist: a field added later is not kept.
+KEPT_AFTER_DELETION = frozenset({
+    "id", "provider_user_id", "kind", "issuer", "jurisdiction", "license_number", "license_key", "status", "history",
+    "revision", "created_at", "updated_at", DELETED_AT, RETENTION_FROM})
+KEPT_IN_HISTORY = ("at", "event", "actor_user_id", "from", "to", "reason")
+
+
+def account_deleted(row: Dict[str, Any]) -> bool:
+    return bool(row.get(DELETED_AT))
+
+
+async def deleted_provider_ids(db, provider_user_ids: Iterable[Optional[str]]) -> set:
+    """Which of these providers' accounts are deleted (as ``provider_account_deleted``, for many at once)."""
+    ids = sorted({i for i in provider_user_ids if i})
+    if not ids:
+        return set()
+    rows = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "account_status": 1}).to_list(len(ids))
+    return {r["id"] for r in rows if str(r.get("account_status") or "").strip().lower() == "deleted"}
+
+
+async def provider_account_deleted(db, provider_user_id: Optional[str]) -> bool:
+    """Whether this provider's account is deleted, read from the account itself: true before its records are closed
+    too (a closing step that failed, an account a legal hold keeps the hourly pass away from, a row written while
+    the account was being deleted). A record with no account row reads as a living account's."""
+    if not provider_user_id:
+        return False
+    owner = await db.users.find_one({"id": provider_user_id}, {"_id": 0, "account_status": 1})
+    return str((owner or {}).get("account_status") or "").strip().lower() == "deleted"
+
+
+def removed_at_deletion(row: Dict[str, Any]) -> List[str]:
+    """The fields of this row that deletion removes: everything not named in KEPT_AFTER_DELETION."""
+    return sorted(k for k in row if k != "_id" and k not in KEPT_AFTER_DELETION)
+
+
+# A withdrawal is the provider's own act and its reason their own words, so that reason goes; an answer's evidence
+# and source are not among the kept keys at all. A reviewer's reason is the decision's and stays.
+_PROVIDERS_OWN_EVENTS = ("withdrawn",)
+
+
+def history_after_deletion(history: Optional[Iterable[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """The status history as deletion keeps it: every event, with only KEPT_IN_HISTORY, and without the reason of an
+    event that is the provider's own."""
+    kept = []
+    for entry in history or []:
+        event = {k: entry[k] for k in KEPT_IN_HISTORY if k in entry}
+        if entry.get("event") in _PROVIDERS_OWN_EVENTS:
+            event.pop("reason", None)
+        kept.append(event)
+    return kept
+
+
+async def close_for_deleted_account(db, provider_user_id: str, *, at: str) -> int:
+    """Close a deleted provider's credential records and return how many rows it closed. ``at`` is when the account
+    was deleted (a pc.iso string): the seven years run from it, whenever this is run.
+
+    Each row not yet closed is stamped and minimised; a claim still waiting is withdrawn, with a history entry that
+    says why, so it is never decided. Each write is fenced on the revision it read: a row that changed in between (a
+    decision, a reopen or an answer already under way) is read again and closed as it then stands. The number's own
+    rows in ANSWERS hold nothing a check rests on and are removed, and the copy of the summary on the provider's
+    booking requests is emptied. Safe to run again: a closed row is not touched twice."""
+    closed = 0
+    still_open = {"provider_user_id": provider_user_id, DELETED_AT: None}
+    # Every answer, decision and reopen fences its write on the revision it read. Moving each open row's revision
+    # first means a write that read a row before the deletion matches nothing afterwards, even if the rest of this
+    # close then fails and the row stays unstamped until the hourly pass.
+    await db[COLLECTION].update_many(still_open, {"$inc": {"revision": 1}})
+    for _ in range(5):
+        rows = await db[COLLECTION].find(still_open).to_list(None)
+        if not rows:
+            break
+        for row in rows:
+            history = history_after_deletion(row.get("history"))
+            changes: Dict[str, Any] = {DELETED_AT: at, RETENTION_FROM: at, "updated_at": at}
+            if row.get("status") == PENDING_REVIEW:
+                changes["status"] = WITHDRAWN
+                history.append({"at": at, "event": EVENT_ACCOUNT_DELETED, "actor_user_id": None,
+                                "from": PENDING_REVIEW, "to": WITHDRAWN, "reason": ACCOUNT_DELETED_REASON})
+            changes["history"] = history
+            update: Dict[str, Any] = {"$set": changes, "$inc": {"revision": 1}}
+            gone = removed_at_deletion(row)
+            if gone:
+                update["$unset"] = {name: "" for name in gone}
+            result = await db[COLLECTION].update_one(
+                {"_id": row["_id"], DELETED_AT: None, "revision": row.get("revision")}, update)
+            closed += int(getattr(result, "modified_count", 0) or 0)
+    else:
+        if await db[COLLECTION].count_documents(still_open):
+            # Rows kept changing under it: the caller records the step as unfinished and the hourly pass tries again.
+            raise RuntimeError("provider credential records kept changing while the account was being closed")
+    await db[ANSWERS].delete_many({"provider_user_id": provider_user_id})
+    # An owner's delivered notice of such a request stays, without the label the provider typed (imported here: that
+    # module imports this one). It reads the request's stored warning, so it runs before that is emptied.
+    from core import provider_booking_requests
+    await provider_booking_requests.forget_credential_labels(db, provider_user_id)
+    # The copy of the summary on each booking request (``credentials_at_request``, and the warning made from it) is
+    # what barns and owners were shown: it is emptied, and the request itself stays as the owner's history.
+    await db[BOOKING_REQUESTS].update_many(
+        {"provider_user_id": provider_user_id},
+        {"$set": {"credentials_at_request": summary([]), "credential_warning": []}})
+    return closed
+
+
+def export_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+    """A provider's own export of one credential: what their card shows (owner_view, no reviewer named), plus what
+    they wrote in each answer, which the card's history leaves out and the row itself holds only for the latest."""
+    out = owner_view(row, now)
+    out["history"] = [
+        {**shown, **({k: raw.get(k) for k in ("evidence", "source")} if raw.get("event") == EVENT_ANSWERED else {})}
+        for shown, raw in zip(out["history"], row.get("history") or [])]
     return out
 
 
@@ -253,6 +559,8 @@ def summary(rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None) -> D
     current = now or now_utc()
     items: List[Dict[str, Any]] = []
     for row in rows:
+        if account_deleted(row):
+            continue   # a deleted account's kept record is for platform reviewers only
         state = effective_status(row, current)
         if state in (WITHDRAWN, REJECTED, EFFECTIVE_UNKNOWN):
             continue
@@ -270,8 +578,10 @@ def summary(rows: Iterable[Dict[str, Any]], now: Optional[datetime] = None) -> D
 async def summary_for(db, provider_user_id: Optional[str], now: Optional[datetime] = None) -> Dict[str, Any]:
     if not provider_user_id:
         return summary([], now)
+    if await provider_account_deleted(db, provider_user_id):
+        return summary([], now)   # deleted, whether or not its records are closed yet (CodeRabbit on #1711)
     rows = await db[COLLECTION].find(
-        {"provider_user_id": provider_user_id, "status": {"$nin": list(HIDDEN_FROM_SUMMARY)}}, {"_id": 0}) \
-        .sort("created_at", 1).to_list(None)
+        {"provider_user_id": provider_user_id, "status": {"$nin": list(HIDDEN_FROM_SUMMARY)}, DELETED_AT: None},
+        {"_id": 0}).sort("created_at", 1).to_list(None)
     return summary(rows, now)
 

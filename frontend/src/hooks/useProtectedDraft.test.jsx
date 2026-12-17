@@ -129,6 +129,77 @@ test("preserve waits for durable commit and never hides storage failure", async 
   expect(await screen.findByText("blocked")).toBeInTheDocument();
   expect(mockSessions[0].flush).not.toHaveBeenCalled();
 });
+// An editor that says what an empty copy is (isEmptyCopy) builds its value at every render, as here.
+function EditorForm() {
+  const [text, setText] = useState(""); const [version, setVersion] = useState("v1");
+  const recovery = useProtectedDraft({ adapter: "care_editor_x", value: { form: { text }, baseVersion: version, pendingCreate: null },
+    dirty: Boolean(text), isEmptyCopy: (saved) => !saved.form.text });
+  return <><input aria-label="Words" value={text} onChange={(e) => setText(e.target.value)} />
+    <button onClick={() => setVersion("v2")}>Newer version</button><div>{recovery.status}</div></>;
+}
+
+test("words taken out again are written over the kept ones once; a newer version of the record alone writes nothing", async () => {
+  render(<EditorForm />); await screen.findByText("ready"); await act(async () => {});
+  const words = (text) => fireEvent.change(screen.getByLabelText("Words"), { target: { value: text } });
+  const written = () => mockSessions[0].write.mock.calls.map(([value]) => `${value.form.text}/${value.baseVersion}`);
+  words("Hay"); words("");
+  expect(written()).toEqual(["Hay/v1", "/v1"]);
+  fireEvent.click(screen.getByText("Newer version")); await act(async () => {});
+  expect(written()).toHaveLength(2);
+});
+
+// The same editor while it holds an action that was sent. It knows the outcome only after saving it.
+const HELD = { request_id: "one" };
+function HeldForm({ optIn = true }) {
+  const [renders, setRenders] = useState(0);
+  controls = useProtectedDraft({ adapter: "care_editor_x", value: { form: { text: "" }, renders, pendingCreate: HELD },
+    dirty: true, ...(optIn ? { isEmptyCopy: (saved) => !saved.form.text && !saved.pendingCreate } : {}) });
+  return <><button onClick={() => setRenders((n) => n + 1)}>Render again</button><div>{controls.status}</div></>;
+}
+const held = async (props) => {
+  render(<HeldForm {...props} />); await screen.findByText("ready"); await act(async () => {});
+  const { write } = mockSessions[0];
+  expect(write.mock.calls.map(([value]) => value.pendingCreate)).toEqual([HELD]); write.mockClear();
+  return write;
+};
+const again = () => act(async () => { fireEvent.click(screen.getByText("Render again")); });
+const settled = { form: { text: "" }, renders: 0, pendingCreate: null };
+
+test("once an action's outcome is being saved, a render that still holds the action is not saved after it", async () => {
+  const write = await held();
+  let saved; write.mockImplementationOnce(() => new Promise((done) => { saved = done; }));
+  let saving; act(() => { saving = controls.preserve(settled); });
+  await again();
+  await act(async () => { saved(); await saving; });
+  await again();
+  expect(write.mock.calls).toEqual([[settled]]);
+});
+
+test("an action whose outcome could not be saved is still saved as held", async () => {
+  const write = await held();
+  write.mockRejectedValueOnce(new Error("quota"));
+  await act(async () => { await expect(controls.preserve(settled)).rejects.toThrow("quota"); });
+  await again();
+  await act(async () => { await controls.preserve({ ...settled, pendingCreate: HELD }); });   // the editor keeps it held
+  await again();
+  expect(write.mock.calls.map(([value]) => value.pendingCreate)).toEqual([null, HELD, HELD, HELD]);
+});
+
+test("an action that is held again after its outcome was saved is saved as held", async () => {
+  const write = await held();
+  await act(async () => { await controls.preserve(settled); });
+  await act(async () => { await controls.preserve({ ...settled, pendingCreate: HELD }); });
+  await again();
+  expect(write.mock.calls.map(([value]) => value.pendingCreate)).toEqual([null, HELD, HELD]);
+});
+
+test("an editor that does not say what an empty copy is saves every render, as before", async () => {
+  const write = await held({ optIn: false });
+  await act(async () => { await controls.preserve(settled); });
+  await again();
+  expect(write.mock.calls.map(([value]) => value.pendingCreate)).toEqual([null, HELD]);
+});
+
 test("input typed before key loading is not overwritten by a restored draft", async () => {
   let resolve; mockOpen = () => new Promise((done) => { resolve = done; });
   render(<Form />);
@@ -183,4 +254,231 @@ test("reconnect retries only the active authorized private mirror and unregister
   expect(mockSessions[0].retryMirror).toHaveBeenCalledTimes(1);
   view.unmount(); fireEvent(window, new Event("online"));
   expect(mockSessions[0].retryMirror).toHaveBeenCalledTimes(1);
+});
+
+// #1888, the lead's ruling on 4015cd75 (item 2): a refused open keeps the refusal's code, so a form can offer the way
+// out that refusal has (the care plan's held-save exit, for plan_fields_only). Other failures carry none.
+test.each([
+  [{ response: { status: 403, data: { detail: { code: "plan_fields_only", message: "Ask a barn manager to tell the owner about this change." } } } }, "plan_fields_only"],
+  [{ response: { status: 503 } }, null],
+])("a refused open keeps its refusal's code (%#)", async (failure, code) => {
+  mockOpen = async () => { throw failure; };
+  render(<Form />);
+  await waitFor(() => expect(controls.openFailed).toBe(true));
+  expect(controls.status).toBe("unavailable");
+  expect(controls.code).toBe(code);
+});
+
+// The lead on #2074 (7789010108): a retained copy chosen, then Save pressed while that choice resolves, could send the
+// old save and then swap the form to the chosen copy mid-save. While a choice resolves, the draft is not ready and keeps
+// no save; it is ready again once the choice is made, or has failed.
+test("while a retained copy is being chosen, the draft is not ready and keeps no save", async () => {
+  render(<Form />); await screen.findByText("ready");
+  expect(controls.ready).toBe(true);
+  let resolve; mockSessions[0].resolveConflict = () => new Promise(done => { resolve = done; });
+  let pending; await act(async () => { pending = controls.chooseConflict("copy"); });
+  expect(controls.ready).toBe(false);
+  mockSessions[0].write.mockClear();
+  fireEvent.click(screen.getByText("Submit"));
+  expect(await screen.findByText("blocked")).toBeInTheDocument();
+  expect(mockSessions[0].write).not.toHaveBeenCalled();
+  await act(async () => { resolve({ text: "chosen copy" }); await pending; });
+  expect(screen.getByLabelText("Private input")).toHaveValue("chosen copy");
+  expect(controls.ready).toBe(true);
+  fireEvent.click(screen.getByText("Submit"));
+  expect(await screen.findByText("durable")).toBeInTheDocument();
+});
+
+test("a status change while a copy is being chosen keeps the draft not ready", async () => {
+  render(<Form />); await screen.findByText("ready");
+  let resolve; mockSessions[0].resolveConflict = () => new Promise(done => { resolve = done; });
+  let pending; await act(async () => { pending = controls.chooseConflict("copy"); });
+  await act(async () => { mockSessions[0].options.onState({ status: "account" }); });
+  expect(controls.ready).toBe(false);
+  await act(async () => { resolve({ text: "chosen copy" }); await pending; });
+  expect(controls.ready).toBe(true);
+});
+
+test("a choice that fails gives the draft back its readiness and says why", async () => {
+  render(<Form />); await screen.findByText("ready");
+  let reject; mockSessions[0].resolveConflict = () => new Promise((_done, fail) => { reject = fail; });
+  let pending; await act(async () => { pending = controls.chooseConflict("copy"); });
+  expect(controls.ready).toBe(false);
+  await act(async () => { reject(new Error("The retained copy could not be selected.")); await pending; });
+  expect(controls.ready).toBe(true);
+  expect(controls.error).toBe("The retained copy could not be selected.");
+  fireEvent.click(screen.getByText("Submit"));
+  expect(await screen.findByText("durable")).toBeInTheDocument();
+});
+
+// The independent review of this change.
+test("a second choice while one is being made is ignored, so it can't end the hold early", async () => {
+  render(<Form />); await screen.findByText("ready");
+  const resolves = [];
+  mockSessions[0].resolveConflict = jest.fn(() => new Promise(done => { resolves.push(done); }));
+  let first, second;
+  await act(async () => { first = controls.chooseConflict("one"); second = controls.chooseConflict("two"); });
+  expect(mockSessions[0].resolveConflict).toHaveBeenCalledTimes(1);   // a double click starts one choice
+  expect(controls.ready).toBe(false);
+  await act(async () => { resolves[0]({ text: "copy one" }); await first; await second; });
+  expect(screen.getByLabelText("Private input")).toHaveValue("copy one");
+  expect(controls.ready).toBe(true);
+});
+
+test("a choice whose copy can't be written leaves the draft not ready, as any error does", async () => {
+  render(<Form />); await screen.findByText("ready");
+  mockSessions[0].resolveConflict = async () => {
+    mockSessions[0].options.onState({ status: "error", error: "Changes need attention" });
+    throw new Error("The retained copy could not be selected.");
+  };
+  await act(async () => { await controls.chooseConflict("copy"); });
+  expect(controls.status).toBe("error");
+  expect(controls.ready).toBe(false);
+});
+
+test("a save being kept when a choice starts is refused, not sent from the old copy", async () => {
+  render(<Form />); await screen.findByText("ready");
+  fireEvent.change(screen.getByLabelText("Private input"), { target: { value: "old copy" } });
+  let finish;
+  mockSessions[0].flush = jest.fn(() => new Promise(done => { finish = done; }));
+  await act(async () => { fireEvent.click(screen.getByText("Submit")); });   // the save waits on the durable commit
+  mockSessions[0].resolveConflict = () => new Promise(() => {});
+  await act(async () => { controls.chooseConflict("copy"); });
+  await act(async () => { finish(true); });
+  expect(await screen.findByText("blocked")).toBeInTheDocument();
+});
+
+// The lead on #2083 (7796926245): a choice that starts during the account wait, or starts and finishes during the durable
+// commit, must still refuse the save that was being kept.
+test("a choice started while the account confirms a save refuses that save", async () => {
+  render(<Form />); await screen.findByText("ready");
+  const session = mockSessions[0];
+  session.write = jest.fn(async (value) => { session.latest = value; });
+  session.record = { acknowledged: true };
+  let confirm;
+  session.synchronize = jest.fn(() => new Promise(done => { confirm = done; }));
+  let outcome;
+  await act(async () => { outcome = controls.preserve({ text: "old copy" }, { accountAcknowledgement: true }).then(() => "kept", () => "refused"); });
+  session.resolveConflict = () => new Promise(() => {});
+  await act(async () => { controls.chooseConflict("copy"); });
+  await act(async () => { confirm(); });
+  expect(await outcome).toBe("refused");
+});
+
+test("a choice that starts and finishes while a save is being kept still refuses that save", async () => {
+  render(<Form />); await screen.findByText("ready");
+  const session = mockSessions[0];
+  let commit;
+  session.flush = jest.fn(() => new Promise(done => { commit = done; }));
+  let outcome;
+  await act(async () => { outcome = controls.preserve({ text: "old copy" }).then(() => "kept", () => "refused"); });
+  session.resolveConflict = async () => ({ text: "chosen copy" });
+  await act(async () => { await controls.chooseConflict("copy"); });   // made and done before the save is handed back
+  await act(async () => { commit(true); });
+  expect(await outcome).toBe("refused");
+});
+
+// An action about to be sent: the copy that holds it is saved first, and the page takes it up after. A render from
+// before that, kept afterwards, took the action out of the copy, and the next visit did not know it had been sent.
+let hold;
+function SendingForm({ resetToken = 0, asksOnlyWhileHeld = false }) {
+  const [renders, setRenders] = useState(0); const [text, setText] = useState("Hay"); const [pendingCreate, setPending] = useState(null);
+  const value = { form: { text }, renders, pendingCreate };
+  controls = useProtectedDraft({ adapter: "care_editor_x", resetToken, value, dirty: asksOnlyWhileHeld ? Boolean(pendingCreate) : true, onRestore: () => {} });
+  hold = (action) => setPending(action);
+  return <><input aria-label="Words" value={text} onChange={(e) => setText(e.target.value)} />
+    <button onClick={() => setRenders((n) => n + 1)}>Render again</button><div>{controls.status}</div></>;
+}
+const SENDING = { form: { text: "Hay" }, renders: 0, pendingCreate: HELD };
+const sending = async (how = { holdsAction: true }, props = {}) => {
+  const view = render(<SendingForm {...props} />); await screen.findByText("ready"); await act(async () => {});
+  const { write } = mockSessions[0]; write.mockClear();
+  let saved; write.mockImplementationOnce(() => new Promise((done) => { saved = done; }));
+  let saving; act(() => { saving = controls.preserve(SENDING, how); });
+  return { view, write, kept: () => write.mock.calls.map(([value]) => `${value.form.text}/${value.pendingCreate?.request_id || "none"}`),
+    saved: () => act(async () => { saved(); await saving; }) };
+};
+const type = (text) => act(async () => { fireEvent.change(screen.getByLabelText("Words"), { target: { value: text } }); });
+
+test("while an action is taken up, no render without it is saved over the copy that holds it", async () => {
+  const { kept, saved } = await sending();
+  await again();                 // while the copy is being saved
+  await saved();
+  await again();                 // saved, and the page has not taken the action up yet
+  expect(kept()).toEqual(["Hay/one"]);
+});
+
+test("words typed meanwhile are saved with the action, by the first render that holds it", async () => {
+  const { kept, saved } = await sending();
+  await type("Hay, two flakes"); await saved();
+  expect(kept()).toEqual(["Hay/one"]);
+  expect(controls.dirty).toBe(true);
+  await act(async () => hold(HELD));
+  expect(kept()).toEqual(["Hay/one", "Hay, two flakes/one"]);
+  await act(async () => hold(null));   // released: saved as any render again
+  expect(kept()).toEqual(["Hay/one", "Hay, two flakes/one", "Hay, two flakes/none"]);
+});
+
+test("a copy that could not be saved holds nothing back: the form is saved as before", async () => {
+  render(<SendingForm />); await screen.findByText("ready"); await act(async () => {});
+  const { write } = mockSessions[0]; write.mockClear(); write.mockRejectedValueOnce(new Error("quota"));
+  await act(async () => { await expect(controls.preserve(SENDING, { holdsAction: true })).rejects.toThrow("quota"); });
+  await type("Oats");
+  expect(write.mock.calls.map(([value]) => [value.form.text, value.pendingCreate])).toEqual([["Hay", HELD], ["Oats", null]]);
+});
+
+test("a form that does not say it is taking up an action is saved at every render, as before", async () => {
+  const { kept, saved } = await sending({});
+  await saved(); await type("Oats");
+  expect(kept()).toEqual(["Hay/one", "Oats/none"]);
+});
+
+test("a form with nothing typed still counts as held until the action is taken up", async () => {
+  const { saved } = await sending({ holdsAction: true }, { asksOnlyWhileHeld: true });
+  await saved(); await again(); await again();
+  expect(controls.dirty).toBe(true);
+});
+
+test("a form opened again while an action was being taken up is saved as before", async () => {
+  const { view, saved } = await sending();
+  await saved();
+  view.rerender(<SendingForm resetToken={1} />); await act(async () => {});
+  mockSessions[1].write.mockClear(); await type("Oats");
+  expect(mockSessions[1].write.mock.calls.map(([value]) => value.form.text)).toEqual(["Oats"]);
+});
+
+test("a form put away while an action was being taken up counts new words again", async () => {
+  const { saved } = await sending();
+  await saved();
+  mockSessions[0].id = "copy"; mockSessions[0].discard = jest.fn(async () => true);
+  await act(async () => { await controls.discard(); });
+  await type("Oats"); await again();
+  expect(controls.dirty).toBe(true);
+});
+
+test("a kept copy chosen while an action was being taken up is saved as before", async () => {
+  const { write, saved } = await sending();
+  await saved();
+  mockSessions[0].resolveConflict = jest.fn(async () => ({ form: { text: "Kept" }, renders: 0, pendingCreate: null }));
+  await act(async () => { await controls.chooseConflict("copy"); });
+  write.mockClear(); await type("Oats");
+  expect(write.mock.calls.map(([value]) => value.form.text)).toEqual(["Oats"]);
+});
+
+// The lead on #2083: a save that keep refuses because a copy was chosen meanwhile is an ordinary refusal, so it holds
+// nothing back either (#2057's holding): the form is saved at its next render, as after any other failed save.
+test("a save refused because a choice began meanwhile holds nothing back, even when the choice fails", async () => {
+  render(<SendingForm />); await screen.findByText("ready"); await act(async () => {});
+  const session = mockSessions[0]; const { write } = session; write.mockClear();
+  let commit;
+  session.flush = jest.fn(() => new Promise((done) => { commit = done; }));
+  let outcome;
+  act(() => { outcome = controls.preserve(SENDING, { holdsAction: true }).then(() => "kept", () => "refused"); });
+  // A choice that is made lets the chosen copy's restore clear the hold; one that fails leaves that to the refused save.
+  session.resolveConflict = async () => { throw new Error("The retained copy could not be selected."); };
+  await act(async () => { await controls.chooseConflict("copy"); });   // begun and failed during the commit
+  await act(async () => { commit(true); });
+  expect(await outcome).toBe("refused");
+  await type("Oats");
+  expect(write.mock.calls.map(([value]) => [value.form.text, value.pendingCreate])).toContainEqual(["Oats", null]);
 });

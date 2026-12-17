@@ -57,6 +57,7 @@ from fastapi import HTTPException
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
+import email_look
 from core.tenancy import resolve_barn_id
 
 FEATURE = "tack_loans"
@@ -591,6 +592,14 @@ async def _kept_item_ids(db, barn_id: str, uid: Any) -> Set[str]:
     return kept
 
 
+class ArchiveUndone(HTTPException):
+    """This archive was written and then put back whole, so nothing of it is saved. Raised only once the restore has
+    matched the record; the workspace editor releases the person's held action on it."""
+
+    def __init__(self):
+        super().__init__(409, "This item is out on loan. Record its return before archiving it.")
+
+
 async def undo_archive_if_on_loan(db, existing: Dict[str, Any], fields: Dict[str, Any], module_key: str) -> None:
     """After archiving: a checkout that raced the archive wins, and the archive is undone
     exactly (the record's version is a hash of its fields)."""
@@ -602,9 +611,11 @@ async def undo_archive_if_on_loan(db, existing: Dict[str, Any], fields: Dict[str
     if keep:
         restore["$set"] = keep
     restore["$unset"].update(gone)
-    await db.equipment_items.update_one({"id": existing["id"], "barn_id": existing["barn_id"],
-                                         "archived_at": fields["archived_at"]}, restore)
-    raise HTTPException(409, "This item is out on loan. Record its return before archiving it.")
+    restored = await db.equipment_items.update_one({"id": existing["id"], "barn_id": existing["barn_id"],
+                                                    "archived_at": fields["archived_at"]}, restore)
+    if restored.matched_count == 1:
+        raise ArchiveUndone()
+    raise HTTPException(409, "This item is out on loan. Record its return before archiving it.")  # not put back
 
 
 async def check_archive(db, barn_id: str, module_key: str, record_id: str) -> None:
@@ -730,7 +741,7 @@ async def _email(db, loan: Dict[str, Any], event: str, recipients: List[str], al
         if delivery["user_id"] in already:
             continue  # emailed on an earlier attempt (a guardian copy is marked by the guardian's id)
         result = await send_email(to=delivery["address"], subject=f"EquineSync · {title}", text=f"{summary}\n\n— EquineSync",
-                                  html=f"<p>{html.escape(summary)}</p><p>— EquineSync</p>",
+                                  html=email_look.message(f"<p>{html.escape(summary)}</p><p>— EquineSync</p>"),
                                   preserve_ambiguity=True)  # a timeout after acceptance is "unknown", not resent
         status = (result or {}).get("status", "sent")
         if status == "error":

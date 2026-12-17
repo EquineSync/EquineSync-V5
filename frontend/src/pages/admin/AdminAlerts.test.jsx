@@ -68,6 +68,17 @@ test("two paid plans in force for one account are shown in words", async () => {
   expect(within(group).queryByText("two_paid_plans_in_force")).not.toBeInTheDocument();
 });
 
+// 21g-a: a barn's plan whose buyer's account is deleted keeps billing that person's card. Support reads the steps.
+test("a barn plan whose buyer has been deleted is shown in words, with the steps in order", async () => {
+  api.get.mockResolvedValue({ data: { items: [{ ...row("gone", "critical"), key: "barn_plan_buyer_deleted", count: 1 }] } });
+  render(<AdminAlerts />);
+  const group = await screen.findByTestId("admin-alerts-group-barn_plan_buyer_deleted");
+  expect(within(group).getByText(
+    "A barn's plan is still billing a card entered by a person whose account has been deleted. Nothing is cancelled automatically. In order: ask one of the barn's managers to open Manage in Stripe on the Subscription page of the website and replace the card there, if Stripe's portal offers that (whether it does is a Stripe setting not yet confirmed, item 21x; if it does not, the card cannot be replaced from the app); then change the barn customer's email at Stripe if it is the departed person's. The plan's buyer on record stays the departed person. Critical means the barn has no manager left",
+  )).toBeInTheDocument();
+  expect(within(group).queryByText("barn_plan_buyer_deleted")).not.toBeInTheDocument();
+});
+
 // A Checkout that starts a trial charges nothing, so the alert never says the person "has paid" (#1477's review).
 test("a checkout with no plan confirmed is said to be completed, not paid", async () => {
   api.get.mockResolvedValue({ data: { items: [{ ...row("stuck", "critical"), key: "paid_checkout_not_confirmed" }] } });
@@ -75,4 +86,19 @@ test("a checkout with no plan confirmed is said to be completed, not paid", asyn
   const group = await screen.findByTestId("admin-alerts-group-paid_checkout_not_confirmed");
   expect(within(group).getByText(/A person completed checkout and their plan is not confirmed/)).toBeInTheDocument();
   expect(within(group).queryByText(/has paid/)).not.toBeInTheDocument();
+});
+
+// #960: a debt left on a person's own account holds the barn they created. The alert names the barn that is still
+// restricted and, beside it, the account the debt is filed on; a debt on its own barn names one account.
+test("a paid barn still restricted names the barn and the account its debt is filed on", async () => {
+  api.get.mockResolvedValue({ data: { items: [
+    { ...row("moved", "critical"), key: "paid_barn_still_restricted", facility_id: "barn_they_created", debt_account_id: "acct_owner_someone" },
+    { ...row("own", "critical"), key: "paid_barn_still_restricted", facility_id: "barn_own", debt_account_id: null },
+  ] } });
+  render(<AdminAlerts />);
+  await screen.findByTestId("admin-alerts-group-paid_barn_still_restricted");
+  const moved = screen.getByTestId("admin-alerts-row-moved");
+  expect(within(moved).getByText("barn_they_created")).toBeInTheDocument();
+  expect(within(moved).getByText(/debt filed on acct_owner_someone/)).toBeInTheDocument();
+  expect(within(screen.getByTestId("admin-alerts-row-own")).queryByText(/debt filed on/)).not.toBeInTheDocument();
 });

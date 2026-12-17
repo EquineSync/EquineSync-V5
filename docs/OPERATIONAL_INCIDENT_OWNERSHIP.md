@@ -50,3 +50,22 @@ restart clears them. The document-expiry and missed-care sweeps report under
 
 Logs and Sentry use redacted correlations. `core/monitoring.py` sets
 `send_default_pii=False` and filters events in `_before_send`.
+
+### Recurring-invoice startup index (FF-44-R001)
+
+The designated release owner holds promotion if the recurring-invoice index fails.
+The authorized Render service-log operator selects the exact API service and deploy, then
+finds the `startup_index_failed` record for `billing_dedup`. Match the block and
+`process_started_at` to the public probe's failed block and `started_at` when the
+process can answer. The private record names the operator role and has a fresh incident
+reference for each transition to failure. Repeated probes refer to the same failure.
+In production the startup handler aborts after recording it. Consult the failed deploy's
+logs even when the previous instance still answers readiness. Finance owns invoice
+behavior and recovery. The Founder handles urgent escalation and production intervention.
+
+Public Stripe posture reports whether a key is configured and its mode. For the existing
+account check before placing a webhook secret (Directive 26 F-26-4), the authorized
+operator uses the intended service's configured key in the restricted provider check.
+Compare the account returned by `StripeClient(key).v1.accounts.retrieve_current()`
+with the account owning the destination. Record only the match or mismatch in shared
+evidence. Key mode alone cannot establish that the accounts match.

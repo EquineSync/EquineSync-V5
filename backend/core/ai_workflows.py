@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from typing import Literal
 from pymongo.errors import DuplicateKeyError
-from core.tenancy import resolve_barn_id, make_require_active_facility
+from core.tenancy import resolve_barn_id, make_require_active_facility, require_active_facility_to_write
 from core.active_barn import apply_active_barn
 from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES, can
 from core.ai_minor_names import INTAKE_REDACTED
@@ -187,9 +187,13 @@ async def current_actor(db, user, *, lane=None, session=None, background=False):
     fresh["barn_id"] = resolve_barn_id(fresh)
     await apply_active_barn(db, fresh, resolve_barn_id(user))
     policy()._require_ai_draft_role(fresh)
-    await make_require_active_facility(db, lambda: None)(fresh)
     if lane:
+        # An official save: the recheck is a write's, so a workspace read-only after its free period is refused
+        # here as the gate refuses a write it can see (free period slice 1b's follow-up). Otherwise the gate as before.
+        await require_active_facility_to_write(db, fresh)
         policy()._require_ai_official_save_role(fresh, lane)
+    else:
+        await make_require_active_facility(db, lambda: None)(fresh)
     return fresh
 
 
@@ -541,6 +545,7 @@ class Coordinator:
                 "expected_source_version",
                 "source_id",
                 "source_text",
+                "receipt_review_version",
                 "prompt",
             ),
             "source_failed": ("source_slot_id", "expected_source_version", "reason"),
@@ -606,6 +611,7 @@ class Coordinator:
                                 source_type=s["source_type"],
                                 idempotency_key="wf_" + digest([w["id"], c["request_id"]]),
                                 source_id=payload.get("source_id"),
+                                receipt_review_version=payload.get("receipt_review_version"),
                                 source_text=payload.get("source_text"),
                                 prompt=payload.get("prompt"),
                             )
@@ -615,6 +621,9 @@ class Coordinator:
                                 "Provide exactly one source.",
                                 422,
                             )
+                        if draft_body.source_id:
+                            c["before_generation"] = {k: s.get(k) for k in
+                                ("state", "generation_request_id", "job_id", "attempt_count")}
                         s.update(
                             state="running",
                             generation_in_flight=True,
@@ -1070,23 +1079,50 @@ class Coordinator:
             # have no extraction effect. Missing job after arbitrary failure is held.
             # FF-38-R013: an unconfigured provider refuses before any job claim.
             known_refusal = isinstance(exc.detail, dict) and exc.detail.get("code") == "ai_provider_not_configured"
-            if exc.status_code in {400, 404, 409, 422, 429} or known_refusal:
+            receipt_refusal_code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+            receipt_refused = receipt_refusal_code in ("receipt_review_required", "receipt_budget_exhausted")
+            if exc.status_code in {400, 404, 409, 422, 429} or known_refusal or receipt_refused:
 
                 async def reject(session):
-                    w = await self.load(wid, user, session=session)
-                    s = self.source(w, c["source_slot_id"])
-                    current = await self.db[COMMANDS].find_one(
-                        {"_id": c["_id"]}, session=session
-                    )
-                    if current["state"] != "running" or s.get("job_id"):
-                        return
+                    if receipt_refused:
+                        # Settle only the owned, unstarted generation. Public readback still requires current access.
+                        scope = {"user_id": user["id"], "barn_id": resolve_barn_id(user)}
+                        w = await self.db[WORKFLOWS].find_one({"_id": wid, **scope}, session=session)
+                        if not w:
+                            return
+                        current = await self.db[COMMANDS].find_one({
+                            "_id": command_key(wid, c["request_id"]), **scope, "workflow_id": wid,
+                            "request_id": c["request_id"], "source_slot_id": c["source_slot_id"],
+                            "request_sha256": c["request_sha256"], "state": "running",
+                        }, session=session)
+                        if not current or not current.get("before_generation"):
+                            return
+                        s = self.source(w, c["source_slot_id"])
+                        if (s.get("generation_request_id") != c["request_id"] or not s.get("generation_in_flight")
+                                or s["state"] not in {"running", "cancelled"} or s.get("job_id")
+                                or s["attempt_count"] != current["before_generation"]["attempt_count"] + 1
+                                or await self.db.ai_draft_jobs.find_one({
+                                    "workflow_id": wid, "workflow_source_slot_id": s["id"],
+                                    "workflow_generation_request_id": c["request_id"]}, {"_id": 1}, session=session)):
+                            return
+                    else:
+                        w = await self.load(wid, user, session=session)
+                        s = self.source(w, c["source_slot_id"])
+                        current = await self.db[COMMANDS].find_one({"_id": c["_id"]}, session=session)
+                        if current["state"] != "running" or s.get("job_id"):
+                            return
                     s["generation_in_flight"] = False
-                    if s["state"] != "cancelled":
+                    if receipt_refused and s["state"] == "cancelled":
+                        # The cancellation owns the visible state and its generation identity.
+                        s["attempt_count"] = current["before_generation"]["attempt_count"]
+                    elif receipt_refused:
+                        s.update(current["before_generation"])
+                    elif s["state"] != "cancelled":
                         s["state"] = "failed"
                     bump(s)
                     current.update(
                         state="rejected",
-                        error_code="generation_admission_refused",
+                        error_code=receipt_refusal_code if receipt_refused else "generation_admission_refused",
                         updated_at=now(),
                     )
                     await self.persist(w, session)

@@ -6,6 +6,7 @@ import { platformDashboardFirst } from "./roleLanding";
 const dashboardFor = (profile) => DASHBOARD_PATHS[profile] || "/dashboard";
 
 const item = (to, label, icon, extra = {}) => ({ to, label, icon, ...extra });
+export const FINANCIAL_DASHBOARD_ROUTE = "/financial-dashboard";
 
 export const PLATFORM_NAVIGATION = [
   {
@@ -30,6 +31,7 @@ export const FACILITY_ADMIN_NAVIGATION = [
       item(DASHBOARD_PATHS.facility, "Dashboard", "dashboard", { end: true }),
       item(SETUP_ROUTE, "Setup", "sparkles"),
       item("/horses", "Horses", "horse"),
+      item("/rider-profile-links", "Rider profile links", "profile"),
       item("/training", "Training Log", "training"),
       item("/owners", "Owners", "users"),
       item("/riders", "Riders", "profile"),
@@ -52,6 +54,8 @@ export const FACILITY_ADMIN_NAVIGATION = [
     label: "Business",
     items: [
       item("/billing", "Billing", "billing"),
+      // FF-37-R009 PR A: the page has been live for the financial roles (App.js, ROLE_GROUPS.financial); now it is linked.
+      item(FINANCIAL_DASHBOARD_ROUTE, "Financial Dashboard", "reports"),
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/forms-signatures", "Documents", "documents"),
       item("/inventory", "Inventory", "clipboard"),
@@ -74,6 +78,7 @@ export const MANAGER_NAVIGATION = [
       item("/my-work", "My Tasks", "clipboard"),
       item("/horses", "Horses", "horse"),
       item("/owners", "Owners", "users"),
+      item("/rider-profile-links", "Rider profile links", "profile"),
       item("/training", "Training Log", "training"),
       item("/staff", "Staff", "team"),
       item("/time-clock", "Time Clock", "tasks"),
@@ -95,6 +100,7 @@ export const MANAGER_NAVIGATION = [
       item("/stall-map", "Stalls & Locations", "map"),
       item("/inventory", "Inventory", "clipboard"),
       item("/billing", "Billing", "billing"),
+      item(FINANCIAL_DASHBOARD_ROUTE, "Financial Dashboard", "reports"),
       item("/forms-signatures", "Documents", "documents"),
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/reports", "Reports", "reports"),
@@ -114,6 +120,7 @@ export const TRAINER_NAVIGATION = [
       item("/today", "Tasks", "tasks"),
       item("/my-work", "My Tasks", "clipboard"),
       item("/horses", "Horses", "horse"),
+      item("/rider-profile-links", "Rider profile links", "profile"),
       item("/training", "Training Log", "training"),
       item("/add-people", "Add People", "users"),
       item("/horse-moves", "Move a Horse", "horse"),
@@ -147,6 +154,7 @@ export const BARN_OWNER_NAVIGATION = [
       item(DASHBOARD_PATHS.facility, "Dashboard", "dashboard", { end: true }),
       item(SETUP_ROUTE, "Setup", "sparkles"),
       item("/horses", "Horses", "horse"),
+      item("/rider-profile-links", "Rider profile links", "profile"),
       item("/training", "Training Log", "training"),
       item("/owners", "Owners", "users"),
       item("/riders", "Riders", "profile"),
@@ -157,12 +165,15 @@ export const BARN_OWNER_NAVIGATION = [
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/today", "Tasks", "tasks"),
       item("/incidents", "Incidents", "shield"),
+      // B12: a Barn Owner reviews and publishes ordinary owner updates in the active barn (ROLE_GROUPS.ownerUpdates).
+      item("/review-queue", "Owner Requests", "requests", { reviewBadge: true }),
       item("/barn-locations", "Facility", "map"),
       item("/stall-map", "Stalls & Locations", "map"),
       item("/arena-schedule", "Schedule", "calendar"),
       item("/inventory", "Inventory", "clipboard"),
       item("/equipment", "Equipment", "facility"),
       item("/reports", "Reports", "reports"),
+      item(FINANCIAL_DASHBOARD_ROUTE, "Financial Dashboard", "reports"),
       item("/forms-signatures", "Documents", "documents"),
       item("/messaging", "Messages", "messages"),
       item("/community-help", "Community Help", "clipboard"),
@@ -361,7 +372,8 @@ export const PLATFORM_RETURN_SECTION = {
 };
 
 const withoutFinancialNavigation = (nav) => nav.map((section) => ({ ...section, items: section.items.filter((entry) =>
-  entry.icon !== "billing" && entry.to !== "/lesson-packages" && !entry.to.startsWith("/billing"))
+  entry.icon !== "billing" && entry.to !== "/lesson-packages" && !entry.to.startsWith("/billing")
+  && entry.to !== FINANCIAL_DASHBOARD_ROUTE)   // the page refuses a minor account (FinancialDashboard.jsx)
 })).filter((section) => section.items.length);
 
 export const getRoleNavigation = (user) => {

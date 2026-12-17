@@ -20,8 +20,8 @@ V5 reference for the mobile readiness matrix (Build-Next-2A) and the screenshot 
 
 ## Scope
 
-Evidence-only. No product behavior changes. The native shell, push notifications, and crash
-monitoring are not measured by this matrix: they are delivered under FD-2026-09-11-02 and
+Evidence-only. No product behavior changes. The native shell, push notifications, and the
+shell's error reports are not measured by this matrix: they are delivered under FD-2026-09-11-02 and
 measured by RF16 (`docs/MOBILE_BUILD_RUNBOOK.md`, `backend/core/rf16_pwa_native_app_store_readiness.py`)
 and the FCM tests. Offline posture is the narrow field core of FD-2026-09-09-22.
 

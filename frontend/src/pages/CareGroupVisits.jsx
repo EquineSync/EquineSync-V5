@@ -18,8 +18,8 @@ const STATUS = { draft: "Taking sign-ups", sent: "Sent to the provider", cancell
 const REQUEST_STATUS = { open: "Waiting for the provider", accepted: "Planned by the provider",
   declined: "Declined by the provider", withdrawn: "Withdrawn", expired: "Past its reply date" };
 
-const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
-const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-[13px] text-equine-inkMuted";
+const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
+const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-sm text-equine-inkMuted";
 const card = "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
 
 const errorText = (e, fallback) => {
@@ -38,6 +38,22 @@ const localIn = (days) => {
   d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
   return d.toISOString().slice(0, 16);
 };
+
+// A stored instant as a datetime-local value on the reader's own clock (the inverse of toInstant).
+const fromInstant = (iso) => {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return "";
+  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+  return d.toISOString().slice(0, 16);
+};
+// Two timings are the same visit time when they read the same in the form (instants on the reader's clock).
+const sameTiming = (a, b) => JSON.stringify(timingBody(timingForm(a))) === JSON.stringify(timingBody(timingForm(b)));
+const timingForm = (timing) => ({ mode: timing?.mode || "day", day: timing?.day || "",
+  window_start: fromInstant(timing?.window_start), window_end: fromInstant(timing?.window_end), at: fromInstant(timing?.at) });
+// Providers' timing shapes (provider_visits.normalize_timing): a day, a window or an exact time.
+const timingBody = (form) => (form.mode === "day" ? { mode: "day", day: form.day }
+  : form.mode === "window" ? { mode: "window", window_start: toInstant(form.window_start), window_end: toInstant(form.window_end) }
+    : { mode: "exact", at: toInstant(form.at) });
 
 export function timingText(timing) {
   if (!timing) return "—";
@@ -77,6 +93,28 @@ function useLoad(url) {
   return [state, load];
 }
 
+// The "When" inputs, shared by the create form and the reschedule form; prefix keeps each form's test ids its own.
+function TimingFields({ form, set, prefix }) {
+  return (
+    <>
+      <label className="grid gap-1 text-sm text-equine-inkMuted">When
+        <select className={input} value={form.mode} onChange={set("mode")} data-testid={`${prefix}-mode`}>
+          <option value="day">A day</option><option value="window">A window</option><option value="exact">An exact time</option>
+        </select>
+      </label>
+      {form.mode === "day" ? <input type="date" className={input} value={form.day} onChange={set("day")} required
+        aria-label="Day" data-testid={`${prefix}-day`} /> : null}
+      {form.mode === "window" ? (
+        <div className="grid sm:grid-cols-2 gap-2">
+          <input type="datetime-local" className={input} value={form.window_start} onChange={set("window_start")} required aria-label="From" />
+          <input type="datetime-local" className={input} value={form.window_end} onChange={set("window_end")} required aria-label="To" />
+        </div>
+      ) : null}
+      {form.mode === "exact" ? <input type="datetime-local" className={input} value={form.at} onChange={set("at")} required aria-label="At" /> : null}
+    </>
+  );
+}
+
 // ---------------------------------------------------------------- the list (management and owner side)
 
 function CreateForm({ onMade }) {
@@ -95,11 +133,8 @@ function CreateForm({ onMade }) {
     e.preventDefault();
     setSaving(true); setError(null);
     try {
-      const timing = form.mode === "day" ? { mode: "day", day: form.day }
-        : form.mode === "window" ? { mode: "window", window_start: toInstant(form.window_start), window_end: toInstant(form.window_end) }
-          : { mode: "exact", at: toInstant(form.at) };
       const r = await api.post(HOME, { request_id: rid, provider_user_id: form.provider_user_id, category: form.category,
-        service: form.service, timing, location: form.location || null,
+        service: form.service, timing: timingBody(form), location: form.location || null,
         signup_deadline: toInstant(form.signup_deadline), note: form.note || null });
       onMade(r.data.group_visit);
     } catch (err) {
@@ -111,7 +146,7 @@ function CreateForm({ onMade }) {
   return (
     <form onSubmit={submit} className={`${card} grid gap-3`} data-testid="group-visit-create">
       <h2 className="font-serif text-xl text-equine-silver">New group visit</h2>
-      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Provider
+      <label className="grid gap-1 text-sm text-equine-inkMuted">Provider
         <select className={input} value={form.provider_user_id} onChange={set("provider_user_id")} required
           data-testid="group-visit-provider">
           <option value="">Choose a provider</option>
@@ -119,41 +154,28 @@ function CreateForm({ onMade }) {
         </select>
       </label>
       {providersFailed ? (
-        <p role="alert" className="text-[12px] text-equine-inkMuted">Could not load the barn's providers. Reload to try again.</p>
+        <p role="alert" className="text-sm text-equine-inkMuted">Could not load the barn's providers. Reload to try again.</p>
       ) : !providers.length ? (
-        <p className="text-[12px] text-equine-inkMuted">Only providers in the barn's directory who have an account can be chosen.</p>
+        <p className="text-sm text-equine-inkMuted">Only providers in the barn's directory who have an account can be chosen.</p>
       ) : null}
-      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Kind of visit
+      <label className="grid gap-1 text-sm text-equine-inkMuted">Kind of visit
         <select className={input} value={form.category} onChange={set("category")} data-testid="group-visit-category">
           {Object.entries(CATEGORIES).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
         </select>
       </label>
-      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Service
+      <label className="grid gap-1 text-sm text-equine-inkMuted">Service
         <input className={input} value={form.service} onChange={set("service")} required maxLength={200}
           data-testid="group-visit-service" />
       </label>
-      <label className="grid gap-1 text-[12px] text-equine-inkMuted">When
-        <select className={input} value={form.mode} onChange={set("mode")} data-testid="group-visit-mode">
-          <option value="day">A day</option><option value="window">A window</option><option value="exact">An exact time</option>
-        </select>
-      </label>
-      {form.mode === "day" ? <input type="date" className={input} value={form.day} onChange={set("day")} required
-        aria-label="Day" data-testid="group-visit-day" /> : null}
-      {form.mode === "window" ? (
-        <div className="grid sm:grid-cols-2 gap-2">
-          <input type="datetime-local" className={input} value={form.window_start} onChange={set("window_start")} required aria-label="From" />
-          <input type="datetime-local" className={input} value={form.window_end} onChange={set("window_end")} required aria-label="To" />
-        </div>
-      ) : null}
-      {form.mode === "exact" ? <input type="datetime-local" className={input} value={form.at} onChange={set("at")} required aria-label="At" /> : null}
-      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Where at the barn (optional)
+      <TimingFields form={form} set={set} prefix="group-visit" />
+      <label className="grid gap-1 text-sm text-equine-inkMuted">Where at the barn (optional)
         <input className={input} value={form.location} onChange={set("location")} maxLength={200} />
       </label>
-      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Sign-up closes (optional)
+      <label className="grid gap-1 text-sm text-equine-inkMuted">Sign-up closes (optional)
         <input type="datetime-local" className={input} value={form.signup_deadline} onChange={set("signup_deadline")}
           data-testid="group-visit-deadline" />
       </label>
-      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Note for the provider (optional)
+      <label className="grid gap-1 text-sm text-equine-inkMuted">Note for the provider (optional)
         <textarea className={input} value={form.note} onChange={set("note")} maxLength={2000} rows={2} />
       </label>
       {error ? <p role="alert" className="text-equine-inkMuted">{error}</p> : null}
@@ -174,7 +196,7 @@ export function GroupVisitsList() {
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="group-visits-page">
       <Header eyebrow={management ? "Care" : "My horses"} title="Group provider visits" />
-      <p className="text-equine-inkMuted text-[13px]">
+      <p className="text-equine-inkMuted text-sm">
         {management
           ? "Gather horses for one provider visit, open sign-up for their owners, and send the checked horses to the provider as one request."
           : "Visits the barn is gathering horses for. Sign your horse up while sign-up is open; the barn sends the visit to the provider."}
@@ -194,7 +216,7 @@ export function GroupVisitsList() {
             <button type="button" onClick={() => open(g.id)} className={`${card} w-full text-left hover:bg-equine-silver/5`}
               data-testid={`group-visit-row-${g.id}`}>
               <div className="text-equine-silver font-serif text-lg">{g.service}</div>
-              <div className="text-[12px] text-equine-inkMuted mt-1">
+              <div className="text-sm text-equine-inkMuted mt-1">
                 {CATEGORIES[g.category] || g.category} · {timingText(g.timing)} · {STATUS[g.status] || g.status}
                 {management ? ` · ${(g.roster || []).filter((r) => r.checked).length} horses checked` : ""}
               </div>
@@ -218,18 +240,18 @@ function PrepPanel({ gid }) {
   if (!state.prep_available) return <p className="text-equine-inkMuted" data-testid="group-visit-prep-off">Visit preparation lists are not switched on here.</p>;
   return (
     <div className="grid gap-3" data-testid="group-visit-prep">
-      <p className="text-[12px] text-equine-inkMuted">The provider's preparation lists for {fmtDate(state.day)}. Read only: the provider and the people they assigned record on them.</p>
+      <p className="text-sm text-equine-inkMuted">The provider's preparation lists for {fmtDate(state.day)}. Read only: the provider and the people they assigned record on them.</p>
       {state.horses.map((h) => (
         <div key={h.horse_id} className={card} data-testid={`group-visit-prep-${h.horse_id}`}>
           <div className="font-serif text-equine-silver">{h.horse_name || h.horse_id}</div>
           {h.missing.map((m, i) => (
-            <p key={i} className="text-[12px] text-equine-inkMuted" data-testid="group-visit-prep-missing">
+            <p key={i} className="text-sm text-equine-inkMuted" data-testid="group-visit-prep-missing">
               {m.kind === "no_list" ? "No preparation list from the provider for this day."
                 : m.kind === "task_unassigned" ? `Nobody is assigned: ${m.label}` : `Not recorded yet: ${m.label}`}
             </p>
           ))}
           {h.lists.map((l) => (
-            <ul key={l.id} className="mt-2 text-[12px] text-equine-inkMuted grid gap-1">
+            <ul key={l.id} className="mt-2 text-sm text-equine-inkMuted grid gap-1">
               {l.tasks.map((t) => <li key={t.key}>{t.label}: {t.outcome ? t.outcome.replace("_", " ") : "open"}</li>)}
               {l.readiness.map((r) => <li key={r.key}>{r.label}: {r.answer || "not answered"}</li>)}
               {l.reminders.map((r) => <li key={r.key}>{r.label}</li>)}
@@ -258,7 +280,7 @@ function RosterRow({ row, horseName, closed, busy, onSet, onRemove }) {
           {horseName}
         </label>
         {row.late ? (
-          <span className="text-[11px] text-equine-inkMuted" data-testid={`group-visit-late-${row.horse_id}`}>
+          <span className="text-sm text-equine-inkMuted" data-testid={`group-visit-late-${row.horse_id}`}>
             {row.review ? `Late sign-up, ${row.review}` : "Late sign-up: include or decline it before sending"}
           </span>
         ) : null}
@@ -267,11 +289,11 @@ function RosterRow({ row, horseName, closed, busy, onSet, onRemove }) {
             data-testid={`group-visit-decline-${row.horse_id}`}>Decline</button>
         ) : null}
         {row.provider_access === false ? (
-          <span className="text-[11px] text-equine-inkMuted" data-testid={`group-visit-noaccess-${row.horse_id}`}>
+          <span className="text-sm text-equine-inkMuted" data-testid={`group-visit-noaccess-${row.horse_id}`}>
             The provider has no access to this horse, so it is not sent.
           </span>
         ) : null}
-        {row.on_request ? <span className="text-[11px] text-equine-inkMuted">On the request as sent</span> : null}
+        {row.on_request ? <span className="text-sm text-equine-inkMuted">On the request as sent</span> : null}
       </div>
       <div className="flex flex-wrap gap-2 items-center">
         <input className={`${input} sm:max-w-sm`} value={need} disabled={closed}
@@ -283,6 +305,31 @@ function RosterRow({ row, horseName, closed, busy, onSet, onRemove }) {
         {!closed ? <button type="button" className={button} disabled={busy} onClick={onRemove}>Remove</button> : null}
       </div>
     </li>
+  );
+}
+
+// FF-10-R006: management moves the group visit to another day or time. It is saved against the version this page
+// read (a change made meanwhile is refused, not overwritten) and kept on the group visit with its before and after.
+// Only before the provider plans the visit: from then on moving it is the provider's (care_group_visits._changeable).
+function RescheduleForm({ timing, busy, onSave, onClose }) {
+  const [form, setForm] = useState(() => timingForm(timing));
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const submit = async (e) => {
+    e.preventDefault();
+    // Saved: the form closes. Refused because the visit changed meanwhile: it closes too, so it is never saved again
+    // over a time this page has not shown; opening it again starts from the time just read. Any other refusal keeps
+    // what was chosen, to be corrected.
+    const outcome = await onSave(timingBody(form));
+    if (outcome === true || outcome === "changed") onClose();
+  };
+  return (
+    <form onSubmit={submit} className={`${card} grid gap-3`} data-testid="group-visit-reschedule" aria-label="Move the visit to another day or time">
+      <TimingFields form={form} set={set} prefix="group-visit-reschedule" />
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className={button} disabled={busy} data-testid="group-visit-reschedule-save">{form.mode === "day" ? "Save the new day" : "Save the new time"}</button>
+        <button type="button" className={button} onClick={onClose}>Keep the current time</button>
+      </div>
+    </form>
   );
 }
 
@@ -302,6 +349,10 @@ function GroupVisitPage({ gid }) {
   const [respondBy, setRespondBy] = useState(() => localIn(3));
   const [reason, setReason] = useState("");
   const [adding, setAdding] = useState("");
+  // The move being chosen: the version and time the form opened on. A save is checked against that version, never a
+  // later one, so it can't replace a time the form has not shown.
+  const [moving, setMoving] = useState(null);
+  const [movedNote, setMovedNote] = useState(null);   // its own line: never replaces another action's result
   useEffect(() => {
     api.get("/horses", withMergedHorses()).then((r) => setHorses(Array.isArray(r.data) ? r.data : r.data?.items || [])).catch(() => setHorses([]));
   }, []);
@@ -323,22 +374,62 @@ function GroupVisitPage({ gid }) {
     return ok;
   };
   const g = state.data;
+  // A reload while the form is open (after this page's own roster change, say) brings a newer version. The same time
+  // as the form started from: the move is checked against the newer version. A different time: the form closes, and
+  // opening it again starts from that time.
+  useEffect(() => {
+    if (!moving || !g || g.version === moving.version) return;
+    if (sameTiming(g.timing, moving.timing)) setMoving((m) => m && { ...m, version: g.version });
+    else {
+      setMoving(null);
+      setMovedNote("The visit's time is no longer the one the form opened on. Open the form again to start from its current time.");
+    }
+  }, [g, moving]);
   if (state.loading) return <p className="max-w-4xl mx-auto px-4 py-8 text-equine-inkMuted">Loading…</p>;
   if (!g) return <p role="alert" className="max-w-4xl mx-auto px-4 py-8 text-equine-inkMuted">{state.error}</p>;
   const planned = Boolean(g.request?.visit_id);
   const closed = g.status === "cancelled" || planned;
   const onRoster = new Set((g.roster || []).map((r) => r.horse_id));
   const setRow = (hid, body) => act(() => api.put(`${HOME}/${gid}/roster/${hid}`, body));
+  // A change while the request is open reaches the provider only when it is sent again (the server marks it).
+  // Answers true when saved, "changed" when refused because the visit changed since this page read it, else false.
+  const reschedule = async (timing) => {
+    let changedMeanwhile = false;
+    const saved = await act(async () => {
+      try {
+        return await api.patch(`${HOME}/${gid}`, { timing, expected_version: moving.version });
+      } catch (e) {
+        changedMeanwhile = e?.response?.data?.detail?.code === "group_visit_changed";
+        throw e;
+      }
+    }, (d) => (!d.changed ? "That is already the visit's time."
+      : d.group_visit?.resend_needed ? "Saved. The provider gets the new time when you send it again." : "Saved."));
+    if (changedMeanwhile) setError("The visit was changed meanwhile. The page now shows its latest time; choose the new time again.");
+    return saved || (changedMeanwhile ? "changed" : false);
+  };
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="group-visit-page">
-      <Link to={HOME} className="text-equine-lilac text-[13px]">All group visits</Link>
+      <Link to={HOME} className="text-equine-deepIce text-sm">All group visits</Link>
       <Header eyebrow={`${CATEGORIES[g.category] || g.category} visit`} title={g.service} />
-      <div className={`${card} grid gap-1 text-[13px] text-equine-inkMuted`}>
+      <div className={`${card} grid gap-1 text-sm text-equine-inkMuted`}>
         <div>When: {timingText(g.visit?.timing || g.timing)}</div>
         {g.location ? <div>Where: {g.location}</div> : null}
         <div>Sign-up: {g.signup_deadline ? `closes ${fmtDateTime(g.signup_deadline)}` : "no deadline"}{g.signup_opened_at ? " (owners told)" : ""}</div>
         <div data-testid="group-visit-status">{STATUS[g.status] || g.status}{g.request ? ` · ${REQUEST_STATUS[g.request.status] || g.request.status}` : ""}</div>
       </div>
+      {!closed ? (
+        moving ? <RescheduleForm timing={moving.timing} busy={busy} onSave={reschedule} onClose={() => setMoving(null)} />
+          : <div><button type="button" className={button} disabled={busy} onClick={() => { setMovedNote(null); setMoving({ version: g.version, timing: g.timing }); }}
+            data-testid="group-visit-reschedule-open">Change the day or time</button></div>
+      ) : null}
+      {movedNote ? <p role="status" className="text-equine-inkMuted" data-testid="group-visit-moved-note">{movedNote}</p> : null}
+      {/* Planned by the provider and not cancelled since: from here every change is theirs (Providers refuses a move once
+          the visit is cancelled or has a result recorded, so nothing here says a move is still possible). */}
+      {planned && g.status !== "cancelled" && ["planned", "missed"].includes(g.visit?.state) ? (
+        <p className="text-equine-inkMuted" data-testid="group-visit-move-provider">The provider has planned this visit. Any change to it is now the provider&apos;s to make.</p>
+      ) : planned && g.status !== "cancelled" && ["unresolved", "completed"].includes(g.visit?.state) ? (
+        <p className="text-equine-inkMuted" data-testid="group-visit-move-provider">The provider has recorded results for this visit.</p>
+      ) : null}
       {g.resend_needed ? <p className="text-equine-inkMuted" data-testid="group-visit-resend">Changes since it was sent wait for you to send it again.</p> : null}
       {g.held_changes_not_sent ? <p className="text-equine-inkMuted" data-testid="group-visit-held">The provider planned the visit before your later changes were sent; those changes did not reach them.</p> : null}
       {(g.unsettled_sends || []).length ? (
@@ -382,7 +473,7 @@ function GroupVisitPage({ gid }) {
               Open sign-up
             </button>
           ) : null}
-          <label className="grid gap-1 text-[12px] text-equine-inkMuted sm:max-w-xs">Provider replies by
+          <label className="grid gap-1 text-sm text-equine-inkMuted sm:max-w-xs">Provider replies by
             <input type="datetime-local" className={input} value={respondBy} onChange={(e) => setRespondBy(e.target.value)}
               data-testid="group-visit-respond-by" />
           </label>
@@ -470,9 +561,9 @@ function OwnerGroupVisitPage({ gid }) {
   const signable = g.sign_up_horses || [];
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="owner-group-visit-page">
-      <Link to={OWNER_HOME} className="text-equine-lilac text-[13px]">All group visits</Link>
+      <Link to={OWNER_HOME} className="text-equine-deepIce text-sm">All group visits</Link>
       <Header eyebrow={`${CATEGORIES[g.category] || g.category} visit`} title={g.service} />
-      <div className={`${card} grid gap-1 text-[13px] text-equine-inkMuted`}>
+      <div className={`${card} grid gap-1 text-sm text-equine-inkMuted`}>
         <div>When: {timingText(g.visit?.timing || g.timing)}</div>
         {g.location ? <div>Where: {g.location}</div> : null}
         <div>{STATUS[g.status] || g.status}{g.visit ? " · Planned by the provider" : ""}</div>
@@ -485,7 +576,7 @@ function OwnerGroupVisitPage({ gid }) {
         {!(g.roster || []).length ? <p className="text-equine-inkMuted">None of your horses are on it yet.</p> : null}
         <ul className="grid gap-2">
           {(g.roster || []).map((r) => (
-            <li key={r.horse_id} className={`${card} text-[13px] text-equine-inkMuted`} data-testid={`owner-group-visit-horse-${r.horse_id}`}>
+            <li key={r.horse_id} className={`${card} text-sm text-equine-inkMuted`} data-testid={`owner-group-visit-horse-${r.horse_id}`}>
               <div className="font-serif text-equine-silver">{r.horse_name || r.horse_id}</div>
               <div data-testid={`owner-group-visit-line-${r.horse_id}`}>{ownerLine(g, r)}</div>
               {r.need ? <div>Needs: {r.need}</div> : null}

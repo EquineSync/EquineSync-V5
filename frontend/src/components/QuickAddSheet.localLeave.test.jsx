@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import QuickAddSheet from "./QuickAddSheet";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { InputRecoveryProvider } from "../context/InputRecoveryContext";
@@ -33,13 +33,14 @@ jest.mock("../lib/protectedDraftJournal", () => ({
   },
 }));
 const fields = [{ key: "name", label: "Name", required: true }];
-function Workspace() {
+function Workspace({ initiallyOpen = true }) {
   const [value, setValue] = useState({ text: "" });
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(initiallyOpen);
   const invoice = useProtectedDraft({ adapter: "finance_invoice", label: "Invoice", value, onRestore: setValue, onSubmit: mockParentSubmit, onDiscard: mockParentDiscard });
   return <>
     <input aria-label="Invoice draft" value={value.text} readOnly />
     <button onClick={() => invoice.guardLeave(mockLeave)}>Navigate away</button>
+    <button onClick={() => setOpen(true)}>Open Quick Add</button>
     <QuickAddSheet open={open} onClose={() => setOpen(false)} title="Quick owner" endpoint="/owners" fields={fields} />
   </>;
 }
@@ -82,14 +83,14 @@ test("local save failure keeps both drafts and never flushes the Invoice", async
   await mount(); fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Keep quick input" } });
   session("quick_add_owner").flush.mockRejectedValue(new Error("Private storage unavailable"));
   fireEvent.click(screen.getByTestId("owners-add-close")); fireEvent.click(screen.getByText("Save draft"));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Private storage unavailable");
+  expect(await within(screen.getByRole("alertdialog")).findByRole("alert")).toHaveTextContent("Private storage unavailable");
   expect(screen.getByLabelText("Name")).toHaveValue("Keep quick input"); parentUnchanged();
 });
 test("local submit validation refusal keeps Quick Add and never submits the Invoice", async () => {
   await mount(); fireEvent.change(screen.getByLabelText("Name"), { target: { value: "temporary" } });
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "" } });
   fireEvent.click(screen.getByTestId("owners-add-close")); fireEvent.click(screen.getByText("Submit changes"));
-  expect(await screen.findByRole("alert")).toHaveTextContent("required validation");
+  expect(await within(screen.getByRole("alertdialog")).findByRole("alert")).toHaveTextContent("required validation");
   expect(screen.getByTestId("owners-add-sheet")).toBeInTheDocument(); parentUnchanged(); expect(api.post).not.toHaveBeenCalled();
 });
 test("an unresolved local submission cannot be deleted or retried through the leave dialog", async () => {
@@ -97,10 +98,10 @@ test("an unresolved local submission cannot be deleted or retried through the le
   render(<InputRecoveryProvider><Workspace /></InputRecoveryProvider>);
   await waitFor(() => expect(screen.getByLabelText("Name")).toHaveValue("Uncertain owner"));
   fireEvent.click(screen.getByTestId("owners-add-close")); fireEvent.click(screen.getByText("Delete draft"));
-  expect(await screen.findByRole("alert")).toHaveTextContent("unresolved outcome");
+  expect(await within(screen.getByRole("alertdialog")).findByRole("alert")).toHaveTextContent("unresolved outcome");
   expect(session("quick_add_owner").discard).not.toHaveBeenCalled(); parentUnchanged();
   fireEvent.click(screen.getByText("Submit changes"));
-  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("required validation"));
+  await waitFor(() => expect(within(screen.getByRole("alertdialog")).getByRole("alert")).toHaveTextContent("required validation"));
   expect(api.post).not.toHaveBeenCalled();
 });
 test("unscoped navigation still handles both dirty entries", async () => {
@@ -112,4 +113,57 @@ test("unscoped navigation still handles both dirty entries", async () => {
   await waitFor(() => expect(mockLeave).toHaveBeenCalledTimes(1));
   expect(session("finance_invoice").flush).toHaveBeenCalledTimes(1);
   expect(session("quick_add_owner").flush).toHaveBeenCalledTimes(1);
+});
+
+test("deferred close focuses the recovery prompt, then Stay returns to the sheet and Save returns to the opener", async () => {
+  render(<InputRecoveryProvider><Workspace initiallyOpen={false} /></InputRecoveryProvider>);
+  const opener = screen.getByRole("button", { name: "Open Quick Add" });
+  opener.focus();
+  fireEvent.click(opener);
+  const input = await screen.findByLabelText("Name");
+  await waitFor(() => expect(input).toBeEnabled());
+  fireEvent.change(input, { target: { value: "Keep this private draft" } });
+  const close = screen.getByTestId("owners-add-close");
+  close.focus();
+  fireEvent.keyDown(close, { key: "Escape" });
+  let prompt = await screen.findByRole("alertdialog", { name: "Keep your input" });
+  expect(within(prompt).getByRole("button", { name: "Save draft" })).toHaveFocus();
+  expect(screen.getByTestId("owners-add-sheet")).not.toHaveAttribute("aria-modal");
+
+  fireEvent.keyDown(within(prompt).getByRole("button", { name: "Save draft" }), { key: "Escape" });
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(close).toHaveFocus();
+  expect(screen.getByTestId("owners-add-sheet")).toHaveAttribute("aria-modal", "true");
+  expect(input).toHaveValue("Keep this private draft");
+
+  fireEvent.click(close);
+  prompt = await screen.findByRole("alertdialog", { name: "Keep your input" });
+  fireEvent.click(within(prompt).getByRole("button", { name: "Save draft" }));
+  await waitFor(() => expect(opener).toHaveFocus());
+  expect(screen.queryByRole("dialog", { name: "Quick owner" })).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("the editing modal rejects background focus and backdrop Stay returns to the sheet", async () => {
+  render(<InputRecoveryProvider><Workspace initiallyOpen={false} /></InputRecoveryProvider>);
+  const opener = screen.getByRole("button", { name: "Open Quick Add" });
+  opener.focus();
+  fireEvent.click(opener);
+  const input = await screen.findByLabelText("Name");
+  await waitFor(() => expect(input).toBeEnabled());
+  input.focus();
+  screen.getByLabelText("Invoice draft").focus();
+  expect(input).toHaveFocus();
+  fireEvent.change(input, { target: { value: "Keep this private draft" } });
+
+  input.blur();
+  fireEvent.click(screen.getByTestId("owners-add-backdrop"));
+  const prompt = await screen.findByRole("alertdialog", { name: "Keep your input" });
+  const save = within(prompt).getByRole("button", { name: "Save draft" });
+  expect(save).toHaveFocus();
+  expect(screen.getByTestId("owners-add-sheet")).toContainElement(prompt);
+  fireEvent.click(within(prompt).getByRole("button", { name: "Stay" }));
+  expect(screen.getByTestId("owners-add-sheet")).toContainElement(document.activeElement);
+  expect(input).toHaveValue("Keep this private draft");
+  expect(api.post).not.toHaveBeenCalled();
 });

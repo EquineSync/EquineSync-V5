@@ -22,7 +22,7 @@ function HorseRow({ horse, handedOver }) {
     <li data-testid={`provider-horse-${horse.id}`}>
       <Card hover={false}>
         <div className="text-equine-ink font-display text-xl leading-tight">{horse.name || "A horse"}</div>
-        {context(horse) && <div className="text-[12.5px] text-equine-inkMuted mt-1">{context(horse)}</div>}
+        {context(horse) && <div className="text-sm text-equine-inkMuted mt-1">{context(horse)}</div>}
         {handedOver && (
           <button type="button" className="btn-secondary mt-3" aria-expanded={open} onClick={() => setOpen((now) => !now)} data-testid={`provider-horse-records-${horse.id}`}>
             {open ? "Hide earlier records" : "Show earlier records"}
@@ -92,22 +92,22 @@ function ProviderHorsesWorkspace() {
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Shared horses unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted mb-3">{error}</div>
+            <div className="text-sm text-equine-inkMuted mb-3">{error}</div>
             <button type="button" className="btn-secondary" onClick={() => load()}>Try again</button>
           </div>
         </Card>
       ) : !horses ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading shared horses...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading shared horses...</div></Card>
       ) : (
         <div className="space-y-4">
           {receivedFailed && (
-            <p className="text-[13px] text-equine-clay" role="status" data-testid="provider-horses-records-failed">
+            <p className="text-sm text-equine-clay" role="status" data-testid="provider-horses-records-failed">
               Earlier provider records could not be loaded. <button type="button" className="underline" onClick={() => loadReceived()}>Try again</button>
             </p>
           )}
           {rows.length === 0 ? (
             <Card hover={false}>
-              <div className="py-10 text-center text-[13px] text-equine-inkMuted" data-testid="provider-horses-empty">
+              <div className="py-10 text-center text-sm text-equine-inkMuted" data-testid="provider-horses-empty">
                 {handovers ? "No horses are shared with you yet. Facility-approved access and accepted handovers will appear here." : "No horses are shared with you yet. Facility-approved access will appear here."}
               </div>
             </Card>

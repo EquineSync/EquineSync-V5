@@ -40,6 +40,16 @@ test("inside 24 hours it says so before they confirm", async () => {
   expect(screen.getByTestId("lesson-cancel-late")).toHaveTextContent("so cancelling it now is a late cancel");
 });
 
+test.each([
+  ["waitlist", /up to two hours before the lesson/i],
+  ["direct", /within 24 hours of this group lesson/i],
+])("shows the %s rule without predicting who will still be booked", async (policy, words) => {
+  show(lesson(1, { group_cancel_policy: policy }));
+  await open();
+  expect(screen.getByText(words)).toHaveTextContent("the last one booked");
+  expect(screen.queryByTestId("lesson-cancel-late")).not.toBeInTheDocument();
+});
+
 test("keeping the lesson sends nothing", async () => {
   show(lesson(72));
   await open();

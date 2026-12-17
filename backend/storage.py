@@ -93,6 +93,10 @@ class MediaRecord:
 
 # ---------- Provider interface ----------------------------------------------
 
+class StorageUnavailable(RuntimeError):
+    """This store cannot write (LocalDev has no backing store). FF-30-R006: a signed copy is tried again later."""
+
+
 class StorageProvider:
     """Implement this for each backing store."""
 
@@ -126,6 +130,12 @@ class StorageProvider:
         store cannot tell (FF-31-R001: a confirmation must not trust the
         client's claimed size and type)."""
         return None
+
+    async def put_private(self, key: str, data: bytes, content_type: str) -> str:
+        """Store ``data`` at ``key`` for the API to serve itself, never through a public link (FF-30-R006: a signed
+        agreement and its certificate; lead FQ-2, 22 Nov 2026). Returns the key. Raises StorageUnavailable where
+        this store cannot write."""
+        raise StorageUnavailable(self.name())
 
 
 # ---------- LocalDev (no-op) provider — used when no env credentials set ----
@@ -226,6 +236,17 @@ class S3CompatibleStorage(StorageProvider):
         import asyncio
         obj = await asyncio.to_thread(self._client.get_object, Bucket=self.bucket, Key=key)
         return await asyncio.to_thread(obj["Body"].read)
+
+    async def put_private(self, key: str, data: bytes, content_type: str) -> str:
+        import asyncio
+        from urllib.parse import urlparse
+        # A signed agreement never travels in clear text: an endpoint that is not HTTPS stores nothing (CodeRabbit on
+        # #1668). No ACL: the bucket's own access applies, and no public URL is built for the object.
+        if self.endpoint_url and urlparse(self.endpoint_url).scheme != "https":
+            raise StorageUnavailable("insecure_endpoint")
+        await asyncio.to_thread(self._client.put_object, Bucket=self.bucket, Key=key, Body=data,
+                                ContentType=content_type)
+        return key
 
     async def stat(self, key: str) -> Optional[Dict[str, Any]]:
         import asyncio

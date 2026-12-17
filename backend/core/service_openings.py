@@ -43,6 +43,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
+from pymongo import ReturnDocument
 
 from core import provider_features
 from core.permissions import can
@@ -214,7 +215,9 @@ async def add_interest(db, user, opening_id: str, *, contact_name: str, contact_
         raise HTTPException(404, "Horse not found in this barn")
     if rider_id and not await db.riders.find_one({"id": rider_id, "barn_id": barn}, {"_id": 1}):
         raise HTTPException(404, "Rider not found in this barn")
-    if user_id and not await db.users.find_one({"id": user_id, "barn_id": barn}, {"_id": 1}):
+    # A deleted account reads as no such person: its interests were cleared, and nothing here says it was deleted.
+    if user_id and not await db.users.find_one({"id": user_id, "barn_id": barn, "account_status": {"$ne": "deleted"}},
+                                               {"_id": 1}):
         raise HTTPException(404, "Person not found in this barn")
     start, end = _date(desired_start, "desired_start"), _date(desired_end, "desired_end")
     if start and end and end < start:
@@ -222,12 +225,33 @@ async def add_interest(db, user, opening_id: str, *, contact_name: str, contact_
     ts = _iso(_now())
     row = {"id": f"sint_{uuid.uuid4().hex[:24]}", "opening_id": opening_id, "barn_id": barn,
            "contact_name": name[:120], "contact_email": (contact_email or "").strip().lower()[:200] or None,
-           "user_id": user_id, "horse_id": horse_id, "rider_id": rider_id,
+           "user_id": user_id or None, "horse_id": horse_id, "rider_id": rider_id,
            "desired_start": start, "desired_end": end, "needs": (needs or "").strip()[:2000] or None,
            "priority": priority, "status": "waiting", "offer": None, "acceptance": None, "created_at": ts,
            "history": [{"at": ts, "event": "recorded", "by": user.get("id")}]}
     await db[INTERESTS].insert_one(dict(row))
     return interest_view(row)
+
+
+# What a deleted person's own interest reads afterwards. The dates, the place in the queue, the offer and its history
+# are the barn's record and stay, its own notes and reasons included.
+CLEARED = {"contact_name": "Deleted User", "contact_email": None, "needs": None}
+
+
+def own_interests(uid: str, address: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The interests that are this person's: linked to their account, or linked to nobody and giving their address
+    (``address``: a filter on it, or None when the account has none)."""
+    linked = {"user_id": uid}
+    return {"$or": [linked, {"user_id": {"$in": [None, ""]}, "contact_email": address}]} if address else linked
+
+
+async def forget_person(db, uid: str, address: Optional[Dict[str, Any]]) -> None:
+    """Clear a person whose account is being deleted, whether or not the feature is on. Where an interest is linked to
+    someone else and only gives this person's address, only the address goes: the name and needs are the other
+    person's."""
+    await db[INTERESTS].update_many(own_interests(uid, address), {"$set": CLEARED})
+    if address:
+        await db[INTERESTS].update_many({"contact_email": address}, {"$set": {"contact_email": None}})
 
 
 async def make_offer(db, user, opening_id: str, interest_id: str, *, deadline: Optional[str],
@@ -343,17 +367,25 @@ async def record_answer(db, user, opening_id: str, interest_id: str, *, accepted
 
 
 async def withdraw_offer(db, user, opening_id: str, interest_id: str, *, reason: Optional[str]) -> Dict[str, Any]:
-    opening = await _opening(db, user, opening_id)
-    require_manage(user, opening["service"])
-    ts = _iso(_now())
-    result = await db[INTERESTS].update_one(
-        {"id": interest_id, "opening_id": opening_id, "status": "offered"},
-        {"$set": {"status": "waiting", "offer": None},
-         "$push": {"history": {"at": ts, "event": "offer_withdrawn", "by": user.get("id"),
-                               "reason": (reason or "").strip()[:500] or None}}})
-    if result.matched_count != 1:
-        raise HTTPException(409, "There is no live offer to withdraw.")
-    return interest_view(await db[INTERESTS].find_one({"id": interest_id}, {"_id": 0}))
+    from core.provider_client_decisions import _transaction
+
+    async def run(session):
+        opening = await _opening(db, user, opening_id, session=session)
+        require_manage(user, opening["service"])
+        target = {"id": interest_id, "opening_id": opening_id, "status": "offered"}
+        row = await db[INTERESTS].find_one(target, {"_id": 0}, session=session)
+        if row is None:
+            raise HTTPException(409, "There is no live offer to withdraw.")
+        now = _now()
+        if interest_state(row, now) == "expired":
+            raise HTTPException(409, "This offer has expired.")
+        event = {"at": _iso(now), "event": "offer_withdrawn", "by": user.get("id"),
+                 "reason": (reason or "").strip()[:500] or None}
+        return await db[INTERESTS].find_one_and_update(
+            target, {"$set": {"status": "waiting", "offer": None}, "$push": {"history": event}},
+            projection={"_id": 0}, return_document=ReturnDocument.AFTER, session=session)
+
+    return interest_view(await _transaction(db, run))
 
 
 async def close_opening(db, user, opening_id: str) -> Dict[str, Any]:

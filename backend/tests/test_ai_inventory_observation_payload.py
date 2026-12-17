@@ -33,7 +33,8 @@ def test_reviewed_stock_is_not_repopulated_from_observed_or_purchased_quantity(k
         assert selected["quantity"] == (2 if kind == "photo" else 1)
         body = {
             "expected_output_version": job["output_version"], "idempotency_key": "reviewed-current-stock-1", "lane": "inventory_supply",
-            "items": [{"name": selected["item_name"], "quantity": reviewed_quantity, "unit": selected.get("unit"), "storage_location": None, "review_status": "corrected"}],
+            "items": [{"name": selected["item_name"], "quantity": reviewed_quantity, "unit": selected.get("unit"), "storage_location": None, "review_status": "corrected",
+                       "current_quantity_verified": reviewed_quantity is not None}],   # FF-05-R007
         }
         saved = client.post(f"/api/ai/draft-jobs/{job['id']}/official-save", json=body)
         assert saved.status_code == 200, saved.text

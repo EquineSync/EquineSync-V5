@@ -87,7 +87,11 @@ def register_barn(router,db,get_current_user,namespace):
             # left pending for a facility an owner with no paid plan in force cannot make.
             # The same for a horse owner while the gate covers barn owners (lead, 15 Nov 2026): refused here, before a receipt.
             if name=='barn_create' and action=='create' and paywall_gate.barn_creation_refusal(actual):raise HTTPException(403,paywall_gate.barn_creation_refusal(actual))
-            if action=='create' and await paywall_gate.payment_required(db,actual):raise HTTPException(paywall_gate.STATUS_CODE,paywall_gate.DETAIL)
+            if action=='create':
+                # Slice 1b: the same for a workspace read-only after a free period that ended unpaid (FINANCE_FEATURES=free_period).
+                required,read_only=await paywall_gate.payment_required_and_free_period_read_only(db,actual)
+                if required:raise HTTPException(paywall_gate.STATUS_CODE,paywall_gate.DETAIL)
+                if read_only:raise paywall_gate.free_period_read_only_refusal()
             payload={k:v for k,v in body.items() if k not in {'request_id','confirmed'}}
             if model:
                 try:model(**payload)
@@ -119,10 +123,35 @@ def register_barn(router,db,get_current_user,namespace):
                     raise ModuleActionNotApplied({'actor_id':user['id'],'barn_id':user.get('barn_id'),'request_id':request_id,'action':action,
                                                   'subject_id':context.get('subject_id'),'target_id':(body or {}).get('target_id'),
                                                   'effect':'not_recorded'},bj.NOT_CREATED) from error
+                except HTTPException as error:
+                    # The callback asks who may create a barn twice more: the route first (routes/barn_joining.py
+                    # create_barn), then create_own_barn as its last word (core/barn_joining.py), each BEFORE any
+                    # write. The check before the claim already passed, so either refusal is the answer having changed
+                    # since. Raised as it is, it left the receipt pending for good. It is a witness that nothing was
+                    # made: the receipt is released with the refusal's own words, exactly as a creation known not to
+                    # have committed is (the lead's reviewer on #1539).
+                    # The route asks one more thing there, also before any write: whether the account has paid
+                    # (routes/barn_joining.create_barn; 402 payment_required). A plan that lapsed since the check
+                    # before the claim is the same kind of witness, and is released the same way (the lead's review of
+                    # #1553). Any other refusal is passed on as it is: the editor does not guess.
+                    from core.editor_commands import KEPT_REFUSAL_CODES, ModuleActionNotApplied
+                    detail=error.detail
+                    cannot_create=error.status_code==403 and isinstance(detail,dict) and detail.get('code') in KEPT_REFUSAL_CODES
+                    not_paid=((error.status_code==paywall_gate.STATUS_CODE and detail==paywall_gate.DETAIL)
+                              # Slice 1b: read-only after a free period that ended unpaid is the same kind of witness.
+                              or (error.status_code==paywall_gate.FREE_PERIOD_READ_ONLY_STATUS
+                                  and detail==paywall_gate.FREE_PERIOD_READ_ONLY_DETAIL))
+                    if not (name=='barn_create' and action=='create' and (cannot_create or not_paid)):raise
+                    raise ModuleActionNotApplied({'actor_id':user['id'],'barn_id':user.get('barn_id'),'request_id':request_id,'action':action,
+                                                  'subject_id':context.get('subject_id'),'target_id':(body or {}).get('target_id'),
+                                                  'effect':'not_recorded'},detail) from error
                 if name=='barn_create':return {'id':result['barn']['id'],'role':result['role'],'status':'created'}
                 return {'id':result['id'],'status':result['status']}
             finally:CURRENT.reset(token);COMMAND_CONTEXT.reset(context_token)
-        ce.register(router,db,actor_user if name=='barn_create' else get_current_user,name,action,execute,validator=validate,project_result=lambda row:row,reconcile=lambda user,context,claim: reconcile(db,user,context,claim))
+        ce.register(router,db,actor_user if name=='barn_create' else get_current_user,name,action,execute,validator=validate,project_result=lambda row:row,reconcile=lambda user,context,claim: reconcile(db,user,context,claim),
+                    # Barn creation is claimed under the person's private workspace, not the barn the page names, and the
+                    # list below would show a withdrawn one as a creation still awaiting confirmation.
+                    withdrawable=name!='barn_create')
     # The original actor can find the exact creation receipt after changing
     # facility. This exposes acknowledgements only, never the old private draft.
     @router.get('/barn-access/creation-receipts')

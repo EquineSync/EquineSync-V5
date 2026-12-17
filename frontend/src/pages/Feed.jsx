@@ -5,6 +5,7 @@ import { fmtTime } from "../lib/api";
 import { useEngineTasksToday, horseLabel, bucketByTimeOfDay } from "../lib/engineTasks";
 import FeedTaskInstructions from "../components/FeedTaskInstructions";
 import useFeedInstructionReview from "../hooks/useFeedInstructionReview";
+import HeldInstructionsCheck from "../components/HeldInstructionsCheck";
 import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
 
 const FeedRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
@@ -13,14 +14,14 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
 
   return (
     <div data-testid={`feed-row-${task.id}`} className="py-3 hairline">
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Clock className="w-3.5 h-3.5 text-equine-inkMuted flex-shrink-0" />
-        <div className="font-mono text-[13px] text-equine-inkMuted w-16 flex-shrink-0">
+        <div className="font-mono text-sm text-equine-inkMuted w-20 flex-shrink-0">
           {fmtTime(task.scheduled_at)}
         </div>
-        <div className="flex-1 min-w-0">
-          <div className="text-[14px] text-equine-ink truncate">{horseLabel(task, horses)}</div>
-          <div className="text-[12px] text-equine-inkMuted truncate">
+        <div className="flex-1 min-w-[7rem]">
+          <div className="text-[15px] text-equine-ink break-words">{horseLabel(task, horses)}</div>
+          <div className="text-sm text-equine-inkMuted break-words">
             {task.title}
           </div>
         </div>
@@ -30,12 +31,12 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
           }`} />
         )}
         {done ? (
-          <span className={`inline-flex items-center gap-1.5 flex-shrink-0 text-[11px] ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-sage"}`}>
+          <span className={`ml-auto inline-flex items-center gap-1.5 flex-shrink-0 text-sm ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-ink"}`}>
             {task.status === "skipped" ? <X aria-hidden="true" className="w-5 h-5" /> : <CheckCircle2 aria-hidden="true" className="w-5 h-5" />}
             <span>{task.status === "skipped" ? "Not completed" : "Recorded complete"}</span>
           </span>
         ) : (
-          <div className="flex items-center gap-1.5 flex-shrink-0">
+          <div className="ml-auto flex items-center gap-1.5 flex-shrink-0">
             <button
               onClick={() => onSkip(task, { reason: "Skipped from Feed Room" })}
               data-testid={`feed-skip-${task.id}`}
@@ -48,7 +49,7 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
               data-testid={`feed-complete-${task.id}`}
               disabled={!feedReview.ready}
               onClick={() => { if(feedReview.capture()())onComplete(task); }}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-navy text-white text-[12px] hover:bg-equine-navyLift active:scale-95 transition-all"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-navy text-white text-sm hover:bg-equine-navyLift active:scale-95 transition-all"
             >
               <Check className="w-3.5 h-3.5" strokeWidth={2.5} /> Mark
             </button>
@@ -62,7 +63,7 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
 };
 
 export default function Feed() {
-  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews } =
+  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews, instructionReviewCheck } =
     useEngineTasksToday(["feed"]);
   const buckets = bucketByTimeOfDay(tasks);
   // Returned status is a record, not proof of the amount fed or a full outcome.
@@ -87,9 +88,10 @@ export default function Feed() {
           </StatusPill>
         }
       />
+      <HeldInstructionsCheck reviews={instructionReviewCheck} />
 
       {loading && tasks.length === 0 ? (
-        <div className="py-16 text-center text-equine-inkMuted text-[13px]">Loading today's rations…</div>
+        <div className="py-16 text-center text-equine-inkMuted text-sm">Loading today's rations…</div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {groups.map((g) => (
@@ -99,7 +101,7 @@ export default function Feed() {
                 <UtensilsCrossed strokeWidth={1.4} className="w-5 h-5 text-equine-lilac" />
               </div>
               {g.items.length === 0 ? (
-                <div className="text-[12.5px] text-equine-inkMuted italic py-3">No meals scheduled.</div>
+                <div className="text-sm text-equine-inkMuted italic py-3">No meals scheduled.</div>
               ) : (
                 g.items.map((t) => (
                   <FeedRow

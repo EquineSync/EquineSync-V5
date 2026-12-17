@@ -3,6 +3,7 @@ import { ChevronDown, ChevronUp, CheckSquare, Square } from "lucide-react";
 import { StatusPill } from "../Primitives";
 import { GROUP_META } from "../../lib/todayMeta";
 import TaskCard from "./TaskCard";
+import ReassignTask from "./ReassignTask";
 
 /**
  * TodayGroup — one urgency-ordered band of tasks. Collapses by default
@@ -11,11 +12,15 @@ import TaskCard from "./TaskCard";
  * Bulk mode: a tiny "Select all" chip appears in the header. Tap once to
  * select every visible task in this group; tap again to clear them.
  * Shaves 6–8 taps off a typical turnout round (OPERATIONAL_SIMULATION §3.1).
+ *
+ * FF-21-R003: `reassign` (Today's useReassignForms, passed only to barn leads and only while the server says the move
+ * is governed) puts a Reassign control under each task card, outside the card's swipe area. Not in bulk mode; the
+ * forms themselves live in Today, so hiding a card here loses nothing.
  */
 const TodayGroup = ({
   groupKey, items, horses, onComplete, onSkip,
   onSelectToggle, selectedSet, bulkMode, syncStateForTask,
-  onSelectGroup, onFeedReviewChange, instructionReviews,
+  onSelectGroup, onFeedReviewChange, instructionReviews, reassign = null,
 }) => {
   const meta = GROUP_META[groupKey];
   const [open, setOpen] = useState(!meta.collapsed);
@@ -34,7 +39,7 @@ const TodayGroup = ({
           className="flex items-center gap-2.5 group"
         >
           <StatusPill tone={meta.tone} dot>{meta.label}</StatusPill>
-          <span className="text-[12px] text-equine-inkMuted">{items.length}{groupKey === "completed_today" ? " records" : ""}</span>
+          <span className="text-sm text-equine-inkMuted">{items.length}{groupKey === "completed_today" ? " records" : ""}</span>
         </button>
 
         {bulkMode && items.length > 0 && (
@@ -42,7 +47,7 @@ const TodayGroup = ({
             type="button"
             data-testid={`group-${groupKey}-select-all`}
             onClick={() => onSelectGroup?.(groupKey, items, !allSelected)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10.5px] uppercase tracking-[0.16em] transition-colors tap-44 ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-sm uppercase tracking-[0.06em] transition-colors tap-44 ${
               allSelected
                 ? "bg-equine-lavender text-equine-navy border-equine-lilac"
                 : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
@@ -65,7 +70,7 @@ const TodayGroup = ({
           <button
             type="button"
             onClick={() => setOpen((v) => !v)}
-            className="text-equine-inkSoft tap-44 p-1"
+            className="text-equine-inkMuted tap-44 p-1"
             aria-label={open ? "Collapse group" : "Expand group"}
           >
             {open ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
@@ -74,25 +79,27 @@ const TodayGroup = ({
       </div>
       {open && (
         items.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/35 px-4 py-3 text-[12.5px] text-equine-inkMuted">
+          <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/35 px-4 py-3 text-sm text-equine-inkMuted">
             No tasks in this group right now.
           </div>
         ) : (
           <div className="space-y-2.5">
             {items.map((t) => (
-              <TaskCard
-                key={t.id}
-                task={t}
-                horses={horses}
-                onComplete={onComplete}
-                onSkip={onSkip}
-                onSelectToggle={onSelectToggle}
-                selected={selectedSet.has(t.id)}
-                bulkMode={bulkMode}
-                syncStateForTask={syncStateForTask}
-                onFeedReviewChange={onFeedReviewChange}
-                instructionReviews={instructionReviews}
-              />
+              <React.Fragment key={t.id}>
+                <TaskCard
+                  task={t}
+                  horses={horses}
+                  onComplete={onComplete}
+                  onSkip={onSkip}
+                  onSelectToggle={onSelectToggle}
+                  selected={selectedSet.has(t.id)}
+                  bulkMode={bulkMode}
+                  syncStateForTask={syncStateForTask}
+                  onFeedReviewChange={onFeedReviewChange}
+                  instructionReviews={instructionReviews}
+                />
+                {reassign && !bulkMode && <ReassignTask task={t} reassign={reassign} />}
+              </React.Fragment>
             ))}
           </div>
         )

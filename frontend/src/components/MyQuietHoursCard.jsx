@@ -7,7 +7,7 @@ import { api } from "../lib/api";
 import { Card } from "./Primitives";
 import { browserZone, zoneOptions } from "../lib/barnZones";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
 const ADJUSTED = { moved_forward_spring: "moved forward: clocks spring forward that night", first_of_repeated_fall: "first of the repeated hour: clocks fall back that night" };
 
 function toForm(choice) {
@@ -55,17 +55,17 @@ export default function MyQuietHoursCard({ className = "" }) {
     <Card className={`mt-6 ${className}`} data-testid="my-quiet-hours-card">
       <div className="label-eyebrow">Your notifications</div>
       <h3 className="font-display text-2xl text-equine-ivory mt-1 flex items-center gap-2"><MoonStar className="w-5 h-5 text-equine-lilac" /> Your quiet hours</h3>
-      <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">During your quiet hours, notification emails to you wait until they end. Your in-app inbox and critical notices are never held.</p>
+      <p className="text-equine-silver/70 text-[15px] mt-2 max-w-xl">During your quiet hours, notification emails to you wait until they end. Your in-app inbox and critical notices are never held.</p>
       <form onSubmit={save} className="mt-4 space-y-3">
         <fieldset disabled={busy} className="space-y-3">
           <legend className="sr-only">Whose quiet hours apply to you</legend>
-          <label className="flex items-center gap-2 text-[13.5px] text-equine-ivory"><input type="radio" name="quiet-source" checked={form.source === "barn"} onChange={() => set({ source: "barn" })} /> Follow the barn's quiet hours</label>
-          <label className="flex items-center gap-2 text-[13.5px] text-equine-ivory"><input type="radio" name="quiet-source" checked={form.source === "own"} onChange={() => set({ source: "own" })} /> Use my own</label>
+          <label className="flex items-center gap-2 text-[15px] text-equine-ivory"><input type="radio" name="quiet-source" checked={form.source === "barn"} onChange={() => set({ source: "barn" })} /> Follow the barn's quiet hours</label>
+          <label className="flex items-center gap-2 text-[15px] text-equine-ivory"><input type="radio" name="quiet-source" checked={form.source === "own"} onChange={() => set({ source: "own" })} /> Use my own</label>
           {form.source === "own" && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <label className="block md:col-span-3"><div className="label-eyebrow mb-1.5">My time zone</div>
                 <select value={form.timezone} onChange={e => set({ timezone: e.target.value })} className={input}>{zones.map(z => <option key={z} value={z}>{z}</option>)}</select></label>
-              <label className="flex items-center gap-2 text-[13.5px] text-equine-ivory md:col-span-3"><input type="checkbox" checked={form.enabled} onChange={e => set({ enabled: e.target.checked })} /> Hold notification emails during my quiet hours</label>
+              <label className="flex items-center gap-2 text-[15px] text-equine-ivory md:col-span-3"><input type="checkbox" checked={form.enabled} onChange={e => set({ enabled: e.target.checked })} /> Hold notification emails during my quiet hours</label>
               {form.enabled && (<>
                 <label className="block"><div className="label-eyebrow mb-1.5">Quiet from</div><input type="time" value={form.start} onChange={e => set({ start: e.target.value })} className={input} /></label>
                 <label className="block"><div className="label-eyebrow mb-1.5">Until</div><input type="time" value={form.end} onChange={e => set({ end: e.target.value })} className={input} /></label>
@@ -73,20 +73,20 @@ export default function MyQuietHoursCard({ className = "" }) {
             </div>
           )}
         </fieldset>
-        {error && <p role="alert" className="text-[13px]">{error}</p>}
+        {error && <p role="alert" className="text-sm">{error}</p>}
         <div className="flex justify-end"><button type="submit" disabled={busy} className="btn-primary disabled:opacity-50">{busy ? "Saving…" : "Save my quiet hours"}</button></div>
       </form>
       <section className="mt-5" aria-label="Your coming quiet hours">
         <div className="label-eyebrow mb-1.5">Coming quiet hours ({preview.source === "own" ? "yours" : "the barn's"}, {preview.timezone})</div>
         {preview.windows?.length ? (
-          <ul className="text-[13px] text-equine-silver/90 space-y-1" data-testid="my-quiet-hours-preview">
+          <ul className="text-sm text-equine-silver/90 space-y-1" data-testid="my-quiet-hours-preview">
             {preview.windows.slice(0, 7).map(w => (
               <li key={w.starts_at}>{w.starts_local} to {w.ends_local}{w.adjusted?.length ? ` (${w.adjusted.map(a => ADJUSTED[a] || a).join("; ")})` : ""}</li>
             ))}
           </ul>
-        ) : <p className="text-[13px] text-equine-silver/70">No quiet hours apply to you, so notification emails go as they happen.</p>}
-        {preview.skipped_nights?.length > 0 && <p className="text-[13px] text-equine-silver/90 mt-2" data-testid="my-quiet-hours-skipped">No quiet hours on {preview.skipped_nights.join(", ")}: the clocks spring forward past your whole window.</p>}
-        {preview.rule && <p className="text-[12px] text-equine-platinum/60 mt-2">{preview.rule}</p>}
+        ) : <p className="text-sm text-equine-silver/70">No quiet hours apply to you, so notification emails go as they happen.</p>}
+        {preview.skipped_nights?.length > 0 && <p className="text-sm text-equine-silver/90 mt-2" data-testid="my-quiet-hours-skipped">No quiet hours on {preview.skipped_nights.join(", ")}: the clocks spring forward past your whole window.</p>}
+        {preview.rule && <p className="text-sm text-equine-inkMuted mt-2">{preview.rule}</p>}
       </section>
     </Card>
   );

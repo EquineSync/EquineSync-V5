@@ -26,9 +26,10 @@ import copy
 import os
 import re
 import sys
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -839,6 +840,58 @@ def test_alert_requires_acknowledgement_by_a_recipient(monkeypatch):
     assert [a["status"] for a in queue["alerts"]] == ["acknowledged", "acknowledged"]
 
 
+def _editor_command(db: _DB, person, name: str, action: str, data: Dict[str, Any], request_id: str, subject: str = BARN):
+    """A button on the page: the registered editor command, not the plain route behind it. The version is read now, as
+    it is when the rows on screen are older than it."""
+    from core.recovery_care_editors import SOURCE_VERSION
+    client, editor = _client(person, db), f"care_editor_{name}"
+    source = client.get(f"/api/community-help/editor-sources/{editor}", params={"subject_id": subject})
+    assert source.status_code == 200, source.text
+    return client.post(f"/api/community-help/editor-commands/{editor}/{action}", json={
+        "request_id": request_id, "base_version": source.json()["source_version"], "data": data,
+        "context": {"subject_id": subject, "record_id": None, "source_version": SOURCE_VERSION}})
+
+
+def _review_command(db: _DB, reviewer, action: str, data: Dict[str, Any], request_id: str):
+    return _editor_command(db, reviewer, "community_review", action, data, request_id)
+
+
+def _refused(answer):
+    return answer.status_code, answer.json()["detail"]["message"]
+
+
+def _receipts(db: _DB):
+    return [(r["request_id"], r["state"]) for r in db["registered_editor_command_receipts"].rows]
+
+
+def test_acknowledging_an_alert_sent_to_someone_else_is_refused_before_anything_is_held(monkeypatch):
+    # Every trainer sees the alert. A refusal after the receipt is claimed would leave the action unconfirmed, and the
+    # whole review queue off for that trainer.
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    alert = _alert(db, RIDER, "horse-1").json()["alert"]
+    assert alert["recipient_user_ids"] == ["trainer-1"]
+    assert alert["id"] in {a["id"] for a in _client(TRAINER_2, db).get("/api/community-help/review-queue").json()["alerts"]}
+    refused = _review_command(db, TRAINER_2, "acknowledge", {"record_id": alert["id"]}, "not-mine-000001")
+    assert (refused.status_code, refused.json()["detail"]) == (
+        403, {"code": "editor_command_rejected", "message": "This alert was not sent to you"})
+    assert _receipts(db) == []
+    denied = captured[-1]
+    assert (denied["action"], denied["outcome"], denied["status_code"], denied["resource_id"], denied["user"]["id"]) == (
+        "community_help.denied", "denied", 403, "alert.acknowledge", "trainer-2")
+    assert denied["metadata"]["alert_id"] == alert["id"]
+    assert db[ch.ALERTS_COLLECTION].rows[0]["status"] == ch.ALERT_OPEN
+    # The one it was sent to, someone it escalated to, and a barn manager it was never sent to.
+    assert _review_command(db, TRAINER, "acknowledge", {"record_id": alert["id"]}, "mine-000000001").json()["state"] == "completed"
+    second, third = (_alert(db, RIDER, "horse-1").json()["alert"] for _ in range(2))
+    next(a for a in db[ch.ALERTS_COLLECTION].rows if a["id"] == second["id"])["escalation_recipient_user_ids"] = ["trainer-2"]
+    assert _review_command(db, TRAINER_2, "acknowledge", {"record_id": second["id"]}, "escalated-0001").json()["state"] == "completed"
+    assert _review_command(db, MANAGER, "acknowledge", {"record_id": third["id"]}, "manager-000001").json()["state"] == "completed"
+    assert _receipts(db) == [("mine-000000001", "completed"), ("escalated-0001", "completed"), ("manager-000001", "completed")]
+
+
 def test_unacknowledged_alert_escalates_to_the_barn_admin_and_manager_after_24_hours(monkeypatch):
     """Required: if unacknowledged after 24 hours, escalate to the barn
     admin/manager. Exactly once; never for an acknowledged alert."""
@@ -1096,7 +1149,14 @@ def test_a_co_owner_is_covered_by_a_horse_they_own_and_a_name_on_another_field_i
     assert _opt_in(db, stranger)["scope"]["mode"] == "off"    # named on a roster horse as its trainer, not as an owner
 
 
-def test_a_minor_owner_reads_the_board_and_does_not_report_alone():
+NOT_YOURS = "This one isn't yours to report. Ask your guardian or the barn."
+
+
+def _alert(db: _DB, member, horse_id: str):
+    return _client(member, db).post("/api/community-help/alerts", json={"horse_id": horse_id, "kind": "injury", "message": "She is lame"})
+
+
+def test_a_minor_owner_reads_the_board_and_does_not_report_alone(monkeypatch):
     # Founder C103: a minor reads as an owner; reporting or raising isn't theirs to do alone.
     db = _seeded_db()
     teen = _user("co-1", "horse_owner", minor_status="minor_13_to_17")
@@ -1109,8 +1169,72 @@ def test_a_minor_owner_reads_the_board_and_does_not_report_alone():
     board = _client(teen, db).get("/api/community-help/board").json()
     assert "task-ivy" in [t["id"] for t in board["tasks"]]                         # the read stands
     assert board["report_task_ids"] == [] and board["can_alert"] is False and board["alertable_horses"] == []
-    assert _report(db, teen, "task-ivy").status_code == 403
-    assert _client(teen, db).post("/api/community-help/alerts", json={"horse_id": "horse-4", "kind": "injury", "message": "She is lame"}).status_code == 403
+    denied = _capture_audit(monkeypatch)
+    report, alert = _report(db, teen, "task-ivy"), _alert(db, teen, "horse-4")
+    # The program is on for them, so the refusal says what is true: the same words as the screen's own check.
+    assert (report.status_code, report.json()["detail"]) == (403, NOT_YOURS)
+    assert (alert.status_code, alert.json()["detail"]) == (403, NOT_YOURS)
+    assert [e["outcome"] for e in denied] == ["denied", "denied"]
+    assert not db[ch.REPORTS_COLLECTION].rows and not db[ch.ALERTS_COLLECTION].rows
+
+
+def test_a_minor_covered_to_report_on_one_horse_is_told_why_not_on_another_they_only_own(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    teen = _user("co-1", "rider", minor_status="minor_13_to_17")
+    db.seed("users", [teen])
+    db.seed("horses", [{"id": "horse-4", "barn_id": BARN, "name": "Ivy", "owner_id": "owner-1", "rider_id": "co-1"},
+                       {"id": "horse-5", "barn_id": BARN, "name": "Ash", "owner_id": "co-1"},
+                       {"id": "horse-6", "barn_id": BARN, "name": "Elm", "owner_id": "owner-1"}])
+    db.seed("tasks", [_task("task-ivy", "feed", ["horse-4"]), _task("task-ash", "feed", ["horse-5"]), _task("task-elm", "feed", ["horse-6"])])
+    db.seed("lessons", [{"id": f"lesson-{n}", "barn_id": BARN, "trainer_id": trainer, "horse_id": f"horse-{n}", "rider_id": "rider-9"}
+                        for n, trainer in ((4, "trainer-1"), (5, "trainer-2"))])
+    for trainer in (TRAINER, TRAINER_2):
+        assert _client(trainer, db).put("/api/community-help/settings/trainer", json={"enabled": True}).status_code == 200
+    _opt_in(db, teen)
+    board = _client(teen, db).get("/api/community-help/board").json()
+    shown = {t["id"] for t in board["tasks"]}
+    assert {"task-ash", "task-ivy"} <= shown and "task-elm" not in shown
+    assert "task-ivy" in board["report_task_ids"] and "task-ash" not in board["report_task_ids"]
+    for refused in (_report(db, teen, "task-ash"), _alert(db, teen, "horse-5")):
+        assert (refused.status_code, refused.json()["detail"]) == (403, NOT_YOURS)
+    # What they cannot read at all stays unknown to them.
+    assert (_report(db, teen, "task-elm").status_code, _report(db, teen, "no-such-task").status_code) == (404, 404)
+    assert (_alert(db, teen, "horse-6").status_code, _alert(db, teen, "no-such-horse").status_code) == (404, 404)
+    assert _report(db, teen, "task-ivy").status_code == 200 and _alert(db, teen, "horse-4").status_code == 200
+
+
+def test_members_no_program_covers_or_who_have_not_opted_in_keep_their_own_refusals(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    for refused in (_report(db, OWNER, "task-water"), _alert(db, OWNER, "horse-1")):
+        assert (refused.status_code, refused.json()["detail"]) == (403, "Community help is not enabled for you at this facility")
+    _enable_facility(db)
+    for refused in (_report(db, OWNER, "task-water"), _alert(db, OWNER, "horse-1")):
+        assert (refused.status_code, refused.json()["detail"]) == (403, "Opt in to community help before reporting")
+
+
+def test_the_board_names_the_tasks_where_the_waiting_report_is_the_members_own(monkeypatch):
+    # The task's own fields say a report waits, not whose; an appealed report's task no longer names its report.
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER), _opt_in(db, RIDER)
+    mine = _report(db, OWNER, "task-water").json()["report"]
+    assert _report(db, RIDER, "task-feed").status_code == 200
+
+    def own(member):
+        return _client(member, db).get("/api/community-help/board").json()["my_pending_task_ids"]
+
+    assert own(OWNER) == ["task-water"] and own(RIDER) == ["task-feed"]
+    assert _client(MANAGER, db).post(f"/api/community-help/reports/{mine['id']}/reject", json={"note": "Still empty"}).status_code == 200
+    assert own(OWNER) == []
+    assert _client(OWNER, db).post(f"/api/community-help/reports/{mine['id']}/appeal", json={"note": "I filled it"}).status_code == 200
+    assert own(OWNER) == ["task-water"]
+    # Older than the history the board carries, and still theirs.
+    db[ch.REPORTS_COLLECTION].rows += [{"id": f"rep-{n}", "barn_id": BARN, "task_id": f"past-{n}", "status": ch.REPORT_APPROVED,
+        "reported_by_user_id": OWNER["id"], "created_at": f"2099-01-01T00:00:{n:02d}+00:00"} for n in range(55)]
+    assert own(OWNER) == ["task-water"]
 
 
 def test_a_minor_who_rides_the_horse_still_reports():
@@ -1125,3 +1249,257 @@ def test_a_minor_who_rides_the_horse_still_reports():
     board = _client(teen, db).get("/api/community-help/board").json()
     assert "task-ivy" in board["report_task_ids"] and board["can_alert"] is True
     assert _report(db, teen, "task-ivy").status_code in (200, 201)
+
+
+# ---------------------------------------------------------------------------
+# The board's day is the barn's own day (issue #1749 item 4)
+# ---------------------------------------------------------------------------
+
+# The barn's clock at the pinned moment: a fixed winter day and wall time, read in the barn's zone. At 7 pm in US
+# Central the UTC day turned over an hour ago; at 8 am in Auckland (thirteen hours ahead) it is still the evening
+# before on the UTC clock. A barn with no zone is on core.barn_clock's default, US Eastern, where 7 pm is midnight UTC.
+# Each entry: the zone stored on the barn, the zone its clock is read in, and the hour of the pinned moment.
+BOARD_DAY = (2031, 1, 15)
+BOARD_BARNS = {
+    "us_central_at_7pm": ("America/Chicago", "America/Chicago", 19),
+    "auckland_at_8am": ("Pacific/Auckland", "Pacific/Auckland", 8),
+    "utc_at_7pm": ("UTC", "UTC", 19),
+    "no_zone_at_7pm_on_the_default_zones_clock": (None, "America/New_York", 19),
+}
+
+
+def _board_at(monkeypatch, barn: str, slots: Dict[str, tuple]) -> List[str]:
+    """The ids on the rider's board, read through GET /community-help/board at one pinned instant. Each task is
+    eligible feed work on the rider's horse at (days after the barn's own day, hour, minute) on the barn's clock,
+    stored as the engine stores a task's time. The clock the module reads is pinned for the whole test, and the
+    facility switches are unset, so the board is the plain one whatever the process sets."""
+    stored_zone, zone, hour = BOARD_BARNS[barn]
+    # A UTC instant, as the module's own clock gives: a moment carrying the barn's zone would hide the UTC day.
+    now = datetime(*BOARD_DAY, hour, tzinfo=ZoneInfo(zone)).astimezone(timezone.utc)
+    monkeypatch.delenv("FACILITY_FEATURES", raising=False)
+    monkeypatch.setattr(ch, "now_utc", lambda: now)
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    for row in db.barns.rows:
+        if row["id"] == BARN and stored_zone:
+            row["timezone"] = stored_zone
+    db.tasks.rows.clear()
+    for tid, (days, at_hour, minute) in slots.items():
+        when = datetime(*BOARD_DAY, at_hour, minute, tzinfo=ZoneInfo(zone)) + timedelta(days=days)
+        stamp = ch.iso(when)
+        db.seed("tasks", [{"id": tid, "tenant_id": "default", "barn_id": BARN, "category": "feed",
+                           "title": f"feed {tid}", "linked_horse_ids": ["horse-1"], "scheduled_at": stamp,
+                           "window_start": stamp, "window_end": stamp, "priority": "standard", "status": "scheduled",
+                           "payload": {}, "created_at": stamp, "updated_at": stamp}])
+    _enable_facility(db)
+    assert _opt_in(db, RIDER)["scope"]["mode"] == "facility"
+    board = _client(RIDER, db).get("/api/community-help/board")
+    assert board.status_code == 200, board.text[:300]
+    return sorted(task["id"] for task in board.json()["tasks"])
+
+
+def test_at_7pm_in_us_central_the_board_has_tonights_task_and_not_tomorrow_mornings(monkeypatch):
+    """The lead (issue #1749 item 4, 28 Nov 2026): "The community help board still takes the UTC day." and "the same
+    fix (`barn_zone`, `local_day_bounds`), the 7 pm US Central case and a barn ahead of UTC, and the docstring made
+    true." By the UTC day the board ran to 6 pm tomorrow on this barn's clock, so tomorrow's work was on it a day
+    early."""
+    assert _board_at(monkeypatch, "us_central_at_7pm", {
+        "this-morning": (0, 7, 0), "tonight": (0, 21, 0), "tomorrow-morning": (1, 7, 0),
+        "tomorrow-afternoon": (1, 16, 0)}) == ["this-morning", "tonight"]
+
+
+def test_at_8am_in_a_barn_ahead_of_utc_the_board_has_this_afternoons_task(monkeypatch):
+    """The lead (issue #1749 item 4, 28 Nov 2026): "the 7 pm US Central case and a barn ahead of UTC". In Auckland at
+    8 am the UTC day ends at 1 pm on the barn's clock, so by the UTC day this afternoon's work was missing."""
+    assert _board_at(monkeypatch, "auckland_at_8am", {
+        "this-morning": (0, 9, 0), "this-afternoon": (0, 16, 0), "tomorrow-morning": (1, 7, 0)}) == [
+            "this-afternoon", "this-morning"]
+
+
+@pytest.mark.parametrize("barn", sorted(BOARD_BARNS))
+def test_the_board_ends_where_the_barns_own_day_ends(monkeypatch, barn):
+    """The last minute of the barn's day is on the board and the first minute of the next is not, for a barn behind
+    UTC, one ahead, one on UTC (which reads the UTC day as before) and one with no zone (the default zone's day, as
+    GET /tasks/today reads it)."""
+    assert _board_at(monkeypatch, barn, {
+        "the-days-last-minute": (0, 23, 59), "the-next-days-first-minute": (1, 0, 0)}) == ["the-days-last-minute"]
+
+
+@pytest.mark.parametrize("barn", sorted(BOARD_BARNS))
+def test_overdue_work_from_an_earlier_day_stays_on_the_board(monkeypatch, barn):
+    """A pin: the carry-over does not change. Work still to do from yesterday and from last week is on the board
+    beside today's, wherever the barn is."""
+    assert _board_at(monkeypatch, barn, {
+        "last-week": (-7, 17, 0), "yesterday-evening": (-1, 17, 0), "today": (0, 12, 0)}) == [
+            "last-week", "today", "yesterday-evening"]
+
+
+@pytest.mark.parametrize("action", ["approve", "reject", "recuse"])
+def test_a_review_note_that_is_too_long_is_refused_before_anything_is_held(monkeypatch, action):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-water").json()["report"]
+    refused = _review_command(db, MANAGER, action, {"record_id": report["id"], "note": "n" * 2001}, "long-note-0001")
+    assert (refused.status_code, refused.json()["detail"]["message"]) == (422, "Keep the note to 2000 characters or fewer.")
+    assert _receipts(db) == [] and db[ch.REPORTS_COLLECTION].rows[0]["status"] == ch.REPORT_PENDING
+    kept = _review_command(db, MANAGER, action, {"record_id": report["id"], "note": "n" * 2000}, "fits-000000001")
+    assert kept.status_code == 200 and _receipts(db) == [("fits-000000001", "completed")]
+
+
+GONE = "This turnout can no longer be recorded for its horse. Do not approve the report; say why it is not approved instead."
+
+
+@pytest.mark.parametrize("task_id, task, horse, code, words", [
+    ("task-out", {"status": "cancelled"}, {}, 409, "This turnout task is already closed. Do not approve the report; say why it is not approved instead."),
+    ("task-out", {}, {"barn_id": "barn-2"}, 404, GONE),
+    ("task-out", {}, {"status": "archived"}, 404, GONE),
+    ("no-such-task", {}, {}, 404, "Task not found"),
+], ids=["closed", "horse-left", "horse-archived", "no-task"])
+def test_a_report_whose_task_cannot_be_recorded_is_refused_before_anything_is_held(monkeypatch, task_id, task, horse, code, words):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    db.seed("tasks", [{**_task("task-out", "turnout_out", ["horse-1"]), **task}])
+    next(h for h in db.horses.rows if h["id"] == "horse-1").update(horse)
+    db.seed(ch.REPORTS_COLLECTION, [{"id": "rep-1", "barn_id": BARN, "task_id": task_id, "status": ch.REPORT_PENDING, "outcome": "done",
+                                     "reported_by_user_id": RIDER["id"], "linked_horse_ids": ["horse-1"], "created_at": "2099-01-01T00:00:00+00:00"}])
+    refused = _review_command(db, MANAGER, "approve", {"record_id": "rep-1"}, "approve-000001")
+    assert (refused.status_code, refused.json()["detail"]["message"]) == (code, words)
+    assert _receipts(db) == []
+    # The way on that the words name.
+    assert _review_command(db, MANAGER, "reject", {"record_id": "rep-1", "note": "Not needed today"}, "reject-0000001").status_code == 200
+    assert _receipts(db) == [("reject-0000001", "completed")]
+
+
+def test_a_review_note_that_is_not_text_is_refused_before_anything_is_held(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-water").json()["report"]
+    refused = _review_command(db, MANAGER, "approve", {"record_id": report["id"], "note": 5}, "not-text-00001")
+    assert (refused.status_code, refused.json()["detail"]["message"], _receipts(db)) == (422, "The note must be text.", [])
+
+
+def test_a_turnout_approval_that_already_went_through_may_be_asked_for_again():
+    # The route answers the same approval again with the same result; its task is closed because of it.
+    from core.care_editor_commands import validate_registered
+    db = _seeded_db()
+    db.seed("tasks", [{**_task("task-out", "turnout_out", ["horse-1"]), "status": "completed"}])
+    db.seed(ch.REPORTS_COLLECTION, [{"id": "rep-1", "barn_id": BARN, "task_id": "task-out", "status": ch.REPORT_APPROVED,
+                                     "reviewed_by_user_id": MANAGER["id"], "linked_horse_ids": ["horse-1"]}])
+    asyncio.run(validate_registered(db, "community_review", "approve", {"record_id": "rep-1"}, MANAGER, {}))
+    for reviewer, note in ((ADMIN, None), (MANAGER, "Another note")):   # someone else's, or not the same approval
+        with pytest.raises(Exception) as decided:
+            asyncio.run(validate_registered(db, "community_review", "approve", {"record_id": "rep-1", "note": note}, reviewer, {}))
+        assert decided.value.status_code == 409
+
+
+DECIDED = "This report is no longer waiting for review. Refresh to see what was decided."
+
+
+@pytest.mark.parametrize("action", ["approve", "reject", "recuse"])
+def test_a_report_someone_else_has_decided_is_refused_before_anything_is_held(monkeypatch, action):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-water").json()["report"]
+    assert _client(ADMIN, db).post(f"/api/community-help/reports/{report['id']}/approve", json={}).status_code == 200
+    assert _refused(_review_command(db, MANAGER, action, {"record_id": report["id"], "note": "Looks fine"}, "too-late-00001")) == (409, DECIDED)
+    assert _receipts(db) == []
+
+
+@pytest.mark.parametrize("action", ["approve", "reject"])
+@pytest.mark.parametrize("barred, words", [
+    ({"recused_reviewer_ids": [MANAGER["id"]]}, "You recused yourself from this report"),
+    ({"appeal": {"previous_reviewer_user_id": MANAGER["id"]}}, "An appeal is reviewed by someone other than the first reviewer"),
+], ids=["recused", "appealed"])
+def test_a_reviewer_who_may_not_decide_a_report_is_refused_before_anything_is_held(monkeypatch, action, barred, words):
+    # The buttons are hidden once the rows say so. Rows that could not be read again still offer them.
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-water").json()["report"]
+    next(r for r in db[ch.REPORTS_COLLECTION].rows if r["id"] == report["id"]).update(barred)
+    press = {"record_id": report["id"], "note": "Looks fine"}
+    assert _refused(_review_command(db, MANAGER, action, press, "not-mine-00001")) == (409, words)
+    assert _receipts(db) == []
+    assert _review_command(db, ADMIN, action, press, "theirs-0000001").json()["state"] == "completed"
+
+
+def test_ones_own_report_is_left_to_the_route_which_records_the_denial(monkeypatch):
+    # A member who is now a reviewer. The page never offers it, so nobody's queue is held by it.
+    captured = _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    report = _report(db, RIDER, "task-water").json()["report"]
+    next(r for r in db[ch.REPORTS_COLLECTION].rows if r["id"] == report["id"])["reported_by_user_id"] = MANAGER["id"]
+    assert _review_command(db, MANAGER, "approve", {"record_id": report["id"]}, "my-own-000001").status_code >= 400
+    assert db[ch.REPORTS_COLLECTION].rows[0]["status"] == ch.REPORT_PENDING
+    denied = [c["metadata"]["message"] for c in captured if c["action"] == "community_help.denied"]
+    assert denied == ["You cannot approve your own community report"]
+
+
+def test_an_alert_someone_else_has_acknowledged_is_refused_before_anything_is_held(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    alert = _alert(db, RIDER, "horse-1").json()["alert"]
+    assert _client(ADMIN, db).post(f"/api/community-help/alerts/{alert['id']}/acknowledge").status_code == 200
+    assert _refused(_review_command(db, MANAGER, "acknowledge", {"record_id": alert["id"]}, "too-late-00001")) == (
+        409, "This alert was already acknowledged. Refresh to see by whom.")
+    assert _receipts(db) == []
+
+
+def test_a_members_report_the_task_cannot_take_is_refused_before_anything_is_held(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, OWNER), _opt_in(db, RIDER)
+
+    def send(member, request_id, client_report_id="my-report-0001"):
+        return _editor_command(db, member, "community_task", "report", {"client_report_id": client_report_id, "outcome": "done"}, request_id, "task-water")
+
+    assert send(RIDER, "first-00000001").json()["state"] == "completed"
+    assert _refused(send(OWNER, "second-0000001", "their-report-1")) == (409, "A report on this task is already waiting for staff review")
+    assert send(RIDER, "again-00000001").json()["state"] == "completed"   # the same report, sent again
+    next(t for t in db.tasks.rows if t["id"] == "task-water")["status"] = "completed"
+    for client_report_id in ("my-report-0001", "my-report-0002"):
+        assert _refused(send(RIDER, "closed-0000001", client_report_id)) == (409, "This task is already closed")
+    assert _receipts(db) == [("first-00000001", "completed"), ("again-00000001", "completed")]
+
+
+def test_a_turnout_report_sent_again_after_its_task_closed_goes_to_the_route():
+    # The route answers it with the report it already has; any other report on the closed task is refused.
+    from core.care_editor_commands import validate_registered
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    db.seed("tasks", [{**_task("task-out", "turnout_out", ["horse-1"]), "status": "completed"}])
+    db.seed(ch.REPORTS_COLLECTION, [{"id": "rep-1", "barn_id": BARN, "task_id": "task-out", "status": ch.REPORT_APPROVED,
+                                     "client_report_id": "my-report-0001", "reported_by_user_id": RIDER["id"]}])
+
+    def check(client_report_id):
+        asyncio.run(validate_registered(db, "community_task", "report", {"client_report_id": client_report_id}, RIDER, {"subject_id": "task-out"}))
+
+    check("my-report-0001")
+    with pytest.raises(Exception) as closed:
+        check("my-report-0002")
+    assert closed.value.status_code == 409
+
+
+def test_an_alert_about_a_horse_that_has_left_is_refused_before_anything_is_held(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    _enable_facility(db)
+    _opt_in(db, RIDER)
+    data = {"horse_id": "horse-1", "kind": "injury", "message": "She is lame"}
+    assert _editor_command(db, RIDER, "community_alert", "alert", data, "here-000000001").json()["state"] == "completed"
+    next(h for h in db.horses.rows if h["id"] == "horse-1")["barn_id"] = "barn-2"
+    assert _refused(_editor_command(db, RIDER, "community_alert", "alert", data, "gone-000000001")) == (404, "Horse not found")
+    assert _receipts(db) == [("here-000000001", "completed")]

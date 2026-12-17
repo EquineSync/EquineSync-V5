@@ -102,6 +102,31 @@ async def _accept(as_user, tid, *, request_id="accept-0001", uid="nina"):
         "request_id": request_id, "review_version": preview.json()["review_version"]})
 
 
+@pytest.mark.parametrize("staged", [False, True], ids=["single-step", "staged"])
+def test_the_seller_authorization_ends_only_on_acceptance_and_is_recorded(monkeypatch, staged):
+    from core import safeguarding as sg
+
+    async def check(as_user, db):
+        grant = {"authorized": True, "updated_at": "2001-01-01T00:00:00Z", "max_amount": 425, "notes": "Seller only"}
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"emergency_vet_authorization": grant}})
+        tid = await _proposed(as_user, to="sam")
+        assert sg.authorization_view(await db.horses.find_one({"id": "h-1"}))["authorized"] is True
+        if staged:
+            accepted = await _accept(as_user, tid, uid="sam")
+        else:
+            accepted = await as_user("sam").post(f"/api/horse-transfers/{tid}/accept", json={})
+        assert accepted.status_code == 200, accepted.text
+        sold = await db.horses.find_one({"id": "h-1"})
+        assert sold["owner_id"] == "sam"
+        assert not sold.get("emergency_vet_authorization")
+        view = sg.authorization_view(sold)
+        assert view["state"] == "lapsed" and view["owner_change_confirmed"] is True
+        assert view["owner_changed_at"] == sold["ownership_transfer_last_at"]
+        assert sold["emergency_vet_owner_change"] == {"at": sold["ownership_transfer_last_at"], "transfer_id": tid,
+                                                      "ended_record": True, "owner_change_confirmed": True}
+    _run(check, monkeypatch, staged=staged, medication=False)
+
+
 def test_switch_off_keeps_single_step_acceptance_and_says_why(monkeypatch):
     async def check(as_user, db):
         caps = (await as_user("nina").get("/api/horse-transfers/capabilities")).json()
@@ -542,3 +567,33 @@ async def _caps_off(as_user):
     caps = (await as_user("mgr-a").get("/api/horse-transfers/capabilities")).json()
     assert caps["management_recorded_ownership"]["available"] is True
     assert "replaces the recorded owner only" in caps["management_recorded_ownership"]["reason"]
+
+
+def test_an_open_injury_corrected_after_the_review_needs_a_fresh_review(monkeypatch):
+    """FF-06-R008-A lets the barn correct an open injury's title. The new owner reviewed the old one, so accepting
+    against that review is refused: the critical items' words are part of what was reviewed, not only their ids."""
+    async def body(as_user, db):
+        tid = await _proposed(as_user)
+        preview = await as_user("nina").get(f"/api/horse-transfers/{tid}/continuity-preview")
+        assert preview.status_code == 200, preview.text
+        await db.injuries.update_one({"id": "inj-1"}, {"$set": {"title": "LF heel"}})   # as a correction writes it
+        stale = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={
+            "request_id": "accept-0001", "review_version": preview.json()["review_version"]})
+        assert stale.status_code == 409 and "Review it again" in stale.text, stale.text
+        assert (await db.horses.find_one({"id": "h-1"}))["owner_id"] == "olive"
+    _run(body, monkeypatch)
+
+
+def test_an_injurys_words_changing_while_the_acceptance_commits_refuses_it(monkeypatch):
+    async def body(as_user, db):
+        tid = await _proposed(as_user)
+        real = continuity.critical_items
+
+        async def relabelled_inside(db_, horse, session=None):
+            items = await real(db_, horse, session)
+            return [{**i, "label": "LF heel"} if session is not None and i["kind"] == "injury" else i for i in items]
+        monkeypatch.setattr(continuity, "critical_items", relabelled_inside)
+        refused = await _accept(as_user, tid)
+        assert refused.status_code == 409 and "care changed" in refused.text, refused.text
+        assert (await db.horses.find_one({"id": "h-1"}))["owner_id"] == "olive"
+    _run(body, monkeypatch)

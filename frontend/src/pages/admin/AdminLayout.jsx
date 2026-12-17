@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Outlet, Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { BirthdateGate } from "../../components/BirthdateRequiredStep";
+import TermsGate from "../../components/TermsGate";
 import { api } from "../../lib/api";
 import { isPlatformAdmin } from "../../lib/permissions";
 import AdminSidebar from "./AdminSidebar";
@@ -80,7 +81,7 @@ function SignInAgainButton({ onSignInAgain, busy, error, testId, children }) {
               className="mt-6 inline-block rounded-full bg-equinesync-slate px-5 py-2.5 text-[13px] text-equinesync-frost disabled:opacity-60">
         {busy ? "Ending this sign-in…" : children}
       </button>
-      {error && <div role="alert" data-testid={`${testId}-error`} className="mt-3 text-[13px] text-red-700">{error}</div>}
+      {error && <div role="alert" data-testid={`${testId}-error`} className="mt-3 text-[13px] font-medium text-equinesync-graphite">{error}</div>}
     </>
   );
 }
@@ -215,9 +216,10 @@ export function AuditDegradedBanner({ audit, observedAt = null, readFailedAt = n
 }
 
 // IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): a platform account with no date of birth gives it before
-// the portal opens, as every signed-in surface does (components/BirthdateRequiredStep.jsx).
+// the portal opens, as every signed-in surface does (components/BirthdateRequiredStep.jsx). #1587 PR 5b: so does the
+// Terms agreement while it holds the account (components/TermsGate.jsx).
 export default function AdminLayout() {
-  return <BirthdateGate><AdminPortalLayout /></BirthdateGate>;
+  return <BirthdateGate><TermsGate><AdminPortalLayout /></TermsGate></BirthdateGate>;
 }
 
 function AdminPortalLayout() {

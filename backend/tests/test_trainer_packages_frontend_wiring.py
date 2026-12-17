@@ -29,7 +29,11 @@ def test_owner_side_browses_buys_through_checkout_and_shows_credits():
     assert 'api.get("/trainer-packages")' in src and 'api.get("/trainer-package-purchases")' in src
     # FD-2026-09-27-37 clause 7.1: the rail is chosen in our UI and sent with
     # the purchase; the API lists which rails are offered.
-    assert "api.post(`/trainer-packages/${pkg.id}/purchase`, { rider_id: riderId, payment_rail: chosenRail || \"card\" })" in src
+    # FF-14-R006 (CodeRabbit, 16 Nov): the expiry terms the shop showed go with the purchase; the API refuses
+    # expiring terms the buyer was not shown, and the shop then reloads the packages so the buyer sees them.
+    assert ("api.post(`/trainer-packages/${pkg.id}/purchase`, { rider_id: riderId, payment_rail: chosenRail || \"card\","
+            " credit_expiry_seen: pkg.credit_expiry ?? null })") in src
+    assert "if (err?.response?.status === 409) load();" in src
     assert 'api.get("/trainer-packages/payment-options")' in src
     assert "window.location.assign(data.url)" in src  # Stripe Checkout, hosted; no card data in the app
     assert "Nothing was charged." in src  # refusals (guardian, onboarding, live flag) are shown as returned

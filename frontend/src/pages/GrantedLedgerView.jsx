@@ -2,11 +2,22 @@
 // The server decides what's shown, redactions included: this page lays out every section it's given, empty ones too, as
 // the no-hide rule says material records are always part of a share, and never fills a gap.
 import React, { useEffect, useState } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
+import { useAuth } from "../context/AuthContext";
 import { api, fmtDate } from "../lib/api";
 import BackLink from "../components/BackLink";
 import UnavailableState from "../components/UnavailableState";
 import { visitBy } from "../lib/visitAttribution";
+import { CorrectionHistory, CorrectionLabel, INJURY_FIELDS, VET_FIELDS } from "../components/ClinicalCorrection";
+
+// FF-07-R009: a preview's home is the horse's page its grantor opens, so its title returns there and a preview opened by
+// a deep link has a way Back. Only the owner side previews (a grantor, from the horse's Ledger access); the roles are
+// App.js's: the owner page's, and the horse directory's staff. A recipient (a buyer, a provider, a trainer elsewhere)
+// may have no page for this horse at all, so they get no guessed link: Back is where they came from.
+const OWNER_SIDE = ["horse_owner", "parent", "rider"];
+const STAFF = ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"];
+const horsePageFor = (role, horseId) => (OWNER_SIDE.includes(role) ? `/owner/horses/${encodeURIComponent(horseId)}`
+  : STAFF.includes(role) ? `/horses/${encodeURIComponent(horseId)}` : null);
 
 // core/horse_ledger_grants.REDACTIONS: the only things a grantor may withhold.
 const REDACTION_LABELS = { owner_identity: "Owner identity", billing_identity: "Billing and insurance identity",
@@ -80,8 +91,10 @@ function Row({ row }) {
     ...(row?.attribution ? [visitBy(row)] : [])];   // 14a: who made it and their practice, or "not recorded"
   return (
     <li className="py-2 border-b border-equine-hairline last:border-0">
-      <div className="text-equine-ink">{title}{when ? <span className="text-equine-inkMuted"> · {fmtDate(when)}</span> : null}</div>
-      {details.length > 0 && <div className="text-[13px] text-equine-inkMuted">{details.join(" · ")}</div>}
+      <div className="text-equine-ink">{title}{when ? <span className="text-equine-inkMuted"> · {fmtDate(when)}</span> : null}<CorrectionLabel row={row} /></div>
+      {details.length > 0 && <div className="text-sm text-equine-inkMuted">{details.join(" · ")}</div>}
+      {/* FF-06-R008-A: a share carries each earlier version's values and date, never the reason or who. */}
+      <CorrectionHistory row={row} fields={[...VET_FIELDS, ...INJURY_FIELDS]} />
     </li>
   );
 }
@@ -96,13 +109,15 @@ function Section({ title, testid, children }) {
 }
 
 const testidOf = (label) => `ledger-view-${label.toLowerCase().replace(/ /g, "-")}`;
-const NONE = <p className="text-[13px] text-equine-inkMuted">None recorded.</p>;
+const NONE = <p className="text-sm text-equine-inkMuted">None recorded.</p>;
 
 export default function GrantedLedgerView() {
   const { horseId } = useParams();
+  const { user } = useAuth() || {};
   const [params] = useSearchParams();
   const grantId = params.get("grant_id");
   const [view, setView] = useState(null);
+  const home = view?.preview ? horsePageFor(user?.role, horseId) : null;
   const [state, setState] = useState("loading");   // loading | ready | unavailable | failed
   const [attempt, setAttempt] = useState(0);
 
@@ -137,25 +152,28 @@ export default function GrantedLedgerView() {
   const ownerOnly = Boolean(view?.sections?.provider_visit_notes?.owner_only) && !view?.preview_notes_withheld;
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="ledger-view-page">
-      <BackLink />
+      <BackLink fallback={home} />
       <header className="space-y-1">
         <div className="label-eyebrow">{view?.preview ? "Preview of a ledger share" : "Shared ledger"}</div>
-        <h1 className="text-3xl font-serif text-equine-ink">{name}</h1>
+        <h1 className="text-3xl font-serif text-equine-ink">{home
+          ? <Link to={home} title="Open this horse's page" data-testid="feature-home-title"
+            className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{name}</Link>
+          : name}</h1>
         {view?.preview && (
-          <p className="text-[13px] text-equine-inkMuted" data-testid="ledger-view-preview">
+          <p className="text-sm text-equine-inkMuted" data-testid="ledger-view-preview">
             {SHARE_STATE_COPY[view.share_state] || "This is what the person you shared it with sees."}
             {view.preview_notes_withheld && ` ${withheldCopy(view.share_state).banner}, which only the horse's owner (or a minor owner's guardian who can share for them) can preview.`}
           </p>
         )}
-        {view?.generated_at && <p className="text-[13px] text-equine-inkMuted">As of {fmtDate(view.generated_at)}</p>}
+        {view?.generated_at && <p className="text-sm text-equine-inkMuted">As of {fmtDate(view.generated_at)}</p>}
       </header>
-      <div className="equine-card p-4 text-[13px] text-equine-ink space-y-1" data-testid="ledger-view-notice">
+      <div className="equine-card p-4 text-sm text-equine-ink space-y-1" data-testid="ledger-view-notice">
         <p>{view?.material_records_notice}</p>
         <p className="text-equine-inkMuted">{hidden.length ? `Hidden in this share: ${hidden.join(", ")}.` : ownerOnly ? "Nothing else is hidden in this share." : "Nothing is hidden in this share."}</p>
       </div>
       <Section title="Care profile" testid="ledger-view-care-profile">
         {profile.length ? (
-          <dl className="space-y-1 text-[13px]">
+          <dl className="space-y-1 text-sm">
             {profile.map(([key, value]) => (
               <div key={key}><dt className="inline text-equine-ink">{words(key)}: </dt><dd className="inline text-equine-inkMuted">{describe(value)}</dd></div>
             ))}
@@ -163,7 +181,7 @@ export default function GrantedLedgerView() {
         ) : NONE}
       </Section>
       <Section title="Allergies" testid="ledger-view-allergies">
-        {allergies.length ? <p className="text-[13px] text-equine-ink">{describe(allergies)}</p> : NONE}
+        {allergies.length ? <p className="text-sm text-equine-ink">{describe(allergies)}</p> : NONE}
       </Section>
       {LISTS.map(([label, pick, key, onlyWhenSent]) => {
         const rows = pick(view || {});
@@ -173,13 +191,13 @@ export default function GrantedLedgerView() {
           <Section key={label} title={label} testid={testidOf(label)}>
             {Array.isArray(rows) && rows.length ? <ul>{rows.map((row, i) => <Row key={row?.id || i} row={row} />)}</ul>
               : section?.owner_only ? (
-                <p className="text-[13px] text-equine-inkMuted" data-testid={`${testidOf(label)}-owner-only`}>
+                <p className="text-sm text-equine-inkMuted" data-testid={`${testidOf(label)}-owner-only`}>
                   {view?.preview_notes_withheld
                     ? `Not shown in your preview. The person this share is with ${withheldCopy(view.share_state).section}.` : OWNER_ONLY}
                 </p>
               ) : NONE}
             {section?.truncated && (
-              <p className="text-[13px] text-equine-inkMuted mt-2" data-testid={`${testidOf(label)}-truncated`}>
+              <p className="text-sm text-equine-inkMuted mt-2" data-testid={`${testidOf(label)}-truncated`}>
                 Showing {section.shown} records. More are recorded than this share shows.
               </p>
             )}

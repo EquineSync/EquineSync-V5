@@ -145,7 +145,9 @@ def clean_case_ref(case_ref: Optional[str]) -> Optional[str]:
 
 
 def _is_minor_data(user: Optional[Dict[str, Any]]) -> bool:
-    status = ((user or {}).get("minor_status") or "").strip().lower()
+    raw = (user or {}).get("minor_status")
+    # A band that isn't text can't be read, so it is unknown, which is minor data (#1587 PR 2).
+    status = raw.strip().lower() if isinstance(raw, str) else ("unknown" if raw else "")
     return bool(user) and status not in ("", "adult")
 
 
@@ -307,8 +309,13 @@ async def account_view(db, user_id: str) -> Optional[Dict[str, Any]]:
     removals = await db[hlg.REMOVAL_COLLECTION].find(
         {"$or": [{"target_user_id": user_id}, {"initiated_by_user_id": user_id}, {"owner_user_id": user_id}]},
         {"_id": 0}).to_list(200)
+    # The portal's served reads are left out, inside the query, so that views of this account
+    # in the portal do not fill the fifty. Assist's own read rows stay: who opened this account
+    # through Assist is this view's own record.
     recent_audit = await db.audit_log.find(
-        {"$or": [{"actor_user_id": user_id}, {"resource_id": user_id}]}, {"_id": 0}).sort("ts", -1).to_list(50)
+        {"$and": [{"$or": [{"actor_user_id": user_id}, {"resource_id": user_id}]},
+                  audit.not_a_served_read(keep_assist_reads=True)]},
+        {"_id": 0}).sort("ts", -1).to_list(50)
     notifications = await db.notifications.count_documents({"user_id": user_id})
     barn = await db.barns.find_one({"id": user.get("barn_id")}, BARN_PROJECTION) if user.get("barn_id") else None
     return scrub({
@@ -346,6 +353,7 @@ async def horse_view(db, horse_id: str) -> Optional[Dict[str, Any]]:
     barn = await db.barns.find_one({"id": horse.get("barn_id")}, BARN_PROJECTION) if horse.get("barn_id") else None
     grants = await db[hlg.COLLECTION].find({"horse_id": horse_id}, {"_id": 0}).to_list(500)
     removals = await db[hlg.REMOVAL_COLLECTION].find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
+    from core import service_request_fence
     requests_ = await db.service_requests.find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
     owner_minor = _is_minor_data(owner)
     return scrub({
@@ -359,7 +367,7 @@ async def horse_view(db, horse_id: str) -> Optional[Dict[str, Any]]:
                                                                 "material_records_notice", "decision")},
         "grants": grants,
         "custodian_removals": removals,
-        "service_requests": requests_,
+        "service_requests": [service_request_fence.shown(row) for row in requests_],
         "includes_minor_data": owner_minor,
     })
 

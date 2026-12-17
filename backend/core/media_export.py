@@ -39,8 +39,9 @@ NOT_YET_COVERED = [
      "reason": "Documents a service provider shared about this horse are not in this export yet."},
 ]
 # The download route's own rules (routes/horse_documents.download_document and hdocs.read_url).
-SERVED_STATUSES = (hdocs.STATUS_UPLOADED, hdocs.STATUS_DECLINED, hdocs.STATUS_SUPERSEDED)
-RECOVERY_SERVED_STATUSES = (hdocs.STATUS_UPLOADED, hdocs.STATUS_DECLINED)
+# FF-31-R006: a version replaced by a correction is served by neither path, so it is left out here too.
+SERVED_STATUSES = hdocs.SERVED_STATUSES
+RECOVERY_SERVED_STATUSES = hdocs.SERVED_STATUSES
 OMIT_REASONS = {
     hdocs.STATUS_REVOKED: "revoked: no longer served",
     hdocs.STATUS_PENDING: "upload not confirmed",

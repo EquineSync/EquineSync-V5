@@ -32,7 +32,7 @@ beforeEach(() => jest.clearAllMocks());
 test("a lessee sees their lease on hold and who can help, and no medication list for it", async () => {
   api.get.mockResolvedValue({ data: { items: [{ id: "g1", barn_id: "barn", horse_id: "h1", status: "held_for_new_owner_review",
     horse: { id: "h1", name: "Bella", barn_id: "barn" }, held_note: NOTE }] } });
-  render(<LeasedHorseMedications />);
+  render(<MemoryRouter><LeasedHorseMedications /></MemoryRouter>);
   expect(await screen.findByTestId("held-lease-g1")).toHaveTextContent(`Bella: ${NOTE}`);
   expect(screen.queryByTestId("leased-horse-h1")).toBeNull();
   expect(api.get).not.toHaveBeenCalledWith("/horse-ledger/h1/lessee-medications");

@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api } from "../lib/api";
+import { activeBarn, api, subscribeAuthorityChanges } from "../lib/api";
+import { useTemporaryRequestsAvailable } from "../lib/serviceRequestCapabilities";
+import StaffTemporaryRequests from "./StaffTemporaryRequests";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import { Search, Plus } from "lucide-react";
 import { VisibilityTemplateDrawer } from "./CareLedgerTab";
@@ -27,8 +29,17 @@ const ADD_FIELDS = [
   { key: "feed_plan", label: "Feed notes", full: true, kind: "textarea", rows: 2 },
 ];
 
+const currentBarn = () => activeBarn?.get?.() || null;
+const listenForBarn = listener => subscribeAuthorityChanges?.(listener) || (() => {});
+
 export default function Horses() {
   const { user } = useAuth();
+  const active = useSyncExternalStore(listenForBarn, currentBarn);
+  const barn = active || user?.barn_id || user?.primary_barn_id;
+  return <HorseDirectory key={JSON.stringify([user?.id, barn, user?.role])} user={user} />;
+}
+
+function HorseDirectory({ user }) {
 
   const [params,setParams] = useSearchParams();
   const canEditTemplates = ["admin","barn_owner","barn_manager"].includes(user?.role);
@@ -63,6 +74,8 @@ export default function Horses() {
 
   const load = useCallback(() => api.get("/horses").then((r) => setHorses(r.data)), []);
   useEffect(() => { load(); }, [load]);
+  // FF-46-R005: the request panel shows only where the server has temporary requests on.
+  const temporaryRequests = useTemporaryRequestsAvailable(horses.length > 0);
 
   const filtered = horses.filter((h) =>
     [h.name, h.breed, h.discipline, h.stall].some((v) => (v || "").toLowerCase().includes(q.toLowerCase()))
@@ -89,6 +102,8 @@ export default function Horses() {
         }
       />
 
+      {temporaryRequests && <StaffTemporaryRequests horses={horses} />}
+
       {horses.length > 0 && (
         <Card hover={false} className="mb-6 !py-3 flex items-center gap-3 !border-equine-field">
           <Search strokeWidth={1.5} className="w-4 h-4 text-equine-inkMuted" />
@@ -104,7 +119,7 @@ export default function Horses() {
       {horses.length === 0 ? (
         <Empty>
           <div className="font-display text-2xl text-equine-ivory mb-1">No horses yet</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add your first horse — or use guided setup to bulk-import via CSV.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add your first horse — or use guided setup to bulk-import via CSV.</div>
           <button onClick={() => setAddOpen(true)} data-testid="horses-empty-add" className="btn-primary inline-flex items-center gap-2">
             <Plus className="w-4 h-4" /> Add first horse
           </button>
@@ -137,26 +152,26 @@ export default function Horses() {
                 </div>
                 <div className="absolute bottom-3 left-4 right-4">
                   <div className="font-display text-2xl text-equine-ivory leading-none">{h.name}</div>
-                  <div className="text-[12px] text-equine-ink mt-1.5">
+                  <div className="text-sm text-equine-ink mt-1.5">
                     {[h.breed, h.age ? `${h.age}yrs` : null, h.height_hands ? `${h.height_hands}hh` : null]
                       .filter(Boolean).join(" · ")}
                   </div>
                 </div>
               </div>
               <div className="p-5">
-                <div className="flex justify-between items-center text-[12.5px]">
+                <div className="flex justify-between items-center text-sm">
                   <span className="label-eyebrow">{h.discipline || "—"}</span>
                   <span className="text-equine-inkMuted">{h.stall || "—"}</span>
                 </div>
                 <div className="mt-3 pt-3 hairline flex justify-between items-end">
                   <div>
-                    <div className="label-eyebrow text-[10px]">Wellness</div>
+                    <div className="label-eyebrow text-sm">Wellness</div>
                     <div className="font-display text-2xl text-equine-ivory">{h.wellness_score ?? "Not recorded"}</div>
                   </div>
                   <div className="text-right">
-                    <div className="label-eyebrow text-[10px]">Turnout</div>
-                    <div className="text-[13px] text-equine-silver">{h.turnout_group || "—"}</div>
-                    {h.turnout_schedule && <div className="text-[11px] text-equine-silver" data-testid={`horse-turnout-schedule-${h.id}`}>
+                    <div className="label-eyebrow text-sm">Turnout</div>
+                    <div className="text-sm text-equine-silver">{h.turnout_group || "—"}</div>
+                    {h.turnout_schedule && <div className="text-sm text-equine-silver" data-testid={`horse-turnout-schedule-${h.id}`}>
                       {h.turnout_schedule === "night" ? "Night turnout" : "Day turnout"}</div>}
                   </div>
                 </div>

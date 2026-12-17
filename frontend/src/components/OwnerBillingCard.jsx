@@ -4,6 +4,7 @@ import { api, fmtDate, money } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { Wallet, ChevronDown, CreditCard } from "lucide-react";
 import { InvoiceLineItems } from "./InvoiceLineItems";
+import { InvoiceTaxDetails } from "./FacilityInvoiceTax";
 import { InvoiceBreakdown } from "./InvoiceBreakdown";
 import { normalizeInvoiceForDisplay, isPastDue, statusTone, pastDueTone, pastDueWord } from "../lib/invoices";
 import { useAuth } from "../context/AuthContext";
@@ -48,6 +49,15 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
   const payable = financial?.collectable === true && financial?.state === "payable" && ["open", "overdue"].includes(inv.status);
   const hold = financial?.collection_hold || (!financial ? "The current balance needs verification before payment." : null);
   const awaitingSettlement = inv.status !== "paid" && inv.payment_rail === "bank_transfer" && inv.settlement_status === "processing";
+
+  let statusLabel = pastDueWord(inv) || (inv.status === "overdue" ? "open" : inv.status);
+  if (awaitingSettlement) {
+    statusLabel = "awaiting bank transfer";
+  } else if (financial?.issuer_kind === "facility" && financial.state === "pending_confirmation" && ["open", "overdue"].includes(inv.status)) {
+    statusLabel = "Confirmation pending";
+  } else if (hold) {
+    statusLabel = "Needs review";
+  }
 
   const startPay = async () => {
     setNotice(null);
@@ -101,22 +111,22 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
           className={`w-4 h-4 shrink-0 text-equine-inkMuted transition-transform duration-200 ${open ? "rotate-180" : ""}`}
         />
         <div className="flex-1 min-w-0">
-          <div className="text-[13.5px] font-medium text-equine-ink break-words">{reference ? `Invoice ${reference}` : "Invoice reference unavailable"}</div>
-          <div className="text-[12px] text-equine-inkMuted">{issued ? `Issued ${issued}` : "Issue date unavailable"}</div>
-          {horseName && horseName !== inv.horse_id && <div className="text-[12px] text-equine-inkMuted break-words">Horse: {horseName}</div>}
-          {riderName && riderName !== inv.rider_id && <div className="text-[12px] text-equine-inkMuted break-words">Rider: {riderName}</div>}
-          <div className="text-[13.5px] text-equine-ink">{financial?.state === "payable" ? `${invoiceMoney(financial.quote.buyer_price_cents)} due` : `${money(d.total)} issued`}</div>
-          {financial?.state === "payable" && <div className="text-xs text-equine-inkMuted">Includes {invoiceMoney(financial.quote.platform_service_fee_cents)} service fee</div>}
-          <div className={`text-[12px] ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkMuted"}`}>
+          <div className="text-[15px] font-medium text-equine-ink break-words">{reference ? `Invoice ${reference}` : "Invoice reference unavailable"}</div>
+          <div className="text-sm text-equine-inkMuted">{issued ? `Issued ${issued}` : "Issue date unavailable"}</div>
+          {horseName && horseName !== inv.horse_id && <div className="text-sm text-equine-inkMuted break-words">Horse: {horseName}</div>}
+          {riderName && riderName !== inv.rider_id && <div className="text-sm text-equine-inkMuted break-words">Rider: {riderName}</div>}
+          <div className="text-[15px] text-equine-ink">{financial?.state === "payable" ? `${invoiceMoney(financial.quote.buyer_price_cents)} due` : `${money(d.total)} issued`}</div>
+          {financial?.state === "payable" && <div className="text-sm text-equine-inkMuted">Includes {invoiceMoney(financial.quote.platform_service_fee_cents)} service fee</div>}
+          <div className={`text-sm ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkMuted"}`}>
             Due {inv.due_date ? fmtDate(inv.due_date) : "—"}{invoiceAgingText(inv) ? ` · ${invoiceAgingText(inv)}` : ""}
           </div>
         </div>
-        <StatusPill tone={pastDue ? pastDueTone(inv, Boolean(hold)) : statusTone(inv.status === "overdue" ? "open" : inv.status)}>{awaitingSettlement ? "awaiting bank transfer" : hold ? "Needs review" : pastDueWord(inv) || (inv.status === "overdue" ? "open" : inv.status)}</StatusPill>
+        <StatusPill tone={pastDue ? pastDueTone(inv, Boolean(hold)) : statusTone(inv.status === "overdue" ? "open" : inv.status)}>{statusLabel}</StatusPill>
       </button>
-      {hold && <p className="pb-2 pl-7 text-[12.5px] text-equine-clay" data-testid={`owner-invoice-hold-${inv.id}`}>{hold}</p>}
+      {hold && <p className="pb-2 pl-7 text-sm text-equine-clay" data-testid={`owner-invoice-hold-${inv.id}`}>{hold}</p>}
       {payable && !awaitingSettlement && !paying && (
         <div className="pb-2 pl-7">
-          <button type="button" onClick={startPay} className="btn-primary text-[12px] !py-1.5 !px-3 inline-flex items-center gap-1.5" data-testid={`owner-invoice-pay-${inv.id}`}>
+          <button type="button" onClick={startPay} className="btn-primary text-sm !py-1.5 !px-3 inline-flex items-center gap-1.5" data-testid={`owner-invoice-pay-${inv.id}`}>
             <CreditCard strokeWidth={1.5} className="w-3.5 h-3.5" /> Pay
           </button>
         </div>
@@ -128,15 +138,16 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
         </div>
       )}
       {notice && (
-        <div className="pb-2 pl-7 text-[12.5px] text-equine-clay" role="status" data-testid={`owner-invoice-notice-${inv.id}`}>{notice}</div>
+        <div className="pb-2 pl-7 text-sm text-equine-clay" role="status" data-testid={`owner-invoice-notice-${inv.id}`}>{notice}</div>
       )}
       {open && (
         <div className="pb-3 pl-7 pr-1" data-testid={`owner-invoice-detail-${inv.id}`}>
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines} />
           <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel="Original invoice total" />
+          {inv.status !== "draft" && inv.created_by_role !== "trainer" && <InvoiceTaxDetails details={inv.tax_details} />}
           <InvoiceAttachments invoiceId={inv.id} attachments={inv.attachments} />
           <InvoiceDocumentActions invoiceId={inv.id} invoiceNumber={inv.invoice_number} />
-          {financial && <dl className="mt-3 space-y-1.5 border-t border-equine-hairline pt-3 text-[13px]" data-testid={`owner-invoice-balance-${inv.id}`}>
+          {financial && <dl className="mt-3 space-y-1.5 border-t border-equine-hairline pt-3 text-sm" data-testid={`owner-invoice-balance-${inv.id}`}>
             {[
               ["Recorded payments", financial.recorded_payment_cents],
               ["Applied credits", financial.recorded_credit_cents],
@@ -221,24 +232,24 @@ export default function OwnerBillingCard({ endpoint = "/billing/my-invoices", re
         </div>
         <div>
           <h2 className="font-display text-2xl text-equine-ink">Billing</h2>
-          <div className="text-[12.5px] text-equine-inkMuted">Your invoices and balance with the barn.</div>
+          <div className="text-sm text-equine-inkMuted">Your invoices and balance with the barn.</div>
         </div>
       </div>
 
       {billingError && (
-        <div className="py-6 text-center text-[13px]" role="alert" data-testid="owner-billing-error">
+        <div className="py-6 text-center text-sm" role="alert" data-testid="owner-billing-error">
           <p className="text-equine-clay">We couldn&apos;t load your invoices. Your balance is unavailable.</p>
           <button type="button" className="btn-secondary mt-3" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>Try again</button>
         </div>
       )}
 
       {!billingError && invoices === null && (
-        <div className="py-8 text-center text-equine-inkMuted text-[13px]">Loading your billing…</div>
+        <div className="py-8 text-center text-equine-inkMuted text-sm">Loading your billing…</div>
       )}
       {invoices !== null && requestedInvoiceId && !invoices.some((row) => row.id === requestedInvoiceId) && <p role="status" className="mb-4">This invoice is not available to your account in the current facility. Check the selected facility or contact the issuer.</p>}
 
       {invoices !== null && invoices.length === 0 && (
-        <div className="py-8 text-center text-equine-inkMuted text-[13px]" data-testid="owner-billing-empty">
+        <div className="py-8 text-center text-equine-inkMuted text-sm" data-testid="owner-billing-empty">
           No invoices on file.
         </div>
       )}
@@ -247,12 +258,12 @@ export default function OwnerBillingCard({ endpoint = "/billing/my-invoices", re
         <>
           <div className="grid grid-cols-2 gap-4 mb-5">
             <div className="bg-equine-soft/60 border border-equine-hairline rounded-xl px-4 py-3" data-testid="owner-balance">
-              <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkMuted mb-1">Amount due</div>
+              <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted mb-1">Amount due</div>
               <div className="font-display text-2xl text-equine-ink">{needsReview ? "Needs review" : invoiceMoney(Math.round(balance * 100))}</div>
-              <p className="text-xs text-equine-inkMuted mt-1">{needsReview ? "A payment or adjustment needs reconciliation. Your full balance is unavailable; review the notes on each bill." : "Includes platform service fees on eligible invoices. Package purchases and provider invoices are separate."}</p>
+              <p className="text-sm text-equine-inkMuted mt-1">{needsReview ? "A payment or adjustment needs reconciliation. Your full balance is unavailable; review the notes on each bill." : "Includes platform service fees on eligible invoices. Package purchases and provider invoices are separate."}</p>
             </div>
             <div className="bg-equine-soft/60 border border-equine-hairline rounded-xl px-4 py-3" data-testid="owner-next-due">
-              <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkMuted mb-1">Next due</div>
+              <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted mb-1">Next due</div>
               <div className="font-display text-2xl text-equine-ink">{nextDue ? fmtDate(nextDue) : "—"}</div>
             </div>
           </div>

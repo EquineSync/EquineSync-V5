@@ -15,9 +15,12 @@ import { useSearchParams } from "react-router-dom";
  */
 import React, { useEffect, useState } from "react";
 import { api, activeBarn, parseDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import UserStatusBadge from "./UserStatusBadge";
+import AdminRowOpen from "./AdminRowOpen";
+import AdminTableScroll from "./AdminTableScroll";
 import AdminSupportDrawer from "./AdminSupportDrawer";
 import OperationalProofPanel from "../../components/OperationalProofPanel";
 
@@ -71,7 +74,7 @@ function AdminSupportBody() {
       })
       .catch((e) => {
         if (cancelled||!current()) return;
-        setErr(e?.response?.data?.detail || "Failed to load tickets.");
+        setErr(adminReadError(e, "Failed to load tickets."));
         setLoading(false);
       });
     return () => { cancelled = true; };
@@ -136,6 +139,7 @@ function AdminSupportBody() {
           </div>
         )}
         {items && items.length > 0 && (
+          <AdminTableScroll label="Support tickets table">
           <table className="w-full text-[13px]" data-testid="admin-support-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
@@ -154,8 +158,10 @@ function AdminSupportBody() {
                     onClick={() => setOpenRef(t.admin_ref)}
                     className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost cursor-pointer">
                   <td className="px-4 py-3">
-                    <div className="text-equinesync-graphite font-medium">{t.subject || "—"}</div>
-                    <div className="text-equinesync-graphite/55 text-[11.5px] font-mono">{t.admin_ref}</div>
+                    <AdminRowOpen record={t.admin_ref} onOpen={() => setOpenRef(t.admin_ref)}>
+                      <span className="block text-equinesync-graphite font-medium">{t.subject || "—"}</span>{" "}
+                      <span className="block text-equinesync-graphite/55 text-[11.5px] font-mono">{t.admin_ref}</span>
+                    </AdminRowOpen>
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/65 hidden lg:table-cell">
                     <div className="capitalize">{(t.category || "support").replace(/_/g, " ")}</div>
@@ -171,6 +177,7 @@ function AdminSupportBody() {
               ))}
             </tbody>
           </table>
+          </AdminTableScroll>
         )}
         {items && items.length > 0 && (
           <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"

@@ -92,6 +92,7 @@ from fastapi import HTTPException
 
 ENV = "CARE_OWNER_REQUESTS_ENABLED"
 COLLECTION = "care_owner_requests"
+DELETED_NAME = "Deleted User"   # on a request whose sender's account was deleted
 CATEGORIES = ("care_change", "service", "visibility")
 AFTERWARD = ("return_to_current", "review")
 MAX_ATTACHMENTS = 5
@@ -154,14 +155,29 @@ def temporary_state(row: Dict[str, Any], now: Optional[datetime] = None) -> Opti
     return out
 
 
-def view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
+def _project(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
     keep = ("id", "horse_id", "category", "details", "duration", "temporary", "service", "visibility",
             "price", "attachments", "status", "requested_by", "created_at", "closed")
     out = {k: row.get(k) for k in keep}
     if row.get("requested_as"):
         out["requested_as"] = row["requested_as"]   # C70: the barn sees a lessee's request as one
+    if (row.get("requested_by") or {}).get("name") == DELETED_NAME:
+        out["sender_deleted"] = True   # ``forget_person``: their words are gone, and nothing reaches them
     out["status_history"] = _history(row)
     out["temporary_state"] = temporary_state(row, now)
+    return out
+
+
+async def view(db, user: Dict[str, Any], row: Dict[str, Any], now: Optional[datetime] = None, *,
+               _may_list: Optional[Dict[str, bool]] = None) -> Dict[str, Any]:
+    """The request as this reader sees it. FF-31-R006: an attached document's title is the document's own, read now,
+    and only while it is still listed and this reader may list the horse's documents (horse_documents
+    ``document_refs_for_reader``); otherwise the attachment keeps its id with no title."""
+    from core import horse_documents as docs
+    out = _project(row, now)
+    if out.get("attachments"):
+        out["attachments"] = await docs.document_refs_for_reader(db, user, row.get("horse_id"), out["attachments"],
+                                                                 id_key="document_id", _may_list=_may_list)
     return out
 
 
@@ -315,7 +331,7 @@ async def submit(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, body:
         if prior.get("fingerprint") != fingerprint:
             raise HTTPException(409, {"code": "care_request_id_reused",
                                       "message": "That request id was already used for a different request."})
-        return {"request": view(prior), "replayed": True}
+        return {"request": await view(db, user, prior), "replayed": True}
     if basis == LESSEE and body.get("category") == "visibility":
         raise HTTPException(403, {"code": "care_request_owner_only",
                                   "message": "Who sees this horse's information is the owner's to change."})
@@ -338,7 +354,7 @@ async def submit(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, body:
     except DuplicateKeyError:  # the same resend raced in
         return await submit(db, user=user, barn_id=barn_id, horse_id=horse_id, body=body, now=now)
     await notify(db, row, horse, "submitted", user)
-    return {"request": view(row), "replayed": False}
+    return {"request": await view(db, user, row), "replayed": False}
 
 
 async def receipt(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, request_id: str) -> Dict[str, Any]:
@@ -348,7 +364,7 @@ async def receipt(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, requ
     if not isinstance(request_id, str) or not _REQUEST_ID.match(request_id):
         raise _bad("request_id must be 6 to 128 letters, digits or . _ : -")
     row = await db[COLLECTION].find_one({"_id": _key(barn_id, user["id"], horse_id, request_id)})
-    return {"state": "recorded", "request": view(row)} if row else {"state": "unknown", "request": None}
+    return {"state": "recorded", "request": await view(db, user, row)} if row else {"state": "unknown", "request": None}
 
 
 def reads_all(user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
@@ -375,7 +391,8 @@ async def list_for(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> 
         else:
             q["requested_by.user_id"] = user["id"]  # a lessee sees their own
     rows = await db[COLLECTION].find(q, {"_id": 0}).sort("created_at", -1).to_list(100)
-    return [view(r) for r in rows]
+    cache: Dict[str, bool] = {}
+    return [await view(db, user, r, _may_list=cache) for r in rows]
 
 
 def _one_off(item: Dict[str, Any]) -> bool:
@@ -386,15 +403,19 @@ def _one_off(item: Dict[str, Any]) -> bool:
     return (item.get("billing_kind") or "per_occurrence") == "per_occurrence"
 
 
-async def offered_services(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> List[Dict[str, Any]]:
-    """The barn's offered services an owner can ask for: name and listed price only (not a quote)."""
+async def offered_services(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> Dict[str, Any]:
+    """The barn's offered services an owner can ask for: name and listed price only (not a quote). The read runs the
+    same check as making a request, so it also says who this reader asks as (``asking_as``: "owner" or "lessee"),
+    which the owner's screen needs before a lessee sends: a lessee never asks to change who sees the horse, and their
+    request is marked as a lessee's and relayed to the owner side."""
     from routes.billing import CATALOG_COLLECTION, catalog_view
     horse = await horse_for(db, user, barn_id, horse_id)
-    await _owner_side(db, user, horse, barn_id)
+    basis = await _owner_side(db, user, horse, barn_id)
     rows = await db[CATALOG_COLLECTION].find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
     items = [catalog_view(r) for r in rows]
-    return sorted(({"catalog_item_id": i["id"], "description": i["description"], "listed_amount": i["unit_amount"]}
-                   for i in items if i.get("active") and _one_off(i)), key=lambda i: str(i["description"] or "").lower())
+    return {"items": sorted(({"catalog_item_id": i["id"], "description": i["description"], "listed_amount": i["unit_amount"]}
+                             for i in items if i.get("active") and _one_off(i)), key=lambda i: str(i["description"] or "").lower()),
+            "asking_as": basis}
 
 
 # ---------------- request state changes (FF-11-R008) ----------------
@@ -435,14 +456,14 @@ async def _close(db, *, user, barn_id, horse_id, rid, status, reason=None, now=N
         current = await db[COLLECTION].find_one({"_id": row["_id"]})
         done = (current or {}).get("closed") or {}
         if current and current.get("status") == status and (done.get("by") or {}).get("user_id") == user["id"]:
-            return {"request": view(current), "replayed": True}
+            return {"request": await view(db, user, current), "replayed": True}
         if current and current.get("status") == "submitted":   # still open: a review landed since it was read
             raise HTTPException(409, {"code": "care_request_changed", "message": "This request changed meanwhile; reload it."})
         raise HTTPException(409, {"code": "care_request_closed",
                                   "message": f"This request is already {(current or {}).get('status')}; nothing changed."})
     current = {**row, "status": status, "closed": closed, "status_history": [*_history(row), entry]}
     await notify(db, current, horse, status, user)
-    return {"request": view(current), "replayed": False}
+    return {"request": await view(db, user, current), "replayed": False}
 
 
 async def withdraw(db, *, user, barn_id: str, horse_id: str, rid: str, now=None) -> Dict[str, Any]:
@@ -457,6 +478,69 @@ async def cancel(db, *, user, barn_id: str, horse_id: str, rid: str, body: Any, 
     reason = _text(body.get("reason"), "reason", 500)
     return await _close(db, user=user, barn_id=barn_id, horse_id=horse_id, rid=rid, status="cancelled",
                         reason=reason, now=now)
+
+
+# ---------------- when the person who asked deletes their account (core/account_lifecycle._request_modules) ----------
+
+PERSON_FIELDS = ("requested_by.user_id",)
+SYSTEM = {"user_id": None, "name": None}   # who closed a request the deletion withdrew
+
+
+def unforgotten(people: Any) -> Dict[str, Any]:
+    """The requests still to clear for ``people``, a deleted account's id or a filter on one. The name goes in the same
+    write as everything else, so one that still names them is one not cleared."""
+    return {"requested_by.user_id": people, "requested_by.name": {"$ne": DELETED_NAME}}
+
+
+def _without_the_person(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields that hold their words or name, cleared. What was asked for stays: its kind, dates, catalogue service,
+    price and documents, and all the barn wrote."""
+    cleared: Dict[str, Any] = {"requested_by.name": DELETED_NAME, "details": None}
+    if (row.get("service") or {}).get("kind") == "custom":
+        cleared["service.description"] = None
+    if row.get("visibility"):
+        cleared["visibility"] = {"what": None, "with_whom": None}
+    for signed in ("closed", "end_review"):   # a manager can close or review a request of their own
+        if ((row.get(signed) or {}).get("by") or {}).get("user_id") == row["requested_by"]["user_id"]:
+            cleared[f"{signed}.by.name"] = DELETED_NAME
+    return cleared
+
+
+def _awaits_the_barn(row: Dict[str, Any]) -> bool:
+    """A temporary change that has started and has no end review stays open, so the barn is still asked to review its
+    end (``review_required_for``). One whose dates can't be read stays open too."""
+    if row.get("duration") != "temporary" or row.get("end_review"):
+        return False
+    dates = row.get("temporary") or {}
+    try:
+        date.fromisoformat(dates["start_date"]), date.fromisoformat(dates["end_date"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    return temporary_state(row)["phase"] != "upcoming"
+
+
+async def _forget(db, row: Dict[str, Any]) -> None:
+    cleared = _without_the_person(row)
+    if row.get("status") == "submitted" and not _awaits_the_barn(row):
+        stamp = datetime.now(timezone.utc).isoformat()
+        cleared.update(status="withdrawn", updated_at=stamp,
+                       closed={"status": "withdrawn", "at": stamp, "by": SYSTEM, "reason": None},
+                       status_history=[*_history(row), {"status": "withdrawn", "at": stamp, "by": None}])
+    # As _close: only while it is as it was read, so a review, a cancel or their own withdrawal at this moment is never
+    # overwritten, and a name it wrote is never missed.
+    done = await db[COLLECTION].update_one(
+        {"_id": row["_id"], "status": row.get("status"), "end_review": row.get("end_review")}, {"$set": cleared})
+    if not done.matched_count:
+        current = await db[COLLECTION].find_one({"_id": row["_id"]})
+        if current:
+            await _forget(db, current)   # that change stands; the words and the name still go
+
+
+async def forget_person(db, uid: str) -> None:
+    """Clear a person whose account is being deleted, whether or not the feature is on: their words and name go, and a
+    request still open is withdrawn by the system with nobody told (``_awaits_the_barn`` says which stay open)."""
+    for row in await db[COLLECTION].find(unforgotten(uid)).to_list(None):
+        await _forget(db, row)
 
 
 async def record_end_review(db, *, user, barn_id: str, horse_id: str, rid: str, body: Any,
@@ -477,7 +561,7 @@ async def record_end_review(db, *, user, barn_id: str, horse_id: str, rid: str, 
     if not state or not state["review_required"]:
         done = (row.get("end_review") or {})
         if done and done.get("outcome") == body["outcome"] and (done.get("by") or {}).get("user_id") == user["id"]:
-            return {"request": view(row, stamp_dt), "replayed": True}
+            return {"request": await view(db, user, row, stamp_dt), "replayed": True}
         raise HTTPException(409, {"code": "care_request_no_review",
                                   "message": "This request has no end to review now (not ended, closed or already "
                                              "reviewed); nothing changed."})
@@ -499,12 +583,12 @@ async def record_end_review(db, *, user, barn_id: str, horse_id: str, rid: str, 
         current = await db[COLLECTION].find_one({"_id": row["_id"]}) or row
         done = current.get("end_review") or {}
         if done.get("outcome") == body["outcome"] and (done.get("by") or {}).get("user_id") == user["id"]:
-            return {"request": view(current, stamp_dt), "replayed": True}
+            return {"request": await view(db, user, current, stamp_dt), "replayed": True}
         raise HTTPException(409, {"code": "care_request_no_review",
                                   "message": "This request changed meanwhile; reload it."})
     current = await db[COLLECTION].find_one({"_id": row["_id"]}) or {**row, "end_review": review}
     await notify(db, current, horse, "end_reviewed", user)
-    return {"request": view(current, stamp_dt), "replayed": False}
+    return {"request": await view(db, user, current, stamp_dt), "replayed": False}
 
 
 async def review_required_for(db, *, user, barn_id: str, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
@@ -526,7 +610,9 @@ async def review_required_for(db, *, user, barn_id: str, now: Optional[datetime]
     horses = {h["id"]: h for h in await db.horses.find(
         horse_read_filter({**user, "barn_id": barn_id}, {"id": {"$in": hids}, "archived_at": {"$exists": False}}),
         {"_id": 0}).to_list(1000)} if hids else {}
-    return [view(r, now) for r in rows if r.get("horse_id") in horses and reads_all(user, horses[r["horse_id"]], barn_id)]
+    cache: Dict[str, bool] = {}
+    return [await view(db, user, r, now, _may_list=cache) for r in rows
+            if r.get("horse_id") in horses and reads_all(user, horses[r["horse_id"]], barn_id)]
 
 
 # ---------------- in-app notices (FF-11-R007) ----------------
@@ -578,6 +664,14 @@ async def _owners_to_tell(db, horse: Dict[str, Any], exclude: List[Any]) -> List
                                                                    exclude=exclude)]
 
 
+def _requester_link(person: Dict[str, Any], basis: str, horse_id: str) -> str:
+    """A page the requester can open. The owner horse page admits a rider only for a horse they own or guard, so a
+    rider who asks as a lessee opens the horse's entry on the rider dashboard, which lists each horse they lease."""
+    if basis == LESSEE and str(person.get("role") or "").strip().lower() == "rider":
+        return f"/dashboard/rider#leased-horse-{horse_id}"
+    return f"/owner/horses/{horse_id}"
+
+
 async def notify(db, row: Dict[str, Any], horse: Dict[str, Any], event: str, actor: Dict[str, Any]) -> int:
     """One in-app notice per current recipient and event: the requester's receipt while they still
     speak for the horse (a lessee, while their lease still grants care requests), barn management (not
@@ -600,8 +694,9 @@ async def notify(db, row: Dict[str, Any], horse: Dict[str, Any], event: str, act
         if row.get("requested_as") == LESSEE:   # the barn is told it is a lessee's request
             words["lessee"] = (row.get("requested_by") or {}).get("name") or "The lessee"
             b_title, b_summary = _BARN_LESSEE_EVENTS[event]
-        if requester in people and await standing(db, people[requester], horse, row["barn_id"]) is not None:
-            sends.append((requester, r_title, r_summary, f"/owner/horses/{row['horse_id']}"))
+        basis = await standing(db, people[requester], horse, row["barn_id"]) if requester in people else None
+        if basis is not None:
+            sends.append((requester, r_title, r_summary, _requester_link(people[requester], basis, row["horse_id"])))
         if row.get("requested_as") == LESSEE:
             o_title, o_summary = _OWNER_EVENTS[event]
             # The people it was relayed to, while they still are the horse's owner side.
@@ -714,4 +809,6 @@ async def messages_for(db, *, user, barn_id: str, horse_id: str, rid: str) -> Li
     if clause:
         q = {"$and": [q, clause]}
     rows = await db.messages.find(q, {"_id": 0}).sort("created_at", -1).to_list(200)  # the newest 200
+    from core import attachment_scan
+    rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
     return [message_response_projection(r, viewer_id=user.get('id')) for r in reversed(rows)]

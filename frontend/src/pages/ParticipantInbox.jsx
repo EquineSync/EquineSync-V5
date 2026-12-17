@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api, activeBarn, SESSION_INVALIDATED_EVENT } from "../lib/api";
+import { afterOpens } from "../lib/messageViews";
 import { sealRecovery } from "../lib/recoveryLifecycle";
 import { createDraftJournal } from "../lib/protectedDraftJournal";
 import { Card, PageHeader } from "../components/Primitives";
@@ -9,32 +10,48 @@ import { RecoveryStatus } from "../context/InputRecoveryContext";
 import useParticipantReply from "../hooks/useParticipantReply";
 import { CorrectionLineage } from "../components/MessageCorrection";
 import OwnerConversationStart from "../components/OwnerConversationStart";
+import MarkAllRead from "../components/MarkAllRead";
+import { BLOCK_EXPLAINED, BLOCKED_PEOPLE_PATH } from "../components/BlockedPeopleCard";
+import { OPENS_NOTE } from "../lib/messageOpens";
 import { conversationHref, conversationTarget, currentConversation, currentInbox, inboxError, messageTime, replyDrafts } from "../lib/participantInbox";
 
-export default function ParticipantInbox() {
+// `view` (FF-28-R001 Unread): "unread" reads the inbox as Unread, only conversations with a message this reader was sent
+// and hasn't opened.
+export default function ParticipantInbox({ view } = {}) {
   const { user } = useAuth();
   const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || null;
-  return <InboxWorkspace key={JSON.stringify([user?.id, barn, user?.role])} user={user} barn={barn} />;
+  return <InboxWorkspace key={JSON.stringify([user?.id, barn, user?.role, view])} user={user} barn={barn} view={view} />;
 }
-function InboxWorkspace({ user, barn }) {
+function InboxWorkspace({ user, barn, view }) {
   const location = useLocation(), target = conversationTarget(location.search);
   const request = useMemo(() => ({ _expectedUser: user?.id, _expectedBarn: barn }), [user?.id, barn]);
   const [list, setList] = useState({ state: "loading", items: [], next_cursor: null, error: "" });
   const listEpoch = useRef(0);
+  // FF-28-R001 Unread: an open recorded after this page has gone reads nothing (closing a conversation is not leaving).
+  const shown = useRef(true);
+  useEffect(() => { shown.current = true; return () => { shown.current = false; }; }, []);
+  const listHeading = useRef(null);
   const load = useCallback(async (cursor = null) => {
     const epoch = ++listEpoch.current;
     setList(old => ({ ...old, state: "loading", items: cursor ? old.items : [], error: "" }));
     try {
-      const { data } = await api.get("/messages/inbox", { ...request, params: { limit: 25, ...(cursor ? { cursor } : {}) } });
+      const { data } = await api.get("/messages/inbox", { ...request, params: { limit: 25, ...(view ? { view } : {}), ...(cursor ? { cursor } : {}) } });
       const result = currentInbox(data, barn);
       if (epoch !== listEpoch.current) return;
-      setList(old => ({ ...result, items: cursor ? [...new Map([...old.items, ...result.items].map(item => [item.conversation_id, item])).values()] : result.items, error: "" }));
+      // FF-28-R001 Unread: Mark all as read keeps the first page's read time, the list as first read.
+      setList(old => ({ ...result, items: cursor ? [...new Map([...old.items, ...result.items].map(item => [item.conversation_id, item])).values()] : result.items, error: "",
+        unread_as_of: cursor ? old.unread_as_of : result.unread_as_of }));
     } catch (e) {
       if (epoch !== listEpoch.current) return;
+      // FF-28-R001 Unread: a 404 for Unread means it isn't offered now (a switch went off), not that access was lost.
+      if (view === "unread" && e?.response?.status === 404) {
+        setList({ state: "unavailable", items: [], next_cursor: null, error: "" });
+        return;
+      }
       if ([403, 404].includes(e?.response?.status)) sealRecovery();
       setList({ state: "error", items: [], next_cursor: null, error: inboxError(e) });
     }
-  }, [request, barn]);
+  }, [request, barn, view]);
   useEffect(() => {
     load();
     const invalidate = () => { listEpoch.current += 1; setList({ state: "error", items: [], next_cursor: null, error: "Confirm your current session before opening Messages." }); };
@@ -44,24 +61,34 @@ function InboxWorkspace({ user, barn }) {
     return () => { listEpoch.current += 1; window.removeEventListener(SESSION_INVALIDATED_EVENT, invalidate); window.removeEventListener("focus", resume); document.removeEventListener("visibilitychange", resume); };
   }, [load]);
   return <div data-testid="participant-inbox">
-    <PageHeader eyebrow="Communication" title="Messages" subtitle="Conversations available to your account in this facility." />
-    {target.invalid ? <Card><p role="alert">This conversation link is unavailable. Return to Messages to choose a current conversation.</p><Link className="btn-secondary inline-flex min-h-11 items-center" to="/messaging">Return to Messages</Link></Card> : <div className="grid gap-6 lg:grid-cols-[minmax(220px,1fr)_minmax(0,2fr)]">
+    <PageHeader eyebrow="Communication" title={view === "unread" ? "Unread messages" : "Messages"}
+      subtitle={view === "unread" ? "Conversations with a message sent to you that you haven't opened." : "Conversations available to your account in this facility."} />
+    {target.invalid ? <Card><p role="alert">This conversation link is unavailable. Return to Messages to choose a current conversation.</p><Link className="btn-secondary inline-flex min-h-11 items-center" to={view === "unread" ? "/messaging/unread" : "/messaging"}>Return to Messages</Link></Card> : <div className="grid gap-6 lg:grid-cols-[minmax(220px,1fr)_minmax(0,2fr)]">
       <Card className={target.root ? "hidden lg:block" : ""}>
         {user?.role === "horse_owner" && <OwnerConversationStart request={request} onStarted={() => load()} />}
-        <h2 className="font-display text-2xl">Conversations</h2>
+        <h2 ref={listHeading} tabIndex={-1} className="font-display text-2xl focus:outline-none">Conversations</h2>
+        {/* FF-28-R001 Unread, section 2 of #1701 comment 7667143793: offered while the list shows something, or has older
+            conversations still to check. */}
+        {view === "unread" && <MarkAllRead request={request} show={list.items.length > 0 || (list.state === "partial_page" && Boolean(list.next_cursor))}
+          asOf={list.unread_as_of} onMarked={() => load()} focusAfter={listHeading} settled={!["loading", "error"].includes(list.state)} />}
         {list.state === "loading" && <p role="status">Loading Messages…</p>}
+        {/* FF-28-R001 Unread: on the page before any answer, so a 404 is announced; no Retry, which can't change it. */}
+        {view === "unread" && <p role="status" className="empty:hidden">{list.state === "unavailable" ? "Unread messages aren't available now. Open All messages from the menu." : ""}</p>}
         {list.state === "error" && <><p role="alert">{list.error}</p><button className="btn-secondary min-h-11 mt-3" onClick={() => load()}>Retry Messages</button></>}
         {list.state === "context_required" && <p>Choose an authorized facility or program using your profile menu to view its conversations. No private workspace conversations are available here.</p>}
-        {list.state === "empty" && !list.items.length && <p>No authorized conversations in this context yet.</p>}
-        {list.state === "partial_page" && !list.items.length && <p>More records need to be checked before an available conversation can be shown.</p>}
-        <ul className="space-y-3 mt-3">{list.items.map(item => <li key={item.conversation_id}><Link to={conversationHref(item.conversation_id)} className="block rounded-lg border p-3 min-h-11 break-words focus-visible:outline focus-visible:outline-2" aria-current={target.root === item.conversation_id ? "page" : undefined}>
+        {list.state === "empty" && !list.items.length && <p>{view === "unread" ? "No unread conversations." : "No authorized conversations in this context yet."}</p>}
+        {list.state === "partial_page" && !list.items.length && <p>{view === "unread"
+          ? "None of the conversations checked so far are unread. Show more to check older ones."
+          : "More records need to be checked before an available conversation can be shown."}</p>}
+        <ul className="space-y-3 mt-3">{list.items.map(item => <li key={item.conversation_id}><Link to={view === "unread" ? `/messaging/unread?${new URLSearchParams({ conversation: item.conversation_id })}` : conversationHref(item.conversation_id)} className="block rounded-lg border p-3 min-h-11 break-words focus-visible:outline focus-visible:outline-2" aria-current={target.root === item.conversation_id ? "page" : undefined}>
           <span className="block font-semibold text-[color:var(--es-text)]">{item.messages[0].subject || "Conversation"}</span>
           <span className="block text-sm">{item.participants.map(p => p.is_self ? "You" : p.name).join(", ")}</span>
-          <span className="block text-xs">{item.context.label} · {messageTime(item.messages[item.messages.length - 1].created_at)}</span>
+          <span className="block text-sm text-equine-inkMuted">{item.context.label} · {messageTime(item.messages[item.messages.length - 1].created_at)}</span>
         </Link></li>)}</ul>
         {list.next_cursor && <button className="btn-secondary min-h-11 mt-4" disabled={list.state === "loading"} onClick={() => load(list.next_cursor)}>Show more conversations</button>}
       </Card>
-      {target.root ? <Conversation key={target.root} root={target.root} barn={barn} request={request} /> : <Card><p>Select a conversation to read its messages.</p></Card>}
+      {target.root ? <Conversation key={target.root} root={target.root} barn={barn} request={request} listView={view}
+        onOpened={view === "unread" ? () => { if (shown.current) load(); } : undefined} /> : <Card><p>Select a conversation to read its messages.</p></Card>}
     </div>}
   </div>;
 }
@@ -95,16 +122,19 @@ async function contextualDrafts(root, request) {
 }
 // FF-28-R011: a reader tells the sender they have read the corrected wording. The request names the version on screen, so
 // the server refuses it if a newer correction arrived, and a retry of the same version changes nothing.
-function AcknowledgeCorrection({ message, request, onAcknowledged, onRefused }) {
+const CORRECTION_WORDS = { done: "You acknowledged this version.", prompt: "The sender will see that you acknowledged this version.", action: "Acknowledge this version" };
+// FF-28-R009 PR 2 (COMMS_FEATURES=message_ack_required): the same, for a message the sender asked people to acknowledge.
+const ASKED_WORDS = { done: "You acknowledged this message.", prompt: "The sender asked you to acknowledge this message.", action: "Acknowledge" };
+function AcknowledgeCorrection({ message, request, onAcknowledged, onRefused, acknowledged = message.correction?.acknowledged, version = message.correction?.version, words = CORRECTION_WORDS }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
-  const done = useRef(null), justDone = useRef(false), acknowledgedNow = message.correction.acknowledged === true;
+  const done = useRef(null), justDone = useRef(false), acknowledgedNow = acknowledged === true;
   useEffect(() => { if (acknowledgedNow && justDone.current) done.current?.focus(); }, [acknowledgedNow]);
-  if (acknowledgedNow) return <p ref={done} tabIndex={-1} role="status" className="text-sm mt-3" data-testid={`participant-acknowledged-${message.id}`}>You acknowledged this version.</p>;
+  if (acknowledgedNow) return <p ref={done} tabIndex={-1} role="status" className="text-sm mt-3" data-testid={`participant-acknowledged-${message.id}`}>{words.done}</p>;
   const acknowledge = async () => {
     if (busy) return;
     setBusy(true); setError("");
     try {
-      await api.post(`/messages/${encodeURIComponent(message.id)}/read`, { expected_version: message.correction.version }, request);
+      await api.post(`/messages/${encodeURIComponent(message.id)}/read`, { expected_version: version }, request);
       justDone.current = true;
       onAcknowledged(message.id);
     } catch (e) {
@@ -119,8 +149,8 @@ function AcknowledgeCorrection({ message, request, onAcknowledged, onRefused }) 
     }
   };
   return <div className="mt-3" data-testid={`participant-acknowledge-${message.id}`}>
-    <p className="text-sm">The sender will see that you acknowledged this version.</p>
-    <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={acknowledge}>{busy ? "Saving" : "Acknowledge this version"}</button>
+    <p className="text-sm">{words.prompt}</p>
+    <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={acknowledge}>{busy ? "Saving" : words.action}</button>
     {error && <p role="alert" className="text-sm mt-2">{error}</p>}
   </div>;
 }
@@ -163,7 +193,60 @@ function DiscardStuckReply({ copies, onScreen, saved, request, onDiscarded, onRe
     </>}
   </div>;
 }
-function Conversation({ root, barn, request }) {
+// FF-28-R001 Unread: opened from Unread (`listView`), it goes back to Unread, and `onOpened` reads Unread again once an open
+// is recorded.
+// FF-28-R008 (COMMS_FEATURES=contact_blocks): block the author of a message you received, from the thread. Offered only
+// when the thread says so (capabilities.block: the switch is on and this is an adult's account). The server decides who
+// can be blocked (POST /contact-blocks), and its words say why not.
+const BLOCK_FAILED = "This person couldn't be blocked. Try again.";
+const BLOCK_UNCONFIRMED = "We couldn't confirm that change. Check your blocked list before trying again.";
+const blockWords = e => {
+  const status = e?.response?.status, detail = e?.response?.data?.detail;
+  if (detail && typeof detail === "object" && typeof detail.message === "string") return detail.message;
+  if (status === 404 && (!detail || detail === "Not Found")) return "Blocking isn't available here.";
+  return typeof detail === "string" ? detail : BLOCK_FAILED;
+};
+function BlockAuthor({ message, root, request, onBlocked, onUnconfirmed }) {
+  const name = message.author.name;
+  const [asking, setAsking] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const sending = useRef(false), opener = useRef(null), question = useRef(null);
+  useEffect(() => { if (asking) question.current?.focus(); }, [asking]);
+  if (message.author.blocked === true) return <p className="text-sm mt-3">{`You've blocked ${name}.`} <Link to={BLOCKED_PEOPLE_PATH} className="underline">See who you've blocked</Link></p>;
+  const region = `block-${message.id}`;
+  const cancel = () => { setAsking(false); setError(""); opener.current?.focus(); };
+  const send = async () => {
+    if (sending.current) return;
+    sending.current = true; setBusy(true); setError("");
+    try {
+      await api.post("/contact-blocks", { conversation_id: root, message_id: message.id }, request);
+      onBlocked(name);   // the thread is read again, and says so
+    } catch (e) {
+      // Not confirmed (503), no answer at all, or a server failure: the block may have been made, so the thread is
+      // read again to show which (CodeRabbit on #2075). A refusal (4xx) changed nothing and says why.
+      const status = e?.response?.status;
+      if (!status || status >= 500) onUnconfirmed(status === 503 ? blockWords(e) : BLOCK_UNCONFIRMED);
+      else setError(blockWords(e));
+    } finally {
+      sending.current = false; setBusy(false);
+    }
+  };
+  return <div className="mt-3">
+    <button ref={opener} type="button" className="btn-secondary min-h-11 text-sm" aria-expanded={asking} aria-controls={region}
+      onClick={() => { setError(""); setAsking(true); }}>{`Block ${name}`}</button>
+    {asking && <div id={region} className="mt-3 rounded-lg border p-3">
+      <p ref={question} tabIndex={-1} className="text-sm">{`Block ${name}? ${BLOCK_EXPLAINED}`}</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" className="btn-primary min-h-11" aria-disabled={busy || undefined} onClick={send}>{busy ? "Blocking…" : `Yes, block ${name}`}</button>
+        <button type="button" className="btn-secondary min-h-11" onClick={cancel}>Cancel</button>
+      </div>
+    </div>}
+    {error && <p role="alert" className="text-sm mt-2">{error}</p>}
+  </div>;
+}
+
+function Conversation({ root, barn, request, listView, onOpened }) {
+  const opened = useRef(onOpened);   // the latest, without making the read below depend on it
+  opened.current = onOpened;
   const [view, setView] = useState({ phase: "loading", data: null, error: "" });
   const [reviewed, setReviewed] = useState([]);
   // Every read clears `reviewed`. This remembers what was reviewed on this page, so a read can't undo it.
@@ -171,8 +254,10 @@ function Conversation({ root, barn, request }) {
   const markReviewed = useCallback(identity => { reviewedHere.current.add(identity); setReviewed(old => old.includes(identity) ? old : [...old, identity]); }, []);
   const [drafts, setDrafts] = useState([]), [draftError, setDraftError] = useState(""), [binding, setBinding] = useState(null), [epoch, setEpoch] = useState(0);
   const [ackNotice, setAckNotice] = useState("");
+  // FF-28-R008: what a block from this thread did, kept across the read it causes, which then focuses it.
+  const [blockNotice, setBlockNotice] = useState(null), keepBlockNotice = useRef(false), focusBlockNotice = useRef(false), blockNoticeRef = useRef(null);
   const [stuck, setStuck] = useState([]), [wordsInBox, setWordsInBox] = useState(false);
-  const requestEpoch = useRef(0), heading = useRef(null), keepAckNotice = useRef(false);
+  const requestEpoch = useRef(0), heading = useRef(null), keepAckNotice = useRef(false), openedHere = useRef(new Set());
   const load = useCallback(async () => {
     const generation = ++requestEpoch.current;
     setReviewed([]);
@@ -190,14 +275,33 @@ function Conversation({ root, barn, request }) {
       // A refusal's reason stays for the read it caused, and no longer.
       if (!keepAckNotice.current) setAckNotice("");
       keepAckNotice.current = false;
+      if (!keepBlockNotice.current) setBlockNotice(null);
+      keepBlockNotice.current = false;
       setStuck(stuckCopies); setDrafts(retained); setDraftError(held ? "A retained reply needs current access or source review. It remains private and has not been moved or deleted. A new reply is held." : recoveryUnavailable ? "Saved replies could not be checked. You can read this conversation, but a new reply is held until private recovery is available." : ""); setView({ phase: "loaded", data: dto, error: "" });
       setBinding(old => old || (!recoveryUnavailable && retained.length === 1 ? retained[0] : !held && !recoveryUnavailable && !retained.length && dto.capabilities.reply ? {
         subject_id: root, record_id: dto.messages[dto.messages.length - 1].id, source_version: dto.context_version,
       } : null));
+      // FF-28-R009 PR 1 (dormant): once shown, the reader's first open of each message they didn't send and haven't
+      // opened in this wording (`opened`), once per page. A refusal (4xx) isn't tried again on this page; an open that
+      // failed otherwise is, on the next read. It never acknowledges, and nothing on screen waits for it.
+      const posts = [];
+      if (dto.capabilities.record_open === true) for (const m of dto.messages) {
+        const wording = m.correction?.version || 1, key = `${m.id}:${wording}`;
+        if (m.author.is_self || m.opened === true || openedHere.current.has(key)) continue;
+        let path;
+        try { path = `/messages/${encodeURIComponent(m.id)}/opened`; } catch { continue; }   // an id that can't be sent
+        openedHere.current.add(key);
+        posts.push(api.post(path, { expected_version: wording }, request).then(() => true, e => {
+          const status = e?.response?.status; if (!(status >= 400 && status < 500)) openedHere.current.delete(key); return false;
+        }));
+      }
+      // FF-28-R001 Unread: once this conversation's opens are recorded, Unread is read again, once (lib/messageViews afterOpens).
+      if (posts.length && opened.current) afterOpens(posts, () => opened.current?.());
     } catch (e) {
       if (generation !== requestEpoch.current) return;
       if ([403, 404].includes(e?.response?.status)) { sealRecovery(); setBinding(null); }
       keepAckNotice.current = false;
+      // What a block did stays until a read shows it: Retry brings it, with focus (CodeRabbit on #2075).
       setView({ phase: "error", data: null, error: inboxError(e) });
     }
   }, [root, request, barn]);
@@ -209,11 +313,20 @@ function Conversation({ root, barn, request }) {
     return () => { requestEpoch.current += 1; window.removeEventListener(SESSION_INVALIDATED_EVENT, invalidate);window.removeEventListener("focus", resume);document.removeEventListener("visibilitychange", resume); };
   }, [load]);
   useEffect(() => { if (view.phase === "loaded") heading.current?.focus(); }, [view.phase]);
+  // After the read a block caused, however quickly it answered (a read can land without the page ever showing it
+  // loading), focus moves to what the block did. Declared after the heading's, so it is the one that holds.
+  useEffect(() => {
+    if (view.phase === "loaded" && focusBlockNotice.current) { focusBlockNotice.current = false; blockNoticeRef.current?.focus(); }
+  }, [view]);
   const completed = () => { setBinding(null); setEpoch(n => n + 1); load(); };
   // Shown in place: a full read would move focus and briefly take a reply in progress off the screen.
-  const acknowledged = id => { setAckNotice(""); setView(old => old.data ? { ...old, data: { ...old.data, messages: old.data.messages.map(m => m.id === id ? { ...m, correction: { ...m.correction, acknowledged: true } } : m) } } : old); };
+  // A corrected message keeps its acknowledgment on the correction; one the sender asked about (FF-28-R009 PR 2), on its own.
+  const acknowledged = id => { setAckNotice(""); setView(old => old.data ? { ...old, data: { ...old.data, messages: old.data.messages.map(m => m.id !== id ? m
+    : m.correction ? { ...m, correction: { ...m.correction, acknowledged: true } }
+    : m.acknowledgment ? { ...m, acknowledgment: { ...m.acknowledgment, acknowledged: true } } : m) } } : old); };
   const discarded = () => { setBinding(null); setEpoch(n => n + 1); load(); };
   const acknowledgmentRefused = text => { keepAckNotice.current = true; setAckNotice(text); load(); };
+  const blockSaid = (words, ok) => { keepBlockNotice.current = true; focusBlockNotice.current = true; setBlockNotice({ words, ok }); load(); };
   const current = view.phase === "loaded", dto = view.data;
   const mayDiscard = stuck.length > 0 && dto?.capabilities.reply === true;
   // The conversation changed under an empty reply box. Nothing is kept by staying on the old version, so it moves on.
@@ -221,18 +334,23 @@ function Conversation({ root, barn, request }) {
   const rebind = useCallback(() => setBinding({ subject_id: root, record_id: latestMessage, source_version: latestVersion }), [root, latestMessage, latestVersion]);
   const allCompletedReviewed = drafts.length > 0 && drafts.every(row => row.completed_reply === true && reviewed.includes(savedIdentity(row)));
   return <Card className="min-w-0" data-testid="participant-conversation">
-    <Link to="/messaging" className="inline-flex min-h-11 items-center underline">Back to Messages</Link>
+    <Link to={listView === "unread" ? "/messaging/unread" : "/messaging"} className="inline-flex min-h-11 items-center underline">
+      {listView === "unread" ? "Back to unread messages" : "Back to Messages"}</Link>
     {view.phase === "loading" && <p role="status">Checking current conversation…</p>}
     {view.phase === "error" && <><p role="alert">{view.error}</p><button className="btn-secondary min-h-11" onClick={load}>Retry conversation</button></>}
     {current && <>
       <h2 ref={heading} tabIndex={-1} className="font-display text-2xl">{dto.messages[0].subject || "Conversation"}</h2>
       <p className="text-sm mt-2">{dto.context.label} · {dto.participants.map(p => p.is_self ? "You" : p.name).join(", ")}</p>
+      {dto.capabilities.record_open === true && <p className="text-sm mt-2" data-testid="participant-opens-note">{OPENS_NOTE}</p>}
       {ackNotice && <p role="status" className="text-sm mt-3">{ackNotice}</p>}
+      {blockNotice && <p ref={blockNoticeRef} tabIndex={-1} role={blockNotice.ok ? "status" : "alert"} className="text-sm mt-3">{blockNotice.words}{" "}<Link to={BLOCKED_PEOPLE_PATH} className="underline">See who you've blocked</Link></p>}
       <ol className="space-y-4 my-5">{dto.messages.map(m => <li key={m.id} className="border rounded-lg p-4 break-words">
-        <div className="font-semibold">{m.author.is_self ? "You" : m.author.name}</div><div className="text-xs">{messageTime(m.created_at)} · Saved in this conversation</div>
+        <div className="font-semibold">{m.author.is_self ? "You" : m.author.name}</div><div className="text-sm">{messageTime(m.created_at)} · Saved in this conversation</div>
         <p className="whitespace-pre-wrap mt-3 text-[color:var(--es-text)]">{m.body}</p>
         {m.correction && <CorrectionLineage versions={m.correction.versions} correctedAt={m.correction.corrected_at} formatTime={messageTime} testId={`participant-lineage-${m.id}`} />}
         {m.correction && !m.author.is_self && (dto.capabilities.acknowledge === true || m.correction.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} />}
+        {!m.correction && m.acknowledgment?.requested === true && !m.author.is_self && (dto.capabilities.acknowledge === true || m.acknowledgment.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} acknowledged={m.acknowledgment.acknowledged} version={1} words={ASKED_WORDS} />}
+        {dto.capabilities.block === true && !m.author.is_self && <BlockAuthor message={m} root={root} request={request} onBlocked={who => blockSaid(`You blocked ${who}.`, true)} onUnconfirmed={words => blockSaid(words, false)} />}
         {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.filename).join(", ")}. Downloads are not available in this view.</div>}
       </li>)}</ol>
       {draftError && <><p role="alert">{draftError}</p><button className="btn-secondary min-h-11" onClick={load}>Retry saved reply check</button>{mayDiscard && <DiscardStuckReply key={stuck.map(copy => `${copy.draft_id}:${copy.revision}`).join()} copies={stuck} onScreen={wordsInBox} saved={drafts.length > 0} request={request} onDiscarded={discarded} onRefused={acknowledgmentRefused} />}</>}

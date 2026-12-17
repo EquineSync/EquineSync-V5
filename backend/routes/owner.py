@@ -71,6 +71,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "scheduled_at": {"$gte": _iso(now), "$lte": _iso(until)},
         })
         tasks = await db.tasks.find(query, {"_id": 0}).sort("scheduled_at", 1).to_list(100)
+        # A task's own title only for a reader of every horse on it (core/task_event_scope); otherwise the category's
+        # label stands in (_friendly_title of no title).
+        from core import task_event_scope
+        tasks = await task_event_scope.strip_unreadable(db, user["id"], user.get("barn_id"), tasks,
+                                                        horse_field="linked_horse_ids", own=list(name_by_id))
 
         # Owner-safe whitelist — never echo internal task fields.
         out = []

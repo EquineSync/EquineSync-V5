@@ -20,6 +20,14 @@ Secrets never enter the repository or this document. The vault policy (FD-OPS-03
 
 Vault entries the later steps read: the App Store Connect API key (key id, issuer id, and the `.p8` file), the Android upload keystore and its passwords, the Google Play service-account JSON, and, once FD-2026-09-11-02 is recorded, the Firebase `google-services.json` and `GoogleService-Info.plist`.
 
+### Google account sign-in
+
+The iPhone app uses the iOS OAuth client registered to `com.equinesync.app`. Its public client ID is in the App target’s `Info.plist`. The Google account callback and the Gmail import callback use the same registered URL scheme and different paths. Keep the separate Firebase messaging plist in place when building the app.
+
+Configure `GOOGLE_SIGN_IN_WEB_CLIENT_ID` on the EquineSync API with a **Web application** client ID from the same Google Cloud project as the iOS client. The browser and iPhone request identity proofs for that server audience. In Google Auth Platform, register the exact HTTPS origin of the website that will show the button, including its port if applicable. The web button uses the JavaScript callback. This flow needs only the public client ID. With the API setting absent, password sign-in remains available. [Google web setup](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid) · [Google iOS backend authentication](https://developers.google.com/identity/sign-in/ios/backend-auth)
+
+To verify a deployment, use an existing synthetic account. Sign in normally, open Account, and link Google using the account password. Sign out, choose Google, complete EquineSync MFA if enrolled, and confirm the expected account and barn. Check cancellation, then unlink from Account and verify that Google can no longer open that account. Verify the browser and a signed iPhone build separately and record the revisions and outcomes. Keep account passwords, Google tokens, and challenge responses out of the evidence.
+
 ## 1. Web build
 
 The shell wraps `frontend/build`. Build it against the API the pilot uses.
@@ -158,9 +166,11 @@ ls app/build/outputs/bundle/release/app-release.aab
 
 3. Upload the AAB to the internal testing track in the Play Console (or with `fastlane supply` using the service-account JSON from the vault) and add the pilot testers' Google accounts.
 
-## 9. Push notifications and crash monitoring (FD-2026-09-11-02)
+## 9. Push notifications and error reports (FD-2026-09-11-02)
 
-The shell delivers push through **Firebase Cloud Messaging on both platforms** (`@capacitor-firebase/messaging`, which returns an FCM token on iOS and Android) and reports native crashes through the **Sentry Capacitor SDK**. Both packages are in `frontend/package.json`; `npm ci --legacy-peer-deps` installs them and `npx cap sync` adds the native code.
+The shell delivers push through **Firebase Cloud Messaging on both platforms** (`@capacitor-firebase/messaging`, which returns an FCM token on iOS and Android) and reports errors in the web app it carries through the **Sentry Capacitor SDK**. Both packages are in `frontend/package.json`; `npm ci --legacy-peer-deps` installs them and `npx cap sync` adds the native code.
+
+What a report may contain is set in `frontend/src/lib/monitoringContent.js`, for the website and the shell alike: the error's type, its stack, the route, the kind and time of each step before it, and the browser's user agent, which names the system. Error text, element labels, query strings and other typed words are dropped. Screen recordings are off for sessions and for errors (`REACT_APP_SENTRY_REPLAY_SESSION_SAMPLE_RATE` and `REACT_APP_SENTRY_REPLAY_ON_ERROR_SAMPLE_RATE`, both 0 when unset); those rules do not reach inside a recording, so leave both unset unless a privacy review approves one. Native crash reports are off: `frontend/src/monitoring.js` passes `enableNative: false`, because the native SDK would send its own reports (crash text, native button and screen titles, native requests) without passing that file. So a crash, a hang or a forced stop in native code does not reach Sentry; look for it in App Store Connect and the Play Console. Set `REACT_APP_SENTRY_RELEASE` for a shell build, or its reports carry no version: nothing fills it from the native app any more. Turning native reports on needs rules written in the iOS and Android projects first.
 
 Firebase files, from the vault, never committed (both paths are ignored by git):
 
@@ -219,7 +229,7 @@ Subscriptions are sold inside the shell through Apple In-App Purchase and Google
 The backend receives RevenueCat events at `POST /api/webhook/store-subscriptions` (`backend/routes/store_subscriptions_webhook.py`). Configure it once in the RevenueCat dashboard, Integrations › Webhooks:
 
 - URL: `https://<api host>/api/webhook/store-subscriptions`.
-- Authorization header value: the vault entry `REVENUECAT_WEBHOOK_SECRET`, set on the same service as an environment variable. Production refuses the webhook without it; a wrong header answers 401.
+- Authorization header value: the vault entry `REVENUECAT_WEBHOOK_SECRET`, set on the same service as an environment variable. Set `REVENUECAT_WEBHOOK_ENABLED=true` for an enabled receiver. An enabled receiver requires a usable secret at startup in every environment. A wrong header returns 401. An explicit `false` disables deliveries (503). Existing installations with only the secret set remain enabled.
 - Send all event types; the receiver acknowledges and ignores the ones it does not act on.
 
 The app user id RevenueCat carries must be the EquineSync user id: the shell calls `Purchases.logIn(user.id)` after sign-in and before any purchase (slice 4). A purchase that started anonymously resolves through RevenueCat's aliases. An event for a user the backend does not know answers 503 and RevenueCat retries.

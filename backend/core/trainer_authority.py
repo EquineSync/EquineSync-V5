@@ -59,7 +59,7 @@ KINDS = {
 ADJUST, RECOMMENDING = "adjust", "recommend"
 ACCOUNT_ENDED, REVIEW_LAPSED = "account_ended", "review_no_longer_stands"
 TRAINER_LEFT = "trainer_left_barn"
-# C72 Q2 (founder, open): the barn's plain trainer assignment on the horse record does not count yet.
+# C72 Q2 (founder, 3 Nov 2026, "defaults okay"): the barn's plain trainer assignment on the horse record does not count.
 ASSIGNMENT_COUNTS = False
 
 
@@ -88,6 +88,12 @@ async def _current_here(db, barn_id: str, trainer_id: str) -> bool:
     from core import training_programs as tp
     from core.barn_members import members  # call time: harnesses stub core modules
     return trainer_id in await members(db, barn_id, tp.TRAINER_ROLES, only=[trainer_id])
+
+
+async def current_here(db, barn_id: str, trainer_id: str) -> bool:
+    """``_current_here`` by a public name: the check ``roster`` makes before any ground counts (FF-30-R006 F1c makes
+    it before a client link tells a rider's own trainer)."""
+    return await _current_here(db, barn_id, trainer_id)
 
 
 async def is_enrolled(db, barn_id: str, trainer_id: str, horse_id: str) -> bool:
@@ -247,6 +253,12 @@ async def _current_trainer(db, barn_id: str, trainer_id: Any) -> Dict[str, Any]:
 async def _active_link(db, **match) -> Dict[str, Any] | None:
     from core import trainer_clients
     return await db[trainer_clients.LINKS].find_one({**match, "live": True, "state": trainer_clients.ACTIVE}, {"_id": 0})
+
+
+async def active_link(db, **match) -> Dict[str, Any] | None:
+    """``_active_link`` by a public name: the live, active client link matching these fields, or None (FF-30-R006
+    F1c reads it to tell a rider's own trainer)."""
+    return await _active_link(db, **match)
 
 
 async def _review_link(db, barn_id: str, user: Dict[str, Any], horse: Dict[str, Any], trainer_id: str) -> Dict[str, Any]:

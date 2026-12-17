@@ -74,10 +74,23 @@ export function urgentHeldHorses(task, byHorse) {
 }
 
 const NONE = { available: false, items: [], byHorse: {} };
+// A failed check says nothing new about the worker's existing holds.
+const keepUnchecked = (previous) => ({ ...previous, unchecked: true, retrying: false });
+const hasId = (value) => typeof value === "string" && value.trim().length > 0;
 
-// A fresh read of the worker's reviews to do, for pages that act on them (Today). Read again when the window regains
+function canReadHold(row) {
+  if (!hasId(row?.horse_id) || typeof row.urgent !== "boolean") return false;
+  // Ordinary rows can omit task_ids. A merged profile includes them even when the destination is withheld.
+  if ("merged_into" in row || "task_ids" in row) {
+    return Array.isArray(row.task_ids) && row.task_ids.every(hasId);
+  }
+  return true;
+}
+
+// A fresh read of the worker's reviews to do, for Today and the four engine task pages. Read again when the window regains
 // focus or the page asks (after a sync failure), so a change recorded or reviewed elsewhere shows here. Only the
-// newest read is applied; a "not here" (404) clears it, any other failure keeps what was last read.
+// newest read is applied; a "not here" (404) clears it, any other failure keeps what was last read (before any answer,
+// the check has not run: `unchecked`).
 export function useMyInstructionReviews(enabled = true) {
   const [state, setState] = useState(NONE);
   const seq = useRef(0);
@@ -87,13 +100,24 @@ export function useMyInstructionReviews(enabled = true) {
     if (!force && inFlight.current) return;
     inFlight.current = true;
     const mine = ++seq.current;
+    // FF-01-R006 (R006-1b), the lead (23 Nov 2026): until a read answers, the check has not run (`unchecked`), which
+    // Today says, with Try again (`retrying` while one is on its way). It never reads as "nothing to review".
+    setState((previous) => (previous.unchecked ? { ...previous, retrying: true } : previous));
     api.get(MINE)
       .then((r) => {
         if (mine !== seq.current) return;
-        const items = Array.isArray(r?.data?.items) ? r.data.items : null;
-        setState(items ? { available: true, items, byHorse: reviewsByHorse(items) } : NONE);
+        const items = r?.data?.items;
+        if (Array.isArray(items) && items.every(canReadHold)) {
+          setState({ available: true, items, byHorse: reviewsByHorse(items), answered: true });
+        } else {
+          setState(keepUnchecked);
+        }
       })
-      .catch((e) => { if (mine === seq.current && e?.response?.status === 404) setState(NONE); })
+      .catch((e) => {
+        if (mine !== seq.current) return;
+        if (e?.response?.status === 404) setState(NONE);
+        else setState(keepUnchecked);
+      })
       .finally(() => { if (mine === seq.current) inFlight.current = false; });
   }, []);
   useEffect(() => {

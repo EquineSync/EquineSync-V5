@@ -263,7 +263,8 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
     # request ids live in ``correction_requests``, which no response carries.
     replay = _replay(row, payload["request_id"], payload["body"], reason)
     if replay is not None:
-        return replay
+        from core import attachment_scan
+        return await attachment_scan.clean_attachments_of(db, replay)   # FF-31-R002 PR B
     if not correctable(user, row):
         raise HTTPException(409, "This message cannot be corrected.")
     version = current_version(row)
@@ -277,8 +278,17 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
     candidate = {**row, "body": body}
     actor = {**user, "barn_id": barn_id}
     await _recheck_recipients(db, user, actor, row, candidate, request)
+    # FF-28-R008 (dormant, COMMS_FEATURES=contact_blocks): new wording is new contact, so a correction that would reach
+    # someone who has blocked its author gets the neutral refusal. A correction made before the block replays above.
+    from core import contact_blocks
+    from core.message_notices import addressees
+    await contact_blocks.refuse_if_blocked(db, barn_id=barn_id, sender_id=user.get("id"), recipient_ids=addressees(row))
 
     now = _now_iso()
+    # FF-28-R001 Unread (the lead, #1978 comment 7689191370): the new wording is stamped before it is written, so no mark
+    # covers it until it is marked visible after the update (core/message_unread.mark_visible).
+    from core import message_unread
+    visibility = message_unread.pending_visibility(row)
     if not versions:
         versions.append({"version": 1, "body": row["body"], "at": row.get("created_at"), "reason": None})
     entry = {"version": version + 1, "body": body, "at": now, "reason": reason}
@@ -289,7 +299,7 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
         {"id": message_id, "barn_id": barn_id, "from_user_id": user["id"], "body": row["body"], **version_clause},
         # The new wording is unread: an earlier acknowledgment does not count for it.
         {"$set": {"body": body, "correction_version": version + 1, "corrected_at": now, "read": False,
-                  "correction_versions": versions + [entry]},
+                  "correction_versions": versions + [entry], **visibility},
          "$push": {"correction_requests": {"request_id": payload["request_id"], "version": version + 1}}},
     )
     if result.matched_count != 1:
@@ -297,13 +307,17 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
         again = await db.messages.find_one({"id": message_id, "barn_id": barn_id, "from_user_id": user["id"]}, {"_id": 0})
         replay = _replay(again or {}, payload["request_id"], body, reason)
         if replay is not None:
-            return replay
+            from core import attachment_scan
+            return await attachment_scan.clean_attachments_of(db, replay)   # FF-31-R002 PR B
         raise HTTPException(409, "This message changed since you opened it. Reload and try again.")
+    await message_unread.mark_visible(db, {"id": message_id, "barn_id": barn_id}, visibility)
     await audit.record(
         action="message.corrected", user=user, request=request, resource_type="message", resource_id=message_id,
         metadata={"version": version + 1, "reason_given": bool(reason)}, _db=db,
     )
-    return message_response_projection(await db.messages.find_one({"id": message_id}, {"_id": 0}), viewer_id=user.get('id'))
+    from core import attachment_scan
+    return message_response_projection(await attachment_scan.clean_attachments_of(
+        db, await db.messages.find_one({"id": message_id}, {"_id": 0})), viewer_id=user.get('id'))
 
 
 def register_routes(router, db, get_current_user) -> None:

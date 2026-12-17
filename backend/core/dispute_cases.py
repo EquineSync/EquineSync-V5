@@ -147,6 +147,7 @@ OWN_SOURCES = ("provider_invoice", "provider_visit")   # the rows these routes r
 ROUTES_ACT_ONLY_ON_PROVIDER_ROWS = True
 OWED = ("accepted", "awaiting_confirmation")   # remedy states still owed to the client
 LIVE = ("offered",) + OWED                     # remedy states a withdrawal ends
+UNNAMED: Any = object()                        # a release that does not say which record it read (None: it read none)
 
 
 def enabled(env=None) -> bool:
@@ -352,7 +353,8 @@ async def _replay_if_party(db, user, earlier: Dict[str, Any], body: Dict[str, An
     """A retry returns the earlier case only to someone who is still a party to it (a lapsed
     designee replaying their own request reads nothing)."""
     if not is_own_row(earlier) or not await _party_now(db, earlier, user):
-        # The same 404 a fresh create gives this person, so a replay never tells them a case exists; another
+        # A 404, the answer a fresh create gives someone with no access to the invoice (an owner whose invoice
+        # another adult now pays gets 403 there), so a replay never shows them the case as it stands now; another
         # writer's row under the same operation id is never returned here.
         raise HTTPException(404, "Invoice not found")
     return _replay(earlier, body)
@@ -407,6 +409,19 @@ async def _visit_subject(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
             "_links": [{"type": "provider_visit", "id": visit["id"], "verified": True, "asserted_by": None}]}
 
 
+async def offer_visit_complaints(db, user, horse: Dict[str, Any], items: List[Dict[str, Any]]) -> None:
+    """On the owner side's read of a horse's visits (core/provider_visits.for_horse): ``can_complain``, whether this
+    person can raise a service complaint about each one, by the rules the intake applies (open_case, _visit_subject),
+    so the page never offers one it refuses. A minor, a guardian and an owner named only through an owner record
+    cannot yet. Nothing is added while disputes are off."""
+    if not items or not enabled():
+        return
+    uid = user.get("id")
+    may = _owns(user, horse) and not await resolve_minor_recipients(db, barn_id=user.get("barn_id"), user_ids=[uid])
+    for item in items:
+        item["can_complain"] = bool(may and item.get("provider_user_id") not in (None, uid))
+
+
 def _owns(user, horse: Dict[str, Any]) -> bool:
     try:
         return is_owner_of(user, horse)
@@ -446,16 +461,24 @@ def _submitted(row: Dict[str, Any], uid: Optional[str]) -> Dict[str, Any]:
     return out
 
 
+def _unsent(row: Dict[str, Any]) -> bool:
+    """Never submitted: a draft, or one its author withdrew. Submitting a case records a ``classify`` event
+    (_submitted), so a withdrawn case without one was only ever a draft."""
+    return row.get("status") == "draft" or (row.get("status") == "withdrawn" and not any(
+        isinstance(event, dict) and event.get("step") == "classify" for event in _list(row, "events")))
+
+
 def _party(row: Dict[str, Any], uid: Optional[str]) -> Optional[str]:
-    """A draft is the payer's own until submitted; the provider does not see it. The horse
-    owner of an invoice a designated payer disputes reads it ("owner") and acts on nothing."""
+    """A draft is the payer's own until submitted, and stays theirs if it is withdrawn unsent (_unsent); the
+    provider does not see it. The horse owner of an invoice a designated payer disputes reads it ("owner") and
+    acts on nothing."""
     if not uid:
         return None
     if uid == row.get("opened_by"):
         return "opener"
-    if uid == row.get("respondent_user_id") and row.get("status") != "draft":
+    if uid == row.get("respondent_user_id") and not _unsent(row):
         return "respondent"
-    if uid == row.get("invoice_owner_id") and row.get("status") != "draft":
+    if uid == row.get("invoice_owner_id") and not _unsent(row):
         return "owner"
     return None
 
@@ -490,10 +513,10 @@ def _party_given(row: Dict[str, Any], uid: Optional[str], access: Optional[str],
         owner = row.get("invoice_owner_id")
         if not owner:      # the owner opened it: today's rule
             return base
-        if row.get("status") == "draft":
+        if _unsent(row):
             return None
         return "opener" if uid == owner else None
-    if row.get("status") == "draft":
+    if _unsent(row):
         return "opener" if base == "opener" and access == "payer" else None
     return {"payer": "opener", "owner_view": "owner"}.get(access)
 
@@ -588,9 +611,14 @@ async def mine(db, user, *, limit: int = 100, before: Optional[str] = None) -> L
     return visible[:size]
 
 
-async def _act(db, user, case_id: str, *, who: str, statuses: tuple, change) -> Dict[str, Any]:
+async def _act(db, user, case_id: str, *, who: str, statuses: tuple, change, replay=None) -> Dict[str, Any]:
     """Load, check the actor and the status, apply ``change(row)`` -> ($set, event
-    or [events]), and write it only if nobody else moved the case first."""
+    or [events]), and write it only if nobody else moved the case first.
+
+    ``replay(row)`` says whether this request already landed (a repeat of the same request id): checked once the
+    actor is known to be a party now and before the status, so a repeat answers the case even after it moved on and
+    writes nothing; and again when the write loses the version race, in case what moved the case was the request's
+    own first copy. A replayed answer carries ``_replayed`` so the route writes no second audit row."""
     row = await get(db, user, case_id)
     if who not in ("opener", "respondent"):   # the horse owner of a payer's case reads it and acts on nothing
         raise HTTPException(403, "Only the payer or the invoice's provider can do that.")
@@ -599,6 +627,8 @@ async def _act(db, user, case_id: str, *, who: str, statuses: tuple, change) -> 
                             "Only the invoice's provider can do that.")
     if who == "respondent" and not is_provider_user(user):
         raise HTTPException(403, "Service provider account required")
+    if replay is not None and replay(row):
+        return {**for_reader(row, who, user.get("id")), "_replayed": True}
     status = row.get("status")
     if status not in statuses:
         raise HTTPException(409, f"The case is {str(status).replace('_', ' ')}; that step does not apply now.")
@@ -610,13 +640,33 @@ async def _act(db, user, case_id: str, *, who: str, statuses: tuple, change) -> 
         {"$set": {**updates, "version": (version if isinstance(version, int) else 0) + 1},
          "$push": {"events": {"$each": events}}})
     if result.matched_count != 1:
+        fresh = await db[COLLECTION].find_one({"id": case_id}, {"_id": 0}) if replay is not None else None
+        if fresh and replay(fresh):
+            return {**for_reader(fresh, who, user.get("id")), "_replayed": True}
         raise HTTPException(409, "The case changed. Reload it and try again.")
-    return await db[COLLECTION].find_one({"id": case_id}, {"_id": 0})
+    # Answered as the reads answer (get, mine): the case as this reader may see it. Only the payer or the invoice's
+    # provider gets this far and each reads the whole case, so the answer is the stored row today; a rule added to
+    # for_reader then covers what a step returns as well.
+    return for_reader(await db[COLLECTION].find_one({"id": case_id}, {"_id": 0}), who, user.get("id"))
 
 
 def _cap(items: List[Any], limit: int, what: str) -> None:
     if len(items) >= limit:
         raise HTTPException(409, f"A case holds at most {limit} {what}.")
+
+
+def _sent_before(items: List[Any], request_id: Optional[str], uid: Optional[str], sender: str = "by") -> bool:
+    """Whether this person's request with this id already added one of these items (a request id repeats only its own
+    sender's request). ``sender`` is the field an item keeps its sender in."""
+    return bool(request_id) and any(isinstance(item, dict) and item.get("request_id") == request_id
+                                    and item.get(sender) == uid for item in items)
+
+
+def _named(pending_at: Any, named: Optional[str], what: str, undone: str) -> None:
+    """A step that names what it confirms (the ``at`` it read) is refused when what is pending now is another one,
+    before anything is written. A step that names nothing confirms whatever is pending, as before."""
+    if named is not None and pending_at != named:
+        raise HTTPException(409, f"A newer {what} replaced the one you read; nothing was {undone}.")
 
 
 def _pending(row: Dict[str, Any]) -> Optional[str]:
@@ -686,26 +736,34 @@ async def provide_information(db, user, case_id: str, answer: Any) -> Dict[str, 
     return await _act(db, user, case_id, who="opener", statuses=("awaiting_information",), change=change)
 
 
-async def add_evidence(db, user, case_id: str, note: Any, links: Any) -> Dict[str, Any]:
+async def add_evidence(db, user, case_id: str, note: Any, links: Any,
+                       request_id: Optional[str] = None) -> Dict[str, Any]:
+    """A request id makes a repeat of the same send add nothing (``_act``'s replay): a send whose answer was lost and
+    which is sent again adds one item. Without one, every send adds an item, as before."""
     text, extra = _text(note, 2000), _links(links, user.get("id"))
     if not text and not extra:
         raise HTTPException(422, "Add a note or a link.")
+    rid = _text(request_id, 120)
     row = await get(db, user, case_id)
     who = await _party_now(db, row, user)
 
     def change(r):
         evidence = _list(r, "evidence")
         _cap(evidence, MAX_EVIDENCE, "evidence items")
-        item = {"by": user["id"], "party": who, "note": text, "links": extra, "at": _now()}
+        item = {"by": user["id"], "party": who, "note": text, "links": extra, "at": _now(),
+                **({"request_id": rid} if rid else {})}
         return ({"evidence": evidence + [item], "links": _merge_links(_list(r, "links"), extra)},
                 _event("evidence", user["id"]))
-    return await _act(db, user, case_id, who=who, statuses=OPEN, change=change)
+    return await _act(db, user, case_id, who=who, statuses=OPEN, change=change,
+                      replay=lambda r: _sent_before(_list(r, "evidence"), rid, user.get("id")))
 
 
-async def respond(db, user, case_id: str, text_in: Any) -> Dict[str, Any]:
+async def respond(db, user, case_id: str, text_in: Any, request_id: Optional[str] = None) -> Dict[str, Any]:
+    """A request id makes a repeat of the same send add nothing, as for evidence."""
     text = _text(text_in, 4000)
     if not text:
         raise HTTPException(422, "Write the response.")
+    rid = _text(request_id, 120)
 
     def change(row):
         responses = _list(row, "responses")
@@ -713,9 +771,10 @@ async def respond(db, user, case_id: str, text_in: Any) -> Dict[str, Any]:
         if _pending(row):
             raise HTTPException(409, "The payer is deciding on a proposal, or a correction is due; "
                                 "the response cannot change now.")
-        entry = {"text": text, "by": user["id"], "at": _now()}
+        entry = {"text": text, "by": user["id"], "at": _now(), **({"request_id": rid} if rid else {})}
         return {"status": "under_review", "responses": responses + [entry]}, _event("response", user["id"])
-    return await _act(db, user, case_id, who="respondent", statuses=("received", "under_review"), change=change)
+    return await _act(db, user, case_id, who="respondent", statuses=("received", "under_review"), change=change,
+                      replay=lambda r: _sent_before(_list(r, "responses"), rid, user.get("id")))
 
 
 async def propose_outcome(db, user, case_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -769,8 +828,11 @@ def _closing(row: Dict[str, Any], uid: Optional[str], ts: str) -> tuple:
                    obligation_treatment=outcome.get("obligation_treatment")))
 
 
-async def accept_outcome(db, user, case_id: str) -> Dict[str, Any]:
+async def accept_outcome(db, user, case_id: str, proposal_at: Optional[str] = None) -> Dict[str, Any]:
+    """``proposal_at`` names the proposal the payer read (its ``at``): a newer one pending is not accepted for it."""
     current = await get(db, user, case_id)
+    if (current.get("outcome") or {}).get("state") == "proposed":
+        _named((current.get("outcome") or {}).get("at"), proposal_at, "proposal", "accepted")
     invoice = await db.provider_invoices.find_one({"id": current.get("invoice_id")}, {"_id": 0, "status": 1}) or {}
     why = _feasible((current.get("outcome") or {}).get("obligation_treatment"), invoice)
     if why:
@@ -780,6 +842,7 @@ async def accept_outcome(db, user, case_id: str) -> Dict[str, Any]:
         outcome = row.get("outcome") or {}
         if outcome.get("state") != "proposed":
             raise HTTPException(409, "There is no proposed outcome to accept.")
+        _named(outcome.get("at"), proposal_at, "proposal", "accepted")
         ts = _now()
         accepted = {**outcome, "state": "accepted", "accepted_at": ts}
         event = _event("outcome_accepted", user["id"], resolution=outcome.get("resolution"))
@@ -909,11 +972,13 @@ async def reject_correction(db, user, case_id: str, reason: Any) -> Dict[str, An
     return await _act(db, user, case_id, who="opener", statuses=("under_review",), change=change)
 
 
-async def confirm_correction(db, user, case_id: str) -> Dict[str, Any]:
+async def confirm_correction(db, user, case_id: str, correction_at: Optional[str] = None) -> Dict[str, Any]:
+    """``correction_at`` names the correction the payer read (its ``recorded_at``): a newer one is not confirmed."""
     def change(row):
         treatment = row.get("treatment") or {}
         if treatment.get("state") != "awaiting_confirmation":
             raise HTTPException(409, "No correction is waiting for your confirmation.")
+        _named(treatment.get("recorded_at"), correction_at, "correction", "confirmed")
         ts = _now()
         updates, close = _closing(row, user["id"], ts)
         return ({**updates, "treatment": {**treatment, "state": "confirmed", "confirmed_at": ts}},
@@ -983,15 +1048,25 @@ def _complaint_only(row: Dict[str, Any]) -> None:
 
 
 async def offer_remedy(db, user, case_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """A request id makes a repeat of the same offer add nothing, as for evidence."""
     kind = body.get("kind")
     if kind not in REMEDY_KINDS:
         raise HTTPException(422, f"kind must be one of: {', '.join(REMEDY_KINDS)}")
     detail = _text(body.get("detail"), 2000)
     if not detail:
         raise HTTPException(422, "Describe the remedy (for an apology, the apology itself).")
+    rid = _text(body.get("request_id"), 120)
+
+    def sent(r):
+        return _sent_before(_list(r, "remedies"), rid, user.get("id"), sender="offered_by")
     current = await get(db, user, case_id)
+    if await _party_now(db, current, user) != "respondent":   # before anything about the invoice is said
+        raise HTTPException(403, "Only the invoice's provider can do that.")
+    if sent(current):   # before the invoice is checked: it may have changed since the first copy landed
+        return await _act(db, user, case_id, who="respondent", statuses=(), change=None, replay=sent)
     remedy: Dict[str, Any] = {"id": f"rmd_{uuid.uuid4().hex[:16]}", "kind": kind, "detail": detail,
-                              "state": "offered", "offered_by": user.get("id"), "offered_at": _now()}
+                              "state": "offered", "offered_by": user.get("id"), "offered_at": _now(),
+                              **({"request_id": rid} if rid else {})}
     if kind == "financial_correction":
         method, amount = body.get("method"), _money(body.get("amount"))
         if method not in FINANCIAL_METHODS:
@@ -1026,12 +1101,17 @@ async def offer_remedy(db, user, case_id: str, body: Dict[str, Any]) -> Dict[str
                 raise HTTPException(422, "Financial remedies together would exceed the invoice total.")
         return ({"status": "under_review", "remedies": remedies + [remedy]},
                 _event("remedy_offered", user["id"], remedy=remedy["id"], kind=kind))
-    return await _act(db, user, case_id, who="respondent", statuses=("received", "under_review"), change=change)
+    return await _act(db, user, case_id, who="respondent", statuses=("received", "under_review"), change=change,
+                      replay=sent)
 
 
-async def decide_remedy(db, user, case_id: str, remedy_id: str, *, decision: str, reason: Any) -> Dict[str, Any]:
+async def decide_remedy(db, user, case_id: str, remedy_id: str, *, decision: str, reason: Any,
+                        fulfilled_at: Any = UNNAMED) -> Dict[str, Any]:
     """The client accepts or declines an offered remedy, or releases an accepted one the
-    provider cannot carry out (the record says so; nothing is judged)."""
+    provider cannot carry out (the record says so; nothing is judged). A release may name the
+    record the client read by its ``fulfilled_at`` (None: there was none): a remedy the provider has recorded as
+    done since is not released for it. Accept and decline need no name: only an offered remedy is decided, and an
+    offer never changes."""
     if decision not in ("accept", "decline", "release"):
         raise HTTPException(422, "decision is accept, decline or release.")
     why = _text(reason, 1000)
@@ -1055,6 +1135,9 @@ async def decide_remedy(db, user, case_id: str, remedy_id: str, *, decision: str
         if decision == "release":
             if found.get("state") not in OWED:
                 raise HTTPException(409, "Only an accepted remedy that is still owed can be released.")
+            if fulfilled_at is not UNNAMED and found.get("fulfilled_at") != fulfilled_at:
+                raise HTTPException(409, "The provider recorded this remedy as done since you read it; "
+                                         "nothing was released.")
             found.update({"state": "released", "released_at": ts, "reason": why})
             return {"remedies": remedies}, _event("remedy_released", user["id"], remedy=remedy_id)
         if found.get("state") != "offered":
@@ -1069,16 +1152,26 @@ async def decide_remedy(db, user, case_id: str, remedy_id: str, *, decision: str
     return await _act(db, user, case_id, who="opener", statuses=("under_review",), change=change)
 
 
-async def fulfil_remedy(db, user, case_id: str, remedy_id: str, *, links: Any, note: Any) -> Dict[str, Any]:
+async def fulfil_remedy(db, user, case_id: str, remedy_id: str, *, links: Any, note: Any,
+                        request_id: Optional[str] = None) -> Dict[str, Any]:
     """The provider records doing what the client accepted. Rework links a visit it planned for
     the complaint's horse after acceptance; a refund links that refund (checked); a credit waits
-    for the client to confirm it."""
+    for the client to confirm it. A request id makes a repeat of the same record add nothing, also after
+    the client said it was not done: the remedy is owed again then, and the repeat is not a new record."""
     extra = _links(links, user.get("id"))
     text = _text(note, 2000)
     row = await get(db, user, case_id)
     if await _party_now(db, row, user) != "respondent":
         raise HTTPException(403, "Only the invoice's provider can do that.")
     _complaint_only(row)
+    rid = _text(request_id, 120)
+
+    def sent(r):   # as the remedy's record now, or as one the client said was not done (kept in its history)
+        mine = _remedy(r, remedy_id)[1]
+        return bool(rid) and any(isinstance(x, dict) and x.get("fulfil_request_id") == rid
+                                 for x in [mine, *(mine.get("history") or [])])
+    if sent(row):
+        return await _act(db, user, case_id, who="respondent", statuses=(), change=None, replay=sent)
     _, found = _remedy(row, remedy_id)
     if found.get("state") != "accepted":
         raise HTTPException(409, "Only an accepted remedy is fulfilled.")
@@ -1132,6 +1225,7 @@ async def fulfil_remedy(db, user, case_id: str, remedy_id: str, *, links: Any, n
         if any(v["id"] in taken for v in verified):
             raise HTTPException(422, "That refund or visit already settles another remedy.")
         current.update({"state": state, "fulfilled_by": user["id"], "fulfilled_at": _now(), "note": text,
+                        "fulfil_request_id": rid,
                         "links": verified + [x for x in extra if (x["type"], x["id"]) not in
                                              {(v["type"], v["id"]) for v in verified}]})
         asserted = [x for x in extra if (x["type"], x["id"]) not in {(v["type"], v["id"]) for v in verified}]
@@ -1148,7 +1242,7 @@ async def fulfil_remedy(db, user, case_id: str, remedy_id: str, *, links: Any, n
                                remedy=remedy_id)
     await ensure_indexes(db)
     try:
-        return await _act(db, user, case_id, who="respondent", statuses=("under_review",), change=change)
+        return await _act(db, user, case_id, who="respondent", statuses=("under_review",), change=change, replay=sent)
     except DuplicateKeyError:
         raise HTTPException(422, "That refund or visit already settled another case.") from None
 
@@ -1159,9 +1253,11 @@ async def _refuse_void_credit(db, row: Dict[str, Any]) -> None:
         raise HTTPException(409, "This invoice was voided; a credit on it cannot be given. Release the remedy.")
 
 
-async def confirm_remedy(db, user, case_id: str, remedy_id: str, *, confirmed: bool, reason: Any) -> Dict[str, Any]:
+async def confirm_remedy(db, user, case_id: str, remedy_id: str, *, confirmed: bool, reason: Any,
+                         fulfilled_at: Optional[str] = None) -> Dict[str, Any]:
     """The client confirms a credit or a rework was done, or says it was not (back to
-    accepted, record kept). A rework whose visit has since been cancelled cannot be confirmed."""
+    accepted, record kept). A rework whose visit has since been cancelled cannot be confirmed.
+    ``fulfilled_at`` names the record the client read: a newer one is neither confirmed nor refused for it."""
     why = _text(reason, 1000)
     if not confirmed and not why:
         raise HTTPException(422, "Say what was not done.")
@@ -1181,6 +1277,8 @@ async def confirm_remedy(db, user, case_id: str, remedy_id: str, *, confirmed: b
         remedies, found = _remedy(row, remedy_id)
         if found.get("state") != "awaiting_confirmation":
             raise HTTPException(409, "Nothing on this remedy is waiting for your confirmation.")
+        _named(found.get("fulfilled_at"), fulfilled_at, "record of this remedy",
+               "confirmed" if confirmed else "recorded")
         ts = _now()
         if confirmed:
             if found.get("kind") == "rework" and cancelled:
@@ -1190,8 +1288,8 @@ async def confirm_remedy(db, user, case_id: str, remedy_id: str, *, confirmed: b
             history = list(found.get("history") or [])
             _cap(history, MAX_EXCHANGES, "correction rounds")
             found.update({"state": "accepted", "history": history + [
-                {k: found.get(k) for k in ("fulfilled_by", "fulfilled_at", "note")} | {"rejected_at": ts,
-                                                                                       "reason": why}]})
+                {k: found.get(k) for k in ("fulfilled_by", "fulfilled_at", "note", "fulfil_request_id")}
+                | {"rejected_at": ts, "reason": why}]})
         return {"remedies": remedies}, _event("remedy_confirmed" if confirmed else "remedy_disputed", user["id"],
                                               remedy=remedy_id)
     return await _act(db, user, case_id, who="opener", statuses=("under_review",), change=change)

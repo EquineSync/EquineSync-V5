@@ -4,16 +4,19 @@ import CareEditorStatus from "../../components/CareEditorStatus";
 /**
  * AdminFacilityDrawer — facility detail + Admin-4b mutations.
  *
- * Read surface unchanged. Admin-4b adds three mutations gated by
- * `me.capabilities.facilities_write` (super_admin / platform_admin only):
+ * Read surface unchanged. Admin-4b adds three mutations:
  *
  *   1. PATCH /admin/portal/facilities/{barn_id}
  *      — whitelisted profile edit (name, address, phone, contact_email,
- *        timezone, notes).
+ *        timezone, notes). Gated by `me.capabilities.facilities_write`
+ *        (super_admin / platform_admin).
  *   2. POST  /admin/portal/facilities/{barn_id}/disable
  *      — confirmation modal w/ enum reason category + optional details.
  *   3. POST  /admin/portal/facilities/{barn_id}/reenable
  *      — confirmation modal.
+ *   2 and 3 are gated by `me.capabilities.facilities_status_write`
+ *   (super_admin / platform_admin; super_admin alone with the server's
+ *   IDENTITY_FEATURES=platform_role_matrix on, FF-42-R001 H2).
  *
  * Color discipline: disabled state uses the approved EquineSync lilac
  * (`equinesync-lilac`); no red / orange / yellow drift.
@@ -23,8 +26,11 @@ import {
   X, Building2, CreditCard, History, Heart, Pencil, Power, RotateCcw,
 } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
+import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import { requestRecoveryLeave } from "../../lib/recoveryLifecycle";
+import AuditOutcomePill from "./AuditOutcomePill";
 import UserStatusBadge from "./UserStatusBadge";
+import useAdminPanelFocus from "./useAdminPanelFocus";
 
 const REASON_CATEGORIES = [
   { value: "billing_dispute",  label: "Billing dispute" },
@@ -102,7 +108,7 @@ function FacilityEditForm({ barn, onCancel, onSaved, onError }) {
       }
       await editor.execute("edit",body);
     } catch (e) {
-      const detail = e?.response?.data?.detail || "Could not save changes.";
+      const detail = adminErrorText(e, "Could not save changes.");
       setLocalErr(detail);
       onError?.(detail);
     }
@@ -191,7 +197,7 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
       });
 
     } catch (e) {
-      setLocalErr(e?.response?.data?.detail || "Could not disable.");
+      setLocalErr(adminErrorText(e, "Could not disable."));
     }
   };
 
@@ -277,7 +283,7 @@ function ConfirmReenable({ barnId, onCancel, onDone }) {
     try {
       await editor.execute("reenable",{});
     } catch (e) {
-      setLocalErr(e?.response?.data?.detail || "Could not re-enable.");
+      setLocalErr(adminErrorText(e, "Could not re-enable."));
     }
   };
 
@@ -322,16 +328,19 @@ function ConfirmReenable({ barnId, onCancel, onDone }) {
 
 export default function AdminFacilityDrawer(props) { return props.open ? <AdminFacilityBody key={props.barnId} {...props}/> : null; }
 function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
+  const panelTitle = useAdminPanelFocus(barnId);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
   const [canWrite, setCanWrite] = useState(false);
+  // FF-42-R001 H2: Disable / Re-enable follow /me's `facilities_status_write`, the edit `facilities_write`.
+  const [canStatus, setCanStatus] = useState(false);
   const [editMode, setEditMode] = useState(false);
   const [showDisable, setShowDisable] = useState(false);
   const [showReenable, setShowReenable] = useState(false);
   // bumping `reloadTick` re-fetches the facility detail after a mutation.
   const [reloadTick, setReloadTick] = useState(0);
-  const scope=useOperationalContext(()=>{setData(null);setCanWrite(false);setEditMode(false);setShowDisable(false);setShowReenable(false);});
+  const scope=useOperationalContext(()=>{setData(null);setCanWrite(false);setCanStatus(false);setEditMode(false);setShowDisable(false);setShowReenable(false);});
   const {capture,requestConfig}=scope;
 
   useEffect(() => {
@@ -348,9 +357,11 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
       if (cancelled || !current()) return;
       setData(detail.data);
       setErr(null);
-      setCanWrite(Boolean(me?.data?.capabilities?.facilities_write));
+      const caps = me?.data?.capabilities;
+      setCanWrite(Boolean(caps?.facilities_write));
+      setCanStatus(Boolean(caps?.facilities_status_write ?? caps?.facilities_write));
     }).catch((e) => {
-      if (!cancelled && current()) setErr(e?.response?.data?.detail || "Could not load facility.");
+      if (!cancelled && current()) setErr(adminReadError(e, "Could not load facility."));
     }).finally(() => {
       if (!cancelled && current()) setLoading(false);
     });
@@ -381,8 +392,8 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
             <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               Facility detail
             </div>
-            <div className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate flex items-center gap-2">
-              {b?.name || b?.id || "—"}
+            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate flex items-center gap-2">
+              {b?.name || barnId}
               {isDisabled && <DisabledBadge />}
             </div>
           </div>
@@ -448,7 +459,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
               </section>
 
               {/* Status / actions */}
-              {canWrite && !editMode && (
+              {(canWrite || canStatus) && !editMode && (
                 <section
                   data-testid="facility-status-banner"
                   className="rounded-lg border border-equinesync-graphite/10 bg-white p-3 flex items-center justify-between gap-3"
@@ -458,7 +469,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
                       ? "This facility is currently disabled. Members cannot access product routes."
                       : "This facility is active. Members can access product routes."}
                   </div>
-                  {isDisabled ? (
+                  {!canStatus ? null : isDisabled ? (
                     <button
                       type="button"
                       onClick={() => setShowReenable(true)}
@@ -525,7 +536,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
                     {data.recent_activity.map((a, i) => (
                       <li key={a.id || `${a.action}-${i}`} className="text-[12px] text-equinesync-graphite/75">
                         <span className="text-equinesync-graphite font-medium">{a.action}</span>{" "}
-                        · {formatTs(a.ts)}
+                        · {formatTs(a.ts)} <AuditOutcomePill outcome={a.outcome} />
                       </li>
                     ))}
                   </ul>

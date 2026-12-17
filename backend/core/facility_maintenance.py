@@ -924,7 +924,9 @@ async def act(db, user, issue_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     elif action == "link_incident":
         worker()
         incident_id = _id(body.get("incident_id"), "incident_id")
-        if not await db.incidents.find_one(barn_filter(user, {"id": incident_id}), {"_id": 0, "id": 1}):
+        from core.horse_scope import fence_clause  # FD-27: never an incident about a horse whose owner removed them
+        fence = await fence_clause(db, user, "horse_id")
+        if not await db.incidents.find_one(barn_filter(user, {"id": incident_id, **fence}), {"_id": 0, "id": 1}):
             raise _bad("That incident is not in this barn.")
         if current.get("incident_id"):
             raise _changed("incident_linked", "This issue is already linked to an incident.")

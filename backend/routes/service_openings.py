@@ -1,8 +1,10 @@
 """routes/service_openings.py — service-specific openings, interest queues and
 accountable offers (FF-46-R003, FF-46-R004). See core/service_openings.py.
 
-All routes 404 unless ``PROVIDER_FEATURES`` names ``service_openings``.
+Every route but ``capabilities`` answers 404 unless ``PROVIDER_FEATURES`` names
+``service_openings``.
 
+  GET  /service-openings/capabilities                      whether openings are switched on here
   GET  /service-openings                                   the barn's openings this user may manage
   POST /service-openings                                   open a service with a capacity
   GET  /service-openings/{id}                              queue, places held and free
@@ -68,6 +70,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def _audit(action, user, request, resource_id, **metadata):
         await audit.record(action=f"service_opening.{action}", user=user, request=request,
                            resource_type="service_opening", resource_id=resource_id, metadata=metadata)
+
+    @router.get("/capabilities")  # before /{opening_id}, which would read the word as an opening
+    async def capabilities(user=Depends(get_current_user)):
+        return {"available": so.enabled()}
 
     @router.get("", dependencies=gated)
     async def list_openings(user=Depends(get_current_user)):

@@ -33,7 +33,11 @@ def clean(doc):
     return doc
 
 
-async def list_collection(coll, query=None, sort_field=None, limit=500):
+# How many rows a list read returns (GET /messages among them). core.message_summary reads within the same bound.
+LIST_LIMIT = 500
+
+
+async def list_collection(coll, query=None, sort_field=None, limit=LIST_LIMIT):
     q = query or {}
     cursor = db[coll].find(q, {"_id": 0})
     if sort_field:
@@ -50,6 +54,8 @@ async def list_collection(coll, query=None, sort_field=None, limit=500):
 USER_SECRET_FIELDS = frozenset({
     "_id",
     "password_hash",
+    "_google_account_key",
+    "_google_link_generation",
     "mfa_secret",
     "mfa_pending_secret",
     "mfa_recovery_hashes",
@@ -63,6 +69,12 @@ USER_SECRET_FIELDS = frozenset({
     # Founder 21m (core/provider_brought_in): how an owner or barn brought a provider in, kept server-side.
     "provider_brought_in",
     "invited_via_grant_id",
+    # #1587: the agreement receipt holds the IP it was given from; only the person's own account export returns it.
+    "signup_consent",
+    # #1587 PR 5a: an agreement given at sign-in holds the IP too, and is returned the same way.
+    "terms_acceptance",
+    # #1587: the age of a login's linked profile, read for this request only (core.terms_prompt.load_linked_age).
+    "_terms_linked_age",
 })
 
 

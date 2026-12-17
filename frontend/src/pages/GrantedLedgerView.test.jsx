@@ -155,3 +155,13 @@ test("without the switch there is no provider visits section", async () => {
   await screen.findByTestId("ledger-view-provider-visit-notes");
   expect(screen.queryByTestId("ledger-view-provider-visits")).toBeNull();
 });
+
+test("FF-06-R008-A: a corrected entry in a share shows its label and each earlier version's values, never a reason or who", async () => {
+  api.get.mockResolvedValue({ data: { ...VIEW, health: { ...VIEW.health, vet_records: [{ id: "v1", title: "Lameness re-check", date: "2026-11-03",
+    correction_state: "corrected", corrections: [{ kind: "corrected", at: "2026-11-03", before: { title: "Lameness exam" }, after: { title: "Lameness re-check" } }] }] } } });
+  mount();
+  expect(await screen.findByTestId("correction-label-v1")).toHaveTextContent("Corrected");
+  fireEvent.click(screen.getByTestId("correction-history-toggle-v1"));
+  expect(screen.getByTestId("correction-entry-v1-0")).toHaveTextContent("Title: Lameness exam → Lameness re-check");
+  expect(screen.getByTestId("correction-entry-v1-0")).not.toHaveTextContent("Reason");
+});

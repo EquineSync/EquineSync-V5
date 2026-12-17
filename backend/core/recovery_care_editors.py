@@ -23,6 +23,7 @@ FORMS = {
     "stall_start": {"reason", "review_date", "turnout", "hand_walk_minutes", "restrictions_notes"},
     "stall_end": {"endReason", "outcome"},
     "task_evidence": {"files"},
+    "task_completion_queue": set(),
     "provider": {"category", "name", "company", "phone", "email"},
     "assignment": {"provider_id", "category", "interval_days", "is_primary_for_horse", "notes", "status"},
     "visibility": {"allow"},
@@ -96,6 +97,26 @@ PROFILE_FIELDS = {'feeding': {'amount_unit',
              'weather_rules'}}
 FORMS["profile"] = set().union(*PROFILE_FIELDS.values())
 FIELDS = {_PREFIX + name: {"form", "baseVersion", "pendingCreate", "acknowledged", "submittedAction"} for name in FORMS}
+# This binding lends its per-task key to the local completion queue. It never
+# accepts a command body as an account recovery snapshot.
+FIELDS["care_editor_task_completion_queue"] = set()
+# #1888, Question 1 (approved 9 Dec 2026): a held care-plan save keeps its exact input on its attempt, so the editor can send
+# the identical command again once its receipt read finds the claim (useRegisteredEditor resendOnRecovery). Only the save's
+# own fields are kept, each of its own kind; no other care editor keeps an input on its attempt.
+EXACT_INPUT_ADAPTERS = frozenset({_PREFIX + "plan_change"})
+_PLAN_INPUT = {"sections": dict, "reason": str, "effective_date": (str, type(None)), "notify_owner": bool,
+               "owner_copy": str, "owner_reviewed_version": str, "owner_audience_user_ids": list}
+_VALUE = (str, int, float, bool, type(None))
+
+
+def _plan_sections(sections) -> bool:
+    """Each section an object of its fields' values: a value, or a list of values."""
+    return all(isinstance(fields, dict) and all(isinstance(value, _VALUE) or (isinstance(value, list)
+                                                and all(isinstance(item, _VALUE) for item in value))
+                                                for value in fields.values())
+               for fields in sections.values())
+
+
 FORM_FIELDS = {_PREFIX + name: fields for name, fields in FORMS.items()}
 MANAGERS = {"admin", "barn_manager"}  # parity with horse_ledger mutator gate
 
@@ -137,6 +158,13 @@ async def authorize(db, user, context):
             if not ch.scope_is_active(await ch.resolve_alert_scope(db, barn, user)): deny()
         if record is not None: deny(status=422)
         return
+    if name == "task_completion_queue":
+        from core import barn_scope
+        barn_scope.require_barn_staff(user)
+        if record is not None: deny(status=422)
+        if not await db.tasks.find_one({"id": subject, "barn_id": barn, "tenant_id": "default"}, {"id": 1}):
+            deny(status=404)
+        return
     if name in {"community_task", "task_evidence"}:
         task = await db.tasks.find_one({"id": subject, "barn_id": barn}, {"_id": 0})
         if not task: deny(status=404)
@@ -150,15 +178,21 @@ async def authorize(db, user, context):
         return
     if name == "incident":
         require_capability(user, "incident:evidence")
-        if not await db.incidents.find_one(barn_filter(user, {"id": subject}), {"id": 1}): deny(status=404)
+        from core.horse_scope import fence_clause  # FD-27: a removed custodian opens no incident about that horse
+        fence = await fence_clause(db, user, "horse_id")
+        if not await db.incidents.find_one(barn_filter(user, {"id": subject, **fence}), {"id": 1}): deny(status=404)
         if record is not None: deny(status=422)
         return
     if name == "miss":
         require_capability(user, "care:acknowledge_miss")
         from core.horse_scope import fenced_horse_ids  # FD-27: a removed custodian acknowledges nothing for that horse
         fenced = await fenced_horse_ids(db, user)
-        if not await db.care_misses.find_one(barn_filter(user, {"id": subject, **({"horse_ids": {"$nin": fenced}} if fenced else {})}),
-                                             {"id": 1}): deny(status=404)
+        miss = await db.care_misses.find_one(barn_filter(user, {"id": subject, **({"horse_ids": {"$nin": fenced}} if fenced else {})}),
+                                             {"_id": 0, "id": 1, "horse_ids": 1})
+        if not miss: deny(status=404)
+        # #1780: the delegator's reach too, for every horse the miss names, for its source, command, receipt and private draft
+        from core.delegation import require_for_horse_ids
+        await require_for_horse_ids(db, user, "care:acknowledge_miss", miss.get("horse_ids"))
         if record is not None: deny(status=422)
         return
     if name == "emergency":
@@ -173,7 +207,11 @@ async def authorize(db, user, context):
             from core.leasee_grants import may_write_as_owner  # founder C104: a minor's guardian, as POST /horse-transfers
             if not await may_write_as_owner(db, user, horse): deny()
         elif name in {"correction", "reconcile", "passport"}: require_capability(user, "barn:manage")
-        elif name in {"stall_start", "stall_end"}: require_capability(user, "stall_rest:manage")
+        elif name in {"stall_start", "stall_end"}:
+            require_capability(user, "stall_rest:manage")
+            # #1780: the delegator's reach too, for its source, command, receipt and private draft
+            from core.delegation import require_for_horse
+            await require_for_horse(db, user, "stall_rest:manage", horse)
         elif name == "alert_close":
             from core.barn_scope import DAILY_CHECK_ROLES  # read when used: harnesses stub barn_scope
             if role not in DAILY_CHECK_ROLES: deny()
@@ -202,7 +240,15 @@ def validate_payload(adapter, payload, context=None):
     if pending is not None:
         if not isinstance(pending, dict) or not isinstance(pending.get("request_id"), str) or not 6 <= len(pending["request_id"]) <= 128:
             deny("Invalid command identity.", 422)
-        if pending.get("state") not in {None, "unknown", "pending"}: deny("Invalid command state.", 422)
+        state = pending.get("state")   # a list or a mapping is refused here, not raised as a TypeError (#1888)
+        if not (state is None or isinstance(state, str) and state in {"unknown", "pending"}): deny("Invalid command state.", 422)
+        if "data" in pending:
+            data = pending["data"]
+            if (adapter not in EXACT_INPUT_ADAPTERS or not isinstance(data, dict) or set(data) - set(_PLAN_INPUT)
+                    or any(not isinstance(data[key], _PLAN_INPUT[key]) for key in data)
+                    or any(not isinstance(uid, str) for uid in data.get("owner_audience_user_ids") or [])
+                    or not _plan_sections(data.get("sections") or {})):
+                deny("Invalid held input.", 422)
     name = adapter.removeprefix(_PREFIX)
     form = payload.get("form") or {}
     if name == "profile" and context and set(form) - PROFILE_FIELDS.get(context.get("record_id"), set()): deny("These fields belong to another care section.", 422)

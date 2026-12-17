@@ -66,10 +66,12 @@ const PRIVACY_SECTIONS = [
     "Usage and diagnostics: sign-in events and security-relevant actions in an audit trail; crash reports and performance data from Sentry that include the device model, operating system, app version, and the steps that led to an error, but not the content of your records; and the notification preferences you set.",
     "Information about minors: a parent or guardian creates the account of a rider under 18 and provides the rider's name, date of birth or age band, emergency contact, and any medical note the guardian chooses to record for the barn. See section 8.",
     "SMS consent: where SMS is enabled and you opt in, your phone number and a record of your consent, the date, and the source of the opt-in.",
+    "Demo requests: if you ask for a demo on our website, your name, email address, and role, and your phone number, barn or business, number of horses, and message if you give them. You do not need an account.",
     "What we do not collect: your device's location (we store only the addresses you type for barns and facilities), your contacts list, your calendar, your photo library (only the files you pick to upload), your browsing history, or any advertising identifier. EquineSync uses no advertising or cross-site tracking cookies; the browser stores only the session token that keeps you signed in and local preferences.",
   ]],
   ["3. Why we use it", [
     "To run the service you asked for: creating your account, showing the right records to the right roles, keeping the horse ledger, running schedules and tasks, delivering the notifications you and your facility configure (in-app, email, push, and SMS where enabled), processing payments, subscriptions, invoices, and payouts, and providing support.",
+    "To manage our relationship with barns that use or are considering EquineSync: answering demo requests and keeping a customer record for each barn.",
     "To keep the service secure and reliable: authenticating sign-ins, rate-limiting abuse, keeping an audit trail of security-relevant actions, diagnosing crashes, and preventing fraud.",
     "To meet legal obligations: tax reporting for payouts, responding to lawful requests, and keeping the legal records listed in section 9.",
     "To improve the service using aggregate, de-identified usage measures. AI-assisted features produce drafts only from sources you stage for that purpose; a person reviews every draft before it becomes a record, and your records are not used to train AI models.",
@@ -77,7 +79,7 @@ const PRIVACY_SECTIONS = [
   ]],
   ["4. Who we share it with", [
     "People you or your facility have granted access to, by role and by explicit grant. A facility sees the horses in its care; an owner sees their horses; a trainer or service provider sees what the owner or facility has granted; a guardian sees their rider. Access can be revoked by the person who granted it.",
-    "Service providers who process data for us, each under a contract that limits them to running EquineSync and forbids using your data for their own purposes: MongoDB Atlas (database hosting), Cloudflare R2 (file and media storage), Stripe (payments, subscriptions, payouts, and the tax filings they require), Resend (transactional email), Twilio (SMS, where enabled), DocuSign (legal signatures, where enabled), OpenAI (draft-only extraction from sources you stage; no training on your data), Render (API hosting), Vercel (web hosting), Sentry (crash and error monitoring), Google Firebase Cloud Messaging (push delivery to iOS and Android), and RevenueCat with Apple and Google (in-app subscriptions). Their names and roles are also listed in our service provider register.",
+    "Service providers who process data for us, each under a contract that limits them to running EquineSync and forbids using your data for their own purposes: MongoDB Atlas (database hosting), Cloudflare R2 (file and media storage), Stripe (payments, subscriptions, payouts, and the tax filings they require), Resend (transactional email), Twilio (SMS, where enabled), DocuSign (legal signatures, where enabled), OpenAI (draft-only extraction from sources you stage; no training on your data), Render (API hosting), Vercel (web hosting), Sentry (crash and error monitoring), Google Firebase Cloud Messaging (push delivery to iOS and Android), Attio (our customer records: demo requests, and for each customer barn its name, plan, price, billing status and dates, counts of horses and people, and contact email), and RevenueCat with Apple and Google (in-app subscriptions). Their names and roles are also listed in our service provider register.",
     "Authorities and others when the law requires it, to enforce our terms, to protect the safety of a person or an animal, or as part of a merger, acquisition, or sale of assets, in which case this policy continues to apply to your data.",
     "We do not sell personal data, and we do not share it with third parties for their marketing or for cross-context behavioural advertising. EquineSync does not sell, rent, or share mobile opt-in information, phone numbers, or SMS consent data with third parties or affiliates for marketing or promotional purposes.",
   ]],
@@ -100,6 +102,7 @@ const PRIVACY_SECTIONS = [
   ]],
   ["9. How long we keep it", [
     "While your account is active, its records stay. You can download your records from Settings, Your data. Download them before you delete your account; afterwards, email support@equine-sync.com. When you ask to delete your account, unless a legal hold covers it, your name, email address, phone number and password, and the photo on your account, are removed from it at once and you can no longer sign in (the photo's stored image file is not yet deleted). Your account record keeps your date of birth, location and sign-up answers; removing them 90 days after deletion is being built and is not yet switched on. Soft-deleted records can be restored by an admin for 30 days. A legal hold stops an account being deleted, and stops the later clean-up of the records it covers, until it is lifted. Backups of our database are kept for up to a year: daily copies for 7 days, weekly copies for 4 weeks, monthly copies for 12 months and one yearly copy.",
+    "If you are a barn's contact and delete your account, we also remove your email address from that barn's record in Attio soon afterwards. Demo requests stay in Attio until we no longer need them or you ask us to delete them at support@equine-sync.com.",
     "Audit and billing records (the audit log, billing ledgers, consent and attestation records, signed forms) are kept for seven years as legal records, as are the tax records payouts require. Crash reports in Sentry are kept for 90 days.",
     "Records about a horse that belong to a facility or to another owner are not deleted when your account is; they stay with the facility or owner who holds them, with your identifying details removed.",
   ]],
@@ -141,7 +144,7 @@ export default function LegalPage({ doc }) {
       <div className="max-w-3xl mx-auto px-6 py-12">
         <div className="flex items-center justify-between gap-4 mb-10">
           <Link to="/" aria-label="EquineSync home"><Logo /></Link>
-          <div className="flex items-center gap-4 text-[13px] text-equine-inkMuted">
+          <div className="flex items-center gap-4 text-sm text-equine-inkMuted">
             <Link to={other.path} className="hover:text-equine-ink">{other.title}</Link>
             <Link to="/signup" className="hover:text-equine-ink">Sign up</Link>
             <Link to="/login" className="hover:text-equine-ink">Log in</Link>
@@ -150,13 +153,13 @@ export default function LegalPage({ doc }) {
 
         <div className="label-eyebrow mb-2"><span className="normal-case">EquineSync</span></div>
         <h1 className="font-display text-4xl mb-3">{meta.title}</h1>
-        <div className="text-[13px] text-equine-inkMuted mb-8" data-testid={`legal-${doc}-version`}>
+        <div className="text-sm text-equine-inkMuted mb-8" data-testid={`legal-${doc}-version`}>
           Version {meta.version}
           {isDraft ? " · Draft pending legal review" : ""}
         </div>
 
         {isDraft && (
-          <div className="rounded-lg border border-dashed border-equine-lilac bg-equine-soft px-5 py-4 text-[13px] text-equine-ink mb-10" data-testid={`legal-${doc}-draft-notice`}>
+          <div className="rounded-lg border border-dashed border-equine-lilac bg-equine-soft px-5 py-4 text-sm text-equine-ink mb-10" data-testid={`legal-${doc}-draft-notice`}>
             {DRAFT_NOTICE}
           </div>
         )}
@@ -166,13 +169,13 @@ export default function LegalPage({ doc }) {
             <section key={heading} id={sectionId(heading)}>
               <h2 className="font-display text-2xl mb-3">{heading}</h2>
               {paragraphs.map((text) => (
-                <p key={text.slice(0, 40)} className="text-[14.5px] leading-relaxed text-equine-ink mb-3">{text}</p>
+                <p key={text.slice(0, 40)} className="text-base leading-relaxed text-equine-ink mb-3">{text}</p>
               ))}
             </section>
           ))}
         </div>
 
-        <div className="mt-12 pt-6 border-t border-equine-hairline text-[12.5px] text-equine-inkMuted">
+        <div className="mt-12 pt-6 border-t border-equine-hairline text-sm text-equine-inkMuted">
           Sign-up consent records the version shown above. Questions: support through your account, or the contact on the sign-in page.
         </div>
       </div>

@@ -48,17 +48,22 @@ async def current_person(db, user, *, require_context=True):
     return person
 
 
-async def age_conflict(db, person, *, supplied_birthdate=None):
-    """Only identity-linked self records, never a guardian's dependent children."""
-    records = [person]
+def self_age_queries(person):
+    """Identity links used for ordinary billing age, excluding dependents and paying-account links."""
     self_fields = ('user_id', 'rider_user_id', 'minor_user_id', 'student_user_id')
     student_query = [{field: person['id']} for field in self_fields]
     if person.get('student_profile_id'):
         student_query.append({'id': person['student_profile_id']})
-    records += await db.student_profiles.find({'$or': student_query},
+    return {'student_profiles': {'$or': student_query},
+            'riders': {'$or': [{field: person['id']} for field in ('id', *self_fields)]}}
+
+
+async def age_conflict(db, person, *, supplied_birthdate=None):
+    queries = self_age_queries(person)
+    records = [person]
+    records += await db.student_profiles.find(queries['student_profiles'],
         {'_id': 0, 'minor_status': 1, 'birthdate': 1}).to_list(length=None)
-    # account_user_id on a rider is a paying-account link, not identity evidence.
-    records += await db.riders.find({'$or': [{field: person['id']} for field in ('id', *self_fields)]},
+    records += await db.riders.find(queries['riders'],
         {'_id': 0, 'minor_status': 1, 'birthdate': 1, 'age': 1}).to_list(length=None)
     for record in records:
         if is_minor_account(record):

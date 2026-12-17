@@ -419,13 +419,17 @@ def horse_in_scope(scope: Dict[str, Any], horse_id: str) -> bool:
 
 async def board_tasks(db, barn_id: str, scope: Dict[str, Any], now: Optional[datetime] = None) -> List[Dict[str, Any]]:
     """Eligible, in-scope, non-terminal tasks for today plus any overdue
-    carry-over — the same window the staff Today view uses, filtered down
-    to routine husbandry the member may report on."""
+    carry-over: everything scheduled before the end of the barn's own day
+    (core.barn_clock: the barn's zone, or the default zone for a barn with
+    none), the day GET /tasks/today serves with the same carry-over, not
+    the UTC day. Filtered down to routine husbandry the member may report
+    on."""
     if not scope_is_active(scope):
         return []
-    current = now or now_utc()
-    start = current.replace(hour=0, minute=0, second=0, microsecond=0)
-    end = start + timedelta(days=1)
+    # FF-01-R003 (#1749): by the UTC day a barn in US Central had tomorrow's work on its board from 6 pm, and a barn
+    # ahead of UTC lacked the afternoon's in the morning. Imported at call time, as the dashboard's summary does.
+    from core.barn_clock import barn_zone, local_day_bounds
+    _start, end = local_day_bounds(now or now_utc(), await barn_zone(db, barn_id))
     rows = await db.tasks.find(
         {"barn_id": barn_id, "scheduled_at": {"$lt": iso(end)},
          "status": {"$nin": sorted(TERMINAL_TASK_STATUSES)}},
@@ -512,6 +516,27 @@ async def alert_recipients(db, barn_id: str, horse: Dict[str, Any]) -> Tuple[Lis
     if trainer_id:
         return [trainer_id], ALERT_ROUTE_TRAINER
     return await barn_staff_ids(db, barn_id, ESCALATION_ROLES), ALERT_ROUTE_BARN_ADMIN
+
+
+ALERT_NOT_SENT_TO_YOU = "This alert was not sent to you"
+REVIEW_NOTE_MAX = 2000
+
+
+def reviewer_barred(user: Dict[str, Any], report: Dict[str, Any]) -> Optional[str]:
+    """Why this reviewer may not decide this report, or None (G1 WS-E, HLF-118)."""
+    if report.get("reported_by_user_id") == user["id"]:
+        return "The reporter cannot review their own report"
+    if user["id"] in (report.get("recused_reviewer_ids") or []):
+        return "You recused yourself from this report"
+    if report.get("appeal") and report["appeal"].get("previous_reviewer_user_id") == user["id"]:
+        return "An appeal is reviewed by someone other than the first reviewer"
+    return None
+
+
+def may_acknowledge(user: Dict[str, Any], alert: Dict[str, Any]) -> bool:
+    """Someone it was sent or escalated to, or any barn admin/manager. Other trainers see the alert and cannot."""
+    sent_to = set(alert.get("recipient_user_ids") or []) | set(alert.get("escalation_recipient_user_ids") or [])
+    return user["id"] in sent_to or _role(user) in ESCALATION_ROLES
 
 
 # --- reports -----------------------------------------------------------------------

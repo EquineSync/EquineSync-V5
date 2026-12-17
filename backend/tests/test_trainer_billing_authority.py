@@ -16,6 +16,16 @@ from routes.billing import build_router
 from routes.recurring_charges import build_router as recurring_router
 
 
+def test_trainer_proposal_draft_accepts_raw_partial_period_fields():
+    from core.input_recovery import validate_payload
+
+    for raw_count in ("", "0", "8"):
+        validate_payload("trainer_billing_binding", {
+            "form": {"proration_method": "custom", "custom_count": raw_count},
+            "pendingCreate": None,
+        })
+
+
 def terms(**changes):
     return {'request_id': 'binding-request-001', 'program_id': None, 'program_name': 'North trainer program', 'agreement_id': None,
         'payer_user_id': 'payer', 'beneficiary': {'kind': 'rider', 'id': 'rider'}, 'source_reference': 'signed-source-2026',
@@ -194,6 +204,101 @@ def test_expired_new_amendment_does_not_resurrect_older_unbounded_terms():
     old = {'version': 1, 'status': 'accepted', 'effective_from': '2020-01-01', 'effective_through': None}
     new = {'version': 2, 'status': 'accepted', 'effective_from': '2026-01-01', 'effective_through': '2026-03-01'}
     assert tba.version_at({'versions': [old, new]}, '2026-04-01') is None
+
+
+def frozen(day):
+    """``date`` with today() fixed, so a test can propose on one day and answer on the next (and never crosses a
+    real midnight between the two steps)."""
+    class Frozen(date):
+        @classmethod
+        def today(cls):
+            return day
+    return Frozen
+
+
+def respond_url(row):
+    return f"/api/billing/trainer-bindings/agreements/{row['agreement_id']}/respond"
+
+
+async def amendment_proposed_on(c, monkeypatch, old, day, **changes):
+    """The trainer proposes version 2 on ``day``, starting that day (creation allows today or later)."""
+    monkeypatch.setattr(tba, 'date', frozen(day))
+    return await create(c, request_id='amendment-' + day.isoformat(), program_id=old['program_id'], agreement_id=old['agreement_id'],
+        source_version='2', effective_from=day.isoformat(), price_cents=40000, **changes)
+
+
+def test_late_acceptance_of_an_amendment_is_refused_and_writes_nothing(monkeypatch):
+    # LQ3 (lead, 22 Nov 2026; QR-103: a pending proposal never takes effect late or extends an expired agreement).
+    async def run(c, db, actors, holder):
+        today = date.today()
+        old = await accepted(c, actors, holder)
+        new = await amendment_proposed_on(c, monkeypatch, old, today - timedelta(days=1))
+        assert new['version'] == 2
+        monkeypatch.setattr(tba, 'date', frozen(today))   # the payer answers the next day
+        before = await db[tba.AGREEMENTS].find_one({'id': old['agreement_id']}, {'_id': 0})
+        holder['actor'] = actors['payer']
+        result = await c.post(respond_url(old), json={'version': 2, 'accept': True, 'confirmed': True})
+        assert result.status_code == 409, result.text
+        assert "start date has passed" in result.json()['detail'] and 'Decline it' in result.json()['detail']
+        assert await db[tba.AGREEMENTS].find_one({'id': old['agreement_id']}, {'_id': 0}) == before
+        assert (await tba.resolve_binding(db, actors['trainer'], record(old), action='issue_invoice',
+            service_from=today.isoformat()))['version']['version'] == 1
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_an_amendment_starting_today_is_accepted_today(monkeypatch):
+    async def run(c, db, actors, holder):
+        today = date.today()
+        old = await accepted(c, actors, holder)
+        await amendment_proposed_on(c, monkeypatch, old, today)
+        holder['actor'] = actors['payer']
+        result = await c.post(respond_url(old), json={'version': 2, 'accept': True, 'confirmed': True})
+        assert result.status_code == 200, result.text
+        row = await db[tba.AGREEMENTS].find_one({'id': old['agreement_id']}, {'_id': 0})
+        assert [v['status'] for v in row['versions']] == ['accepted', 'accepted']
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_answering_an_amendment_already_accepted_stays_a_no_op_after_its_start(monkeypatch):
+    # The late-acceptance check runs only on a pending version: repeating an earlier, timely acceptance changes nothing.
+    async def run(c, db, actors, holder):
+        today = date.today()
+        old = await accepted(c, actors, holder)
+        await amendment_proposed_on(c, monkeypatch, old, today)
+        holder['actor'] = actors['payer']
+        assert (await c.post(respond_url(old), json={'version': 2, 'accept': True, 'confirmed': True})).status_code == 200
+        before = await db[tba.AGREEMENTS].find_one({'id': old['agreement_id']}, {'_id': 0})
+        monkeypatch.setattr(tba, 'date', frozen(today + timedelta(days=1)))
+        again = await c.post(respond_url(old), json={'version': 2, 'accept': True, 'confirmed': True})
+        assert again.status_code == 200 and again.json()['status'] == 'accepted', again.text
+        assert await db[tba.AGREEMENTS].find_one({'id': old['agreement_id']}, {'_id': 0}) == before
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_a_late_amendment_can_still_be_declined_so_the_trainer_can_propose_again(monkeypatch):
+    async def run(c, db, actors, holder):
+        today = date.today()
+        old = await accepted(c, actors, holder)
+        await amendment_proposed_on(c, monkeypatch, old, today - timedelta(days=1))
+        monkeypatch.setattr(tba, 'date', frozen(today))
+        holder['actor'] = actors['payer']
+        result = await c.post(respond_url(old), json={'version': 2, 'accept': False, 'confirmed': True})
+        assert result.status_code == 200 and result.json()['status'] == 'declined', result.text
+        holder['actor'] = actors['trainer']
+        again = await amendment_proposed_on(c, monkeypatch, old, today)
+        assert again['version'] == 3
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_a_first_version_may_still_record_an_agreement_already_under_way(monkeypatch):
+    # Creation allows a past start only for a first version (an arrangement already under way); acceptance keeps that.
+    async def run(c, db, actors, holder):
+        monkeypatch.setattr(tba, 'date', frozen(date.today()))
+        row = await create(c, effective_from='2020-01-01')
+        holder['actor'] = actors['payer']
+        result = await c.post(respond_url(row), json={'version': 1, 'accept': True, 'confirmed': True})
+        assert result.status_code == 200 and result.json()['status'] == 'accepted', result.text
+    asyncio.run(scenario(run, monkeypatch))
 
 
 def test_separate_action_grants_never_become_facility_permissions(monkeypatch):

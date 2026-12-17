@@ -1,5 +1,6 @@
 """Provider-free route regression for the dashboard's FD41 financial boundary."""
 import asyncio
+from datetime import date, timedelta
 
 import httpx
 import pytest
@@ -15,16 +16,27 @@ class Cursor:
     async def to_list(self, *args, **kwargs):
         return self.rows
 
+    async def __aiter__(self):
+        # The summary reads the lesson starts as a stream (async for), with no row cap.
+        for row in self.rows:
+            yield row
+
 
 class Collection:
     def __init__(self, name, calls):
         self.name, self.calls = name, calls
 
     async def find_one(self, query, projection=None):
+        if self.name == "account_memberships":   # the pulse's left-this-barn read: no such row here
+            return None
+        if self.name == "barn_visibility_policies":   # the pulse's policy read (no policy row: siloed)
+            assert query == {"barn_id": "barn-a"}
+            return None
         assert query == {"id": "barn-a"}
         return {"id": "barn-a", "status": "active", "timezone": "America/New_York"}
 
     async def count_documents(self, query):
+        self.calls.append((self.name + ":count", query, None))   # every read is seen, not only find()
         assert query["barn_id"] == "barn-a"
         return 2 if self.name == "horses" else 1
 
@@ -35,6 +47,19 @@ class Collection:
             # Nobody is removed in this fixture.
             return Cursor([])
         assert query["barn_id"] == "barn-a"
+        if self.name == "lessons":
+            # FF-01-R003: the summary reads the lesson starts from two days before the barn's day to three after, by
+            # the written date, and counts those on the day. One lesson: noon, barn time, on the day it asked about.
+            # The window is the one GET /lessons?day= reads (#1749): the same five days as dashed dates and, for ISO's
+            # basic form, as compact dates of text.
+            assert projection == {"_id": 0, "start_time": 1}
+            assert set(query) == {"barn_id", "$or"}
+            dashed, basic = (branch["start_time"] for branch in query["$or"])
+            day = date.fromisoformat(dashed["$gte"]) + timedelta(days=2)
+            first, last = day - timedelta(days=2), day + timedelta(days=3)
+            assert dashed == {"$gte": first.isoformat(), "$lt": last.isoformat()}
+            assert basic == {"$type": "string", "$gte": first.strftime("%Y%m%d"), "$lt": last.strftime("%Y%m%d")}
+            return Cursor([{"start_time": f"{day.isoformat()}T12:00:00"}])
         if self.name == "invoices":
             if "credit_for_invoice_id" in query:
                 assert query["status"] == "credit"
@@ -53,10 +78,13 @@ class DB:
     def __getattr__(self, name):
         return Collection(name, self.calls)
 
+    def __getitem__(self, name):
+        return Collection(name, self.calls)
 
-def read_summary(role, status):
+
+def read_summary(role, status, **extra):
     db = DB()
-    user = {"id": "synthetic-user", "barn_id": "barn-a", "home_barn_id": "barn-a", "role": role}
+    user = {"id": "synthetic-user", "barn_id": "barn-a", "home_barn_id": "barn-a", "role": role, **extra}
     if status is not None:
         user["minor_status"] = status
 
@@ -105,4 +133,24 @@ def test_nonmanagement_adults_do_not_gain_facility_financial_totals(role):
     assert result["overdue_amount"] == 0
     assert result["overdue_invoices"] == 0
     assert not any(name == "invoices" for name, _, _ in calls)
-    assert result["total_horses"] == 2
+    # The lead's ruling (14 Nov 2026): staff read the horse count; an owner-safe role reads it only when the barn's
+    # visibility policy shares it, and this fixture has no policy (siloed).
+    assert result["total_horses"] == (2 if role in ("trainer", "groom") else None)
+
+
+@pytest.mark.parametrize("platform_role", ["super_admin", "platform_admin", "support_admin", "billing_admin",
+                                           "read_only_auditor"])
+def test_a_platform_account_reads_the_summary_as_its_role_in_the_barn_even_on_a_privileged_session(platform_role):
+    """The lead's ruling on #1540: there is no platform exception. "Staff unchanged" means the barn's staff roles, not
+    EquineSync's platform accounts: a platform account whose role in the barn is horse_owner reads the withheld body,
+    privileged session or not (an assist read has its own route, with a stated reason and an audit entry)."""
+    from privileged_session_support import proven_verdict
+    for extra in ({"_privileged_session": proven_verdict()}, {}):
+        result, calls = read_summary("horse_owner", "adult", platform_role=platform_role, **extra)
+        assert result["total_horses"] is None and result["feed_pending"] is None and result["meds_due"] is None
+        assert result["visibility"] == {"scope": "owner_safe", "policy": "siloed", "total_horses": False}
+        # The lead's reviewer on #1540: the fake now records count reads too, so this can fail. Only the policy and
+        # nothing barn-wide is read (with the count withheld, not even the horses).
+        read = {name.split(":")[0] for name, _, _ in calls}
+        assert not read & {"tasks", "task_completions", "injuries", "incidents", "invoices", "horses", "lessons",
+                           "service_requests"}, read

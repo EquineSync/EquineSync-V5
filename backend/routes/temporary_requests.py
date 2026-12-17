@@ -1,11 +1,18 @@
 """routes/temporary_requests.py — guided temporary requests (FF-46-R005,
 founder decision QR-077). See core/temporary_requests.py.
 
-All routes 404 unless ``PROVIDER_FEATURES`` names ``temporary_requests``.
+Every route but ``capabilities`` answers 404 unless ``PROVIDER_FEATURES`` names
+``temporary_requests``.
+
+Any signed-in person:
+  GET  /temporary-requests/capabilities   whether temporary requests are switched on here; a horse's own
+                                          read is 404 for a horse they can't see too, so it can't say
 
 Horse side (the owner; the barn's management and the horse's trainer; staff with health:read):
   POST /horses/{horse_id}/temporary-requests                       the owner asks
   GET  /horses/{horse_id}/temporary-requests
+  GET  /horses/{horse_id}/temporary-requests/options               the owner: whether they may ask, and the providers
+                                                                   and documents a request could name
   POST /horses/{horse_id}/temporary-requests/{request_id}/decision  manager or trainer
   POST /horses/{horse_id}/temporary-requests/{request_id}/withdraw  the requester, while pending
 
@@ -81,6 +88,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            barn_id=row.get("barn_id"), resource_type="temporary_request", resource_id=row["id"],
                            metadata={"horse_id": row.get("horse_id"), "kind": row.get("kind"), **metadata})
 
+    @router.get("/temporary-requests/capabilities")
+    async def capabilities(user=Depends(get_current_user)):
+        return {"available": tr.enabled()}
+
     @router.post("/horses/{horse_id}/temporary-requests", status_code=201, dependencies=gated)
     async def create(horse_id: str, body: CreateIn, request: Request, user=Depends(get_current_user)):
         row = await tr.create(db, user, await _horse(user, horse_id), body.model_dump())
@@ -89,7 +100,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/horses/{horse_id}/temporary-requests", dependencies=gated)
     async def for_horse(horse_id: str, user=Depends(get_current_user)):
-        return {"items": await tr.for_horse(db, await _horse(user, horse_id))}
+        return {"items": await tr.for_horse(db, await _horse(user, horse_id), user)}
+
+    @router.get("/horses/{horse_id}/temporary-requests/options", dependencies=gated)
+    async def options(horse_id: str, user=Depends(get_current_user)):
+        return await tr.options(db, user, await _horse(user, horse_id))
 
     @router.post("/horses/{horse_id}/temporary-requests/{request_id}/decision", dependencies=gated)
     async def decide(horse_id: str, request_id: str, body: DecisionIn, request: Request,

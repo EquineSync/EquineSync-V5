@@ -5,7 +5,7 @@ import useCareRead from "../hooks/useCareRead";
 import useCareEditor from "../hooks/useCareEditor";
 import CareEditorStatus from "./CareEditorStatus";
 import { requestRecoveryLeave } from "../lib/recoveryLifecycle";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertOctagon, BedDouble } from "lucide-react";
 import { toast } from "sonner";
 import { fmtDate, fmtTime } from "../lib/api";
@@ -14,7 +14,7 @@ import { useAuth } from "../context/AuthContext";
 import { Card, StatusPill } from "./Primitives";
 import OwnerReadsHint from "./OwnerReadsHint";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-sm";
 const humanize = (v) => String(v || "").replace(/_/g, " ");
 export const restrictionText = (r) => {
   if (!r) return "";
@@ -22,7 +22,8 @@ export const restrictionText = (r) => {
   return [turnout, r.notes].filter(Boolean).join(" · ");
 };
 
-export default function CareWatch({ recoveryMissId }) {
+// onAcknowledged (FF-29-R005 section 2): told once a miss's acknowledgment is kept, so Today's manager pulse reads again.
+export default function CareWatch({ recoveryMissId, onAcknowledged }) {
   const { user } = useAuth();
   const canAck = can(user, "care:acknowledge_miss");
   const [misses, setMisses] = useState([]);
@@ -30,52 +31,120 @@ export default function CareWatch({ recoveryMissId }) {
   const [ackFor, setAckFor] = useState(recoveryMissId || null);
   useEffect(()=>setAckFor(recoveryMissId || null),[recoveryMissId]);
 
-  const read=useCareRead(()=>{setMisses([]);setOrders([]);setAckFor(null);});
-  const load = useCallback(() => Promise.all([
-    read("/care/missed").then((r) => r.data?.misses || []).catch(() => []),
-    read("/care/stall-rest").then((r) => r.data?.orders || []).catch(() => []),
-  ]).then(([m, o]) => { setMisses(m); setOrders(o); }), [read]);
-  useEffect(() => { load(); }, [load,read]);
+  // FF-01-R006 (lead, 22 Nov 2026): a read that fails is said, never shown as an empty list.
+  // - Only the server's refusal leaves the card out: any 403 ("Staff only", or the barn's own access gates). These
+  //   routes never answer 404.
+  // - Each read gives up after 15 s, so a hung connection ends in the failure line, not "Checking…" for ever.
+  // - A failed refresh keeps the last rows shown, marked as possibly out of date: hiding horses on stall rest is the
+  //   unsafe direction. An answer that is not a list is a failed read.
+  // - Only the latest read of each list counts; answers from before a context lock, or an unmount, are ignored.
+  // - While the first stall-rest read is slow, the card says it is still checking rather than nothing.
+  const NONE = { missed: false, rest: false };
+  const [failed, setFailed] = useState(NONE);
+  const [settled, setSettled] = useState(NONE);   // the list's first read has answered, one way or another
+  const [slow, setSlow] = useState(false);
+  const [sealed, setSealed] = useState(false);
+  const [pending, setPending] = useState(NONE);   // a read of the list is out: a retry says "Trying again…"
+  const epoch = useRef(0);
+  const latest = useRef({ missed: 0, rest: 0 });
+  const read=useCareRead(()=>{epoch.current+=1;setSealed(true);setMisses([]);setOrders([]);setFailed(NONE);setSettled(NONE);setPending(NONE);setAckFor(null);});
+  const load = useCallback(() => {
+    const attempt = epoch.current;
+    const one = (path, field, set, key) => {
+      const seq = ++latest.current[key];
+      const mine = () => attempt === epoch.current && seq === latest.current[key];
+      setPending((p) => ({ ...p, [key]: true }));
+      return read(path, { timeout: 15000 })
+        .then((r) => {
+          if (!mine()) return;
+          const rows = r.data?.[field];
+          if (!Array.isArray(rows)) throw new Error(`${path} did not answer with a list`);
+          set(rows); setFailed((f) => ({ ...f, [key]: false })); setSettled((s) => ({ ...s, [key]: true }));
+          setPending((p) => ({ ...p, [key]: false }));
+        })
+        .catch((err) => {
+          if (!mine()) return;
+          const refused = err?.response?.status === 403;
+          if (refused) set([]);
+          setFailed((f) => ({ ...f, [key]: !refused })); setSettled((s) => ({ ...s, [key]: true }));
+          setPending((p) => ({ ...p, [key]: false }));
+        });
+    };
+    return Promise.all([one("/care/missed", "misses", setMisses, "missed"), one("/care/stall-rest", "orders", setOrders, "rest")]);
+  }, [read]);
+  useEffect(() => { load(); return () => { epoch.current += 1; }; }, [load,read]);
+  useEffect(() => {
+    if (settled.rest) return undefined;
+    const timer = setTimeout(() => setSlow(true), 1500);
+    return () => clearTimeout(timer);
+  }, [settled.rest]);
+  const checking = slow && !settled.rest;
+  // A kept acknowledgment arrives here twice (the editor's onSuccess, then MissAcknowledgement's own onDone): Today is
+  // told once for each miss.
+  const told = useRef(null);
+  const acknowledged = (id) => {
+    setMisses((list) => list.filter((m) => m.id !== id)); setAckFor(null); load();
+    if (told.current !== id) { told.current = id; onAcknowledged?.(); }
+  };
 
-
-  if (misses.length === 0 && orders.length === 0) return null;
+  if (sealed || (misses.length === 0 && orders.length === 0 && !failed.missed && !failed.rest && !checking)) return null;
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6" data-testid="care-watch">
-      {misses.length > 0 && (
+      {(misses.length > 0 || failed.missed) && (
         <Card hover={false} data-testid="care-missed-card">
           <div className="label-eyebrow mb-1 flex items-center gap-2"><AlertOctagon className="w-3.5 h-3.5 text-equine-clay" /> Missed care</div>
-          <div className="text-[12.5px] text-equine-inkMuted mb-2">Tasks whose window closed without being done. Barn management or a trainer records why and what was done about it.</div>
+          <div className="text-sm text-equine-inkMuted mb-2">Tasks whose window closed without being done. Barn management or a trainer records why and what was done about it.</div>
+          {failed.missed && <ReadFailure testid={misses.length ? "care-missed-stale" : "care-missed-failed"} onRetry={load} retrying={pending.missed}>
+            {misses.length ? "Missed care could not be refreshed, so this list may be out of date."
+              : "Missed care could not be loaded. Check your connection before assuming nothing was missed."}</ReadFailure>}
           {misses.map((m) => (
             <div key={m.id} className="py-2 hairline" data-testid={`care-miss-${m.id}`}>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-equine-ivory text-[13.5px] truncate">{m.task_title || humanize(m.category)}{m.horse_names?.length ? ` · ${m.horse_names.join(", ")}` : ""}</div>
-                  <div className="text-[12px] text-equine-inkMuted">Due {fmtDate(m.scheduled_at)} {fmtTime(m.scheduled_at)} · missed {fmtDate(m.missed_at)} {fmtTime(m.missed_at)}</div>
+                  <div className="text-equine-ivory text-[15px] break-words">{m.task_title || humanize(m.category)}{m.horse_names?.length ? ` · ${m.horse_names.join(", ")}` : ""}</div>
+                  <div className="text-sm text-equine-inkMuted">Due {fmtDate(m.scheduled_at)} {fmtTime(m.scheduled_at)} · missed {fmtDate(m.missed_at)} {fmtTime(m.missed_at)}</div>
                 </div>
-                {canAck && ackFor !== m.id && <button type="button" onClick={() => requestRecoveryLeave(() => setAckFor(m.id))} data-testid={`care-miss-ack-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 whitespace-nowrap">Acknowledge</button>}
+                {canAck && ackFor !== m.id && <button type="button" onClick={() => requestRecoveryLeave(() => setAckFor(m.id))} data-testid={`care-miss-ack-${m.id}`} className="btn-secondary text-sm !py-1.5 !px-3 whitespace-nowrap">Acknowledge</button>}
               </div>
               {canAck && ackFor === m.id && (
-                <MissAcknowledgement key={m.id} miss={m} onDone={() => { setAckFor(null); load(); }} onClose={() => setAckFor(null)} />
+                <MissAcknowledgement key={m.id} miss={m} onDone={() => acknowledged(m.id)} onClose={() => setAckFor(null)} />
               )}
             </div>
           ))}
         </Card>
       )}
-      {orders.length > 0 && (
+      {(orders.length > 0 || failed.rest || checking) && (
         <Card hover={false} data-testid="care-stall-rest-card">
           <div className="label-eyebrow mb-1 flex items-center gap-2"><BedDouble className="w-3.5 h-3.5 text-equine-lilac" /> On stall rest</div>
+          {checking && <div role="status" className="text-sm text-equine-inkMuted py-2" data-testid="care-stall-rest-checking">Checking which horses are on stall rest…</div>}
+          {failed.rest && <ReadFailure testid={orders.length ? "care-stall-rest-stale" : "care-stall-rest-failed"} onRetry={load} retrying={pending.rest}>
+            {orders.length ? "Stall rest could not be refreshed, so this list may be out of date. Check each horse's page before turnout."
+              : "Stall rest could not be loaded. Check each horse's page before turnout; don't assume none is on rest."}</ReadFailure>}
           {orders.map((o) => (
             <div key={o.id} className="py-2 hairline flex items-start justify-between gap-3" data-testid={`care-stall-rest-${o.horse_id}`}>
               <div className="min-w-0">
-                <div className="text-equine-ivory text-[13.5px]">{o.horse_name || o.horse_id}</div>
-                <div className="text-[12px] text-equine-inkMuted">{restrictionText(o.restrictions)}{o.review_date ? ` · review ${fmtDate(o.review_date)}` : ""}</div>
-                <div className="text-[12px] text-equine-inkMuted">{o.reason}</div>
+                <div className="text-equine-ivory text-[15px]">{o.horse_name || o.horse_id}</div>
+                <div className="text-sm text-equine-inkMuted">{restrictionText(o.restrictions)}{o.review_date ? ` · review ${fmtDate(o.review_date)}` : ""}</div>
+                <div className="text-sm text-equine-inkMuted">{o.reason}</div>
               </div>
               <StatusPill tone="critical">stall rest</StatusPill>
             </div>
           ))}
         </Card>
       )}
+    </div>
+  );
+}
+
+// The care screens' shape for a read that didn't answer (FF-10-R009): said in words, as an alert, with Try again.
+// While a retry is out the words stay (nothing new is known yet) and the button says so and waits.
+function ReadFailure({ testid, onRetry, retrying = false, children }) {
+  return (
+    <div role="alert" className="text-equine-clay text-sm py-2 flex items-center gap-3 flex-wrap" data-testid={testid}>
+      <span>{children}</span>
+      <button type="button" className="btn-secondary min-h-[44px]" onClick={onRetry} disabled={retrying} aria-busy={retrying || undefined}>
+        {retrying ? "Trying again…" : "Try again"}
+      </button>
     </div>
   );
 }

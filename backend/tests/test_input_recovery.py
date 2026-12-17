@@ -625,3 +625,28 @@ def test_the_arena_form_saves_its_raw_fields_to_recovery(field, value):
     """FF-19-R005, R007: these are on the form but not the display registry, so a draft holding one failed to sync."""
     recovery.validate_payload("quick_add_arena_schedule", {"form": {"arena_name": "Indoor", field: value}, "submission": None})
 
+
+
+def test_boarding_draft_recovers_signer_context_separately_from_offer_dates():
+    c, db, _ = client()
+    db.document_templates.rows.append({"id": "fictional-boarding-template", "barn_id": "barn",
+                                       "document_type": "boarding_facility_services_agreement", "status": "active"})
+    db.users.rows.append({"id": "fictional-adult-owner", "barn_id": "barn", "role": "horse_owner"})
+    opened = open_draft(c, "quick_add_document_request")
+    payload = {"form": {
+        "template_id": "fictional-boarding-template", "subject_user_id": "fictional-adult-owner",
+        "purpose": "Please review the fictional boarding agreement.", "due_at": "2025-09-25",
+        "boarding_effective_from": "2025-10-01", "boarding_effective_through": "2026-12-31",
+    }, "submission": None}
+    write = encrypted(opened, payload)
+    saved = put(c, opened, write)
+    assert saved.status_code == 200, saved.text
+    assert put(c, opened, write).json()["replayed"] is True
+
+    reopened = open_draft(c, "quick_add_document_request")
+    assert reopened["draft_id"] == opened["draft_id"] and reopened["revision"] == 1
+    snap = reopened["snapshot"]
+    decrypted = AESGCM(recovery.unb64(reopened["key_b64"])).decrypt(
+        recovery.unb64(snap["nonce_b64"]), recovery.unb64(snap["ciphertext_b64"]),
+        recovery.canonical({**reopened["binding"], "revision": 1}))
+    assert json.loads(decrypted) == payload

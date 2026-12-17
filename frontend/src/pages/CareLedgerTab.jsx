@@ -37,10 +37,14 @@ import OwnerReadsHint from "../components/OwnerReadsHint";
 import CareChecklistPanel from "../components/CareChecklistPanel";
 import CarePlanSnapshot from "../components/CarePlanSnapshot";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
+import DocumentHandoffsReceived from "../components/DocumentHandoffsReceived";
 import { useAuth } from "../context/AuthContext";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { visitBy } from "../lib/visitAttribution";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import CareOwnerRequestDetails, { CARE_MESSAGE_REMOVED, END_REVIEW_OUTCOMES, RequestMessages, answeredOff, careRequestsPath, isRequestFor, listFor,
+  newRequestId, refused, requestPath, serverText, useRequestMessages } from "../components/CareOwnerRequestDetails";
 
 const SECTION_LABELS = {
   feeding:           "Feeding",
@@ -78,7 +82,7 @@ const STATUS_LABELS = {
 };
 
 const KV = ({ label, value }) => (
-  <div className="py-1.5 flex gap-3 text-[13px]">
+  <div className="py-1.5 flex gap-3 text-sm">
     <div className="text-equine-inkMuted min-w-[140px]">{label}</div>
     <div className="text-equine-silver">{value ?? "—"}</div>
   </div>
@@ -89,7 +93,7 @@ const EditButton = ({ section, onClick }) => (
     type="button"
     onClick={onClick}
     data-testid={`horse-ledger-edit-${section}`}
-    className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-2.5 py-1 rounded transition-colors"
+    className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-2.5 py-1 rounded transition-colors"
   >
     Edit
   </button>
@@ -116,10 +120,10 @@ const StructuredLegacyEnvelope = ({ envelope, renderStructured }) => {
       {structured && renderStructured ? renderStructured(structured) : null}
       {legacy && (
         <div className="mt-3 pt-3 border-t border-equine-silver/10">
-          <div className="text-[10.5px] tracking-[0.22em] uppercase text-equine-inkMuted mb-1">
+          <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted mb-1">
             Legacy value (from existing record)
           </div>
-          <div className="text-[13px] text-equine-silver/70 whitespace-pre-wrap">
+          <div className="text-sm text-equine-silver/70 whitespace-pre-wrap">
             {Array.isArray(legacy) ? legacy.join(", ") : String(legacy)}
           </div>
         </div>
@@ -156,12 +160,12 @@ export function LedgerHadNote({ field, value, onDismiss }) {
     try { await onDismiss(); } catch (e) { setFailed(true); } finally { setBusy(false); }
   };
   return (
-    <div className="pb-1.5 sm:pl-[152px] text-[12px] text-equine-inkMuted break-words" data-testid={`ledger-had-${field}`}>
+    <div className="pb-1.5 sm:pl-[152px] text-sm text-equine-inkMuted break-words" data-testid={`ledger-had-${field}`}>
       Care Ledger had: <span className="text-equine-silver">{String(value)}</span>
       <span className="block text-equine-inkMuted">Kept from before the horse record held this field. It clears when the field's value changes, or when you dismiss it.</span>
       {onDismiss && (
         <button type="button" disabled={busy} onClick={dismiss} data-testid={`ledger-had-dismiss-${field}`}
-                className="mt-1 min-h-10 text-[11px] tracking-[0.14em] uppercase text-equine-inkMuted hover:text-equine-ink disabled:opacity-40">
+                className="mt-1 min-h-10 text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink disabled:opacity-40">
           Dismiss note
         </button>
       )}
@@ -222,7 +226,7 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
       <div className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 shadow-2xl flex flex-col">
         <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 sticky top-0 bg-equine-black z-10 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="label-eyebrow text-[10.5px] text-equine-inkMuted">{eyebrow}</div>
+            <div className="label-eyebrow text-sm text-equine-inkMuted">{eyebrow}</div>
             <div className="text-[18px] font-serif text-equine-silver mt-1 truncate">{title}</div>
           </div>
           <button
@@ -244,7 +248,7 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
           {children}
           {error ? (
             <div
-              className="text-[12.5px] text-equine-inkMuted border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
+              className="text-sm text-equine-inkMuted border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
               data-testid="horse-ledger-drawer-error"
             >
               {error}
@@ -259,7 +263,7 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
             onClick={onClose}
             disabled={saving}
             data-testid="horse-ledger-drawer-cancel"
-            className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-inkMuted px-4 py-2 hover:text-equine-ink"
+            className="min-h-11 text-sm tracking-[0.06em] uppercase text-equine-inkMuted px-4 py-2 hover:text-equine-ink"
           >
             Cancel
           </button>
@@ -268,7 +272,7 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
             onClick={onSave}
             disabled={saving}
             data-testid="horse-ledger-drawer-save"
-            className="min-h-11 text-[12px] tracking-[0.18em] uppercase bg-equine-silver/15 hover:bg-equine-silver/25 text-equine-silver border border-equine-silver/25 px-5 py-2 rounded disabled:opacity-40"
+            className="min-h-11 text-sm tracking-[0.06em] uppercase bg-equine-silver/15 hover:bg-equine-silver/25 text-equine-silver border border-equine-silver/25 px-5 py-2 rounded disabled:opacity-40"
           >
             {saving ? "Saving…" : saveLabel}
           </button>
@@ -284,7 +288,7 @@ const withOwnerHint = (field, ownerReads, horseId) => (ownerReads ? <div>{field}
 
 const Field = ({ label, name, value, onChange, type = "text", placeholder, testid, ownerReads = false, horseId = null }) => withOwnerHint(
   <label className="block">
-    <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">{label}</span>
+    <span className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted block mb-1">{label}</span>
     <input
       type={type === "number" ? "text" : type}
       inputMode={type === "number" ? "decimal" : undefined}
@@ -292,31 +296,31 @@ const Field = ({ label, name, value, onChange, type = "text", placeholder, testi
       placeholder={placeholder}
       onChange={(e) => onChange(name, e.target.value)}
       data-testid={testid}
-      className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none"
+      className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none"
     />
   </label>, ownerReads, horseId);
 
 const TextArea = ({ label, name, value, onChange, placeholder, testid, rows = 3, ownerReads = false, horseId = null }) => withOwnerHint(
   <label className="block">
-    <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">{label}</span>
+    <span className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted block mb-1">{label}</span>
     <textarea
       rows={rows}
       value={value ?? ""}
       placeholder={placeholder}
       onChange={(e) => onChange(name, e.target.value)}
       data-testid={testid}
-      className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none resize-y"
+      className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none resize-y"
     />
   </label>, ownerReads, horseId);
 
 const Select = ({ label, name, value, onChange, options, testid }) => (
   <label className="block">
-    <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">{label}</span>
+    <span className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted block mb-1">{label}</span>
     <select
       value={value ?? ""}
       onChange={(e) => onChange(name, e.target.value)}
       data-testid={testid}
-      className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none"
+      className="min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver focus:border-equine-silver/35 outline-none"
     >
       <option value="">—</option>
       {options.map((o) => (
@@ -328,7 +332,7 @@ const Select = ({ label, name, value, onChange, options, testid }) => (
 
 const Toggle = ({ label, name, value, onChange, testid }) => (
   <label className="flex min-h-11 items-center justify-between gap-3 py-2">
-    <span className="text-[13px] text-equine-silver">{label}</span>
+    <span className="text-sm text-equine-silver">{label}</span>
     <button
       type="button"
       onClick={() => onChange(name, !value)}
@@ -347,7 +351,7 @@ const SchedulePresetPicker = ({ section, value, onPreset, testid }) => {
   const presets = SCHEDULE_PRESETS[section] || [];
   return (
     <div data-testid={testid} className="border border-equine-silver/10 rounded p-3 bg-equine-black/35">
-      <div className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted mb-2">
+      <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted mb-2">
         Schedule
       </div>
       <div className="flex flex-wrap gap-2 mb-3">
@@ -357,13 +361,13 @@ const SchedulePresetPicker = ({ section, value, onPreset, testid }) => {
             type="button"
             onClick={() => onPreset(preset.rows)}
             data-testid={`${testid}-preset-${preset.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
-            className="min-h-10 text-[11px] tracking-[0.14em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-2 rounded"
+            className="min-h-10 text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-2 rounded"
           >
             {preset.label}
           </button>
         ))}
       </div>
-      <div className="text-[12px] text-equine-inkMuted leading-relaxed">
+      <div className="text-sm text-equine-inkMuted leading-relaxed">
         Safe owner-facing shape:{" "}
         {section === "feeding"
           ? "{time, label, amount}"
@@ -372,13 +376,13 @@ const SchedulePresetPicker = ({ section, value, onPreset, testid }) => {
       {rows.length > 0 ? (
         <div className="mt-3 space-y-1" data-testid={`${testid}-preview`}>
           {rows.map((row, idx) => (
-            <div key={`${idx}-${row.time || row.label}`} className="text-[12.5px] text-equine-silver/85">
+            <div key={`${idx}-${row.time || row.label}`} className="text-sm text-equine-silver/85">
               {Object.entries(row).map(([k, v]) => `${k}: ${v}`).join(" · ")}
             </div>
           ))}
         </div>
       ) : (
-        <div className="mt-3 text-[12.5px] text-equine-inkMuted">No schedule preset selected.</div>
+        <div className="mt-3 text-sm text-equine-inkMuted">No schedule preset selected.</div>
       )}
     </div>
   );
@@ -512,11 +516,16 @@ export default function CareLedgerTab({ horseId }) {
     return () => { cancelled = true; };
   }, [horseId,read]);
 
-  // FF-09-R009 / FF-08-R009: a link to this horse's care plan or care history lands on it once the ledger is shown.
-  const ledgerShown = !!data;
+  // FF-09-R009 / FF-08-R009: a link to this horse's care plan or care history lands on it the first time the ledger is
+  // shown. The sections are hidden until `loading` ends, and React may draw between the data arriving and that. A later
+  // reload shows "Loading" again and must not move the reader.
+  const ledgerShown = !!data && !loading;
+  const landed = useRef(false);
   useEffect(() => {
+    if (!ledgerShown || landed.current) return;
+    landed.current = true;
     const hash = window.location.hash;
-    if (ledgerShown && (hash === "#care-plan" || hash === "#care-history")) {
+    if (hash === "#care-plan" || hash === "#care-history") {
       document.getElementById(hash.slice(1))?.scrollIntoView?.({ block: "start" });
     }
   }, [ledgerShown]);
@@ -539,7 +548,7 @@ export default function CareLedgerTab({ horseId }) {
       <div className="flex items-center justify-between">
         <div>
           <div className="label-eyebrow">Care Ledger</div>
-          <div className="text-[12.5px] text-equine-inkMuted mt-1">
+          <div className="text-sm text-equine-inkMuted mt-1">
             {isOwner
               ? "Owner view — the full ledger. Everything recorded about your horse is here (FD-2026-09-09-28)."
               : canEdit
@@ -553,7 +562,7 @@ export default function CareLedgerTab({ horseId }) {
               type="button"
               onClick={() => openDrawer("visibility_policy")}
               data-testid="horse-ledger-edit-visibility_policy"
-              className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-1.5 rounded"
+              className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-1.5 rounded"
             >
               Owner visibility
             </button>
@@ -561,7 +570,7 @@ export default function CareLedgerTab({ horseId }) {
               type="button"
               onClick={() => openDrawer("visibility_template")}
               data-testid="horse-ledger-edit-visibility_template"
-              className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-1.5 rounded"
+              className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-1.5 rounded"
             >
               Barn template
             </button>
@@ -635,11 +644,11 @@ export default function CareLedgerTab({ horseId }) {
         {Array.isArray(data.equipment) && data.equipment.length > 0 ? (
           <ul className="space-y-1.5">
             {data.equipment.map((eq) => (
-              <li key={eq.id} className="flex items-center justify-between text-[13px]">
+              <li key={eq.id} className="flex items-center justify-between text-sm">
                 <span className="text-equine-silver">
                   {eq.category}{eq.label ? ` — ${eq.label}` : ""}
                   {eq.status && eq.status !== "active" ? (
-                    <span className="ml-2 text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted">
+                    <span className="ml-2 text-sm uppercase tracking-[0.06em] text-equine-inkMuted">
                       ({eq.status})
                     </span>
                   ) : null}
@@ -649,7 +658,7 @@ export default function CareLedgerTab({ horseId }) {
                     type="button"
                     onClick={() => openDrawer("equipment_edit", { equipment: eq })}
                     data-testid={`horse-ledger-equipment-edit-${eq.id}`}
-                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
+                    className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink"
                   >
                     Edit
                   </button>
@@ -672,14 +681,14 @@ export default function CareLedgerTab({ horseId }) {
         ) : (
           <ul className="space-y-1.5">
             {(data.service_providers || []).map((sp, idx) => (
-              <li key={sp.id || idx} className="text-[13px] text-equine-silver/80 flex items-center justify-between">
+              <li key={sp.id || idx} className="text-sm text-equine-silver/80 flex items-center justify-between">
                 <span>{sp.category}{sp.name ? ` — ${sp.name}` : ""}</span>
                 {canEdit && !isOwner && sp.id ? (
                   <button
                     type="button"
                     onClick={() => openDrawer("assignment_edit", { assignment: sp })}
                     data-testid={`horse-ledger-assignment-edit-${sp.id}`}
-                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
+                    className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink"
                   >
                     Edit
                   </button>
@@ -693,7 +702,7 @@ export default function CareLedgerTab({ horseId }) {
             type="button"
             onClick={() => openDrawer("assignment_new")}
             data-testid="horse-ledger-assignment-new"
-            className="mt-3 text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
+            className="mt-3 text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink"
           >
             + Assign provider to horse
           </button>
@@ -706,6 +715,8 @@ export default function CareLedgerTab({ horseId }) {
         {/* G1 A9 (D-V11): the horse's certificates; staff read, the owner or a provider adds */}
         <HorseDocumentsSection horseId={horseId} testid="staff-horse-documents" />
         <ProviderDocumentsList horseId={horseId} testid="staff-provider-documents" />
+        {/* FF-26-R006: documents a provider handed to this person for this horse (hidden while there are none). */}
+        <DocumentHandoffsReceived horseId={horseId} testid="staff-document-handoffs" />
         <DailyChecksSection
           horseId={horseId}
           checks={data.daily_checks_recent || []}
@@ -731,7 +742,7 @@ export default function CareLedgerTab({ horseId }) {
 
       {/* G1 WS-E (ES-FEAT-CARE-016): reasoned care-plan changes with the prior values kept */}
       {STAFF_ROLES.has(role) && !isOwner ? (
-        <CarePlanChangesPanel horseId={horseId} canEdit={canEdit} className="mt-6" />
+        <CarePlanChangesPanel horseId={horseId} canEdit={canEdit} planOnly={planOnly} className="mt-6" />
       ) : null}
 
       {/* Owner transparency T3: notes kept from the owner live outside care notes; the server decides who reads them */}
@@ -747,6 +758,12 @@ export default function CareLedgerTab({ horseId }) {
       {/* Owner requests — Phase HorseOps-1E. Manager/admin only. */}
       {MUTATOR_ROLES.has(role) && !isOwner ? (
         <OwnerRequestsSection horseId={horseId} />
+      ) : null}
+
+      {/* FF-11-R002/R007/R008: typed owner care requests. Barn management and the horse's trainer (the server's
+          reads_all; a trainer the horse isn't assigned to gets the list's 404). Nothing shows while the switch is off. */}
+      {(MANAGEMENT_ROLES.has(role) || role === "trainer") && !isOwner ? (
+        <CareOwnerRequestsSection horseId={horseId} />
       ) : null}
 
       {drawer ? (
@@ -785,7 +802,7 @@ function ManagerPulse() {
     return (
       <div
         data-testid="horse-ledger-manager-pulse-error"
-        className="rounded-lg border border-equine-silver/15 bg-equine-silver/5 px-4 py-3 text-[12.5px] text-equine-inkMuted"
+        className="rounded-lg border border-equine-silver/15 bg-equine-silver/5 px-4 py-3 text-sm text-equine-inkMuted"
       >
         {err}
       </div>
@@ -801,7 +818,7 @@ function ManagerPulse() {
       <div className="flex items-center justify-between gap-3 mb-3">
         <div>
           <div className="label-eyebrow">Manager pulse</div>
-          <div className="text-[12px] text-equine-inkMuted mt-1">
+          <div className="text-sm text-equine-inkMuted mt-1">
             Active care items by horse, sorted by severity and recency.
           </div>
         </div>
@@ -814,12 +831,12 @@ function ManagerPulse() {
             className="rounded border border-equine-silver/10 bg-equine-black/45 px-3 py-2"
           >
             <div className="flex items-center justify-between gap-3">
-              <div className="text-[13px] text-equine-silver">{item.horse_name}</div>
-              <div className="text-[10.5px] tracking-[0.16em] uppercase text-equine-inkMuted">
+              <div className="text-sm text-equine-silver">{item.horse_name}</div>
+              <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted">
                 {item.top_severity}
               </div>
             </div>
-            <div className="text-[12px] text-equine-inkMuted mt-1">
+            <div className="text-sm text-equine-inkMuted mt-1">
               {item.open_count} active · {item.urgent_count} urgent · {item.attention_count} attention
             </div>
           </div>
@@ -1029,7 +1046,7 @@ export function CareProfileSectionDrawer({ section, title, eyebrow, horseId, ini
         if (f.name === "staff_only_warnings") return (
           <div key={f.name}>
             {String(initial?.[f.name] || "").trim() ? (  // text written while the field was staff-only, not new typing
-              <p className="mb-2 rounded border border-equine-lilac/30 bg-equine-lilac/10 px-3 py-2 text-[12.5px] text-equine-ivory"
+              <p className="mb-2 rounded border border-equine-lilac/30 bg-equine-lilac/10 px-3 py-2 text-sm text-equine-ivory"
                  role="note" data-testid="handling-warnings-move-banner">
                 This field was once staff-only; the owner can now read it. Move anything the barn keeps from the owner
                 into a staff note, then clear it here.
@@ -1303,7 +1320,7 @@ function VisibilityPolicyDrawer({ horseId, onClose, onSaved }) {
             eyebrow="Privacy · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
-      <p className="text-[12px] text-equine-inkMuted leading-relaxed">
+      <p className="text-sm text-equine-inkMuted leading-relaxed">
         Since 10 Sep 2026 (FD-2026-09-09-28) the horse&apos;s owner reads the
         full ledger; this policy no longer narrows what the owner sees. It
         still shapes the care snapshot handed to a new owner in a passport
@@ -1312,10 +1329,10 @@ function VisibilityPolicyDrawer({ horseId, onClose, onSaved }) {
       {Object.entries(POLICY_KEYS).map(([section, keys]) => (
         <div key={section} className="border border-equine-silver/10 rounded p-3"
              data-testid={`horse-ledger-policy-section-${section}`}>
-          <div className="label-eyebrow text-[10.5px] mb-2">{SECTION_LABELS[section] || section}</div>
+          <div className="label-eyebrow text-sm mb-2">{SECTION_LABELS[section] || section}</div>
           <div className="space-y-1">
             {keys.map((k) => (
-              <label key={k} className="flex items-center justify-between gap-3 text-[13px] py-1 cursor-pointer">
+              <label key={k} className="flex items-center justify-between gap-3 text-sm py-1 cursor-pointer">
                 <span className="text-equine-silver/85">{k}</span>
                 <input disabled={editor.busy || editor.pending || editor.locked}
                   type="checkbox"
@@ -1410,7 +1427,7 @@ export function VisibilityTemplateDrawer({ onClose }) {
             saving={saving || editor.disabled} error={error}
             saveLabel={saving ? "Saving…" : "Save template"}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
-      <p className="text-[12px] text-equine-inkMuted leading-relaxed">
+      <p className="text-sm text-equine-inkMuted leading-relaxed">
         Set the default owner-visible fields for this barn, then apply it
         across the horse roster. The server still rejects staff-only keys
         and writes one per-horse policy row so owner reads stay unchanged.
@@ -1418,7 +1435,7 @@ export function VisibilityTemplateDrawer({ onClose }) {
       {message ? (
         <div
           data-testid="horse-ledger-template-message"
-          className="text-[12.5px] text-equine-silver border border-equine-silver/20 bg-equine-silver/5 px-3 py-2 rounded"
+          className="text-sm text-equine-silver border border-equine-silver/20 bg-equine-silver/5 px-3 py-2 rounded"
         >
           {message}
         </div>
@@ -1426,10 +1443,10 @@ export function VisibilityTemplateDrawer({ onClose }) {
       {Object.entries(POLICY_KEYS).map(([section, keys]) => (
         <div key={section} className="border border-equine-silver/10 rounded p-3"
              data-testid={`horse-ledger-template-section-${section}`}>
-          <div className="label-eyebrow text-[10.5px] mb-2">{SECTION_LABELS[section] || section}</div>
+          <div className="label-eyebrow text-sm mb-2">{SECTION_LABELS[section] || section}</div>
           <div className="space-y-1">
             {keys.map((k) => (
-              <label key={k} className="flex items-center justify-between gap-3 text-[13px] py-1 cursor-pointer">
+              <label key={k} className="flex items-center justify-between gap-3 text-sm py-1 cursor-pointer">
                 <span className="text-equine-silver/85">{k}</span>
                 <input disabled={editor.busy || editor.pending || editor.locked}
                   type="checkbox"
@@ -1448,7 +1465,7 @@ export function VisibilityTemplateDrawer({ onClose }) {
         onClick={applyTemplate}
         disabled={applying || saving || editor.disabled}
         data-testid="horse-ledger-template-apply-all"
-        className="w-full text-[11px] tracking-[0.18em] uppercase text-equine-silver border border-equine-silver/25 bg-equine-silver/10 hover:bg-equine-silver/15 px-3 py-2 rounded disabled:opacity-40"
+        className="w-full text-sm tracking-[0.06em] uppercase text-equine-silver border border-equine-silver/25 bg-equine-silver/10 hover:bg-equine-silver/15 px-3 py-2 rounded disabled:opacity-40"
       >
         {applying ? "Applying…" : "Apply saved template to all horses"}
       </button>
@@ -1475,14 +1492,14 @@ const QUICK_ACTIONS = [
 const StatusBadge = ({ status }) => {
   // Approved EquineSync palette only, with muted non-red status treatment.
   const tone = ({
-    ok:              "border-equine-lilac/40 text-equine-lilac",
-    needs_attention: "border-equine-silver/40 text-equine-silver",
-    missed:          "border-equine-platinum/35 text-equine-inkMuted",
+    ok:              "border-equine-lilac text-equine-inkMuted",
+    needs_attention: "border-equine-silver text-equine-ink",
+    missed:          "border-equine-clay text-equine-clay",
     not_applicable:  "border-equine-silver/15 text-equine-inkMuted",
   })[status] || "border-equine-silver/15 text-equine-inkMuted";
   return (
     <span
-      className={`text-[10px] tracking-[0.16em] uppercase px-2 py-0.5 rounded border ${tone}`}
+      className={`text-sm tracking-[0.06em] uppercase px-2 py-0.5 rounded border ${tone}`}
       data-testid={`daily-check-status-${status}`}
     >
       {STATUS_LABELS[status] || status}
@@ -1512,7 +1529,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">Daily checks</div>
-        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted" data-testid="owner-reads-section">
+        <span className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted" data-testid="owner-reads-section">
           The owner can read these
         </span>
       </div>
@@ -1521,7 +1538,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
       {isBlocked ? (
         <div
           data-testid="daily-check-experience-block"
-          className="mb-3 text-[12px] text-equine-inkMuted border border-equine-silver/20 bg-equine-silver/5 px-3 py-2 rounded"
+          className="mb-3 text-sm text-equine-inkMuted border border-equine-silver/20 bg-equine-silver/5 px-3 py-2 rounded"
         >
           This horse requires{" "}
           <span className="uppercase tracking-[0.16em] text-equine-silver/90">
@@ -1542,7 +1559,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
               disabled={disabled}
               onClick={disabled ? undefined : () => onAddCheck(a.type)}
               data-testid={`daily-check-quick-${a.type}`}
-              className={`min-h-11 text-[11px] tracking-[0.18em] uppercase border px-3 py-2.5 rounded transition-colors ${
+              className={`min-h-11 text-sm tracking-[0.06em] uppercase border px-3 py-2.5 rounded transition-colors ${
                 disabled
                   ? "border-equine-silver/10 bg-equine-silver/0 text-equine-inkMuted opacity-40 cursor-not-allowed"
                   : "border-equine-silver/25 bg-equine-silver/5 text-equine-silver/90 hover:bg-equine-silver/10"
@@ -1556,7 +1573,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
           type="button"
           onClick={() => onAddCheck("general")}
           data-testid="daily-check-quick-general"
-          className="min-h-11 text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-2.5 rounded transition-colors"
+          className="min-h-11 text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-2.5 rounded transition-colors"
         >
           + Note
         </button>
@@ -1568,7 +1585,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
 
       {/* Recent list */}
       {checks.length === 0 ? (
-        <div className="text-[12.5px] text-equine-inkMuted italic"
+        <div className="text-sm text-equine-inkMuted italic"
              data-testid="daily-check-empty">
           No checks recorded yet today. Tap a chip above to record one.
         </div>
@@ -1577,22 +1594,22 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
           {checks.map((c) => (
             <li key={c.id}
                 data-testid={`daily-check-row-${c.id}`}
-                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[13px] py-2.5 border-b border-equine-silver/5 last:border-b-0">
+                className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm py-2.5 border-b border-equine-silver/5 last:border-b-0">
               <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
-                <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted min-w-[68px]">
+                <span className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted min-w-[68px]">
                   {CHECK_TYPE_LABELS[c.check_type] || c.check_type}
                 </span>
                 <StatusBadge status={c.status} />
-                <span className="text-equine-silver/75 text-[12.5px]">
+                <span className="text-equine-silver/75 text-sm">
                   {c.ai_care_review ? "Report recorded " : ""}{fmtWhen(c.checked_at)}
                 </span>
                 {c.notes ? (
-                  <span className="basis-full sm:basis-auto text-equine-inkMuted text-[12px] break-words"
+                  <span className="basis-full sm:basis-auto text-equine-inkMuted text-sm break-words"
                         data-testid={`daily-check-notes-${c.id}`}>
                     · {c.notes}
                   </span>
                 ) : null}
-                {c.ai_care_review && <details className="basis-full text-xs" data-testid={`daily-check-ai-review-${c.id}`}>
+                {c.ai_care_review && <details className="basis-full text-sm" data-testid={`daily-check-ai-review-${c.id}`}>
                   <summary>Reviewed transcript and original care plan</summary>
                   <p>This item was individually confirmed. It did not complete a task or record medication administration. Later amendments do not replace this original review.</p>
                   <p className="font-semibold mt-2">Original reported action</p><p>{c.ai_care_review.actual_snapshot?.notes}</p><p>Actual care time was not recorded or inferred from the transcript.</p>
@@ -1604,7 +1621,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
                   type="button"
                   onClick={() => onAmend(c)}
                   data-testid={`daily-check-amend-${c.id}`}
-                  className="self-start sm:self-auto min-h-11 px-3 text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/10 rounded"
+                  className="self-start sm:self-auto min-h-11 px-3 text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/10 rounded"
                 >
                   Amend
                 </button>
@@ -1854,13 +1871,13 @@ const ALERT_STATUS_LABELS = {
 const SeverityBadge = ({ severity }) => {
   // Approved EquineSync palette only. No red/orange warning wash here.
   const tone = ({
-    info:      "border-equine-lilac/40 text-equine-lilac",
-    attention: "border-equine-silverBlue/45 text-equine-silverBlue",
-    urgent:    "border-equine-silver/55 text-equine-silver",
+    info:      "border-equine-lilac text-equine-inkMuted",
+    attention: "border-equine-silver text-equine-ink",
+    urgent:    "border-equine-clay text-equine-clay",
   })[severity] || "border-equine-silver/15 text-equine-inkMuted";
   return (
     <span
-      className={`text-[10px] tracking-[0.18em] uppercase px-2 py-0.5 rounded border ${tone}`}
+      className={`text-sm tracking-[0.06em] uppercase px-2 py-0.5 rounded border ${tone}`}
       data-testid={`alert-severity-${severity}`}
     >
       {SEVERITY_LABELS[severity] || severity}
@@ -1870,7 +1887,7 @@ const SeverityBadge = ({ severity }) => {
 
 const AlertStatusPill = ({ status }) => (
   <span
-    className="text-[10px] tracking-[0.16em] uppercase px-1.5 py-0.5 rounded bg-equine-silver/10 text-equine-inkMuted"
+    className="text-sm tracking-[0.06em] uppercase px-1.5 py-0.5 rounded bg-equine-silver/10 text-equine-inkMuted"
     data-testid={`alert-status-${status}`}
   >
     {ALERT_STATUS_LABELS[status] || status}
@@ -1902,7 +1919,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">Alerts</div>
-        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted" data-testid="owner-reads-section">
+        <span className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted" data-testid="owner-reads-section">
           The owner can read these
         </span>
       </div>
@@ -1913,7 +1930,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
           <span
             key={sev}
             data-testid={`alerts-severity-counter-${sev}`}
-            className="text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 bg-equine-silver/5 text-equine-silver/85 px-3 py-1.5 rounded"
+            className="text-sm tracking-[0.06em] uppercase border border-equine-silver/20 bg-equine-silver/5 text-equine-silver/85 px-3 py-1.5 rounded"
           >
             {counts[sev] || 0} {SEVERITY_LABELS[sev]}
           </span>
@@ -1923,7 +1940,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
       {alerts.length === 0 ? (
         <div
           data-testid="alerts-empty"
-          className="text-[12.5px] text-equine-inkMuted italic"
+          className="text-sm text-equine-inkMuted italic"
         >
           No active alerts.
         </div>
@@ -1933,16 +1950,16 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
             <li
               key={a.id}
               data-testid={`alert-row-${a.id}`}
-              className="flex items-center justify-between gap-3 text-[13px] py-1.5 border-b border-equine-silver/5 last:border-b-0"
+              className="flex items-center justify-between gap-3 text-sm py-1.5 border-b border-equine-silver/5 last:border-b-0"
             >
               <div className="flex items-center gap-3 min-w-0 flex-wrap">
-                <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted min-w-[64px]">
+                <span className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted min-w-[64px]">
                   {ALERT_TYPE_LABELS[a.alert_type] || a.alert_type}
                 </span>
                 <SeverityBadge severity={a.severity} />
                 <AlertStatusPill status={a.status} />
                 {a.occurrence_count > 1 ? (
-                  <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted"
+                  <span className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted"
                         data-testid={`alert-count-${a.id}`}>
                     ×{a.occurrence_count}
                   </span>
@@ -1954,7 +1971,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
                     type="button"
                     onClick={() => transition(a.id, { status: "acknowledged" })}
                     data-testid={`alert-ack-${a.id}`}
-                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
+                    className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink"
                   >
                     Ack
                   </button>
@@ -1964,7 +1981,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
                     type="button"
                     onClick={() => setDrawer({ alert: a, mode: "close" })}
                     data-testid={`alert-close-${a.id}`}
-                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
+                    className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink"
                   >
                     Close
                   </button>
@@ -1973,7 +1990,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
                     type="button"
                     onClick={() => transition(a.id, { status: "open" })}
                     data-testid={`alert-reopen-${a.id}`}
-                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
+                    className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted hover:text-equine-ink"
                   >
                     Reopen
                   </button>
@@ -2077,25 +2094,25 @@ export function HistorySection({ horseId }) {
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">History</div>
-        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted" data-testid="owner-reads-section">
+        <span className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted" data-testid="owner-reads-section">
           The owner can read these
         </span>
       </div>
       {error ? (
-        <div className="text-[12.5px] text-equine-inkMuted" data-testid="history-error">{error}</div>
+        <div className="text-sm text-equine-inkMuted" data-testid="history-error">{error}</div>
       ) : items === null ? (
-        <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="history-loading">Loading…</div>
+        <div className="text-sm text-equine-inkMuted italic" data-testid="history-loading">Loading…</div>
       ) : items.length === 0 ? (
-        <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="history-empty">No history yet.</div>
+        <div className="text-sm text-equine-inkMuted italic" data-testid="history-empty">No history yet.</div>
       ) : (
         <ul className="space-y-1">
           {items.map((it, idx) => (
             <li
               key={`${it.entry_type}-${it.id || idx}-${it.ts}`}
               data-testid={`history-entry-${it.entry_type}-${it.id || idx}`}
-              className={`flex items-center gap-3 text-[12.5px] py-1 border-b border-equine-silver/5 last:border-b-0${it.shared_words ? " flex-wrap" : ""}`}
+              className={`flex items-center gap-3 text-sm py-1 border-b border-equine-silver/5 last:border-b-0${it.shared_words ? " flex-wrap" : ""}`}
             >
-              <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted min-w-[80px]">
+              <span className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted min-w-[80px]">
                 {it.entry_type === "daily_check" ? "Check"
                   : it.entry_type === "alert"       ? "Alert"
                   : it.entry_type === "provider_visit" ? "Visit"
@@ -2111,7 +2128,7 @@ export function HistorySection({ horseId }) {
                      it.follow_up?.due_date ? `Follow up by ${it.follow_up.due_date}` : ""].filter(Boolean).join(" · ")
                   : `${it.section}.${it.action}`}
               </span>
-              <span className="ml-auto text-[11.5px] text-equine-inkMuted shrink-0">
+              <span className="ml-auto text-sm text-equine-inkMuted shrink-0">
                 {fmtDateTime(it.ts)}
               </span>
               {it.shared_words && (
@@ -2119,7 +2136,7 @@ export function HistorySection({ horseId }) {
                   {it.shared_words.service_performed && <div className="break-words">{it.shared_words.service_performed}</div>}
                   {it.shared_words.remaining_work && <div className="break-words">Still to do: {it.shared_words.remaining_work}</div>}
                   {it.shared_words.notes && <div className="whitespace-pre-wrap break-words">{it.shared_words.notes}</div>}
-                  <div className="text-[11.5px] text-equine-inkMuted">{sharedByLabel(it.shared_words)}</div>
+                  <div className="text-sm text-equine-inkMuted">{sharedByLabel(it.shared_words)}</div>
                 </div>
               )}
             </li>
@@ -2131,7 +2148,7 @@ export function HistorySection({ horseId }) {
           <button type="button" className="btn-secondary min-h-11" disabled={loadingMore} onClick={showMore} data-testid="history-show-more">
             {loadingMore ? "Loading..." : "Show more"}
           </button>
-          {moreFailed && <span className="text-[12.5px] text-equine-clay" role="status" data-testid="history-more-error">Could not load more history.</span>}
+          {moreFailed && <span className="text-sm text-equine-clay" role="status" data-testid="history-more-error">Could not load more history.</span>}
         </div>
       )}
     </section>
@@ -2174,30 +2191,30 @@ function OwnerRequestsSection({ horseId }) {
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">Owner requests</div>
-        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted">
+        <span className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted">
           Manager + admin
         </span>
       </div>
       <CareEditorStatus editor={editor} />
       {error ? (
-        <div className="text-[12.5px] text-equine-inkMuted" data-testid="owner-requests-error">{error}</div>
+        <div className="text-sm text-equine-inkMuted" data-testid="owner-requests-error">{error}</div>
       ) : items === null ? (
-        <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="owner-requests-loading">Loading…</div>
+        <div className="text-sm text-equine-inkMuted italic" data-testid="owner-requests-loading">Loading…</div>
       ) : items.length === 0 ? (
-        <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="owner-requests-empty">No owner requests yet.</div>
+        <div className="text-sm text-equine-inkMuted italic" data-testid="owner-requests-empty">No owner requests yet.</div>
       ) : (
         <ul className="space-y-2">
           {items.map((r) => (
             <li
               key={r.id}
               data-testid={`staff-owner-request-row-${r.id}`}
-              className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[13px] py-1.5 border-b border-equine-silver/5 last:border-b-0"
+              className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-sm py-1.5 border-b border-equine-silver/5 last:border-b-0"
             >
               <div className="min-w-0">
-                <div className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted">
+                <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted">
                   {r.request_type} · {r.preferred_contact}
                 </div>
-                <div className="text-equine-silver/85 truncate">{r.message}</div>
+                <div className={r.message ? "text-equine-silver/85 truncate" : "text-equine-silver/85 break-words"}>{r.message || (r.sender_deleted_at && CARE_MESSAGE_REMOVED)}</div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <select
@@ -2205,7 +2222,7 @@ function OwnerRequestsSection({ horseId }) {
                   disabled={Boolean(busy) || editor.busy || editor.locked || Boolean(editor.pending)}
                   onChange={(e) => setForm({ requestId: r.id, status: e.target.value })}
                   data-testid={`staff-owner-request-status-mutator-${r.id}`}
-                  className="bg-equine-black/60 border border-equine-silver/15 rounded px-2 py-1 text-[12px] text-equine-silver"
+                  className="bg-equine-black/60 border border-equine-silver/15 rounded px-2 py-1 text-sm text-equine-silver"
                 >
                   <option value="new">New</option>
                   <option value="in_progress">In progress</option>
@@ -2218,5 +2235,292 @@ function OwnerRequestsSection({ horseId }) {
         </ul>
       )}
     </section>
+  );
+}
+
+
+// =====================================================================
+// FF-11-R002/R004/R007/R008 — typed owner care requests, barn side.
+// =====================================================================
+// Barn management, or the trainer assigned to the horse, reads every request on it, cancels one with a reason, writes
+// to the person who asked and records the end-of-dates review (core/care_owner_requests.py reads_all). Every route
+// answers 404 while CARE_OWNER_REQUESTS_ENABLED is off, and the list does to anyone it doesn't serve: nothing shows.
+const REQUEST_FIELD = "min-h-11 w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-sm text-equine-silver";
+const RELATIONS = { owner: "Owner", trainer: "Trainer", barn_management: "Barn management", assigned_care_staff: "Assigned care staff" };
+const UNCONFIRMED = "nothing is sent again on its own";
+
+export function CareOwnerRequestsSection({ horseId }) {
+  const [list, setList] = useState({ state: "loading", items: [] });
+  const [retry, setRetry] = useState(0);
+  // A lock (another person, role or barn) clears what was shown; an answer from before it is never applied.
+  const scope = useOperationalContext(() => setList({ state: "locked", items: [] }));
+  const { capture, requestConfig } = scope;
+  const reads = useRef(0);
+  useEffect(() => {
+    const order = ++reads.current, current = capture();
+    (async () => {
+      try {
+        const { data } = await api.get(careRequestsPath(horseId), requestConfig);
+        if (!current() || order !== reads.current) return;
+        const items = listFor(data, horseId);
+        setList(items ? { state: "on", items } : { state: "failed", items: [] });
+      } catch (error) {
+        if (current() && order === reads.current) setList({ state: answeredOff(error) ? "off" : "failed", items: [] });
+      }
+    })();
+  }, [horseId, retry, capture, requestConfig]);
+  const replace = (next) => setList((now) => ({ ...now, items: now.items.map((item) => (item.id === next.id ? next : item)) }));
+  if (list.state !== "on" && list.state !== "failed") return null;
+  return (
+    <section data-testid="horse-ledger-section-care_owner_requests" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <div className="label-eyebrow">Owner care requests</div>
+        <span className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted">Barn management + the horse's trainer</span>
+      </div>
+      {list.state === "failed" ? (
+        <p role="alert" className="text-sm text-equine-inkMuted">Owner care requests could not be loaded. Try again in a moment.</p>
+      ) : list.items.length === 0 ? (
+        <div className="text-sm text-equine-inkMuted italic">No owner care requests for this horse.</div>
+      ) : (
+        <ul className="space-y-3">
+          {list.items.map((item) => <BarnCareRequestRow key={item.id} item={item} horseId={horseId} scope={scope} onReplaced={replace} />)}
+        </ul>
+      )}
+      <button type="button" className="btn-secondary min-h-11 mt-3" onClick={() => setRetry((n) => n + 1)}>
+        {list.state === "failed" ? "Try again" : "Refresh requests"}
+      </button>
+    </section>
+  );
+}
+
+function BarnCareRequestRow({ item, horseId, scope, onReplaced }) {
+  const [panel, setPanel] = useState(null);   // "cancel" | "review" | "message"
+  const [notice, setNotice] = useState("");
+  const { messages, show, hide } = useRequestMessages(horseId, item.id, scope);
+  const open = item.status === "submitted";
+  const reviewDue = open && item.temporary_state?.review_required === true;
+  const openPanel = (name) => { setNotice(""); setPanel(name); };
+  const done = (next, words) => { setPanel(null); setNotice(words); if (next) onReplaced(next); };
+  return (
+    <li data-testid={`barn-care-request-${item.id}`} className="space-y-2 py-2 border-b border-equine-silver/5 last:border-b-0">
+      <CareOwnerRequestDetails item={item} audience="barn" />
+      {notice && <p role="status" className="text-sm">{notice}</p>}
+      {/* Reading the request's messages stays open beside any panel: it is how an unclear send is seen to have gone. */}
+      <div className="flex flex-wrap gap-2">
+        {!panel && open && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("cancel")}>Cancel request</button>}
+        {!panel && reviewDue && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("review")}>Record the end review</button>}
+        {!panel && !item.sender_deleted && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("message")}>Message the person who asked</button>}
+        <button type="button" className="btn-secondary min-h-11" onClick={messages ? hide : show}>{messages ? "Hide messages" : "Messages about this request"}</button>
+      </div>
+      {panel === "cancel" && <CancelCareRequest item={item} horseId={horseId} scope={scope} onClose={() => setPanel(null)}
+        onDone={(next) => done(next, "The request was cancelled.")} />}
+      {panel === "review" && <EndReviewCareRequest item={item} horseId={horseId} scope={scope} onClose={() => setPanel(null)}
+        onDone={(next) => done(next, "The end review was recorded.")} />}
+      {panel === "message" && <MessageCareRequester item={item} horseId={horseId} scope={scope}
+        onClose={(unclear) => { setPanel(null); if (unclear) setNotice(UNCLEAR_CLOSED); }}
+        onSent={() => { done(null, "Message sent."); if (messages) show(); }} />}
+      {messages && <RequestMessages state={messages} viewerId={scope.user?.id} />}
+    </li>
+  );
+}
+
+// One explicit POST about a request; the answer is applied only in the context it was asked in, and never twice.
+function useRequestCommand(scope) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const gate = useRef(false);
+  const run = async (work, failure) => {
+    if (gate.current || scope.locked) return;
+    const current = scope.capture();
+    gate.current = true; setBusy(true); setError("");
+    try { await work(current); } catch (e) { if (current()) setError(failure(e)); }
+    finally { if (current()) { gate.current = false; setBusy(false); } }
+  };
+  return { busy, error, setError, run };
+}
+
+function CancelCareRequest({ item, horseId, scope, onDone, onClose }) {
+  const [reason, setReason] = useState("");
+  const command = useRequestCommand(scope);
+  const submit = (event) => {
+    event.preventDefault();
+    if (!reason.trim()) { command.setError("A reason is required to cancel a request."); return; }
+    command.run(async (current) => {
+      const { data } = await api.post(requestPath(horseId, item.id, "/cancel"), { reason: reason.trim() }, scope.requestConfig);
+      if (!current()) return;
+      if (!isRequestFor(data?.request, horseId, item.id)) throw new Error("The answer did not confirm the cancellation.");
+      onDone(data.request);
+    }, (e) => (refused(e) ? serverText(e, "The request was not cancelled.")
+      : `The cancellation could not be confirmed. Refresh the requests to see where it stands; ${UNCONFIRMED}.`));
+  };
+  return (
+    <form onSubmit={submit} className="space-y-2" aria-label="Cancel this request">
+      <label className="block text-sm text-equine-inkMuted">{item.sender_deleted ? "Reason" : "Reason (the person who asked sees it)"}
+        <textarea value={reason} maxLength={500} rows={3} disabled={command.busy} className={`${REQUEST_FIELD} mt-1`} onChange={(e) => setReason(e.target.value)} />
+      </label>
+      <p className="text-sm text-equine-inkMuted">Cancelling closes the request for good.</p>
+      {command.error && <p role="alert" className="text-sm text-equine-clay">{command.error}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className="btn-secondary min-h-11" disabled={command.busy || scope.locked}>{command.busy ? "Cancelling…" : "Cancel the request"}</button>
+        <button type="button" className="btn-secondary min-h-11" disabled={command.busy} onClick={onClose}>Keep it open</button>
+      </div>
+    </form>
+  );
+}
+
+function EndReviewCareRequest({ item, horseId, scope, onDone, onClose }) {
+  const [outcome, setOutcome] = useState("");
+  const [note, setNote] = useState("");
+  const command = useRequestCommand(scope);
+  const submit = (event) => {
+    event.preventDefault();
+    if (!outcome) { command.setError("Choose what followed the end of the dates."); return; }
+    if (!note.trim()) { command.setError(item.sender_deleted ? "A note is required." : "A note is required. The person who asked sees it."); return; }
+    command.run(async (current) => {
+      const { data } = await api.post(requestPath(horseId, item.id, "/end-review"), { outcome, note: note.trim() }, scope.requestConfig);
+      if (!current()) return;
+      if (!isRequestFor(data?.request, horseId, item.id)) throw new Error("The answer did not confirm the review.");
+      onDone(data.request);
+    }, (e) => (refused(e) ? serverText(e, "The review was not recorded.")
+      : `The review could not be confirmed. Refresh the requests to see where it stands; ${UNCONFIRMED}.`));
+  };
+  return (
+    <form onSubmit={submit} className="space-y-2" aria-label="Record the end review">
+      <fieldset disabled={command.busy} className="space-y-1">
+        <legend className="text-sm text-equine-inkMuted">After the end of the dates</legend>
+        {Object.entries(END_REVIEW_OUTCOMES).map(([value, label]) => (
+          <label key={value} className="flex items-center gap-2 min-h-11 text-sm">
+            <input type="radio" name={`end-review-${item.id}`} checked={outcome === value} onChange={() => setOutcome(value)} /> {label}
+          </label>
+        ))}
+      </fieldset>
+      <label className="block text-sm text-equine-inkMuted">{item.sender_deleted ? "Note" : "Note (the person who asked sees it)"}
+        <textarea value={note} maxLength={500} rows={3} disabled={command.busy} className={`${REQUEST_FIELD} mt-1`} onChange={(e) => setNote(e.target.value)} />
+      </label>
+      <p className="text-sm text-equine-inkMuted">Recording the review changes no care plan, and the request's status stays as it is.</p>
+      {command.error && <p role="alert" className="text-sm text-equine-clay">{command.error}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className="btn-secondary min-h-11" disabled={command.busy || scope.locked}>{command.busy ? "Saving…" : "Record the review"}</button>
+        <button type="button" className="btn-secondary min-h-11" disabled={command.busy} onClick={onClose}>Close</button>
+      </div>
+    </form>
+  );
+}
+
+// Closing the message panel with a send that was never confirmed: what the row says afterwards.
+const UNCLEAR_CLOSED = "The last message may have been sent. Open Messages about this request to see what was sent before writing again.";
+
+function MessageCareRequester({ item, horseId, scope, onSent, onClose }) {
+  const [draft, setDraft] = useState({ state: "loading" });
+  const [reload, setReload] = useState(0);
+  const [selected, setSelected] = useState(null);
+  const [body, setBody] = useState("");
+  // While a send's answer is unclear: its request_id and exact input, checked through the message receipt before a
+  // resend is offered, and sent again only by a click.
+  const [attempt, setAttempt] = useState(null);
+  const command = useRequestCommand(scope);
+  const { capture, requestConfig } = scope;
+  useEffect(() => {
+    const current = capture();
+    setDraft({ state: "loading" });
+    (async () => {
+      try {
+        const { data } = await api.get(requestPath(horseId, item.id, "/messages/draft"), requestConfig);
+        if (!current()) return;
+        if (data?.care_owner_request_id !== item.id || !Array.isArray(data?.contacts)) throw new Error("The draft could not be read.");
+        const ids = data.contacts.map((c) => c.user_id);
+        setDraft({ state: "ready", subject: data.subject, contacts: data.contacts, version: data.recipient_context_version,
+                   suggested: (data.suggested_recipient_ids || []).filter((id) => ids.includes(id)) });
+        setSelected((now) => (now === null ? (data.suggested_recipient_ids || []).filter((id) => ids.includes(id)) : now.filter((id) => ids.includes(id))));
+      } catch (e) {
+        // A refusal is the server's answer (a lessee's request, say: its messages are held), so it offers no Try again.
+        if (current()) setDraft(refused(e) ? { state: "refused", text: serverText(e, "A message about this request can't be started here.") }
+          : { state: "failed", text: "The message draft could not be loaded. Try again in a moment." });
+      }
+    })();
+  }, [horseId, item.id, reload, capture, requestConfig]);
+  const chosen = selected || [];
+  const post = (next) => command.run(async (current) => {
+    setAttempt({ ...next, checked: false });
+    try {
+      const { data } = await api.post(requestPath(horseId, item.id, "/messages"), { ...next.payload, request_id: next.request_id }, requestConfig);
+      if (!current()) return;
+      if (!data?.id) throw new Error("The answer did not confirm the message.");
+      onSent();
+    } catch (e) {
+      if (!current()) return;
+      if (refused(e) && e?.response?.data?.detail?.code !== "command_pending") {
+        setAttempt(null);
+        command.setError(serverText(e, "The message was not sent."));
+        if (e?.response?.status === 409) setReload((n) => n + 1);   // contacts changed since the draft: read them again
+      } else {
+        command.setError(refused(e) ? serverText(e, "This send is already being made.")
+          : `We couldn't confirm the message was sent. Check it before sending again; ${UNCONFIRMED}.`);
+      }
+    }
+  }, () => `We couldn't confirm the message was sent. Check it before sending again; ${UNCONFIRMED}.`);
+  const send = (event) => {
+    event.preventDefault();
+    if (attempt || draft.state !== "ready") return;
+    if (!chosen.length) { command.setError("Choose who the message goes to."); return; }
+    if (!body.trim()) { command.setError("Write the message before sending."); return; }
+    post({ request_id: newRequestId(), payload: { selected_recipient_ids: chosen, recipient_context_version: draft.version, body: body.trim() } });
+  };
+  const check = () => command.run(async (current) => {
+    try {
+      const { data } = await api.get(`/messages/send-receipts/${encodeURIComponent(attempt.request_id)}`, requestConfig);
+      if (!current()) return;
+      if (data?.state === "completed" && data?.result?.id) { onSent(); return; }
+      if (data?.state === "rejected") { setAttempt(null); command.setError(data.message || "The send was declined."); return; }
+      command.setError(data?.message || "The send outcome is not yet confirmed.");
+    } catch (e) {
+      if (!current()) return;
+      if (answeredOff(e)) {
+        setAttempt((now) => ({ ...now, checked: true }));
+        command.setError("No send was recorded with this reference yet. You can send it again: it keeps the same reference, so it is never sent twice.");
+      } else command.setError(refused(e) ? serverText(e, "The check was refused.") : "The check could not be completed. Check again in a moment; nothing was sent again.");
+    }
+  }, () => "The check could not be completed. Check again in a moment; nothing was sent again.");
+  const resend = () => { if (attempt?.checked) post({ request_id: attempt.request_id, payload: attempt.payload }); };
+  const held = command.busy || Boolean(attempt) || scope.locked;
+  const toggle = (id) => setSelected((now) => ((now || []).includes(id) ? now.filter((value) => value !== id) : [...(now || []), id]));
+  if (draft.state !== "ready") return (
+    <div className="space-y-2">
+      {draft.state === "loading" ? <p role="status" className="text-sm">Loading the message draft…</p>
+        : <p role="alert" className="text-sm text-equine-clay">{draft.text}</p>}
+      <div className="flex flex-wrap gap-2">
+        {draft.state === "failed" && <button type="button" className="btn-secondary min-h-11" onClick={() => setReload((n) => n + 1)}>Try again</button>}
+        <button type="button" className="btn-secondary min-h-11" onClick={() => onClose(false)}>Close</button>
+      </div>
+    </div>
+  );
+  return (
+    <form onSubmit={send} className="space-y-2" aria-label="Message the person who asked">
+      <p className="text-sm">Subject: {draft.subject}</p>
+      <fieldset disabled={held} className="space-y-1">
+        <legend className="text-sm text-equine-inkMuted">Send to</legend>
+        {draft.contacts.length === 0 && <p className="text-sm text-equine-inkMuted">No current care contact can be messaged about this horse.</p>}
+        {draft.contacts.map((c) => (
+          <label key={c.user_id} className="flex items-center gap-2 min-h-11 text-sm">
+            <input type="checkbox" checked={chosen.includes(c.user_id)} onChange={() => toggle(c.user_id)} />
+            <span>{c.name} · {RELATIONS[c.relation] || String(c.relation || "contact").replace(/_/g, " ")}
+              {draft.suggested.includes(c.user_id) ? " · reaches the person who asked" : ""}
+              {c.through_guardian ? ` · you message their guardian: ${(c.required_guardians || []).map((p) => p.name).join(", ")}` : ""}</span>
+          </label>
+        ))}
+        <label className="block text-sm text-equine-inkMuted">Message
+          <textarea value={body} maxLength={2000} rows={4} className={`${REQUEST_FIELD} mt-1`} onChange={(e) => setBody(e.target.value)} />
+        </label>
+      </fieldset>
+      <p className="text-sm text-equine-inkMuted">Nothing is stored until you send. A sent message is kept in Messages, linked to this request.</p>
+      {command.error && <p role="alert" className="text-sm text-equine-clay">{command.error}</p>}
+      <div className="flex flex-wrap gap-2">
+        {!attempt && <button type="submit" className="btn-secondary min-h-11" disabled={command.busy || scope.locked}>{command.busy ? "Sending…" : "Send message"}</button>}
+        {attempt && <button type="button" className="btn-secondary min-h-11" disabled={command.busy || scope.locked} onClick={check}>Check the message</button>}
+        {attempt?.checked && <button type="button" className="btn-secondary min-h-11" disabled={command.busy || scope.locked} onClick={resend}>Send it again</button>}
+        {/* Close is always offered once nothing is in flight; an unclear send says so on the row when it closes. */}
+        <button type="button" className="btn-secondary min-h-11" disabled={command.busy} onClick={() => onClose(Boolean(attempt))}>Close</button>
+      </div>
+    </form>
   );
 }

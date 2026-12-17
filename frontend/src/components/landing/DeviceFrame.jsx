@@ -50,7 +50,7 @@ function Capture({ still, stillWebp, clip, alt, label, eager, className }) {
           type="button"
           onClick={() => setPaused((value) => !value)}
           aria-label={label ? `${verb} animation: ${label}` : `${verb} this animation`}
-          className="tap-44 absolute bottom-2 right-2 rounded-full border border-white/20 bg-equine-navyDeep px-4 text-[13px] font-medium tracking-wide text-white hover:bg-equine-navy focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-navyDeep"
+          className="tap-44 absolute bottom-2 right-2 rounded-full border border-white/20 bg-equine-navyDeep px-4 text-sm font-medium tracking-wide text-white hover:bg-equine-navy focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-navyDeep"
           data-testid="landing-capture-toggle"
         >
           {paused ? "Play" : "Pause"}
@@ -63,7 +63,7 @@ function Capture({ still, stillWebp, clip, alt, label, eager, className }) {
 export function PhoneFrame({ still, stillWebp, clip, alt, label, eager = false, className = "" }) {
   return (
     <div
-      className={`relative mx-auto w-full max-w-[290px] rounded-[2.4rem] border border-white/15 bg-equine-navyDeep p-2.5 shadow-[0_40px_90px_-40px_rgba(0,0,0,0.85)] ${className}`}
+      className={`relative mx-auto w-full max-w-[290px] rounded-[2.4rem] border border-white/15 bg-equine-navyDeep p-2.5 shadow-[0_30px_70px_-30px_rgba(60,50,90,0.45)] ${className}`}
       data-testid="landing-phone-frame"
     >
       <div className="relative overflow-hidden rounded-[1.9rem] bg-white aspect-[390/844]">
@@ -76,7 +76,7 @@ export function PhoneFrame({ still, stillWebp, clip, alt, label, eager = false, 
 export function BrowserFrame({ still, stillWebp, clip, alt, label, aspect = "944 / 590", eager = false, className = "" }) {
   return (
     <div
-      className={`overflow-hidden rounded-xl border border-white/15 bg-equine-navyDeep shadow-[0_40px_90px_-45px_rgba(0,0,0,0.85)] ${className}`}
+      className={`overflow-hidden rounded-xl border border-white/15 bg-equine-navyDeep shadow-[0_30px_70px_-35px_rgba(60,50,90,0.45)] ${className}`}
       data-testid="landing-browser-frame"
     >
       <div className="flex items-center gap-1.5 px-3.5 py-2.5 border-b border-white/10" aria-hidden="true">

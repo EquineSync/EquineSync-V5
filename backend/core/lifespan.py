@@ -31,13 +31,16 @@ from auth_security import ensure_refresh_indexes
 from notifications import (
     start_dispatcher as start_notification_dispatcher,
     ensure_indexes as ensure_notification_indexes,
+    ensure_notification_id_index,
 )
 from core.auth_tokens import ensure_auth_token_indexes
 from core.privileged_session import ensure_indexes as ensure_privileged_session_indexes  # P01-D
 from core import audit
+from core.admin_action_claims import COLLECTION as ADMIN_ACTION_CLAIMS
 from core.audit import ensure_audit_indexes
 from core.provider_documents import ensure_provider_document_indexes
 from core.horse_documents import ensure_horse_document_indexes
+from core.media_attachments import ensure_indexes as ensure_media_attachment_indexes
 from core.account_memberships import (
     ensure_account_membership_indexes,
     backfill_account_memberships_from_users,
@@ -171,15 +174,36 @@ async def _backfill_barn_id(db) -> int:
     return total
 
 
-def register_lifecycle(app, *, send_nudges):
+# FF-31-R002 PR A: how long shutdown gives message transactions still running (and the declines they started),
+# counted from the start of shutdown; those still running then are cancelled before the database client closes.
+MESSAGE_DRAIN_SECONDS = 10
+
+
+async def ensure_notification_ids(db) -> None:
+    """The unique index on notifications.id, reported as the "notification_ids" startup block."""
+    try:
+        await ensure_notification_id_index(db)
+    except Exception:
+        logger.exception("Could not build the unique index on notifications.id; rows may already share an id")
+        runtime_state.mark_index_block("notification_ids", False)
+        return
+    runtime_state.mark_index_block("notification_ids", True)
+
+
+def register_lifecycle(app, *, send_nudges, operations_router=None):
     """Attach startup/shutdown handlers (with background loops) to ``app``.
 
     ``send_nudges`` is the reports router's nudge sender, injected from the
     app-assembly layer so this module avoids importing ``server.py``.
     """
 
+    group_retry = None
+    calendar_expiry = None
+    safeguarding_retry = None
+
     @app.on_event("startup")
     async def on_startup():
+        nonlocal group_retry, safeguarding_retry, calendar_expiry
         # Phase 10B: mark process start for the readiness probe (no DB, no secrets).
         runtime_state.mark_started()
         # Optional local reset if empty, disabled by default and never allowed in
@@ -207,6 +231,7 @@ def register_lifecycle(app, *, send_nudges):
             await ensure_audit_indexes(db)
             await ensure_provider_document_indexes(db)
             await ensure_horse_document_indexes(db)
+            await ensure_media_attachment_indexes(db)
             # Codex backlog foundations: module records, location sharing, upload
             # intents, export manifests, and integration readiness collections.
             await ensure_backlog_indexes(db)
@@ -285,6 +310,7 @@ def register_lifecycle(app, *, send_nudges):
                 await db.safeguarding_reports.create_index([("student_profile_id", 1), ("status", 1)])
                 await db.safeguarding_reports.create_index("about_user_id")         # the unscoped case-party read
                 await db.safeguarding_reports.create_index("reported_by_user_id")
+                await db.safeguarding_decision_effects.create_index([("attempt_at", 1), ("_id", 1)])
                 runtime_state.mark_index_block("minor_safety", True)
             except Exception:
                 logger.exception("Build-Next-5A minor safety index foundation failed")
@@ -318,6 +344,10 @@ def register_lifecycle(app, *, send_nudges):
             # misreport the index block as failed.
             if not task_engine_indexed:
                 runtime_state.mark_index_block("task_engine", False)
+
+        # notifications.id is unique (FF-30-R009 follow-up, lead 7736942171). A block of its own: rows already
+        # sharing an id fail this build, which is reported as a failed block and stops no other index or the app.
+        await ensure_notification_ids(db)
 
         # Phase 9B-2 — partial unique index preventing duplicate recurring
         # invoices. Isolated from the Task Engine bootstrap above (matching
@@ -363,6 +393,21 @@ def register_lifecycle(app, *, send_nudges):
             # guarded horse write of an unconverted limited-trial account. Not unique; created only if no index on
             # those keys exists under any name (_ensure_index_on_keys), so one made by hand cannot stop a start.
             await _ensure_index_on_keys(db.payments, [("barn_id", 1), ("status", 1)])
+            # core/admin_action_claims: every new admin action looks for unsettled ones on the same record. Only an
+            # unsettled claim holds a string here. The filter is a comparison, not {"$type": "string"}: MongoDB uses a
+            # partial index only when it can prove the query falls inside the filter, and it proves nothing from $type.
+            # Its own step: a failure costs only speed.
+            try:
+                await db[ADMIN_ACTION_CLAIMS].create_index(
+                    "unresolved", name="unresolved_partial",
+                    partialFilterExpression={"unresolved": {"$gt": ""}})
+            except Exception:
+                logger.exception("admin action claims index creation failed; the runner stays correct, only slower")
+            # An admin editor command finds its action by its receipt's id (core/admin_editor_commands). As above.
+            try:
+                await db[ADMIN_ACTION_CLAIMS].create_index("proof_key", name="proof_key_1")
+            except Exception:
+                logger.exception("admin action claims proof index creation failed; receipts stay correct, only slower")
             # FF-01-R010: one open pending purchase per buyer, package and rider, so
             # two clicks that race reuse one row and one Checkout Session.
             await db.trainer_package_purchases.create_index(
@@ -380,6 +425,27 @@ def register_lifecycle(app, *, send_nudges):
                     db.subscriptions, [("status", 1), ("stripe_subscription_id", 1), ("barn_id", 1)])
             except Exception:
                 logger.exception("two-plans alert index creation failed; the alert stays correct, only slower")
+            # Checkout counts every plan an account has had, three times for one Checkout made
+            # (routes/subscriptions.py, plans_ever_had): the rows filed under the account, or moved off it to a barn.
+            # One index for each side of that read. Its own step, as above: a failure costs only speed.
+            try:
+                await _ensure_index_on_keys(db.subscriptions, [("barn_id", 1)])
+                await _ensure_index_on_keys(db.subscriptions, [("moved_from_account_id", 1)])
+            except Exception:
+                logger.exception("plan-history index creation failed; Checkout stays correct, only slower")
+            # FF-31-R009 (F5a-1): an owner's reads walk the horse's recorded changes of hands (core/ownership_period:
+            # by horse_id) and find the last one by id. The emergency vet record's walk (core/emergency_vet_record)
+            # also reads the profiles merged into a horse, by merged_into_horse_id. Each index its own step: a
+            # failure costs only speed.
+            for coll, keys in ((db.horse_transfer_requests, [("horse_id", 1), ("status", 1)]),
+                               (db.horse_transfer_requests, [("id", 1)]),
+                               (db.horse_transfers, [("horse_id", 1), ("status", 1)]),
+                               (db.horse_transfers, [("id", 1)]),
+                               (db.horses, [("merged_into_horse_id", 1)])):
+                try:
+                    await _ensure_index_on_keys(coll, keys)
+                except Exception:
+                    logger.exception("transfer-history index creation failed; owner reads stay correct, only slower")
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt
@@ -396,6 +462,17 @@ def register_lifecycle(app, *, send_nudges):
             runtime_state.mark_index_block("stripe_id_uniqueness", False)
             if (os.environ.get("APP_ENV") or "development").lower() == "production":
                 raise
+
+        # FF-14-R002: agreement allowance uses (core/lesson_allowance): one use not returned per lesson, a backstop to
+        # the trainer's coverage fence, and the balance lookup by lesson date. Made here, never on a request, and only
+        # with allowance_counting on (off, startup is as on main). Its own step, outside the blocks above, so their
+        # failures can't skip it: its own failure is logged and costs the backstop and speed, never a start or a
+        # completion.
+        try:
+            from core import lesson_allowance
+            await lesson_allowance.at_startup(db)
+        except Exception:
+            logger.exception("lesson allowance index creation failed; counting stays fenced, without its backstop")
 
         # Phase HorseOps-1A — indexes for the 8 new Ledger collections.
         # Index creation MAY create empty collections in Mongo as a
@@ -576,10 +653,39 @@ def register_lifecycle(app, *, send_nudges):
                 await db.lesson_standing_commitments.create_index([("opening_id", 1), ("ends_on", 1)], name="lesson_commitments_by_opening_only")
             except Exception:
                 logger.exception("trainer-elsewhere index creation failed; reads across barns stay correct, only slower")
+            # #1746: the dashboard's lessons tile and the staff list of a day's lessons read one barn's starts in a
+            # window of dates. Not unique; created only if no index on those keys exists under any name
+            # (_ensure_index_on_keys), so one made by hand cannot stop it. Its own step: a failure costs only speed.
+            try:
+                await _ensure_index_on_keys(db.lessons, [("barn_id", 1), ("start_time", 1)])
+            except Exception:
+                logger.exception("lessons-by-barn index creation failed; the lessons tile and list stay correct, only slower")
+            # core/signed_copy_footing reads each shown lesson's substitution events by lesson (EVENTS_INDEX there), so
+            # the index is made here and a manager's first panel view never starts an index build (#1747, the lead,
+            # 28 Nov 2026). Its own step: a failure costs only speed, so it is logged and never stops a boot.
+            try:
+                await _ensure_index_on_keys(db.lesson_training_events, [("record_id", 1), ("event_type", 1), ("created_at", 1)])
+            except Exception as exc:  # noqa: BLE001 - its type and code only: a message can name the database
+                code = getattr(exc, "code", None)
+                logger.warning("substitution-events index creation failed: %s%s; the panel's reads stay correct, only slower",
+                               type(exc).__name__, f" (code {code})" if code is not None else "")
             runtime_state.mark_index_block("horse_ledger", True)
         except Exception:
             logger.exception("HorseOps-1A index creation failed (non-fatal in dev)")
             runtime_state.mark_index_block("horse_ledger", False)
+            if (os.environ.get("APP_ENV") or "development").lower() == "production":
+                raise
+
+        try:
+            from core import event_estimate_reviews
+            if event_estimate_reviews.enabled():
+                await event_estimate_reviews.indexes(db)
+                runtime_state.mark_index_block("estimate_review", True)
+            else:
+                runtime_state.mark_index_block_skipped("estimate_review")
+        except Exception:
+            logger.exception("Estimate review index creation failed (non-fatal in dev)")
+            runtime_state.mark_index_block("estimate_review", False)
             if (os.environ.get("APP_ENV") or "development").lower() == "production":
                 raise
 
@@ -659,8 +765,8 @@ def register_lifecycle(app, *, send_nudges):
             asyncio.create_task(_break_glass_loop())
 
         # FF-14-R006: expired lesson package credits are forfeit or held as refund due,
-        # per each purchase's terms (Finance's apply_expiry); a no-op unless
-        # TRAINING_FEATURES names packages.
+        # per each purchase's terms (Finance's apply_expiry), only while TRAINING_FEATURES
+        # names packages and credit_expiry; with packages alone it only resends owed notices.
         async def _package_credit_expiry_loop():
             await asyncio.sleep(10 * 60)
             while True:
@@ -678,6 +784,25 @@ def register_lifecycle(app, *, send_nudges):
 
         if os.environ.get("DISABLE_PACKAGE_CREDIT_EXPIRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_package_credit_expiry_loop())
+
+        # Founder Q24-2 (15 Nov 2026): a daily in-app notice to the people who decide provider credentials while any
+        # wait, with how many are overdue (core/provider_credential_queue_notices); a no-op unless PROVIDER_FEATURES
+        # names credentials.
+        async def _provider_credential_queue_notice_loop():
+            await asyncio.sleep(13 * 60)
+            while True:
+                try:
+                    from core.provider_credential_queue_notices import run_tick as credential_queue_tick
+                    outcome = await credential_queue_tick(db)
+                    if outcome.get("sent"):
+                        logger.info("Provider credential queue notices: %s", outcome)
+                except Exception:
+                    logger.exception("Provider credential queue notices failed")
+                    runtime_state.mark_job_failure("provider_credential_queue_notices")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_PROVIDER_CREDENTIAL_QUEUE_NOTICES", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_provider_credential_queue_notice_loop())
 
         # Founder C81: a merge's record move finishes with nobody watching; a no-op unless HLC_FEATURES names it.
         async def _horse_merge_sweep_loop():
@@ -742,6 +867,66 @@ def register_lifecycle(app, *, send_nudges):
 
         if os.environ.get("DISABLE_LESSON_NOTICE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_lesson_notice_retry_loop())
+
+        # CAL-10: retained credentials and owed notices outlive public imports.
+        async def _calendar_link_expiry_loop():
+            from core import training_features
+
+            prepared = False
+            while True:
+                try:
+                    if training_features.calendar_link_retention_enabled():
+                        from core import calendar_link_connections
+                        if not prepared:
+                            await calendar_link_connections.prepare_expiry(db)
+                            prepared = True
+                        counts = await calendar_link_connections.sweep_expired(db)
+                        if counts["errors"]:
+                            logger.warning("Calendar link expiry pass reported %d errors", counts["errors"])
+                            runtime_state.mark_job_failure("calendar_link_expiry")
+                except Exception:
+                    # A storage exception can contain private record data.
+                    logger.error("Calendar link expiry sweep failed")
+                    runtime_state.mark_job_failure("calendar_link_expiry")
+                await asyncio.sleep(24 * 60 * 60)
+
+        if os.environ.get("DISABLE_CALENDAR_LINK_EXPIRY", "").lower() not in ("1", "true", "yes"):
+            calendar_expiry = asyncio.create_task(_calendar_link_expiry_loop())
+
+        async def _safeguarding_decision_retry_loop():
+            while True:
+                await asyncio.sleep(60)
+                try:
+                    from core.safeguarding import sweep_decision_effects
+                    counts = await sweep_decision_effects(db)
+                    if counts["failed"]:
+                        runtime_state.mark_job_failure("safeguarding_decision_retry")
+                except Exception:
+                    # Driver exceptions can contain private document values.
+                    logger.error("Safeguarding decision recovery sweep failed")
+                    runtime_state.mark_job_failure("safeguarding_decision_retry")
+
+        if os.environ.get("DISABLE_SAFEGUARDING_DECISION_RETRY", "").lower() not in ("1", "true", "yes"):
+            safeguarding_retry = asyncio.create_task(_safeguarding_decision_retry_loop())
+
+        async def _group_waitlist_booking_loop():
+            from core import lesson_group_vacancies
+            indexed = False
+            while True:
+                try:
+                    if operations_router is not None and lesson_group_vacancies.available():
+                        if not indexed:
+                            await lesson_group_vacancies.prepare_sweep(db)
+                            indexed = True
+                        if await lesson_group_vacancies.sweep(db, operations_router):
+                            runtime_state.mark_job_failure("group_waitlist_booking")
+                except Exception:
+                    logger.exception("Group waitlist booking sweep failed")
+                    runtime_state.mark_job_failure("group_waitlist_booking")
+                await asyncio.sleep(60)
+
+        if os.environ.get("DISABLE_GROUP_WAITLIST_RETRY", "").lower() not in ("1", "true", "yes"):
+            group_retry = asyncio.create_task(_group_waitlist_booking_loop())
 
         # Founder 11c, PR C2: training hand-over notices still owed are retried, a bounded batch, with their fixed ids.
         async def _handover_notice_retry_loop():
@@ -822,15 +1007,39 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_RIDER_HEALTH_PURGE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_rider_health_purge_retry_loop())
 
+        # FF-30-R006: a completed DocuSign agreement whose signed copy could not be checked and kept right after
+        # completion is tried again hourly (at most 50 a pass, five tries each). No-op unless the switch is on.
+        async def _docusign_signed_copy_retry_loop():
+            await asyncio.sleep(13 * 60)
+            while True:
+                try:
+                    from core import docusign_signed_copies
+                    counts = await docusign_signed_copies.retry_due(db)
+                    if counts.get("selected"):
+                        logger.info("DocuSign signed copy retry: %s", counts)
+                    if docusign_signed_copies.pass_failed(counts):  # a result or a follow-up that did not land
+                        runtime_state.mark_job_failure("docusign_signed_copy_retry")
+                except Exception:
+                    logger.exception("DocuSign signed copy retry failed")
+                    runtime_state.mark_job_failure("docusign_signed_copy_retry")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_DOCUSIGN_SIGNED_COPY_RETRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_docusign_signed_copy_retry_loop())
+
         # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders, saved report settings or a Gmail
-        # connection that a deletion could not remove is finished on the next hourly pass.
+        # connection that a deletion could not remove is finished on the next hourly pass, and so is an interest in a
+        # barn's opening linked to the person meanwhile, a request of theirs to a provider or a barn, or their details
+        # on the profile for their role.
         async def _deletion_removal_retry_loop():
             await asyncio.sleep(11 * 60)
             while True:
                 try:
                     from core.account_lifecycle import finish_removals_of_deleted_accounts
                     removal_counts = await finish_removals_of_deleted_accounts(db)
-                    if removal_counts.get("removed") or removal_counts.get("gmail_revoked"):
+                    if (removal_counts.get("removed") or removal_counts.get("gmail_revoked")
+                            or removal_counts.get("credentials_closed") or removal_counts.get("interests_cleared")
+                            or removal_counts.get("requests_cleared") or removal_counts.get("profiles_cleared")):
                         logger.info("Deletion removal retry sweep: %s", removal_counts)
                     if removal_counts.get("failed"):
                         runtime_state.mark_job_failure("deletion_removal_retry")
@@ -1247,6 +1456,36 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("ENABLE_INBOX_RECURRENCE", "false").lower() in ("1", "true", "yes"):
             asyncio.create_task(_inbox_recurrence_loop())
 
+        # Barn accounts to Attio (core/attio_barns.py); default-off opt-in. Switched off after barns were sent, it
+        # still runs to take back what it owes (a closed barn, a deleted contact), and starts no new send.
+        async def _attio_barn_loop():
+            await asyncio.sleep(17 * 60)
+            while True:
+                try:
+                    from core import attio_barns as barns
+                    stats = await audit.job_pass("attio_barn_sync", barns.run_pass(db, started_by="schedule"))
+                    if stats["failed"] or stats["include_problems"]:
+                        runtime_state.mark_job_failure("attio_barn_sync")
+                except Exception:
+                    logger.exception("Attio barn pass failed")
+                    runtime_state.mark_job_failure("attio_barn_sync")
+                await asyncio.sleep(3600)
+
+        attio_barns = False
+        if os.environ.get("ENABLE_ATTIO_BARN_SYNC", "false").lower() in ("1", "true", "yes"):
+            attio_barns = True
+        elif (os.environ.get("ATTIO_API_KEY") or "").strip():
+            try:
+                attio_barns = bool(await db.attio_barns.find_one({"reached": True}, {"_id": 1}))
+            except Exception:
+                logger.exception("Attio barn rows could not be read; the job starts and looks again")
+                attio_barns = True
+            if attio_barns:
+                # The job line at the end of startup reads only the switch, so it says attio_barn_sync=off.
+                logger.info("attio_barn_sync is off and its job is running, only to take back what was sent before")
+        if attio_barns:
+            asyncio.create_task(_attio_barn_loop())
+
         # FF-44-R006: database watchdog behind /api/health/live, so the
         # platform restarts an instance whose database connection is stuck
         # (28 Oct 2026). Default-off opt-in; reads the database only to ping.
@@ -1310,6 +1549,25 @@ def register_lifecycle(app, *, send_nudges):
 
     @app.on_event("shutdown")
     async def shutdown_db_client():
+        # FF-31-R002 PR A: the message transactions' drain (below) has 10 s from the start of shutdown, not from the
+        # end of the other drains (the transactions keep running meanwhile), so it adds at most the 1 s it gives the
+        # ones it cancels: about 21 s in all at worst, not 31 s.
+        # Like the drains below, its clock never stops shutdown: without one, the drain has its 10 s from its start.
+        try:
+            drain_messages_by = asyncio.get_running_loop().time() + MESSAGE_DRAIN_SECONDS
+        except Exception as exc:
+            drain_messages_by = None
+            logger.warning("shutdown: message drain timed from its own start", extra={"error_class": type(exc).__name__})
+        if calendar_expiry is not None:
+            calendar_expiry.cancel()
+            await asyncio.gather(calendar_expiry, return_exceptions=True)
+
+        if safeguarding_retry is not None:
+            safeguarding_retry.cancel()
+            await asyncio.gather(safeguarding_retry, return_exceptions=True)
+        if group_retry is not None:
+            group_retry.cancel()
+            await asyncio.gather(group_retry, return_exceptions=True)
         # P2 (12 Nov 2026): a provider's client-request delivery runs after the answer; let the ones already
         # started finish (bounded) before the database closes, so a restart rarely drops an inbox row or invite.
         try:
@@ -1322,5 +1580,13 @@ def register_lifecycle(app, *, send_nudges):
             await asyncio.wait_for(invite_holds.drain(), timeout=10)
         except Exception as exc:
             logger.warning("shutdown: invitation sends not drained", extra={"error_class": type(exc).__name__})
+        try:   # FF-31-R002 PR A: message transactions that outlived a cancelled request (core/provider_messaging)
+            from core import provider_messaging
+            # Those still running once that time is spent (at once, if the drains above used it all) are cancelled.
+            left = (MESSAGE_DRAIN_SECONDS if drain_messages_by is None
+                    else drain_messages_by - asyncio.get_running_loop().time())
+            await provider_messaging.drain_transactions(timeout=left)
+        except Exception as exc:
+            logger.warning("shutdown: message transactions not drained", extra={"error_class": type(exc).__name__})
         logger.info("shutting down: closing database client")
         client.close()

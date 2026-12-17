@@ -129,8 +129,10 @@ def test_both_acceptance_paths_hold_and_a_retry_finishes_the_hold():
     for body in (single, staged):
         assert "transfer_grant_review.hold_prior_owner_grants(" in body and "issued_before=" in body
         assert "await _finish_grant_hold(transfer, user)" in body
-    # The single-step hold comes after the equipment move and the audit row.
-    assert single.index("hold_prior_owner_grants(") > single.index('action="horse_transfer.accepted"')
+    # The single-step hold comes after the equipment move and the audit row (in _acceptance_effects since #1560).
+    assert single.index("hold_prior_owner_grants(") > single.index("await _acceptance_effects(")
+    helper = src.split("async def _acceptance_effects(", 1)[1].split("async def _finish_acceptance_effects(", 1)[0]
+    assert 'action="horse_transfer.accepted"' in helper
     # The staged retry with the same request finishes the hold before returning.
     early = staged.split("accepted.get(\"request_id\") == request_id:", 1)[1].split("return await _view(user, transfer)", 1)[0]
     assert "await _finish_grant_hold(transfer, user)" in early

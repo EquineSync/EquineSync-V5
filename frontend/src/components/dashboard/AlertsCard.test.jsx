@@ -44,7 +44,18 @@ test("missed doses alone keep the medications icon clay", () => {
   expect(iconClass("alert-meds")).toContain("text-equine-clay");
 });
 
-test("the accent rows keep their own tones", () => {
+// Sage and lavender are under the 3:1 an icon needs on the soft tile, so these two rows use ink.
+test("the accent rows use a tone that can be read", () => {
   mount({ pending_service_requests: 0 });
-  expect(iconClass("alert-owner-approvals")).toContain("text-equine-sage");
+  expect(iconClass("alert-owner-approvals")).toContain("text-equine-ink");
+});
+
+// FF-01-R003 (R003-3), the lead (23 Nov 2026, 06:40Z), SQ4: "drop the two fixed sentences. Where a source exists, show
+// the read fact with its as-of; where none does, nothing." /dashboard/summary has no source for either.
+test("the stall-rest and incident rows say only what was read, never a fixed sentence", () => {
+  mount({ meds_due: 1, meds_missed: 0, stall_rest: 2, open_incidents: 3 });
+  expect(screen.queryByText(/Cold therapy and hand-walking schedules active/)).toBeNull();
+  expect(screen.queryByText(/Owner notifications pending sign-off/)).toBeNull();
+  expect(screen.getByTestId("alert-stall-rest")).toHaveTextContent(/^2 horses on stall rest$/);
+  expect(screen.getByTestId("alert-incidents")).toHaveTextContent(/^3 open incidents$/);
 });

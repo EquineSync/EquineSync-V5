@@ -6,7 +6,7 @@ alert triggers, audit diffs, Stripe IDs, or staff notes.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -18,6 +18,7 @@ from core.account_context import (
     is_individual_owner_context,
     resolve_active_context,
 )
+from core.barn_clock import barn_zone, local_day_bounds
 from core import privileged_session
 from core.permissions import PLATFORM_ROLES
 
@@ -44,13 +45,6 @@ def _now_utc() -> datetime:
 
 def _clean(value: Any) -> str:
     return str(value or "").strip().lower()
-
-
-def _today_bounds(now: Optional[datetime] = None) -> tuple[str, str]:
-    current = now or _now_utc()
-    start = current.replace(hour=0, minute=0, second=0, microsecond=0)
-    end = start + timedelta(days=1)
-    return start.isoformat(), end.isoformat()
 
 
 async def _count(collection, query: Dict[str, Any]) -> int:
@@ -127,6 +121,25 @@ async def _barn_visibility_policy(db, barn_id: str) -> Dict[str, Any]:
 def _owner_safe_total_horses_enabled(policy: Dict[str, Any]) -> bool:
     counts = policy.get("owner_safe_summary_counts") or {}
     return bool(counts.get("total_horses"))
+
+
+def owner_safe_horse_count_allowed(role: Any, policy: Dict[str, Any]) -> bool:
+    """The one rule for who outside the barn's staff sees its horse count: an owner-safe role, and only while the
+    barn's visibility policy shares it. The pulse's cards and /dashboard/summary both read it (the lead's ruling,
+    14 Nov 2026)."""
+    return _clean(role) in OWNER_SAFE_ROLES and _owner_safe_total_horses_enabled(policy)
+
+
+async def summary_visibility(db, barn_id: str, role: Any) -> Dict[str, Any]:
+    """What a barn-wide summary may show this role (routes/dashboard.py /summary; the lead's ruling, 14 Nov 2026).
+    The pulse's manager and staff roles: everything (no policy read). An owner-safe role: the horse count only when the
+    barn's policy shares it. Any other role the pulse doesn't name: nothing, as its cards show them nothing."""
+    clean = _clean(role)
+    if clean in MANAGER_ROLES or clean in STAFF_ROLES:
+        return {"scope": "staff"}
+    policy = await _barn_visibility_policy(db, barn_id)
+    return {"scope": "owner_safe" if clean in OWNER_SAFE_ROLES else "none", "policy": policy["mode"],
+            "total_horses": owner_safe_horse_count_allowed(clean, policy)}
 
 
 def _policy_response(policy: Dict[str, Any], barn_id: str) -> Dict[str, Any]:
@@ -226,39 +239,60 @@ async def _build_facility_cards(
     tenant_id: str,
     effective_role: Optional[str] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    today_start, today_end = _today_bounds()
+    # FF-01-R003 (the lead, #1749, 28 Nov 2026): the work card's day is the barn's own day, the day GET /tasks/today
+    # serves (the barn's zone, or the default zone for a barn with none), not the UTC day. For a barn in US Central the
+    # UTC day turned over at 6 pm: that evening's work dropped out of the card and tomorrow morning's came in.
+    zone = await barn_zone(db, barn_id)
+    day_start, day_end = local_day_bounds(_now_utc(), zone)
+    today_start, today_end = day_start.isoformat(), day_end.isoformat()
     role = _clean(effective_role or user.get("role"))
     manager_visible = role in MANAGER_ROLES
     staff_visible = manager_visible or role in STAFF_ROLES
     owner_safe_visible = role in OWNER_SAFE_ROLES
     visibility_policy = await _barn_visibility_policy(db, barn_id)
-    owner_safe_total_horses = owner_safe_visible and _owner_safe_total_horses_enabled(visibility_policy)
+    owner_safe_total_horses = owner_safe_horse_count_allowed(role, visibility_policy)
+
+    # FD-27 (#1772; the lead, #1700, 28 Nov 23:37Z): every count below of horse records leaves out a horse whose owner
+    # removed the reader, with the fence /dashboard/summary, GET /tasks/today and the watch glance apply. The fenced ids
+    # are read once, as the summary reads them, so every count in one pulse has the same fence; for everyone the fence
+    # doesn't reach the list is empty and every query is unchanged.
+    from core.horse_scope import fenced_horse_ids
+    fenced = await fenced_horse_ids(db, user, barn_id)
+
+    def fence(field):   # core.horse_scope.fence_clause's clause, on the ids read above
+        return {field: {"$nin": fenced}} if fenced else {}
+
+    horse_fence, task_fence, record_fence = fence("id"), fence("linked_horse_ids"), fence("horse_id")
 
     task_base = {
         "tenant_id": tenant_id,
         "barn_id": barn_id,
         "scheduled_at": {"$gte": today_start, "$lt": today_end},
+        **task_fence,
     }
     pending_tasks = await _count(db.tasks, {**task_base, "status": {"$nin": list(COMPLETED_TASK_STATUSES)}})
     completed_tasks = await _count(db.tasks, {**task_base, "status": {"$in": list(COMPLETED_TASK_STATUSES)}})
-    horse_count = await _count(db.horses, {"barn_id": barn_id})
+    horse_count = await _count(db.horses, {"barn_id": barn_id, **horse_fence})
     open_alerts = await _count(
         db.horse_ledger_alerts,
-        {"barn_id": barn_id, "status": {"$in": ["open", "acknowledged"]}},
+        {"barn_id": barn_id, "status": {"$in": ["open", "acknowledged"]}, **record_fence},
     )
     urgent_alerts = await _count(
         db.horse_ledger_alerts,
-        {"barn_id": barn_id, "status": {"$in": ["open", "acknowledged"]}, "severity": "urgent"},
+        {"barn_id": barn_id, "status": {"$in": ["open", "acknowledged"]}, "severity": "urgent", **record_fence},
     )
     owner_requests = await _count(
         db.service_requests,
-        {"barn_id": barn_id, "source": "owner_care_ledger", "status": {"$in": ["new", "in_progress"]}},
+        {"barn_id": barn_id, "source": "owner_care_ledger", "status": {"$in": ["new", "in_progress"]}, **record_fence},
     )
     from core.onboarding_progress import find_progress  # FF-05-R001: this barn's setup, not another's
     progress = await find_progress(db, user.get("id"), barn_id, {"_id": 0, "completed": 1, "steps": 1})
     usage = await _find_one(db.account_usage_limits, {"account_id": barn_id}, {"_id": 0})
     horse_limit = None if not usage else usage.get("horse_limit")
-    over_horse_limit = bool(isinstance(horse_limit, int) and horse_count > horse_limit)
+    # The plan card is the barn's plan, not a horse record: its limit counts every horse in the barn, a fenced one
+    # included, as the summary left billing unfenced (#1762; FD-27: payments made or due are retained).
+    plan_horses = await _count(db.horses, {"barn_id": barn_id}) if horse_fence else horse_count
+    over_horse_limit = bool(isinstance(horse_limit, int) and plan_horses > horse_limit)
 
     return {
         "todays_work": {
@@ -290,7 +324,7 @@ async def _build_facility_cards(
         },
         "plan_usage": {
             "visible": manager_visible,
-            "active_horses": horse_count if manager_visible else 0,
+            "active_horses": plan_horses if manager_visible else 0,
             "horse_limit": horse_limit if manager_visible else None,
             "over_limit": over_horse_limit if manager_visible else False,
             "tone": "attention" if manager_visible and over_horse_limit else "neutral",

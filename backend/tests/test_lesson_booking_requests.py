@@ -263,6 +263,43 @@ def test_management_approves_with_the_requested_trainer(client, db, opening):
     assert lesson["notes"] == "Booked by the office"
 
 
+def test_an_approval_into_a_week_another_rider_now_holds_books_nothing(client, db, opening):
+    """Traced 17 Nov (a live gap; lead ruled its own PR): a standing hold another rider took after the request was asked
+    for wasn't read at approval, so the approval booked into a held week. It's read inside the booking's transaction."""
+    req = ok(ask(client, opening))
+    ok(client.post(f"/api/lesson-openings/{opening['id']}/commitments", headers=h("trainer_br"),
+                   json={"request_id": "br-commit-b", "rider_id": "r_b", "starts_on": DAY3.isoformat()}))
+    refused = decide(client, req, decision="approve", lesson={"focus": "Canter work"})
+    assert refused.status_code == 409 and code(refused) == "time_taken", refused.text
+    assert db.lessons.count_documents({}) == 0
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
+    assert ok(decide(client, req, rid="br-dec-2", decision="decline", reason="That week is held."))["status"] == "declined"
+
+
+def test_an_approval_into_the_riders_own_held_week_still_books(client, db, opening):
+    """The rider's own hold, perhaps made by the trainer since the request, is no reason to refuse their lesson."""
+    req = ok(ask(client, opening))
+    ok(client.post(f"/api/lesson-openings/{opening['id']}/commitments", headers=h("trainer_br"),
+                   json={"request_id": "br-commit-a", "rider_id": "r_a", "starts_on": DAY3.isoformat()}))
+    done = ok(decide(client, req, decision="approve", lesson={"focus": "Canter work"}))
+    assert done["status"] == "approved" and db.lessons.count_documents({}) == 1
+
+
+def test_an_approval_sees_a_hold_however_many_later_commitments_the_opening_has(client, db, opening):
+    """The holds read is capped, so it takes only commitments started by the date (as lesson_openings._holds requires)."""
+    req = ok(ask(client, opening))
+    db[COMMITMENTS].insert_many([
+        {"id": f"c_later_{n}", "barn_id": BARN, "opening_id": opening["id"], "rider_id": "r_b", "version": 1, "status": "ended",
+         "starts_on": (DAY3 + timedelta(weeks=10 + n)).isoformat(), "ends_on": (DAY3 + timedelta(weeks=10 + n)).isoformat(),
+         "create_request_id": f"later-{n}"} for n in range(100)])
+    db[COMMITMENTS].insert_one({"id": "c_now", "barn_id": BARN, "opening_id": opening["id"], "rider_id": "r_b", "version": 1,
+                                "status": "active", "starts_on": DAY3.isoformat(),
+                                "ends_on": (DAY3 + timedelta(weeks=520)).isoformat(), "create_request_id": "now"})
+    refused = decide(client, req, decision="approve", lesson={"focus": "Canter work"})
+    assert refused.status_code == 409 and code(refused) == "time_taken", refused.text
+    assert db.lessons.count_documents({}) == 0
+
+
 def test_an_approval_with_a_trainer_who_has_left_books_nothing(client, db, opening):
     req = ok(ask(client, opening))
     db.users.update_one({"id": "trainer_br"}, {"$set": {"account_status": "disabled"}})

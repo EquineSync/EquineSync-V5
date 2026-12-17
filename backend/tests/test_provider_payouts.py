@@ -21,6 +21,8 @@ from test_provider_kyc_eligibility import (  # noqa: E402
     BILLING_ADMIN, VET, _DB, _capture_audit, _client, _webhook_client, build_admin_router, build_provider_router,
 )
 from core import provider_payouts as payouts  # noqa: E402
+from audit_test_support import fake_audit_store  # noqa: E402
+from idempotency_test_support import auto_keyed  # noqa: E402
 
 ACCOUNT = "acct_proof"
 
@@ -195,6 +197,7 @@ def test_concurrent_delivery_of_one_payout_event_leaves_one_row():
 def test_operator_backfill_records_past_payouts_from_stripe(monkeypatch):
     """FD-2026-10-02-41 (F-25-10): a payout from before any endpoint subscribed
     is read from Stripe on the connected account and recorded once."""
+    fake_audit_store(monkeypatch)
     db = _DB()
     _seed(db)
     calls = []
@@ -210,7 +213,7 @@ def test_operator_backfill_records_past_payouts_from_stripe(monkeypatch):
             payouts = _Payouts()
 
     monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda api_key=None: _Client())
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
 
     first = admin.post("/api/admin/billing/payouts/backfill", json={"account_id": ACCOUNT})
     second = admin.post("/api/admin/billing/payouts/backfill", json={"account_id": ACCOUNT})
@@ -227,6 +230,7 @@ def test_operator_backfill_records_past_payouts_from_stripe(monkeypatch):
 
 def test_operator_backfill_reports_a_refused_stripe_read_and_records_nothing(monkeypatch):
     import stripe
+    fake_audit_store(monkeypatch)
     db = _DB()
     _seed(db)
 
@@ -239,7 +243,7 @@ def test_operator_backfill_reports_a_refused_stripe_read_and_records_nothing(mon
             payouts = _Payouts()
 
     monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda api_key=None: _Client())
-    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    admin = auto_keyed(_client(build_admin_router, BILLING_ADMIN, db))
 
     r = admin.post("/api/admin/billing/payouts/backfill", json={"account_id": ACCOUNT})
 

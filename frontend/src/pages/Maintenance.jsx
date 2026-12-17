@@ -118,13 +118,13 @@ function MaintenanceWork({ caps }) {
       <section aria-label={caps.can_work ? "Work list" : "My reports"} className="space-y-3">
         <div className="flex items-center gap-3">
           <h2 className="font-display text-2xl text-equine-ivory">{caps.can_work ? "Work list" : "My reports"}</h2>
-          <label className="text-[13px] text-equine-inkMuted">Show
+          <label className="text-sm text-equine-inkMuted">Show
             <select value={scope} onChange={(e) => setScope(e.target.value)} className="ml-2">
               <option value="open">Open</option><option value="closed">Resolved and closed</option><option value="all">All</option>
             </select>
           </label>
         </div>
-        {error && <p role="alert" className="text-sm text-equine-critical">{error}</p>}
+        {error && <p role="alert" className="text-sm text-equine-clay">{error}</p>}
         {list && caps.can_work && list.unassigned > 0 && (
           <p className="text-sm" data-testid="unassigned-summary">
             {list.unassigned} open issue{list.unassigned === 1 ? "" : "s"} unassigned: no responsible team is set up for {list.unassigned === 1 ? "its" : "their"} target.
@@ -152,11 +152,11 @@ function IssueRow({ issue, from }) {
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="font-semibold truncate">{issue.target?.label}</div>
-            <div className="text-[13px] text-equine-inkMuted truncate">{issue.description}</div>
+            <div className="text-sm text-equine-inkMuted truncate">{issue.description}</div>
           </div>
           <StatusPill tone={STATUS_TONE[issue.status]}>{STATUS_LABEL[issue.status]}</StatusPill>
         </div>
-        <div className="mt-2 flex flex-wrap gap-2 text-[12px]">
+        <div className="mt-2 flex flex-wrap gap-2 text-sm">
           {issue.setup_needed && <span data-testid="unassigned">Unassigned: no responsible team</span>}
           {issue.team && <span>Team: {issue.team.name}</span>}
           {issue.potential_hazard && <span>Possible hazard reported</span>}
@@ -172,7 +172,7 @@ function IssueRow({ issue, from }) {
 
 function Unavailable({ caps }) {
   return (
-    <section aria-label="Not available yet" className="text-[13px] text-equine-inkMuted">
+    <section aria-label="Not available yet" className="text-sm text-equine-inkMuted">
       <h2 className="font-semibold">Not available yet</h2>
       <ul className="list-disc ml-5">{Object.entries(caps.unavailable || {}).map(([key, text]) => <li key={key}>{text}</li>)}</ul>
     </section>
@@ -279,13 +279,13 @@ export function ReportForm({ caps, preset, onReported }) {
           </label>
           {form.utility_kind && (
             <>
-              <p className="text-[12px] text-equine-inkMuted">The barn's facility contacts are told at once. If horses or people are at risk, also reach a manager in person or by phone now.</p>
+              <p className="text-sm text-equine-inkMuted">The barn's facility contacts are told at once. If horses or people are at risk, also reach a manager in person or by phone now.</p>
               <label className="block">What did you do about it?<textarea value={form.action_taken || ""} onChange={set("action_taken")} maxLength={1000} rows={2} data-testid="report-action-taken" /></label>
               <label className="block">Services affected (comma-separated)<input value={form.affected_services || ""} onChange={set("affected_services")} maxLength={600} data-testid="report-affected-services" /></label>
               {horses.length > 0 && (
-                <fieldset data-testid="report-affected-horses"><legend className="text-[13px]">Horses affected</legend>
+                <fieldset data-testid="report-affected-horses"><legend className="text-sm">Horses affected</legend>
                   {horses.map((horse) => (
-                    <label key={horse.id} className="mr-3 text-[13px]"><input type="checkbox" checked={(form.affected_horse_ids || []).includes(horse.id)}
+                    <label key={horse.id} className="mr-3 text-sm"><input type="checkbox" checked={(form.affected_horse_ids || []).includes(horse.id)}
                       onChange={(e) => setForm((f) => ({ ...f, affected_horse_ids: e.target.checked ? [...(f.affected_horse_ids || []), horse.id]
                         : (f.affected_horse_ids || []).filter((x) => x !== horse.id) }))} /> {horse.name}</label>
                   ))}
@@ -295,7 +295,7 @@ export function ReportForm({ caps, preset, onReported }) {
           )}
         </>
       )}
-      <p className="text-[12px] text-equine-inkMuted">{caps.unavailable?.photos}</p>
+      <p className="text-sm text-equine-inkMuted">{caps.unavailable?.photos}</p>
       <button type="submit" className="btn-primary" disabled={busy}>{busy ? "Sending…" : "Send report"}</button>
       {outcome?.kind === "reported" && (
         <p role="status" data-testid="report-receipt">
@@ -340,7 +340,7 @@ function FacilityContacts() {
     <section aria-label="Facility contacts" className="space-y-2" data-testid="facility-contacts">
       <h2 className="font-display text-2xl text-equine-ivory">Facility contacts</h2>
       {error && <p role="alert">{error}</p>}
-      <p className="text-[13px]">A utility failure tells both at once, in the app: primary {who(data?.primary)}, backup {who(data?.backup)}.
+      <p className="text-sm">A utility failure tells both at once, in the app: primary {who(data?.primary)}, backup {who(data?.backup)}.
         {data?.primary_named_not_current ? ` ${data.primary_named_not_current} is no longer here; the default stands in.` : ""}
         {data?.backup_named_not_current ? ` ${data.backup_named_not_current} is no longer here; the default stands in.` : ""}
         {" "}No outside calls are made.</p>
@@ -433,7 +433,7 @@ function Visits({ openIssues }) {
   return (
     <section aria-label="Work visits" className="space-y-2">
       <h2 className="font-display text-2xl text-equine-ivory">Work visits</h2>
-      <p className="text-[13px] text-equine-inkMuted">A visit groups open issues with a time, materials and an access plan. Finishing a visit resolves nothing: each issue is resolved on its own.</p>
+      <p className="text-sm text-equine-inkMuted">A visit groups open issues with a time, materials and an access plan. Finishing a visit resolves nothing: each issue is resolved on its own.</p>
       {message && <p role="status">{message}</p>}
       <ul>{visits.map((v) => (
         <li key={v.id}>{v.title}, {fmtDate(v.scheduled_for)}: {v.issue_ids.length} issue{v.issue_ids.length === 1 ? "" : "s"}, {v.status}
@@ -508,7 +508,7 @@ export function MaintenanceIssueDetail() {
   return (
     <div className="space-y-5" data-testid="maintenance-issue-detail">
       <PageHeader eyebrow="Maintenance" title={issue.target?.label} subtitle={issue.description} />
-      <div className="flex flex-wrap gap-3 text-[13px]">
+      <div className="flex flex-wrap gap-3 text-sm">
         <StatusPill tone={STATUS_TONE[issue.status]}>{STATUS_LABEL[issue.status]}</StatusPill>
         <span>{issue.team ? `Team: ${issue.team.name}` : "Unassigned: no responsible team"}</span>
         {issue.assignee && <span>Assigned to {issue.assignee.name}</span>}
@@ -527,7 +527,7 @@ export function MaintenanceIssueDetail() {
       {issue.resolution && (
         <Card hover={false}><h2 className="font-semibold">Resolution</h2>
           <p>{issue.resolution.resolution}</p>
-          <p className="text-[13px]">Work: {issue.resolution.work_performed}. By {issue.resolution.performer?.name}, {fmtDate(issue.resolution.performed_at)}.</p>
+          <p className="text-sm">Work: {issue.resolution.work_performed}. By {issue.resolution.performer?.name}, {fmtDate(issue.resolution.performed_at)}.</p>
         </Card>
       )}
       {issue.disposition && <p>Closed as {issue.disposition.kind}: {issue.disposition.reason}</p>}
@@ -593,7 +593,7 @@ function AmendResolution({ resolution, act }) {
       <label className="block">Resolution<textarea value={form.resolution} onChange={set("resolution")} required maxLength={2000} /></label>
       <label className="block">Why it is being amended<input value={form.reason} onChange={set("reason")} required maxLength={1000} /></label>
       <button type="submit" disabled={!changed}>Save amendment</button>
-      <p className="text-[12px]">The original resolution is kept in the record.</p>
+      <p className="text-sm">The original resolution is kept in the record.</p>
     </form>
   );
 }
@@ -647,7 +647,7 @@ function WorkActions({ issue, caps, act }) {
           <label className="block">When<input type="datetime-local" value={resolve.performed_at} onChange={(e) => setResolve((r) => ({ ...r, performed_at: e.target.value }))} required /></label>
           <label className="block">Resolution<textarea value={resolve.resolution} onChange={(e) => setResolve((r) => ({ ...r, resolution: e.target.value }))} required maxLength={2000} /></label>
           <button type="submit">Mark resolved</button>
-          {issue.service?.restricted && <p className="text-[12px]">The target stays out of service until a manager verifies it is safe to use.</p>}
+          {issue.service?.restricted && <p className="text-sm">The target stays out of service until a manager verifies it is safe to use.</p>}
         </form>
       )}
       {open && <TextAction label="Reject" onSend={(f) => act("close", { ...f, disposition: "rejected" })} />}
@@ -659,7 +659,7 @@ function WorkActions({ issue, caps, act }) {
       )}
       {issue.potential_hazard && !issue.incident_id && (
         <div>
-          <p className="text-[13px]">Reported as a possible hazard. Record an incident on the Incidents page (you choose its severity), then link it here.</p>
+          <p className="text-sm">Reported as a possible hazard. Record an incident on the Incidents page (you choose its severity), then link it here.</p>
           <Link to="/incidents">Open Incidents</Link>
           <select defaultValue="" aria-label="Link incident" onChange={(e) => e.target.value && act("link_incident", { incident_id: e.target.value })}>
             <option value="">Link an incident…</option>

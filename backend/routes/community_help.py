@@ -61,7 +61,7 @@ class ReportIn(BaseModel):
 
 
 class ReviewIn(BaseModel):
-    note: Optional[str] = Field(default=None, max_length=2000)
+    note: Optional[str] = Field(default=None, max_length=ch.REVIEW_NOTE_MAX)
 
 
 class AlertIn(BaseModel):
@@ -129,12 +129,19 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
     async def _member_scope(user: Dict[str, Any]) -> Dict[str, Any]:
         return await ch.resolve_member_scope(db, resolve_barn_id(user), user)
 
-    async def _require_active_member(user: Dict[str, Any], request: Request, what: str, *,
+    async def _require_active_member(user: Dict[str, Any], request: Request, what: str, covers, *,
                                      admitted_only: bool = True) -> Dict[str, Any]:
+        """The scope this member may raise something in. covers(scope) says whether a scope reaches the task or horse asked
+        about; a scope that doesn't is returned, for the route's own "not found"."""
         if not ch.is_member_role(user):
             _deny(user, what, "Community help is for rider, owner, and guardian accounts", request)
         # B31 (founder, 27 Oct): an alert needs only opting in, admitted to a program or not.
-        scope = await (ch.resolve_member_scope if admitted_only else ch.resolve_alert_scope)(db, resolve_barn_id(user), user, writing=True)
+        resolve = ch.resolve_member_scope if admitted_only else ch.resolve_alert_scope
+        scope = await resolve(db, resolve_barn_id(user), user, writing=True)
+        if not covers(scope) and covers(await resolve(db, resolve_barn_id(user), user)):
+            # Founder C103: they read this one and don't raise it themselves, so the program being off is not the reason.
+            # The editor command gives the same answer first too (care_editor_commands.validate_registered).
+            _deny(user, what, care_editor_commands.NOT_YOURS_TO_RAISE, request, mode=scope["mode"])
         if scope.get("mode") == "not_admitted":
             _deny(user, what, "This community help program admits members by invitation or request; you are not admitted yet", request)
         if scope["mode"] == "off":
@@ -447,6 +454,10 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         my_reports = await db[ch.REPORTS_COLLECTION].find(
             {"barn_id": barn_id, "reported_by_user_id": user["id"]}, {"_id": 0},
         ).sort("created_at", -1).to_list(50)
+        # A task says that a report waits on it, not whose; the list above stops at the newest.
+        my_pending = await db[ch.REPORTS_COLLECTION].find(
+            {"barn_id": barn_id, "reported_by_user_id": user["id"], "status": ch.REPORT_PENDING}, {"_id": 0, "task_id": 1},
+        ).to_list(500)
         my_alerts = await db[ch.ALERTS_COLLECTION].find(
             {"barn_id": barn_id, "reported_by_user_id": user["id"]}, {"_id": 0},
         ).sort("created_at", -1).to_list(50)
@@ -459,6 +470,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             "alertable_horses": [{"id": h["id"], "name": h.get("name")} for h in scope_horses],
             "can_alert": ch.scope_is_active(alert_scope),
             "my_reports": [_safe_report(r) for r in my_reports[:20]],
+            "my_pending_task_ids": sorted({r["task_id"] for r in my_pending if r.get("task_id")}),
             "my_alerts": [_safe_alert(a) for a in my_alerts[:20]],
         }
 
@@ -467,8 +479,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
     @router.post("/tasks/{task_id}/report")
     async def report_task(task_id: str, body: ReportIn, request: Request, user=Depends(get_current_user)):
         barn_id = resolve_barn_id(user)
-        scope = await _require_active_member(user, request, "report")
         task = await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0})
+        scope = await _require_active_member(user, request, "report", lambda s: bool(task) and ch.task_in_scope(s, task))
         if not task or not ch.task_in_scope(scope, task):
             raise HTTPException(404, "Task not found")
         if programs.enabled() and not programs.task_allowed(scope, task):
@@ -539,8 +551,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         a program or not (B31). It goes where alerts always went, and also to the operator of the
         program it came from (B32)."""
         barn_id = resolve_barn_id(user)
-        scope = await _require_active_member(user, request, "alert", admitted_only=False)
         horse = await db.horses.find_one({"id": body.horse_id, "barn_id": barn_id}, {"_id": 0})
+        scope = await _require_active_member(user, request, "alert", lambda s: bool(horse) and ch.horse_in_scope(s, body.horse_id),
+                                             admitted_only=False)
         if not horse or not ch.horse_in_scope(scope, body.horse_id):
             raise HTTPException(404, "Horse not found")
         recipients, route = await ch.alert_recipients(db, barn_id, horse)
@@ -603,9 +616,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         alert = await db[ch.ALERTS_COLLECTION].find_one({"id": alert_id, "barn_id": barn_id}, {"_id": 0})
         if not alert:
             raise HTTPException(404, "Alert not found")
-        allowed = set(alert.get("recipient_user_ids") or []) | set(alert.get("escalation_recipient_user_ids") or [])
-        if user["id"] not in allowed and ch._role(user) not in ch.ESCALATION_ROLES:
-            _deny(user, "alert.acknowledge", "This alert was not sent to you", request, alert_id=alert_id)
+        # The editor command runs the same check before its receipt is claimed.
+        if not ch.may_acknowledge(user, alert):
+            _deny(user, "alert.acknowledge", ch.ALERT_NOT_SENT_TO_YOU, request, alert_id=alert_id)
         if alert.get("status") == ch.ALERT_ACKNOWLEDGED:
             raise HTTPException(409, "Alert already acknowledged")
         ts = ch.iso(ch.now_utc())
@@ -659,7 +672,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         return {
             "counts": {"pending_reports": len(reports), "open_alerts": len(open_alerts),
                        "escalated_alerts": sum(1 for a in open_alerts if a.get("escalated_at"))},
-            "reports": [{**_safe_report(r), "can_review": _reviewer_barred(r, user) is None} for r in reports],
+            "reports": [{**_safe_report(r), "can_review": ch.reviewer_barred(user, r) is None} for r in reports],
             "alerts": [_safe_alert(a) for a in open_alerts + acknowledged],
             "recent_decisions": [_safe_report(r) for r in history],
             "horses": horses,
@@ -668,15 +681,6 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         }
 
     # ---- G1 WS-E (HLF-118): independent review, recusal and appeal ----
-
-    def _reviewer_barred(report: Dict[str, Any], user: Dict[str, Any]) -> Optional[str]:
-        if report.get("reported_by_user_id") == user["id"]:
-            return "The reporter cannot review their own report"
-        if user["id"] in (report.get("recused_reviewer_ids") or []):
-            return "You recused yourself from this report"
-        if report.get("appeal") and report["appeal"].get("previous_reviewer_user_id") == user["id"]:
-            return "An appeal is reviewed by someone other than the first reviewer"
-        return None
 
     @router.post("/reports/{report_id}/recuse")
     async def recuse_from_report(report_id: str, request: Request, body: Optional[ReviewIn] = None, user=Depends(get_current_user)):
@@ -768,7 +772,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if report.get("reported_by_user_id") == user["id"]:
             _deny(user, "report.approve", "You cannot approve your own community report", request,
                   report_id=report_id)
-        barred = _reviewer_barred(report, user)
+        barred = ch.reviewer_barred(user, report)
         if barred:
             raise HTTPException(409, barred)
         await _require_covers(user, request, "report.approve", report)
@@ -896,7 +900,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             raise HTTPException(404, "Report not found")
         if report.get("status") != ch.REPORT_PENDING:
             raise HTTPException(409, f"Report is not pending review (current: {report.get('status')})")
-        barred = _reviewer_barred(report, user)
+        barred = ch.reviewer_barred(user, report)
         if barred:
             raise HTTPException(409, barred)
         await _require_covers(user, request, "report.reject", report)

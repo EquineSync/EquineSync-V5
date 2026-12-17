@@ -12,15 +12,15 @@ from typing import Any, Dict, List
 import pytest
 
 from test_pc05_coverage_safety import api, ctx  # noqa: F401  (real-Mongo lesson completion harness)
-from test_trainer_billing_packages import (_FakeDB, _FakeStripeClient, _client, _owner, _package_row, _trainer,
-                                           _webhook_client)
+from test_trainer_billing_packages import (_FakeDB, _FakeStripeClient, _PAID_SESSION, _SAVED_SESSION, _client, _owner,
+                                           _package_row, _paid_session_of, _trainer, _webhook_client)
 
 TERMS = {"expires": True, "expires_after_days": 90}
 
 
 @pytest.fixture
 def switch(monkeypatch):
-    monkeypatch.setenv("TRAINING_FEATURES", "packages")
+    monkeypatch.setenv("TRAINING_FEATURES", "packages,credit_expiry")  # expiry has its own switch (16 Nov 2026)
 
 
 def create(client, **body):
@@ -82,33 +82,37 @@ def test_the_purchase_keeps_the_terms_shown_and_credits_expire_from_issue(switch
     db.riders.rows.append({"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult", "account_user_id": "owner-1"})
     db.users.rows.append(_trainer(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
     client, _ = _client(_owner(), db)
-    assert client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1"}).status_code == 200
+    bought = client.post("/api/trainer-packages/tpkg-1/purchase", json={"rider_id": "rider-1", "credit_expiry_seen": shown})
+    assert bought.status_code == 200, bought.text  # the shop sends the terms it showed
     purchase = db.trainer_package_purchases.rows[0]
     assert purchase["credit_expiry"] == shown and "credit_expires_at" not in purchase  # no credits issued yet
     db.trainer_packages.rows[0]["credit_expiry"] = {**shown, "expires_after_days": 7}  # a later edit changes nothing bought
 
     hook = _webhook_client(db)
     event = {"type": "checkout.session.completed",
-             "data": {"object": {"metadata": {"trainer_package_purchase_id": purchase["id"]}, "payment_intent": "pi_1"}}}
+             "data": {"object": {**_paid_session_of(purchase), "metadata": {"trainer_package_purchase_id": purchase["id"]},
+                                 "payment_intent": "pi_1"}}}
     assert hook.post("/api/webhook/stripe-trainer-packages", json={"id": "evt_x1", **event}).status_code == 200
     issued = db.trainer_package_purchases.rows[0]
     issued_at = datetime.fromisoformat(issued["activated_at"])
     assert datetime.fromisoformat(issued["credit_expires_at"]) == issued_at + timedelta(days=90)
     first = issued["credit_expires_at"]
-    for again in ("evt_x2", "evt_x3"):  # each replay rewrites activated_at; the expiry stays the first one
+    for again in ("evt_x2", "evt_x3"):  # a repeat under another event id changes nothing (#1614): the expiry stays
         assert hook.post("/api/webhook/stripe-trainer-packages", json={"id": again, **event}).status_code == 200
         assert db.trainer_package_purchases.rows[0]["credit_expires_at"] == first
 
 
-def test_unreadable_terms_still_issue_credits_but_mark_them_and_cover_nothing(monkeypatch):
+def test_unreadable_terms_still_issue_credits_but_mark_them_and_cover_nothing(switch, monkeypatch):
     monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
     db = _FakeDB()
     db.trainer_package_purchases.rows.append({"id": "tpp-u", "status": "pending", "lesson_credits_total": 10,
                                               "lesson_credits_remaining": 0, "trainer_user_id": "trainer-1", "rider_id": "rider-1",
-                                              "credit_expiry": {"expires": True, "at_expiry": "forfeit"}})  # no period
+                                              "credit_expiry": {"expires": True, "at_expiry": "forfeit"},  # no period
+                                              **_SAVED_SESSION})
     assert _webhook_client(db).post("/api/webhook/stripe-trainer-packages", json={
         "id": "evt_u1", "type": "checkout.session.completed",
-        "data": {"object": {"metadata": {"trainer_package_purchase_id": "tpp-u"}, "payment_intent": "pi_1"}}}).status_code == 200
+        "data": {"object": {**_PAID_SESSION, "metadata": {"trainer_package_purchase_id": "tpp-u"},
+                            "payment_intent": "pi_1"}}}).status_code == 200
     row = db.trainer_package_purchases.rows[0]
     assert row["status"] == "active" and row["lesson_credits_remaining"] == 10
     assert row["credit_expiry_unreadable"] is True and "credit_expires_at" not in row
@@ -120,10 +124,12 @@ def test_a_package_without_terms_issues_credits_that_never_expire(monkeypatch):
     monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
     db = _FakeDB()
     db.trainer_package_purchases.rows.append({"id": "tpp-1", "status": "pending", "lesson_credits_total": 10,
-                                              "lesson_credits_remaining": 0, "trainer_user_id": "trainer-1", "rider_id": "rider-1"})
+                                              "lesson_credits_remaining": 0, "trainer_user_id": "trainer-1", "rider_id": "rider-1",
+                                              **_SAVED_SESSION})
     assert _webhook_client(db).post("/api/webhook/stripe-trainer-packages", json={
         "id": "evt_n1", "type": "checkout.session.completed",
-        "data": {"object": {"metadata": {"trainer_package_purchase_id": "tpp-1"}, "payment_intent": "pi_1"}}}).status_code == 200
+        "data": {"object": {**_PAID_SESSION, "metadata": {"trainer_package_purchase_id": "tpp-1"},
+                            "payment_intent": "pi_1"}}}).status_code == 200
     assert "credit_expires_at" not in db.trainer_package_purchases.rows[0]
 
 
@@ -152,7 +158,7 @@ def complete(c):
     return lesson
 
 
-def test_the_soonest_expiring_credit_is_used_first_and_never_expiring_last(ctx):
+def test_the_soonest_expiring_credit_is_used_first_and_never_expiring_last(ctx, switch):
     c, now = ctx, datetime.now(timezone.utc)
     # Purchase order disagrees with expiry order both ways: oldest-first would pick
     # "oldest", newest-first would pick "newest"; soonest-expiring picks "sooner".
@@ -167,7 +173,7 @@ def test_the_soonest_expiring_credit_is_used_first_and_never_expiring_last(ctx):
     assert remaining(c, c["purchase"]) == 3
 
 
-def test_an_expired_credit_covers_no_lesson_and_keeps_its_balance(ctx):
+def test_an_expired_credit_covers_no_lesson_and_keeps_its_balance(ctx, switch):
     c, now = ctx, datetime.now(timezone.utc)
     gone = expiring(c, "-gone", expires_at=now - timedelta(minutes=1))
     complete(c)
@@ -179,7 +185,7 @@ def test_an_expired_credit_covers_no_lesson_and_keeps_its_balance(ctx):
     assert fresh["expired"] is False and fresh["expires_at"] is None
 
 
-def test_a_lesson_that_started_before_the_expiry_may_still_use_it(ctx):
+def test_a_lesson_that_started_before_the_expiry_may_still_use_it(ctx, switch):
     c, now = ctx, datetime.now(timezone.utc)
     lesson = c["lesson"]()
     c["db"].lessons.update_one({"id": lesson["id"]}, {"$set": {"start_time": (now - timedelta(hours=2)).isoformat()}})
@@ -189,7 +195,7 @@ def test_a_lesson_that_started_before_the_expiry_may_still_use_it(ctx):
     assert (remaining(c, soon), remaining(c, c["purchase"])) == (3, 4)
 
 
-def test_expiring_terms_with_no_readable_expiry_fail_closed(ctx):
+def test_expiring_terms_with_no_readable_expiry_fail_closed(ctx, switch):
     c = ctx
     broken = expiring(c, "-broken", expires_at=None, activated=datetime.now(timezone.utc) - timedelta(days=9))
     complete(c)
@@ -203,7 +209,7 @@ def test_the_form_offers_expiring_credits_only_while_the_api_accepts_them(monkey
     client, _ = _client(_trainer())
     off = client.get("/api/trainer/packages/terms-options").json()["credit_expiry"]
     assert off["available"] is False
-    monkeypatch.setenv("TRAINING_FEATURES", "packages")
+    monkeypatch.setenv("TRAINING_FEATURES", "packages,credit_expiry")
     on = client.get("/api/trainer/packages/terms-options").json()["credit_expiry"]
     assert on == {"available": True, "max_days": 1095, "at_expiry": ["forfeit", "refund"], "refund_forms": ["account_credit", "cash"]}
     assert _client(_owner())[0].get("/api/trainer/packages/terms-options").status_code == 403

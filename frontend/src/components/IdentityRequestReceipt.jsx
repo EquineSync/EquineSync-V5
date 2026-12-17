@@ -23,6 +23,7 @@ export const NOT_NOTIFIED_WHY = {
   owner_inactive: "The owner's EquineSync account isn't active. Ask the barn to reach them, then try again.",
   no_decider: "Nobody who can decide this can be reached yet: there's no owner EquineSync can reach and nobody at the barn who can decide. Ask the barn, then try again.",
   delivery_failed: "The notice couldn't be sent. Try again.",
+  never_kept: "We couldn't confirm the owner was told. Try again.",
 };
 export function NotNotified({ row, onRetry, busy }) {
   const n = row?.notification;
@@ -36,7 +37,7 @@ export function NotNotified({ row, onRetry, busy }) {
   );
 }
 
-export default function IdentityRequestReceipt({ row, highlight = false }) {
+export default function IdentityRequestReceipt({ row, highlight = false, children = null }) {
   const limited = row.access === "ended";
   const changes = (row.fields || []).map((field) => (limited || !row.previous
     ? `${named(field)} to ${text(row.updates?.[field])}`
@@ -57,6 +58,7 @@ export default function IdentityRequestReceipt({ row, highlight = false }) {
       {row.status === "pending" && row.notification?.via === "profile_manager" && <p className="text-equine-inkMuted" data-testid={`identity-receipt-via-${row.id}`}>The owner can't be reached in EquineSync, so whoever manages the horse's profile at the barn decides.</p>}
       <p className="text-equine-inkMuted">Asked {fmtDate(row.created_at)} · Request {row.id}</p>
       {limited && <p className="text-equine-inkMuted" data-testid={`identity-receipt-limited-${row.id}`}>You can no longer open this horse, so this shows only your own request and its outcome.</p>}
+      {children}
     </li>
   );
 }

@@ -69,10 +69,10 @@ def _delivery_id(lesson_id: str, op: str, ref: str) -> str:
     return f"{lesson_id}:{op}:{ref}"
 
 
-async def _write(db, notice: Dict[str, Any]) -> None:
+async def _write(db, notice: Dict[str, Any], **routing):
     """One recipient's notice, keyed on _id: a retry or a racing replay writes it once; readers drop _id, use `id`."""
     from core import in_app_notices  # C47: the one in-app notice writer (call time)
-    await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
+    return await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True, **routing)
 
 
 def entry(op: str, ref: str, by: Optional[str]) -> Dict[str, Any]:
@@ -203,9 +203,78 @@ def _wording(op: str, role: str, name: str, when: str) -> Tuple[str, str]:
     return TITLES[op], f"{subject} on {when}."
 
 
+def _recipient_notice(lesson, owed, user, role, name, when):
+    lesson_id, op, ref = lesson["id"], owed["op"], owed["ref"]
+    title, summary = _wording(op, role, name, when)
+    return {"id": f"lesson-{lesson_id}-{op}-{ref}-{user}", "user_id": user, "barn_id": lesson.get("barn_id"),
+            "event_id": lesson_id, "event_type": f"lesson.{op}", "category": "training", "title": title,
+            "summary": summary, "link": "/lessons" if role == "trainer" else "/my-lessons",
+            "link_label": "View", "task_id": None, "subject_horse_ids": [], "occurred_at": owed.get("at") or _now(),
+            "read_at": None, "created_at": _now()}
+
+
+async def _waitlist_family_audience(db, lesson, *, in_transaction=False):
+    """Apply the inbox's current account access rules to the ordinary lesson family audience."""
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    from core.config import user_verification_ok
+    from core.guardian_managed_login import guardian_managed
+    from core.minor_safety import AGE_BASIS_FIELD
+
+    audience, cases, uncertain, name = await _rider_audience(db, lesson)
+    projection = {**PRINCIPAL_STATUS_PROJECTION, **dict.fromkeys(
+        ("role", "email_verified", "student_profile_id", "birthdate", "minor_status", "age", AGE_BASIS_FIELD), 1)}
+    for uid, (role, reason) in audience.items():
+        if reason is None:
+            account = await db.users.find_one({"id": uid}, projection)
+            if (not principal_is_current(account) or not user_verification_ok(account)
+                    or await guardian_managed(db, account, in_transaction=in_transaction)):
+                audience[uid] = (role, "account_unavailable")
+    return audience, cases, uncertain, name
+
+
+class AudienceUnconfirmed(Exception):
+    """The current safeguarding audience could not be determined. Retry the same admission."""
+
+
+async def notify_waitlisted_family(store, lesson, owed):
+    """Write a permitted family inbox row in the booking transaction, using the normal replay key.
+
+    A minor can never qualify by their own copy. Current guardians are tried in that case.
+    The caller aborts the transaction when every candidate is definitively absent or held.
+    """
+    from core import in_app_notices
+    from core.barn_clock import barn_zone
+
+    family, _, uncertain, name = await _waitlist_family_audience(store, lesson, in_transaction=True)
+    if uncertain:
+        raise AudienceUnconfirmed()
+    permitted = {uid for uid, (_, reason) in family.items() if reason is None}
+    guardians = {uid for uid, (role, _) in family.items() if role == "guardian"}
+    candidates = permitted & guardians if guardians else permitted
+    if not candidates:
+        return None
+    when = _when(lesson, await barn_zone(store, lesson.get("barn_id")))
+    for uid in sorted(candidates):
+        notice = _recipient_notice(lesson, owed, uid, family[uid][0], name, when)
+        result = await _write(store, notice, notified_guardians=set())
+        if in_app_notices.outcome(result) is not None:
+            continue
+        # A routing decision or acknowledged API call alone is not an inbox row.
+        if not await store.notifications.find_one(
+            {"_id": notice["id"], "user_id": uid, "event_id": lesson["id"],
+             "event_type": "lesson.booked", "barn_id": lesson.get("barn_id")}, {"_id": 1}
+        ):
+            raise AudienceUnconfirmed()
+        return uid
+    return None
+
+
 async def _audience(db, lesson: Dict[str, Any], op: str, ref: str, by: Optional[str]):
     """({user: (role, reason or None)}, cases, uncertain, name) for one owed notice, as things stand now."""
-    rider_side, cases, uncertain, name = await _rider_audience(db, lesson)
+    if op == "booked" and lesson.get("group_waitlist_entry_id"):
+        rider_side, cases, uncertain, name = await _waitlist_family_audience(db, lesson)
+    else:
+        rider_side, cases, uncertain, name = await _rider_audience(db, lesson)
     audience: Dict[str, Tuple[str, Optional[str]]] = dict(rider_side)
     trainer = lesson.get("substitute_trainer_id") or lesson.get("trainer_id") or lesson.get("trainer_user_id")
     if trainer and str(trainer) not in audience:  # a trainer who is also a withheld guardian stays withheld
@@ -218,6 +287,14 @@ async def _audience(db, lesson: Dict[str, Any], op: str, ref: str, by: Optional[
     if by in audience:
         audience[by] = (audience[by][0], "actor")  # never told of their own action (D3)
     return audience, cases, uncertain, name
+
+
+async def booked_audience(db, lesson: Dict[str, Any], by: Optional[str]):
+    """Who a "booked" notice for ``lesson`` would go to as things stand now, by the rule ``deliver`` uses (_audience):
+    ({user: (role, reason or None)}, {guardian: case id}, uncertain, rider name). A calendar import tells each person
+    once per run instead (founder FQ-C2 C2-1, core/calendar_import.py). ``uncertain``: who is withheld could not be
+    read, so every guardian is withheld for now; ``deliver`` keeps such a notice owed, and so must its caller."""
+    return await _audience(db, lesson, "booked", str(lesson.get("id") or ""), by)
 
 
 async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:
@@ -245,14 +322,20 @@ async def deliver(db, lesson_id: str, barn_id: str) -> Dict[str, int]:
             if reason is not None:
                 skipped[user] = (role, reason)
                 continue
-            title, summary = _wording(op, role, name, when)
-            notice = {"id": f"lesson-{lesson_id}-{op}-{ref}-{user}", "user_id": user, "barn_id": barn_id,
-                      "event_id": lesson_id, "event_type": f"lesson.{op}", "category": "training", "title": title,
-                      "summary": summary, "link": "/lessons" if role == "trainer" else "/my-lessons",
-                      "link_label": "View", "task_id": None, "subject_horse_ids": [], "occurred_at": owed.get("at") or _now(),
-                      "read_at": None, "created_at": _now()}
+            notice = _recipient_notice(lesson, owed, user, role, name, when)
             try:
-                await _write(db, notice)
+                if op == "booked" and lesson.get("group_waitlist_entry_id"):
+                    from core import in_app_notices
+                    notified = {uid for uid, sent_role in sent.items() if sent_role == "guardian"}
+                    if role == "rider" and not notified and any(r == "guardian" for r, _ in audience.values()):
+                        skipped[user] = (role, "no_guardian_copy")
+                        continue
+                    result = await _write(db, notice, notified_guardians=notified)
+                    if in_app_notices.outcome(result) is not None:
+                        skipped[user] = (role, "recipient_routed_or_held")
+                        continue
+                else:
+                    await _write(db, notice)
                 sent[user] = role
             except Exception:
                 logger.exception("lesson %s: %s notice to a recipient not written; it stays owed", lesson_id, op)

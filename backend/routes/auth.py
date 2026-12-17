@@ -9,20 +9,21 @@ import logging
 import html as html_lib
 import os
 from datetime import datetime, timezone, timedelta
-from typing import Optional
+from typing import Any, Optional
 
 import bcrypt
 import jwt as pyjwt
 import uuid
 
-from fastapi import Response, APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import Response, APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr
 
+import email_look
 from auth_security import (
     JWT_EXP_HOURS,
     issue_refresh_token,
-    consume_refresh_token,
+    rotate_refresh_token,
     revoke_refresh_token,
     revoke_all_user_refresh_tokens,
     session_revoked,
@@ -32,6 +33,7 @@ from core.config import (
     JWT_SECRET,
     JWT_ALG,
     app_base_url,
+    recovery_frontend_url,
     is_production,
     enforce_email_verification,
     user_verification_ok,
@@ -44,7 +46,8 @@ from core.config import (
 )
 from core.client_ip import client_ip
 from core.rate_limit import auth_rate_limiter
-from core import auth_abuse
+from core import auth_abuse, google_account_signin as google_identity
+from core.guardian_managed_login import ended_login_status
 from mailer import send as send_email
 from core.auth_tokens import (
     issue_token,
@@ -60,6 +63,7 @@ from core import audit
 from core import privileged_session
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 from core import signup_requirements as signup_rules
+from core import terms_prompt
 from core import signup_profile_types as profile_types
 from core import limited_trial
 from core import horse_ledger_grants, leasee_grants
@@ -208,7 +212,7 @@ def make_current_user_dependency(db):
         # access on the NEXT request — existing tokens stop working as
         # soon as the suspend mutation lands. The response stays generic
         # to avoid disclosing the reason to a probing client.
-        if (user.get("account_status") or "").strip().lower() == "suspended":
+        if ended_login_status(user):
             raise HTTPException(status_code=401, detail="Session unavailable")
         # G1 A12 (V5F-014): sign-out-everywhere ends older tokens now (auth_security).
         if session_revoked(user, payload):
@@ -236,6 +240,8 @@ def make_current_user_dependency(db):
             user[privileged_session.VERDICT_KEY] = await privileged_session.evaluate(
                 db, user, payload, request.url.path if request is not None else None,
                 method=request.method if request is not None else None)
+        if request is not None:
+            request.state.auth_claims = payload
         return user
     return _get
 
@@ -307,6 +313,14 @@ async def user_safe_with_context(db, user: dict) -> dict:
                 safe["birthdate_required"] = True
     elif rider_age_missing(user):
         safe["needs_birthdate"] = True
+    # #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where the person stands on the Terms of Service and Privacy Policy.
+    # It reads the records on the user row, which the safe copy leaves out. PR 5b: with terms_hold on it also says
+    # whether the hold applies; status that can't be read is left out (logged) rather than failing the sign-in.
+    if terms_prompt.enabled():
+        await terms_prompt.load_linked_age(db, user)      # a login whose own row records no age: its profile's age
+        terms_status = terms_prompt.me_status(user)
+        if terms_status is not None:
+            safe["terms_status"] = terms_status
     # FD-02 limited-trial enforcement: the shell reads the window and the cap.
     # It is the state the write guards enforce: converted is the workspace's paid plan, never the user row. A plan
     # that cannot be read must not stop a sign-in; the state then makes no claim, and the guards answer 503.
@@ -322,9 +336,17 @@ async def user_safe_with_context(db, user: dict) -> dict:
     # must not stop a sign-in, and the server gate still refuses.
     from core import paywall_gate
     try:
-        safe["payment_required"] = await paywall_gate.payment_required(db, user)
-        # Which refusal it is, for the Subscription page's words: the barn they stand in needs a barn plan.
-        safe["barn_plan_required"] = safe["payment_required"] and await paywall_gate.barn_payment_required(db, user)
+        # Slice 1b: read-only after a free period that ended unpaid (payment_required is then false, so the app does
+        # not send them to billing); the app shows why it cannot save. Present only then: with FINANCE_FEATURES
+        # lacking free_period this is payment_required alone, and this answer is today's.
+        required, read_only = await paywall_gate.payment_required_and_free_period_read_only(db, user)
+        safe["payment_required"] = required
+        if read_only:
+            # Before the barn-plan read below, so a failure there leaves the app its reason for refusing saves.
+            safe["free_period_read_only"] = True
+        # Which refusal it is, for the Subscription page's words: the barn they stand in needs a barn plan. A barn
+        # read-only after its free period needs one just the same (slice 1b; with the switch off, as today).
+        safe["barn_plan_required"] = (required or read_only) and await paywall_gate.barn_payment_required(db, user)
     except Exception:
         logger.exception("auth/me: payment_required read failed for user %s; reported false", user.get("id"))
         safe["payment_required"] = False
@@ -365,6 +387,13 @@ class UserCreate(BaseModel):
     # NOTE: `role` is intentionally accepted-but-ignored on public registration.
     # Any client-supplied value is discarded; the server forces a safe default.
     role: Optional[str] = None
+    # #1587 PR 2: as on public sign-up, each document's yes and the versions the form showed beside them. Any type is
+    # taken, so only an exact `true` is a yes (the model would read "true" as one) and a value that isn't a published
+    # version is recorded as unconfirmed, never refused by the model.
+    accept_terms: Any = None
+    accept_privacy: Any = None
+    terms_version: Any = None
+    privacy_version: Any = None
 
 
 class MfaVerifyBody(BaseModel):
@@ -441,6 +470,11 @@ class MarketplaceSignupBody(BaseModel):
     state: Optional[str] = None
     accept_terms: Optional[bool] = None
     accept_privacy: Optional[bool] = None
+    # #1587: the Terms of Service and Privacy Policy versions the form showed beside the two boxes. They are recorded,
+    # and with IDENTITY_FEATURES=account_terms checked against the current ones (core/signup_requirements.py). Any
+    # type is taken: a value that isn't a published version is recorded as unconfirmed, never refused by the model.
+    terms_version: Any = None
+    privacy_version: Any = None
     enrollment_path: Optional[str] = None
     # FD-2026-09-09-30: one of core/signup_profile_types.py's ordered types.
     # When present it decides the role, the enrollment path, the fixed
@@ -452,11 +486,8 @@ class MarketplaceSignupBody(BaseModel):
 # ---------------- transactional email helpers ----------------
 
 def _accepted(result) -> bool:
-    """Whether the provider may have taken the mail. Only a definite refusal ("error", "sandbox") is False; anything
-    else counts as sent, including "unknown" (a timeout or a 5xx that may follow acceptance, which the mailer reports when
-    asked to preserve ambiguity) and no answer. Read by FF-03-R007 to give back a refused mail's claim; other callers
-    ignore it."""
-    return not (isinstance(result, dict) and result.get("status") in ("error", "sandbox"))
+    """Preserve a claim for possible acceptance, including timeouts, and release definite non-deliveries."""
+    return not (isinstance(result, dict) and result.get("status") in ("error", "sandbox", "dev_logged"))
 
 
 def _recovery_rate_limiter(ip_limiter, db):
@@ -479,8 +510,10 @@ def _recovery_rate_limiter(ip_limiter, db):
 
 
 async def _send_verification_email(user: dict, raw: str, ttl_hours: int, preserve_ambiguity: bool = False):
-    base = app_base_url()
-    verify_url = f"{base}/verify-email?token={raw}" if base else f"/verify-email?token={raw}"
+    base = recovery_frontend_url()
+    if not base:
+        return False
+    verify_url = f"{base}/verify-email?token={raw}"
     verify_url_html = html_lib.escape(verify_url, quote=True)
     try:
         sent = await send_email(
@@ -497,7 +530,7 @@ async def _send_verification_email(user: dict, raw: str, ttl_hours: int, preserv
             **({"preserve_ambiguity": True} if preserve_ambiguity else {}),
         )
     except Exception:
-        logger.exception("verification email send failed")
+        logger.warning("verification email send failed")
         return False
     return _accepted(sent)
 
@@ -531,8 +564,10 @@ def _app_download_url() -> str:
 
 
 async def _send_reset_email(user: dict, raw: str, ttl_hours: int, preserve_ambiguity: bool = False):
-    base = app_base_url()
-    reset_url = f"{base}/reset-password?token={raw}" if base else f"/reset-password?token={raw}"
+    base = recovery_frontend_url()
+    if not base:
+        return False
+    reset_url = f"{base}/reset-password?token={raw}"
     label = "1 hour" if ttl_hours == 1 else f"{ttl_hours} hours"
     try:
         sent = await send_email(
@@ -548,7 +583,7 @@ async def _send_reset_email(user: dict, raw: str, ttl_hours: int, preserve_ambig
             **({"preserve_ambiguity": True} if preserve_ambiguity else {}),
         )
     except Exception:
-        logger.exception("reset email send failed")
+        logger.warning("reset email send failed")
         return False
     return _accepted(sent)
 
@@ -570,6 +605,23 @@ def build_router(db) -> APIRouter:
         existing = await db.users.find_one({"email": body.email.lower()})
         if existing:
             raise HTTPException(400, "Email already registered")
+        # #1587 PR 2: the same check as public sign-up. With IDENTITY_FEATURES=account_terms a form that didn't show the
+        # current versions (or doesn't say) answers sign-up's 409, then each document needs its own yes; both before the
+        # age gate, and nothing is written. Off, nothing is refused here.
+        payload = body.model_dump()
+        terms_required = signup_rules.account_terms_enabled()
+        versions_detail = signup_rules.versions_refusal(payload, required=terms_required)
+        if versions_detail:
+            await audit.record(action="auth.signup_rejected", actor_email=body.email.lower(), request=request,
+                               resource_type="user", outcome="denied", status_code=409,
+                               metadata={"path": "register", "code": versions_detail["code"]})
+            raise HTTPException(409, versions_detail)
+        missing_yes = signup_rules.missing_agreements(payload) if terms_required else []
+        if missing_yes:
+            await audit.record(action="auth.signup_rejected", actor_email=body.email.lower(), request=request,
+                               resource_type="user", outcome="denied", status_code=422,
+                               metadata={"path": "register", "missing": missing_yes})
+            raise HTTPException(422, signup_rules.agreements_refusal(missing_yes))
         from core import signup_birthdate
         age: dict = {}
         if signup_birthdate.enabled():   # founder, 9 Nov 2026: every sign-up gives a date of birth
@@ -594,6 +646,12 @@ def build_router(db) -> APIRouter:
             "created_at": now_iso(),
         }
         user.update(barn_joining.signup_workspace_fields(user))  # FD-2026-10-02-44: its own workspace
+        # #1587 PR 2: the versions shown are the versions recorded, whatever the switch, as on public sign-up. Nothing is
+        # recorded without both yeses.
+        consent = signup_rules.consent_record(payload, now_iso=user["created_at"], ip=(await client_meta(request))[1],
+                                              source="registration")
+        if consent:
+            user["signup_consent"] = consent
         await db.users.insert_one(user)
         # FD-08, FD-27 and provider requests addressed to this email wait until the email is verified (verify_email
         # below): a signup alone doesn't prove the inbox, so it binds nothing addressed to it.
@@ -610,8 +668,6 @@ def build_router(db) -> APIRouter:
                 "message": "Account created. Please verify your email before signing in.",
                 "user": await user_safe_with_context(db, user),
             }
-            if not is_production():
-                resp["dev_verification_token"] = raw_verify
             return resp
 
         # P01-D (D-03): a sign-up is a password-established session.
@@ -628,9 +684,6 @@ def build_router(db) -> APIRouter:
             "expires_in_seconds": JWT_EXP_HOURS * 3600,
             "user": await user_safe_with_context(db, user),
         }
-        # Dev convenience only — never leak the raw token in production.
-        if not is_production():
-            resp["dev_verification_token"] = raw_verify
         return resp
 
     @router.get("/auth/signup/profile-types")
@@ -672,6 +725,18 @@ def build_router(db) -> APIRouter:
         existing = await db.users.find_one({"email": body.email.lower()})
         if existing:
             raise HTTPException(400, "Email already registered")
+        # #1587: the versions the form showed are the versions recorded. With IDENTITY_FEATURES=account_terms a form
+        # that didn't show the current ones (or doesn't say) is refused, before the other fields, so it is told to
+        # reload before the person fixes anything else on it, and nothing is written. Off, nothing is refused here.
+        versions_detail = signup_rules.versions_refusal(body.model_dump(),
+                                                        required=signup_rules.account_terms_enabled())
+        if versions_detail:
+            await audit.record(
+                action="auth.signup_rejected", actor_email=body.email.lower(), request=request,
+                resource_type="user", outcome="denied", status_code=409,
+                metadata={"role": role, "profile_type": ptype.id if ptype else None, "code": versions_detail["code"]},
+            )
+            raise HTTPException(409, versions_detail)
         # FD-2026-09-09-06: required fields per decided path, enforced here
         # so no client can create a thinner account than the sign-up page.
         missing, invalid = signup_rules.validate_marketplace_signup(
@@ -813,15 +878,13 @@ def build_router(db) -> APIRouter:
             else:
                 extra = welcome_trial_line(user, chosen_tier, tier_label,
                                            local_trial=bool(trial_expires_at), modern=is_modern_stripe_plan)
-            html = f"""
-            <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>
-              <div style='font-family: Cormorant Garamond, serif; font-size: 32px; margin-bottom: 8px;'>Welcome to EquineSync.</div>
-              <p style='line-height: 1.6;'>Hi {user['full_name']},</p>
-              <p style='line-height: 1.6;'>You're in as a <strong>{role_label}</strong>. {extra}</p>
-              <p style='line-height: 1.6;'>Pop back into your dashboard whenever you're ready — your profile, network, and tools are waiting.</p>
-              <p style='line-height: 1.6; color: #6b6f7d; font-size: 13px; margin-top: 32px;'>Every horse. Every task. In sync.</p>
-            </div>
-            """
+            html = email_look.message(
+                f'<div style="{email_look.TITLE}">Welcome to EquineSync.</div>'
+                f"<p>Hi {user['full_name']},</p>"
+                f"<p>You're in as a <strong>{role_label}</strong>. {extra}</p>"
+                f"<p>Pop back into your dashboard whenever you're ready — your profile, network, and tools are waiting.</p>"
+                f'<div style="{email_look.SMALL}">Every Horse. Every Task. In Sync.</div>'
+            )
             await _send_mail(
                 to=user["email"],
                 subject="Welcome to EquineSync",
@@ -839,8 +902,6 @@ def build_router(db) -> APIRouter:
                 "message": "Account created. Please verify your email before signing in.",
                 "user": await user_safe_with_context(db, user),
             }
-            if not is_production():
-                resp["dev_verification_token"] = raw_verify
             return resp
 
         # P01-D (D-03): a sign-up is a password-established session.
@@ -862,8 +923,6 @@ def build_router(db) -> APIRouter:
             "expires_in_seconds": JWT_EXP_HOURS * 3600,
             "user": await user_safe_with_context(db, user),
         }
-        if not is_production():
-            resp["dev_verification_token"] = raw_verify
         return resp
 
     def _attempt_identity(email, user):
@@ -900,7 +959,7 @@ def build_router(db) -> APIRouter:
         # FF-03-R007: with the switch on, one normal form for the lookup, the lockout key and the tag, so " a@b" can't
         # be counted apart from "a@b" (which would tell an account from none by when the lockout lands).
         email = body.email.strip().lower() if auth_abuse.enabled() else body.email.lower()
-        ua, ip = await client_meta(request)
+        ip = client_ip(request)
         # FF-03-R007: with uniform_auth_limits on, the account is read first so failures for an address with no account
         # are counted under its keyed tag rather than what was typed.
         uniform = auth_abuse.enabled()
@@ -947,15 +1006,20 @@ def build_router(db) -> APIRouter:
         # Successful auth — clear any failed-attempt history.
         if login_lockout_enabled():
             await clear_attempts(db, attempts)
+        return await _finish_signin(user, request, body.device_token, "pwd")
+
+    async def _finish_signin(user, request, device_token, first_factor):
+        ua, ip = await client_meta(request)
         # Admin-3 (round-2 Codex blocker): block login for suspended
         # accounts. Generic 401 so a probing client cannot distinguish
         # bad password vs suspended account; the audit row carries the
         # real reason for the operations team.
-        if (user.get("account_status") or "").strip().lower() == "suspended":
+        status = ended_login_status(user)
+        if status:
             await audit.record(
                 action="auth.login.failure", user=user, request=request,
                 resource_type="session", outcome="denied", status_code=401,
-                metadata={"reason": "account_suspended"},
+                metadata={"reason": f"account_{status}"},
             )
             raise HTTPException(401, "Invalid credentials")
         # Email-verification gate is OFF by default (ENFORCE_EMAIL_VERIFICATION).
@@ -970,17 +1034,20 @@ def build_router(db) -> APIRouter:
             # P01-D (D-03 (2)): a remembered device never substitutes for the
             # second factor on a platform-role account, whichever sign-in page
             # sent it; the device token is ignored and the challenge issued.
-            if body.device_token and not privileged_session.holds_platform_role(user) \
-                    and await _trusted_device_ok(user, body.device_token):
+            if device_token and not privileged_session.holds_platform_role(user) \
+                    and await _trusted_device_ok(user, device_token):
                 await audit.record(action="auth.login.mfa_trusted_device", user=user, request=request, resource_type="session", resource_id=user["id"])
-                return await _issue_session(user, request, ua, ip, amr=["pwd", "device"])
-            if body.device_token and privileged_session.holds_platform_role(user):
+                return await _issue_session(user, request, ua, ip, amr=[first_factor, "device"])
+            if device_token and privileged_session.holds_platform_role(user):
                 await audit.record(action="auth.login.mfa_device_ignored", user=user, request=request, resource_type="session",
                                    resource_id=user["id"], metadata={"reason": "platform_role_requires_second_factor"})
-            challenge = pyjwt.encode({"sub": user["id"], "purpose": "mfa", SESSION_VERSION_CLAIM: _session_epoch(user), "jti": uuid.uuid4().hex, "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}, JWT_SECRET, algorithm=JWT_ALG)
+            factor_claims = {"first_factor": first_factor}
+            if first_factor == "google":
+                factor_claims["link_generation"] = user.get(google_identity.GENERATION)
+            challenge = pyjwt.encode({**factor_claims, "sub": user["id"], "purpose": "mfa", SESSION_VERSION_CLAIM: _session_epoch(user), "jti": uuid.uuid4().hex, "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}, JWT_SECRET, algorithm=JWT_ALG)
             await audit.record(action="auth.login.mfa_required", user=user, request=request, resource_type="session", resource_id=user["id"])
             return {"mfa_required": True, "challenge": challenge, "expires_in_seconds": 300}
-        return await _issue_session(user, request, ua, ip, amr=["pwd"])
+        return await _issue_session(user, request, ua, ip, amr=[first_factor])
 
     async def _trusted_device_ok(user, device_token: str) -> bool:
         """A device token skips the second factor when it verifies, names this
@@ -1038,10 +1105,6 @@ def build_router(db) -> APIRouter:
                              session_version=source_epoch, session_claims=claims)
         refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip,
                                             session_claims=claims)
-        await audit.record(
-            action="auth.login.success", user=user, request=request,
-            resource_type="session", resource_id=user["id"], metadata={"amr": list(amr), "sid": claims["sid"][:8]},
-        )
         user = dict(user)
         if privileged_session.holds_platform_role(user):
             # R-465-06: the sign-in response reports the new session's state the
@@ -1049,11 +1112,26 @@ def build_router(db) -> APIRouter:
             # that enrolment is required or that the session is proven. Derived
             # from what was just written; no re-read of the row.
             user["privileged_session"] = privileged_session.state_at_sign_in(user, claims)
+        safe_user = await user_safe_with_context(db, user)
+        if amr[0] == "google" and not await db.users.find_one({
+            **google_identity.account_snapshot(user), google_identity.SUBJECT: user[google_identity.SUBJECT],
+        }, {"_id": 1}):
+            # The session's issuance linearizes at this final read. A change
+            # that won the race leaves neither bearer in the response. Revoke
+            # only the two resources belonging to this unpublished sign-in.
+            await revoke_refresh_token(db, refresh)
+            if privileged_session.holds_platform_role(user):
+                await privileged_session.revoke(db, claims["sid"], "google_link_changed")
+            raise HTTPException(401, google_identity.INVALID)
+        await audit.record(
+            action="auth.login.success", user=user, request=request,
+            resource_type="session", resource_id=user["id"], metadata={"amr": list(amr), "sid": claims["sid"][:8]},
+        )
         return {
             "token": token,
             "refresh_token": refresh,
             "expires_in_seconds": JWT_EXP_HOURS * 3600,
-            "user": await user_safe_with_context(db, user),
+            "user": safe_user,
         }
 
     MFA_MAX_ATTEMPTS = 5
@@ -1069,7 +1147,15 @@ def build_router(db) -> APIRouter:
         if claims.get("purpose") != "mfa":
             raise HTTPException(401, "Sign in again")
         user = await db.users.find_one({"id": claims.get("sub")})
-        if not user or not user.get("mfa_enabled") or (user.get("account_status") or "").lower() == "suspended":
+        first_factor = claims.get("first_factor", "pwd")  # legacy password challenges
+        if first_factor not in ("pwd", "google"):
+            raise HTTPException(401, "Sign in again")
+        if not user or not user.get("mfa_enabled") or ended_login_status(user):
+            raise HTTPException(401, "Sign in again")
+        if first_factor == "google":
+            if not user.get(google_identity.SUBJECT) or user.get(google_identity.GENERATION) != claims.get("link_generation"):
+                raise HTTPException(401, "Sign in again")
+        if not user_verification_ok(user):
             raise HTTPException(401, "Sign in again")
         try:
             proof_epoch(user, claims, SESSION_VERSION_CLAIM)
@@ -1104,7 +1190,7 @@ def build_router(db) -> APIRouter:
         await audit.record(action="auth.mfa.success", user=user, request=request, resource_type="session", resource_id=user["id"],
                            metadata={"recovery_code_used": used_recovery, "recovery_codes_left": len(user.get("mfa_recovery_hashes") or []) - (1 if used_recovery else 0)})
         try:
-            out = await _issue_session(user, request, ua, ip, amr=["pwd", "recovery" if used_recovery else "otp"])
+            out = await _issue_session(user, request, ua, ip, amr=[first_factor, "recovery" if used_recovery else "otp"])
         except Exception:
             if used_recovery:  # the session could not be issued: the single-use code goes back
                 restored = await mfa_core.restore_recovery(db.users, user["id"], code, enrolled_at=user.get("mfa_enrolled_at"),
@@ -1272,52 +1358,27 @@ def build_router(db) -> APIRouter:
 
     @router.post("/auth/refresh", dependencies=[Depends(auth_rate_limiter)])
     async def refresh(request: Request, body: RefreshBody):
-        res = await consume_refresh_token(db, body.refresh_token)
-        user = res["user"]
-        old = res["record"]
-        source_epoch = res["session_version"]
-        # Admin-3 (round-2 Codex blocker): a suspended user MUST NOT
-        # receive a fresh session via refresh. Revoke the consumed
-        # refresh token (already done by consume) and the in-flight
-        # rotation here, then 401 with the same generic message.
-        # A deleted or disabled account is refused the same way (get_current_user already refuses all three), so a
-        # refresh token its deletion could not revoke never mints a session (money review, 12 Nov 2026).
-        ended_status = (user.get("account_status") or "").strip().lower()
-        if ended_status in ("suspended", "deleted", "disabled"):
-            await revoke_refresh_token(db, body.refresh_token)
+        ua, ip = await client_meta(request)
+        rotation = await rotate_refresh_token(db, body.refresh_token, user_agent=ua, ip=ip)
+        user = rotation["user"]
+        ended_status = rotation.get("ended_status")
+        if ended_status:
             await audit.record(
                 action="auth.token.refresh_denied", user=user, request=request,
                 resource_type="session", outcome="denied", status_code=401,
                 metadata={"reason": f"account_{ended_status}"},
             )
             raise HTTPException(401, "Session unavailable")
-        if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
-            from core.guardian_managed_login import guardian_managed, GUARDIAN_MANAGED_MESSAGE
-            if await guardian_managed(db, user):
-                # The app shows this text on its sign-in page (lib/api.js), so the child is not dropped there blank.
-                await revoke_refresh_token(db, body.refresh_token)
-                raise HTTPException(401, GUARDIAN_MANAGED_MESSAGE)
-        await revoke_refresh_token(db, body.refresh_token)
-        # P01-D (D-03 (3)): a refresh re-issues the same session: the claims
-        # (sid, amr, auth_time) are carried forward, the absolute clock is not
-        # restarted and nothing counts as activity. The epoch is the one the
-        # consumed proof authenticated (#462), never a later one.
-        claims = old.get("session_claims") or None
+        # Re-issue the original sign-in claims only after a confirmed commit.
         token = create_token(user["id"], user["role"], resolve_barn_id(user),
-                             session_version=source_epoch, session_claims=claims)
-        ua, ip = await client_meta(request)
-        new_refresh = await issue_refresh_token(db, user["id"], session_version=source_epoch, user_agent=ua, ip=ip,
-                                                session_claims=claims)
-        await db.refresh_tokens.update_one(
-            {"id": old["id"]}, {"$set": {"rotated_to": new_refresh[:8] + "…"}},
-        )
+                             session_version=rotation["session_version"], session_claims=rotation["session_claims"])
         await audit.record(
             action="auth.token.refreshed", user=user, request=request,
             resource_type="session", resource_id=user["id"],
         )
         return {
             "token": token,
-            "refresh_token": new_refresh,
+            "refresh_token": rotation["refresh_token"],
             "expires_in_seconds": JWT_EXP_HOURS * 3600,
             "user": await user_safe_with_context(db, user),
         }
@@ -1352,6 +1413,44 @@ def build_router(db) -> APIRouter:
             metadata={"scope": "all_sessions"},
         )
         return {"ok": True}
+
+    @router.post("/auth/terms/accept")
+    async def accept_terms(request: Request, payload: dict = Body(default_factory=dict),
+                           user=Depends(get_current_user)):
+        # #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): an agreement to the current Terms of Service and Privacy Policy
+        # after sign-up, checked as sign-up checks it: the versions shown first (a stale page reloads before anything
+        # else), then each document's own yes, exactly true. A held person reaches it (all of /api/auth is allowed).
+        if not terms_prompt.enabled():
+            raise HTTPException(404, "Not Found")
+        await terms_prompt.load_linked_age(db, user)
+        try:
+            asked = terms_prompt.asked(user)
+        except terms_prompt.LinkedAgeUnreadable:
+            # The account records no age, and the profile behind it couldn't be read: an adult's agreement isn't
+            # recorded for what may be a child's login. Nobody is held meanwhile (core.terms_prompt.held).
+            raise HTTPException(503, {"code": "terms_status_unavailable",
+                                      "message": "We couldn't check your account just now. Please try again in a few "
+                                                 "minutes."})
+        if not asked:
+            raise HTTPException(403, {"code": "terms_not_asked", "message": (
+                "A parent or guardian agrees to the Terms of Service and Privacy Policy for a child's account.")})
+        refusal = signup_rules.versions_refusal(payload, required=True)
+        if refusal:
+            raise HTTPException(409, refusal)
+        missing = signup_rules.missing_agreements(payload)
+        if missing:
+            raise HTTPException(422, signup_rules.agreements_refusal(missing))
+        prior_state = terms_prompt.status_for(user)["state"]
+        record = terms_prompt.acceptance_record(now_iso=now_iso(), ip=(await client_meta(request))[1],
+                                                prior_state=prior_state)
+        await db.users.update_one({"id": user["id"]}, {"$set": {"terms_acceptance": record}})
+        await audit.record(
+            action="auth.terms_accepted", user=user, request=request, resource_type="user", resource_id=user["id"],
+            metadata={"terms_version": record["terms_version"], "privacy_version": record["privacy_version"],
+                      "prior_state": prior_state},
+        )
+        # The hold reads the user row on every request, so the next one on this session is no longer held.
+        return {"terms_status": terms_prompt.me_status({**user, "terms_acceptance": record})}
 
     @router.get("/auth/me")
     async def me(response: Response, user=Depends(get_current_user)):
@@ -1405,26 +1504,24 @@ def build_router(db) -> APIRouter:
         }
         if uniform:   # the same words whether mail went out now or a recent link still holds
             resp.update(message=auth_abuse.sent_message("reset", ttl), link_lasts_hours=ttl)
-        email_dispatched = False
-        if user and send:
-            if source_epoch is not None:
-                if uniform and is_production():
-                    background.add_task(_issue_and_send, "reset", user, ttl, source_epoch, body.email, allowance.claim)
+        delivery = {"email_dispatched": False}
+        if user and send and source_epoch is not None:
+            if uniform and is_production():
+                background.add_task(_issue_and_send, "reset", user, ttl, source_epoch, body.email, allowance.claim)
+            else:
+                raw = await issue_token(db, user["id"], PURPOSE_PASSWORD_RESET, ttl, session_version=source_epoch)
+                if uniform:
+                    background.add_task(_send_and_settle, "reset", body.email, user, raw, ttl, allowance.claim)
                 else:
-                    raw = await issue_token(db, user["id"], PURPOSE_PASSWORD_RESET, ttl, session_version=source_epoch)
-                    if uniform:
-                        background.add_task(_send_and_settle, "reset", body.email, user, raw, ttl, allowance.claim)
-                    else:
-                        await _send_reset_email(user, raw, ttl)
-                    if not is_production():
-                        resp["dev_token"] = raw
-                email_dispatched = True
+                    delivery["email_dispatched"] = await _send_reset_email(user, raw, ttl)
+            if uniform:
+                delivery = {"email_queued": True}
         who = _attempt_identity(body.email.lower(), user)
         await audit.record(
             action="auth.password_reset.requested", request=request,
             user=(user or None), actor_email=who["actor_email"],
             resource_type="user", resource_id=(user["id"] if user else None),
-            metadata={"email_dispatched": email_dispatched, **({"held": True} if held else {}), **who["metadata"]},
+            metadata={**delivery, **({"held": True} if held else {}), **who["metadata"]},
         )
         return resp
 
@@ -1500,8 +1597,8 @@ def build_router(db) -> APIRouter:
                     background.add_task(_send_and_settle, "verify", body.email, user, raw, ttl, allowance.claim)
                 else:
                     await _send_verification_email(user, raw, ttl)
-                if not is_production():
-                    resp["dev_token"] = raw
         return resp
 
+    from routes import google_account_signin
+    router.include_router(google_account_signin.build_router(db, get_current_user, _finish_signin, verify_pwd))
     return router

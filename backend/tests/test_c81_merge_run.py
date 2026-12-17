@@ -289,6 +289,9 @@ def test_the_history_says_how_many_moved_and_what_was_left():
     assert item["payload_snapshot"]["title"] == "Records moved from the merged profile: 12, 2 left for someone to sort out"
 
 
+# Reference fields only, outside lessons and training (their checks) and tasks and task templates, which 21k compares
+# with the kept horse's work (horse_merge_same_work.READS; tests/test_merge_same_work.py keeps their text out of the
+# journal, the preview and the logs). A staff note and a roster are never read beyond the reference.
 def test_a_staff_note_moves_by_its_reference_and_its_text_is_never_read(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     _seed(db)
@@ -309,6 +312,7 @@ def test_a_staff_note_moves_by_its_reference_and_its_text_is_never_read(client, 
     assert "c81-private-text" not in str(list(db.horse_merge_move_items.find({})))
 
 
+# The same exception as above: only tasks and task templates are read past their references (21k).
 def test_a_roster_keeps_everything_beside_the_reference_and_its_needs_are_never_read(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     _seed(db)

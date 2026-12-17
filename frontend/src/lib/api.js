@@ -3,6 +3,7 @@ import { sealRecovery } from "./recoveryLifecycle";
 import { redirectToLoginAfterExpiry } from "./loginReturn";
 import { GUARDIAN_MANAGED_MESSAGE } from "./guardianManaged";
 import { allowedWhilePaymentRequired } from "./paymentGatePaths";
+import { TERMS_HOLD_EVENT, isTermsHoldRefusal } from "./termsHold";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 export const API = `${BACKEND_URL}/api`;
@@ -118,8 +119,21 @@ export const activeBarn = {
   clear: () => { try { localStorage.removeItem(ACTIVE_BARN_KEY); } catch { /* storage unavailable */ } finally { notifyAuthorityChanges(); } },
 };
 
+// Google linking and unlinking are writes by the current signed-in account.
+const sessionIndependentAuth = config => {
+  const url = config?.url || "";
+  if (/^\/?auth\/google\/(?:link|unlink)(?:\/|$)/.test(url)) return false;
+  if (url === "/auth/mfa/step-up" && config._expectedUser) return false;
+  return /^\/?auth\//.test(url);
+};
+
+// A request stopped here was not sent (or, as the retry after a 401, follows a send the server refused before any
+// handler ran), so nothing it asked for can have been written; `notSent` says so to a caller that must tell "not
+// sent" from "sent, but no usable answer" (CareNeedHelp's settings save). Errors the response interceptor passes on
+// or raises below do not carry it, whether or not their request went: such a caller treats them as possibly written.
+const notSent = (message) => Object.assign(new Error(message), { notSent: true });
 api.interceptors.request.use((config) => {
-  const authEndpoint = /^\/?auth\//.test(config.url || "");
+  const authEndpoint = sessionIndependentAuth(config);
   // Capture authority on the first dispatch, then keep it on every retry.
   // A body created in one session must never inherit a replacement token.
   if (!authEndpoint && currentSessionIdentity && !config._expectedUser) {
@@ -129,16 +143,16 @@ api.interceptors.request.use((config) => {
   if (!authEndpoint && currentSessionIdentity && config._expectedSessionVersion === undefined) config._expectedSessionVersion = identityVersion;
   if (!authEndpoint && currentSessionIdentity && !credentialsCurrent()) {
     sealRecovery(); sessionIdentity.invalidate();
-    return Promise.reject(new Error("The signed-in session changed in another tab. Reload to confirm your access."));
+    return Promise.reject(notSent("The signed-in session changed in another tab. Reload to confirm your access."));
   }
-  if (!authEndpoint && identityValidationRequired) return Promise.reject(new Error("Confirm the current signed-in session before continuing."));
-  if (config._expectedSessionVersion !== undefined && config._expectedSessionVersion !== identityVersion) return Promise.reject(new Error("This request belongs to an earlier confirmed session."));
-  if (config._expectedUser && currentSessionIdentity?.userId !== config._expectedUser) return Promise.reject(new Error("This saved work belongs to another session."));
+  if (!authEndpoint && identityValidationRequired) return Promise.reject(notSent("Confirm the current signed-in session before continuing."));
+  if (config._expectedSessionVersion !== undefined && config._expectedSessionVersion !== identityVersion) return Promise.reject(notSent("This request belongs to an earlier confirmed session."));
+  if (config._expectedUser && currentSessionIdentity?.userId !== config._expectedUser) return Promise.reject(notSent("This saved work belongs to another session."));
   const token = tokens.getAccess();
   if (token) config.headers.Authorization = `Bearer ${token}`;
   const barn = activeBarn.get();
   if (config._expectedBarn) {
-    if ((barn || currentSessionIdentity?.barnId) !== config._expectedBarn) return Promise.reject(new Error("The queued work belongs to another active barn."));
+    if ((barn || currentSessionIdentity?.barnId) !== config._expectedBarn) return Promise.reject(notSent("The queued work belongs to another active barn."));
     config.headers["X-Active-Barn"] = config._expectedBarn;
   } else if (barn) config.headers["X-Active-Barn"] = barn;
   return config;
@@ -182,7 +196,7 @@ const doRefresh = async () => {
 };
 
 const requestContextIsCurrent = (config) => {
-  const authEndpoint = /^\/?auth\//.test(config?.url || "");
+  const authEndpoint = sessionIndependentAuth(config);
   if (!authEndpoint && currentSessionIdentity && !credentialsCurrent()) {
     sealRecovery(); sessionIdentity.invalidate(); return false;
   }
@@ -191,14 +205,18 @@ const requestContextIsCurrent = (config) => {
     && (!config?._expectedUser || config._expectedUser === currentSessionIdentity?.userId)
     && (!config?._expectedBarn || config._expectedBarn === (activeBarn.get() || currentSessionIdentity?.barnId));
 };
+// What came back for a request sent before the session, its identity version or the barn moved is refused here, so
+// whether the server applied that request is not known. Each such error is marked refusedOnReturn, which tells it apart
+// from a refusal before sending, for which nothing was sent. (DelegationCard shows no failure toast for a marked error.)
+const refusedOnReturn = (message) => Object.assign(new Error(message), { refusedOnReturn: true });
 api.interceptors.response.use(
-  (r) => { if (!requestContextIsCurrent(r.config)) return Promise.reject(new Error("The response belongs to an earlier session or barn.")); return r; },
+  (r) => { if (!requestContextIsCurrent(r.config)) return Promise.reject(refusedOnReturn("The response belongs to an earlier session or barn.")); return r; },
   async (error) => {
     // A local request barrier has no dispatched config or server response.
     if (!error?.config) return Promise.reject(error);
     const original = error?.config || {};
     const status = error?.response?.status;
-    if (!requestContextIsCurrent(original)) return Promise.reject(new Error("The request belongs to an earlier session or barn."));
+    if (!requestContextIsCurrent(original)) return Promise.reject(refusedOnReturn("The request belongs to an earlier session or barn."));
     // The chosen barn is no longer one this person belongs to (the membership
     // ended): fall back to the home barn rather than fail every request.
     if (status === 403 && error?.response?.data?.detail === "You are not a member of that barn" && activeBarn.get()) {
@@ -207,6 +225,9 @@ api.interceptors.response.use(
       if (typeof window !== "undefined") window.location.reload();
       return Promise.reject(error);
     }
+    // #1587 PR 5b: the server holds a person with no Terms agreement on record. Say so to the app (TermsGate re-reads
+    // the account and shows the agreement in place); the caller still gets the refusal, and nothing reloads.
+    if (isTermsHoldRefusal(error) && typeof window !== "undefined") window.dispatchEvent(new Event(TERMS_HOLD_EVENT));
     // Founder, 10 Nov 2026: the server refuses a self-serve owner with no paid plan in force (core/paywall_gate.py).
     // The pages it may still use (lib/paymentGatePaths.js) keep it there: a shell fetch refused there is left alone.
     if (status === 402 && error?.response?.data?.detail?.code === "payment_required" && typeof window !== "undefined"
@@ -216,6 +237,7 @@ api.interceptors.response.use(
     }
     const isAuthEndpoint =
       original.url && (original.url.includes("/auth/login") ||
+                       (original.method === "post" && original.url.startsWith("/auth/google/")) ||
                        original.url.includes("/auth/refresh") ||
                        original.url.includes("/auth/register"));
     if (status === 401 && !original._retried && !isAuthEndpoint && tokens.getRefresh()) {

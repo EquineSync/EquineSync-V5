@@ -25,6 +25,7 @@ from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
 
 MEMBERSHIPS = "account_memberships"
 ANY_ROLE = object()  # members(): everyone who holds a role here, whichever it is
+SCHEDULE_TRAINER_ROLES = frozenset({"trainer"})
 PERSON_PROJECTION = {**PRINCIPAL_STATUS_PROJECTION, "barn_id": 1, "role": 1}
 
 
@@ -65,9 +66,11 @@ async def first_rows(db, barn_id: Any, user_ids: Optional[Iterable[str]] = None,
     return first
 
 
-async def members(db, barn_id: Any, roles: Any, only: Optional[Iterable[str]] = None) -> Dict[str, str]:
+async def members(db, barn_id: Any, roles: Any, only: Optional[Iterable[str]] = None, *,
+                  session=None) -> Dict[str, str]:
     """{user id: the role held here} for the current members of ``barn_id`` who hold one of ``roles`` there (or any
-    role, with ANY_ROLE), among ``only`` when given."""
+    role, with ANY_ROLE), among ``only`` when given. ``session``: read inside the caller's transaction."""
+    within = {"session": session} if session is not None else {}
     wanted = None if roles is ANY_ROLE else sorted({r for r in roles if isinstance(r, str) and r})
     if not isinstance(barn_id, str) or not barn_id or wanted == []:
         return {}
@@ -77,22 +80,21 @@ async def members(db, barn_id: Any, roles: Any, only: Optional[Iterable[str]] = 
     among = {} if ids is None else {"id": {"$in": ids}}
     role_query = {} if wanted is None else {"role": {"$in": wanted}}
     found: Dict[str, str] = {}
-    for row in await db.users.find({**_home_query(barn_id), **role_query, **among}, PERSON_PROJECTION).to_list(None):
+    for row in await db.users.find({**_home_query(barn_id), **role_query, **among}, PERSON_PROJECTION, **within).to_list(None):
         if row.get("id") and holds(row.get("role")) and resolve_barn_id(row) == barn_id and person_is_current(row):
             found[row["id"]] = row["role"]
-    first = await first_rows(db, barn_id, ids)
+    first = await first_rows(db, barn_id, ids, session=session)
     guests = {uid: m.get("role") for uid, m in first.items() if holds(m.get("role")) and uid not in found}
     if guests:
-        for person in await db.users.find({"id": {"$in": sorted(guests)}}, PERSON_PROJECTION).to_list(None):
+        for person in await db.users.find({"id": {"$in": sorted(guests)}}, PERSON_PROJECTION, **within).to_list(None):
             # At their own barn the home role decides (handled above); here only the membership counts.
             if person.get("id") and resolve_barn_id(person) != barn_id and person_is_current(person):
                 found[person["id"]] = guests[person["id"]]
     return found
 
 
-async def member_rows(db, barn_id: Any, roles: Iterable[str], ids: Iterable[str], projection: dict) -> List[Dict[str, Any]]:
-    """The users rows, by ``projection``, of those among ``ids`` who are current members of ``barn_id`` holding one of
-    ``roles`` there. For a check on a named person: an ended membership doesn't count."""
+async def member_rows(db, barn_id: Any, roles: Iterable[str], ids: Optional[Iterable[str]], projection: dict) -> List[Dict[str, Any]]:
+    """Project current members holding a requested role here. Pass ids to check specific people, or None for all."""
     here = await members(db, barn_id, roles, only=ids)
     if not here:
         return []

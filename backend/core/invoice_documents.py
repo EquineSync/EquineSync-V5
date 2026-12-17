@@ -47,6 +47,8 @@ def binding(invoice):
 
 def body(invoice):
     result = {key: deepcopy(invoice.get(key)) for key in BODY_FIELDS}
+    if 'tax_details' in invoice:
+        result['tax_details'] = deepcopy(invoice['tax_details'])
     result['currency'] = invoice.get('currency', 'USD')
     lines = invoice.get('items', [])
     if not isinstance(lines, list) or any(not isinstance(line, dict) for line in lines):
@@ -65,7 +67,7 @@ async def names(db, invoice):
     return {'facility': barn.get('name'), 'payer': payer.get('full_name'), 'horse': (horse or {}).get('name')}
 
 
-async def freeze(db, invoice, *, actor_id, command_id):
+async def freeze(db, invoice, *, actor_id, command_id, tax_provenance=None):
     """Caller authorizes first issuance and publishes the ref with its invoice write."""
     if invoice.get('status') == 'draft' or not invoice_aging.facility(invoice):
         raise ValueError('Only facility first issuance can freeze a document')
@@ -77,6 +79,8 @@ async def freeze(db, invoice, *, actor_id, command_id):
                'issued_at': (basis or {}).get('issued_at'), 'actor_id': actor_id, 'command_id': command_id}
     payload['recorded_provenance'] = {key: deepcopy(invoice[key]) for key in PROVENANCE_FIELDS if key in invoice}
     payload['recorded_provenance']['line_catalog_items'] = [line.get('catalog_item_id') for line in invoice.get('items', [])]
+    if tax_provenance is not None:
+        payload['tax_provenance'] = deepcopy(tax_provenance)
     fingerprint = digest(payload)
     key = 'invoice_document_' + fingerprint
     try:
@@ -179,6 +183,17 @@ def html(document, invoice):
     totals = ''.join(f'<tr><th>{label}</th><td>{decimal(data.get(key), money=True)}</td></tr>' for key, label in
                      [('subtotal', 'Subtotal'), ('discount', 'Discount'), ('tax_amount', 'Tax'),
                       ('total', 'Draft total' if kind == 'draft' else 'Original invoice total')])
+    details = data.get('tax_details')
+    tax_summary = ''
+    if details:
+        tax_summary = (f'<h3>Issued tax details</h3><p>{text(details.get("jurisdiction_label"))} '
+                       f'({text(details.get("jurisdiction_code"))}) · {text(details.get("category_label"))} '
+                       f'({text(details.get("category_code"))})<br/>Treatment: {text(details.get("treatment"))}'
+                       f' · Taxable base: {decimal(Decimal(details["taxable_base_cents"]) / 100, money=True)} {currency}</p>')
+        if details.get('exemption_label'):
+            tax_summary += f'<p>{text(details["exemption_label"])}</p>'
+    elif kind != 'draft':
+        tax_summary = '<p>Tax details were not recorded</p>'
     state = str(invoice.get('status') or '').lower()
     state = state if state in {'draft', 'open', 'overdue', 'paid', 'void', 'refunded', 'credit'} else 'Needs review'
     return f'''<html><body><h1>Facility invoice</h1><h2>{text(data.get('invoice_number'), 'Reference unavailable')}</h2>
@@ -193,7 +208,7 @@ def html(document, invoice):
       <p>Calendar dates above retain their written day in every viewer timezone. Currency: {currency}.</p>
       <h3>Invoice lines</h3>{rows}
       <table class="totals">{totals}<tr><th>Tax rate (%)</th><td>{decimal(data.get('tax_rate'))}</td></tr></table>
-      <h3>Invoice notes</h3><p class="notes">{text(data.get('notes'))}</p>
+      {tax_summary}<h3>Invoice notes</h3><p class="notes">{text(data.get('notes'))}</p>
       <p class="notice">This document is not proof of payment, delivery or settlement. The original total is not a current payment quote. Open Billing for current balances, corrections, credits and payment history.</p>
       </body></html>'''
 

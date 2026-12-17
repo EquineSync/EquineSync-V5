@@ -1,13 +1,14 @@
 """Nonfinancial, current-relationship lesson reads for participants and guardians.
 
-This does not grant invoice access or calculate recurring contract consumption.
+This does not grant invoice access or expose billing records.
 Only already recorded package credits and accepted contract allowances are shown.
 """
 from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
+from pymongo.errors import PyMongoError
 
-from core import barn_clock, billing_responsibility as br, lesson_arena, lesson_outcome, package_terms, rider_access
+from core import barn_clock, billing_responsibility as br, lesson_allowance, lesson_arena, lesson_outcome, package_terms, rider_access
 from core.billing_projection import project_package_purchase
 from core.minor_safety import (
     AUTHORITY_SCOPE_LESSON_PARTICIPATION, WORKFLOW_LESSON_READY,
@@ -100,11 +101,17 @@ def with_offset(value, zone):
 
 
 async def family_lessons(db, user, rows):
+    from core import lesson_openings, lesson_group_vacancies as vacancies
+    groups_visible = lesson_openings._group_on()
+    group_rules = vacancies.available()
     rows = [row for row in rows if not row.get('deleted_at')]
     zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
     # An arena move changes the Facilities booking, not the lesson (FF-15-R007).
     arenas = await lesson_arena.booked_arenas(db, resolve_barn_id(user), rows)
     return [{k: row.get(k) for k in FAMILY_LESSON_FIELDS}
+            | ({'group': True} if groups_visible and vacancies.is_group(row) else {})
+            | ({'group_cancel_policy': 'waitlist' if row.get('group_waitlist_entry_id') else 'direct'}
+               if group_rules and vacancies.is_group(row) else {})
             | dict(zip(('location_name', 'location_source'), lesson_arena.location(row, arenas, row.get('location_name'))))
             | {'start_time': with_offset(row.get('start_time'), zone), 'status': family_status(row), 'completed': bool(row.get('completed')),
                # FF-15-R010 slice 4 (lead, 3 Nov): the booking state (a stop shows "stopped", never why) and attendance.
@@ -145,15 +152,23 @@ async def workspace(db, user):
         allowances.append({'id': 'package:' + row['id'], 'rider_id': row['rider_id'], 'kind': 'package_credits',
             'label': row.get('package_name') or 'Lesson package', 'total': row['lesson_credits_total'],
             'remaining': projection['available_credits'],
-            # FF-14-R006: when the credits expire, as the buyer accepted; None means never.
-            'expires_at': row.get('credit_expires_at') if row.get('credit_expiry') else None,
-            'expired': bool(row.get('credit_expiry')) and not package_terms.usable_for(row, None)})
+            # FF-14-R006: when the credits expire, as the buyer accepted; None means never, and so does
+            # terms not in force (bought while credit expiry was off, or it is off now).
+            'expires_at': row.get('credit_expires_at') if package_terms.in_force(row) else None,
+            'expired': not package_terms.usable_for(row, None)})  # always usable when not in force
     student_riders = {r['student_profile_id']: r['id'] for r in riders if r.get('student_profile_id')}
     agreements = await db.trainer_billing_agreements.find(barn_filter(user, {'status': 'active', '$or': [
         {'versions': {'$elemMatch': {'beneficiary.kind': 'rider', 'beneficiary.id': {'$in': rider_ids}}}},
         {'versions': {'$elemMatch': {'beneficiary.kind': 'student', 'beneficiary.id': {'$in': list(student_riders)}}}}
     ]}), {'_id': 0}).to_list(None)
-    today = date.today().isoformat()
+    zone = None
+    if agreements and lesson_allowance.on():
+        try:
+            zone = await lesson_allowance.allowance_zone(db, user)
+        except PyMongoError:
+            pass  # Keep the existing terms view when the allowance clock is unavailable.
+    day = datetime.now(timezone.utc).astimezone(zone).date() if zone else date.today()
+    today = day.isoformat()
     for row in agreements:
         try:
             version = version_at(row, today)
@@ -175,13 +190,14 @@ async def workspace(db, user):
             await subject(db, user, version['payer_user_id'], beneficiary['kind'], beneficiary['id'])
         except HTTPException:
             continue
+        period = await lesson_allowance.current_period(db, user, row, version, day, zone) if zone else None
         latest = await db.trainer_billing_agreements.find_one(barn_filter(user, {'id': row['id'], 'status': 'active'}), {'_id': 0})
         if latest != row:
             continue  # terms changed while their current parties were checked
         allowances.append({'id': 'contract:' + row['id'], 'rider_id': rid, 'kind': 'contract_allowance',
             'label': program.get('name') or 'Training agreement', 'count': count, 'unit': version.get('allowance_unit') or 'lessons',
             'period': version['allowance_period'], 'effective_from': version.get('effective_from'),
-            'effective_through': version.get('effective_through')})
+            'effective_through': version.get('effective_through'), **({'current_period': period} if period else {})})
     # A relationship revoked while these reads were pending cannot release old
     # data. This is a read fence, not a transaction or mutation authorization.
     allowed = {r['id'] for r in await visible_riders(db, user)}

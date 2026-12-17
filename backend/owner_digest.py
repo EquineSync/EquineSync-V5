@@ -21,6 +21,7 @@ from datetime import datetime, timezone, timedelta
 from collections import defaultdict
 from typing import List, Dict, Optional, Set
 
+import email_look
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from routes.owner import _friendly_title  # DRY: shared owner-facing title humanizer (added in 7D-2)
 
@@ -318,6 +319,11 @@ async def build_digest_for_owner(db, owner_user_id: str,
         {"_id": 0},
     ).sort("occurred_at", -1)
     events_24h = await events_24h_cursor.to_list(500)
+    # A task's own title is free text naming horses or people: kept only when this owner may read every horse on it
+    # (core/task_event_scope; lead, 15 Nov 2026). The lines then fall back to their category words.
+    from core import task_event_scope
+    events_24h = await task_event_scope.strip_unreadable(db, owner_user_id, owner_barn, events_24h,
+                                                         horse_field="subject_horse_ids", own=horse_ids)
 
     # 2b. The rest of the day's recorded care, counted in its own read so it never crowds out the lines above;
     # voids too, so a withdrawn record is not counted. Small projection: no titles or notes are read.
@@ -344,6 +350,8 @@ async def build_digest_for_owner(db, owner_user_id: str,
         },
         {"_id": 0},
     ).to_list(2000)
+    events_7d_meds = await task_event_scope.strip_unreadable(db, owner_user_id, owner_barn, events_7d_meds,
+                                                             horse_field="subject_horse_ids", own=horse_ids)
 
     # 3b. Broader 7d window across all curated categories — feeds the
     # optional wellness-pulse observation. Kept lightweight: projection
@@ -370,6 +378,8 @@ async def build_digest_for_owner(db, owner_user_id: str,
         },
         {"_id": 0},
     ).sort("scheduled_at", 1).to_list(200)
+    upcoming = await task_event_scope.strip_unreadable(db, owner_user_id, owner_barn, upcoming,
+                                                       horse_field="linked_horse_ids", own=horse_ids)
 
     # 5. Compose per-horse sections
     sections = []
@@ -410,72 +420,51 @@ def _owner_update_line(item: dict) -> str:
 # Render — minimal, calm HTML & text
 # ---------------------------------------------------------------------------
 
-DIGEST_CSS = """
-  body { background:#f7f3ee; margin:0; padding:0; font-family:'Georgia',ui-serif,serif; color:#2a2730; }
-  .wrap { max-width:560px; margin:0 auto; padding:36px 28px; }
-  .eyebrow { font-family:ui-sans-serif,system-ui,sans-serif; letter-spacing:.22em; text-transform:uppercase; font-size:10.5px; color:#857d6f; }
-  h1 { font-size:28px; line-height:1.15; margin:6px 0 18px; color:#2a2730; font-weight:400; }
-  .horse { padding:18px 0; border-top:1px solid #eae3d4; }
-  .horse-name { font-family:ui-sans-serif,system-ui,sans-serif; font-size:11px; letter-spacing:.18em; text-transform:uppercase; color:#857d6f; margin-bottom:6px; }
-  p { margin:6px 0; font-size:15.5px; line-height:1.55; color:#2a2730; }
-  .footer { margin-top:32px; padding-top:18px; border-top:1px solid #eae3d4; font-size:11.5px; color:#857d6f; font-family:ui-sans-serif,system-ui,sans-serif; }
-  a.prefs { color:#857d6f; text-decoration:underline; }
-  /* ---- Phase 8D brand presence (additive; warm calm bg preserved) ---- */
-  .brandhead { margin-bottom:14px; }
-  .brand-mark { display:block; width:48px; height:48px; border:0; margin-bottom:10px; }
-  .brand { font-family:'Cormorant Garamond','Georgia',serif; font-size:25px; line-height:1; letter-spacing:.005em; }
-  .brand .eq { color:#232734; }
-  .brand .sync { color:#6E5A99; }
-  .tagline { font-family:ui-sans-serif,system-ui,sans-serif; letter-spacing:.18em; text-transform:uppercase; font-size:9px; color:#667085; margin-top:7px; }
-  .signoff { font-family:'Cormorant Garamond','Georgia',serif; font-size:16px; color:#232734; margin-bottom:5px; }
-  .signoff .sync { color:#6E5A99; }
-"""
-
-
-def _brand_header_html(app_base_url: str, section_label: str) -> str:
-    """Email-safe brand lockup: hosted horse mark when PUBLIC_APP_URL is set,
-    always followed by the CSS wordmark + tagline (renders even if images are blocked)."""
+def _open_digest(app_base_url: str, section_label: str, title: str) -> list:
+    """The logo picture where there is an address to load it from, the name in type where there is none."""
     base = (app_base_url or "").rstrip("/")
-    mark = (
-        f'<img class="brand-mark" src="{base}/icon-192.png" width="48" height="48" alt="EquineSync" />'
-        if base else ""
-    )
-    return (
-        f'<div class="brandhead">{mark}'
-        f'<div class="brand"><span class="eq">Equine</span><span class="sync">Sync</span></div>'
-        f'<div class="tagline">Every Horse. Every Task. In Sync.</div></div>'
-        f'<div class="eyebrow">{section_label}</div>'
-    )
+    return [email_look.logo(f"{base}{email_look.LOGO_PATH}" if base else ""),
+            f'<div style="margin:8px 0 22px 0;{email_look.SMALL}">Every Horse. Every Task. In Sync.</div>'
+            f'<div style="margin:0 0 10px 0;{email_look.LABEL}">{section_label}</div>'
+            f'<h1 style="{email_look.TITLE}">{title}</h1>']
+
+
+def _digest_block(content: str, style: str = "") -> str:
+    """Content under a line. A table cell, because Outlook ignores padding on a div."""
+    return (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
+            f'<td style="padding:18px 0 12px 0;border-top:1px solid {email_look.LINE};{style}">{content}</td></tr></table>')
+
+
+def _digest_section(name: str, paragraphs: list) -> str:
+    """One horse, or one subject, under a line. The paragraphs are HTML."""
+    rows = "".join(f'<p style="{_DIGEST_LINE}">{line}</p>' for line in paragraphs)
+    return _digest_block(f'<div style="margin:0 0 6px 0;{email_look.LABEL}">{name}</div>{rows}')
+
+
+def _close_digest(app_base_url: str, reason: str) -> str:
+    settings_url = (app_base_url.rstrip("/") + "/settings") if app_base_url else "/settings"
+    return _digest_block(
+            f'<div style="margin-bottom:5px;font-family:{email_look.SERIF};font-size:18px;">{email_look.WORDMARK}</div>'
+            f'{reason} '
+            f'<a style="{email_look.LINK}" href="{settings_url}">Manage preferences</a>.', email_look.SMALL)
+
+
+_DIGEST_LINE = email_look.P.replace("margin:0 0 18px 0", "margin:0 0 8px 0")
 
 
 def render_digest_html(payload: dict, app_base_url: str = "") -> str:
-    parts = ['<!DOCTYPE html><html><head><meta charset="utf-8"><style>',
-             DIGEST_CSS, '</style></head><body><div class="wrap">']
-    parts.append(_brand_header_html(app_base_url, "Daily Care"))
-    parts.append('<h1>Today at the barn</h1>')
+    parts = _open_digest(app_base_url, "Daily Care", "Today at the barn")
     for sec in payload["sections"]:
-        parts.append('<div class="horse">')
-        parts.append(f'<div class="horse-name">{sec["horse_name"]}</div>')
-        for line in sec["lines"]:
-            parts.append(f'<p>{line}</p>')
-        parts.append('</div>')
+        parts.append(_digest_section(sec["horse_name"], sec["lines"]))
     if payload.get("owner_updates"):
         # FF-29-R009: titles only, as in the one-by-one email; the text is read in the app.
         # One email reaches an owner of any role and their guardian, so the link opens every role's own landing page.
         updates_url = (app_base_url.rstrip("/") + "/dashboard") if app_base_url else "/dashboard"
-        parts.append('<div class="horse"><div class="horse-name">Owner updates</div>')
-        for item in payload["owner_updates"]:
-            parts.append(f'<p>{_html.escape(_owner_update_line(item))}</p>')
-        parts.append(f'<p><a class="prefs" href="{updates_url}">Open EquineSync</a></p></div>')
-    settings_url = (app_base_url.rstrip("/") + "/settings") if app_base_url else "/settings"
-    parts.append(
-        f'<div class="footer">'
-        f'<div class="signoff">Equine<span class="sync">Sync</span></div>'
-        f'You receive this digest because your horse is in care at the barn. '
-        f'<a class="prefs" href="{settings_url}">Manage preferences</a>.'
-        f'</div></div></body></html>'
-    )
-    return "".join(parts)
+        parts.append(_digest_section("Owner updates", [
+            *(_html.escape(_owner_update_line(item)) for item in payload["owner_updates"]),
+            f'<a style="{email_look.LINK}" href="{updates_url}">Open EquineSync</a>']))
+    parts.append(_close_digest(app_base_url, "You receive this digest because your horse is in care at the barn."))
+    return email_look.page("".join(parts))
 
 
 def render_digest_text(payload: dict) -> str:
@@ -758,6 +747,9 @@ async def build_weekly_recap_for_owner(db, owner_user_id: str,
         },
         {"_id": 0},
     ).sort("occurred_at", -1).to_list(2000)
+    from core import task_event_scope   # as in the daily digest: a title only for a reader of every horse on it
+    events_7d = await task_event_scope.strip_unreadable(db, owner_user_id, owner_barn, events_7d,
+                                                        horse_field="subject_horse_ids", own=horse_ids)
 
     upcoming = await db.tasks.find(
         {
@@ -769,6 +761,8 @@ async def build_weekly_recap_for_owner(db, owner_user_id: str,
         },
         {"_id": 0},
     ).sort("scheduled_at", 1).to_list(200)
+    upcoming = await task_event_scope.strip_unreadable(db, owner_user_id, owner_barn, upcoming,
+                                                       horse_field="linked_horse_ids", own=horse_ids)
 
     sections: List[dict] = []
     for h in horses:
@@ -798,34 +792,15 @@ async def build_weekly_recap_for_owner(db, owner_user_id: str,
 
 def render_weekly_recap_html(payload: dict, app_base_url: str = "") -> str:
     """Render the weekly recap with the same calm visual language as the daily digest."""
-    parts = ['<!DOCTYPE html><html><head><meta charset="utf-8"><style>',
-             DIGEST_CSS, '</style></head><body><div class="wrap">']
-    parts.append(_brand_header_html(app_base_url, "Weekly Recap"))
-    parts.append('<h1>This week at the barn</h1>')
+    parts = _open_digest(app_base_url, "Weekly Recap", "This week at the barn")
     for sec in payload["sections"]:
-        parts.append('<div class="horse">')
-        parts.append(f'<div class="horse-name">{sec["horse_name"]}</div>')
-        for line in sec["lines"]:
-            parts.append(f'<p>{line}</p>')
-        parts.append('</div>')
+        parts.append(_digest_section(sec["horse_name"], sec["lines"]))
     if payload.get("upcoming_count"):
         n = payload["upcoming_count"]
-        parts.append('<div class="horse">')
-        parts.append('<div class="horse-name">Looking ahead</div>')
-        parts.append(
-            f'<p>{n} upcoming care appointment{"s" if n != 1 else ""} '
-            f'scheduled in the next 7 days.</p>'
-        )
-        parts.append('</div>')
-    settings_url = (app_base_url.rstrip("/") + "/settings") if app_base_url else "/settings"
-    parts.append(
-        f'<div class="footer">'
-        f'<div class="signoff">Equine<span class="sync">Sync</span></div>'
-        f'A short Sunday update from the barn. '
-        f'<a class="prefs" href="{settings_url}">Manage preferences</a>.'
-        f'</div></div></body></html>'
-    )
-    return "".join(parts)
+        parts.append(_digest_section("Looking ahead", [
+            f'{n} upcoming care appointment{"s" if n != 1 else ""} scheduled in the next 7 days.']))
+    parts.append(_close_digest(app_base_url, "A short Sunday update from the barn."))
+    return email_look.page("".join(parts))
 
 
 def render_weekly_recap_text(payload: dict) -> str:

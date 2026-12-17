@@ -17,6 +17,9 @@ import {
 import { useAuth } from "../../context/AuthContext";
 import { canExportAdminReports } from "../../lib/permissions";
 import { api, API, tokens, parseDate } from "../../lib/api";
+import { EXPORT_WORDS, adminReadError, detailText } from "../../lib/adminErrorText";
+import AdminPilotScorecard from "./AdminPilotScorecard";
+import { TestimonialConsentsEntry } from "./AdminTestimonialConsents";
 
 const WINDOWS = [
   { id: "7d", label: "Last 7 days" },
@@ -161,7 +164,7 @@ export default function AdminReports() {
       })
       .catch((e) => {
         if (cancelled) return;
-        setErr(e?.response?.data?.detail || "Failed to load reports.");
+        setErr(adminReadError(e, "Failed to load reports."));
         setLoading(false);
       });
     return () => { cancelled = true; };
@@ -181,7 +184,7 @@ export default function AdminReports() {
         let detail = `Export failed (${resp.status})`;
         try {
           const j = await resp.json();
-          if (j?.detail) detail = j.detail;
+          detail = detailText(j?.detail, detail, EXPORT_WORDS);
         } catch { /* not JSON */ }
         throw new Error(detail);
       }
@@ -380,6 +383,11 @@ export default function AdminReports() {
           )}
         </div>
       </div>
+
+      {/* FF-45-R006 and FF-45-R005, each behind its own PROVIDER_FEATURES switch: each shows only once its own route
+          answers, and only to the platform roles that route admits. */}
+      <AdminPilotScorecard />
+      <TestimonialConsentsEntry />
     </div>
   );
 }

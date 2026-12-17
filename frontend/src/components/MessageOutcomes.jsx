@@ -11,6 +11,11 @@ const IN_APP = {
   guardian_instead: "Guardian receives it instead",
 };
 const NOTICE = { notified: "Notice sent", not_notified_preference: "Notices turned off" };
+// FF-28-R009 PR 2 (COMMS_FEATURES=message_ack_required): a message that asked counts the people who can read it here.
+const ASKED = {
+  outstanding: "Acknowledgment outstanding",
+  not_counted: "Not counted among those asked",
+};
 
 export default function MessageOutcomes({ messageId, requestContext, testId }) {
   const [open, setOpen] = useState(false);
@@ -32,10 +37,10 @@ export default function MessageOutcomes({ messageId, requestContext, testId }) {
   const counts = view?.counts;
   return (
     <div className="mt-2" data-testid={testId}>
-      <button type="button" className="text-[12px] underline" aria-expanded={open} aria-controls={panelId} onClick={toggle}
+      <button type="button" className="text-sm underline" aria-expanded={open} aria-controls={panelId} onClick={toggle}
         data-testid={`${testId}-toggle`}>Recipients</button>
       {open && (
-        <div id={panelId} className="mt-2 rounded-lg border border-equine-silver/15 p-3 text-[12.5px] space-y-2" role="region" aria-label="Recipients">
+        <div id={panelId} className="mt-2 rounded-lg border border-equine-silver/15 p-3 text-sm space-y-2" role="region" aria-label="Recipients">
           {state.status === "loading" && <p>Checking each recipient…</p>}
           {state.status === "unavailable" && <p role="status">Recipient details are not available here.</p>}
           {state.status === "ready" && !view.recorded && (
@@ -49,7 +54,9 @@ export default function MessageOutcomes({ messageId, requestContext, testId }) {
                 {counts.guardian_instead > 0 && ` · ${counts.guardian_instead} through their guardian`}
                 {` · ${counts.notified} notice${counts.notified === 1 ? "" : "s"} sent`}
                 {counts.not_notified > 0 && ` · ${counts.not_notified} with notices off`}
-                {` · ${counts.acknowledged} acknowledged`}
+                {!view.acknowledgment ? ` · ${counts.acknowledged} acknowledged`
+                  : view.acknowledgment.requested === 0 ? " · No one it names is counted as asked"
+                  : ` · ${view.acknowledgment.acknowledged} of ${view.acknowledgment.requested} asked ${view.acknowledgment.acknowledged === 1 ? "has" : "have"} acknowledged · ${view.acknowledgment.outstanding} outstanding`}
               </p>
               <ul className="space-y-1.5">
                 {view.recipients.map((row) => (
@@ -57,7 +64,9 @@ export default function MessageOutcomes({ messageId, requestContext, testId }) {
                     <span className="font-medium">{row.name}</span>
                     {": "}{IN_APP[row.in_app] || row.in_app}
                     {row.notice && ` · ${NOTICE[row.notice] || row.notice}`}
-                    {row.acknowledged_at ? ` · Acknowledged ${fmtDate(row.acknowledged_at)}` : row.in_app === "available" ? " · Not yet acknowledged" : ""}
+                    {row.acknowledged_at ? ` · Acknowledged ${fmtDate(row.acknowledged_at)}${row.acknowledgment === "not_counted" ? ` · ${ASKED.not_counted}` : ""}`
+                      : ASKED[row.acknowledgment] ? ` · ${ASKED[row.acknowledgment]}`
+                      : row.in_app === "available" ? " · Not yet acknowledged" : ""}
                     {(row.actions || []).map((action) => <div key={action} className="text-equine-inkMuted">{action}</div>)}
                   </li>
                 ))}

@@ -2,8 +2,8 @@
 
 Behind ``TRAINING_FEATURES=practice``. One read, two audiences:
 
-* barn staff (core/rider_access.py RIDER_STAFF_ROLES) for a rider in their barn; only
-  admins, barn managers and trainers see the date of birth and the guardians;
+* administrators, barn owners, barn managers and trainers for a rider in their barn.
+  Only admins, barn managers and trainers see the date of birth and the guardians.
 * a family member for a rider they may act for under the lesson-workspace rule
   (core/own_lessons.visible_riders): their own record, a verified, consented guardian's
   ward, or an adult rider linked to their account. No horse ownership is needed.
@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
+from core.rider_access import RIDER_MANAGE_ROLES, RIDER_STAFF_ROLES
 from core.tenancy import barn_filter
 
 RECENT_DAYS = 90
@@ -70,14 +71,13 @@ def _ridden_horse(row: Dict[str, Any]):
     return row.get("horse_id"), row.get("horse_name")
 
 
-async def _reader_rider(db, user, rider_id: str):
-    """The rider and how the reader relates to them, or 404."""
-    from core import rider_access
+async def _reader_rider(db, user, rider_id: str, *, staff_roles=RIDER_STAFF_ROLES):
+    """Resolve the rider or return 404. Lesson actions recognize all staff for their direct-booking refusal."""
     from core import practice_assignments as practice
     from core.own_lessons import visible_riders
     if not isinstance(rider_id, str) or not rider_id or len(rider_id) > 100:
         raise HTTPException(404, "Rider not found")
-    if rider_access.is_rider_staff(user):
+    if user.get("role") in staff_roles:
         rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
         if not rider or rider.get("deleted_at"):
             raise HTTPException(404, "Rider not found")
@@ -157,7 +157,7 @@ async def profile(db, user, rider_id: str) -> Dict[str, Any]:
     from core import barn_clock
     from core import practice_assignments as practice
     from core import training_event_guardians as guardians
-    rider, relation = await _reader_rider(db, user, rider_id)
+    rider, relation = await _reader_rider(db, user, rider_id, staff_roles=RIDER_MANAGE_ROLES)
     staff = relation == "staff"
     zone = await barn_clock.barn_zone(db, rider["barn_id"])
     now = datetime.now(timezone.utc)

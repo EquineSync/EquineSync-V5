@@ -77,9 +77,10 @@ def test_other_facility_scores_do_not_fill_missing_data_or_change_existing_owner
     db.horses.insert_one({"id": "foreign", "barn_id": "foreign-barn", "wellness_score": 100})
     manager = read(client).json()
     owner = read(client, "owner", "horse_owner").json()
-    assert manager["total_horses"] == owner["total_horses"] == 1
-    assert manager["avg_wellness"] is owner["avg_wellness"] is None
-    assert owner["wellness_summary"] == manager["wellness_summary"]
+    assert manager["total_horses"] == 1 and manager["avg_wellness"] is None
+    # The lead's ruling (14 Nov 2026): an owner reads the barn's figures only as its visibility policy allows; with no
+    # policy (siloed) that is none of them (tests/test_dashboard_summary_follows_visibility_policy.py).
+    assert owner["total_horses"] is None and owner["avg_wellness"] is None and owner["wellness_summary"] is None
     assert owner["billing_summary"]["status"] == "not_authorized"
     assert client.get("/api/dashboard/summary").status_code == 401
     db.users.update_one({"id": "manager"}, {"$set": {"account_status": "suspended"}})

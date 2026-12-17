@@ -8,7 +8,7 @@ import React, { useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { api } from "../../lib/api";
 
-export default function StepUpDialog({ onClose, onVerified }) {
+export default function StepUpDialog({ onClose, onVerified, requestConfig }) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -19,7 +19,8 @@ export default function StepUpDialog({ onClose, onVerified }) {
     if (!code.trim() || busy) return;
     setBusy(true); setError(null);
     try {
-      const { data } = await api.post("/auth/mfa/step-up", { code: code.trim() });
+      const proof = { code: code.trim() };
+      const { data } = requestConfig ? await api.post("/auth/mfa/step-up", proof, requestConfig) : await api.post("/auth/mfa/step-up", proof);
       setVerified(data);
       setCode("");
       if (onVerified) onVerified(data);
@@ -65,7 +66,7 @@ export default function StepUpDialog({ onClose, onVerified }) {
               onChange={(e) => setCode(e.target.value)}
               placeholder="123456"
             />
-            {error && <div role="alert" data-testid="admin-step-up-error" className="text-[13px] text-red-700">{error}</div>}
+            {error && <div role="alert" data-testid="admin-step-up-error" className="text-[13px] font-medium text-equinesync-graphite">{error}</div>}
             <div className="flex items-center justify-end gap-2 pt-1">
               <button type="button" onClick={onClose} data-testid="admin-step-up-cancel"
                       className="rounded-full px-4 py-2 text-[13px] text-equinesync-graphite/70 hover:text-equinesync-graphite">Not now</button>

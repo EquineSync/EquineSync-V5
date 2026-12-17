@@ -174,29 +174,31 @@ def test_logout_all_is_audited():
     assert row["metadata"] == {"scope": "all_sessions"}
 
 
-def test_password_reset_request_complete_and_email_verify_audited():
-    email, reg = _register_throwaway()
+def test_password_reset_request_complete_and_email_verify_audited(client, isolated_app_database, recovery_inbox):
+    email = "audit-reset@example.com"
+    reg = client.post("/api/auth/register", json={"email": email, "password": PW, "full_name": "Audit 5B"})
+    assert reg.status_code == 200
 
-    fr = requests.post(f"{API}/auth/forgot-password", json={"email": email}, timeout=30)
+    fr = client.post("/api/auth/forgot-password", json={"email": email})
     assert fr.status_code == 200
-    req_row = _capture({"action": "auth.password_reset.requested", "actor_email": email})
+    req_row = isolated_app_database.audit_log.find_one({"action": "auth.password_reset.requested", "actor_email": email})
     assert req_row and req_row["metadata"] == {"email_dispatched": True}
-    dev_token = fr.json().get("dev_token")
-    assert dev_token
+    reset_proof = recovery_inbox(email, "/reset-password")
+    assert reset_proof
 
-    rp = requests.post(f"{API}/auth/reset-password",
-                       json={"token": dev_token, "new_password": "NewPassw0rd!"}, timeout=30)
+    rp = client.post("/api/auth/reset-password",
+                       json={"token": reset_proof, "new_password": "NewPassw0rd!"})
     assert rp.status_code == 200
-    comp = _capture({"action": "auth.password_reset.completed", "actor_email": email})
+    comp = isolated_app_database.audit_log.find_one({"action": "auth.password_reset.completed", "actor_email": email})
     assert comp and comp["metadata"] == {"sessions_revoked": True}
     blob = str(comp).lower()
-    assert dev_token.lower() not in blob and "new_password" not in blob
+    assert reset_proof.lower() not in blob and "new_password" not in blob
 
-    raw_verify = reg.get("dev_verification_token")
+    raw_verify = recovery_inbox(email, "/verify-email")
     assert raw_verify
-    ve = requests.post(f"{API}/auth/verify-email", json={"token": raw_verify}, timeout=30)
+    ve = client.post("/api/auth/verify-email", json={"token": raw_verify})
     assert ve.status_code == 200
-    assert _capture({"action": "auth.email.verified", "actor_email": email})
+    assert isolated_app_database.audit_log.find_one({"action": "auth.email.verified", "actor_email": email})
 
 
 # --------------------------------------------------------------------------

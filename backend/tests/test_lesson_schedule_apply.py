@@ -50,6 +50,7 @@ def matches(row, query):
                         return False
                     continue
                 ok = {"$in": lambda: got in value, "$nin": lambda: got not in value,
+                      "$ne": lambda: (None if got is _MISSING else got) != value,
                       "$exists": lambda: (got is not _MISSING and got is not None) == value,
                       "$gte": lambda: got is not _MISSING and got is not None and got >= value,
                       "$gt": lambda: got is not _MISSING and got is not None and got > value,
@@ -282,6 +283,31 @@ def test_options_come_only_from_the_trainers_clear_openings_and_send_nothing(on)
     assert len(body["options"]) <= 3 and body["checked"] <= 12
     assert body["communications"]["send_allowed"] is False and body["calendar_changed"] is False
     assert body["message_suggestion"].startswith("Could we move the lesson")
+    assert db.lessons.rows == before and not db.messages.rows
+
+
+
+@pytest.mark.parametrize("groups_on", [False, True])
+def test_private_move_options_exclude_groups_before_the_opening_limit(on, monkeypatch, groups_on):
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,group_lessons" if groups_on else "lessons")
+    db, _, client = setup()
+    pid = held(client)
+    day = TODAY + _td(days=2)
+    # These sort before the private opening and would consume the entire read cap.
+    db.lesson_openings.rows = [
+        _opening(f"a-group-{n:03}", day, group=True, capacity=2, eligible=[], audience={"kind": "group"})
+        for n in range(100)
+    ] + [_opening("z-private", day)]
+    before = deepcopy(db.lessons.rows)
+    view = client.get(f"{ROOT}/{pid}/options")
+    assert view.status_code == 200, view.text
+    body = view.json()
+    assert ("z-private", day.isoformat()) in {
+        (option["opening_id"], option["selection"]["proposed_date"]) for option in body["options"]
+    }
+    assert {option["opening_id"] for option in body["options"]} == {"z-private"}
+    assert len(body["options"]) <= 3 and body["checked"] <= 12
+    assert body["communications"]["send_allowed"] is False and body["calendar_changed"] is False
     assert db.lessons.rows == before and not db.messages.rows
 
 

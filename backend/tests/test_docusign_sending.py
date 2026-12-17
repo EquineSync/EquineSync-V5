@@ -72,7 +72,7 @@ class FakeDocuSign:
             raise self.create_result
         return {"envelope_id": f"env-{len(self.created)}", "status": "sent"}
 
-    def find(self, env, *, request_id, since, timeout=15):
+    def find(self, env, *, request_id, since, timeout=15, undated_attempt_ids=(), require_request_echo=False):
         self.lookups.append(request_id)
         if self.lookup_error:
             raise self.lookup_error
@@ -178,6 +178,7 @@ def test_an_adult_signs_the_stored_text_and_a_sandbox_send_reaches_only_the_sand
         assert row[receipts.ENVELOPE_FIELD]["sha256"] == version["sha256"]
         sent = row["docusign_send"]
         assert sent["state"] == "sent" and sent["sent"]["mode"] == "sandbox"
+        assert sent["sent"]["account_id"] == SANDBOX["DOCUSIGN_ACCOUNT_ID"]   # FF-30-R006 F1: read from this account
         assert [s["role"] for s in sent["sent"]["signers"]] == ["subject", "facility_countersigner"]
         assert sent["sent"]["pdf_sha256"] == row[receipts.ENVELOPE_FIELD]["rendered_pdf_sha256"]
         assert sent["adopted_earlier_envelope"] is False
@@ -252,6 +253,8 @@ def test_an_attempt_that_stopped_is_adopted_never_sent_twice(on_mongo, ds):
         ds.create_result = RuntimeError("timeout after DocuSign accepted it")
         r = await send(api)
         assert r.status_code == 502 and r.json()["detail"]["code"] == "docusign_outcome_unknown"
+        assert r.json()["detail"]["message"] == (
+            "DocuSign did not confirm the send. Try again in ten minutes to check for the earlier envelope.")
         first = await db.document_requests.find_one({"id": "req-1"}, {"_id": 0})
         assert first["docusign_send"]["state"] == "claimed" and first["provider_envelope_id"] is None
         [uncertain] = first["docusign_send"]["uncertain"]
@@ -286,6 +289,57 @@ def test_an_attempt_that_stopped_is_adopted_never_sent_twice(on_mongo, ds):
 async def make_stale(db):
     stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
     await db.document_requests.update_one({"id": "req-1"}, {"$set": {"docusign_send.claimed_at": stale}})
+
+
+# The lead on #2079 (7794555008): an attempt tried from another DocuSign account can only be checked there. The account in
+# use has no such envelope, so its lookup would come back empty, and the send would then make a second envelope (or, if
+# refused, settle the attempt as absent). So it is refused before any lookup; nothing is posted or settled.
+OTHER_ACCOUNT_SEND = ("An earlier send of this agreement was tried from another DocuSign account, so it can't be "
+                      "checked here. Nothing was sent. Please contact support.")
+
+
+def held_by_earlier_attempt(account):
+    """A request whose earlier attempt wasn't confirmed, its claim stale; ``account`` is what the attempt recorded
+    (``...`` for no account key at all, as sends made before accounts were recorded)."""
+    stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+    contents = {"text": None, "pdf_sha256": "a" * 64, "signers": [], "mode": "sandbox"}
+    if account is not ...:
+        contents["account_id"] = account
+    earlier = [{"attempt_id": "attempt-before", "claimed_at": stale, "contents": contents}]
+    return request_row(docusign_send={"state": "unresolved", "attempt_id": "attempt-before", "claimed_at": stale,
+                                      "attempts": 1, "uncertain": earlier}), earlier
+
+
+def test_an_ordinary_send_with_an_attempt_from_another_account_is_refused_before_any_lookup(on_mongo, ds):
+    async def scenario(db, api):
+        row, earlier = held_by_earlier_attempt("acct-before")
+        await db.document_requests.insert_one(row)
+        r = await send(api)
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"]["code"] == "earlier_attempt_other_account"
+        assert r.json()["detail"]["message"] == OTHER_ACCOUNT_SEND
+        assert ds.lookups == [] and ds.created == []                         # DocuSign was never asked
+        row = await db.document_requests.find_one({"id": "req-1"}, {"_id": 0})
+        assert row["docusign_send"]["uncertain"] == earlier                  # kept as it was: nothing added or settled
+        assert row["docusign_send"]["state"] == "unresolved" and row["provider_envelope_id"] is None
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("account", ["acct", " acct ", None, ...], ids=["same-account", "same-with-spaces",
+                                                                         "none-recorded", "no-account-key"])
+def test_an_attempt_from_the_account_in_use_or_with_none_on_record_is_still_looked_up_and_adopted(on_mongo, ds, account):
+    async def scenario(db, api):
+        row, earlier = held_by_earlier_attempt(account)
+        await db.document_requests.insert_one(row)
+        ds.existing = [{"envelope_id": "env-earlier", "status": "sent", "attempt_id": "attempt-before",
+                        "created": "2026-12-16T09:00:00Z"}]
+        r = await send(api)
+        assert r.status_code == 200, r.text
+        assert ds.lookups == ["req-1"] and ds.created == []
+        row = await db.document_requests.find_one({"id": "req-1"}, {"_id": 0})
+        assert row["provider_envelope_id"] == "env-earlier" and row["docusign_send"]["adopted_earlier_envelope"] is True
+        assert row["docusign_send"]["uncertain"] == []
+    on_mongo(scenario)
 
 
 def test_overlapping_attempts_that_both_created_envelopes_record_the_oldest_and_flag_the_rest(on_mongo, ds):
@@ -617,6 +671,59 @@ def test_missing_settings_are_named_and_nothing_else_is(fresh_sign_in_cache):
     assert out["category"] == "config_missing" and out["docusign_error"] == "credentials_incomplete"
     assert "DOCUSIGN_USER_ID" in out["missing"] and all(name.startswith("DOCUSIGN_") for name in out["missing"])
     assert SANDBOX["DOCUSIGN_ACCOUNT_ID"] not in str(out) and "BEGIN RSA" not in str(out)
+
+
+UNTRUSTED_BASES = ["http://demo.docusign.net/restapi", "https://docusign.net.attacker.example/restapi",
+                   "https://attacker.example/restapi", "https://attacker.example\\@demo.docusign.net/restapi",
+                   "https://user@demo.docusign.net/restapi"]
+UNTRUSTED_IDS = ["plain-http", "lookalike", "other-host", "backslash", "userinfo"]
+
+
+def _record_requests(monkeypatch):
+    import requests
+    sent = []
+    for verb in ("get", "post", "put"):
+        monkeypatch.setattr(requests, verb, lambda *a, _verb=verb, **k: sent.append(_verb))
+    return sent
+
+
+@pytest.mark.parametrize("call", ["find", "void", "create"])
+@pytest.mark.parametrize("base", UNTRUSTED_BASES, ids=UNTRUSTED_IDS)
+def test_the_envelope_calls_send_nothing_to_a_base_that_is_not_docusign(monkeypatch, base, call):
+    # CodeRabbit on #1668: the shared session checks the base before it signs in, so neither the token nor the
+    # sign-in itself goes anywhere but DocuSign over HTTPS.
+    sent = _record_requests(monkeypatch)
+    env = {**SANDBOX, "DOCUSIGN_BASE_URL": base}
+    calls = {"find": lambda: envelopes.find_envelopes(env, request_id="req-1",
+                                                       since=datetime(2026, 11, 1, tzinfo=timezone.utc)),
+             "void": lambda: envelopes.void_envelope(env, "env-1", reason="replaced"),
+             "create": lambda: envelopes.create_envelope(env, {})}
+    with pytest.raises(envelopes.DocuSignSignInFailed) as failure:
+        calls[call]()
+    assert failure.value.code == "docusign_host_refused" and sent == []
+
+
+@pytest.mark.parametrize("base", ["https://demo.docusign.net/restapi", "https://na4.docusign.net/restapi",
+                                  "https://www.docusign.net/restapi"], ids=["demo", "na4", "www"])
+def test_docusigns_own_bases_still_sign_in(monkeypatch, base):
+    signed_in = []
+
+    def token(env, timeout=15):
+        signed_in.append(env["DOCUSIGN_BASE_URL"])
+        return "token"
+    monkeypatch.setattr(envelopes, "access_token", token)
+    session = envelopes._session({**SANDBOX, "DOCUSIGN_BASE_URL": base})
+    assert session == {"base": f"{base}/v2.1/accounts/acct", "auth": "Bearer token"} and signed_in == [base]
+
+
+@pytest.mark.parametrize("base", UNTRUSTED_BASES, ids=UNTRUSTED_IDS)
+def test_the_sign_in_check_names_a_base_that_is_not_docusign_and_signs_in_nowhere(monkeypatch, fresh_sign_in_cache,
+                                                                                  base):
+    sent = _record_requests(monkeypatch)
+    out = envelopes.sign_in_check({**SANDBOX, "DOCUSIGN_BASE_URL": base}, now=0)
+    assert out == {"ok": False, "category": "base_url_refused", "docusign_error": "docusign_host_refused",
+                   "cached": False}
+    assert sent == []
 
 
 def test_the_answer_is_kept_for_a_minute_so_checks_never_flood_docusign(monkeypatch, fresh_sign_in_cache):

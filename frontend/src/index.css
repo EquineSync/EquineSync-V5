@@ -221,6 +221,109 @@
      FD-2026-11-02-01. Dark surfaces only - lilac on frost measures 1.98:1 and
      fails WCAG AA. */
   .es-hero-accent { font-style: italic; color: var(--es-lilac); }
+  /* Lilac air (public site, 14 Dec 2026): on light grounds the accent takes the
+     logo's own "Sync" colour on light, #6E5A99 - 3.97:1 on lavender and more on
+     the lighter grounds, which clears 3:1 for the large headline text it is used on. */
+  .es-light .es-hero-accent { color: #6E5A99; }
+  /* The Logo's own tagline grey is 3.38:1 on lavender and its lavender focus ring
+     1.28:1, so on these pages both take Rich Charcoal. The tagline colour is an
+     inline style, hence !important. */
+  .es-light .es-tagline { color: #1E2128 !important; }
+  .es-light .es-logo:focus-visible,
+  .es-light .group\/logo:focus-visible { --tw-ring-color: #1E2128; }
+
+  /* ============ Hero logo (components/landing/HeroLogo.jsx) ============
+     One wave of light every 6s, as in the approved circuit pulse. The base
+     styles are the finished, still logo; motion is added only for readers who
+     have not asked for less of it. */
+  .es-hero-logo { --es-mark-width: min(74vw, 27rem, 42vh); position: relative; text-align: center; }
+  .es-hero-mark { position: relative; width: var(--es-mark-width); aspect-ratio: 676.1 / 406; margin: 0 auto; }
+  .es-hero-mark svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  /* As wide as the name, so the tagline below can measure itself against it. */
+  .es-hero-words { --es-hero-name-size: clamp(3.25rem, 8.5vw, 6rem); width: max-content; margin-inline: auto; }
+  .es-hero-name {
+    font-family: var(--font-display);
+    font-size: var(--es-hero-name-size);
+    font-weight: var(--font-weight-semibold);
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+    margin-top: 0.5rem;
+  }
+  /* The stacked lockup's tagline (.es-tagline--stepped below has the step's
+     sums), a little smaller against the name so the headline stays on a laptop's
+     first screen; never under 20px, so the bold "In Sync." counts as large text.
+     Stepped with `left`, not a transform: es-rise ends on transform: none. */
+  .es-hero-tagline {
+    container-type: inline-size;
+    font-family: var(--font-display);
+    font-size: max(1.25rem, calc(var(--es-hero-name-size) * 0.33));
+    font-style: italic;
+    font-weight: 500;
+    line-height: 1.22;
+    color: #2A2A32;
+    margin-top: 0.375rem;
+  }
+  .es-hero-tagline span {
+    --es-tagline-step: max(0px, min(2.2em, 50cqi - 2.85em));
+    display: block;
+    position: relative;
+    width: max-content;
+    margin-inline: auto;
+  }
+  .es-hero-tagline span:first-child { left: calc(-1 * var(--es-tagline-step)); }
+  .es-hero-tagline .es-hero-tagline-sync { left: var(--es-tagline-step); font-weight: 700; color: #6E5A99; }
+  /* Whose update each light stands for. Glow and key dot: brand Deep Ice,
+     mauve, sage, Deep Lilac and Lagoon; the light is a paler tint of each,
+     so it shows against the purple line. */
+  .es-who-owners { --es-light: #A7C8F0; --es-glow: #3A6788; }
+  .es-who-riders { --es-light: #F0B9CB; --es-glow: #8B5E6B; }
+  .es-who-barns { --es-light: #AEE0C2; --es-glow: #7AA08A; }
+  .es-who-trainers { --es-light: #E3D9FF; --es-glow: #8E7CC3; }
+  .es-who-care { --es-light: #8FE0E2; --es-glow: #73B2B4; }
+  .es-hero-key { margin-top: 1rem; font-size: 0.9375rem; line-height: 1.5; color: #1E2128; }
+  .es-hero-key ul { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.25rem 1.25rem; margin-top: 0.25rem; }
+  .es-hero-key li { display: inline-flex; align-items: center; gap: 0.4375rem; }
+  .es-hero-key-dot { width: 0.75rem; height: 0.75rem; border-radius: 9999px; background: var(--es-glow); }
+  .es-pulse { fill: none; stroke-linejoin: round; opacity: 0; }
+  .es-pulse-core { --es-dash: 9px; stroke: #FFFFFF; stroke-width: 15; }
+  .es-pulse-tail-1 { --es-dash: 18px; stroke: var(--es-light); stroke-width: 15; stroke-opacity: 1; }
+  .es-pulse-tail-2 { --es-dash: 29px; stroke: var(--es-light); stroke-width: 15; stroke-opacity: 0.65; }
+  .es-pulse-tail-3 { --es-dash: 42px; stroke: var(--es-light); stroke-width: 15; stroke-opacity: 0.4; }
+  .es-pulse-halo { --es-dash: 26px; stroke: var(--es-glow); stroke-width: 17; stroke-linecap: round; stroke-opacity: 0.75; }
+  .es-pulse-glow { filter: blur(7px); }
+  .es-pulse-ring { fill: var(--es-light); opacity: 0; }
+  .es-hero-logo-toggle {
+    /* Level with the horse's hooves, right of them: clear of the key on a phone. */
+    position: absolute; right: 0; top: calc(var(--es-mark-width) * 0.6 - 2.75rem); display: none; align-items: center; justify-content: center;
+    width: 2.75rem; height: 2.75rem; border-radius: 9999px; color: #1E2128;
+  }
+  .es-hero-logo-toggle:hover { background: rgba(255, 255, 255, 0.5); }
+  .es-hero-logo-toggle:focus-visible { outline: 2px solid #1E2128; outline-offset: 2px; }
+  @media (prefers-reduced-motion: no-preference) {
+    .es-hero-logo-toggle { display: inline-flex; }
+    .es-hero-mark-outline { animation: es-wipe 3.2s cubic-bezier(0.45, 0, 0.4, 1) both; }
+    .es-hero-mark-circuits { animation: es-wipe 3s cubic-bezier(0.45, 0, 0.4, 1) 0.8s both; }
+    .es-hero-name { animation: es-rise 0.9s ease-out 2.5s both; }
+    .es-hero-tagline span { animation: es-rise 0.6s ease-out both; }
+    .es-hero-tagline span:nth-child(1) { animation-delay: 3.1s; }
+    .es-hero-tagline span:nth-child(2) { animation-delay: 3.4s; }
+    .es-hero-tagline span:nth-child(3) { animation-delay: 3.7s; }
+    .es-hero-key { animation: es-rise 0.8s ease-out 4.1s both; }
+    .es-pulse { animation: es-pulse-run 6s linear calc(4s + var(--es-pulse-delay)) infinite both; }
+    .es-pulse-ring { animation: es-ring-flash 6s ease-out 5.7s infinite both; }
+    .es-hero-logo.is-paused .es-pulse, .es-hero-logo.is-paused .es-pulse-ring { animation: none; }
+  }
+  @keyframes es-wipe { from { clip-path: inset(-10% 110% -10% -10%); } to { clip-path: inset(-10% -10% -10% -10%); } }
+  @keyframes es-rise { from { opacity: 0; transform: translateY(0.75rem); } to { opacity: 1; transform: none; } }
+  @keyframes es-ring-flash { 0% { opacity: 0; } 4% { opacity: 1; } 20%, 100% { opacity: 0; } }
+  /* The dash starts wholly before the line and leaves past its end. Every value
+     is in px: a plain number against a calc() length jumps instead of moving. */
+  @keyframes es-pulse-run {
+    0% { opacity: 0; stroke-dasharray: var(--es-dash) 300px; stroke-dashoffset: var(--es-dash); }
+    1% { opacity: 1; }
+    32% { opacity: 1; stroke-dasharray: var(--es-dash) 300px; stroke-dashoffset: calc(var(--es-dash) - 145px); }
+    33%, 100% { opacity: 0; stroke-dasharray: var(--es-dash) 300px; stroke-dashoffset: calc(var(--es-dash) - 145px); }
+  }
   .es-interface-heading, .es-body, .es-label, .es-operational {
     font-family: var(--font-interface);
     letter-spacing: 0;
@@ -261,6 +364,29 @@
     width: 0;
     min-width: 100%;
   }
+  /* Stacked lockup tagline (founder, 13 Dec 2026, "option C"): three lines in
+     Libre Bodoni Italic at 1.2x the tagline size, "In Sync." bolder, each line
+     stepped right of the one above and the block centred under the wordmark,
+     as scripts/build_brand_logo_set.py draws lockup-stacked. The tagline box
+     is the wordmark's width, so as a container 50cqi is half the wordmark;
+     2.85em is half the widest line ("Every Horse.", 5.69em in the italic at
+     500). step = min(2.2em, half wordmark - half widest line), never below 0. */
+  .es-tagline--stepped {
+    container-type: inline-size;
+    font-family: var(--font-display);
+    font-size: calc(var(--es-tagline-size, 0.875rem) * 1.2);
+    font-style: italic;
+    font-weight: 500;
+    line-height: 1.22;
+  }
+  .es-tagline--stepped .es-tagline-line {
+    --es-tagline-step: max(0px, min(2.2em, 50cqi - 2.85em));
+    display: block;
+    width: max-content;
+    margin-inline: auto;
+  }
+  .es-tagline--stepped .es-tagline-line:first-child { transform: translateX(calc(-1 * var(--es-tagline-step))); }
+  .es-tagline--stepped .es-tagline-line--sync { font-weight: 700; transform: translateX(var(--es-tagline-step)); }
   /* Old compact callers request 16px text in a crowded header. Keep the
      accessible horse mark there until the owning page receives its layout pass. */
   .es-logo--constrained .es-logo-copy { display: none; }
@@ -472,6 +598,8 @@
     color: var(--ink);
     border: 1px solid var(--field-border);
   }
+  /* Edge draws its own show button; ours is already there. */
+  .es-password-input::-ms-reveal { display: none; }
   .input-field:focus { border-color: var(--icy); box-shadow: 0 0 0 3px rgba(167,183,231,0.2); }
   .input-field::placeholder { color: theme('colors.equine.inkMuted'); }
   /* `input-luxe` (86 fields) and `input` (120) were used before any stylesheet defined them, so they drew with no
@@ -500,8 +628,7 @@
 :is(input, select, textarea):is(
   .border-equine-hairline, .border-equine-graphite, .border-equine-graphite\/40, .border-equine-graphite\/50,
   .border-equine-graphite\/60, .border-equine-silver\/10, .border-equine-silver\/15, .border-equine-silver\/20,
-  .border-equinesync-graphite\/10, .border-equinesync-graphite\/15, .border-equinesync-graphite\/20,
-  .border-slate-300
+  .border-equinesync-graphite\/10, .border-equinesync-graphite\/15, .border-equinesync-graphite\/20
 ) {
   border-color: var(--field-border);
 }

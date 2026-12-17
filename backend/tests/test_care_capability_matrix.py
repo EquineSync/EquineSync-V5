@@ -55,6 +55,7 @@ NON_CARE_ADAPTERS = {
     "care_editor_correction": "Horse lifecycle", "care_editor_reconcile": "Horse lifecycle",
     "document_editor_reason": "Documents", "document_editor_request": "Documents",
     "document_editor_scan": "Documents", "document_editor_upload": "Documents",
+    "paperwork_renewal": "Documents",
     "lesson_action": "Training", "lesson_completion": "Training", "training_action": "Training",
     "notification_barn_clock": "Communications", "notification_preferences": "Communications",
     "notification_sms_proof": "Communications",
@@ -68,15 +69,28 @@ OUT_OF_SCOPE = {
     ("POST", "/api/riders"): "Rider record (Identity), not a care action",
     ("PUT", "/api/riders/{rider_id}/age"): "Rider record (Identity), not a care action",
     ("PUT", "/api/riders/{rider_id}/account"): "Rider record (Identity), not a care action",
+    ("PUT", "/api/rider-profile-links/{rider_id}"): "Rider-to-student identity link and guardian notices (Facilities, #1751)",
+    # FF-06-R008-A (HLC): corrects or marks a vet record or injury the barn already entered, keeping every earlier
+    # version; mounted with the care routes, answering 404 unless HLC_FEATURES includes clinical_corrections.
+    ("POST", "/api/vet-records/{record_id}/correction"): "Clinical correction (HLC, FF-06-R008), not a new care action",
+    ("POST", "/api/vet-records/{record_id}/marking"): "Clinical marking (HLC, FF-06-R008), not a new care action",
+    ("POST", "/api/injuries/{record_id}/correction"): "Clinical correction (HLC, FF-06-R008), not a new care action",
+    ("POST", "/api/injuries/{record_id}/marking"): "Clinical marking (HLC, FF-06-R008), not a new care action",
 }
 FAMILIES_UNDER_R011 = ("FF-08", "FF-09", "FF-10", "FF-11")
+
+
+def _is_withdraw(route):
+    """An editor's withdraw closes the person's own action, which never arrived, and writes no Care record. Known by the
+    route core/editor_commands.py registers, not by its path: another write under such a path is still a writer."""
+    return route.endpoint.__module__ == "core.editor_commands" and route.name.startswith("editor_withdraw_")
 
 
 def _mounted():
     import server
     out = {}
     for route in server.app.routes:
-        if not isinstance(route, APIRoute):
+        if not isinstance(route, APIRoute) or _is_withdraw(route):
             continue
         for method in route.methods - {"HEAD"}:
             out[(method, route.path)] = route.endpoint.__module__
@@ -156,7 +170,8 @@ def test_a_switched_lane_names_exactly_its_routers_routes(row_id):
     flag, module = SWITCHED[row_id]
     row = matrix.action(row_id)
     router = importlib.import_module(module).build_router(db=None, get_current_user=lambda: None)
-    built = {(m, "/api" + r.path) for r in router.routes if isinstance(r, APIRoute) for m in r.methods - {"HEAD"}}
+    built = {(m, "/api" + r.path) for r in router.routes if isinstance(r, APIRoute) and not _is_withdraw(r)
+             for m in r.methods - {"HEAD"}}
     assert set(row.switched_routes) == built
     # Off: held with its reason. On: current, and its routes are classified.
     assert matrix.state(row, {}) == matrix.HELD

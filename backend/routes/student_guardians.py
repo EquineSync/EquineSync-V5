@@ -903,10 +903,7 @@ def build_router(
         try:
             verify_ttl = email_verify_ttl_hours()
             raw_verify = await issue_token(db, new_user_id, PURPOSE_EMAIL_VERIFY, verify_ttl)
-            await _send_verification_email(new_user, raw_verify, verify_ttl)
-            resp["verification_email_sent"] = True
-            if not is_production():
-                resp["dev_verification_token"] = raw_verify
+            resp["verification_email_sent"] = await _send_verification_email(new_user, raw_verify, verify_ttl)
         except Exception:  # pragma: no cover - logged, the login still exists
             import logging
             logging.getLogger(__name__).exception("issue-login verification email failed for user=%s", new_user_id)
@@ -1008,7 +1005,9 @@ def build_router(
         )
         await audit.record(action="student_guardian.link_restriction_lifted", user=user, request=request, resource_type="guardian_link",
                            resource_id=link_id, outcome="success", metadata=audit_safe_guardian_minor_metadata(gate), _db=db)
-        await _release_held_assessment_notices(db, user, barn_id, student_id, request)
+        from core.care_editor_commands import postcommit_assessment_sources
+        with postcommit_assessment_sources():
+            await _release_held_assessment_notices(db, user, barn_id, student_id, request)
         return {"ok": True, "link": await db.guardian_links.find_one({"id": link_id}, {"_id": 0}), "lesson_ready_decision": gate.get("decision")}
 
     @router.post("/{student_id}/guardian-links/{link_id}/revoke")

@@ -137,6 +137,11 @@ async def sources(db, reader, horse_id):
         from core import owner_update_readers
         updates = await owner_update_readers.visible_to_minor(db, updates, author_field="author_user_id", kind="ai_week",
                                                               barn_id=horse.get("barn_id"))
+    from core import ownership_period   # FF-31-R009 (F5a-1, founder 3e-3): not the previous owner's billing or incident notes
+    updates = await ownership_period.owner_updates_readable(db, updates, reader_ids=[reader["id"]])
+    from core import owner_update_publication as publication   # FF-11-R005, FF11-1: only updates published to them
+    proof: dict = {}
+    updates = [row for row in updates if await publication.reaches(db, row, [reader["id"]], proof)]
     for row in take(updates):
         rows.append({"id": "update:" + row["id"], "kind": "owner_update", "label": clean(f"Update {day(row.get('published_at'))}", 120),
                      "values": {"kind": clean(row.get("kind"), 50), "body": clean(row.get("body"), 1500), "published_at": row.get("published_at")},
@@ -145,7 +150,10 @@ async def sources(db, reader, horse_id):
     # The horse ledger owner summary's health sections (owner-safe fields), within the week where dated.
     from core.tenancy import current_barn_rows   # the current barn's rows: after a move the old barn keeps its originals
     here = current_barn_rows(horse)
-    vets = await db.vet_records.find({**here, "date": {"$gte": first, "$lte": last}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
+    # FF-06-R008-A condition 2: current values only, and no entry marked as entered in error, a duplicate or on the
+    # wrong horse. A correction's history and reasons never reach the model (only the fields below are read).
+    from core.clinical_corrections import NOT_MARKED
+    vets = await db.vet_records.find({**here, **NOT_MARKED, "date": {"$gte": first, "$lte": last}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
     for row in take(vets):
         rows.append({"id": "vet:" + row["id"], "kind": "vet_record", "label": clean(f"Vet record {day(row.get('date'))}", 120),
                      "values": {"title": clean(row.get("title"), 200), "date": row.get("date")}, "as_of": row.get("date")})
@@ -154,7 +162,7 @@ async def sources(db, reader, horse_id):
         rows.append({"id": "medication:" + row["id"], "kind": "medication", "label": clean(f"Medication: {row.get('name') or 'recorded'}", 120),
                      "values": {"name": clean(row.get("name"), 120), "dosage": clean(row.get("dosage"), 120),
                                 "frequency": clean(row.get("frequency"), 120)}, "as_of": row.get("updated_at")})
-    injuries = await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).sort([("id", 1)]).to_list(100)
+    injuries = await db.injuries.find({**here, **NOT_MARKED, "status": {"$ne": "resolved"}}, {"_id": 0}).sort([("id", 1)]).to_list(100)
     for row in take(injuries):
         rows.append({"id": "injury:" + row["id"], "kind": "injury", "label": clean(f"Injury: {row.get('title') or 'recorded'}", 120),
                      "values": {"title": clean(row.get("title"), 200), "status": clean(row.get("status"), 50)}, "as_of": row.get("updated_at")})
@@ -183,6 +191,9 @@ async def sources(db, reader, horse_id):
 SPEC = Spec(
     kind="horse-week", feature=FEATURE, label="Your horse's week", actor=actor, sources=sources, subject=True,
     notice=NOTICE, sensitive_kinds=HEALTH_KINDS, reader_filtered=_minor_filter,
+    # FF-11-R005, FF11-1: a week built before updates were limited to the readers they were published to may hold
+    # another reader's update, so it is stale and the next ask rebuilds it.
+    source_rule="ff11-r005-published-audience",
     prompt=("Write a short, plain-language summary for the owner of how the horse's week went, from the separately "
             "identified records: shared training, published updates, vet visits, medications, injuries, wellness "
             "checks and documents. For any vet, provider, medication, injury or wellness record, restate only what "

@@ -353,7 +353,34 @@ def draft_system_instruction() -> str:
     )
 
 
+def care_checklist_points_only() -> bool:
+    """FF-08-R007 (#1700, the lead's ruling (c)): with the Care checklist's switch on, its model may only point."""
+    from core.ai_care_checklists import source_gaps_enabled
+    return source_gaps_enabled()
+
+
+# What the Care checklist's model may return with its switch on: ids, a kind and offsets, and no field for words.
+CARE_CHECKLIST_POINTS = {"care_checklist": {
+    "items": [{"source_ids": ["Copy exact selected source IDs"]}],
+    "findings": [{"kind": "conflict",
+                  "source_ids": ["Copy exact selected source IDs: two for a conflict, one for unclear or missing_detail"],
+                  "span": {"source_id": "One of this finding's source IDs", "field": "That source's recorded field name",
+                           "start": 0, "end": 1}}]}}
+CARE_CHECKLIST_ANSWER_LONGEST = 20000   # characters of the answer's JSON kept for the lane's check; a longer one is dropped
+
+
+def _kept_as_written(value: Any) -> Any:
+    """The model's answer as it wrote it, for the lane's own check (never shown); None when it is too large."""
+    try:
+        size = len(json.dumps(value, ensure_ascii=False))
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return json.loads(json.dumps(value)) if size <= CARE_CHECKLIST_ANSWER_LONGEST else None
+
+
 def output_schema_hint(source_type: str) -> str:
+    if source_type == "care_checklist" and care_checklist_points_only():
+        return json.dumps(CARE_CHECKLIST_POINTS)
     if source_type == "care_evidence":
         return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "care_plan_change", "administration", "care_completion", "assignment", "notification"], "care_evidence": {
             "observations": [{"text": "Exact visible text or cautious visual observation", "horse_text": None,
@@ -683,7 +710,7 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
         # A separate curated shape: model authority-like keys never become care commands.
         def texts(value, limit=20):
             return [v[:1000] for v in value[:limit] if isinstance(v, str)] if isinstance(value, list) else []
-        raw = parsed.get(source_type)
+        raw = as_written = parsed.get(source_type)
         raw = raw if isinstance(raw, dict) else {}
         boundary = {"selected_horse": None, "selected_dose": None, "care_applied": False, "care_performed": False}
         if source_type == "care_evidence":
@@ -704,6 +731,8 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
             shape = {"items": [{"source_ids": texts(row.get("source_ids"), 8), "stage": "preparation",
                 "questions": texts(row.get("questions"))} for row in items[:30] if isinstance(row, dict)],
                 **{key: texts(raw.get(key)) for key in ("conflicts", "ambiguities", "missing_information")}}
+            if care_checklist_points_only():   # FF-08-R007 (c): the lane checks the answer as written, and shows none of it
+                shape["answer"] = _kept_as_written(as_written)
         parsed[source_type] = {**shape, **boundary}
         for action in ("care_plan_change", "administration", "care_completion", "assignment", "notification"):
             if action not in parsed["blocked_actions"]: parsed["blocked_actions"].append(action)

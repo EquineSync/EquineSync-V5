@@ -17,7 +17,7 @@ const choiceKey = (openingId, riderId) => `${openingId}:${riderId}`;
 const TRAINER_CHOOSES = ""; // no horse named: the trainer assigns one, as when the option is off
 const HORSE_READ_MS = 10000; // the times wait for these reads, so one that hangs counts as failed and the times show
 
-export default function LessonRequestsPanel({ riders, onBooked }) {
+export default function LessonRequestsPanel({ riders, onBooked, children }) {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState(null);
   const [failed, setFailed] = useState(false);
@@ -154,6 +154,7 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
   return <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Find a lesson time" data-testid="lesson-requests-panel">
     <button className="btn-secondary" type="button" aria-expanded={open} onClick={toggle}>Find a lesson time</button>
     {open && <div className="mt-4">
+      {children}
       {failed ? <div role="alert">Lesson times could not be loaded. <button className="underline" type="button" onClick={load}>Try again</button></div>
         : !view ? <p role="status">Loading lesson times…</p>
           : <>
@@ -200,8 +201,15 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
             </>}
             <h3 className="font-semibold mt-6 mb-3">Your requests</h3>
             {view.requests.length === 0 ? <p>No lesson requests yet.</p> : <ul className="space-y-3">
-              {view.requests.map((request) => <li key={request.id} className="border border-equine-hairline rounded-xl p-4">
+              {view.requests.map((request) => <li key={request.id} className="border border-equine-hairline rounded-xl p-4" data-testid={`lesson-request-${request.id}`}>
+                {request.kind === "reschedule" && <p>Move your lesson from {when(request.moving_from, view.zone)} to:</p>}
                 <p className="font-medium">{when(request.start_time, view.zone)}</p>
+                {/* The lesson's state now, so this never says "stays booked" of a lesson that doesn't (lead's reviewer, 17 Nov). */}
+                {request.kind === "reschedule" && request.status === "pending" && <p className="text-sm text-equine-inkMuted">
+                  {!request.lesson_state || request.lesson_state === "scheduled" ? "It stays booked until your trainer confirms."
+                    : request.lesson_state === "cancelled" ? "Your lesson was cancelled, so this move won't go ahead."
+                      : request.lesson_state === "moved" ? "Your lesson's time changed since you asked, so this move won't go ahead as it is."
+                        : "Your lesson changed since you asked, so this move won't go ahead."}</p>}
                 <p>{riderName(request.rider_id)}{request.trainer_name ? ` with ${request.trainer_name}` : ""}</p>
                 <p>{STATUS[request.status] || request.status}</p>
                 {request.horse_name && <p className="text-sm text-equine-inkMuted">Horse asked for: {request.horse_name}</p>}

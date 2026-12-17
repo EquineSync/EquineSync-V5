@@ -50,7 +50,9 @@ async def barn_zone(db, barn_id: Optional[str]) -> ZoneInfo:
 
 
 def local_day_bounds(anchor: datetime, tz: ZoneInfo) -> Tuple[datetime, datetime]:
-    """The UTC instants where the barn's calendar day containing `anchor` starts and ends."""
+    """The UTC instants where the barn's calendar day containing `anchor` starts and ends. In a zone whose autumn
+    change repeats local midnight (Havana, the Azores), the day starts at the second midnight for that one repeated
+    hour: an accepted limit, the same on GET /tasks/today."""
     local = anchor.astimezone(tz)
     start_local = local.replace(hour=0, minute=0, second=0, microsecond=0)
     end_local = start_local + timedelta(days=1)

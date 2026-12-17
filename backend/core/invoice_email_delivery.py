@@ -124,26 +124,136 @@ async def project_current(db, invoice):
     a race against a later event or the original send completion. The caller
     has already filtered the invoice through its existing read authority.
     """
-    from core.invoice_notices import BINDING, key
-    request_id = (invoice.get('last_delivery') or {}).get('request_id')
-    if not request_id:
-        return None
-    identifier = key(invoice.get('barn_id') or 'primary', invoice['id'], request_id)
-    attempt = await db.invoice_notice_attempts.find_one({'_id': identifier})
-    scope = {'barn_id': invoice.get('barn_id') or 'primary', 'invoice_id': invoice['id'], 'request_id': request_id}
-    if not attempt or not attempt.get('email_dispatch_ids') or any(
-            attempt.get(k) != value for k, value in scope.items()) or any(
-            attempt.get('binding', {}).get(k) != invoice.get(k) for k in BINDING):
-        return None
-    ids = attempt['email_dispatch_ids']
+    from core.invoice_notices import current_attempt
+    attempt = await current_attempt(db, invoice)
+    rows = await bound_dispatches(db, attempt) if attempt else None
+    return delivery_projection(attempt, rows) if rows is not None else None
+
+
+async def read_email_outcomes(db, attempt, delivery):
+    """Read transport and subsequent delivery facts from the same prepared recipients."""
+    rows = await bound_dispatches(db, attempt)
+    if rows is None:
+        return delivery, None
+    return recover_transport(delivery, attempt, rows), delivery_projection(attempt, rows)
+
+
+def _unique_by(rows, field):
+    """Index recorded identities, leaving repeated identities ambiguous."""
+    index = {}
+    for row in rows:
+        value = row.get(field) if isinstance(row, dict) else None
+        if isinstance(value, str) and value:
+            index[value] = None if value in index else row
+    return index
+
+
+def _can_fill_transport(row):
+    return (row.get('transport_status') in (None, 'pending', 'unknown')
+            and not (row.get('delivered_at') or row.get('bounced_at')))
+
+
+async def _with_recorded_transport(db, attempt, rows):
+    """Check message identity and fill lagging dispatch copies for this exact notice."""
+    if attempt.get('status') == 'complete':
+        delivery = attempt.get('original_delivery')
+        if (not isinstance(delivery, dict) or delivery.get('protocol') != attempt['protocol']
+                or delivery.get('request_id') != attempt['request_id']):
+            return rows
+    elif attempt.get('status') == 'processing':
+        # finish() saves the per-recipient channel outcomes before freezing the receipt.
+        delivery = attempt.get('delivery')
+    else:
+        return rows
+    email = delivery.get('email') if isinstance(delivery, dict) else None
+    outcomes = email.get('outcomes') if isinstance(email, dict) else None
+    if not isinstance(outcomes, list) or not outcomes:
+        return rows
+    by_recipient = _unique_by(rows, 'recipient_user_id')
+    by_address = _unique_by(rows, 'recipient_digest')
+    dispatch_by_message = _unique_by(rows, 'provider_id')
+    outcome_by_message = _unique_by(outcomes, 'provider_id')
+    outcome_by_recipient = _unique_by(outcomes, 'user_id')
+    recovered = {}
+    acceptance_candidates = []
+    for row in rows:
+        if row.get('correlation_held') or (row.get('delivered_at') and row.get('bounced_at')):
+            continue
+        recipient = row.get('recipient_user_id')
+        digest = row.get('recipient_digest')
+        if (not isinstance(recipient, str) or by_recipient.get(recipient) is not row
+                or not isinstance(digest, str) or by_address.get(digest) is not row):
+            continue
+        outcome = outcome_by_recipient.get(recipient)
+        if not outcome:
+            continue
+        status = outcome.get('status')
+        if status == 'provider_accepted':
+            message = outcome.get('provider_id')
+            if not isinstance(message, str) or not message:
+                continue
+            # An event can bind the dispatch before the synchronous outcome is copied.
+            dispatch_message = row.get('provider_id')
+            if (outcome_by_message.get(message) is outcome and isinstance(dispatch_message, str)
+                    and dispatch_message and dispatch_message != message):
+                recovered[row['_id']] = {**row, 'correlation_held': True}
+                continue
+            acceptance_candidates.append((row, outcome))
+        elif status in ('disabled', 'sandbox', 'failed') and not row.get('provider_id') and _can_fill_transport(row):
+            recovered[row['_id']] = {**row, 'transport_status': status}
+
+    if acceptance_candidates:
+        messages = {outcome['provider_id'] for _, outcome in acceptance_candidates}
+        bindings = await db.invoice_email_messages.find(
+            {'_id': {'$in': list(messages)}}, {'_id': 1, 'dispatch_id': 1}
+        ).to_list(length=len(messages))
+        bound_dispatch = {binding['_id']: binding.get('dispatch_id') for binding in bindings}
+        for row, outcome in acceptance_candidates:
+            message = outcome['provider_id']
+            if message in bound_dispatch and bound_dispatch[message] != row['_id']:
+                recovered[row['_id']] = {**row, 'correlation_held': True}
+            elif (_can_fill_transport(row) and outcome_by_message.get(message) is outcome
+                  and row.get('provider_id') in (None, message)
+                  and (message not in dispatch_by_message or dispatch_by_message[message] is row)):
+                recovered[row['_id']] = {**row, 'transport_status': 'provider_accepted'}
+    return [recovered.get(row['_id'], row) for row in rows]
+
+
+async def bound_dispatches(db, attempt):
+    """Only the prepared recipient set for this exact notice can supply evidence."""
+    ids = attempt.get('email_dispatch_ids')
     if not isinstance(ids, list) or len(ids) > 100:
         return None
+    if not ids:
+        held = attempt.get('email_dispatch_held_count')
+        return [] if isinstance(held, int) and not isinstance(held, bool) and held > 0 else None
     rows = await db.invoice_email_dispatches.find({'_id': {'$in': ids}}).to_list(length=100)
     if len(rows) != len(ids) or any(
-            row.get('notice_attempt_id') != identifier or row.get('protocol') != PROTOCOL or
-            any(row.get(k) != value for k, value in scope.items()) for row in rows):
+            row.get('notice_attempt_id') != attempt['_id'] or row.get('protocol') != PROTOCOL or
+            any(row.get(k) != attempt[k] for k in ('barn_id', 'invoice_id', 'request_id')) for row in rows):
         return None
-    return delivery_projection(attempt, rows)
+    return await _with_recorded_transport(db, attempt, rows)
+
+
+def recover_transport(delivery, attempt, rows):
+    """An interrupted aggregation may have durable individual transport results."""
+    if (delivery.get('email') or {}).get('status') not in {'pending', 'unknown'}:
+        return delivery
+    counts = {key: 0 for key in ('provider_accepted', 'failed', 'disabled', 'sandbox', 'unknown')}
+    counts['held'] = int(attempt.get('email_dispatch_held_count') or 0)
+    pending = 0
+    for row in rows:
+        status = row.get('transport_status')
+        if status == 'pending':
+            pending += 1
+        counts[status if status in {'provider_accepted', 'failed', 'disabled', 'sandbox'} else 'unknown'] += 1
+    if pending == len(rows) and not counts['held']:
+        return delivery
+    states = [key for key, value in counts.items() if value]
+    email = {**counts, 'status': states[0] if len(states) == 1 else 'partial'}
+    if not pending:
+        email['attempted'] = len(rows)
+    return {**delivery, 'emails': counts['provider_accepted'], 'email': email}
 
 
 async def ingest(db, event):

@@ -30,7 +30,9 @@ app-development service showed on its first boot of this code.
 """
 from __future__ import annotations
 
+import logging
 import time
+import uuid
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
@@ -44,8 +46,10 @@ INDEX_BLOCKS = (
     "minor_safety",         # Build-Next-5A minor-safety / guardian safeguarding indexes
     "barn_id_backfill",     # Phase 4A/4B-7 barn_id stamp on legacy + null documents
     "billing_dedup",        # Phase 9B-2 recurring-invoice partial unique index
+    "notification_ids",     # a notice written once by a fixed id is one row (notifications.id is unique)
     "stripe_id_uniqueness", # Phase 15.B / 15R-C unique indexes on Stripe-keyed collections
     "horse_ledger",         # HorseOps-1A ledger indexes
+    "estimate_review",      # FF-36-R001 event estimate review indexes
     "owner_digest",         # Phase-C owner digest indexes (only when the digest is enabled)
     "retention",            # FD-2026-09-09-20 legal-hold / retention-run indexes (only when the job is enabled)
 )
@@ -62,8 +66,10 @@ JOB_NAMES = (
     "community_help_escalation", "retention_job", "break_glass", "adulthood_transition", "inbox_recurrence",
     "tack_loan_overdue", "provider_succession_handover", "provider_service_plan_sweep",
     "provider_dormancy", "liveness_db_watchdog", "package_credit_expiry", "payment_recovery",
-    "facility_authority_notice", "lesson_notice_retry", "horse_merge_sweep", "sale_arrival_sweep",
-    "rider_health_purge_retry", "handover_notice_retry", "deletion_removal_retry",
+    "facility_authority_notice", "lesson_notice_retry", "group_waitlist_booking", "horse_merge_sweep", "sale_arrival_sweep",
+    "rider_health_purge_retry", "handover_notice_retry", "deletion_removal_retry", "docusign_signed_copy_retry",
+    "provider_credential_queue_notices", "safeguarding_decision_retry",
+    "calendar_link_expiry", "attio_barn_sync",
 )
 
 # Sentinel for a block that was deliberately not run because its feature is
@@ -103,7 +109,21 @@ def mark_index_block(name: str, ok: bool) -> None:
     """
     if name not in _index_blocks:
         raise KeyError(f"unknown startup index block: {name!r}")
+    first_failure = _index_blocks[name] is not False and not ok
     _index_blocks[name] = bool(ok)
+    if name == "billing_dedup" and first_failure:
+        # Render scopes service logs to the deploy. The block and process start
+        # match the existing public snapshot, including across repeated probes.
+        from sentry_sdk.integrations.logging import ignore_logger, ignore_logger_for_sentry_logs
+
+        private_logger = logging.getLogger(__name__ + ".private_incident")
+        ignore_logger(private_logger.name)  # Events and breadcrumbs.
+        ignore_logger_for_sentry_logs(private_logger.name)
+        private_logger.error(
+            "startup_index_failed block=%s process_started_at=%s incident_ref=%s "
+            "operator_role=render_service_log_operator release_action=hold_promotion",
+            name, _started_at_iso, uuid.uuid4().hex,
+        )
 
 
 def mark_index_block_skipped(name: str) -> None:

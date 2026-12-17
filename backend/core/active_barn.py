@@ -17,6 +17,8 @@ refused, and with no header the person is in their home barn as before.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -24,6 +26,17 @@ from fastapi import HTTPException
 HEADER = "X-Active-Barn"
 NOT_A_MEMBER = "You are not a member of that barn"
 _MEMBERSHIPS = "account_memberships"
+_STRICT_READS = ContextVar("strict_active_barn_membership_reads", default=False)
+
+
+@contextmanager
+def strict_membership_reads():
+    """An automated admission must distinguish a guest who left from an unavailable membership store."""
+    token = _STRICT_READS.set(True)
+    try:
+        yield
+    finally:
+        _STRICT_READS.reset(token)
 
 
 def _oldest_first(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -47,7 +60,7 @@ async def _other_memberships(db, user: Dict[str, Any], *, strict: bool = False) 
             {"user_id": user.get("id"), "membership_status": "active", "account_type": "facility"}, None,
         ).sort("_id", 1).to_list(100)   # sorted before the cap, so the cap never drops a barn's oldest row
     except Exception:  # a store that cannot answer offers no second barn
-        if strict:
+        if strict or _STRICT_READS.get():
             raise
         return []
     out: Dict[str, Dict[str, Any]] = {}

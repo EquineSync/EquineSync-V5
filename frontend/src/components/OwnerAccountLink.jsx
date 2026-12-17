@@ -31,7 +31,7 @@ export default function OwnerAccountLink({ ownerId }) {
       ? "The invitation was made, but we couldn't confirm the email went. Ask the owner whether it arrived before sending a new one."
       : "The invitation was made, but the email didn't send. Send a new invitation to try again.");
   return (
-    <div className="mt-3 pt-3 border-t border-equine-hairline text-[12.5px] space-y-1" data-testid={`owner-account-${ownerId}`}>
+    <div className="mt-3 pt-3 border-t border-equine-hairline text-sm space-y-1" data-testid={`owner-account-${ownerId}`}>
       {link.linked_user_id
         ? <p data-testid={`owner-account-linked-${ownerId}`}>Linked to {link.linked_name || "an EquineSync account"}{link.linked_email ? ` (${link.linked_email})` : ""}{link.linked_at ? ` since ${fmtDate(link.linked_at)}` : ""}. They decide as this horse's owner.</p>
         : elsewhere

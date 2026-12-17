@@ -2,8 +2,9 @@
 
 ``GET /riders`` handed the barn's whole rider list (names, ages, birthdates,
 emergency contacts, photos) to every barn member except care providers. The
-barn's staff see the barn's riders; every other account sees only the riders
-it may act for. Read/scoping tests use a fake DB; the transactional association case uses isolated Mongo.
+barn's directory readers see the barn's riders. Other non-provider accounts
+see only riders they may act for. Read/scoping tests use a fake DB. The
+transactional association case uses isolated Mongo.
 """
 from __future__ import annotations
 
@@ -78,7 +79,7 @@ def _ids(client: TestClient):
 
 def test_staff_see_the_barn_s_riders_and_no_other_barn_s():
     db = _db()
-    for role in ("admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"):
+    for role in ("admin", "barn_owner", "barn_manager", "trainer"):
         assert _ids(_client(_user(f"{role}-x", role), db)) == ["r-adult", "r-kid", "r-other-kid", "r-self"], role
 
 

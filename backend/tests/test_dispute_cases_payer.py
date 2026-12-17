@@ -131,6 +131,21 @@ def test_a_lapsed_designee_replaying_the_open_reads_nothing(client, isolated_app
     assert replay.status_code == 404 and "OWNER SECRET NOTE" not in replay.text
 
 
+def test_a_payers_draft_withdrawn_unsent_is_never_shown_to_the_horse_owner(client, isolated_app_database, both,
+                                                                           monkeypatch):
+    db = seed(isolated_app_database)
+    designate(client, db)
+    cid = open_case(client, uid=OTHER_OWNER, draft=True).json()["id"]
+    assert step(client, OTHER_OWNER, cid, "withdraw").json()["status"] == "withdrawn"
+    assert client.get(f"/api/disputes/{cid}", headers=h(OTHER_OWNER)).status_code == 200    # its author keeps it
+    sent = open_case(client, uid=OTHER_OWNER).json()["id"]                  # one that was sent stays the owner's to read
+    assert step(client, OTHER_OWNER, sent, "withdraw").status_code == 200
+    for features in ("disputes,payer_designation,credentials", "disputes"):   # and once the owner is the payer again
+        monkeypatch.setenv("PROVIDER_FEATURES", features)
+        assert client.get(f"/api/disputes/{cid}", headers=h(OWNER)).status_code == 404, features
+        assert [c["id"] for c in client.get("/api/disputes", headers=h(OWNER)).json()["items"]] == [sent], features
+
+
 def test_a_stranded_draft_complaint_does_not_lock_the_invoice(client, isolated_app_database, both):
     db = seed(isolated_app_database)
     designate(client, db)

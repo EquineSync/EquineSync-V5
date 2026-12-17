@@ -37,8 +37,10 @@ import zipfile
 import textwrap
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 from xml.sax.saxutils import escape
+
+from core.barn_scope import BARN_MANAGEMENT_ROLES
 
 FORMAT_XLSX = "xlsx"
 FORMAT_PDF = "pdf"
@@ -115,7 +117,31 @@ ALLOWED_FIELDS: Dict[str, Tuple[str, ...]] = {
                                    "notes", "created_at"),
     # FF-37-R011: these drafts come from fixed rules, so the number they carry is not a confidence; it is not exported.
     "automation_suggestions": _STAMPS + ("suggestion_type", "subject", "summary", "status"),
+    # Compliance (lead's review of #1950): what Forms & Signatures and My Documents show of a request, and its template
+    # (the report has always led with it). An acknowledgement offered in the app is reported as those screens say it,
+    # its state and version (core/acknowledgement_receipts.report_fields, with that switch on). Never the
+    # acknowledgement itself (who offered, who answered and how, the hashes), who must sign or has, the guardian copies,
+    # the DocuSign attempt, the signed copy's storage, the boarding term or any account id (core/document_workflows
+    # PRIVATE_DOCUMENT_FIELDS and more).
+    "document_requests": _STAMPS + ("template_id", "display_name", "document_type", "minor_status",
+                                    "required_signer_count", "status", "purpose", "due_at", "expires_at",
+                                    "acknowledgement_state", "acknowledgement_version"),
 }
+# Fields a source carries only while a switch is on (added by the export route); off, they aren't offered as columns.
+def _switched_fields() -> Dict[str, Tuple[Tuple[str, ...], bool]]:
+    from core import acknowledgement_receipts   # call time: harnesses stub core modules
+    return {"document_requests": (("acknowledgement_state", "acknowledgement_version"), acknowledgement_receipts.enabled())}
+
+
+def allowed_now(collection: Optional[str]) -> Optional[Tuple[str, ...]]:
+    """``ALLOWED_FIELDS`` for a source, less the fields its switch keeps out while off."""
+    allowed = ALLOWED_FIELDS.get(collection or "")
+    if allowed is None:
+        return None
+    fields, on = _switched_fields().get(collection or "", ((), True))
+    return allowed if on else tuple(f for f in allowed if f not in fields)
+
+
 # What a dose correction shows on screen: when, what, why, and the values before and after; not who (an account id).
 CORRECTION_FIELDS = ("at", "action", "reason", "before", "after")
 # Fields only the server writes, kept beside a record's ``data``. A same-named key a client typed into ``data`` never
@@ -139,6 +165,8 @@ class Source:
     read_capability: str
     preferred_columns: Tuple[str, ...] = ()
     sort_field: str = "created_at"
+    # Beyond the capability, the only roles whose own screens show these records; None: everyone who holds it.
+    roles: Optional[FrozenSet[str]] = None
 
 
 @dataclass
@@ -238,15 +266,48 @@ FAMILIES: Dict[str, Family] = {
         [
             Source("health_documents", "Health documents", "health_documents", "health:read",
                    ("id", "horse_name", "document_type", "expires_at", "shared_with", "notes", "created_at")),
+            # The lead's review of #1962: an export shows a reader no more than their own screens show them. Forms &
+            # Signatures lists the barn's requests to its management only (routes/document_signatures
+            # DOCUMENT_MANAGER_ROLES), so only they are offered this source. After its id (every source leads with
+            # it), it names a request as that screen does, all fields its fence keeps (ALLOWED_FIELDS).
             Source("document_requests", "Document requests", "document_requests", "document_forms:read",
-                   ("id", "template_id", "title", "recipient_user_id", "status", "acknowledged_at", "requested_at",
-                    "created_at")),
+                   ("id", "display_name", "document_type", "status", "acknowledgement_state", "acknowledgement_version",
+                    "due_at", "expires_at", "purpose", "minor_status", "required_signer_count", "created_at",
+                    "updated_at", "template_id"),
+                   roles=BARN_MANAGEMENT_ROLES),
             Source("digital_forms", "Forms & signatures", "digital_forms", "document_forms:read",
                    ("id", "form_name", "recipient", "status", "signed_at", "created_at")),
         ],
     ),
 }
 FAMILY_KEYS = tuple(FAMILIES)
+
+# FD-27 (the lead on #1700, 16 Dec 2026): an export shows a reader no more than their own screens show them (#1962). The
+# sources keyed by a horse, and the field each names it by: a custodian the horse's owner removed exports none of that
+# horse's rows, their own service requests on it included, and a task naming it at all is left out, as /tasks/today
+# leaves it out. The barn's own records (invoices, provider invoices, expenses, providers, shifts, inventory and
+# equipment) keep the barn's full view. Document requests and forms follow their own screens, which don't fence. The
+# health sources keep core/health_module_fence.
+HORSE_FENCED_FIELDS: Dict[str, str] = {
+    "horses": "id",
+    "horse_provider_assignments": "horse_id",
+    "service_requests": "horse_id",
+    "tasks": "linked_horse_ids",
+}
+
+
+async def horse_fence_scoped(db, user: Optional[Dict[str, Any]], collection: str, query: Dict[str, Any],
+                             barn_id: Optional[str]) -> Dict[str, Any]:
+    """``query`` for an export of ``collection``, less the horses whose owner removed the reader. In the query, so the
+    rows, the counts, the filters and the preview all agree. The same query for anyone the fence doesn't reach."""
+    field = HORSE_FENCED_FIELDS.get(collection)
+    if not field:
+        return query
+    from core.horse_scope import fence_clause   # call time: harnesses stub core modules
+    clause = await fence_clause(db, user, field, barn_id)
+    if not clause:
+        return query
+    return {"$and": [query, clause]} if field in query else {**query, **clause}
 
 
 def family_view(fam: Family) -> Dict[str, Any]:

@@ -185,6 +185,7 @@ class _FakeDB:
                 "homework": "Walk-halt practice",
                 "rating": 8,
                 "notes": "Staff-only critique must not leak",
+                "owner_visible": True,
                 "visibility": "owner_visible",
             },
             {

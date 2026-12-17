@@ -38,8 +38,8 @@ _indexed: set = set()
 # On a purchase: the buyer notices owed for credit issued from it (FU-FIN-01). Pushed inside the
 # credit's transaction, pulled once written; Training's expiry sweep resends what is left
 # (core/package_expiry_sweep.py -> trainer_package_expiry.apply_expiry). That sweep runs only
-# while TRAINING_FEATURES names packages, which is also the only way credit is ever held for
-# confirmation; a notice owed while packages is off waits for it to be on again.
+# while TRAINING_FEATURES names packages; an expiry itself, the only way credit is ever held for
+# confirmation, also needs credit_expiry. A notice owed while packages is off waits for it to be on again.
 NOTICES_OWED = "account_credit_notices_owed"
 
 # ---- C14 seam: refused until the founder answers ----

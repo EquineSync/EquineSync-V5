@@ -6,13 +6,14 @@ import ParticipantInbox from "./ParticipantInbox";
 import Forbidden from "./Forbidden";
 import { BroadcastsLink } from "./Broadcasts";
 
-function MessagingForRole() {
+// `view` (FF-28-R001 Unread): "unread" reads the inbox as Unread; undefined is the inbox as before.
+function MessagingForRole({ view }) {
   const { user } = useAuth();
-  if (PARTICIPANT_MESSAGING_ROLES.includes(user?.role)) return <ParticipantInbox />;
-  if (OPERATIONAL_MESSAGING_ROLES.includes(user?.role)) return <Messaging />;
+  if (PARTICIPANT_MESSAGING_ROLES.includes(user?.role)) return <ParticipantInbox view={view} />;
+  if (OPERATIONAL_MESSAGING_ROLES.includes(user?.role)) return <Messaging view={view} />;
   return <Forbidden />;
 }
 
-export default function MessagingEntry() {
-  return <><BroadcastsLink /><MessagingForRole /></>;
+export default function MessagingEntry({ view } = {}) {
+  return <><BroadcastsLink /><MessagingForRole view={view} /></>;
 }

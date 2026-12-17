@@ -50,7 +50,8 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if is_provider_user(user):
             raise HTTPException(403, "The feed schedule is the barn's")
         horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}),
-                                         {"_id": 0, "id": 1, "barn_id": 1, "name": 1, "feed_plan": 1})
+                                         {"_id": 0, "id": 1, "barn_id": 1, "name": 1, "feed_plan": 1,
+                                          "lifecycle_state": 1, "merged_into_horse_id": 1})   # refuse_merged reads these
         if not horse:
             raise HTTPException(404, "Horse not found")
         return horse
@@ -65,6 +66,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
                           user=Depends(get_current_user)):
         barn_scope.require_barn_lead(user, "Barn management or a trainer put a horse on the feed schedule")
         horse = await _horse(user, horse_id)
+        if body.on:   # FF-06-R005: nothing new on a merged profile (switching a meal off is an ending, let through)
+            from core.horse_scope import refuse_merged
+            await refuse_merged(db, user, horse, then="switch the meal on there")
         barn_id = resolve_barn_id(user)
         meal = await db.feed_templates.find_one({"id": feed_template_id, "barn_id": barn_id}, {"_id": 0})
         if not meal:

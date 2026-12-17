@@ -61,13 +61,20 @@ async def claim(db, invoice, *, actor_id, kind, details=None, actor=None):
     return command
 
 
-async def finish(db, invoice, command, *, state="complete", session_id=None, release=True):
+async def finish(db, invoice, command, *, state="complete", session_id=None, release=True, only_from=None):
     values = {"state": state, "updated_at": datetime.now(timezone.utc).isoformat()}
     if session_id:
         values["session_id"] = session_id
-    await db[COLLECTION].update_one({"_id": command["id"]}, {"$set": values})
+    # `only_from`: the receipt is moved only from this state, so a receipt another step has already moved on (the
+    # checkout release step's `released`) is left as it is (the barn checkout with that step's switch on, CodeRabbit on
+    # #1928). Every other caller moves it from whatever it holds, as before.
+    await db[COLLECTION].update_one({"_id": command["id"], **({"state": only_from} if only_from else {})},
+                                    {"$set": values})
     scope = {"id": invoice["id"], "barn_id": invoice.get("barn_id", "primary"), "financial_command.id": command["id"]}
-    await db.invoices.update_one(scope, {"$set": {"financial_command": None if release else {**command, **values}}})
+    changed = await db.invoices.update_one(scope, {"$set": {"financial_command": None if release else {**command, **values}}})
+    # Whether this call moved the invoice's claim: the checkout settle step records a release only when its own call
+    # made it (FF-33-R001, Q33). Every other caller ignores it.
+    return changed.matched_count == 1
 
 
 def webhook_matches(invoice, obj, *, expired=False):
@@ -98,6 +105,8 @@ def webhook_scope(invoice):
 
 
 async def finish_webhook(db, invoice, obj, *, state):
+    """Release the invoice's claim for a payment event that matches it; True when this call released it."""
     command = invoice.get("financial_command")
     if command and webhook_matches(invoice, obj, expired=state == "expired"):
-        await finish(db, invoice, command, state=state, session_id=obj["id"])
+        return await finish(db, invoice, command, state=state, session_id=obj["id"])
+    return False

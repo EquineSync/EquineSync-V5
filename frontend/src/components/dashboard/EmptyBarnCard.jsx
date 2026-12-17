@@ -46,7 +46,7 @@ export default function EmptyBarnCard({ summary, summaryFailed = false, refreshi
       <Stead surface="dashboard_empty_state" route="/" state={state} />
       <div>
         <div className="font-display text-xl text-equine-ivory">Your barn is ready for its first horse.</div>
-        <div className="text-[13px] text-equine-platinum/70 mt-1">Add a horse to start daily care, feed cards and the barn board.</div>
+        <div className="text-sm text-equine-inkMuted mt-1">Add a horse to start daily care, feed cards and the barn board.</div>
         <Link to="/horses" className="btn-primary mt-3 inline-flex" data-testid="empty-barn-add-horse">Add a horse</Link>
       </div>
     </div>

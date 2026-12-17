@@ -10,14 +10,19 @@ import "./index.css";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { Toaster } from "sonner";
+import { TOAST_TEXT } from "./lib/toastText";
 import { ROLE_GROUPS, canAccessRole, OWNER_HORSE_LIST_ROLES, OWNER_HORSE_ROLES, CARE_WORKFLOW_ROLES } from "./lib/permissions";
 
 import AppShell from "./components/AppShell";
 import Login from "./pages/Login";
 import LoginRedirect from "./components/LoginRedirect";
 import Landing from "./pages/Landing";
+import RolePage from "./pages/RolePage";
+import OurStory from "./pages/OurStory";
+import { HowItWorksPage, JoinPage, PricingPage } from "./pages/SitePages";
 import Signup from "./pages/Signup";
 import LegalPage from "./pages/LegalPage";
+import AgreeTerms from "./pages/AgreeTerms";
 import Enrollment from "./pages/Enrollment";
 import Forbidden from "./pages/Forbidden";
 import Horses from "./pages/Horses";
@@ -29,6 +34,8 @@ import GrantedLedgerView from "./pages/GrantedLedgerView";
 import Riders from "./pages/Riders";
 import Owners from "./pages/Owners";
 import Lessons from "./pages/Lessons";
+import GoogleCalendarReturn from "./pages/GoogleCalendarReturn";
+import { CALLBACK_PATH } from "./lib/googleCalendarReturn";
 import Training from "./pages/Training";
 import Health from "./pages/Health";
 import Medications from "./pages/Medications";
@@ -36,6 +43,8 @@ import Feed from "./pages/Feed";
 import Billing from "./pages/Billing";
 import BillingDrafts from "./pages/BillingDrafts";
 import MessagingEntry from "./pages/MessagingEntry";
+import MessageDrafts from "./pages/MessageDrafts";
+import MessagesUnread from "./pages/MessagesUnread";
 import { BroadcastReceived, BroadcastsReceived, BroadcastThread } from "./pages/Broadcasts";
 import BroadcastSender from "./pages/BroadcastSender";
 import OwnerPortal from "./pages/OwnerPortal";
@@ -45,6 +54,7 @@ import Incidents from "./pages/Incidents";
 import Inventory from "./pages/Inventory";
 import Settings from "./pages/Settings";
 import YourData from "./pages/YourData";
+import BlockedPeople from "./pages/BlockedPeople";
 import RiderHealth from "./pages/RiderHealth";
 import MyProfile from "./pages/MyProfile";
 import Account from "./pages/Account";
@@ -61,6 +71,8 @@ import Reports from "./pages/Reports";
 import ReviewQueue from "./pages/ReviewQueue";
 import Today from "./pages/Today";
 import Care from "./pages/Care";
+import CareNotices from "./pages/CareNotices";
+import { BARN_LEAD_ROLES } from "./lib/barnLeads";
 import CommunityHelp from "./pages/CommunityHelp";
 import MyWork from "./pages/MyWork";
 import MyRequests from "./pages/MyRequests";
@@ -71,6 +83,7 @@ import StallMap from "./pages/StallMap";
 import BarnLocations from "./pages/BarnLocations";
 import ArenaSchedule from "./pages/ArenaSchedule";
 import Waitlist from "./pages/Waitlist";
+import ServiceOpenings, { SERVICE_OPENINGS_ROLES } from "./pages/ServiceOpenings";
 import PastureSchedule from "./pages/PastureSchedule";
 import TurnoutRequests from "./pages/TurnoutRequests";
 import TrainerConnections from "./pages/TrainerConnections";
@@ -102,6 +115,9 @@ import MyLessons from "./pages/MyLessons";
 import MyAssessments from "./pages/MyAssessments";
 import RiderAssessments from "./pages/RiderAssessments";
 import RiderPractice from "./pages/RiderPractice";
+import RiderProfiles from "./pages/RiderProfiles";
+import RiderProfileLinks from "./pages/RiderProfileLinks";
+import { PROFILE_READERS, PROFILE_DIRECTORY_ROLES } from "./lib/riderProfiles";
 import SubscriptionSuccess from "./pages/SubscriptionSuccess";
 import TrainerPackagePurchase from "./pages/TrainerPackagePurchase";
 import InvoicePaymentReturn from "./pages/InvoicePaymentReturn";
@@ -125,6 +141,7 @@ import ProviderInvoices from "./pages/ProviderInvoices";
 import ProviderVisits from "./pages/ProviderVisits";
 import ProviderHorses from "./pages/ProviderHorses";
 import ProviderRecommendations from "./pages/ProviderRecommendations";
+import ProviderDirectory from "./features/directory/ProviderDirectory";
 
 // Admin Portal (Admin-1)
 import AdminLayout from "./pages/admin/AdminLayout";
@@ -151,6 +168,7 @@ import AdminIntegrations from "./pages/admin/AdminIntegrations";
 import AdminSettings from "./pages/admin/AdminSettings";
 import AdminLogin from "./pages/admin/AdminLogin";
 import AdminMonitoringProof from "./pages/admin/AdminMonitoringProof";
+import AdminTestimonialConsents from "./pages/admin/AdminTestimonialConsents";
 import BarnAccess from "./pages/BarnAccess";
 import HorseMoves from "./pages/HorseMoves";
 import { HorseStaysList, HorseStayDetail } from "./pages/HorseStays";
@@ -158,19 +176,25 @@ import { GroupVisitsList, GroupVisitDetail, OwnerGroupVisit } from "./pages/Care
 import { GROUP_VISIT_MANAGEMENT_ROLES, GROUP_VISIT_OWNER_SIDE_ROLES } from "./lib/groupVisitsCapability";
 import { InstructionReviewsPage, InstructionReviewStatus } from "./pages/CareInstructionReviews";
 import { INSTRUCTION_REVIEW_LEAD_ROLES, INSTRUCTION_REVIEW_STAFF_ROLES } from "./lib/instructionReviews";
+import { STAFF_ROLES as CARE_HELP_STAFF_ROLES } from "./lib/careHelp";
+import CareNeedHelp from "./pages/CareNeedHelp";
 import InboxGmail, { InboxGmailCallback } from "./pages/InboxGmail";
 import NativeGmailReturn from "./components/NativeGmailReturn";
+import TrainingEventDutiesResults from "./pages/TrainingEventDutiesResults";
+import EventEstimateReviews from "./components/EventEstimateReview";
+import TrainingEventTravel from "./pages/TrainingEventTravel";
 import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents";
 import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pages/Maintenance";
 import AddPeople from "./pages/AddPeople";
 import PurchaseOrders from "./pages/PurchaseOrders";
 import PaymentGate from "./components/PaymentGate";
+import TermsGate from "./components/TermsGate";
 
 const Protected = ({ children }) => {
   const { user, loading } = useAuth();
   if (loading) return <div className="min-h-screen flex items-center justify-center text-equine-inkMuted">Loading…</div>;
   if (!user) return <LoginRedirect />;
-  return <BirthdateGate>{children}</BirthdateGate>;
+  return <BirthdateGate><TermsGate>{children}</TermsGate></BirthdateGate>;
 };
 
 const RoleProtected = ({ roles, children }) => {
@@ -317,24 +341,36 @@ function App() {
       <BrowserRouter>
         <AuthProvider>
           <InputRecoveryProvider>
-          <Toaster position="top-right" theme="dark" />
+          <Toaster position="top-right" theme="dark" toastOptions={TOAST_TEXT} />
           <AnalyticsRouteTracker />
           <OriginTracker />
           <NativeGmailReturn />
           <Routes>
             <Route path="/" element={isNativeShell() ? <Navigate to="/login" replace /> : <Landing />} />
+            {/* The public role pages are marketing, like the landing page, so the native shell opens sign-in instead. */}
+            <Route path="/for/:role" element={isNativeShell() ? <Navigate to="/login" replace /> : <RolePage />} />
+            <Route path="/how-it-works" element={isNativeShell() ? <Navigate to="/login" replace /> : <HowItWorksPage />} />
+            <Route path="/our-story" element={isNativeShell() ? <Navigate to="/login" replace /> : <OurStory />} />
+            <Route path="/pricing" element={isNativeShell() ? <Navigate to="/login" replace /> : <PricingPage />} />
+            <Route path="/join" element={isNativeShell() ? <Navigate to="/login" replace /> : <JoinPage />} />
             <Route path="/enroll" element={<Enrollment />} />
             <Route path="/signup" element={<Signup />} />
             <Route path="/signup/success" element={<Navigate to="/billing/success" replace />} />
+            <Route path={CALLBACK_PATH} element={<GoogleCalendarReturn />} />
             <Route path="/login" element={<Login />} />
             <Route path="/terms" element={<LegalPage doc="terms" />} />
             <Route path="/privacy" element={<LegalPage doc="privacy" />} />
+            {/* #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where a signed-in person agrees to the current versions. Like
+                every signed-in page it sits behind the payment gate; the reminder that links here is in the shell. */}
+            <Route path="/agree" element={<Protected><PaymentGate><AgreeTerms /></PaymentGate></Protected>} />
             <Route path="/accept-invite" element={<AcceptInvite />} />
             <Route path="/recover-private-export" element={<PrivateClosureExportDownload />} />
             <Route path="/reset-password" element={<ResetPassword />} />
             <Route path="/verify-email" element={<VerifyEmail />} />
             <Route path="/docusign/callback" element={<DocusignCallback />} />
             <Route path="/monitoring-proof" element={<MonitoringProof />} />
+            {/* FF-45-R005: the guardian's bell notice (core/testimonial_consents.py) links here; the consents are on Settings. */}
+            <Route path="/me/testimonial-consents" element={<Navigate to="/settings#testimonial-consents" replace />} />
             <Route
               path="/owner/horses/:horseId"
               element={
@@ -391,6 +427,8 @@ function App() {
               <Route path="assist" element={<AdminAssist />} />
               <Route path="features" element={<AdminFeatures />} />
               <Route path="monitoring-proof" element={<AdminMonitoringProof />} />
+              {/* FF-45-R005: reached from Reports once the list answers (404 while PROVIDER_FEATURES omits testimonial_consents). */}
+              <Route path="testimonial-consents" element={<AdminTestimonialConsents />} />
             </Route>
             {/* Admin-7B — dedicated admin login route. Uses existing
                 /api/auth/login under the hood; no separate admin auth
@@ -414,6 +452,9 @@ function App() {
               <Route path="/service-provider/visit-requests" element={permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/horses" element={permit(<ProviderHorses />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/recommendations" element={permit(<ProviderRecommendations />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              {/* FF-27-R004/R005: the provider directory. GET /directory/providers takes any signed-in person, so the
+                  route is not role-gated; the page shows nothing until that route answers (404 while it is switched off). */}
+              <Route path="/directory" element={<ProviderDirectory />} />
               <Route path="/role-intake/:profile" element={<RoleIntake />} />
               <Route path="/role-home/:profile" element={<RoleHome />} />
               <Route path="/intake/facility-founder" element={<Navigate to="/role-intake/barn-owner" replace />} />
@@ -426,6 +467,8 @@ function App() {
               <Route path="/today" element={permit(<Today />, BN17D_DIRECT_ROUTE_ROLES.barnOperations)} />
               {/* FF-09-R009: the Care home (care views by horse, location or person). */}
               <Route path="/care" element={permit(<Care />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
+              {/* FF-21-R007: the barn's care notice set-up, read-only, for the leads the server answers. */}
+              <Route path="/care/notices" element={permit(<CareNotices />, BARN_LEAD_ROLES)} />
               <Route path="/my-work" element={permit(<MyWork />, ROLE_GROUPS.staff)} />
               {/* Founder 14b: the receipts of identity changes this person asked for (identity_authority). Any signed-in
                   person: someone who asked as a trainer keeps a limited receipt after their role changes, and the server
@@ -451,6 +494,9 @@ function App() {
               {/* FF-16-R008: the server decides who reads which assessment view; staff who are family read as family. */}
               <Route path="/my-assessments/:riderId" element={permit(<MyAssessments />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />
               <Route path="/rider-assessments" element={permit(<RiderAssessments />, BN17D_DIRECT_ROUTE_ROLES.trainingWorkflow)} />
+              <Route path="/rider-profile-links" element={permit(<RiderProfileLinks />, PROFILE_DIRECTORY_ROLES)} />
+              <Route path="/rider-profiles" element={permit(<RiderProfiles />, PROFILE_DIRECTORY_ROLES)} />
+              <Route path="/rider-profiles/:riderId" element={permit(<RiderProfiles />, PROFILE_READERS)} />
               <Route path="/rider-practice" element={permit(<RiderPractice />, ["admin", "barn_manager", "trainer"])} />
               <Route path="/riders" element={permit(<Riders />, BN17D_DIRECT_ROUTE_ROLES.facilityDirectory)} />
               <Route path="/owners" element={permit(<Owners />, BN17D_DIRECT_ROUTE_ROLES.ownerDirectory)} />
@@ -465,6 +511,7 @@ function App() {
               <Route path="/barn-locations" element={permit(<BarnLocations />, ROLE_GROUPS.locationBoard)} />
               <Route path="/arena-schedule" element={permit(<ArenaSchedule />, ROLE_GROUPS.arenaSchedule)} />
               <Route path="/waitlist" element={permit(<Waitlist />, ROLE_GROUPS.operations)} />
+              <Route path="/operations/service-openings" element={permit(<ServiceOpenings />, SERVICE_OPENINGS_ROLES)} />
               <Route path="/pasture-schedule" element={permit(<PastureSchedule />, ROLE_GROUPS.operations)} />
               {/* C72: turnout requests; the server decides what each person sees and decides. */}
               <Route path="/turnout-requests" element={permit(<TurnoutRequests />, ROLE_GROUPS.turnoutRequests)} />
@@ -480,6 +527,7 @@ function App() {
               <Route path="/health-documents" element={permit(<HealthDocuments />, ROLE_GROUPS.care)} />
               <Route path="/health-care-logs" element={permit(<HealthCareLogs />, ROLE_GROUPS.care)} />
               <Route path="/weight-trends" element={permit(<WeightTrends />, ROLE_GROUPS.care)} />
+              <Route path="/estimate-reviews" element={<EventEstimateReviews />} />
               <Route path="/my-bills" element={<MyBills />} />
               <Route path="/billing/trainer-agreements" element={<TrainerBillingAgreements />} />
               <Route path="/billing/responsibilities" element={permit(<BillingResponsibilities />, ["admin", "barn_owner", "barn_manager"])} />
@@ -499,7 +547,7 @@ function App() {
               {/* Personal receipt access is authenticated here and authorized per record by the billing APIs. */}
               <Route path="/billing/invoices/:invoiceId" element={<InvoicePaymentReturn kind="barn" />} />
               <Route path="/billing/provider-invoices/:invoiceId" element={<InvoicePaymentReturn kind="provider" />} />
-              <Route path="/review-queue" element={permit(<ReviewQueue />, ROLE_GROUPS.communication)} />
+              <Route path="/review-queue" element={permit(<ReviewQueue />, [...ROLE_GROUPS.communication, "barn_owner"])} />
               <Route path="/admin/review-queue" element={<Navigate to="/admin/portal/approvals" replace />} />
               <Route path="/admin/billing" element={<Navigate to="/admin/portal/billing" replace />} />
               <Route path="/payments" element={permit(<Payments />, ROLE_GROUPS.financial)} />
@@ -517,6 +565,10 @@ function App() {
               <Route path="/handoff-reports" element={permit(<HandoffReports />, ROLE_GROUPS.admin)} />
               <Route path="/time-clock" element={permit(<TimeClock />, ROLE_GROUPS.admin)} />
               <Route path="/messaging" element={<MessagingEntry />} />
+              {/* FF-28-R001 PR 1: Messages' Drafts view, dormant (COMMS_FEATURES=messages_navigation); off, it goes to /messaging. */}
+              <Route path="/messaging/drafts" element={<MessageDrafts />} />
+              {/* FF-28-R001 Unread: the inbox read as Unread, where offered (with opened_state on too); otherwise it goes to /messaging. */}
+              <Route path="/messaging/unread" element={<MessagesUnread />} />
               {/* FF-28-R006, R007: the backend decides who may read; bell notices link here. */}
               <Route path="/broadcasts" element={<BroadcastSender />} />
               <Route path="/broadcasts/received" element={<BroadcastsReceived />} />
@@ -548,6 +600,7 @@ function App() {
               <Route path="/account/private-drafts" element={permit(<PrivateDrafts />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/your-data" element={permit(<YourData />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
+              <Route path="/settings/blocked-people" element={permit(<BlockedPeople />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/rider-health" element={permit(<RiderHealth />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/import" element={permit(<BulkImport />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/settings/inbox/gmail" element={permit(<InboxGmail />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)} />
@@ -563,9 +616,15 @@ function App() {
               <Route path="/owner/group-visits" element={permit(<GroupVisitsList />, GROUP_VISIT_OWNER_ROLES)} />
               <Route path="/owner/group-visits/:gid" element={permit(<OwnerGroupVisit />, GROUP_VISIT_OWNER_ROLES)} />
               <Route path="/care/instruction-reviews" element={permit(<InstructionReviewsPage />, INSTRUCTION_REVIEW_STAFF_ROLES)} />
+              <Route path="/care/help" element={permit(<CareNeedHelp />, CARE_HELP_STAFF_ROLES)} />
               <Route path="/care/instruction-reviews/horses/:horseId" element={permit(<InstructionReviewStatus />, INSTRUCTION_REVIEW_LEAD_ROLES)} />
+              <Route path="/training-events/:eventId/duties" element={permit(<TrainingEventDutiesResults section="duties" />, TRAINING_EVENT_ROLES)} />
+              <Route path="/training-events/:eventId/results" element={permit(<TrainingEventDutiesResults section="results" />, TRAINING_EVENT_ROLES)} />
               <Route path="/training-events" element={permit(<TrainingEventsList />, TRAINING_EVENT_ROLES)} />
               <Route path="/training-events/:eventId" element={permit(<TrainingEventDetail />, TRAINING_EVENT_ROLES)} />
+              <Route path="/training-events/:eventId/transport" element={permit(<TrainingEventTravel section="transport" />, TRAINING_EVENT_ROLES)} />
+              <Route path="/training-events/:eventId/costs" element={permit(<TrainingEventTravel section="costs" />, TRAINING_EVENT_ROLES)} />
+              <Route path="/training-events/:eventId/itinerary" element={permit(<TrainingEventTravel section="itinerary" />, TRAINING_EVENT_ROLES)} />
               <Route path="/add-people" element={permit(<AddPeople />, ["admin", "barn_owner", "barn_manager", "trainer"])} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />

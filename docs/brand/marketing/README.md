@@ -1,7 +1,9 @@
 # EquineSync marketing backgrounds and print pieces
 
 Tier 2 (post templates, sell sheets, deck, letterhead and proposal, flyer and poster, ads) is in
-`tier2/`, with its own README; its copy is `copy/tier-2-copy.md`.
+`tier2/`, with its own README; its copy is `copy/tier-2-copy.md`. Tier 3 (the show stand, rail
+banners, print ads, stickers and decals, clothing art, the logo animation) is in `tier3/`; its copy
+is `copy/tier-3-copy.md`. Every tier 3 piece is proof before order.
 
 Built by `scripts/build_brand_marketing.py` from the logo master and
 `docs/brand/brand-colors.json`. The founder asked for these on 15 Nov 2026:
@@ -128,7 +130,7 @@ rebuilt only on a Mac (the file records the profile's MD5).
   builder sizes each logo to at least its floor and refuses one under it
   (`docs/brand/README.md`, "Minimum sizes"): the horse's height for every
   piece, and for the stacked lockup also its 200px width, where the tagline
-  reaches 14px. That makes the stacked lockup's horse about 248px tall on a
+  draws at 16.8px. That makes the stacked lockup's horse about 248px tall on a
   post (style b's cover and closing slides and style c's closing slide). No story
   carries a stacked lockup.
 

@@ -26,7 +26,9 @@ const CENTER = "/service-provider/operating-center";
 const refused = (status, detail) => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status, data: { detail } } });
 const premium = () => refused(403, routes.premium_refusal.detail);
 const serve = (answers = {}) => api.get.mockImplementation((url) => {
-  const body = { [VISITS]: routes.visits, [REQUESTS]: routes.requests, [CENTER]: routes.center, ...answers }[url];
+  // GET /subscriptions/me says whether the web Checkout would open; a plan link shows only when it says so.
+  const body = { [VISITS]: routes.visits, [REQUESTS]: routes.requests, [CENTER]: routes.center, "/subscriptions/me": { checkout_open: true },
+    ...answers }[url];
   return body instanceof Error ? Promise.reject(body) : Promise.resolve({ data: body });
 });
 const show = () => render(<MemoryRouter><ProviderVisits /></MemoryRouter>);
@@ -52,7 +54,7 @@ test("each request says where it stands, and the one that needs an answer comes 
   const list = await screen.findByTestId("provider-visit-requests");
   const open = routes.requests.items.filter((row) => row.status === "open").map((row) => `visit-request-${row.id}`);
   expect(within(list).getAllByRole("listitem").slice(0, 2).map((row) => row.getAttribute("data-testid")).sort()).toEqual([...open].sort());
-  const expected = { open: "Needs your answer", accepted: "Accepted", declined: "Declined", withdrawn: "Withdrawn by the client", expired: "Expired" };
+  const expected = { open: "Needs your answer", accepted: "Accepted", declined: "Declined", withdrawn: "No longer open", expired: "Expired" };
   for (const [status, label] of Object.entries(expected)) {
     expect(within(screen.getByTestId(`visit-request-${byStatus(status).id}`)).getByText(label)).toBeInTheDocument();
   }
@@ -66,14 +68,25 @@ test("each request says where it stands, and the one that needs an answer comes 
   expect(screen.getByTestId(`visit-request-${byStatus("declined").id}`)).toHaveTextContent("Your reason: I'm away that week.");
 });
 
-test("a guardian's request closed because they can no longer ask says so, and can't be answered", async () => {
-  const closed = { ...spring, id: "pvr_closed", status: "closed" };
-  serve({ "/service-provider/visit-requests": { items: [closed] } });
+test("a request that ended without an answer says it is no longer open, and can't be answered", async () => {
+  const ended = { ...spring, id: "pvr_ended", status: "withdrawn" };
+  serve({ "/service-provider/visit-requests": { items: [ended] } });
   show();
-  const row = await screen.findByTestId("visit-request-pvr_closed");
-  expect(row).toHaveTextContent("Closed: the person who asked can no longer make this request");
-  expect(screen.queryByTestId("visit-request-accept-pvr_closed")).toBeNull();
-  expect(screen.queryByTestId("visit-request-decline-pvr_closed")).toBeNull();
+  const row = await screen.findByTestId("visit-request-pvr_ended");
+  expect(row).toHaveTextContent("No longer open");
+  expect(screen.queryByTestId("visit-request-accept-pvr_ended")).toBeNull();
+  expect(screen.queryByTestId("visit-request-decline-pvr_ended")).toBeNull();
+});
+
+test("a request from someone whose account was deleted reads whole: no name of theirs, no note, nothing blank", async () => {
+  const cleared = { ...spring, id: "pvr_cleared", status: "withdrawn", requested_by_name: "Deleted User", note: null, source: null };
+  serve({ "/service-provider/visit-requests": { items: [cleared] } });
+  show();
+  const row = await screen.findByTestId("visit-request-pvr_cleared");
+  expect(row).toHaveTextContent("From Deleted User");
+  expect(row).toHaveTextContent("No longer open");
+  expect(row).not.toHaveTextContent(/undefined|null/);
+  expect(screen.queryByTestId("visit-request-accept-pvr_cleared")).toBeNull();
 });
 
 test("only an open request can be answered", async () => {
@@ -1039,5 +1052,49 @@ describe("in person or virtual", () => {
     fireEvent.click(screen.getByTestId("plan-visit-save"));
     await waitFor(() => expect(api.post).toHaveBeenCalled());
     expect(api.post.mock.calls[0][1]).not.toHaveProperty("visit_mode");
+  });
+});
+
+// #1618: where the Provider plan is the reason planning is locked, the card links to Membership, where it is chosen.
+// A capability not yet available is opened by no plan, so it gets no link.
+describe("the way to the Provider plan", () => {
+  test("the free plan's locked card links to Membership", async () => {
+    serve({ [CENTER]: freeCenter });
+    show();
+    const card = await screen.findByTestId("provider-visits-locked");
+    expect(await within(card).findByTestId("provider-visits-plan-link")).toHaveAttribute("href", "/billing/subscription");
+    expect(within(card).getByTestId("provider-visits-plan-link").textContent).toBe("Choose the Provider plan on Membership");
+  });
+
+  test("a capability not yet available gets no link", async () => {
+    serve({ [CENTER]: { ...routes.center, entitlements: { capabilities: { client_notes: "disabled_pending_verification" } } } });
+    show();
+    await screen.findByTestId("provider-visits-locked");
+    expect(screen.queryByTestId("provider-visits-plan-link")).toBeNull();
+  });
+
+  test.each([
+    ["for want of the plan", "locked", true],
+    ["for a capability not yet available", "disabled_pending_verification", false],
+  ])("with the center unread, a refusal %s links to Membership only when the plan is the reason", async (_name, state, linked) => {
+    serve({ [CENTER]: refused(500, "boom"), [VISITS]: refused(403, { ...routes.premium_refusal.detail, state }) });
+    show();
+    await screen.findByTestId("provider-visits-locked");
+    if (linked) await screen.findByTestId("provider-visits-plan-link");
+    await settle();
+    expect(Boolean(screen.queryByTestId("provider-visits-plan-link"))).toBe(linked);
+  });
+
+  test.each([
+    ["closed", { checkout_open: false }],
+    ["not said", {}],
+    ["unread", refused(500, "boom")],
+  ])("while the web Checkout would refuse (%s), the free plan's locked card offers no link", async (_name, me) => {
+    serve({ [CENTER]: freeCenter, "/subscriptions/me": me });
+    show();
+    await screen.findByTestId("provider-visits-locked");
+    await waitFor(() => expect(api.get.mock.calls.some(([url]) => url === "/subscriptions/me")).toBe(true));
+    await settle();
+    expect(screen.queryByTestId("provider-visits-plan-link")).toBeNull();
   });
 });

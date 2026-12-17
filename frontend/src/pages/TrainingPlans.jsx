@@ -139,20 +139,20 @@ export default function TrainingPlans() {
       />
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading training plans…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading training plans…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Training plans unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <ClipboardList strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No training plans</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Create a plan and attach it to a horse, trainer, and target date.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Create a plan and attach it to a horse, trainer, and target date.</div>
           {canWriteTrainingPlan && (
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="training-plans-empty-add">
               <Plus className="w-4 h-4" /> Add first plan
@@ -173,18 +173,18 @@ export default function TrainingPlans() {
                   return (
                     <div key={record.id} className={`rounded-xl border border-equine-hairline bg-equine-soft/55 p-4 ${savingId === record.id ? "opacity-60" : ""}`} data-testid={`training-plan-card-${record.id}`}>
                       <div className="font-display text-xl leading-none text-equine-ink">{data.horse_name}</div>
-                      <div className="text-[13px] text-equine-ink mt-2">{data.goal}</div>
-                      <div className="text-[12px] text-equine-inkMuted mt-2">
+                      <div className="text-sm text-equine-ink mt-2">{data.goal}</div>
+                      <div className="text-sm text-equine-inkMuted mt-2">
                         {data.trainer_name || "Trainer TBD"} · Target {fmtDate(data.target_date)}
                       </div>
-                      {data.plan_notes && <div className="text-[12.5px] text-equine-inkMuted mt-2 leading-relaxed">{data.plan_notes}</div>}
+                      {data.plan_notes && <div className="text-sm text-equine-inkMuted mt-2 leading-relaxed">{data.plan_notes}</div>}
                       {data.plan_notes && (
-                        <div className="mt-2 flex items-center gap-2 text-[12px] text-equine-inkMuted" data-testid={`training-plan-notes-visibility-${record.id}`}>
+                        <div className="mt-2 flex items-center gap-2 text-sm text-equine-inkMuted" data-testid={`training-plan-notes-visibility-${record.id}`}>
                           <span>{record.notes_owner_visible === true ? "Notes shared with owners" : "Notes private"}</span>
                           {mayShareNotes(record) && (
                             <button type="button" disabled={savingId === record.id}
                               onClick={() => setNotesShared(record, record.notes_owner_visible !== true)}
-                              className="text-equine-navy hover:text-equine-lilac">
+                              className="text-equine-navy hover:text-equine-deepIce">
                               {record.notes_owner_visible === true ? "Keep private" : "Share with owners"}
                             </button>
                           )}
@@ -193,21 +193,21 @@ export default function TrainingPlans() {
                       {canWriteTrainingPlan && (
                         <div className="hairline mt-3 pt-3 flex flex-wrap items-center gap-2">
                           {status !== "achieved" && (
-                            <button type="button" onClick={() => setStatus(record, "achieved")} className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1">
+                            <button type="button" onClick={() => setStatus(record, "achieved")} className="text-sm text-equine-navy hover:text-equine-deepIce inline-flex items-center gap-1">
                               <CheckCircle2 className="w-3.5 h-3.5" /> Achieved
                             </button>
                           )}
                           {status !== "paused" && (
-                            <button type="button" onClick={() => setStatus(record, "paused")} className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1">
+                            <button type="button" onClick={() => setStatus(record, "paused")} className="text-sm text-equine-navy hover:text-equine-deepIce inline-flex items-center gap-1">
                               <PauseCircle className="w-3.5 h-3.5" /> Pause
                             </button>
                           )}
                           {status !== "active" && (
-                            <button type="button" onClick={() => setStatus(record, "active")} className="text-[12px] text-equine-navy hover:text-equine-lilac">
+                            <button type="button" onClick={() => setStatus(record, "active")} className="text-sm text-equine-navy hover:text-equine-deepIce">
                               Activate
                             </button>
                           )}
-                          <button type="button" onClick={() => archiveRecord(record)} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">
+                          <button type="button" onClick={() => archiveRecord(record)} className="ml-auto text-sm text-equine-clay hover:text-equine-ink">
                             Archive
                           </button>
                         </div>

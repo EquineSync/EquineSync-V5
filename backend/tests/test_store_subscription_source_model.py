@@ -202,6 +202,16 @@ class _Coll:
                 return {k: v for k, v in row.items() if k != "_id"}
         return None
 
+    def find(self, query, projection=None):
+        rows = [{k: v for k, v in row.items() if k != "_id"} for row in self.rows if _matches(row, query)]
+        cursor = type("Cursor", (), {})()
+
+        async def to_list(length=None):
+            return rows
+
+        cursor.to_list = to_list
+        return cursor
+
     async def insert_one(self, doc):
         self.rows.append(dict(doc))
 

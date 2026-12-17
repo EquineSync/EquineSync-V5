@@ -49,7 +49,13 @@ PRICED = ("fixed", "estimate")
 MAX_SERVICES = 100
 MAX_TERMS_VERSIONS = 50
 MAX_OPEN_REQUESTS = 20   # waiting requests one client holds with one provider
-OPEN = "submitted"
+OPEN, WITHDRAWN = "submitted", "withdrawn"
+# A request the server ends itself (FF-46-R002, the next change to this file, stores it). Nothing writes it yet: it is
+# read here first, so the version before that change already serves such a row as it should (the lead, 15 Dec 2026).
+CLOSED = "closed"   # served as WITHDRAWN (_served_status)
+# What a deleted account's requests lose (forget_person). ``on_behalf_of_user_ids`` is that change's too.
+CLEARED = {"requester_name": "Deleted User", "details": None, "custom_title": None, "on_behalf_of_user_ids": None}
+PERSON_FIELDS = ("requester_user_id", "on_behalf_of_user_ids")
 _URL = re.compile(r"^https?://[^\s/$.?#][^\s]*$", re.I)
 _PRINCIPAL = {"_id": 0, "id": 1, "role": 1, "barn_id": 1, "full_name": 1, "account_status": 1, "status": 1,
               "role_status": 1, "disabled": 1}
@@ -250,21 +256,40 @@ def _snapshot(service: Dict[str, Any]) -> Dict[str, Any]:
     return {k: view.get(k) for k in keys}
 
 
-async def request_service(db, user, provider_user_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    uid = user.get("id")
+# Who may request, in two steps that request_service runs in this order with its replay and provider lookup
+# between them, and that request_eligibility runs together for the screen: each check is written once.
+async def _requester_allowed(db, user) -> None:
     if is_provider_user(user):
         raise HTTPException(403, "A provider does not request a provider's services here.")
-    if await resolve_minor_recipients(db, barn_id=user.get("barn_id"), user_ids=[uid]):
+    if await resolve_minor_recipients(db, barn_id=user.get("barn_id"), user_ids=[user.get("id")]):
         raise HTTPException(403, "A minor's request is made by a guardian, which is not built yet.")
+
+
+async def _requester_horse(db, user, horse_id: Any) -> Dict[str, Any]:
+    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+    if not horse or not _owns(user, horse):
+        raise HTTPException(404, "Horse not found")
+    return horse
+
+
+async def request_eligibility(db, user, horse_id: Any) -> Dict[str, Any]:
+    """Whether this person may request a provider's service for this horse: the same checks, statuses and words
+    as request_service. Read-only; a refusal is raised exactly as a request would be refused."""
+    await _requester_allowed(db, user)
+    horse = await _requester_horse(db, user, horse_id)
+    return {"horse_id": horse["id"], "may_request": True}
+
+
+async def request_service(db, user, provider_user_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    uid = user.get("id")
+    await _requester_allowed(db, user)
     operation_id = _text(body.get("operation_id"), 120, "operation_id")
     if operation_id:
         earlier = await db[REQUESTS].find_one({"requester_user_id": uid, "operation_id": operation_id}, {"_id": 0})
         if earlier:
             return _replay(earlier, provider_user_id, body)
     provider = await _current_provider(db, provider_user_id)
-    horse = await db.horses.find_one({"id": body.get("horse_id")}, {"_id": 0})
-    if not horse or not _owns(user, horse):
-        raise HTTPException(404, "Horse not found")
+    horse = await _requester_horse(db, user, body.get("horse_id"))
     details = _text(body.get("details"), 4000, "details")
     service_id = body.get("service_id")
     if service_id:
@@ -317,22 +342,30 @@ def _owns(user, horse: Dict[str, Any]) -> bool:
     return is_owner_of(user, clean)
 
 
+_NEVER_SHOWN = ("_id", "operation_id", "requested_through", "on_behalf_of_user_ids", "closed_reason", "closed_at")
+
+
+def _served_status(row: Dict[str, Any]) -> Any:
+    """Every reader is served one status for a request that ended without an answer. The stored row keeps its own."""
+    return WITHDRAWN if row.get("status") == CLOSED else row.get("status")
+
+
 def provider_view(row: Dict[str, Any]) -> Dict[str, Any]:
     return _request_view(row, for_provider=True)
 
 
 def _request_view(row: Dict[str, Any], *, for_provider: bool = False) -> Dict[str, Any]:
-    hidden = ("_id", "operation_id", "barn_id") if for_provider else ("_id", "operation_id")
-    return {k: v for k, v in row.items() if k not in hidden}
+    hidden = _NEVER_SHOWN + (("barn_id",) if for_provider else ())
+    return {**{k: v for k, v in row.items() if k not in hidden}, "status": _served_status(row)}
 
 
 async def provider_requests(db, user, *, status: Optional[str] = None) -> List[Dict[str, Any]]:
     _require_provider(user)
     query: Dict[str, Any] = {"provider_user_id": user.get("id")}
     if status:
-        query["status"] = status
+        query["status"] = {"$in": [WITHDRAWN, CLOSED]} if status == WITHDRAWN else status
     rows = await db[REQUESTS].find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
-    return [_request_view(r, for_provider=True) for r in rows]
+    return [_request_view(r, for_provider=True) for r in rows if not status or _served_status(r) == status]
 
 
 async def my_requests(db, user) -> List[Dict[str, Any]]:
@@ -365,7 +398,28 @@ async def decide(db, user, request_id: str, *, decision: str, note: Any) -> Dict
 async def withdraw(db, user, request_id: str) -> Dict[str, Any]:
     result = await db[REQUESTS].update_one(
         {"id": request_id, "requester_user_id": user.get("id"), "status": OPEN},
-        {"$set": {"status": "withdrawn", "updated_at": _now()}, "$inc": {"revision": 1}})
+        {"$set": {"status": WITHDRAWN, "updated_at": _now()}, "$inc": {"revision": 1}})
     if result.matched_count != 1:
         raise HTTPException(409, "Only your own waiting request can be withdrawn.")
     return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}))
+
+
+def unforgotten(people: Any) -> Dict[str, Any]:
+    """The requests still to clear for ``people``, a deleted account's id or a filter on one: their own that still hold
+    their words or still wait, and any made for them."""
+    left = [{"status": OPEN}, *({field: {"$ne": value}} for field, value in CLEARED.items())]
+    return {"$or": [{"requester_user_id": people, "$or": left}, {"on_behalf_of_user_ids": people}]}
+
+
+async def forget_person(db, uid: str) -> None:
+    """Clear a person whose account is being deleted, whether or not the feature is on. A waiting request is withdrawn
+    in the same write, on the status a decision also asks for, so a provider answering at that moment either wins or
+    gets the normal refusal. An answered one keeps its answer. The service, the horse and the dates stay with the
+    provider. ``requester_user_id`` stays: the hourly pass and the legal holds find the rows by it."""
+    await db[REQUESTS].update_many(
+        {"requester_user_id": uid, "status": OPEN},
+        {"$set": {**CLEARED, "status": WITHDRAWN, "updated_at": _now()}, "$inc": {"revision": 1}})
+    await db[REQUESTS].update_many(
+        {"requester_user_id": uid, "$or": [{field: {"$ne": value}} for field, value in CLEARED.items()]},
+        {"$set": CLEARED})
+    await db[REQUESTS].update_many({"on_behalf_of_user_ids": uid}, {"$pull": {"on_behalf_of_user_ids": uid}})

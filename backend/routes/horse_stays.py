@@ -5,14 +5,14 @@ Every route except ``capabilities`` answers 404 unless ``HLC_FEATURES`` names
 """
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import audit, hlc_features
 from core import horse_stays as hs
-from core.tenancy import READ_ONLY_DETAIL, read_only_for
+from core.tenancy import read_only_refusal
 
 FEATURE = "arrivals"
 
@@ -29,6 +29,9 @@ class StayCreateIn(BaseModel):
     destination: Optional[str] = Field(default=None, max_length=200)
     notice_reference: Optional[str] = Field(default=None, max_length=300)
     transfer_id: Optional[str] = None
+    # FF-46-R007: the engagement a service ending ends, {kind, id}; checked in core, honoured only with
+    # HLC_FEATURES=service_ending_links.
+    engagement: Optional[Any] = None
 
 
 class PlanIn(BaseModel):
@@ -133,8 +136,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """FF-07-R007: a read-only barn still plans, records and closes a horse physically leaving, and nothing else."""
         leaving = planned if case_or_none is None else (case_or_none.get("kind") == hs.DEPARTURE
                                                         and case_or_none.get("departure_type") == hs.PHYSICAL)
-        if not leaving and await read_only_for(db, user):
-            raise HTTPException(403, READ_ONLY_DETAIL)
+        refusal = None if leaving else await read_only_refusal(db, user)   # dunning's, or a lapsed free period's
+        if refusal is not None:
+            raise refusal
 
     async def _case(user, stay_id: str):
         from core.tenancy import resolve_barn_id
@@ -147,11 +151,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _only_a_horse_leaving(user, None, planned=body.kind == hs.DEPARTURE and body.departure_type == hs.PHYSICAL)
         departure = {"departure_type": body.departure_type, "planned_date": body.planned_date,
                      "destination": body.destination, "notice_reference": body.notice_reference,
-                     "transfer_id": body.transfer_id} if body.kind == hs.DEPARTURE else None
+                     "transfer_id": body.transfer_id, "engagement": body.engagement} if body.kind == hs.DEPARTURE else None
         stay = await hs.create(db, user, horse_id=body.horse_id, kind=body.kind,
                                request_id=hs.request_id_of(body.request_id), expected_date=body.expected_date,
                                planned_departure_date=body.planned_departure_date, departure=departure)
-        await _audit("horse_stay.opened", user, request, stay)
+        # A provider gets back only their own read (FF-46-R007 S3), so the record names the horse from the request.
+        await _audit("horse_stay.opened", user, request, {"horse_id": body.horse_id, "kind": body.kind, **stay})
         return stay
 
     @router.get("/horse-stays/{stay_id}")

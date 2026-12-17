@@ -1,5 +1,11 @@
 import React, { useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
+import { barnTime } from "../../lib/barnTime";
+
+// FF-01-R006 (R006-1c-3), the lead (28 Nov 2026): after an hour the time is told on the barn's clock with the zone named
+// ("Updated 9:05 AM CT"); with no barn zone, on the viewer's clock, and the badge says so ("Updated 9:05 AM, your
+// time"), never a bare HH:MM that could be read as the barn's.
+const TIME = { hour: "numeric", minute: "2-digit" };
 
 /**
  * LastSyncedBadge — quietly dependable, never alarming.
@@ -14,6 +20,7 @@ import { RefreshCw } from "lucide-react";
  *   refreshing Whether a refresh is currently in flight (spins the icon).
  *   verb       "Synced" (default, used on /today) or "Updated" (used on /dashboard).
  *   tone       "primary" (default) or "secondary" (smaller, borderless — for Dashboard).
+ *   timezone   The barn's zone, for a time over an hour old; none means the viewer's own clock, named as such.
  */
 export default function LastSyncedBadge({
   at,
@@ -21,6 +28,7 @@ export default function LastSyncedBadge({
   refreshing = false,
   verb = "Synced",
   tone = "primary",
+  timezone,
 }) {
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -35,17 +43,13 @@ export default function LastSyncedBadge({
   if (diffSec < 45) label = `${verb} just now`;
   else if (diffSec < 90) label = `${verb} 1 min ago`;
   else if (diffSec < 3600) label = `${verb} ${Math.round(diffSec / 60)}m ago`;
-  else {
-    const d = new Date(at);
-    const hh = String(d.getHours()).padStart(2, "0");
-    const mm = String(d.getMinutes()).padStart(2, "0");
-    label = `${verb} ${hh}:${mm}`;
-  }
+  else if (timezone) label = `${verb} ${barnTime(at, timezone, TIME, "")}`;
+  else label = `${verb} ${new Date(at).toLocaleString([], TIME)}, your time`;
 
   const secondary = tone === "secondary";
   const cls = secondary
-    ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted hover:text-equine-ink transition-colors"
-    : "inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-equine-hairline bg-equine-card/60 text-equine-inkMuted text-[11.5px] tracking-wide hover:border-equine-graphite transition-colors tap-44";
+    ? "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-sm uppercase tracking-[0.06em] text-equine-inkMuted hover:text-equine-ink transition-colors"
+    : "inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-equine-hairline bg-equine-card/60 text-equine-inkMuted text-sm tracking-wide hover:border-equine-graphite transition-colors tap-44";
 
   return (
     <button

@@ -138,6 +138,7 @@ class _Collection:
                 return type("UpdateResult", (), {"matched_count": 1})()
         if upsert:
             doc = dict(query or {})
+            doc.update((update or {}).get("$setOnInsert", {}))  # as MongoDB does when the upsert inserts
             doc.update((update or {}).get("$set", {}))
             self.rows.append(doc)
         return type("UpdateResult", (), {"matched_count": 0})()
@@ -186,18 +187,24 @@ class _FakeStripeObj(dict):
 
 
 class _FakeStripeClient:
-    def __init__(self, calls, session_payment_status="paid", intent_status="succeeded"):
+    def __init__(self, calls, session_payment_status="paid", intent_status="succeeded", session_status="complete",
+                 intent_error=None):
         self.calls = calls
+        self.intent_error = intent_error  # the PaymentIntent's own last_payment_error (#1655)
         self.v1 = self
         self.session_payment_status = session_payment_status
         self.intent_status = intent_status
+        # Stripe always reports a Session's own status: "open", "complete" or "expired" (#1655).
+        self.session_status = session_status
         self.accounts = type("Accounts", (), {"create": self._account_create})()
         self.account_links = type("AccountLinks", (), {"create": self._link_create})()
         self.checkout = type("Checkout", (), {"sessions": type("Sessions", (), {"create": self._checkout_create, "retrieve": self._checkout_retrieve})()})()
 
     def _checkout_retrieve(self, session_id, params=None):
         self.calls.append({"kind": "checkout_session_retrieve", "id": session_id})
-        return _FakeStripeObj({"id": session_id, "object": "checkout.session", "payment_status": self.session_payment_status,
+        return _FakeStripeObj({"id": session_id, "object": "checkout.session", "status": self.session_status,
+                               "payment_status": self.session_payment_status,
+                               "amount_total": 40000, "currency": "usd",  # as _bank_purchase stores it
                                "payment_intent": "pi_resync", "metadata": {"trainer_package_purchase_id": "tpp-stuck"}, "livemode": False})
 
     def _account_create(self, params):
@@ -233,7 +240,8 @@ class _FakeStripeClient:
 
     def _intent_retrieve(self, intent_id, params=None):
         self.calls.append({"kind": "payment_intent_retrieve", "id": intent_id, "params": params})
-        return _FakeStripeObj({"id": intent_id, "status": self.intent_status, "latest_charge": {"id": "ch_1", "transfer": "tr_1"}})
+        return _FakeStripeObj({"id": intent_id, "status": self.intent_status, "latest_charge": {"id": "ch_1", "transfer": "tr_1"},
+                               **({"last_payment_error": self.intent_error} if self.intent_error else {})})
 
     def _reversal_create(self, transfer_id, params=None, options=None):
         self.calls.append({"kind": "transfer_reversal", "transfer": transfer_id, "params": params})
@@ -272,6 +280,18 @@ def _package_row(**overrides):
     }
     row.update(overrides)
     return row
+
+
+# FF-33-R005 (#1614): an event changes a purchase only as that purchase's own payment. A hand-made purchase
+# row carries the Session and amount the purchase route stores, and an event what Stripe sends for it.
+_SAVED_SESSION = {"stripe_checkout_session_id": "cs_1", "amount_cents": 50000}
+_PAID_SESSION = {"id": "cs_1", "amount_total": 50000, "currency": "usd", "payment_status": "paid"}
+
+
+def _paid_session_of(purchase: Dict[str, Any]) -> Dict[str, Any]:
+    """The paid Checkout Session Stripe reports for a purchase the purchase route made."""
+    return {"id": purchase["stripe_checkout_session_id"], "amount_total": purchase["amount_cents"],
+            "currency": "usd", "payment_status": "paid"}
 
 
 # ---------------------------------------------------------------------------
@@ -874,13 +894,13 @@ def test_webhook_checkout_completed_activates_purchase(monkeypatch):
     db = _FakeDB()
     db.trainer_package_purchases.rows.append({
         "id": "tpp-1", "status": "pending", "lesson_credits_total": 10, "lesson_credits_remaining": 0,
-        "trainer_user_id": "trainer-1", "rider_id": "rider-1", "package_name": "Ten lessons",
+        "trainer_user_id": "trainer-1", "rider_id": "rider-1", "package_name": "Ten lessons", **_SAVED_SESSION,
     })
     client = _webhook_client(db)
 
     r = client.post("/api/webhook/stripe-trainer-packages", json={
         "id": "evt_1", "type": "checkout.session.completed",
-        "data": {"object": {"metadata": {"trainer_package_purchase_id": "tpp-1"}, "payment_intent": "pi_1"}},
+        "data": {"object": {**_PAID_SESSION, "metadata": {"trainer_package_purchase_id": "tpp-1"}, "payment_intent": "pi_1"}},
     })
     assert r.status_code == 200, r.text
     row = db.trainer_package_purchases.rows[0]
@@ -1026,11 +1046,11 @@ def test_webhook_accepts_connected_account_endpoint_secret(monkeypatch):
 def test_webhook_is_idempotent(monkeypatch):
     monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
     db = _FakeDB()
-    db.trainer_package_purchases.rows.append({"id": "tpp-1", "status": "pending", "lesson_credits_total": 5})
+    db.trainer_package_purchases.rows.append({"id": "tpp-1", "status": "pending", "lesson_credits_total": 5, **_SAVED_SESSION})
     client = _webhook_client(db)
     body = {
         "id": "evt_dup", "type": "checkout.session.completed",
-        "data": {"object": {"metadata": {"trainer_package_purchase_id": "tpp-1"}, "payment_intent": "pi_1"}},
+        "data": {"object": {**_PAID_SESSION, "metadata": {"trainer_package_purchase_id": "tpp-1"}, "payment_intent": "pi_1"}},
     }
     assert client.post("/api/webhook/stripe-trainer-packages", json=body).json() == {"ok": True}
     assert client.post("/api/webhook/stripe-trainer-packages", json=body).json() == {"ok": True, "duplicate": True}
@@ -1041,11 +1061,11 @@ def test_webhook_ledger_row_records_account_object_and_outcome(monkeypatch):
     Stripe object and the outcome, not just id, type and time."""
     monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
     db = _FakeDB()
-    db.trainer_package_purchases.rows.append({"id": "tpp-1", "status": "pending", "lesson_credits_total": 5})
+    db.trainer_package_purchases.rows.append({"id": "tpp-1", "status": "pending", "lesson_credits_total": 5, **_SAVED_SESSION})
     client = _webhook_client(db)
     r = client.post("/api/webhook/stripe-trainer-packages", json={
         "id": "evt_led", "type": "checkout.session.completed", "account": "acct_trainer", "livemode": True,
-        "data": {"object": {"id": "cs_1", "object": "checkout.session",
+        "data": {"object": {**_PAID_SESSION, "object": "checkout.session",
                             "metadata": {"trainer_package_purchase_id": "tpp-1"}, "payment_intent": "pi_1"}},
     })
     assert r.status_code == 200
@@ -1073,6 +1093,7 @@ def test_webhook_failed_delivery_is_recorded_and_replayable(monkeypatch):
         calls["n"] += 1
         if calls["n"] == 1:
             raise RuntimeError("stripe hiccup")
+        return {"status": "eligible"}  # applied to the row that owns the account
 
     monkeypatch.setattr(module.kyc, "apply_account_update", flaky)
     db = _FakeDB()
@@ -1106,12 +1127,12 @@ def test_webhook_checkout_for_unknown_purchase_is_marked_failed(monkeypatch):
     db = _FakeDB()
     client = _webhook_client(db)
     body = {"id": "evt_missing", "type": "checkout.session.completed",
-            "data": {"object": {"metadata": {"trainer_package_purchase_id": "tpp-ghost"}, "payment_intent": "pi_1"}}}
+            "data": {"object": {**_PAID_SESSION, "metadata": {"trainer_package_purchase_id": "tpp-ghost"}, "payment_intent": "pi_1"}}}
     assert client.post("/api/webhook/stripe-trainer-packages", json=body).status_code == 200
     row = db.trainer_package_billing_events.rows[0]
     assert row["processing_status"] == "failed" and row["summary"] == "purchase_missing tpp-ghost"
 
-    db.trainer_package_purchases.rows.append({"id": "tpp-ghost", "status": "pending", "lesson_credits_total": 3})
+    db.trainer_package_purchases.rows.append({"id": "tpp-ghost", "status": "pending", "lesson_credits_total": 3, **_SAVED_SESSION})
     assert client.post("/api/webhook/stripe-trainer-packages", json=body).json() == {"ok": True}
     assert db.trainer_package_purchases.rows[0]["status"] == "active"
     assert db.trainer_package_billing_events.rows[0]["processing_status"] == "ok"
@@ -1120,13 +1141,15 @@ def test_webhook_checkout_for_unknown_purchase_is_marked_failed(monkeypatch):
 def _bank_purchase(**over):
     row = {"id": "tpp-ach", "status": "pending", "lesson_credits_total": 4, "lesson_credits_remaining": 0,
            "payment_rail": "bank_transfer", "settlement_status": "awaiting_authorization",
+           "stripe_checkout_session_id": "cs_ach", "amount_cents": 40000,  # FF-33-R005: what _session_event reports
            "trainer_user_id": "trainer-1", "purchased_by_user_id": "owner-1", "rider_id": "rider-1", "package_name": "Four lessons"}
     row.update(over)
     return row
 
 
 def _session_event(event_id, event_type, purchase_id="tpp-ach", **obj):
-    o = {"id": "cs_ach", "object": "checkout.session", "metadata": {"trainer_package_purchase_id": purchase_id}, "payment_intent": "pi_ach"}
+    o = {"id": "cs_ach", "object": "checkout.session", "metadata": {"trainer_package_purchase_id": purchase_id}, "payment_intent": "pi_ach",
+         "amount_total": 40000, "currency": "usd"}
     o.update(obj)
     return {"id": event_id, "type": event_type, "data": {"object": o}}
 
@@ -1150,7 +1173,8 @@ def test_bank_transfer_completed_event_does_not_issue_credits(monkeypatch):
 def test_card_completed_event_with_paid_status_still_activates(monkeypatch):
     monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
     db = _FakeDB()
-    db.trainer_package_purchases.rows.append({"id": "tpp-card", "status": "pending", "lesson_credits_total": 2, "payment_rail": "card"})
+    db.trainer_package_purchases.rows.append({"id": "tpp-card", "status": "pending", "lesson_credits_total": 2, "payment_rail": "card",
+                                              "stripe_checkout_session_id": "cs_ach", "amount_cents": 40000})
     client = _webhook_client(db)
     client.post("/api/webhook/stripe-trainer-packages", json=_session_event("evt_c1", "checkout.session.completed", purchase_id="tpp-card", payment_status="paid"))
     row = db.trainer_package_purchases.rows[0]
@@ -1178,6 +1202,11 @@ def test_async_payment_failed_cancels_and_records_the_returned_fee(monkeypatch):
     """Terms clauses 3.4 and 3.6: no credits, purchase failed, $25 recorded as
     due, buyer told. The trainer is not notified of a sale that did not happen."""
     monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    # #1775: the webhook reads the PaymentIntent to tell a return from a failed verification; a return's intent.
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
+    calls: List[Dict[str, Any]] = []
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(
+        calls, "unpaid", "requires_payment_method", intent_error={"code": "insufficient_funds"}))
     db = _FakeDB()
     db.trainer_package_purchases.rows.append(_bank_purchase(settlement_status="processing"))
     client = _webhook_client(db)
@@ -1346,6 +1375,12 @@ def test_reopen_restores_the_credit_the_completion_spent(ctx):
     assert db.trainer_package_purchases.find_one({'id':ctx['purchase']})['lesson_credits_remaining']==1
 
 
+@pytest.fixture
+def expiry_on(monkeypatch):
+    """Credit expiry acts only while TRAINING_FEATURES names packages and credit_expiry (16 Nov 2026)."""
+    monkeypatch.setenv("TRAINING_FEATURES", "packages,credit_expiry")
+
+
 def test_reopen_without_a_spent_credit_only_reopens(ctx):
     db=ctx['db'];db.trainer_package_purchases.delete_one({'id':ctx['purchase']})
     lesson=ctx['lesson']();path=f"/lessons/{lesson['id']}"
@@ -1354,7 +1389,7 @@ def test_reopen_without_a_spent_credit_only_reopens(ctx):
     assert db.lessons.find_one({'id':lesson['id']})['completed'] is False and db.trainer_package_purchases.count_documents({})==0
 
 
-def test_reopen_after_expiry_returns_the_credit_to_the_forfeit_not_the_balance(ctx):
+def test_reopen_after_expiry_returns_the_credit_to_the_forfeit_not_the_balance(ctx, expiry_on):
     """FF-14-R006: a lesson undone after its package's credits expired gives back an
     expired credit, which follows the at-expiry terms instead of rejoining the balance."""
     import asyncio, motor.motor_asyncio
@@ -1419,7 +1454,7 @@ def _reopened_due(ctx):
     return purchase, due
 
 
-def test_a_lesson_undone_after_a_cash_settlement_reopens_the_purchase_for_confirmation(ctx):
+def test_a_lesson_undone_after_a_cash_settlement_reopens_the_purchase_for_confirmation(ctx, expiry_on):
     """FU-FIN-02 (Training, 1 Nov): the obligation is the open due entry, not the status. The
     settled purchase goes back to the held refund-due state, never active, and the trainer is
     told again, keyed on the new entry, until the notice is written."""
@@ -1443,7 +1478,7 @@ def test_a_lesson_undone_after_a_cash_settlement_reopens_the_purchase_for_confir
     assert (preview.json()['refund_cents'],preview.json()['fee_refunded_cents'])==(1000,0)
 
 
-def test_a_lesson_undo_refuses_expiry_operators_that_would_override_its_own(ctx, monkeypatch):
+def test_a_lesson_undo_refuses_expiry_operators_that_would_override_its_own(ctx, monkeypatch, expiry_on):
     """Training, 1 Nov: Finance's $set keys and the undo's own may never overlap; an overlap fails
     loudly (nothing is written) instead of one side silently overriding the other."""
     import pytest
@@ -1459,7 +1494,7 @@ def test_a_lesson_undo_refuses_expiry_operators_that_would_override_its_own(ctx,
     assert db.lessons.find_one({'id':lesson['id']})['completed'] is True
 
 
-def test_a_lesson_undone_after_an_account_credit_settlement_is_confirmable_as_credit(ctx, monkeypatch):
+def test_a_lesson_undone_after_an_account_credit_settlement_is_confirmable_as_credit(ctx, monkeypatch, expiry_on):
     from core import trainer_credit_ledger as L
     monkeypatch.setenv('FINANCE_FEATURES','account_credit');monkeypatch.setattr(L,'CREDIT_VALUE_RULE','proceeds')
     db0=ctx['db']
@@ -1478,7 +1513,7 @@ def test_a_lesson_undone_after_an_account_credit_settlement_is_confirmable_as_cr
     assert db0[L.WALLETS].find_one({'trainer_user_id':ctx['trainer']})['balance_cents']==2000
 
 
-def test_reopen_before_expiry_returns_the_credit_and_the_later_expiry_takes_it(ctx):
+def test_reopen_before_expiry_returns_the_credit_and_the_later_expiry_takes_it(ctx, expiry_on):
     """Training's case: undo while the credit is still unexpired behaves exactly as
     today; when the purchase later expires, that credit goes with the rest."""
     import asyncio, motor.motor_asyncio
@@ -1708,7 +1743,9 @@ def test_resync_activates_a_purchase_whose_settlement_event_was_never_delivered(
 def test_resync_fails_a_purchase_whose_transfer_was_returned(monkeypatch):
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
     calls: List[Dict[str, Any]] = []
-    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(calls, "unpaid", "canceled"))
+    # #1655: a returned transfer is the PaymentIntent's own failure: requires_payment_method with a last_payment_error.
+    monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: _FakeStripeClient(
+        calls, "unpaid", "requires_payment_method", intent_error={"code": "insufficient_funds"}))
     db = _FakeDB()
     db.trainer_package_purchases.rows.append(_stuck_bank_purchase())
     client, _ = _client(_admin(), db)

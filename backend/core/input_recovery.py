@@ -49,6 +49,8 @@ FIELDS = {
     "quick_add_horse": {"form"}, "quick_add_incident": {"form"},
     "care_daily_check": {"check_type", "status", "notes", "payload", "submission_id", "submission"},
     "owner_request": {"request_type", "preferred_contact", "message", "submission"},
+    # FF-10-R010: the horse profile's medication order form (C54), and the save it sent whose outcome isn't known yet.
+    "medication_order": {"form", "submission"},
 }
 FORM_FIELDS = {
     "billing_age_confirmation": {"birthdate", "confirm_accuracy", "policy_id"},
@@ -60,6 +62,7 @@ FORM_FIELDS = {
     "quick_add_rider": {"full_name", "age", "skill_level", "goals", "emergency_contact"},
     "quick_add_horse": {"name", "barn_name", "owner_id", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "status", "feed_plan", "turnout_schedule"},
     "quick_add_incident": {"type", "severity", "horse_id", "medication_name", "dose_given", "dose_expected", "route", "last_seen_location", "containment", "title", "occurred_at", "description", "follow_up"},
+    "medication_order": {"name", "dosage", "frequency", "route", "times"},   # the horse is the draft's subject
 }
 # Per-feature allowlists and current-authority checks remain with their owners.
 from core import recovery_profiles, recovery_communications, recovery_onboarding
@@ -78,7 +81,7 @@ FORM_FIELDS.update(recovery_onboarding.FORM_FIELDS)
 FORM_FIELDS.update(recovery_profiles.FORM_FIELDS)
 FORM_FIELDS.update(recovery_communications.FORM_FIELDS)
 FIELDS["trainer_billing_binding"] = {"form", "pendingCreate"}
-FORM_FIELDS["trainer_billing_binding"] = {"request_id", "program_id", "program_name", "agreement_id", "payer_user_id", "subject", "source_reference", "source_version", "reviewed_terms", "price_cents", "currency", "cadence", "allowance_count", "allowance_unit", "allowance_period", "effective_from", "effective_through", "price_amount", "price_input_version"}
+FORM_FIELDS["trainer_billing_binding"] = {"request_id", "program_id", "program_name", "agreement_id", "payer_user_id", "subject", "source_reference", "source_version", "reviewed_terms", "price_cents", "currency", "cadence", "allowance_count", "allowance_unit", "allowance_period", "effective_from", "effective_through", "price_amount", "price_input_version", "proration_method", "custom_count"}
 
 # Explicit mounted QuickAdd schemas; generic/unmounted workspaces are not
 # registered. Permissions remain those of each existing command endpoint.
@@ -206,7 +209,9 @@ FORM_FIELDS.update({
     "quick_add_lesson": {"rider_id", "horse_id", "start_time", "duration_min", "focus"},
     "quick_add_training": {"horse_id", "date", "discipline", "exercises", "notes", "rating", "homework"},
     "quick_add_document_template": {"document_type", "provider_template_id", "version", "status"},
-    "quick_add_document_request": {"template_id", "subject_user_id", "subject_student_profile_id", "minor_status", "guardian_user_ids", "facility_countersigner_user_id", "expires_at", "note"},
+    "quick_add_document_request": {"template_id", "subject_user_id", "subject_student_profile_id", "minor_status",
+                                   "guardian_user_ids", "facility_countersigner_user_id", "expires_at", "note",
+                                   "boarding_effective_from", "boarding_effective_through", "purpose", "due_at"},
 })
 for _adapter in FORM_FIELDS:
     if _adapter.startswith("quick_add_"):
@@ -256,6 +261,15 @@ def configuration():
         return active, keys, policy
     except (ValueError, TypeError, AttributeError):
         fail(503, "recovery_unavailable", "Protected recovery is not configured. Keep this screen open to retain unsaved input.")
+
+
+def configured():
+    """Whether configuration() succeeds, as one boolean for GET /api/health/ready: no key ID, policy ID or value."""
+    try:
+        configuration()
+    except HTTPException:
+        return False
+    return True
 
 
 def binding_for(row):
@@ -336,8 +350,10 @@ def validate_payload(adapter, payload, context=None):
                 # Feature-owned opt-in only. A retained original selector is
                 # transport data, never current action/read authority.
                 retained_scope = adapter in getattr(module, "ORIGINAL_SCOPE_ADAPTERS", ())
+                # The same for a held command's exact input (core/recovery_care_editors.EXACT_INPUT_ADAPTERS).
+                exact_input = adapter in getattr(module, "EXACT_INPUT_ADAPTERS", ())
                 _object(pending, {"request_id", "action", "state"}
-                        | ({"original_scope"} if retained_scope else set()))
+                        | ({"original_scope"} if retained_scope else set()) | ({"data"} if exact_input else set()))
                 if retained_scope:
                     original = pending.get("original_scope")
                     _object(original, {"actor_id", "barn_id"})
@@ -366,17 +382,34 @@ def validate_payload(adapter, payload, context=None):
             _object(payload["submission"], {"state", "request_id", "body"})
             if "body" in payload["submission"]:
                 _object(payload["submission"]["body"], {"request_type", "message", "preferred_contact", "service_type"})
+        elif adapter == "medication_order":
+            # The exact order a recovery sends again (FF-10-R010): its request id and the form's own fields, never a
+            # horse, which is the draft's subject. The server's replay rechecks authority before it returns anything.
+            submission = payload["submission"]
+            _object(submission, {"state", "request_id", "body"})
+            _object(submission.get("body"), FORM_FIELDS["medication_order"])
+            from core.medication_orders import valid_request_id
+            if submission.get("state") != "unknown" or not valid_request_id(submission.get("request_id")):
+                fail(422, "recovery_schema_invalid", "Invalid pending order reference.")
         elif adapter == "engine_turnout":
             # Exact complete/skip bodies and source binding are checked by
             # the owning registered module above; this is not a generic send.
             pass
         else:
             _object(payload["submission"], {"state", "request_id", "started_at"})
+    if adapter == "medication_order":   # each value's type and length (CodeRabbit on #2056): core/medication_orders
+        from core.medication_orders import draft_problem
+        problem = draft_problem(payload)
+        if problem:
+            fail(422, "recovery_schema_invalid", problem)
     if adapter == "invoice_send_attempts" and "attempts" in payload:
         if not isinstance(payload["attempts"], dict):
             fail(422, "recovery_schema_invalid", "Invoice send attempts must be an object.")
         for attempt in payload["attempts"].values():
-            _object(attempt, {"request_id", "issue_date", "due_date", "attachment_review_hash", "aging_basis_version"})
+            _object(attempt, {"request_id", "issue_date", "due_date", "attachment_review_hash", "aging_basis_version", "tax_review_version"})
+            if "tax_review_version" in attempt and (not isinstance(attempt["tax_review_version"], str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", attempt["tax_review_version"])):
+                fail(422, "recovery_schema_invalid", "Invalid invoice tax review reference.")
             if "aging_basis_version" in attempt and (not isinstance(attempt["aging_basis_version"], str) or not re.fullmatch(r"[0-9a-f]{64}", attempt["aging_basis_version"])):
                 fail(422, "recovery_schema_invalid", "Invalid invoice timezone review reference.")
     if adapter == "invoice_composer":
@@ -385,6 +418,12 @@ def validate_payload(adapter, payload, context=None):
             fail(422, "recovery_schema_invalid", "Choose at most 20 invoice attachments.")
         for ref in refs:
             _object(ref, {"private_draft_id", "private_attachment_id"})
+    if adapter == "message_composer":
+        # FF-28-R010 PR 1: as a participant reply's attachment_ids, at most 20 distinct ids of 1-256 characters.
+        ids = (payload.get("form") or {}).get("draft_attachment_ids", [])
+        if (not isinstance(ids, list) or len(ids) > 20 or any(not isinstance(x, str) or not x or len(x) > 256 for x in ids)
+                or len(set(ids)) != len(ids)):
+            fail(422, "recovery_schema_invalid", "A message draft keeps at most 20 different files.")
     if adapter == "invoice_composer" and "lines" in payload:
         if not isinstance(payload["lines"], list):
             fail(422, "recovery_schema_invalid", "Invoice recovery lines must be a list.")
@@ -542,6 +581,16 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
         # Bound to the current web careWorkflow route, not a new grant.
         if role not in {"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"}:
             fail(403, "recovery_denied", "This recovery context is unavailable.")
+    elif adapter == "medication_order":
+        # FF-10-R010: the order form's draft is kept exactly where the form is offered, decided as the write decides it
+        # (core/medication_orders.quick_entry), and only while both the form and its request ids are switched on.
+        from core import medication_orders
+        if not (medication_orders.operations_enabled() and medication_orders.quick_entry_enabled()):
+            fail(422, "recovery_adapter_unknown", "This form does not support protected recovery yet.")   # as before
+        if record is not None or context.get("source_version") is not None:
+            fail(422, "recovery_context_invalid", "A medication order draft belongs to its horse alone.")
+        if not (await medication_orders.quick_entry(db, user, subject)).get("can_order"):
+            fail(404, "recovery_denied", "This recovery context is unavailable.")
     elif adapter in {"care_daily_check", "owner_request"}:
         horse = await db.horses.find_one({"id": subject, "barn_id": barn})
         from core.horse_ledger_grants import is_removed_custodian
@@ -576,7 +625,26 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             await _check_experience(db, user, subject, kind)
 
 
-async def validate_subject_fields(db, user, row, payload):
+CARE_PLAN_CHANGE = "care_editor_plan_change"
+# The held-save exit's answers (the lead's ruling on 6c169ce1, #1888, comment 7635444671; RecoveryStore._held_change).
+HELD_CHANGES = ("saved", "not_saved", "not_confirmed")
+
+
+def _held_change_recorded(cleared):
+    """A cleared held save's answer as its tombstone recorded it; anything else recorded there confirms nothing."""
+    change = cleared.get("change")
+    return change if change in HELD_CHANGES else "not_confirmed"
+
+
+def held_tell(payload):
+    """The care-plan save held in a protected draft's snapshot when it tells the owner (its exact input carries
+    ``notify_owner`` or an ``owner_*`` field: the owner's copy, the version it was reviewed at, its readers), or None."""
+    held = payload.get("pendingCreate") if isinstance(payload.get("pendingCreate"), dict) else {}
+    data = held.get("data") if isinstance(held.get("data"), dict) else {}
+    return held if data.get("notify_owner") or any(str(key).startswith("owner_") for key in data) else None
+
+
+async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False):
     """Editable references cannot become a shortcut around subject access."""
     barn = row["barn_id"]
     form = payload.get("form") or {}
@@ -590,6 +658,15 @@ async def validate_subject_fields(db, user, row, payload):
         if not horse or is_removed_custodian(user, horse):
             fail(404, "recovery_denied", "This recovery context is unavailable.")
     adapter = row["adapter"]
+    if adapter == CARE_PLAN_CHANGE:
+        # The B12 recheck of 93696836, correction 2: a held care-plan save that tells the owner keeps the owner's copy,
+        # its reviewed version and its readers in its exact input. Its snapshot, its key and its export are released
+        # only to someone who may tell the owner now, read as the save and its recovery read them (a manager demoted
+        # to plan-only authority on the same account is refused, plan_fields_only); a plain draft, as before.
+        if held_tell(payload) is not None:
+            from core import owner_update_publication as publication
+            await publication.confirm_publisher(db, user, row.get("subject_id"), may=publication.may_tell_the_owner,
+                                                hold=False)
     if adapter == "participant_reply":
         from core.participant_replies import validate_recovery_fields
         await validate_recovery_fields(db, user, row, payload)
@@ -641,10 +718,22 @@ async def validate_subject_fields(db, user, row, payload):
         if not await db.riders.find_one({"id": form["rider_id"], "barn_id": barn}):
             fail(404, "recovery_denied", "This recovery context is unavailable.")
     if adapter == "quick_add_document_request":
+        from core import boarding_agreement_terms
         from core.document_workflows import DOCUMENT_TEMPLATES_COLLECTION
-        for key, collection in (("template_id", DOCUMENT_TEMPLATES_COLLECTION), ("subject_student_profile_id", "student_profiles"),
-                                ("subject_user_id", "users"), ("facility_countersigner_user_id", "users")):
+        template = None
+        if form.get("template_id"):
+            template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one({"id": form["template_id"], "barn_id": barn})
+            if not template:
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
+        boarding = (template or {}).get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
+        for key, collection in (("subject_student_profile_id", "student_profiles"), ("subject_user_id", "users"),
+                                ("facility_countersigner_user_id", "users")):
             if form.get(key) and not await db[collection].find_one({"id": form[key], "barn_id": barn}):
+                if boarding and key == "subject_user_id" and await boarding_agreement_terms.eligible_guest_draft_owner(
+                        db, barn, form, template):
+                    continue
+                if proposed_edit and (boarding or template is None):
+                    fail(422, "boarding_draft_input_invalid", "Check the boarding request input and try again.")
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
         guardians = form.get("guardian_user_ids") or []
         if isinstance(guardians, str):
@@ -719,6 +808,13 @@ class RecoveryStore:
                 "snapshot_write_id": snapshot_write_id,
                 "binding": binding_for(row), "key_b64": b64(key), "retention_policy_id": row["retention_policy_id"]}
 
+    @staticmethod
+    def _scope(user, context):
+        """The exact protected context a form opens its default draft in, and its key."""
+        scope = {k: context.get(k) for k in ("adapter", "subject_id", "record_id", "source_version")}
+        scope.update(user_id=user["id"], barn_id=resolve_barn_id(user))
+        return scope, hashlib.sha256(canonical(scope)).hexdigest()
+
     async def open(self, user, context):
         active, keys, policy = configuration()
         await authorize(self.db, user, context)
@@ -727,9 +823,9 @@ class RecoveryStore:
             if any(row.get(k) != context.get(k) for k in ("adapter", "subject_id", "record_id", "source_version")):
                 fail(409, "recovery_context_changed", "This private draft belongs to another context.")
             return await self._response(row, user, keys)
-        scope = {k: context.get(k) for k in ("adapter", "subject_id", "record_id", "source_version")}
-        scope.update(user_id=user["id"], barn_id=resolve_barn_id(user))
-        scope_key = hashlib.sha256(canonical(scope)).hexdigest()
+        if context["adapter"] == comms_features.PAPERWORK_RENEWAL and not comms_features.enabled(comms_features.PAPERWORK_RENEWAL):
+            fail(404, "recovery_not_offered", "Paperwork renewal changes are unavailable.")
+        scope, scope_key = self._scope(user, context)
         # One active default draft per exact protected context. Concurrent
         # tab updates are revision fenced; a discarded row remains separate.
         await self.rows.create_index([("scope_key", 1)], unique=True, partialFilterExpression={"state": "active"}, name="active_recovery_scope")
@@ -751,6 +847,98 @@ class RecoveryStore:
                     fail(409, "recovery_conflict", "The recovery context changed. Reopen this form.")
         return await self._response(row, user, keys)
 
+    async def held_save(self, user, context, *, clear=False):
+        """#1888, the lead's ruling on 4015cd75 (item 2): the way out for someone whose care-plan form holds a save that
+        tells the owner once they may no longer tell the owner. The form does not open for them (its snapshot and key
+        are the owner's copy, ``validate_subject_fields``), Check saved action is refused and discarding waits on the
+        save. Asked by the form's own context, this says only what is known of their change (``_held_change``: saved,
+        not saved, or not confirmed); with ``clear`` it also tombstones the held draft, as a discard does, so that the
+        form opens empty for a plain change. It releases nothing of the owner's copy, the version it was reviewed at,
+        its readers or the held input, and it neither completes, repeats nor publishes anything: an owner update
+        already published stays published and readable in the app, and its email, if it was not queued, is not queued
+        by this. The clear reconciles the held command: the tombstone is an ordinary discard to disposition (its 30-day
+        window), and restoring it makes it the held save again (core/recovery_custody.restore_draft). A clear is
+        answered again, as it was, while it is the newest discard of the form's context (its answer may be lost).
+        Refused (409) to someone who may still tell the owner (their way is Check saved action) and for a held save
+        that tells no owner (the form opens)."""
+        _, keys, _ = configuration()
+        if context.get("adapter") != CARE_PLAN_CHANGE:
+            fail(404, "recovery_not_found", "This private recovery draft is unavailable.")
+        await authorize(self.db, user, context)
+        _, scope_key = self._scope(user, context)
+        row = await self.rows.find_one({"scope_key": scope_key, "state": "active"})
+        if row is None:
+            # The fresh review of ed8b7a82 (finding 1): a clear whose answer was lost is answered again, as it was. Only
+            # while it is this context's newest discard (the fresh review of 1b928830, finding 2): once the form has
+            # opened a new draft and that draft is discarded too, or the cleared draft is restored, it is not.
+            # Every plan-only Care Ledger asks this, so it reads an index (the fresh review of 4cb684ee, finding 6).
+            await self.rows.create_index([("scope_key", 1), ("state", 1), ("discarded_at", -1)], name="recovery_scope_discards")
+            done = await self.rows.find_one({"scope_key": scope_key, "user_id": user["id"], "barn_id": resolve_barn_id(user),
+                                             "state": "discarded"},
+                                            {"_id": 0, "held_save_cleared": 1}, sort=[("discarded_at", -1)])
+            if done is None or not isinstance(done.get("held_save_cleared"), dict):
+                fail(404, "recovery_not_found", "This private recovery draft is unavailable.")
+            return {"change": _held_change_recorded(done["held_save_cleared"]), "cleared": True}
+        from core.recovery_disposition import require_current_policy
+        require_current_policy(row)
+        held = held_tell(self._decrypt_snapshot(row, _unwrap(row, keys)))
+        # A held save always carries its request id: the draft refuses one without (recovery_care_editors.validate_payload,
+        # 422 "Invalid command identity"), so the form's open and this exit judge the same saves.
+        if held is None or not isinstance(held.get("request_id"), str) or not held["request_id"]:
+            fail(409, "held_save_not_told", "This form holds no save that tells the owner. Open the form to continue.")
+        from core import owner_update_publication as publication
+        try:
+            await publication.confirm_publisher(self.db, user, row.get("subject_id"), may=publication.may_tell_the_owner,
+                                                hold=False)
+        except HTTPException as refused:
+            if refused.status_code != 403:
+                raise
+        else:
+            fail(409, "held_save_still_yours", "You may still tell the owner. Open the form and use Check saved action.")
+        change = await self._held_change(user, row, held)
+        if clear:
+            updated = await self.rows.find_one_and_update(
+                {"_id": row["_id"], "state": "active", "revision": row["revision"]},
+                # The fresh review of 1b928830 (finding 1): the clear reconciles the held command, so disposition treats
+                # the tombstone as an ordinary discard, not a command still waiting on its outcome.
+                {"$set": {"state": "discarded", "discarded_at": now(), "discarded_revision": row["revision"],
+                          "held_save_cleared": {"change": change},
+                          "lifecycle.unresolved_command": False, "lifecycle.outcome": "held_save_cleared"},
+                 "$inc": {"revision": 1}},
+                return_document=ReturnDocument.AFTER)
+            if updated is None:
+                # The fresh review of 21ec116f (finding 4): a clear sent at the same time (another tab, or a retry while
+                # the first still ran) cleared it first; this one is answered as that clear was.
+                now_row = await self.rows.find_one({"_id": row["_id"]}, {"_id": 0, "state": 1, "held_save_cleared": 1})
+                done = (now_row or {}).get("held_save_cleared")
+                if (now_row or {}).get("state") == "discarded" and isinstance(done, dict):
+                    return {"change": _held_change_recorded(done), "cleared": True}
+                fail(409, "recovery_conflict", "This draft changed before it could be cleared.")
+        return {"change": change, "cleared": bool(clear)}
+
+    async def _held_change(self, user, row, held):
+        """What is known of the held save's change (the lead's ruling on 6c169ce1, #1888, comment 7635444671).
+        ``saved`` where it is proven: a care-plan change of this horse and barn made by its command (as the receipt read
+        finds it, routes/horse_ledger._claimed_change), or named by its completed result. ``not_saved`` only where no
+        claim of the held request exists: the save was never received. Otherwise ``not_confirmed``: claimed, with no
+        history row and no completed result, the save may still be running, or may have stopped after its care-profile
+        write and before its history row (routes/horse_ledger.py), so the change may be partly recorded (as the direct
+        route's ``care_plan_change_unfinished`` says)."""
+        from core import editor_commands
+        claim = await self.db[editor_commands.COLLECTION].find_one(
+            editor_commands.identity(user, CARE_PLAN_CHANGE, held.get("action") or "save", held["request_id"]),
+            {"_id": 1, "state": 1, "result": 1})
+        if claim is None:
+            return "not_saved"
+        scope = {"horse_id": row.get("subject_id"), "barn_id": resolve_barn_id(user)}
+        if await self.db.care_plan_changes.find_one({**scope, "editor_command_id": claim["_id"]}, {"_id": 1}):
+            return "saved"
+        named = (claim.get("result") or {}).get("id") if isinstance(claim.get("result"), dict) else None
+        if (claim.get("state") == "completed" and isinstance(named, str) and named
+                and await self.db.care_plan_changes.find_one({**scope, "id": named}, {"_id": 1})):
+            return "saved"
+        return "not_confirmed"
+
     async def _holds_input(self, row):
         """Whether the server itself knows of input on this row: text, a completion marker, a preserved file, or a device
         that reported unsaved words. False doesn't make it empty. Opening a conversation makes a row before a word is typed,
@@ -766,8 +954,15 @@ class RecoveryStore:
         # Metadata only. Every candidate receives current authorization;
         # plaintext input, wrapped keys and key material are never listed.
         configuration()
-        if adapter not in {"ai_review", "ai_care_handoff", "owner_update_edit", "owner_update_review", "participant_reply"}:
+        paperwork = adapter == comms_features.PAPERWORK_RENEWAL
+        if not paperwork and adapter not in {"ai_review", "ai_care_handoff", "owner_update_edit", "owner_update_review", "participant_reply"}:
             fail(422, "recovery_adapter_unknown", "Discovery is not registered for this form.")
+        if paperwork:
+            if subject_id != resolve_barn_id(user):
+                fail(403, "recovery_context_invalid", "Choose the current barn to review paperwork drafts.")
+            await authorize(self.db, user, {
+                "adapter": adapter, "subject_id": subject_id, "record_id": None, "source_version": "everyday-editor:v1",
+            })
         if adapter == "participant_reply" and subject_id is None:
             fail(422, "recovery_context_required", "Choose a current conversation before reviewing its saved replies.")
         # Participant recovery is contextual metadata only. A prior completed
@@ -784,7 +979,7 @@ class RecoveryStore:
                 from core import participant_replies
                 _, _, current_root = await participant_replies.state(self.db, user, subject_id)
                 participant_root_version = current_root["context_version"]
-        if subject_id is not None and adapter != "participant_reply":
+        if subject_id is not None and adapter != "participant_reply" and not paperwork:
             fail(422, "recovery_context_invalid", "Context filtering is not registered for this form.")
         query = {"user_id": user["id"], "barn_id": resolve_barn_id(user), "adapter": adapter, "state": "active"}
         if subject_id is not None:
@@ -800,6 +995,10 @@ class RecoveryStore:
         for row in rows:
             try:
                 access = await authorize(self.db, user, row, allow_historical_ai=True)
+                if paperwork:
+                    from core.recovery_disposition import require_current_policy
+
+                    require_current_policy(row)
             except HTTPException as exc:
                 if exc.status_code in {403, 404, 409}:
                     # A stale binding may hold another reply only after the
@@ -872,7 +1071,8 @@ class RecoveryStore:
         require_current_policy(row)
         # Exact retries remain scoped even when a referenced record's access
         # changed after the prior acknowledgement was lost.
-        await validate_subject_fields(self.db, user, row, self._decrypt_snapshot(row, _unwrap(row, keys)))
+        previous = self._decrypt_snapshot(row, _unwrap(row, keys))
+        await validate_subject_fields(self.db, user, row, previous)
         request_hash = hashlib.sha256(canonical(body)).hexdigest()
         if (row.get("last_write") or {}).get("write_id") == body["write_id"]:
             if row["last_write"]["hash"] != request_hash:
@@ -889,7 +1089,7 @@ class RecoveryStore:
         # domain endpoint. Incomplete values are deliberately permitted.
         payload = self._decrypt_snapshot({**row, "snapshot": snapshot}, _unwrap(row, keys))
         validate_payload(row["adapter"], payload, context=row)
-        await validate_subject_fields(self.db, user, row, payload)
+        await validate_subject_fields(self.db, user, row, payload, proposed_edit=payload.get("submission") is None)
         # Barn walk notes and voice transcripts: young riders' names are withheld from the stored copy too
         # (core/recovery_intake_redaction). Re-encrypted under the same per-draft key with a fresh random nonce,
         # never the client's; a refusal stores nothing.

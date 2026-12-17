@@ -74,7 +74,7 @@ export default function DayPlanCard() {
   return (
     <Card hover={false} className="mb-6" data-testid="day-plan">
       <div className="label-eyebrow-muted mb-1">AI day plan (optional)</div>
-      <div className="text-[12.5px] text-equine-inkMuted mb-3">
+      <div className="text-sm text-equine-inkMuted mb-3">
         A private summary of {own ? "the tasks assigned to you" : "today's open tasks, missed care, stall rest and handoffs"}.
         Each point names its records. It changes nothing and sends nothing; the list below stays the record.
       </div>
@@ -85,24 +85,24 @@ export default function DayPlanCard() {
           <button type="button" className="btn-secondary" disabled={busy}
             onClick={() => readReceipt(attempt.current.id).catch((err) => setMessage(refusalText(err, "Not ready yet.")))}>Check again</button>
         )}
-        <span className="text-[12px] text-equine-inkMuted">{count ? `${count} record${count === 1 ? "" : "s"}` : "Nothing recorded for today."}
+        <span className="text-sm text-equine-inkMuted">{count ? `${count} record${count === 1 ? "" : "s"}` : "Nothing recorded for today."}
           {context.omitted > 0 && ` (${context.omitted} more not included; see the list below)`}</span>
       </div>
-      {context.configured === false && <div className="text-[13px] text-equine-inkMuted mt-2">AI drafting is not configured here.</div>}
-      {message && <div className="text-[13px] text-equine-clay mt-2" role="status">{message}</div>}
+      {context.configured === false && <div className="text-sm text-equine-inkMuted mt-2">AI drafting is not configured here.</div>}
+      {message && <div className="text-sm text-equine-clay mt-2" role="status">{message}</div>}
       {view && (
         <div className="mt-4 space-y-2" data-testid="day-plan-points">
-          {!view.source_current && <div className="text-[13px] text-equine-clay">The records changed after this day plan was prepared.</div>}
-          {view.omitted > 0 && <div className="text-[12px] text-equine-inkMuted">{view.omitted} more record(s) were not summarised. The list below has them all.</div>}
+          {!view.source_current && <div className="text-sm text-equine-clay">The records changed after this day plan was prepared.</div>}
+          {view.omitted > 0 && <div className="text-sm text-equine-inkMuted">{view.omitted} more record(s) were not summarised. The list below has them all.</div>}
           {view.summary.points.map((p, i) => (
-            <div key={i} className="text-[13px]">
+            <div key={i} className="text-sm">
               <div className="text-equine-ink">{p.text}</div>
-              <div className="text-[12px] text-equine-inkMuted">From: {p.sources.map((s) => s.label).join("; ")}</div>
+              <div className="text-sm text-equine-inkMuted">From: {p.sources.map((s) => s.label).join("; ")}</div>
             </div>
           ))}
-          {view.summary.points.length === 0 && <div className="text-[13px] text-equine-inkMuted">No point could be tied to a record.</div>}
+          {view.summary.points.length === 0 && <div className="text-sm text-equine-inkMuted">No point could be tied to a record.</div>}
           {view.summary.dropped_uncited_points > 0 && (
-            <div className="text-[12px] text-equine-inkMuted">{view.summary.dropped_uncited_points} point(s) left out because they named no record.</div>
+            <div className="text-sm text-equine-inkMuted">{view.summary.dropped_uncited_points} point(s) left out because they named no record.</div>
           )}
         </div>
       )}

@@ -26,6 +26,20 @@ const ADD_FIELDS = [
 
 const timeValue = (s) => String(s || "99:99");
 
+function RecordedMoves({ history }) {
+  const moves = (Array.isArray(history) ? history : []).filter(move =>
+    ["active", "complete"].includes(move?.to) && typeof move.at === "string" &&
+    /(?:Z|[+-]\d{2}:\d{2})$/i.test(move.at) && Number.isFinite(Date.parse(move.at)));
+  return <div className="mt-2 text-sm text-equine-inkMuted">
+    {moves.length === 0 ? <p>No dated turnout start or finish recorded.</p> :
+      <details><summary>Recorded turnout moves ({moves.length})</summary>
+        <ul>{moves.map((move, i) => <li key={i}>
+          {move.to === "active" ? "Turnout started" : "Turnout finished"} · {typeof move.pasture === "string" && move.pasture.trim() ? move.pasture : "Pasture unrecorded"} · {typeof move.by_name === "string" && move.by_name.trim() ? move.by_name : "Recorder unrecorded"} · <time dateTime={move.at}>{new Date(move.at).toLocaleString()}</time>
+        </li>)}</ul>
+      </details>}
+  </div>;
+}
+
 export default function PastureSchedule() {
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -114,20 +128,20 @@ export default function PastureSchedule() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading pasture schedule…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading pasture schedule…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Pasture schedule unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <Trees strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No pasture blocks planned</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add a turnout block for a pasture or group.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add a turnout block for a pasture or group.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="pasture-empty-add">
             <Plus className="w-4 h-4" /> Add first block
           </button>
@@ -144,29 +158,30 @@ export default function PastureSchedule() {
                     <div className="w-full lg:w-32 flex-shrink-0">
                       <div className="label-eyebrow-muted mb-1">Time</div>
                       <div className="font-display text-2xl text-equine-ink leading-none">{data.start_time || "—"}</div>
-                      <div className="text-[12px] text-equine-inkMuted mt-1">to {data.end_time || "—"}</div>
+                      <div className="text-sm text-equine-inkMuted mt-1">to {data.end_time || "—"}</div>
                     </div>
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap mb-1">
                         <div className="font-display text-2xl text-equine-ink truncate">{data.pasture}</div>
                         <StatusPill tone={STATUS_TONE[status]}>{status.replace(/_/g, " ")}</StatusPill>
                       </div>
-                      <div className="text-[13px] text-equine-inkMuted">{data.group_name || "Group TBD"}</div>
-                      {data.horse_names && <div className="text-[13px] text-equine-ink mt-1">{data.horse_names}</div>}
+                      <div className="text-sm text-equine-inkMuted">{data.group_name || "Group TBD"}</div>
+                      {data.horse_names && <div className="text-sm text-equine-ink mt-1">{data.horse_names}</div>}
+                      <RecordedMoves history={record.move_history} />
                       {data.weather_rule && (
-                        <div className="mt-2 inline-flex items-start gap-2 text-[12px] text-equine-inkMuted bg-equine-card border border-equine-hairline rounded-lg px-3 py-2">
+                        <div className="mt-2 inline-flex items-start gap-2 text-sm text-equine-inkMuted bg-equine-card border border-equine-hairline rounded-lg px-3 py-2">
                           <CloudSun className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" />
                           <span>{data.weather_rule}</span>
                         </div>
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-                      <button type="button" onClick={() => setStatus(record, "active")} className="btn-secondary text-[12px] py-2 px-4" disabled={status === "active"}>Start</button>
-                      <button type="button" onClick={() => setStatus(record, "weather_hold")} className="btn-secondary text-[12px] py-2 px-4" disabled={status === "weather_hold"}>Hold</button>
-                      <button type="button" onClick={() => setStatus(record, "complete")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1" disabled={status === "complete"}>
+                      <button type="button" onClick={() => setStatus(record, "active")} className="btn-secondary text-sm py-2 px-4" disabled={status === "active"}>Start</button>
+                      <button type="button" onClick={() => setStatus(record, "weather_hold")} className="btn-secondary text-sm py-2 px-4" disabled={status === "weather_hold"}>Hold</button>
+                      <button type="button" onClick={() => setStatus(record, "complete")} className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1" disabled={status === "complete"}>
                         <CheckCircle2 className="w-3.5 h-3.5" /> Done
                       </button>
-                      <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink px-2">Archive</button>
+                      <button type="button" onClick={() => archiveRecord(record)} className="text-sm text-equine-clay hover:text-equine-ink px-2">Archive</button>
                     </div>
                   </div>
                 </div>

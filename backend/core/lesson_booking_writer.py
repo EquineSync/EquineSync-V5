@@ -9,6 +9,7 @@ leaves no lesson behind.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Dict, Tuple
 
 from fastapi import HTTPException, Request
@@ -16,14 +17,35 @@ from fastapi import HTTPException, Request
 ATTRIBUTE = "_lesson_booking_writer"
 
 
+@dataclass(frozen=True)
+class BookingReplay:
+    """An already committed booking found by a server-only transactional before hook.
+
+    Returning this skips the new insert and its after hook. A normal after hook must
+    never return a replay after a second lesson has already been inserted.
+    """
+    lesson: Dict[str, Any]
+    result: Any
+
+
 def attach(router, book: Callable[..., Awaitable[Tuple[Dict[str, Any], Any]]]) -> None:
     setattr(router, ATTRIBUTE, book)
 
 
 async def book(router, fields: Dict[str, Any], request: Request, user: Dict[str, Any],
-               also: Callable[..., Awaitable[Any]]) -> Tuple[Dict[str, Any], Any]:
-    """(the lesson booked, what ``also(session, lesson)`` returned), committed together, or an HTTPException."""
+               also: Callable[..., Awaitable[Any]], *, before=None,
+               group_join: bool = False) -> Tuple[Dict[str, Any], Any]:
+    """Book and settle together. A group join may first validate or replay inside the same transaction.
+
+    ``before`` and ``group_join`` are internal options, never fields accepted from
+    an HTTP body. Existing request approvals receive exactly the original call.
+    """
     writer = getattr(router, ATTRIBUTE, None) if router is not None else None
     if writer is None:  # fail closed: never an approval that skipped the lesson checks
         raise HTTPException(503, "Lesson booking is unavailable. Try again shortly.")
-    return await writer(fields, request, user, also)
+    options = {}
+    if before is not None:
+        options["before"] = before
+    if group_join:
+        options["group_join"] = True
+    return await writer(fields, request, user, also, **options)

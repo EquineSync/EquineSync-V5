@@ -33,11 +33,20 @@ hide what remains to be done: the outcome and the follow-up date. Barn staff
 do not see what the provider typed (notes, service performed, remaining work).
 
 A client ``operation_id`` makes a create or a result write safe to retry: the
-same id returns the record already written.
+same id returns the record already written. With CARE_ORDER_OPERATIONS_ENABLED
+on, a create under an id the server plans under is refused instead (below).
+
+**FF-10-R010 PR 2** (``CARE_ORDER_OPERATIONS_ENABLED``, the switch of core/medication_orders): a replayed operation
+returns what it wrote only after the provider's grant for its horses is decided again, as a new write decides it. Each
+change keeps, on the visit, which fields it changed (``change_log``, read by no reader), so a change sent with a stale
+``expected_revision`` is refused naming the fields changed since (code ``provider_visit_changed``). A visit planned
+directly can't take an operation id the server plans under (``visit-request-`` and ``booking-``): 422. Off, all three
+are as before.
 """
 from __future__ import annotations
 
 import logging
+import os
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -63,13 +72,35 @@ MAX_HORSES = 30
 # A visit planned by accepting a visit request carries the operation id ``visit-request-<request id>``
 # (core/provider_visit_requests._operation); its request lives in this collection.
 REQUEST_OPERATION_PREFIX, REQUESTS = "visit-request-", "provider_visit_requests"
+# The operation ids the server plans visits under: a visit request's accept (above) and a booking request's plan
+# (``booking-<request id>``, core/provider_booking_requests._plan). With CARE_ORDER_OPERATIONS_ENABLED on, a visit
+# planned directly can't take one (the lead on #2073); both server paths still plan under them, through ``plan``.
+SERVER_OPERATION_PREFIXES = (REQUEST_OPERATION_PREFIX, "booking-")
+SERVER_OPERATION_REFUSED = "Choose another operation id."
 # Timing outside these years is refused: far-future values cannot be compared.
 EARLIEST, LATEST = datetime(2000, 1, 1, tzinfo=timezone.utc), datetime(2100, 1, 1, tzinfo=timezone.utc)
 _OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
+# FF-10-R010 (plan #1700): one switch for order and visit retries and stale changes (core/medication_orders).
+OPERATIONS_ENV = "CARE_ORDER_OPERATIONS_ENABLED"
+STALE = "This visit changed since you loaded it. Reload and try again."
+CHANGED_CODE = "provider_visit_changed"
+# What a stale change is told, in this order; the fields are the visit's own.
+CHANGE_WORDS = (("timing", "its time changed"), ("status", "it was cancelled"), ("results", "a result was recorded"))
+
+
+def operations_enabled() -> bool:
+    return str(os.environ.get(OPERATIONS_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def enabled(env=None) -> bool:
     return provider_features.enabled(FEATURE, env)
+
+
+def refuse_server_operation(operation_id: Optional[str]) -> None:
+    """For a visit planned directly (POST /service-provider/visits): with the switch on, an id the server plans under is
+    refused. Off, as before."""
+    if operations_enabled() and isinstance(operation_id, str) and operation_id.startswith(SERVER_OPERATION_PREFIXES):
+        raise HTTPException(422, SERVER_OPERATION_REFUSED)
 
 
 # Founder 14a (9 Nov 2026): every visit row an authorized reader sees names the provider and their practice, as they
@@ -280,6 +311,26 @@ async def _granted_horses(db, user: Dict[str, Any], horse_ids: List[str]) -> Lis
     return [await require_provider_horse_access(db, user, h) for h in horse_ids]
 
 
+REUSED_PLAN = "That operation id was used for another visit."
+
+
+def _same_plan(row: Dict[str, Any], horse_ids: List[str], category: str, service: str) -> bool:
+    """Whether a plan sent again names the visit its operation planned: its horses, category and service (the lead on
+    #2054). The timing isn't compared: a booking request plans again with a new time on purpose."""
+    return (set(row.get("horse_ids") or []) == set(horse_ids or []) and row.get("category") == category
+            and row.get("service") == (service or "").strip()[:200])
+
+
+async def _replayed(db, user: Dict[str, Any], row: Dict[str, Any], sent: tuple) -> Dict[str, Any]:
+    """The visit an operation already planned, returned only to a provider who may still plan for its horses, and only
+    for the same plan: another plan under that operation is refused, as a result for another horse is."""
+    if operations_enabled():
+        await _granted_horses(db, user, row.get("horse_ids") or [])   # first: a refusal says nothing of the visit
+        if not _same_plan(row, *sent):
+            raise HTTPException(409, REUSED_PLAN)
+    return row
+
+
 async def ensure_indexes(db) -> None:
     """Idempotent; called before each write, as core/horse_life_facts does."""
     await db[COLLECTION].create_index(
@@ -297,7 +348,7 @@ async def plan(db, user: Dict[str, Any], *, horse_ids: List[str], category: str,
     if op:
         prior = await db[COLLECTION].find_one({"provider_user_id": user.get("id"), "operation_id": op}, {"_id": 0})
         if prior:
-            return prior, False
+            return await _replayed(db, user, prior, (horse_ids, category, service)), False
     ids = list(dict.fromkeys(horse_ids or []))
     if not 1 <= len(ids) <= MAX_HORSES:
         raise HTTPException(422, f"Choose 1 to {MAX_HORSES} horses.")
@@ -328,7 +379,7 @@ async def plan(db, user: Dict[str, Any], *, horse_ids: List[str], category: str,
         prior = await db[COLLECTION].find_one({"provider_user_id": user.get("id"), "operation_id": op}, {"_id": 0})
         if prior is None:
             raise
-        return prior, False
+        return await _replayed(db, user, prior, (horse_ids, category, service)), False
     return row, True
 
 
@@ -339,49 +390,98 @@ async def _own(db, user: Dict[str, Any], visit_id: str) -> Dict[str, Any]:
     return row
 
 
-async def _write(db, row: Dict[str, Any], expected_revision: int, update: Dict[str, Any]) -> Dict[str, Any]:
+async def _write(db, row: Dict[str, Any], expected_revision: int, update: Dict[str, Any],
+                 fields: List[str]) -> Dict[str, Any]:
+    """One change over the revision the provider read; ``fields`` are the visit fields it changes."""
+    ops = operations_enabled()
     update.setdefault("$set", {})["updated_at"] = _iso(_now())
     update["$inc"] = {"revision": 1}
+    if ops:   # which fields this revision changed, for a change sent later over an earlier revision
+        update.setdefault("$push", {})["change_log"] = {"revision": expected_revision + 1, "fields": sorted(fields)}
     result = await db[COLLECTION].update_one({"id": row["id"], "revision": expected_revision}, update)
     if result.matched_count != 1:
-        raise HTTPException(409, "This visit changed since you loaded it. Reload and try again.")
+        if not ops:
+            raise HTTPException(409, STALE)
+        raise HTTPException(409, await _stale(db, row["id"], expected_revision))
     return await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+
+
+async def _over(db, row: Dict[str, Any], expected_revision: int) -> None:
+    """With the switch on, a change sent over an earlier revision is refused saying what changed since, before any reason
+    the visit as it is now gives for refusing it (a result recorded, a cancel), which a stale change would otherwise get."""
+    if operations_enabled() and row.get("revision") != expected_revision:
+        raise HTTPException(409, await _stale(db, row["id"], expected_revision))
+
+
+async def _stale(db, visit_id: str, expected_revision: int) -> Dict[str, Any]:
+    """The fields changed after ``expected_revision``, or None where a revision since kept no record of them."""
+    now = await db[COLLECTION].find_one({"id": visit_id}, {"_id": 0, "revision": 1, "change_log": 1}) or {}
+    since = range(expected_revision + 1, int(now.get("revision") or 0) + 1)
+    logged = {e.get("revision"): e.get("fields") or [] for e in now.get("change_log") or []}
+    if not since or any(r not in logged for r in since):
+        return {"code": CHANGED_CODE, "changed_fields": None, "message": STALE}
+    changed = sorted({f for r in since for f in logged[r]})
+    words = "; ".join(w for f, w in CHANGE_WORDS if f in changed)
+    return {"code": CHANGED_CODE, "changed_fields": changed,
+            "message": f"This visit changed since you loaded it ({words}). Reload and try again."}
 
 
 async def reschedule(db, user: Dict[str, Any], visit_id: str, *, timing: Dict[str, Any], reason: Optional[str],
                      expected_revision: int) -> Dict[str, Any]:
     row = await _own(db, user, visit_id)
+    await _over(db, row, expected_revision)
     if row.get("status") != "planned" or row.get("results"):
         raise HTTPException(409, "Only a planned visit with no recorded results can be rescheduled.")
     await _granted_horses(db, user, row["horse_ids"])
     new = normalize_timing(timing, keep_mode=row["timing"]["mode"])
     entry = {"timing": row["timing"], "replaced_at": _iso(_now()), "by": user.get("id"),
              "reason": (reason or "").strip()[:500] or None}
-    return await _write(db, row, expected_revision, {"$set": {"timing": new}, "$push": {"timing_history": entry}})
+    return await _write(db, row, expected_revision, {"$set": {"timing": new}, "$push": {"timing_history": entry}},
+                        ["timing"])
 
 
 async def cancel(db, user: Dict[str, Any], visit_id: str, *, reason: Optional[str],
                  expected_revision: int) -> Dict[str, Any]:
     row = await _own(db, user, visit_id)
+    await _over(db, row, expected_revision)
     if row.get("status") != "planned" or row.get("results"):
         raise HTTPException(409, "Only a planned visit with no recorded results can be cancelled.")
     return await _write(db, row, expected_revision, {"$set": {
-        "status": "cancelled", "cancelled_at": _iso(_now()), "cancel_reason": (reason or "").strip()[:500] or None}})
+        "status": "cancelled", "cancelled_at": _iso(_now()), "cancel_reason": (reason or "").strip()[:500] or None}},
+        ["status"])
 
 
 async def record_result(db, user: Dict[str, Any], visit_id: str, *, horse_id: str, outcome: str,
                         service_performed: Optional[str], notes: Optional[str], remaining_work: Optional[str],
                         follow_up_due: Optional[str], performed_on: Optional[str], corrects_version: Optional[int],
-                        operation_id: Optional[str], expected_revision: int):
+                        operation_id: Optional[str], expected_revision: int, repair=None):
     """Returns (row, created); a replayed operation for the same horse
-    returns the visit as it is, and the same id for another horse is refused."""
+    returns the visit as it is, and the same id for another horse is refused.
+    ``repair``: awaited with the visit when a replay is refused (404) because
+    the provider may no longer record for the horse, so what the first send
+    owed (the care ledger's entry: routes/provider_visits) is still written."""
     op = _operation(operation_id)
     row = await _own(db, user, visit_id)
     replay = [r for r in row.get("results") or [] if op and r.get("operation_id") == op]
     if replay:
         if replay[0]["horse_id"] != horse_id:
             raise HTTPException(409, "That operation id was used for another horse.")
+        if operations_enabled():   # returned only to a provider who may still record for this horse
+            try:
+                await require_provider_horse_access(db, user, horse_id)
+            except HTTPException as refused:
+                # The lead on #2054: a result sent again is how a failed care-ledger write is repaired. The entry is
+                # written from the result as it was saved; the answer is the same refusal. Only a refusal (404): an
+                # access check that couldn't be made (503) has decided nothing yet.
+                if repair is not None and refused.status_code == 404:
+                    try:
+                        await repair(row)
+                    except Exception:
+                        logging.getLogger(__name__).exception("Repair after a refused replay failed on visit %s",
+                                                              row.get("id"))
+                raise
         return row, False
+    await _over(db, row, expected_revision)   # after a replay: a replay carries the revision it was first sent over
     if row.get("status") == "cancelled":
         raise HTTPException(409, "This visit was cancelled.")
     if horse_id not in row["horse_ids"]:
@@ -406,7 +506,7 @@ async def record_result(db, user: Dict[str, Any], visit_id: str, *, horse_id: st
         "performed_on": _day(performed_on, "performed_on") if performed_on else None,
         "recorded_at": _iso(_now()), "recorded_by": user.get("id"), "operation_id": op,
     }
-    return await _write(db, row, expected_revision, {"$push": {"results": entry}}), True
+    return await _write(db, row, expected_revision, {"$push": {"results": entry}}, ["results"]), True
 
 
 async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -421,7 +521,9 @@ async def _name_requests(db, rows: List[Dict[str, Any]], out: List[Dict[str, Any
     visits) finds its visit. Only where the request names this visit back and asked about this horse: the
     provider chooses the operation id of a visit they plan directly, so the id alone proves nothing (as
     provider_visit_requests.visit_changed), and a visit planned first under a request's id is then the one its
-    accept returns."""
+    accept returns. With CARE_ORDER_OPERATIONS_ENABLED on, a visit planned directly can't take a request's id
+    (refuse_server_operation); one planned under it before the switch went on is returned only when it is the same plan
+    (horses, category, service), and another plan refuses the accept with 409 (plan, _same_plan)."""
     asked = {r["id"]: r["operation_id"][len(REQUEST_OPERATION_PREFIX):] for r in rows
              if isinstance(r.get("operation_id"), str) and r["operation_id"].startswith(REQUEST_OPERATION_PREFIX)}
     if not asked:

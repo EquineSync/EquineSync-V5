@@ -7,7 +7,10 @@ import useFinanceEditor from "../hooks/useFinanceEditor";
 import usePrivateAttachments from "../hooks/usePrivateAttachments";
 import FinanceRecovery from "../components/FinanceRecovery";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
+import { ProviderCheckoutScope, ProviderPlanLink, showsPlanLink } from "../components/ProviderPlanOffer";
 import { statusTone } from "../lib/invoices";
+import useDisputes from "../features/disputes/useDisputes";
+import ProviderDisputesSection from "../features/disputes/ProviderDisputes";
 
 // Provider invoicing (routes/service_provider_payments.py) with the KYC-3
 // payee choice (FD-2026-09-09-10): a practice member bills either
@@ -40,10 +43,20 @@ export default function ProviderInvoices() {
   const [actionFor, setActionFor] = useState(null);
   const [actionReason, setActionReason] = useState("");
   const [refundCents, setRefundCents] = useState("");
+  // FF-27-R008: disputes about this provider's invoices, shown only once GET /disputes answers.
+  const disputes = useDisputes();
   // FD-2026-09-28-38 item 5: recurring invoices, a Provider plan capability.
   const [recurringState, setRecurringState] = useState("locked");
   // FD-2026-09-28-38 item 6: branded invoices, a Provider plan capability.
   const [brandingState, setBrandingState] = useState("locked");
+  // #1618: the plan links show only once the center has said which capabilities are locked (a failed read keeps the
+  // locked wording, but sends no one who may hold the plan to choose it).
+  const [centerRead, setCenterRead] = useState(false);
+  // FF-46-R010: what the center says about visits, which a rework remedy is recorded with: whether the plan has them
+  // (client_notes) and which horses are shared now (null: not known; the center lists at most 500). Taken from the
+  // center's own answer, whatever the other reads do: without the capability the visit list is never asked for, since
+  // each refusal writes a denied audit row.
+  const [visitAccess, setVisitAccess] = useState({ reading: true });
   const [brandingForm, setBrandingForm] = useState({ business_name: "", tagline: "", footer: "" });
   const [logoUrl, setLogoUrl] = useState(null);
   const [logoBusy, setLogoBusy] = useState(false);
@@ -58,7 +71,7 @@ export default function ProviderInvoices() {
     emptyForm: { invoice: { horse_id: "", due_date: "", notes: "", discount: "", tax_rate: "" }, lines: [emptyLine()], payee: "", branding: { business_name: "", tagline: "", footer: "" }, recurring: { horse_id: "", description: "", amount: "", cadence: "monthly", day_of_month: "1", weekday: "monday", start_date: "", due_days: "14" }, actionFor: null, actionReason: "", refundCents: "", logoAttachment: null },
     setForm: value => { setForm(value.invoice); setLines(value.lines); setPayee(value.payee); setBrandingForm(value.branding); setRecForm(value.recurring); setActionFor(value.actionFor); setActionReason(value.actionReason); setRefundCents(value.refundCents); setLogoAttachment(value.logoAttachment); },
     label: "Provider invoicing", retainOnSuccess: () => true, onRestore: () => { restored.current = true; setChoiceRequired(false); },
-    onLock: () => { setHorses([]); setInvoices([]); setPayeeOptions(null); setLogoUrl(null); setRecurring([]); }, onSuccess: (result,action) => {if(action==="confirm_logo")setLogoAttachment(null);return load(false);} });
+    onLock: () => { setHorses([]); setInvoices([]); setPayeeOptions(null); setLogoUrl(null); setRecurring([]); setCenterRead(false); setVisitAccess((was) => ({ ...was, horseIds: null })); }, onSuccess: (result,action) => {if(action==="confirm_logo")setLogoAttachment(null);return load(false);} });
   const { capture, requestConfig, setError: setRecoveryError } = editor;
   const privateFiles = usePrivateAttachments({ adapter: "provider_finance", subjectId: "provider-invoices", sourceVersion: "everyday-editor:v1" });
 
@@ -68,7 +81,15 @@ export default function ProviderInvoices() {
     setError(null);
     try {
       const [center, list, options] = await Promise.all([
-        api.get("/service-provider/operating-center", requestConfig),
+        api.get("/service-provider/operating-center", requestConfig).then((answer) => {
+          const listed = answer.data?.shared_horses || [];
+          if (current()) setVisitAccess({ reading: false, capability: answer.data?.entitlements?.capabilities?.client_notes,
+            horseIds: listed.length < 500 ? listed.map((horse) => horse.id) : null });
+          return answer;
+        }, (err) => {
+          if (current()) setVisitAccess((was) => ({ ...was, reading: false }));
+          throw err;
+        }),
         api.get("/service-provider/invoices", requestConfig),
         api.get("/service-provider/payee-options", requestConfig),
       ]);
@@ -87,6 +108,7 @@ export default function ProviderInvoices() {
         }).catch(() => {});
       }
       setRecurringState(recState);
+      setCenterRead(true);
       if (recState === "granted") {
         api.get("/service-provider/recurring-invoices", requestConfig).then((r) => { if (current()) setRecurring(Array.isArray(r.data) ? r.data : []); }).catch(() => { if(current()) setRecurring([]); });
       }
@@ -272,8 +294,9 @@ export default function ProviderInvoices() {
 
   if (editor.locked) return <p>Protected provider inputs are locked. Reopen after signing in.</p>;
   return (
+    <ProviderCheckoutScope>
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="provider-invoices-page">
-      <Link to="/dashboard/service-provider" className="inline-flex items-center gap-2 text-equine-inkMuted hover:text-equine-ink mb-6 text-[13px]">
+      <Link to="/dashboard/service-provider" className="inline-flex items-center gap-2 text-equine-inkMuted hover:text-equine-ink mb-6 text-sm">
         <ArrowLeft className="w-4 h-4" /> Provider center
       </Link>
       <PageHeader
@@ -285,11 +308,11 @@ export default function ProviderInvoices() {
       <FinanceRecovery editor={editor} />
       <fieldset disabled={editor.disabled}>
       {error && (
-        <Card hover={false} className="mb-6"><div className="text-[13px] text-equine-clay">{error}</div></Card>
+        <Card hover={false} className="mb-6"><div className="text-sm text-equine-clay">{error}</div></Card>
       )}
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading invoicing...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading invoicing...</div></Card>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-5 gap-6">
           <Card hover={false} className="xl:col-span-2">
@@ -317,7 +340,7 @@ export default function ProviderInvoices() {
                   </div>
                 ))}
               </div>
-              <button type="button" onClick={() => setLines((c) => [...c, emptyLine()])} className="btn-secondary inline-flex items-center gap-2 text-[12px] mb-4" data-testid="provider-invoice-add-line">
+              <button type="button" onClick={() => setLines((c) => [...c, emptyLine()])} className="btn-secondary inline-flex items-center gap-2 text-sm mb-4" data-testid="provider-invoice-add-line">
                 <Plus className="w-3.5 h-3.5" /> Add line
               </button>
 
@@ -347,23 +370,23 @@ export default function ProviderInvoices() {
               {showPayeeChoice && (
                 <fieldset className={`rounded-lg border px-4 py-3 mb-4 ${choiceRequired ? "border-equine-clay" : "border-equine-hairline"}`} data-testid="provider-invoice-payee">
                   <legend className="label-eyebrow-muted px-1">Billed by</legend>
-                  <label className="flex items-center gap-3 py-1.5 text-[13px] text-equine-ink">
+                  <label className="flex items-center gap-3 py-1.5 text-sm text-equine-ink">
                     <input type="radio" name="payee" value="individual" checked={payee === "individual"} onChange={() => setPayee("individual")} className="accent-equine-lilac" data-testid="provider-invoice-payee-individual" />
                     <span>Me, individually ({payeeOptions?.individual?.name}) <span className="text-equine-inkMuted">· {labelFor(payeeOptions?.individual?.status)}</span></span>
                   </label>
                   {eligiblePractices.map((p) => (
-                    <label key={p.practice_id} className="flex items-center gap-3 py-1.5 text-[13px] text-equine-ink">
+                    <label key={p.practice_id} className="flex items-center gap-3 py-1.5 text-sm text-equine-ink">
                       <input type="radio" name="payee" value={`practice:${p.practice_id}`} checked={payee === `practice:${p.practice_id}`} onChange={() => setPayee(`practice:${p.practice_id}`)} className="accent-equine-lilac" data-testid={`provider-invoice-payee-${p.practice_id}`} />
                       <span>{p.name} <span className="text-equine-inkMuted">· {labelFor(p.membership_role)} · eligible</span></span>
                     </label>
                   ))}
                   {otherPractices.map((p) => (
-                    <div key={p.practice_id} className="flex items-center gap-3 py-1.5 text-[13px] text-equine-inkMuted">
+                    <div key={p.practice_id} className="flex items-center gap-3 py-1.5 text-sm text-equine-inkMuted">
                       <input type="radio" disabled className="accent-equine-lilac" />
                       <span>{p.name} · {labelFor(p.status)}: cannot receive payments yet</span>
                     </div>
                   ))}
-                  <div className="text-[12px] text-equine-inkMuted mt-1">
+                  <div className="text-sm text-equine-inkMuted mt-1">
                     {choiceRequired
                       ? "You belong to more than one practice that can receive payments. Choose who bills this invoice."
                       : "The choice is stored on the invoice and shown to the owner as who billed it."}
@@ -383,8 +406,9 @@ export default function ProviderInvoices() {
               <StatusPill tone={brandingState === "granted" ? "success" : "neutral"}>{brandingState === "granted" ? "Included in the Provider plan" : labelFor(brandingState)}</StatusPill>
             </div>
             {brandingState !== "granted" ? (
-              <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-branding-locked">
+              <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-sm text-equine-inkMuted" data-testid="provider-branding-locked">
                 Your business name, tagline, footer and logo on every invoice and receipt are part of the Provider plan.
+                {centerRead && showsPlanLink(brandingState) && <ProviderPlanLink testid="provider-branding-plan-link" />}
               </div>
             ) : (
               <form onSubmit={saveBranding} className="grid grid-cols-1 md:grid-cols-3 gap-3" data-testid="provider-branding-form">
@@ -392,15 +416,15 @@ export default function ProviderInvoices() {
                 <input value={brandingForm.tagline} onChange={(e) => {brandingEdited.current=true;setBrandingForm({ ...brandingForm, tagline: e.target.value });}} placeholder="Tagline (optional)" className={fieldClass} data-testid="provider-branding-tagline" />
                 <input value={brandingForm.footer} onChange={(e) => {brandingEdited.current=true;setBrandingForm({ ...brandingForm, footer: e.target.value });}} placeholder="Footer: licence, address, contact (optional)" className={fieldClass} data-testid="provider-branding-footer" />
                 <div className="md:col-span-3 flex items-center gap-3 flex-wrap">
-                  {logoUrl ? <img src={logoUrl} alt="Your logo" className="h-10 w-auto rounded" data-testid="provider-branding-logo" /> : <span className="text-[12.5px] text-equine-inkMuted">No logo yet.</span>}
-                  <label className="btn-secondary text-[12px] cursor-pointer">
+                  {logoUrl ? <img src={logoUrl} alt="Your logo" className="h-10 w-auto rounded" data-testid="provider-branding-logo" /> : <span className="text-sm text-equine-inkMuted">No logo yet.</span>}
+                  <label className="btn-secondary text-sm cursor-pointer">
                     {privateFiles.busy ? "Preserving…" : "Choose logo"}
                     <input type="file" accept="image/png,image/jpeg,image/webp" onChange={selectLogo} className="hidden" data-testid="provider-branding-logo-input" />
                   </label>
                   {logoAttachment && <button type="button" disabled={logoBusy || editor.disabled} onClick={uploadLogo} className="btn-secondary">Upload retained logo</button>}
                   {privateFiles.error && <p role="alert">{privateFiles.error}</p>}
-                  {logoUrl && <button type="button" onClick={removeLogo} className="text-[12px] text-equine-inkMuted underline" data-testid="provider-branding-logo-remove">Remove logo</button>}
-                  <button type="submit" disabled={saving} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-branding-save">{saving ? "Saving" : "Save branding"}</button>
+                  {logoUrl && <button type="button" onClick={removeLogo} className="text-sm text-equine-inkMuted underline" data-testid="provider-branding-logo-remove">Remove logo</button>}
+                  <button type="submit" disabled={saving} className="btn-primary text-sm disabled:opacity-50" data-testid="provider-branding-save">{saving ? "Saving" : "Save branding"}</button>
                 </div>
               </form>
             )}
@@ -412,12 +436,15 @@ export default function ProviderInvoices() {
               <StatusPill tone={recurringState === "granted" ? "success" : "neutral"}>{recurringState === "granted" ? "Included in the Provider plan" : labelFor(recurringState)}</StatusPill>
             </div>
             {recurringState !== "granted" ? (
-              <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-recurring-locked">
-                Recurring invoices and automatic payment reminders are part of the Provider plan. Upgrade from Billing to bill a client on a schedule and have unpaid invoices reminded under your name.
+              <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-sm text-equine-inkMuted" data-testid="provider-recurring-locked">
+                Recurring invoices and automatic payment reminders are part of the Provider plan.
+                {centerRead && showsPlanLink(recurringState) && (
+                  <ProviderPlanLink testid="provider-recurring-plan-link" lead="Upgrade on Membership to bill a client on a schedule and have unpaid invoices reminded under your name." />
+                )}
               </div>
             ) : (
               <>
-                <p className="text-[12.5px] text-equine-inkMuted mb-3">Bill a client monthly or weekly. Each invoice is created on the day, the owner is told, and unpaid invoices are reminded three days before, on, and seven days after the due date.</p>
+                <p className="text-sm text-equine-inkMuted mb-3">Bill a client monthly or weekly. Each invoice is created on the day, the owner is told, and unpaid invoices are reminded three days before, on, and seven days after the due date.</p>
                 <form onSubmit={saveRecurring} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="provider-recurring-form">
                   <select value={recForm.horse_id} onChange={(e) => setRecForm({ ...recForm, horse_id: e.target.value })} className={fieldClass} data-testid="provider-recurring-horse">
                     <option value="">Horse</option>
@@ -438,25 +465,25 @@ export default function ProviderInvoices() {
                   )}
                   <input type="date" value={recForm.start_date} onChange={(e) => setRecForm({ ...recForm, start_date: e.target.value })} className={fieldClass} aria-label="Start date" data-testid="provider-recurring-start" />
                   <input type="text" inputMode="decimal" min="0" max="90" value={recForm.due_days} onChange={(e) => setRecForm({ ...recForm, due_days: e.target.value })} placeholder="Days until due" className={fieldClass} data-testid="provider-recurring-due-days" />
-                  <div className="md:col-span-4"><button type="submit" disabled={saving} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-recurring-save">{saving ? "Saving" : "Save recurring invoice"}</button></div>
+                  <div className="md:col-span-4"><button type="submit" disabled={saving} className="btn-primary text-sm disabled:opacity-50" data-testid="provider-recurring-save">{saving ? "Saving" : "Save recurring invoice"}</button></div>
                 </form>
                 {recurring.length === 0 ? (
-                  <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="provider-recurring-empty">No recurring invoices yet.</div>
+                  <div className="text-sm text-equine-inkMuted italic" data-testid="provider-recurring-empty">No recurring invoices yet.</div>
                 ) : (
                   <div className="space-y-2" data-testid="provider-recurring-list">
                     {recurring.map((t) => (
-                      <div key={t.id} className="flex items-center justify-between gap-3 flex-wrap rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-2.5 text-[13px]" data-testid={`provider-recurring-${t.id}`}>
+                      <div key={t.id} className="flex items-center justify-between gap-3 flex-wrap rounded-lg border border-equine-hairline bg-equine-soft/55 px-4 py-2.5 text-sm" data-testid={`provider-recurring-${t.id}`}>
                         <div>
                           <div className="text-equine-ink">{t.horse_name} · {money(t.total_preview)} · {t.cadence === "weekly" ? `every ${t.weekday}` : `day ${t.day_of_month} monthly`}</div>
-                          <div className="text-[12px] text-equine-inkMuted">{t.description || "Recurring service"}{t.next_run_date ? ` · next ${t.next_run_date}` : ""}{t.active ? "" : " · paused"}</div>
+                          <div className="text-sm text-equine-inkMuted">{t.description || "Recurring service"}{t.next_run_date ? ` · next ${t.next_run_date}` : ""}{t.active ? "" : " · paused"}</div>
                         </div>
                         <div className="flex items-center gap-2">
                           {t.active ? (
-                            <button type="button" onClick={() => recurringAction(t, "pause")} className="btn-secondary text-[12px] !py-1 !px-2.5" data-testid={`provider-recurring-pause-${t.id}`}>Pause</button>
+                            <button type="button" onClick={() => recurringAction(t, "pause")} className="btn-secondary text-sm !py-1 !px-2.5" data-testid={`provider-recurring-pause-${t.id}`}>Pause</button>
                           ) : !t.ended_at ? (
-                            <button type="button" onClick={() => recurringAction(t, "resume")} className="btn-secondary text-[12px] !py-1 !px-2.5" data-testid={`provider-recurring-resume-${t.id}`}>Resume</button>
+                            <button type="button" onClick={() => recurringAction(t, "resume")} className="btn-secondary text-sm !py-1 !px-2.5" data-testid={`provider-recurring-resume-${t.id}`}>Resume</button>
                           ) : null}
-                          {!t.ended_at && <button type="button" onClick={() => recurringAction(t, "end")} className="text-[12px] text-equine-inkMuted underline" data-testid={`provider-recurring-end-${t.id}`}>End</button>}
+                          {!t.ended_at && <button type="button" onClick={() => recurringAction(t, "end")} className="text-sm text-equine-inkMuted underline" data-testid={`provider-recurring-end-${t.id}`}>End</button>}
                         </div>
                       </div>
                     ))}
@@ -470,7 +497,7 @@ export default function ProviderInvoices() {
             <div className="label-eyebrow mb-2">Your invoices</div>
             <h2 className="font-display text-3xl text-equine-ink mb-5">Issued by you</h2>
             {invoices.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 py-8 px-5 text-center text-[13px] text-equine-inkMuted">
+              <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 py-8 px-5 text-center text-sm text-equine-inkMuted">
                 Invoices you issue will appear here with who billed them and their payment state.
               </div>
             ) : (
@@ -480,7 +507,7 @@ export default function ProviderInvoices() {
                     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                       <div className="min-w-0">
                         <div className="text-equine-ink font-display text-xl leading-tight">{inv.horse_name || inv.horse_id} · {money(inv.total)}</div>
-                        <div className="text-[12.5px] text-equine-inkMuted mt-1">
+                        <div className="text-sm text-equine-inkMuted mt-1">
                           Billed by {inv.billed_by || inv.provider_name || "you"}
                           {inv.payee_choice ? ` (${CHOICE_COPY[inv.payee_choice] || labelFor(inv.payee_choice)})` : ""}
                           {inv.due_date ? ` · due ${fmtDate(inv.due_date)}` : ""} · {fmtDate(inv.created_at)}
@@ -489,10 +516,10 @@ export default function ProviderInvoices() {
                       <div className="flex items-center gap-2 self-start sm:self-auto">
                         <StatusPill tone={statusTone(inv.status)}>{labelFor(inv.status)}</StatusPill>
                         {inv.status === "open" && (
-                          <button type="button" className="text-[11px] text-equine-inkMuted underline" onClick={() => { setActionFor({ id: inv.id, kind: "void" }); setActionReason(""); }} data-testid={`provider-invoice-void-${inv.id}`}>void</button>
+                          <button type="button" className="text-sm text-equine-inkMuted underline" onClick={() => { setActionFor({ id: inv.id, kind: "void" }); setActionReason(""); }} data-testid={`provider-invoice-void-${inv.id}`}>void</button>
                         )}
                         {(inv.status === "paid" || inv.status === "refunded") && inv.stripe_payment_intent_id && (
-                          <button type="button" className="text-[11px] text-equine-inkMuted underline" onClick={() => { setActionFor({ id: inv.id, kind: "refund" }); setActionReason(""); setRefundCents(""); }} data-testid={`provider-invoice-refund-${inv.id}`}>refund</button>
+                          <button type="button" className="text-sm text-equine-inkMuted underline" onClick={() => { setActionFor({ id: inv.id, kind: "refund" }); setActionReason(""); setRefundCents(""); }} data-testid={`provider-invoice-refund-${inv.id}`}>refund</button>
                         )}
                       </div>
                     </div>
@@ -502,8 +529,8 @@ export default function ProviderInvoices() {
                           <input value={refundCents} onChange={(e) => setRefundCents(e.target.value)} type="text" inputMode="decimal" min="1" placeholder="Cents (blank = remaining)" className={`${fieldClass} sm:w-52`} data-testid="provider-invoice-refund-cents" />
                         )}
                         <input value={actionReason} onChange={(e) => setActionReason(e.target.value)} placeholder="Reason" className={fieldClass} data-testid="provider-invoice-action-reason" />
-                        <button type="button" disabled={saving} onClick={() => runAction(inv, actionFor.kind)} className="btn-primary text-[12px] disabled:opacity-50" data-testid="provider-invoice-action-confirm">Confirm {actionFor.kind}</button>
-                        <button type="button" onClick={() => editor.guardLeave(() => setActionFor(null))} className="btn-secondary text-[12px]">Cancel</button>
+                        <button type="button" disabled={saving} onClick={() => runAction(inv, actionFor.kind)} className="btn-primary text-sm disabled:opacity-50" data-testid="provider-invoice-action-confirm">Confirm {actionFor.kind}</button>
+                        <button type="button" onClick={() => editor.guardLeave(() => setActionFor(null))} className="btn-secondary text-sm">Cancel</button>
                       </div>
                     )}
                   </div>
@@ -514,6 +541,8 @@ export default function ProviderInvoices() {
         </div>
       )}
       </fieldset>
+      <ProviderDisputesSection disputes={disputes} invoices={invoices} visitAccess={visitAccess} />
     </div>
+    </ProviderCheckoutScope>
   );
 }

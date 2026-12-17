@@ -73,8 +73,10 @@ test("a past_due card plan opens Billing with the card, and no Resume button the
 test.each(RESUMED_BY_CHECKOUT)("a %s plan whose tier sells no cycle says billing setup is pending", async (status) => {
   serve(NOT_SOLD, status);
   render(view());
+  // An expired checkout never became a plan, so there is nothing of it to resume (the lead, 17 Nov 2026).
   expect((await screen.findByTestId("subscription-resume-billing-setup-pending")).textContent)
-    .toBe(" Billing setup pending — contact support to resume");
+    .toBe(status === "incomplete_expired" ? " Billing setup pending — contact support to start your plan"
+      : " Billing setup pending — contact support to resume");
   expect(screen.queryByTestId("subscription-resume-individual_owner-monthly")).not.toBeInTheDocument();
 });
 
@@ -104,6 +106,12 @@ test("a plan that sells one of its priced cycles resumes on that cycle, and the 
   expect(await screen.findByTestId("subscription-resume-individual_owner-monthly")).toBeEnabled();
   expect(screen.getByTestId("subscription-resume-individual_owner-annual")).toBeDisabled();
   expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
+  // #1754: the cycle that starts a Checkout is described by the card's renewal words; the one that cannot keeps its
+  // title, which says why it is unavailable, as its description.
+  expect(screen.getByTestId("subscription-resume-individual_owner-monthly"))
+    .toHaveAccessibleDescription(screen.getByTestId("subscription-resume-terms").textContent);
+  expect(screen.getByTestId("subscription-resume-individual_owner-annual"))
+    .toHaveAccessibleDescription("Annual cycle is unavailable for this plan");
 });
 
 test("a plan sold only on the six-month cycle resumes on it", async () => {
@@ -120,4 +128,49 @@ test("a plan missing from the catalog says billing setup is pending", async () =
   expect((await screen.findByTestId("subscription-resume-billing-setup-pending")).textContent)
     .toBe(" Billing setup pending — contact support to resume");
   expect(screen.queryByTestId("subscription-resume-individual_owner-monthly")).not.toBeInTheDocument();
+});
+
+// The lead's ruling on R-1c's follow-up (17 Nov 2026): an expired checkout never became a membership, so the card
+// does not offer to "resume" one. It says the checkout expired and no plan started, and offers a new checkout.
+test("an expired checkout's card says the checkout expired and offers a new one, never to resume a membership", async () => {
+  serve(SOLD, "incomplete_expired");
+  render(view());
+  const card = await screen.findByTestId("subscription-resume-card");
+  expect(card).toHaveTextContent("Your checkout expired");
+  expect(screen.getByTestId("subscription-resume-words").textContent).toBe(
+    "Your checkout for the Individual Horse Owner plan expired before it was paid, so no plan started. "
+    + "Pick a cycle to start a new checkout for the same plan, or choose another plan below.");
+  expect(screen.getByTestId("subscription-plan-grid")).toBeInTheDocument();          // "below" is there to choose from
+  expect(card.textContent).not.toMatch(/resume|membership|Checkout expired\./i);
+  const monthly = screen.getByTestId("subscription-resume-individual_owner-monthly");
+  expect(monthly).toHaveTextContent("Start monthly");
+  expect(monthly).toHaveAttribute("title", "Start a new checkout on the monthly cycle");
+  expect(screen.getByTestId("subscription-resume-individual_owner-annual")).toHaveTextContent("Start annual");
+});
+
+test("an expired checkout for a plan that sells no cycle offers no cycle to pick", async () => {
+  serve(NOT_SOLD, "incomplete_expired");
+  render(view());
+  await screen.findByTestId("subscription-resume-billing-setup-pending");
+  expect(screen.getByTestId("subscription-resume-words").textContent).toBe(
+    "Your checkout for the Individual Horse Owner plan expired before it was paid, so no plan started.");
+});
+
+test("an expired checkout for a plan the catalog does not list names no plan", async () => {
+  serve(null, "incomplete_expired");
+  render(view());
+  const words = await screen.findByTestId("subscription-resume-words");
+  expect(words.textContent).toMatch(/^Your checkout expired before it was paid, so no plan started\./);
+  expect(words.textContent).not.toContain("individual_owner");
+});
+
+test.each(["canceled", "unpaid"])("a %s plan's card keeps its words: it had a plan to resume", async (status) => {
+  serve(SOLD, status);
+  render(view());
+  const card = await screen.findByTestId("subscription-resume-card");
+  expect(card).toHaveTextContent("Resume your membership");
+  expect(card).toHaveTextContent("Pick a cycle below to restart with the same tier");
+  const monthly = screen.getByTestId("subscription-resume-individual_owner-monthly");
+  expect(monthly).toHaveTextContent("Resume monthly");
+  expect(monthly).toHaveAttribute("title", "Resume on the monthly cycle");
 });

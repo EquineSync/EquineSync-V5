@@ -97,6 +97,12 @@ export default function Equipment() {
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
+  // The item last acted on. Its refusal is said on its own card too: the notice at the top of the page can be out of
+  // sight from the item. Kept here, because the cards are gone while the list reloads after a refusal.
+  const [actedOn, setActedOn] = useState(null);
+  // Bumped when this list is read again, so the Loans card below is read again too: an item added, archived or
+  // borrowed since the page opened changes what can be lent.
+  const [loansRead, setLoansRead] = useState(0);
   // A released action, accepted reviewed values and a restored draft with nothing held each read the version, then
   // the rows, again. Only the newest load sets the rows, and only the newest version read sets the base
   // (useWorkspaceEditor), so an older answer arriving last can't undo a newer one. A completed action reads
@@ -124,7 +130,7 @@ export default function Equipment() {
     } catch (err) {
       if(current()) setError(loadErrorText(err) || "Could not load equipment.");
     } finally {
-      if(current()) setLoading(false);
+      if(current()) { setLoading(false); if(seq > 1) setLoansRead(seq); }  // the card makes its own first reading
     }
   }, [capture, requestConfig]);
 
@@ -150,6 +156,7 @@ export default function Equipment() {
   const unrecorded = records.filter((record) => !CONDITIONS.includes((record.data || {}).condition)).length;
 
   const setCondition = async (record, condition) => {
+    setActedOn(record.id);
     try {
       const response = await actionEditor.execute("update",{target_id:record.id,data:{condition}});
       if(!response)return;
@@ -161,6 +168,7 @@ export default function Equipment() {
   };
 
   const archiveRecord = async (record) => {
+    setActedOn(record.id);
     try {
       const response = await actionEditor.execute("archive",{target_id:record.id,data:{}});
       if(!response)return;
@@ -205,13 +213,13 @@ export default function Equipment() {
         ))}
       </div>
       {unrecorded > 0 && (
-        <p className="-mt-3 mb-6 text-[12.5px] text-equine-inkMuted" data-testid="equipment-condition-unrecorded">
+        <p className="-mt-3 mb-6 text-sm text-equine-inkMuted" data-testid="equipment-condition-unrecorded">
           {unrecorded} {unrecorded === 1 ? "item has" : "items have"} no condition recorded.
         </p>
       )}
       </>)}
 
-      <TackLoansCard />
+      <TackLoansCard reloadKey={loansRead} />
       <ClientTackKeptHere />
       <Card hover={false} className="mb-6 p-4">
         <div className="flex flex-col lg:flex-row gap-3 lg:items-center">
@@ -232,7 +240,7 @@ export default function Equipment() {
                 key={c}
                 type="button"
                 onClick={() => setCategory(c)}
-                className={`px-3 py-2 rounded-full text-[12px] border whitespace-nowrap ${
+                className={`px-3 py-2 rounded-full text-sm border whitespace-nowrap ${
                   category === c
                     ? "bg-equine-navy text-white border-equine-navy"
                     : "bg-equine-soft text-equine-inkMuted border-equine-hairline hover:text-equine-ink"
@@ -247,30 +255,30 @@ export default function Equipment() {
       </Card>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading equipment…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading equipment…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Equipment unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
             {/* The items and their actions are not shown, so none is offered against a list that was not read. Add item
                 and the lending card write on their own and are not affected. The note names actions, so it is said
                 only to people who have them. */}
-            {canManage && <div className="text-[13px] text-equine-inkMuted mt-1" data-testid="equipment-load-error">The items, and the actions on them, are hidden until the list loads. Use Refresh to try again.</div>}
+            {canManage && <div className="text-sm text-equine-inkMuted mt-1" data-testid="equipment-load-error">The items, and the actions on them, are hidden until the list loads. Use Refresh to try again.</div>}
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <Wrench strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No tack or equipment tracked</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add saddles, blankets, vehicles, tools, or repair items.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add saddles, blankets, vehicles, tools, or repair items.</div>
           <button disabled={!canManage || actionEditor.locked} onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="equipment-empty-add">
             <Plus className="w-4 h-4" /> Add first item
           </button>
         </Empty>
       ) : filtered.length === 0 ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">No items match this search.</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">No items match this search.</div></Card>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-5">
           {filtered.map((record) => {
@@ -281,11 +289,11 @@ export default function Equipment() {
                 <div className="flex items-start justify-between gap-3 mb-4">
                   <div className="min-w-0">
                     <div className="font-display text-2xl text-equine-ink truncate">{data.name}</div>
-                    <div className="text-[12.5px] text-equine-inkMuted capitalize">{data.category || "equipment"}</div>
+                    <div className="text-sm text-equine-inkMuted capitalize">{data.category || "equipment"}</div>
                   </div>
                   <StatusPill tone={condition ? CONDITION_TONE[condition] : "neutral"} data-testid={`equipment-condition-${record.id}`}>{condition || "condition not recorded"}</StatusPill>
                 </div>
-                <div className="grid grid-cols-2 gap-3 text-[13px]">
+                <div className="grid grid-cols-2 gap-3 text-sm">
                   <Field label="Assigned" value={data.assigned_to || "Unassigned"} />
                   <Field label="Location" value={data.location || "—"} />
                   <Field label="Serial / tag" value={data.serial_number || "—"} />
@@ -296,12 +304,15 @@ export default function Equipment() {
                       : record.ownership?.kind === "client" ? `Owned by ${record.ownership?.owner?.name || "a client"}` : "Barn property"} />
                   )}
                 </div>
-                {data.notes && <div className="mt-4 text-[13px] text-equine-inkMuted leading-relaxed">{data.notes}</div>}
+                {data.notes && <div className="mt-4 text-sm text-equine-inkMuted leading-relaxed">{data.notes}</div>}
                 {canReport && (
                   <Link to={`/maintenance?kind=equipment_item&target=${encodeURIComponent(record.id)}&label=${encodeURIComponent(data.name || "")}`}
-                    state={{ from: "/equipment" }} className="mt-3 inline-block text-[12.5px] underline" data-testid={`equipment-report-${record.id}`}>
+                    state={{ from: "/equipment" }} className="mt-3 inline-block text-sm underline" data-testid={`equipment-report-${record.id}`}>
                     Report a problem
                   </Link>
+                )}
+                {canManage && actedOn === record.id && actionEditor.error && (
+                  <p className="mt-4 text-sm text-equine-clay break-words" data-testid={`equipment-refused-${record.id}`}>{actionEditor.error}</p>
                 )}
                 <div className="hairline mt-4 pt-3 flex flex-wrap items-center gap-2">
                   {/* Condition buttons only for people who can change it; the current one reads as selected (as the
@@ -313,7 +324,7 @@ export default function Equipment() {
                       aria-pressed={next === condition}
                       disabled={actionEditor.disabled || next === condition}
                       onClick={() => setCondition(record, next)}
-                      className={`text-[11.5px] px-2.5 py-1.5 rounded-full border disabled:pointer-events-none ${
+                      className={`text-sm px-2.5 py-1.5 rounded-full border disabled:pointer-events-none ${
                         next === condition
                           ? "bg-equine-navy text-white border-equine-navy"
                           : "border-equine-hairline bg-equine-soft text-equine-inkMuted hover:text-equine-ink disabled:opacity-35"
@@ -322,7 +333,7 @@ export default function Equipment() {
                       {next}
                     </button>
                   ))}
-                  <button type="button" disabled={!canManage || actionEditor.disabled} onClick={() => archiveRecord(record)} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">
+                  <button type="button" disabled={!canManage || actionEditor.disabled} onClick={() => archiveRecord(record)} className="ml-auto text-sm text-equine-clay hover:text-equine-ink">
                     Archive
                   </button>
                 </div>
@@ -347,7 +358,7 @@ export default function Equipment() {
       />
       {/* FF-25-R011: what this page cannot do yet, said rather than hidden, and only while it is true. */}
       {unavailable.length > 0 && (
-        <section aria-label="Not available yet" className="mt-8 text-[12.5px] text-equine-inkMuted" data-testid="equipment-unavailable">
+        <section aria-label="Not available yet" className="mt-8 text-sm text-equine-inkMuted" data-testid="equipment-unavailable">
           <div className="label-eyebrow-muted mb-1">Not available yet</div>
           <ul className="list-disc ml-5">
             {unavailable.map((line) => <li key={line.text}>{line.text}</li>)}

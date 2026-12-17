@@ -74,6 +74,35 @@ const LESSON_ROLES = ["admin", "barn_owner", "barn_manager", "trainer"];
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 const timeKey = (row) => `${row.date || "9999"} ${row.start_time || "99:99"} ${row.arena_name || ""}`;
 
+function MoveLessonBooking({ row, disabled, execute }) {
+  const [destination, setDestination] = useState(null);
+  const name = (destination || "").trim().replace(/\s+/g, " ");
+  const unchanged = name.toLowerCase() === String(row.arena_name || "").trim().replace(/\s+/g, " ").toLowerCase();
+  if (destination === null) return (
+    <button type="button" className="btn-secondary text-sm py-2 px-4" disabled={disabled}
+      onClick={() => setDestination("")}>Move to another arena</button>
+  );
+  const move = async (event) => {
+    event.preventDefault();
+    if (disabled || !name || unchanged) return;
+    const saved = await execute("update", { target_id: row.id, data: { arena_name: name } });
+    if (saved) {
+      setDestination(null);
+      toast.success("Booking moved to " + name);
+    }
+  };
+  return (
+    <form onSubmit={move} className="flex flex-wrap items-center gap-2">
+      <label className="text-sm">Destination arena
+        <input autoFocus required value={destination} list="arena-destinations" onChange={event => setDestination(event.target.value)}
+          className="ml-2 rounded-lg bg-equine-soft border border-equine-graphite/60 px-2 py-2" />
+      </label>
+      <button type="submit" className="btn-primary text-sm py-2 px-4" disabled={disabled || !name || unchanged}>Move booking</button>
+      <button type="button" className="btn-secondary text-sm py-2 px-4" disabled={disabled} onClick={() => setDestination(null)}>Cancel</button>
+    </form>
+  );
+}
+
 export default function ArenaSchedule() {
   const { user } = useAuth();
   const canManage = ADMIN_ROLES.includes(user?.role);
@@ -239,7 +268,7 @@ export default function ArenaSchedule() {
         eyebrow="Operations"
         title={board?.share?.title || "Arena Schedule"}
         subtitle={<>Share arena availability and reservations with staff, trainers, and horse owners.
-          {board && error && <span className="block mt-2 text-[13.5px] text-equine-clay" data-testid="arena-not-current">Not current: the board couldn't be refreshed.</span>}</>}
+          {board && error && <span className="block mt-2 text-[15px] text-equine-clay" data-testid="arena-not-current">Not current: the board couldn't be refreshed.</span>}</>}
         action={
           <div className="flex items-center gap-3">
             <button onClick={copyLink} className="btn-secondary inline-flex items-center gap-2" data-testid="arena-copy">
@@ -269,7 +298,7 @@ export default function ArenaSchedule() {
                 onChange={(event) => setNote(event.target.value)}
                 rows={2}
                 placeholder="Note: Arena use is approved after barn confirmation."
-                className="w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-[13px] text-equine-ink outline-none focus:border-equine-lilac"
+                className="w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-sm text-equine-ink outline-none focus:border-equine-lilac"
                 data-testid="arena-share-note"
               />
             </div>
@@ -286,18 +315,18 @@ export default function ArenaSchedule() {
       )}
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading arena schedule...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading arena schedule...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Arena schedule unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
             {/* The rows and their actions are not shown, so none is offered against a list that was not read. Other
                 header actions (Add block, sharing) write on their own and are not affected. The note names actions, so
                 it is said only to people who have them; others get the reason alone (an owner on an unpublished board
                 gets the server's, where Refresh would not help). */}
-            {canManage && <div className="text-[13px] text-equine-inkMuted mt-1" data-testid="arena-load-error">The bookings, and the actions on them, are hidden until the board loads. Use Refresh to try again.</div>}
+            {canManage && <div className="text-sm text-equine-inkMuted mt-1" data-testid="arena-load-error">The bookings, and the actions on them, are hidden until the board loads. Use Refresh to try again.</div>}
           </div>
         </Card>
       ) : (
@@ -313,7 +342,7 @@ export default function ArenaSchedule() {
           {board?.share?.note && (
             <Card hover={false} className="mb-6">
               <div className="label-eyebrow-muted mb-2">Barn note</div>
-              <div className="text-[14px] text-equine-inkMuted leading-relaxed">{board.share.note}</div>
+              <div className="text-[15px] text-equine-inkMuted leading-relaxed">{board.share.note}</div>
             </Card>
           )}
 
@@ -323,7 +352,7 @@ export default function ArenaSchedule() {
             <Empty>
               <CalendarDays strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
               <div className="font-display text-2xl text-equine-ivory mb-1">No arena blocks shared</div>
-              <div className="text-[13px] text-equine-inkMuted mb-4">
+              <div className="text-sm text-equine-inkMuted mb-4">
                 {canManage ? "Add an availability, lesson, rental, or maintenance block." : "The barn has not published arena availability yet."}
               </div>
               {canManage && (
@@ -334,6 +363,9 @@ export default function ArenaSchedule() {
             </Empty>
           ) : (
             <Card hover={false} data-testid="arena-list">
+              {canManage && board?.lesson_links && <datalist id="arena-destinations">
+                {(board.resources || []).map(arena => <option key={arena.name} value={arena.name} />)}
+              </datalist>}
               <div className="space-y-3">
                 {rows.map((row) => {
                   const status = row.status || "open";
@@ -343,49 +375,53 @@ export default function ArenaSchedule() {
                         <div className="w-full xl:w-40 flex-shrink-0">
                           <div className="label-eyebrow-muted mb-1">{row.date || "Date TBD"}</div>
                           <div className="font-display text-2xl text-equine-ink leading-none">{row.start_time || "—"}</div>
-                          <div className="text-[12px] text-equine-inkMuted mt-1">to {row.end_time || "—"}</div>
+                          <div className="text-sm text-equine-inkMuted mt-1">to {row.end_time || "—"}</div>
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2 flex-wrap mb-1">
                             <div className="font-display text-2xl text-equine-ink truncate">{row.title || "Arena block"}</div>
                             <StatusPill tone={STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
                           </div>
-                          <div className="text-[13px] text-equine-inkMuted">
+                          <div className="text-sm text-equine-inkMuted">
                             {row.arena_name || "Arena"} · {DURATION_LABEL[row.rental_duration || ""] || labelFor(row.rental_duration)}
                             {row.owner_name ? ` · ${row.owner_name}` : ""}
                             {row.horse_name ? ` · ${row.horse_name}` : ""}
                             {/* FF-19-R005 (arena_requests): the lesson this booking is for. */}
                             {board?.lesson_links && row.lesson_id && LESSON_ROLES.includes(user?.role)
-                              ? <> · <Link to="/lessons" className="text-equine-lilac" data-testid={`arena-row-lesson-${row.id}`}>Lesson</Link></> : null}
+                              ? <> · <Link to="/lessons" className="text-equine-deepIce" data-testid={`arena-row-lesson-${row.id}`}>Lesson</Link></> : null}
                           </div>
-                          {row.notes && <div className="text-[13px] text-equine-ink mt-1">{row.notes}</div>}
+                          {row.notes && <div className="text-sm text-equine-ink mt-1">{row.notes}</div>}
                           {canManage && board?.lesson_links && LESSON_ROLES.includes(user?.role) && linking?.id !== row.id && (
-                            <button type="button" onClick={() => setLinking({ id: row.id, lesson_id: row.lesson_id || "", was: row.lesson_id || "" })} className="text-[12px] text-equine-inkMuted underline min-h-[44px]" data-testid={`arena-row-link-lesson-${row.id}`}>
+                            <button type="button" onClick={() => setLinking({ id: row.id, lesson_id: row.lesson_id || "", was: row.lesson_id || "" })} className="text-sm text-equine-inkMuted underline min-h-[44px]" data-testid={`arena-row-link-lesson-${row.id}`}>
                               {row.lesson_id ? "Change lesson" : "Link a lesson"}
                             </button>
                           )}
                         </div>
                         {canManage && (
                           <div className="flex flex-wrap items-center gap-2 xl:justify-end">
-                            <button type="button" onClick={() => setStatus(row, "open")} className="btn-secondary text-[12px] py-2 px-4" disabled={rowActionsOff || status === "open"}>Open</button>
-                            <button type="button" onClick={() => setStatus(row, "reserved")} className="btn-secondary text-[12px] py-2 px-4" disabled={rowActionsOff || status === "reserved"}>Reserve</button>
-                            <button type="button" onClick={() => setStatus(row, "maintenance")} className="btn-secondary text-[12px] py-2 px-4" disabled={rowActionsOff || status === "maintenance"}>Maintenance</button>
-                            <button type="button" onClick={() => setStatus(row, "lesson")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1" disabled={rowActionsOff || status === "lesson"}>
+                            <button type="button" onClick={() => setStatus(row, "open")} className="btn-secondary text-sm py-2 px-4" disabled={rowActionsOff || status === "open"}>Open</button>
+                            <button type="button" onClick={() => setStatus(row, "reserved")} className="btn-secondary text-sm py-2 px-4" disabled={rowActionsOff || status === "reserved"}>Reserve</button>
+                            <button type="button" onClick={() => setStatus(row, "maintenance")} className="btn-secondary text-sm py-2 px-4" disabled={rowActionsOff || status === "maintenance"}>Maintenance</button>
+                            <button type="button" onClick={() => setStatus(row, "lesson")} className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1" disabled={rowActionsOff || status === "lesson"}>
                               <CheckCircle2 className="w-3.5 h-3.5" /> Lesson
                             </button>
-                            <button type="button" onClick={() => archiveRecord(row)} disabled={rowActionsOff} className="text-[12px] text-equine-clay hover:text-equine-ink px-2 disabled:opacity-50">Archive</button>
+                            {board?.lesson_links && row.lesson_id && new Date(row.lesson_start).getTime() > Date.now()
+                              && ["reserved", "lesson", "private", "", null, undefined].includes(row.status) && (
+                                <MoveLessonBooking row={row} disabled={rowActionsOff} execute={actionEditor.execute} />
+                              )}
+                            <button type="button" onClick={() => archiveRecord(row)} disabled={rowActionsOff} className="text-sm text-equine-clay hover:text-equine-ink px-2 disabled:opacity-50">Archive</button>
                           </div>
                         )}
                       </div>
                       {canManage && linking?.id === row.id && (
                         <div className="mt-3 flex items-center gap-2 flex-wrap">
-                          <select aria-label="Lesson for this block" value={linking.lesson_id} onChange={(e) => setLinking({ ...linking, lesson_id: e.target.value })} className="flex-1 min-w-[220px] bg-equine-soft border border-equine-graphite/60 rounded-lg px-2 py-2 text-[12px]" data-testid={`arena-row-lesson-pick-${row.id}`}>
+                          <select aria-label="Lesson for this block" value={linking.lesson_id} onChange={(e) => setLinking({ ...linking, lesson_id: e.target.value })} className="flex-1 min-w-[220px] bg-equine-soft border border-equine-graphite/60 rounded-lg px-2 py-2 text-sm" data-testid={`arena-row-lesson-pick-${row.id}`}>
                             <option value="">No lesson</option>
                             {linking.was && !lessons.some((o) => o.v === linking.was) && <option value={linking.was}>Current lesson</option>}
                             {lessons.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
                           </select>
-                          <button type="button" onClick={() => saveLesson(row)} disabled={rowActionsOff || linking.lesson_id === linking.was} className="btn-primary text-[12px] py-2 px-4 disabled:opacity-40" data-testid={`arena-row-lesson-save-${row.id}`}>Save lesson</button>
-                          <button type="button" onClick={() => setLinking(null)} className="btn-secondary text-[12px] py-2 px-4">Cancel</button>
+                          <button type="button" onClick={() => saveLesson(row)} disabled={rowActionsOff || linking.lesson_id === linking.was} className="btn-primary text-sm py-2 px-4 disabled:opacity-40" data-testid={`arena-row-lesson-save-${row.id}`}>Save lesson</button>
+                          <button type="button" onClick={() => setLinking(null)} className="btn-secondary text-sm py-2 px-4">Cancel</button>
                         </div>
                       )}
                     </div>
@@ -418,8 +454,8 @@ export default function ArenaSchedule() {
 const Metric = ({ label, value, tone }) => (
   <Card hover={false} className="p-4">
     <div className="label-eyebrow-muted mb-2">{label}</div>
-    <div className="flex items-end justify-between gap-3">
-      <div className="font-display text-3xl text-equine-ink leading-none">{value}</div>
+    <div className="flex flex-wrap items-end justify-between gap-x-3 gap-y-2">
+      <div className={`min-w-0 break-words font-display text-equine-ink leading-none ${tone ? "text-[22px] sm:text-3xl" : "text-3xl"}`}>{value}</div>
       {tone && <StatusPill tone={tone}>{String(value).toLowerCase()}</StatusPill>}
     </div>
   </Card>

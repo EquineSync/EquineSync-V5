@@ -414,9 +414,14 @@ async def carry_health_history(db, horse_id: str, source: str, destination: str,
     """A cleaned copy of the horse's health records for the barn it arrives at, with only what travels
     (``CARRIED_FIELDS``); the originals stay with the old barn. Shared by a facility move and a sale to another barn.
     ``stamp`` names what carried them (the move or the transfer)."""
+    from core import clinical_corrections
     carried: Dict[str, int] = {}
     for name, fields in CARRIED_FIELDS.items():
-        rows = await db[name].find({"horse_id": horse_id, "barn_id": source}, {"_id": 0}).to_list(5000)
+        # FF-06-R008-A: a row recorded on the wrong horse never travels with it (the lead, 22 Nov 2026).
+        corrected = name in clinical_corrections.FIELDS
+        rows = await db[name].find({"horse_id": horse_id, "barn_id": source,
+                                    **(clinical_corrections.NOT_ON_THE_WRONG_HORSE if corrected else {})},
+                                   {"_id": 0}).to_list(5000)
         copied = 0
         for old in rows:
             # Each copy remembers the record it began as, so a barn never
@@ -427,13 +432,23 @@ async def carry_health_history(db, horse_id: str, source: str, destination: str,
                     {"horse_id": horse_id, "barn_id": destination, "$or": [{"id": origin}, {"carried_origin_id": origin}]},
                     {"_id": 0, "id": 1}):
                 continue
-            new = {k: old[k] for k in fields if k in old}
-            new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse_id, "barn_id": destination,
-                        "created_at": old.get("created_at") or now, **stamp, "carried_at": now, "carried_origin_id": origin})
+            def copy_of(row: Dict[str, Any], *, name=name, fields=fields, corrected=corrected, origin=origin) -> Dict[str, Any]:
+                new = {k: row[k] for k in fields if k in row}
+                if corrected:   # its label and each version's kind, values and date: never the reason, never a person
+                    new.update(clinical_corrections.carried(row, fields))   # each version: only what the copy carries
+                new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse_id, "barn_id": destination,
+                            "created_at": row.get("created_at") or now, **stamp, "carried_at": now, "carried_origin_id": origin})
+                return new
             # 14d: the copy goes without its author; the owner still reads who recorded it (core/authorship.py). Kept
             # first, so a copy is never left without it: a repeat keeps the first.
             await authorship.keep_for_the_owner(db, name, horse_id, origin, old, now=now)
-            await db[name].insert_one(new)
+            if corrected and clinical_corrections.enabled():
+                # FF-06-R008-A: made in one transaction that reads the entry again and writes it, so a correction or a
+                # wrong-horse marking is never missed by the copy.
+                if not await clinical_corrections.carry_copy(db, name, old, copy_of):
+                    continue   # marked on the wrong horse since it was read: it doesn't travel
+            else:
+                await db[name].insert_one(copy_of(old))
             copied += 1
         carried[name] = copied
     return carried
@@ -747,16 +762,23 @@ async def delete_retained(db, user, move_id: str) -> Dict[str, Any]:
     row = await _load(db, user, move_id)
     if not view(user, row)["can_delete_retained"]:
         raise HTTPException(403, "Only the management of the barn the horse left can delete what it kept")
+    # FF-10-R010: an order a person's request made keeps its record, so a retry of that save is never made twice. Only
+    # the orders whose records were kept are deleted below: one saved meanwhile stays (CodeRabbit on #2056).
+    from core import medication_orders
+    kept = await medication_orders.keep_request_records(db, row["horse_id"], row["source_barn_id"])
     await te.claim_move(db, row)
     source, horse_id = row["source_barn_id"], row["horse_id"]
     deleted: Dict[str, int] = {}
-    meds = await db.medications.find({"horse_id": horse_id, "barn_id": source}, {"_id": 0, "id": 1}).to_list(5000)
+    meds = await db.medications.find(medication_orders.deletable_orders(horse_id, source, kept),
+                                     {"_id": 0, "id": 1}).to_list(5000)   # an order kept back keeps its logs too
     med_ids = [m["id"] for m in meds if m.get("id")]
     if med_ids:
         result = await te.delete_many(db, "medication_logs", {"barn_id": source, "medication_id": {"$in": med_ids}})
         deleted["medication_logs"] = getattr(result, "deleted_count", 0)
     for name in RETAINED_COLLECTIONS:
-        result = await te.delete_many(db, name, {"horse_id": horse_id, "barn_id": source})
+        query = medication_orders.deletable_orders(horse_id, source, kept) if name == "medications" \
+            else {"horse_id": horse_id, "barn_id": source}
+        result = await te.delete_many(db, name, query)
         deleted[name] = getattr(result, "deleted_count", 0)
     saved = await _save(db, row, user, "retained_deleted", {"retained_deleted_at": _now(), "retained_deleted_by_user_id": user.get("id"),
                                                              "retained_deleted_counts": deleted})

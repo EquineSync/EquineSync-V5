@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import audit
+from core import provider_booking_requests as bk
 from core import provider_visit_requests as vr
 from core import provider_visits as pv
 from core.horse_ledger_grants import is_removed_custodian
@@ -88,6 +89,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/service-provider/visits", status_code=201, dependencies=gated)
     async def plan(body: PlanIn, request: Request, user=Depends(get_current_user)):
         await _provider(user, request)
+        pv.refuse_server_operation(body.operation_id)   # the accept and booking paths plan under those ids (#2073)
         row, created = await pv.plan(db, user, horse_ids=body.horse_ids, category=body.category,
                                      service=body.service, timing=body.timing, operation_id=body.operation_id,
                                      visit_mode=body.visit_mode)
@@ -107,6 +109,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                   expected_revision=body.expected_revision)
         await _audit("rescheduled", user, request, row, mode=row["timing"]["mode"])
         await vr.visit_changed(db, row, "rescheduled")   # a barn's group visit: the owner side is told
+        await bk.visit_changed(db, row, "rescheduled")   # a booking request: it takes the new time, the requester told
         return await pv.view(db, row)
 
     @router.post("/service-provider/visits/{visit_id}/cancel", dependencies=gated)
@@ -115,23 +118,27 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await pv.cancel(db, user, visit_id, reason=body.reason, expected_revision=body.expected_revision)
         await _audit("cancelled", user, request, row)
         await vr.visit_changed(db, row, "cancelled")
+        await bk.visit_changed(db, row, "cancelled")     # a booking request: it closes or shows the cancel
         return await pv.view(db, row)
 
     @router.post("/service-provider/visits/{visit_id}/results", dependencies=gated)
     async def result(visit_id: str, body: ResultIn, request: Request, user=Depends(get_current_user)):
         await _provider(user, request, visit_id)
+        from core import provider_service_closure
+
+        async def repair(visit):   # a replay refused once the grant ended still repairs the care ledger (#2054)
+            await provider_service_closure.sync_ledger(db, visit, body.horse_id, user=user, request=request)
         row, created = await pv.record_result(
             db, user, visit_id, horse_id=body.horse_id, outcome=body.outcome,
             service_performed=body.service_performed, notes=body.notes, remaining_work=body.remaining_work,
             follow_up_due=body.follow_up_due, performed_on=body.performed_on,
             corrects_version=body.corrects_version, operation_id=body.operation_id,
-            expected_revision=body.expected_revision)
+            expected_revision=body.expected_revision, repair=repair)
         if created:
             await _audit("result_recorded", user, request, row, horse_id=body.horse_id, outcome=body.outcome,
                          correction=body.corrects_version is not None)
         # FF-46-R008 (PROVIDER_FEATURES=service_closure): a completion goes into the care ledger; a replay
         # repeats it safely, so a retried write heals a ledger write that did not happen.
-        from core import provider_service_closure
         await provider_service_closure.sync_ledger(db, row, body.horse_id, user=user, request=request)
         return await pv.view(db, row)
 
@@ -160,6 +167,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if owner:
             from core import provider_word_sharing as ws   # imports core.provider_visits
             await ws.owner_choices(db, user, horse, items)
+            from core import dispute_cases   # FF-46-R010: adds can_complain, only under PROVIDER_FEATURES=disputes
+            await dispute_cases.offer_visit_complaints(db, user, horse, items)
         return {"items": items}
 
     return router

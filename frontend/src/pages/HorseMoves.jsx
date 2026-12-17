@@ -11,7 +11,7 @@ import { useAuth } from "../context/AuthContext";
 import { isMinorAccount } from "../lib/billingAccess";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
 const STATUS = {
   awaiting_owner: "Waiting for the owner", awaiting_destination: "Waiting for the new barn",
   awaiting_new_trainer: "Waiting for the new trainer", awaiting_release: "Waiting for the current trainer",
@@ -45,28 +45,28 @@ function MoveRow({ move, onSaved, minor }) {
       {form.verb==="decline" && <div><label>Reason (optional)<input disabled={editor.busy || editor.pending || editor.locked} value={form.reason} onChange={e=>setForm({...form,reason:e.target.value})} className={input} /></label><button type="button" disabled={editor.disabled} onClick={()=>editor.execute("decline",{reason:form.reason.trim()||null})}>Confirm decline</button><button type="button" onClick={()=>editor.guardLeave(()=>setForm({...form,verb:""}))}>Keep open</button></div>}
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
-          <div className="text-[14px] text-equine-ivory">{move.horse_name || "Horse"} <span className="text-equine-inkMuted">{where}</span></div>
-          <div className="text-[12px] text-equine-inkMuted mt-0.5">Started {fmtDate(move.created_at)} by {move.initiated_by_name}{move.note ? ` · ${move.note}` : ""}{move.decline_reason ? ` · ${move.decline_reason}` : ""}</div>
+          <div className="text-[15px] text-equine-ivory">{move.horse_name || "Horse"} <span className="text-equine-inkMuted">{where}</span></div>
+          <div className="text-sm text-equine-inkMuted mt-0.5">Started {fmtDate(move.created_at)} by {move.initiated_by_name}{move.note ? ` · ${move.note}` : ""}{move.decline_reason ? ` · ${move.decline_reason}` : ""}</div>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <StatusPill tone={TONE[move.status] || "warning"}>{STATUS[move.status] || move.status}</StatusPill>
           {move.can_answer && !minor && (
             <>
-              <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "approve")} className="btn-primary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-approve-${move.id}`}>{move.status === "awaiting_destination" ? "Accept the horse" : "Agree"}</button>
-              <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "decline")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-decline-${move.id}`}>Decline</button>
+              <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "approve")} className="btn-primary !py-1.5 !px-3 text-sm" data-testid={`horse-move-approve-${move.id}`}>{move.status === "awaiting_destination" ? "Accept the horse" : "Agree"}</button>
+              <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "decline")} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`horse-move-decline-${move.id}`}>Decline</button>
             </>
           )}
-          {move.can_cancel && !minor && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "cancel")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-cancel-${move.id}`}>Cancel</button>}
-          {move.can_delete_own_training && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "delete-my-training")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-delete-training-${move.id}`}>Delete my training records</button>}
-          {move.can_delete_retained && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "delete-retained")} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`horse-move-delete-${move.id}`}>Delete the records we kept</button>}
+          {move.can_cancel && !minor && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "cancel")} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`horse-move-cancel-${move.id}`}>Cancel</button>}
+          {move.can_delete_own_training && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "delete-my-training")} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`horse-move-delete-training-${move.id}`}>Delete my training records</button>}
+          {move.can_delete_retained && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "delete-retained")} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`horse-move-delete-${move.id}`}>Delete the records we kept</button>}
         </div>
       </div>
       {move.status === "completed" && move.kind === "facility" && move.owner_account_outcome && (
-        <div className={`text-[12.5px] mt-2 ${move.owner_account_outcome === "stays_other_horses" ? "text-equine-amber" : "text-equine-inkMuted"}`} data-testid={`horse-move-owner-${move.id}`}>
+        <div className={`text-sm mt-2 ${move.owner_account_outcome === "stays_other_horses" ? "text-equine-ink font-medium" : "text-equine-inkMuted"}`} data-testid={`horse-move-owner-${move.id}`}>
           {OWNER_OUTCOME[move.owner_account_outcome]}
         </div>
       )}
-      {move.retained_deleted_at && <div className="text-[12px] text-equine-inkMuted mt-1">The old barn deleted its kept records on {fmtDate(move.retained_deleted_at)}.</div>}
+      {move.retained_deleted_at && <div className="text-sm text-equine-inkMuted mt-1">The old barn deleted its kept records on {fmtDate(move.retained_deleted_at)}.</div>}
     </div>
   );
 }
@@ -133,7 +133,7 @@ export default function HorseMoves() {
       )}
 
       <CareEditorStatus editor={editor} /><Card data-testid="horse-moves-start">
-        {minor && <p className="text-[13px] text-equine-inkMuted mb-2" data-testid="horse-moves-minor">A minor can't start a move. Ask your guardian or the barn.</p>}
+        {minor && <p className="text-sm text-equine-inkMuted mb-2" data-testid="horse-moves-minor">A minor can't start a move. Ask your guardian or the barn.</p>}
         <fieldset disabled={minor || busy || editor.busy || editor.pending || editor.locked}><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><ArrowRightLeft className="w-5 h-5 text-equine-lilac" /> Start a move</h3>
         <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3">
           <label className="block"><div className="label-eyebrow mb-1.5">Horse</div>
@@ -155,13 +155,13 @@ export default function HorseMoves() {
                 <input disabled={editor.busy || editor.pending || editor.locked} value={query} onChange={(e) => { searchGeneration.current += 1; setBarns(null); setBarn(null); setQuery(e.target.value); }} className={input} data-testid="horse-moves-query" /></label>
               <button type="submit" disabled={query.trim().length < 3} className="btn-secondary inline-flex items-center gap-2 disabled:opacity-40" data-testid="horse-moves-search"><Search className="w-4 h-4" /> Search</button>
             </form>
-            {barns && barns.length === 0 && <div className="text-[13px] text-equine-inkMuted mt-2" data-testid="horse-moves-none">No barn found by that name. A barn has to be on EquineSync to receive a horse.</div>}
+            {barns && barns.length === 0 && <div className="text-sm text-equine-inkMuted mt-2" data-testid="horse-moves-none">No barn found by that name. A barn has to be on EquineSync to receive a horse.</div>}
             {barns && barns.map((b) => (
-              <label key={b.id} className="flex items-center gap-2.5 py-2 text-[14px] text-equine-ivory" data-testid={`horse-moves-barn-${b.id}`}>
+              <label key={b.id} className="flex items-center gap-2.5 py-2 text-[15px] text-equine-ivory" data-testid={`horse-moves-barn-${b.id}`}>
                 <input disabled={editor.busy || editor.pending || editor.locked} type="radio" name="destination" checked={barn?.id === b.id} onChange={() => setBarn(b)} /> {b.name}
               </label>
             ))}
-            <p className="text-[12.5px] text-equine-inkMuted mt-2 max-w-2xl">The new barn's management accepts the horse. If you are not the owner, the owner agrees first. Stall, turnout group and trainer are cleared on arrival; staff names and costs do not travel.</p>
+            <p className="text-sm text-equine-inkMuted mt-2 max-w-2xl">The new barn's management accepts the horse. If you are not the owner, the owner agrees first. Stall, turnout group and trainer are cleared on arrival; staff names and costs do not travel.</p>
           </div>
         )}
 
@@ -171,7 +171,7 @@ export default function HorseMoves() {
               <option value="">{horseId ? "Choose a trainer…" : "Choose a horse first"}</option>
               {trainers.filter((t) => !t.current).map((t) => <option key={t.id} value={t.id}>{t.full_name}</option>)}
             </select>
-            <p className="text-[12.5px] text-equine-inkMuted mt-2 max-w-2xl">The new trainer accepts. If you are the new trainer asking for the horse, the current trainer or barn management releases it. The current trainer keeps their own session notes.</p>
+            <p className="text-sm text-equine-inkMuted mt-2 max-w-2xl">The new trainer accepts. If you are the new trainer asking for the horse, the current trainer or barn management releases it. The current trainer keeps their own session notes.</p>
           </label>
         )}
 
@@ -182,7 +182,7 @@ export default function HorseMoves() {
 
       <Card className="mt-6" data-testid="horse-moves-list">
         <h3 className="font-display text-2xl text-equine-ivory">Moves</h3>
-        {rest.length === 0 && <div className="text-[12.5px] text-equine-inkMuted mt-3" data-testid="horse-moves-empty">No moves yet.</div>}
+        {rest.length === 0 && <div className="text-sm text-equine-inkMuted mt-3" data-testid="horse-moves-empty">No moves yet.</div>}
         {rest.map((m) => <MoveRow key={m.id} move={m} onSaved={load} minor={minor} />)}
       </Card>
     </div>

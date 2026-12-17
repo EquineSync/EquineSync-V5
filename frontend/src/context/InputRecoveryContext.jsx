@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { UNSAFE_NavigationContext } from "react-router-dom";
 import { setRecoveryLeaveHandler } from "../lib/recoveryLifecycle";
 import { useAuth } from "./AuthContext";
@@ -7,11 +8,14 @@ const InputRecoveryContext = createContext(null);
 export const useInputRecovery = () => useContext(InputRecoveryContext);
 const previewFields = (value, prefix = "") => Object.entries(value || {}).flatMap(([key, item]) => {
   const name = `${prefix}${key}`.replace(/_/g, " ");
+  // A message draft's chosen files are private ids that mean nothing to the author; the count does (FF-28-R010 PR 1).
+  if (key === "draft_attachment_ids" && Array.isArray(item)) return item.length ? [`${prefix}files chosen: ${item.length}`] : [];
   if (item && typeof item === "object") return previewFields(item, `${name} · `);
   return item === null || item === "" ? [] : [`${name}: ${String(item)}`];
 });
 
-export function RecoveryStatus({ recovery, className = "" }) {
+// ``busy``: the form is sending, and a retained copy chosen now would be finished by that save's cleanup.
+export function RecoveryStatus({ recovery, className = "", busy = false }) {
   if (!recovery) return null;
   const labels = {
     preparing: "Preparing private recovery…", ready: "Private recovery ready",
@@ -21,17 +25,17 @@ export function RecoveryStatus({ recovery, className = "" }) {
     completed: "Submitted work recorded", inactive: "",
   };
   if (recovery.status === "inactive") return null;
-  return <div className={`text-[12px] leading-relaxed ${className}`} role="status" data-testid="private-recovery-status">
+  return <div className={`text-sm leading-relaxed ${className}`} role="status" data-testid="private-recovery-status">
     <span>{labels[recovery.status] || "Private recovery needs attention"}</span>
     {recovery.restored && <span> · Saved input restored</span>}
     {recovery.error && <div className="text-equine-clay">{recovery.error}</div>}
-    {(recovery.status === "conflict" || (recovery.retainedCopies && recovery.ready)) && <button type="button" className="underline mt-1" onClick={recovery.loadConflicts}>Review retained copies</button>}
+    {!recovery.openFailed && (recovery.status === "conflict" || (recovery.retainedCopies && recovery.ready)) && <button type="button" className="underline mt-1" disabled={busy} onClick={recovery.loadConflicts}>Review retained copies</button>}
     {recovery.conflicts && <div className="mt-2 space-y-3">
       <p>Review a saved copy. The other encrypted copies remain on this device; no official record changes.</p>
       {recovery.conflicts.map((copy, index) => <div key={copy.id} className="border rounded-lg p-3">
         <div className="font-semibold">{copy.label} {index + 1}</div>
         <ul className="max-h-48 overflow-auto break-words my-2">{previewFields(copy.value).map((line, i) => <li key={i}>{line}</li>)}</ul>
-        <button type="button" className="btn-secondary" onClick={() => recovery.chooseConflict(copy.id)}>Continue with this copy</button>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={() => recovery.chooseConflict(copy.id)}>Continue with this copy</button>
       </div>)}
     </div>}
   </div>;
@@ -46,6 +50,11 @@ export function InputRecoveryProvider({ children }) {
   const actor = useRef(actorId);
   const generation = useRef(0);
   const [dialog, setDialog] = useState(null);
+  const [leaveDialogContainer, setLeaveDialogContainer] = useState(null);
+  const registerLeaveDialogContainer = useCallback((container) => {
+    setLeaveDialogContainer(container);
+    return () => setLeaveDialogContainer((current) => current === container ? null : current);
+  }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const dialogRef = useRef(null);
@@ -185,10 +194,10 @@ export function InputRecoveryProvider({ children }) {
       if (isCurrent()) setError(failure?.message || "Your draft needs attention. Stay here to keep your input.");
     } finally { if (generation.current === currentGeneration) setBusy(false); }
   };
-  const value = useMemo(() => ({ register, requestLeave }), [register, requestLeave]);
-  return <InputRecoveryContext.Provider value={value}>
-    {children}
-    {dialog && <div className="fixed inset-0 z-[110] bg-black/60 flex items-center justify-center p-4">
+  const leaveDialogOpen = Boolean(dialog);
+  const value = useMemo(() => ({ register, requestLeave, leaveDialogOpen, registerLeaveDialogContainer }),
+    [register, requestLeave, leaveDialogOpen, registerLeaveDialogContainer]);
+  const leaveDialog = dialog && <div className="fixed inset-0 z-[110] bg-black/60 flex items-center justify-center p-4">
       <div ref={dialogRef} role="alertdialog" aria-modal="true" aria-labelledby="leave-draft-title" aria-describedby="leave-draft-description" className="w-full max-w-lg rounded-xl bg-white text-equine-ink p-5 shadow-xl" onKeyDown={(event) => {
         if (event.key === "Escape") { event.preventDefault(); stay(); }
         if (event.key === "Tab") {
@@ -209,6 +218,9 @@ export function InputRecoveryProvider({ children }) {
           <button disabled={busy} className="btn-secondary" onClick={stay}>Stay</button>
         </div>
       </div>
-    </div>}
+    </div>;
+  return <InputRecoveryContext.Provider value={value}>
+    {children}
+    {leaveDialog && (leaveDialogContainer ? createPortal(leaveDialog, leaveDialogContainer) : leaveDialog)}
   </InputRecoveryContext.Provider>;
 }

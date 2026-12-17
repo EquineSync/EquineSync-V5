@@ -11,6 +11,7 @@ from typing import Any, Dict, Iterable, List
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from core.barn_clock import barn_zone
 from core.horse_scope import NOT_MERGED
 from core.tenancy import barn_filter, resolve_barn_id
 
@@ -89,11 +90,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ]
         upcoming_lessons = [row for row in lessons if not row.get("completed")]
 
+        # FF-01-R006 (R006-1c-3), the lead (28 Nov 2026): the badge names the clock the data was computed on. That is
+        # the zone of the barn this center reads (the request's barn, as barn_filter scopes every read above), from
+        # barn_zone, as GET /tasks/today names it for the same person: a barn with no zone set, or a sign-up's own
+        # workspace, reads on the default zone. Never empty, so the trainer's Today and this page tell one clock.
+        timezone = str((await barn_zone(db, resolve_barn_id(user))).key)
+
         return {
             "trainer": {
                 "id": user.get("id"),
                 "name": user.get("full_name") or user.get("email"),
             },
+            "timezone": timezone,
             "counts": {
                 "assigned_horses": len(assigned_horses),
                 "riders": len(riders),

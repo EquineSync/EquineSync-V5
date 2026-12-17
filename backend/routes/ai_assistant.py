@@ -22,6 +22,7 @@ from pymongo.errors import CollectionInvalid, DuplicateKeyError, OperationFailur
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
+from core.ai_review_provenance import OBSERVED_INVENTORY_SOURCES
 from core.tenancy import resolve_barn_id
 from services.ai_draft_extractor import (
     AIStorageClient,
@@ -602,12 +603,13 @@ class DraftJobCreateIn(BaseModel):
     source_text: Optional[str] = Field(default=None, max_length=16000)
     # FF-48-R002/R006: typed text that came from iOS on-device dictation. Provenance only.
     capture_origin: Optional[Literal["ios_on_device_dictation"]] = None
+    receipt_review_version: Optional[str] = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     def model_dump(self, **kwargs):
-        # Without a dictation origin the body dumps exactly as before the field
-        # existed, so fingerprints and stored bodies (queued creates, the invoice
-        # generation binding) still match.
+        # Omit absent provenance and review fields so legacy command fingerprints still replay.
         data = super().model_dump(**kwargs)
+        if data.get("receipt_review_version") is None:
+            data.pop("receipt_review_version", None)
         if data.get("capture_origin") is None:
             data.pop("capture_origin", None)
         return data
@@ -683,6 +685,8 @@ class OfficialSaveItemIn(BaseModel):
     source_confidence: Optional[Any] = None
     review_status: str = Field(..., max_length=40)
     notes: Optional[List[str] | str] = None
+    # FF-05-R007: the reviewer counted this current quantity themselves (it is not the source's purchased or seen count).
+    current_quantity_verified: bool = False
 
     @field_validator(
         "name",
@@ -1042,6 +1046,13 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 return await _create_replay(previous, fingerprint)
         configured = getattr(extractor, "configured", None)
         if callable(configured) and not configured():
+            if body.source_id and body.source_type in {"invoice", "service_invoice"}:
+                from routes.receipt_intake import receipt_source, unavailable
+                retained = await db[AI_SOURCE_COLLECTION].find_one(
+                    {"id": body.source_id, "barn_id": barn_id, "user_id": user["id"]},
+                    {"origin.kind": 1, "mime_type": 1, "source_type": 1})
+                if retained and receipt_source(retained):
+                    unavailable()
             # FF-38-R013: say so before a job, usage or source is recorded.
             raise HTTPException(503, {
                 "code": "ai_provider_not_configured",
@@ -1053,6 +1064,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         source_doc = None
         source_text = body.source_text
         file_bytes = None
+        verified_receipt = False
         mime_type = "text/plain"
         filename = "source.txt"
         inline_source_doc = None
@@ -1067,6 +1079,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 raise HTTPException(409, "AI source upload is not confirmed")
             if source_doc.get("source_type") != body.source_type:
                 raise HTTPException(400, "source_type mismatch")
+            from routes.receipt_intake import receipt_source
+            if receipt_source(source_doc):
+                file_bytes = await require_receipt_confirmation(user, source_doc, body.receipt_review_version)
+                verified_receipt = True
             mime_type = source_doc["mime_type"]
             filename = source_doc.get("filename") or _generic_source_filename(None, mime_type=mime_type)
         else:
@@ -1172,6 +1188,9 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 config=budget_config,
             )
         except HTTPException as exc:
+            if verified_receipt and exc.status_code == 429 and isinstance(exc.detail, dict) and exc.detail.get("code") == "ai_budget_exhausted":
+                from routes.receipt_intake import receipt_budget_refusal
+                receipt_budget_refusal(exc)
             if image_estimate_enabled:
                 return await image_admission_refusal(exc)
             raise
@@ -1690,8 +1709,14 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         items = [item.model_dump() for item in body.items]
         for index, item in enumerate(items):
             _require_save_ready_item(item, index=index)
+        hashed = body.model_dump(exclude={"idempotency_key"})
+        for item in hashed["items"]:
+            # FF-05-R007: an unticked mark is how every request read before it existed, so a retry of a save made
+            # before this change still matches its receipt.
+            if not item.get("current_quantity_verified"):
+                item.pop("current_quantity_verified", None)
         request_hash = _hash_text(json.dumps(
-            body.model_dump(exclude={"idempotency_key"}), sort_keys=True,
+            hashed, sort_keys=True,
             separators=(",", ":"), ensure_ascii=False,
         ))
 
@@ -1720,6 +1745,21 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 raise HTTPException(409, "AI draft job has already been terminally reviewed")
             if job.get("source_type") not in AI_OFFICIAL_SAVE_SOURCE_TYPES[body.lane]:
                 raise HTTPException(422, "AI draft source type is not approved for this official-save lane")
+            # FF-05-R007: a photo count, a purchased quantity or a walk note is not stock on hand. A quantity from such a
+            # source is saved only when the reviewer says they counted it themselves; otherwise it is refused, never
+            # taken as stock. The purchase stays with its source draft (source_draft_job_id), apart from the stock.
+            observed = body.lane == "inventory_supply" and job.get("source_type") in OBSERVED_INVENTORY_SOURCES
+            if observed:
+                for index, item in enumerate(items):
+                    if item.get("quantity") is not None and not item.get("current_quantity_verified"):
+                        # The request's place for the row, and its storage place: the browser leaves rejected cards
+                        # out, so two rows of one name are told apart by where they are kept.
+                        where = ", ".join(v for v in (item.get("name"), item.get("storage_location")) if v)
+                        raise HTTPException(422, {
+                            "code": "current_quantity_unverified", "index": index,
+                            "message": f"Item {index + 1} ({where}): tick “I verified this current quantity”, or "
+                                       "leave the quantity blank. A receipt, a photo or a walk note is not stock on hand.",
+                        })
             source = await db[AI_SOURCE_COLLECTION].find_one(
                 {"id": job.get("source_id"), "barn_id": barn_id, "user_id": user.get("id")},
                 {"_id": 0}, session=session,
@@ -1796,6 +1836,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                         "location": item.get("storage_location"), "storage_location": item.get("storage_location"),
                         "horse_or_barn_assignment": item.get("horse_or_barn_assignment"),
                     }
+                    if observed:   # FF-05-R007: where the stock figure came from, as the workflow path records it
+                        record["quantity_basis"] = "unknown" if item.get("quantity") is None else "entered_in_review"
                 else:
                     record = {
                         **base, "title": item.get("title") or item.get("name"), "name": item.get("name"),
@@ -1878,6 +1920,12 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             return None
         usage = await _load_ai_usage(db, barn_id=resolve_barn_id(lane_user), date_key=_today_key())
         return _usage_projection(usage, _ai_budget_config())
+
+    from routes.receipt_intake import build_router as receipt_intake_router
+    receipt_router, require_receipt_confirmation = receipt_intake_router(db=db, get_current_user=get_current_user, storage=storage_client,
+        configured=lambda: extractor.configured() if callable(getattr(extractor, "configured", None))
+        else not isinstance(extractor, OpenAIDraftExtractor), load_usage=_lane_usage)
+    combined.include_router(receipt_router)
 
     combined.include_router(build_lanes_router(db=db, get_current_user=get_current_user,
         provider_configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor),

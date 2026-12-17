@@ -26,7 +26,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core import audit
-from core import privileged_session
+from core import platform_authority, privileged_session
+from core.admin_action_claims import matched
 from core.permissions import (
     PLATFORM_ROLES,
     platform_role,
@@ -103,6 +104,18 @@ def _normalise_note(note: Optional[str]) -> Optional[str]:
     return text
 
 
+# What each action that writes ``account_status`` answers for a deleted account. Either one would take the account out of
+# the purge and the hourly deletion steps, which look for "deleted".
+_DELETED_REFUSAL = {
+    "suspend": "This account was deleted, so it can't be suspended.",
+    "reactivate": "This account was deleted, so it can't be reactivated.",
+}
+
+
+def _is_deleted(user_doc: Dict[str, Any]) -> bool:
+    return str(user_doc.get("account_status") or "").strip().lower() == "deleted"
+
+
 def _check_user_mutation_allowed(actor: Dict[str, Any], target: Dict[str, Any],
                                  action: str) -> None:
     """Raise 403 if `actor` cannot perform `action` on `target`.
@@ -135,8 +148,8 @@ def _check_user_mutation_allowed(actor: Dict[str, Any], target: Dict[str, Any],
             raise HTTPException(403, f"Your platform role cannot {action} users.")
         # The lead's ruling of 15 Nov (I1 record): a deleted account's details are already removed, so reactivating it
         # restores nothing, and it would leave an active empty account the 90-day purge then skips for good.
-        if action == "reactivate" and str(target.get("account_status") or "").strip().lower() == "deleted":
-            raise HTTPException(409, "This account was deleted, so it can't be reactivated.")
+        if action in _DELETED_REFUSAL and _is_deleted(target):
+            raise HTTPException(409, _DELETED_REFUSAL[action])
         return
 
     # Unknown action — defensive default-deny.
@@ -164,7 +177,7 @@ class _NoteBody(BaseModel):
 
 
 
-def register(router, ctx) -> None:
+def register(router, ctx, *, release_reinstated_notices) -> None:
     """Register this surface's routes onto `router` with the
     shared `ctx` (db, get_current_user, plus any cross-surface
     helpers needed by this surface)."""
@@ -183,6 +196,12 @@ def register(router, ctx) -> None:
             raise HTTPException(404, "User not found.")
         return target
 
+    async def _raise_not_applied(user_id: str, action: str) -> None:
+        """The write matched no account, so nothing was saved. Say why from a fresh read."""
+        if _is_deleted(await _fetch_target_user(user_id)):  # 404 when the account is gone
+            raise HTTPException(409, _DELETED_REFUSAL[action])
+        raise HTTPException(409, "This account changed before the action could be saved. Nothing was changed.")
+
     async def _apply_user_mutation(*, user_id: str, action: str,
                                    actor: Dict[str, Any], request: Request,
                                    set_doc: Dict[str, Any],
@@ -198,7 +217,11 @@ def register(router, ctx) -> None:
         fail-closed: an ``admin.user.<action>.intent`` row must be acknowledged
         before the update, and the ``admin.user.<action>`` row becomes the
         linked outcome; the result carries ``audit_action_id`` and whether
-        that outcome row was confirmed."""
+        that outcome row was confirmed.
+
+        An action in ``_DELETED_REFUSAL`` is written only while the account is not
+        deleted: a deletion that lands after the read below is never overwritten, and
+        the action is refused without a success row."""
         before = await _fetch_target_user(user_id)
         _check_user_mutation_allowed(actor, before, action)
 
@@ -214,6 +237,9 @@ def register(router, ctx) -> None:
             "note_present": bool(note),
             "target_email_masked": (before.get("email") or "").split("@")[0][:3] + "…",
         }
+        target = {"id": user_id}
+        if action in _DELETED_REFUSAL:
+            target["account_status"] = {"$ne": "deleted"}
         if required:
             async with audit.required_action(
                 action=action_name, user=actor, request=request, resource_type="user", resource_id=user_id,
@@ -223,11 +249,16 @@ def register(router, ctx) -> None:
                 # so the effect boundary is before the write; the read-back after it is
                 # the proof. An exception past this point is recorded "uncertain".
                 act.effect_started()
-                await db.users.update_one({"id": user_id}, {"$set": set_doc})
+                result = await db.users.update_one(target, {"$set": set_doc})
+                if action in _DELETED_REFUSAL and matched(result) is False:
+                    act.no_effect()  # the store said it matched nothing: "refused", not "uncertain"
+                    await _raise_not_applied(user_id, action)
                 after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
                 act.note(before=_user_status_snapshot(before), after=_user_status_snapshot(after or {}), **common)
             return {**(after or before), **act.summary()}
-        await db.users.update_one({"id": user_id}, {"$set": set_doc})
+        result = await db.users.update_one(target, {"$set": set_doc})
+        if action in _DELETED_REFUSAL and matched(result) is False:
+            await _raise_not_applied(user_id, action)
         after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
         await audit.record(
             action=action_name,
@@ -292,7 +323,7 @@ def register(router, ctx) -> None:
         cursor: int = Query(default=0, ge=0),
         user=Depends(get_current_user),
     ):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/portal/users"))  # FF-42-R001 H1
         # Build the Mongo query from optional filters.
         mongo_q: Dict[str, Any] = {}
         if role:
@@ -338,7 +369,7 @@ def register(router, ctx) -> None:
 
     @router.get("/admin/portal/users/{user_id}")
     async def get_user_detail(user_id: str, request: Request, user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/portal/users/{user_id}"))  # FF-42-R001 H1
         target = await _fetch_target_user(user_id)
         if platform_role(user) in _RIDER_HEALTH_PURGE_ROLES:
             target.update(await db.users.find_one({"id": user_id}, _RIDER_HEALTH_PURGE_FIELDS) or {})
@@ -367,11 +398,18 @@ def register(router, ctx) -> None:
         except Exception:
             horses_count, horses_recent = 0, []
 
-        # Recent audit entries that reference this user.
+        # Recent audit entries that reference this user: what was done, not who looked.
+        # Reads that were served (the portal's and Assist's) are left out inside the query,
+        # so the ten are the newest rows that are kept; the Audit Logs trail shows the reads.
+        # The rows by this user are matched by their email only when there is one: an
+        # {"actor_email": None} arm would match every row that has no actor email.
+        about_user = [{"resource_id": user_id, "resource_type": "user"}]
+        target_email = target.get("email")
+        if isinstance(target_email, str) and target_email.strip():
+            about_user.append({"actor_email": target_email})
         try:
             recent_audit = await db.audit_log.find(
-                {"$or": [{"resource_id": user_id, "resource_type": "user"},
-                         {"actor_email": target.get("email")}]},
+                {"$and": [{"$or": about_user}, audit.not_a_served_read()]},
                 {"_id": 0, "id": 1, "ts": 1, "action": 1, "actor_email": 1,
                  "outcome": 1, "metadata": 1},
             ).sort("ts", -1).limit(10).to_list(length=10)
@@ -391,13 +429,18 @@ def register(router, ctx) -> None:
             "barn": barn,
             "horses": {"count": horses_count, "recent": horses_recent},
             "recent_audit": recent_audit,
+            # FF-42-R001 H2: whether this reader may approve / reject / suspend / reactivate, as those routes' own gate
+            # decides it (IDENTITY_FEATURES=platform_role_matrix), so the drawer offers no action the server refuses.
+            # It comes with the record the actions act on: there is no moment the drawer has one without the other.
+            "capabilities": {"users_write": platform_role(user) in platform_authority.roles(
+                "POST /api/admin/portal/users/{user_id}/approve", sorted(_USER_FULL_MUTATION_ROLES))},
         }
 
     @router.get("/admin/portal/approvals")
     async def list_approvals(request: Request,
                              limit: int = Query(default=50, ge=1, le=200),
                              user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("GET /api/admin/portal/approvals"))  # FF-42-R001 H1
         items = await db.users.find(
             {"role_status": "pending_review"}, _USER_SAFE_FIELDS,
         ).sort("created_at", -1).limit(limit).to_list(length=limit)
@@ -413,7 +456,7 @@ def register(router, ctx) -> None:
     @router.post("/admin/portal/users/{user_id}/approve")
     async def approve_user(user_id: str, body: _ApproveBody, request: Request,
                            user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/approve"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         set_doc: Dict[str, Any] = {
             "role_status": "active",
@@ -435,7 +478,7 @@ def register(router, ctx) -> None:
     @router.post("/admin/portal/users/{user_id}/reject")
     async def reject_user(user_id: str, body: _NoteBody, request: Request,
                           user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/reject"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         note = _normalise_note(body.review_note)
         set_doc = {
@@ -466,7 +509,7 @@ def register(router, ctx) -> None:
 
     @router.post("/admin/portal/users/{user_id}/suspend")
     async def suspend_user(user_id: str, request: Request, user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/suspend"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         set_doc = {
             "account_status": "suspended",
@@ -502,7 +545,7 @@ def register(router, ctx) -> None:
 
     @router.post("/admin/portal/users/{user_id}/reactivate")
     async def reactivate_user(user_id: str, request: Request, user=Depends(get_current_user)):
-        require_platform_role(user)
+        require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/reactivate"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
         set_doc = {
             "account_status": "active",
@@ -519,8 +562,7 @@ def register(router, ctx) -> None:
         # never fails the reactivation, and a no-op reactivation releases nothing.
         if not result.get("_noop"):
             try:
-                from core import rider_assessments
-                await rider_assessments.release_held_notices_for_guardian(db, user, user_id, request=request)
+                await release_reinstated_notices(user, user_id, request)
             except Exception:
                 logger.exception("admin.user.reactivate: held assessment notices not looked at again")
         return result

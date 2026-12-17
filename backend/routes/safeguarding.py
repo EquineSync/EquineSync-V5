@@ -28,24 +28,6 @@ class CloseReportIn(BaseModel):
     note: str = Field(..., min_length=1, max_length=2000)
 
 
-# C48: the closes that clear the guardian (the rest keep them withheld until a lead restores them).
-RELEASING_CLOSE_OUTCOMES = tuple(o for o in sg.CLOSE_OUTCOMES if o not in sg.WITHHOLDING_CLOSE_OUTCOMES)
-
-
-async def _release_held_assessment_notices(db, user, report_id, request) -> None:
-    """A closed report no longer withholds its guardian: a rider assessment notice parked for want of a guardian
-    who may be told is looked at again (Training C34, lead 2 Nov). Imported at call time; never raises."""
-    try:
-        report = await db[sg.REPORTS_COLLECTION].find_one({"id": report_id}, {"_id": 0, "barn_id": 1, "student_profile_id": 1})
-        if report and report.get("student_profile_id"):
-            from core import rider_assessments
-            await rider_assessments.release_held_notices_for_student(db, user, report["barn_id"], report["student_profile_id"],
-                                                                     request=request)
-    except Exception:
-        import logging
-        logging.getLogger(__name__).exception("report %s: held assessment notices not looked at again", report_id)
-
-
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["safeguarding"])
 
@@ -65,29 +47,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/safeguarding/reports/{report_id}/close")
     async def close_protected_report(report_id: str, body: CloseReportIn, request: Request, user=Depends(get_current_user)):
-        row = await sg.close_report(db, user, report_id, outcome=body.outcome, note=body.note)
-        await audit.record(action="safeguarding.report_closed", user=user, request=request, resource_type="safeguarding_report",
-                           resource_id=report_id, outcome="success", status_code=200, metadata={"outcome": body.outcome}, _db=db)
-        # Founder C48 (2 Nov, "Only if cleared"): only a close that clears the guardian looks at a parked notice again;
-        # a substantiated or referred close never sends one to the person reported.
-        if body.outcome in RELEASING_CLOSE_OUTCOMES:
-            await _release_held_assessment_notices(db, user, report_id, request)
-        return row
+        return await sg.close_report(db, user, report_id, outcome=body.outcome, note=body.note)
 
     @router.post("/safeguarding/reports/{report_id}/restore-guardian")
     async def restore_protected_report_guardian(report_id: str, request: Request, user=Depends(get_current_user)):
         # C48: after a substantiated or referred close the guardian stays withheld until a lead restores them here.
-        row = await sg.restore_guardian_notices(db, user, report_id)
-        # The report id only (lead review): no guardian or student id, which a subject or reporter with
-        # audit:read could join to the close; leads read the rest from the report itself.
-        await audit.record(action="safeguarding.guardian_restored", user=user, request=request, resource_type="safeguarding_report",
-                           resource_id=report_id, outcome="success", status_code=200, metadata={}, _db=db)
-        await _release_held_assessment_notices(db, user, report_id, request)
-        return row
+        return await sg.restore_guardian_notices(db, user, report_id)
 
     @router.get("/horses/{horse_id}/emergency-authorization")
     async def read_emergency_authorization(horse_id: str, user=Depends(get_current_user)):
         horse, viewer = await resolve_horse_for_reader(db, user, horse_id)
+        from core.emergency_vet_record import end_by_recorded_changes
+        horse = await end_by_recorded_changes(db, horse)
         return {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": viewer == VIEWER_OWNER,
                 **sg.authorization_view(horse)}
 
@@ -100,10 +71,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
         clean.update({"updated_at": sg._now_iso(), "updated_by_user_id": user.get("id"), "updated_by_name": user.get("full_name"),
                       # FF-10-R008: the owner, else (the only other way to be the owner reader) a minor owner's guardian.
                       "set_as": "owner" if is_owner_of(user, horse) else "guardian"})
-        await care_editor_commands.update_one(db, "horses", {"id": horse["id"]}, {"$set": {"emergency_vet_authorization": clean, "updated_at": clean["updated_at"]}})
+        from core import emergency_vet_record
+        from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
+        period = emergency_vet_record.ownership_period(horse)
+        clean["owner_period"] = [period.get("transfer_id"), period.get("at")]
+        ownership = {field: horse.get(field) for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS, "ownership_transfer_last_id",
+                                                           "ownership_transfer_last_at", "barn_id")}
+        saved = await care_editor_commands.update_one(
+            db, "horses", {"id": horse["id"], **ownership},
+            {"$set": {"emergency_vet_authorization": clean, "updated_at": clean["updated_at"]}})
+        if not saved.matched_count:
+            raise HTTPException(409, "This horse's record changed. Reload and try again.")
         await audit.record(action="horse.emergency_authorization_set", user=user, request=request, resource_type="horse", resource_id=horse_id,
                            outcome="success", status_code=200, metadata={"authorized": clean["authorized"], "max_amount": clean["max_amount"], "call_owner_first": clean["call_owner_first"]}, _db=db)
-        return {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": True, **sg.authorization_view({"emergency_vet_authorization": clean})}
+        return {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": True, **sg.authorization_view({**horse, "emergency_vet_authorization": clean})}
 
     from core import care_editor_commands as editors
     editors.register_source(router, db, get_current_user, "emergency")

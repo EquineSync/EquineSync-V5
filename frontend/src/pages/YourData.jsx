@@ -6,6 +6,7 @@ import { useAuth } from "../context/AuthContext";
 import { api, tokens } from "../lib/api";
 import { isNativeShell } from "../lib/nativeShell";
 import { Card, PageHeader } from "../components/Primitives";
+import PracticePhotoConsents from "../components/PracticePhotoConsents";
 import SessionsCard from "../components/SessionsCard";
 
 // Founder, 12 Nov 2026: "Yes, downloads and account cancelation should be functional", and "No refund to be issues
@@ -14,7 +15,7 @@ import SessionsCard from "../components/SessionsCard";
 // paid plan reach (lib/paymentGatePaths.js), and every call it makes is on routes/account.py or routes/auth.py, which
 // no payment gate covers. The server decides who may delete and what a deletion cancels (GET /account/deletion-check).
 export const CONFIRM_WORD = "DELETE";
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
 
 const detailOf = (err) => err?.response?.data?.detail;
 const messageOf = (err, fallback) => {
@@ -56,8 +57,8 @@ function DownloadCard() {
       <p className="mt-2 text-sm text-equine-inkMuted" data-testid="your-data-download-contents">
         A JSON file of your account details; the records about you in your current barn: your profile, your guardian
         links, incidents you reported, and your own activity log; and, wherever they are kept, your bills, subscription
-        history, rider health records, tack, recurring orders and saved report settings. Messages are not included. We
-        record that you asked for it.
+        history, rider health records, tack, recurring orders, saved report settings and, if you are a provider, your
+        licence checks. Messages are not included. We record that you asked for it.
       </p>
       {native ? (
         <p className="mt-4 text-sm text-equine-inkMuted" data-testid="your-data-download-native">
@@ -213,6 +214,7 @@ export default function YourData() {
       <PageHeader eyebrow="Settings · Account" title="Your data" subtitle="Download your data, sign out everywhere, or delete your account." />
       <DownloadCard />
       <SessionsCard />
+      <PracticePhotoConsents />
       <DeleteCard />
     </div>
   );

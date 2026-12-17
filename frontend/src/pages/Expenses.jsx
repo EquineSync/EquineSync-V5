@@ -221,8 +221,8 @@ function ScopedExpenses() {
             <div className="flex items-start gap-3 flex-1">
               <Receipt className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
               <div>
-                <div className="text-equine-ink text-[14px]">Accounting CSV export</div>
-                <div className="text-[12.5px] text-equine-inkMuted mt-1">
+                <div className="text-equine-ink text-[15px]">Accounting CSV export</div>
+                <div className="text-sm text-equine-inkMuted mt-1">
                   Prepare a CSV of expenses and issued invoices for manual review. Direct QuickBooks connection and synchronization are not available in this release.
                 </div>
               </div>
@@ -232,7 +232,7 @@ function ScopedExpenses() {
                 type="button"
                 onClick={exportQuickBooks}
                 disabled={exportingQuickBooks}
-                className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
+                className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
                 data-testid="export-quickbooks"
               >
                 <Download className="w-3.5 h-3.5" /> {exportingQuickBooks ? "Preparing" : "Export CSV"}
@@ -248,7 +248,7 @@ function ScopedExpenses() {
             <div>
               <div className="label-eyebrow-muted mb-1">Latest CSV export</div>
               <div className="font-display text-2xl text-equine-ink">{quickBooksManifest.filename}</div>
-              <div className="text-[12.5px] text-equine-inkMuted">
+              <div className="text-sm text-equine-inkMuted">
                 {quickBooksManifest.row_count} row(s)
                 {(quickBooksManifest.totals || []).map((total) => <span key={`${total.transaction_type}-${total.currency}`} className="block">
                   {total.transaction_type} · {total.currency}: {expenseMoney(total.amount_cents, total.currency)}
@@ -285,7 +285,7 @@ function ScopedExpenses() {
                 key={c}
                 type="button"
                 onClick={() => setCategory(c)}
-                className={`px-3 py-2 rounded-full text-[12px] border whitespace-nowrap ${
+                className={`px-3 py-2 rounded-full text-sm border whitespace-nowrap ${
                   category === c ? "bg-equine-navy text-white border-equine-navy" : "bg-equine-soft text-equine-inkMuted border-equine-hairline hover:text-equine-ink"
                 }`}
                 data-testid={`expenses-filter-${c}`}
@@ -298,26 +298,26 @@ function ScopedExpenses() {
       </Card>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading expenses…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading expenses…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Expenses unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <Receipt strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No expenses tracked</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add your first feed, bedding, labor, vet, farrier, maintenance, or show expense.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add your first feed, bedding, labor, vet, farrier, maintenance, or show expense.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="expenses-empty-add">
             <Plus className="w-4 h-4" /> Add first expense
           </button>
         </Empty>
       ) : filtered.length === 0 ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">No expenses match this search.</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">No expenses match this search.</div></Card>
       ) : (
         <Card hover={false} data-testid="expenses-list">
           <div className="space-y-3">
@@ -329,12 +329,12 @@ function ScopedExpenses() {
                   <div className="flex flex-col lg:flex-row lg:items-center gap-4">
                     <div className="flex-1 min-w-0">
                       <div className="font-display text-2xl text-equine-ink truncate">{data.vendor}</div>
-                      <div className="text-[12.5px] text-equine-inkMuted">
+                      <div className="text-sm text-equine-inkMuted">
                         {fmtDate(data.spent_at)} · {(data.category || "other").replace(/_/g, " ")}
                       </div>
-                      {data.notes && <div className="mt-2 text-[13px] text-equine-inkMuted">{data.notes}</div>}
+                      {data.notes && <div className="mt-2 text-sm text-equine-inkMuted">{data.notes}</div>}
                       {Number.isSafeInteger(position?.correction_count) && (
-                        <div className="mt-2 text-[12.5px] text-equine-inkMuted" data-testid={`expense-original-${record.id}`}>
+                        <div className="mt-2 text-sm text-equine-inkMuted" data-testid={`expense-original-${record.id}`}>
                           Corrected {position.correction_count} time{position.correction_count === 1 ? "" : "s"}. {position.original_basis === "before_first_logged_correction" ? "Before the first logged correction" : "First recorded as"} {expenseMoney(position.original_amount_cents, position.original_currency)}.
                         </div>
                       )}
@@ -343,22 +343,22 @@ function ScopedExpenses() {
                     <StatusPill tone="neutral">{data.category || "other"}</StatusPill>
                     {record.review_status === "reviewed" && <StatusPill tone="success">Reviewed</StatusPill>}
                     {record.review_status === "unreviewed" && (
-                      <button type="button" onClick={() => reviewRecord(record)} className="text-[12px] text-equine-navy hover:text-equine-lilac" data-testid={`expense-review-${record.id}`}>
+                      <button type="button" onClick={() => reviewRecord(record)} className="text-sm text-equine-navy hover:text-equine-deepIce" data-testid={`expense-review-${record.id}`}>
                         Not reviewed yet · Mark reviewed
                       </button>
                     )}
                     {data.receipt_url ? (
-                      <a href={data.receipt_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1">
+                      <a href={data.receipt_url} target="_blank" rel="noreferrer" className="text-sm text-equine-navy hover:text-equine-deepIce inline-flex items-center gap-1">
                         Receipt <ExternalLink className="w-3 h-3" />
                       </a>
-                    ) : <span className="text-[12px] text-equine-inkMuted">No receipt</span>}
+                    ) : <span className="text-sm text-equine-inkMuted">No receipt</span>}
                     {(correctionsEnabled || carriesCorrectionState(record)) && (
-                      <button type="button" onClick={() => setCorrecting(record)} className="text-[12px] text-equine-navy hover:underline" data-testid={`expense-correct-${record.id}`}>
+                      <button type="button" onClick={() => setCorrecting(record)} className="text-sm text-equine-navy hover:underline" data-testid={`expense-correct-${record.id}`}>
                         Correct
                       </button>
                     )}
                     <button type="button" onClick={(e) => { if (!correctionsEnabled) { archiveRecord(record); return; } archiveOpener.current = e.currentTarget; setArchiving(record); }}
-                      className="text-[12px] text-equine-clay hover:text-equine-ink" data-testid={`expense-archive-${record.id}`}>
+                      className="text-sm text-equine-clay hover:text-equine-ink" data-testid={`expense-archive-${record.id}`}>
                       Archive
                     </button>
                   </div>

@@ -3,6 +3,56 @@ import { api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { barnTime, LESSON_TIME } from "../lib/barnTime";
 
+function TrainerDraft({ ask }) {
+  const [copyStatus, setCopyStatus] = useState("");
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(ask.draft);
+      setCopyStatus("Draft copied.");
+    } catch {
+      setCopyStatus("Select the draft text to copy it manually.");
+    }
+  };
+  return <div className="space-y-2">
+    <label className="block font-semibold">Ask your trainer · Unsent draft
+      <textarea className="block w-full font-normal" rows={5} readOnly value={ask.draft} />
+    </label>
+    <p>{ask.note}</p>
+    <button type="button" className="btn-secondary" onClick={copy}>Copy draft</button>
+    {copyStatus && <p role="status">{copyStatus}</p>}
+  </div>;
+}
+
+function SharedPreparation({ sources, ask }) {
+  if (!sources) return null;
+  const guardianOnly = ask?.reason === "guardian_asks";
+  const canCopy = ask?.available === true && ask.sent === false &&
+    ["rider", "guardian"].includes(ask.thread) && typeof ask.draft === "string" && ask.draft.trim();
+  return <>
+    {!guardianOnly && sources.homework?.length > 0 && <>
+      <h5 className="font-semibold">Shared practice</h5>
+      <ul className="list-disc pl-5">{sources.homework.map(item => <li key={item.source.id}>
+        <p>{item.text}</p>
+        {item.source.text_version != null && <p className="text-sm">Practice item version {item.source.text_version}</p>}
+        {item.ai_note && <p className="text-sm">{item.ai_note}</p>}
+      </li>)}</ul>
+    </>}
+    {!guardianOnly && sources.feedback?.length > 0 && <>
+      <h5 className="font-semibold">Shared trainer feedback</h5>
+      <ul className="list-disc pl-5">{sources.feedback.map(item => <li key={item.source.report_id}>
+        <p>{item.text}</p>
+        {item.source.item_version != null && <p className="text-sm">Feedback on practice item version {item.source.item_version}</p>}
+        {item.source.item_changed_since && <p className="text-sm">The practice item has changed since this feedback.</p>}
+      </li>)}</ul>
+    </>}
+    {sources.gaps?.length > 0 && <>
+      <h5 className="font-semibold">Preparation gaps</h5>
+      <ul className="list-disc pl-5">{sources.gaps.map(text => <li key={text}>{text}</li>)}</ul>
+    </>}
+    {!guardianOnly && canCopy && <TrainerDraft ask={ask} />}
+  </>;
+}
+
 // Explicit, read-only lesson preparation. No private notes or financial tools.
 export default function LessonPreparation({ lessonId, zone }) {
   const when = (value) => barnTime(value, zone, LESSON_TIME, "Not recorded");
@@ -62,6 +112,7 @@ export default function LessonPreparation({ lessonId, zone }) {
         <h5 className="font-semibold">Preparation checklist</h5>
         <ul className="list-disc pl-5">{result.checklist.map((text, index) => <li key={index}>{text}</li>)}</ul>
         {result.questions.length > 0 && <><h5 className="font-semibold">Confirm with your trainer</h5><ul className="list-disc pl-5">{result.questions.map((item) => <li key={item.field}>{item.text}</li>)}</ul></>}
+        <SharedPreparation sources={result.shared_sources} ask={result.ask_trainer} />
       </>}
     </div>}
   </section>;

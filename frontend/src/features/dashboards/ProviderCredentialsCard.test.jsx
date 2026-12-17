@@ -184,3 +184,117 @@ test("a double tap sends one withdrawal, and a stale one reloads in plain words"
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This credential has changed. Here's where it stands now."));
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
 });
+
+test("a pending claim says since when it has waited; a decided one doesn't (Q24-2)", async () => {
+  api.get.mockResolvedValue({ data: { items: [
+    row({ created_at: "2026-11-09T15:00:00+00:00" }),
+    row({ id: "cred-2", status: "verified", effective_status: "verified", created_at: "2026-10-01T15:00:00+00:00" }),
+  ], summary: { credentials: [], on_record: true, adverse: false } } });
+  render(<ProviderCredentialsCard />);
+  expect(await screen.findByTestId("provider-credential-waiting-cred-1")).toHaveTextContent(
+    "Waiting for review since date:2026-11-09T15:00:00+00:00");
+  expect(screen.queryByTestId("provider-credential-waiting-cred-2")).toBeNull();
+});
+
+// Q24-3: one answer to a decline (decline_state comes from GET /service-provider/credentials).
+const declined = (over = {}) => row({
+  status: "rejected", effective_status: "rejected", decline_state: "answerable",
+  history: [{ event: "claimed" }, { event: "reject", reason: "No match on the register" }], ...over,
+});
+
+test("a declined claim says it can be answered once, and sends the answer", async () => {
+  api.get.mockResolvedValue({ data: { items: [declined()] } });
+  api.post.mockResolvedValue({ data: {} });
+  render(<ProviderCredentialsCard />);
+  expect(await screen.findByTestId("provider-credential-answerable-cred-1")).toHaveTextContent("Declined. You can answer this once with new evidence.");
+  expect(screen.queryByTestId("provider-credential-answer-form-cred-1")).toBeNull();
+  fireEvent.click(screen.getByTestId("provider-credential-answer-open-cred-1"));
+  const send = screen.getByTestId("provider-credential-answer-send-cred-1");
+  expect(send).toBeDisabled();
+  fill("What is the new evidence?", "  The board reissued it under my married name.  ");
+  fireEvent.click(send);
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(
+    "/service-provider/credentials/cred-1/answer",
+    { evidence: "The board reissued it under my married name.", source: null }, mockConfig));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Your answer was sent. A different reviewer decides it."));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+});
+
+test("an answered claim waits with its answer named, and can't be withdrawn", async () => {
+  api.get.mockResolvedValue({ data: { items: [row({
+    decline_state: "answered", waiting_since: "2026-11-20T10:00:00+00:00",
+    history: [{ event: "claimed" }, { event: "reject" }, { event: "answered" }],
+  })] } });
+  render(<ProviderCredentialsCard />);
+  expect(await screen.findByTestId("provider-credential-waiting-cred-1")).toHaveTextContent("Waiting for review since date:2026-11-20T10:00:00+00:00 (your answer)");
+  expect(screen.queryByTestId("provider-credential-withdraw-cred-1")).toBeNull();
+});
+
+test("a reopened claim that was answered before still can't be withdrawn", async () => {
+  api.get.mockResolvedValue({ data: { items: [row({
+    decline_state: null, waiting_since: "2026-11-21T10:00:00+00:00",
+    history: [{ event: "claimed" }, { event: "reject" }, { event: "answered" }, { event: "reject" }, { event: "reopened" }],
+  })] } });
+  render(<ProviderCredentialsCard />);
+  expect(await screen.findByTestId("provider-credential-waiting-cred-1")).not.toHaveTextContent("(your answer)");
+  expect(screen.queryByTestId("provider-credential-withdraw-cred-1")).toBeNull();
+});
+
+test("a final decline says so and offers no answer", async () => {
+  api.get.mockResolvedValue({ data: { items: [declined({ decline_state: "final" })] } });
+  render(<ProviderCredentialsCard />);
+  expect(await screen.findByTestId("provider-credential-final-cred-1")).toHaveTextContent("Declined after your answer. This decision is final.");
+  expect(screen.queryByTestId("provider-credential-answerable-cred-1")).toBeNull();
+  expect(screen.queryByTestId("provider-credential-answer-open-cred-1")).toBeNull();
+});
+
+test("a refused answer shows the server's words and what is true now", async () => {
+  api.get.mockResolvedValueOnce({ data: { items: [declined()] } });
+  api.get.mockResolvedValue({ data: { items: [declined({ decline_state: "final" })] } });
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: "You have already answered the decline of this credential." } } });
+  render(<ProviderCredentialsCard />);
+  fireEvent.click(await screen.findByTestId("provider-credential-answer-open-cred-1"));
+  fill("What is the new evidence?", "New evidence");
+  fireEvent.click(screen.getByTestId("provider-credential-answer-send-cred-1"));
+  expect(await screen.findByTestId("provider-credential-answer-notice")).toHaveTextContent("You have already answered the decline of this credential.");
+  expect(await screen.findByTestId("provider-credential-final-cred-1")).toBeInTheDocument();
+  expect(screen.queryByTestId("provider-credential-answer-form-cred-1")).toBeNull();
+});
+
+test("while an answer is sending, Cancel and the other rows' answer buttons do nothing", async () => {
+  api.get.mockResolvedValue({ data: { items: [declined(), declined({ id: "cred-2" })] } });
+  let finish;
+  api.post.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  render(<ProviderCredentialsCard />);
+  fireEvent.click(await screen.findByTestId("provider-credential-answer-open-cred-1"));
+  fill("What is the new evidence?", "New evidence");
+  fireEvent.click(screen.getByTestId("provider-credential-answer-send-cred-1"));
+  await waitFor(() => expect(screen.getByTestId("provider-credential-answer-send-cred-1")).toHaveTextContent("Sending..."));
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  // What was sent is what counts: neither field can be changed while it is on its way.
+  expect(screen.getByLabelText("What is the new evidence?")).toBeDisabled();
+  expect(screen.getByLabelText("Where a reviewer can check it (optional)")).toBeDisabled();
+  expect(screen.getByTestId("provider-credential-answer-open-cred-2")).toBeDisabled();
+  fireEvent.click(screen.getByTestId("provider-credential-answer-open-cred-2"));
+  expect(screen.queryByTestId("provider-credential-answer-form-cred-2")).toBeNull();
+  expect(screen.getByTestId("provider-credential-answer-form-cred-1")).toBeInTheDocument();
+  finish({ data: {} });
+  await waitFor(() => expect(toast.success).toHaveBeenCalled());
+});
+
+test("a refusal that leaves the claim answerable keeps what was typed, so it can be sent again", async () => {
+  api.get.mockResolvedValue({ data: { items: [declined()] } });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "The credential changed. Reload it and try again." } } });
+  api.post.mockResolvedValue({ data: {} });
+  render(<ProviderCredentialsCard />);
+  fireEvent.click(await screen.findByTestId("provider-credential-answer-open-cred-1"));
+  fill("What is the new evidence?", "New evidence");
+  fireEvent.click(screen.getByTestId("provider-credential-answer-send-cred-1"));
+  expect(await screen.findByTestId("provider-credential-answer-notice")).toHaveTextContent("The credential changed. Reload it and try again.");
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(screen.getByLabelText("What is the new evidence?")).toHaveValue("New evidence");
+  fireEvent.click(screen.getByTestId("provider-credential-answer-send-cred-1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(toast.success).toHaveBeenCalled());
+});
+

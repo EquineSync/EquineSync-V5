@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import copy
 import hmac
+import contextvars
 import hashlib
 import logging
 import inspect
@@ -26,12 +28,13 @@ import re
 from datetime import datetime, timezone, timedelta
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+import email_look
 from core import audit
 from core import fcm_push
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
@@ -424,9 +427,8 @@ def _storable_rules(rules):
     return {event: sorted(cats) if isinstance(cats, (set, frozenset)) else cats for event, cats in rules.items()}
 
 
-async def _get_user_prefs(db, user_id: str) -> dict:
-    rec = await db.notification_preferences.find_one({"user_id": user_id}, {"_id": 0})
-    defaults = {
+def _default_prefs(user_id: str) -> dict:
+    return {
         "user_id": user_id,
         "inbox_enabled": True,
         "email_enabled": True,
@@ -438,9 +440,16 @@ async def _get_user_prefs(db, user_id: str) -> dict:
         "sms_consent_source": None,
         "sms_consent_language": SMS_CONSENT_LANGUAGE,
         "digest_enabled": True,
-        "inbox_rules": DEFAULT_INBOX_RULES,
-        "email_rules": DEFAULT_EMAIL_RULES,
+        # Copies, with sets as sorted lists: Mongo can store them, JSON gets a stable order, and no caller
+        # shares the module's rules.
+        "inbox_rules": _storable_rules(copy.deepcopy(DEFAULT_INBOX_RULES)),
+        "email_rules": _storable_rules(copy.deepcopy(DEFAULT_EMAIL_RULES)),
     }
+
+
+async def _get_user_prefs(db, user_id: str) -> dict:
+    rec = await db.notification_preferences.find_one({"user_id": user_id}, {"_id": 0})
+    defaults = _default_prefs(user_id)
     if rec:
         # Merge in any new defaults that were added after this row was first saved.
         for k, v in defaults.items():
@@ -467,7 +476,20 @@ EMAIL_HELD = "held"
 EMAIL_NOT_CONFIGURED = "not_configured"
 EMAIL_DEFERRED = "deferred"
 EMAIL_NOT_SENT = "not_sent"
-EMAIL_OUTCOMES = (EMAIL_ACCEPTED, EMAIL_FAILED, EMAIL_NOT_CONFIGURED)
+INBOX_WRITTEN = "written"   # an in-app notice held on one pass and received on a later one
+EMAIL_OUTCOMES = (EMAIL_ACCEPTED, EMAIL_FAILED, EMAIL_NOT_CONFIGURED, EMAIL_UNKNOWN)
+# The mailer's answer (mailer.send with preserve_ambiguity) in the ledger's words (B30 review, 9 Dec): accepted only
+# when the email service took it; a refusal (a 4xx, or a sandbox that may not send to this address) is failed; an
+# answer that may have followed acceptance (a timeout, a 5xx, no answer) is outcome_unknown, never sent again; no key
+# set up is not_configured. mailer.send reports a provider's errors as its answer, not by raising.
+_MAILER_OUTCOMES = {"sent": EMAIL_ACCEPTED, "error": EMAIL_FAILED, "sandbox": EMAIL_FAILED,
+                    "unknown": EMAIL_UNKNOWN, "dev_logged": EMAIL_NOT_CONFIGURED}
+
+
+def _email_outcome(answer: Any) -> str:
+    """A mailer that gives no status gives no evidence the email service took the email."""
+    status = answer.get("status") if isinstance(answer, dict) else None
+    return _MAILER_OUTCOMES.get(status, EMAIL_UNKNOWN)
 
 
 def _ledger_on() -> bool:
@@ -498,6 +520,15 @@ async def _deliver_inbox(db, recipient_user_id: str, event: dict) -> bool:
         "read_at": None,
         "created_at": _iso(_now()),
     }
+    from core import task_event_scope as scope   # call time: harnesses stub core modules
+    if scope.applies(event.get("event_type")):
+        # A task's own title is free text naming horses or people: only a reader who may read every horse on the task
+        # reads it; anyone else gets the category's words and only their own horses (lead, 15 Nov 2026).
+        words = await scope.words_for(db, event, [recipient_user_id])
+        doc[scope.SCOPED] = scope.FULL if words["full"] else scope.GENERIC
+        if not words["full"]:
+            doc.update({"title": words["title"], "summary": _summarize(event, title=words["title"]),
+                        "subject_horse_ids": words["horse_ids"]})
     conversation_id = (event.get("payload_snapshot") or {}).get("conversation_id")
     if conversation_id:
         # FF-28-R001: the bell opens this conversation (core/notification_links).
@@ -510,6 +541,18 @@ async def _deliver_inbox(db, recipient_user_id: str, event: dict) -> bool:
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
         result = await in_app_notices.update_one(db, {"_id": key}, {"$setOnInsert": doc}, upsert=True,
                                                  already_routed=_message_event(event))
+        if in_app_notices.outcome(result) == in_app_notices.HELD:
+            # FF-29-R011 (B30 review): a minor's notice that no guardian may receive reached nobody. The ledger keeps
+            # that per event, as it keeps an email's, so a notice that reached everyone else never hides it.
+            from core.minor_communication import HELD_GUARDIAN_UNDELIVERABLE
+            await db[DELIVERY_COLLECTION].update_one({"_id": key}, {"$setOnInsert": {
+                "event_id": event["id"], "user_id": recipient_user_id, "channel": "inbox", "state": EMAIL_HELD,
+                "reason": HELD_GUARDIAN_UNDELIVERABLE, "created_at": _iso(_now())}}, upsert=True)
+        else:
+            # Someone received it on this pass (a guardian was verified since an earlier pass held it, say): the hold
+            # recorded then no longer stands. Only a held record changes.
+            await db[DELIVERY_COLLECTION].update_one({"_id": key, "state": EMAIL_HELD}, {"$set": {
+                "state": INBOX_WRITTEN, "updated_at": _iso(_now())}})
         return getattr(result, "upserted_id", None) is not None
     from core import in_app_notices  # C47: the one in-app notice writer (call time)
     await in_app_notices.insert_one(db, doc, already_routed=_message_event(event))
@@ -523,9 +566,10 @@ def _message_event(event: dict) -> bool:
     return str(event.get("event_type") or "").startswith("message.")
 
 
-def _summarize(event: dict) -> str:
+def _summarize(event: dict, title: Optional[str] = None) -> str:
+    """``title``: the words a reader gets in place of the task's own (core/task_event_scope)."""
     snap = event.get("payload_snapshot") or {}
-    title = snap.get("title") or event.get("event_type")
+    title = title or snap.get("title") or event.get("event_type")
     et = event.get("event_type")
     outcome = snap.get("outcome")
     if et == "task.completed":
@@ -551,21 +595,35 @@ def _summarize(event: dict) -> str:
     return title
 
 
+# Whom an email's words are decided for (core/task_event_scope): set around each _deliver_email call, so that
+# function keeps the signature tests replace it with. Unset: the recipient themself.
+_EMAIL_SCOPE: "contextvars.ContextVar[Optional[List[str]]]" = contextvars.ContextVar("notification_email_scope", default=None)
+
+
 async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_email: Optional[str] = None) -> str:
     """Send an email digest entry (very lightweight in P1). ``to_email`` is
     the address the delivery-resolution chokepoint returned
     (FD-2026-09-20-03); the account address is used only when no chokepoint
     ran, which the source-scan test forbids for user-addressed sends.
-    Returns ``accepted`` (the mailer took it), ``failed``, or
-    ``not_configured``; it never raises."""
+    Returns ``accepted`` (the email service took it), ``failed``,
+    ``outcome_unknown`` or ``not_configured`` (_email_outcome); it never
+    raises."""
     if mailer is None:
         return EMAIL_NOT_CONFIGURED
     user = await db.users.find_one({"id": recipient_user_id}, {"_id": 0, "email": 1, "full_name": 1})
     if not user:
         return EMAIL_FAILED
     try:
-        subject = f"EquineSync · {_summarize(event)}"
-        body_text = f"Hi {user.get('full_name','there')},\n\n{_summarize(event)}\n\n— EquineSync"
+        summary = _summarize(event)
+        from core import task_event_scope as scope   # call time: harnesses stub core modules
+        if scope.applies(event.get("event_type")):
+            # As in the bell: a guardian's copy reads as the young person it stands for (``scope_user_ids``).
+            stands_for = _EMAIL_SCOPE.get()   # [] is a copy that stands for no one: the generic words
+            words = await scope.words_for(db, event, stands_for if stands_for is not None else [recipient_user_id])
+            if not words["full"]:
+                summary = _summarize(event, title=words["title"])
+        subject = f"EquineSync · {summary}"
+        body_text = f"Hi {user.get('full_name','there')},\n\n{summary}\n\n— EquineSync"
         # Use the existing render+send pipeline; fall back to plain text body.
         # mailer.send is a coroutine function; until 20 Sep 2026 this call was
         # never awaited, so no dispatcher email had ever left (Directive 19
@@ -573,21 +631,36 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
         result = mailer["send"](
             to=to_email or user["email"],
             subject=subject,
-            html=(
+            html=email_look.message(
                 f"<p>Hi {user.get('full_name','there')},</p>"
-                f"<p>{_summarize(event)}</p>"
-                f'<p style="font-family:Georgia,serif">— '
-                f'<span style="color:#232734">Equine</span>'
-                f'<span style="color:#6E5A99">Sync</span></p>'
+                f"<p>{summary}</p>"
+                f"<p>— {email_look.WORDMARK}</p>"
             ),
             text=body_text,
+            # With the ledger on, a possibly-accepted failure is kept apart from a refusal (_email_outcome); with it
+            # off the outcome is not kept, so the mailer is called exactly as it was before (no new argument).
+            **({"preserve_ambiguity": True} if _ledger_on() else {}),
         )
         if inspect.isawaitable(result):
-            await result
+            result = await result
     except Exception:
         logger.exception("notification email failed for user=%s", recipient_user_id)
         return EMAIL_FAILED
-    return EMAIL_ACCEPTED
+    return _email_outcome(result)
+
+
+def _scoped_deliveries(resolution: dict) -> List[dict]:
+    """Each email delivery with whom its words are decided for (core/task_event_scope): the recipient, or for a
+    guardian's copy the young people it stands for. A copy whose young person is not found reads as for no one, so
+    it gets the generic words."""
+    stands_for: Dict[str, List[str]] = {}
+    for applied in (resolution.get("policy") or {}).get("applied") or []:
+        for guardian in (applied.get("guardian_copies") or []):   # only a guardian who got a copy for them
+            stands_for.setdefault(guardian, []).append(applied.get("user_id"))
+    from core.minor_communication import AS_RECIPIENT
+    return [{**d, "scope_user_ids": [d["user_id"]] if d.get("as", AS_RECIPIENT) == AS_RECIPIENT
+             else [u for u in stands_for.get(d["user_id"], []) if u]}
+            for d in resolution.get("deliveries") or []]
 
 
 async def _ledgered_email(db, event: dict, delivery: dict, mailer, evidence: Optional[dict] = None) -> str:
@@ -630,7 +703,11 @@ async def _ledgered_email(db, event: dict, delivery: dict, mailer, evidence: Opt
     if getattr(taken, "matched_count", 0) == 0 and getattr(taken, "upserted_id", None) is None:
         return EMAIL_UNKNOWN
     try:
-        outcome = await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
+        scope_token = _EMAIL_SCOPE.set(delivery.get("scope_user_ids"))   # not ``token``: that is the attempt's
+        try:
+            outcome = await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
+        finally:
+            _EMAIL_SCOPE.reset(scope_token)
     except Exception:
         # _deliver_email catches the mailer's own errors, so whatever escapes
         # came before anything was handed over: record a failure, which the
@@ -882,7 +959,7 @@ async def _dispatch_event(db, event: dict, mailer):
             deferred_until: list = []
             delivered_to = [d["user_id"] for d in resolution["deliveries"]]
             barn = None
-            for delivery in resolution["deliveries"]:
+            for delivery in _scoped_deliveries(resolution):
                 evidence = None
                 if per_recipient_quiet:
                     # FF-29-R002: this recipient's own quiet hours (or the barn's).
@@ -931,8 +1008,12 @@ async def _dispatch_event(db, event: dict, mailer):
                 await _close_stale_deferrals(db, event["id"], {d["user_id"] for d in resolution["deliveries"]})
                 return
         else:
-            for delivery in resolution["deliveries"]:
-                await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
+            for delivery in _scoped_deliveries(resolution):
+                scope_token = _EMAIL_SCOPE.set(delivery["scope_user_ids"])
+                try:
+                    await _deliver_email(db, delivery["user_id"], event, mailer, to_email=delivery["address"])
+                finally:
+                    _EMAIL_SCOPE.reset(scope_token)
                 channels_used.append("email")
         delivery_policy = resolution["policy"]
     if per_recipient_quiet:
@@ -1077,6 +1158,18 @@ async def start_dispatcher(db, mailer=None):
         await asyncio.sleep(POLL_INTERVAL_SECONDS)
 
 
+NOTIFICATION_ID_INDEX = "notifications_id_unique"
+
+
+async def ensure_notification_id_index(db) -> None:
+    """notifications.id is unique, so a notice written once by a fixed id (an upsert on {"id": ...}) is one row even
+    when two requests write it at the same moment: MongoDB retries the second upsert as an update. Raises if rows
+    already share an id; startup runs it as a block of its own (core/lifespan.py, "notification_ids"), so that failure
+    is reported on /api/health/ready and stops nothing else. Kept beside ensure_indexes, which builds the collection's
+    other two indexes."""
+    await db.notifications.create_index([("id", 1)], unique=True, name=NOTIFICATION_ID_INDEX)
+
+
 async def ensure_indexes(db):
     await db.notifications.create_index([("user_id", 1), ("created_at", -1)])
     await db.notifications.create_index([("user_id", 1), ("read_at", 1)])
@@ -1095,6 +1188,15 @@ async def ensure_indexes(db):
     await db.sms_consent_records.create_index([("phone_hash", 1), ("created_at", -1)])
     await db.sms_delivery_events.create_index([("message_sid", 1), ("created_at", -1)])
     await db.sms_delivery_events.create_index([("phone_hash", 1), ("created_at", -1)])
+    # B30: barn management's delivery ledger (core/delivery_ledger_view) reads a page of task events by barn, newest
+    # first, then those events' rows. Each is guarded on its own: one refused never stops another, or those after.
+    for collection, keys in (("notifications", [("event_id", 1)]),
+                             (DELIVERY_COLLECTION, [("event_id", 1), ("channel", 1)]),
+                             ("task_events", [("barn_id", 1), ("occurred_at", -1)])):
+        try:
+            await db[collection].create_index(keys)
+        except Exception:
+            logger.exception("Could not create delivery ledger index on %s", collection)
     # Last and guarded: a failure here must never stop the indexes above.
     try:
         await ensure_push_proof_claim_indexes(db)
@@ -1234,7 +1336,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         if unread_only or view == "unread":
             q["read_at"] = None
         if view == "action":
-            q["event_type"] = {"$in": sorted(actions.TRACKED)}
+            q["event_type"] = {"$in": sorted(actions.tracked())}
             candidates = await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(200).to_list(200)
             items = [n for n in await actions.annotate(db, candidates, user) if n.get("action_needed")][:size]
         else:
@@ -1247,6 +1349,9 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         items = [{**n, "title": dose_outcomes.generic_title(n)}
                  if n.get("event_type") == dose_outcomes.NOTICE_EVENT and not n.get(dose_outcomes.TITLE_SCOPED) else n
                  for n in items]
+        # A task's own title, decided again from the reader's access now (core/task_event_scope).
+        from core import task_event_scope
+        items = await task_event_scope.for_reader(db, items, _summarize)
         unread = await db.notifications.count_documents({"user_id": user["id"], "read_at": None})
         # Every notification opens its related page (core/notification_links.py).
         return {"items": await _with_links(db, user, items), "unread": unread, "view": view}
@@ -1340,29 +1445,23 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         incoming = getattr(body, "model_extra", None) or {}
         if any(str(key).startswith("sms_") for key in incoming):
             raise HTTPException(400, "Use /notifications/sms-consent to change SMS preferences")
-        doc = {
+        # FF-29-R006: this save writes only the fields it was sent. It used to write every
+        # field back, SMS consent included, from a read taken before the write, so a STOP,
+        # an SMS opt-out or another screen's change that landed in between was undone.
+        # Defaults fill a row only when this save creates it: `_get_user_prefs` and the
+        # modules that read the row directly treat a missing field as its default.
+        sent = {
             key: value
             for key, value in body.model_dump(exclude_unset=True).items()
             if key not in incoming
         }
-        doc["user_id"] = user["id"]
-        doc["updated_at"] = _iso(_now())
-        # Fill any missing fields with defaults so the doc is complete.
-        existing = await _get_user_prefs(db, user["id"])
-        for key in ("inbox_enabled", "email_enabled", "push_enabled",
-                     "digest_enabled", "inbox_rules", "email_rules",
-                     "sms_enabled", "sms_phone_number", "sms_phone_hash",
-                     "sms_consent_status", "sms_consent_source",
-                     "sms_consent_language"):
-            doc.setdefault(key, existing.get(key))
-        # The defaults hold categories as sets, which Mongo cannot store; a
-        # partial save by someone who never saved rules used to fail here.
-        for key in ("inbox_rules", "email_rules"):
-            doc[key] = _storable_rules(doc.get(key))
+        sent["user_id"] = user["id"]
+        sent["updated_at"] = _iso(_now())
+        new_row = {key: value for key, value in _default_prefs(user["id"]).items() if key not in sent}
         await db.notification_preferences.update_one(
-            {"user_id": user["id"]}, {"$set": doc}, upsert=True,
+            {"user_id": user["id"]}, {"$set": sent, "$setOnInsert": new_row}, upsert=True,
         )
-        return doc
+        return await _get_user_prefs(db, user["id"])
 
 
 
@@ -1815,6 +1914,21 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         if ticket_status and ticket_status != "ok":
             raise HTTPException(502, "Expo push proof ticket returned an error")
         return answer
+
+    @router.get("/notifications/deliveries")
+    async def barn_deliveries(response: Response, user=Depends(get_current_user), limit: Optional[str] = None):
+        # FF-29-R004 / FF-29-R011 (B30): barn management's read of its own barn's delivery ledger, counts only
+        # (core/delivery_ledger_view). Not there while the ledger is off; barn:manage, as the barn's email clock.
+        if not _ledger_on():
+            raise HTTPException(404, "Not found")
+        from core import permissions
+        permissions.require(user, "barn:manage")
+        from routes.student_guardians import STUDENT_MANAGER_ROLES   # who may add or verify a minor's guardian
+        from core import delivery_ledger_view as ledger_view
+        response.headers["Cache-Control"] = "no-store, private"
+        return await ledger_view.barn_ledger(
+            db, user, limit=limit, max_attempts=MAX_DISPATCH_ATTEMPTS, delivery_collection=DELIVERY_COLLECTION,
+            guardian_manager=(user.get("role") or "") in STUDENT_MANAGER_ROLES)
 
     @router.post("/notifications/drain")
     async def manual_drain(user=Depends(get_current_user)):

@@ -59,6 +59,9 @@ def test_tw4_tw5_gate_doc_declares_scope_and_boundaries():
         '"Build for sign across multiple barns approved"',
         "it went live in promotion 64 on 2026-10-06",
         "Note added 2026-11-15.",
+        # FF-01-R003 (R003-2b): the panel's states now come from each area's own source; the approved line stays.
+        "Built since: FF-01-R003 part 2b",
+        "Note added 2026-11-22.",
     ]:
         assert phrase in text
 
@@ -106,7 +109,9 @@ def test_operational_proof_source_declares_boundaries_and_readiness_statuses():
         "export const FACILITY_READINESS_AREAS = [",
         "export const readinessStatusFor",
         "No Unsafe Impersonation",
-        "Provider access is not available yet. Card payments start once your barn connects its payment provider; signing documents in EquineSync is not switched on yet.",
+        # R003-2b: the facility readiness panel below this sentence now says where payments and signing stand, so the
+        # sentence no longer says either is off (it would contradict the panel once signing is live).
+        "Provider access is not available yet. Card payments depend on your barn connecting its payment provider, and document signing on EquineSync's signing service; Facility Readiness shows where each stands.",
         "provider_required",
         "gated",
         "planned",

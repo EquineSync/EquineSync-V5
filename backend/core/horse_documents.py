@@ -75,6 +75,11 @@ STATUS_REVOKED = "revoked"
 STATUS_SUPERSEDED = "superseded"
 LISTED_STATUSES = (STATUS_UPLOADED, STATUS_DECLINED)
 HISTORY_STATUSES = (STATUS_REVOKED, STATUS_SUPERSEDED)
+# FF-31-R006: only a listed document's bytes are served. A version replaced by a correction stays as history (its
+# title and when it was replaced) but its file is no longer served, as a file kept in private recovery already was:
+# a correction is how a wrong file is taken back.
+SERVED_STATUSES = LISTED_STATUSES
+SUPERSEDED_NOT_SERVED = "This version was replaced by a correction and is no longer served"
 REQUESTS_COLLECTION = "horse_document_requests"
 EXPIRY_SOON_DAYS = 30
 READ_TTL_MINUTES = 15
@@ -683,6 +688,48 @@ async def cancel_request(db, user: Dict[str, Any], horse: Dict[str, Any], viewer
     return await db[REQUESTS_COLLECTION].find_one({"id": request_id}, {"_id": 0})
 
 
+# When the person who asked deletes their account (core/account_lifecycle._request_modules). The request is the barn's:
+# it stays open, with its note and dates, and only the name goes.
+PERSON_FIELDS = ("requested_by_user_id",)
+COPIED_TO = (COLLECTION,)   # the other collections ``copies`` names rows in
+DELETED_NAME = "Deleted User"
+
+
+def unforgotten(people: Any) -> Dict[str, Any]:
+    """The requests that still name ``people``, a deleted account's id or a filter on one."""
+    return {"requested_by_user_id": people, "requested_by_name": {"$nin": [None, DELETED_NAME]}}
+
+
+async def _snapshots(db, uid: str) -> List[Tuple[str, str]]:
+    """(document id, field) for each copy of the name a document keeps. One that answered a request, or reopened it when
+    declined, holds that request as it was (core/document_editor_effects: a step's ``before``). Copies made since
+    December 2026 leave the name out."""
+    asked = await db[REQUESTS_COLLECTION].find(unforgotten(uid), {"_id": 0, "horse_id": 1}).to_list(None)
+    horses = sorted({request["horse_id"] for request in asked})
+    rows = await _coll(db).find({"horse_id": {"$in": horses}, "document_editor_effects": {"$exists": True}},
+                                {"_id": 0, "id": 1, "document_editor_effects": 1}).to_list(None) if horses else []
+    return [(row["id"], f"document_editor_effects.{key}.steps.{number}.before.requested_by_name")
+            for row in rows for key, plan in (row.get("document_editor_effects") or {}).items()
+            for number, step in enumerate(plan.get("steps") or [])
+            if step.get("collection") == REQUESTS_COLLECTION
+            and (step.get("before") or {}).get("requested_by_user_id") == uid
+            and step["before"].get("requested_by_name") not in (None, DELETED_NAME)]
+
+
+async def copies(db, uid: str) -> Dict[str, List[Dict[str, Any]]]:
+    """Collection -> filters for the other rows ``forget_person`` changes. A legal hold on one stops the deletion."""
+    ids = sorted({document_id for document_id, _field in await _snapshots(db, uid)})
+    return {COLLECTION: [{"id": {"$in": ids}}]} if ids else {}
+
+
+async def forget_person(db, uid: str) -> None:
+    """Clear the name of a person whose account is being deleted. The request is last: it is how the hourly pass finds
+    the copies that are left."""
+    for document_id, field in await _snapshots(db, uid):
+        await _coll(db).update_one({"id": document_id}, {"$set": {field: DELETED_NAME}})
+    await db[REQUESTS_COLLECTION].update_many(unforgotten(uid), {"$set": {"requested_by_name": DELETED_NAME}})
+
+
 async def list_requests_for_horse(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
     rows=await db[REQUESTS_COLLECTION].find({"horse_id": horse.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(100)
     return [{k:v for k,v in row.items() if k not in {'document_editor_effects','document_projection_proofs'}} for row in rows]
@@ -759,10 +806,45 @@ async def list_history_for_horse(db, horse: Dict[str, Any]) -> List[Dict[str, An
     return [await view(db, horse, r, ctx) for r in rows]
 
 
+async def document_refs_for_reader(db, user: Dict[str, Any], horse_id: Optional[str], refs: Any, *, id_key: str,
+                                   _may_list: Optional[Dict[str, bool]] = None) -> List[Dict[str, Any]]:
+    """FF-31-R006: a request that names a horse's documents stores their ids and the titles they had then. Read back,
+    each title comes from the document as it is now, and only while it is still listed (uploaded or declined, not
+    archived) and this reader may list the horse's documents (``resolve_horse_for_reader`` with ``for_review``, the
+    same test the documents list applies). Otherwise the id stays with no title and ``available: False``, so the
+    request still shows that something was attached without naming it. ``_may_list`` caches the reader test per horse
+    for a list that spans horses."""
+    refs = [r for r in (refs or []) if isinstance(r, dict)]
+    if not refs:
+        return []
+    cache = _may_list if _may_list is not None else {}
+    key = str(horse_id or "")
+    if key not in cache:
+        try:
+            await resolve_horse_for_reader(db, user, key, for_review=True)
+            cache[key] = True
+        except HTTPException:
+            cache[key] = False
+    current: Dict[str, Dict[str, Any]] = {}
+    if cache[key]:
+        ids = sorted({str(r.get(id_key)) for r in refs if r.get(id_key)})
+        rows = await _coll(db).find(
+            {"id": {"$in": ids}, "horse_id": key, "status": {"$in": list(LISTED_STATUSES)},
+             "archived_at": {"$exists": False}}, {"_id": 0, "id": 1, "title": 1}).to_list(len(ids) or 1)
+        current = {r["id"]: r for r in rows}
+    out: List[Dict[str, Any]] = []
+    for ref in refs:
+        row = current.get(ref.get(id_key))
+        out.append({**ref, "title": row.get("title")} if row else {id_key: ref.get(id_key), "title": None, "available": False})
+    return out
+
+
 def _require_servable(row: Dict[str, Any]) -> None:
     if row.get("status") == STATUS_REVOKED:
         raise HTTPException(409, "This document was revoked and is no longer served")
-    if row.get("status") not in (STATUS_UPLOADED, STATUS_DECLINED, STATUS_SUPERSEDED):
+    if row.get("status") == STATUS_SUPERSEDED:
+        raise HTTPException(409, SUPERSEDED_NOT_SERVED)
+    if row.get("status") not in SERVED_STATUSES:
         raise HTTPException(409, "Document upload has not been confirmed")
 
 
@@ -780,10 +862,7 @@ async def read_bytes(row: Dict[str, Any]) -> bytes:
 
 
 def read_url(row: Dict[str, Any]) -> Dict[str, Any]:
-    if row.get("status") == STATUS_REVOKED:
-        raise HTTPException(409, "This document was revoked and is no longer served")
-    if row.get("status") not in (STATUS_UPLOADED, STATUS_DECLINED, STATUS_SUPERSEDED):
-        raise HTTPException(409, "Document upload has not been confirmed")
+    _require_servable(row)
     url = get_provider().prepare_read(key=row["storage_key"], ttl_minutes=READ_TTL_MINUTES)
     return {"document": safe_document(row), "url": url, "ttl_minutes": READ_TTL_MINUTES, "mime_type": row.get("mime_type")}
 

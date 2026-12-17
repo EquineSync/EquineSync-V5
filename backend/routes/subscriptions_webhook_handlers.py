@@ -17,6 +17,7 @@ fields below land in our collections.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from datetime import datetime, timezone
@@ -24,11 +25,13 @@ from typing import Any, Optional, Tuple
 
 import stripe
 from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from core import billing_workspace
 from core import subscription_payment_ledger as ledger
-from core.dunning import sync_dunning_state
+from core.dunning import _as_dict, _debt_client, record_billing_barn, sync_dunning_state
 from core.entitlements import normalize_plan_code, plan_by_code
+from core.entitlements import CANONICAL_PLAN_CODES  # its own line: a test pins the text of the line above
 from core.stripe_client import stripe_client
 from core.subscription_records import sync_account_subscription_by_id, sync_account_subscription_records
 
@@ -64,6 +67,8 @@ REPLAY_STATUSES = {
 }
 
 DEFAULT_STALE_LOCK_SECONDS = 60
+# Stripe never moves a subscription out of these.
+_ENDED_SUBSCRIPTION_STATUSES = {"canceled", "cancelled", "incomplete_expired"}
 SUMMARY_MAX_CHARS = 500
 
 # 13 handler groups / 15 event types. The last four record per-payment facts
@@ -496,7 +501,6 @@ async def process_event(db, event: dict) -> tuple[int, dict]:
             )
     else:
         # 2. Fresh delivery — insert claim row.
-        from pymongo.errors import DuplicateKeyError
         try:
             await db.billing_events.insert_one({
                 "id": event_id,
@@ -714,6 +718,86 @@ async def _refresh_entitlements(db, sub_doc: dict, plan_tier_code: Optional[str]
     return snapshot
 
 
+async def _plan_for_price(db, price_id: Optional[str]) -> Optional[dict]:
+    """The catalog's plan that this Stripe price sells, whichever period it bills. A plan that prices six months has
+    three price ids (monthly, six-month, annual). Before this the two lookups from a price to its plan read only
+    the monthly and annual ones, so a plan moved to a six-month price kept the old plan's kind and limits (the
+    lead's ruling, 18 Nov 2026)."""
+    if not price_id:
+        return None
+    return await db.plans.find_one(
+        {"$or": [
+            {"stripe_price_id_monthly": price_id},
+            {"stripe_price_id_six_month": price_id},
+            {"stripe_price_id_annual": price_id},
+        ]},
+        {"_id": 0},
+    )
+
+
+async def _repair_plan_values(db, row: dict, stripe_subscription_id: str, price_id: Optional[str]) -> bool:
+    """The lead's ruling on #1566, 18 Nov 2026. At an update that changes no price, a plan whose stored kind or
+    limits are not those of the plan its price sells is put right: on the row, and on the account that POINTS at
+    it. Three things leave a plan like that. The price step stores the event's price before it applies the change,
+    so when it fails part-way Stripe's redelivery sees no change of price and skips the step: this repair is what
+    finishes it, where before nothing did. The path for a plan with no row yet reads the plan kind the event names
+    before it looks at the price, and a plan changed at Stripe keeps its old name there. And the catalog's limits
+    change with a release.
+
+    The limits stored with a plan are what its page and the admin portal show. The limits people are held to are
+    read from the catalog by the plan's kind (``core.subscription_records``), so nothing is grandfathered, and what
+    is shown follows the catalog as enforcement already does. Grandfathering, if ever wanted, is a separate build
+    in enforcement.
+
+    The account's copy is written only where the account points at this plan, by the plan's Stripe id or its
+    row's id (the write's own condition; ``billing_workspace.subscription_holds_barn`` reads both). An account the
+    plan let go keeps its free limits: it is not given paid ones by a repair.
+
+    The repair is keyed by the price. A price the catalog does not list repairs nothing: one made by hand at
+    Stripe, or an old price after the catalog's prices were replaced (what such a subscriber is held to still
+    follows their plan kind). The catalog is written by today's plan codes and nothing is removed from it, so the
+    price may be found on a leftover row under an old code: the plan kind is read through the code's aliases, and
+    the limits from the catalog's own row for that kind (``_resolve_plan_for_snapshot``), never from a leftover row
+    the price was found on. A row under a code the app's own list of plans does not have repairs nothing: stored as a
+    plan's kind, that code makes the account sync fail on every later event of the plan (independent money
+    review). The price step reads the plan kind and its limits by the same rule, so the step and this repair leave
+    the same kind, plan id and limits on the row. (The step also writes the copy of an account the plan last let go,
+    through ``_refresh_entitlements``; this repair does not.) Returns whether anything was written."""
+    found = await _plan_for_price(db, price_id)
+    if not (found or {}).get("tier_code"):
+        return False
+    tier = normalize_plan_code(found["tier_code"])
+    if tier not in CANONICAL_PLAN_CODES:
+        return False
+    plan = await _resolve_plan_for_snapshot(db, tier)
+    limits = (plan or {}).get("feature_limits") or {}
+    fix = {}
+    if normalize_plan_code(row.get("plan_tier_code")) != tier:
+        fix.update({"plan_tier_code": tier, "plan_id": (plan or {}).get("id") or tier})
+    if row.get("entitlements_snapshot") != limits:
+        fix["entitlements_snapshot"] = limits
+    if fix:
+        # Only while the plan is still at the price this was worked out from. Events for one plan are not handled
+        # one at a time: another can move the plan to another price, with that price's kind and limits, after the
+        # read above. Then the row is not written and the account is left too (CodeRabbit on #1572). A repair of the
+        # account's copy alone, with nothing to put right on the row, is not checked against the price. This narrows
+        # the window; it does not order events (the handler's own row write still lets an older event put its price
+        # back, as it always could).
+        applied = await db.subscriptions.update_one(
+            {"stripe_subscription_id": stripe_subscription_id, "stripe_price_id": price_id}, {"$set": fix})
+        if not getattr(applied, "matched_count", 1):
+            return False
+    copied = None
+    if row.get("barn_id"):
+        held_as = [ident for ident in (row.get("id"), stripe_subscription_id) if ident]   # never an empty pointer
+        copied = await db.barns.update_one(
+            {"id": row["barn_id"], "subscription_id": {"$in": held_as},
+             "subscription_entitlements": {"$ne": limits}},
+            {"$set": {"subscription_entitlements": limits, "subscription_updated_at": _now_iso()}},
+        )
+    return bool(fix) or bool(getattr(copied, "modified_count", 0))
+
+
 async def _resolve_plan_for_snapshot(db, plan_tier_code: Optional[str]) -> dict:
     """Resolve a non-empty entitlement source for webhook subscription mirrors."""
     if not plan_tier_code:
@@ -752,6 +836,59 @@ async def _mirror_inactive_subscription_to_barn(db, *, barn_id: Optional[str], s
             "last_inactive_subscription_id": stripe_subscription_id,
         }},
     )
+
+
+async def _point_back_at_recovered_plan(db, stripe_subscription_id: Optional[str]) -> bool:
+    """Lead's ruling, 17 Nov 2026. A plan that goes unpaid lets its account go (above): the pointer is cleared and
+    the plan is remembered as the last one the account let go. Stripe makes an unpaid subscription active again when
+    its open invoice is paid, and nothing pointed the account back: the update handler, the paid invoice and the
+    dunning recovery write no pointer. The customer then paid for a plan that ``GET /subscriptions/me`` did not show
+    (it follows the pointer), could not manage it, and the rule that refuses a second plan from another source (it
+    reads the pointed plan) did not see it.
+
+    So at the plan's own update the account is pointed back at it, with the plan's limits, when all of this holds:
+    - the plan is in force after this event (``_PAYING``). A plan that had ENDED never gets here: the update
+      handler answers a later event for an ended plan before it rewrites anything (an ended Stripe subscription
+      cannot become active again, so such an event is an old one arriving late);
+    - the plan is this account's KIND of plan: any plan on a person's own account, a barn plan on a facility. The
+      let-go records a plan as "the last this account let go" whenever the account's pointer was empty, so that
+      record alone does not show the account ever pointed at it: a person's own plan filed on a facility (from
+      before personal plans were filed on a person's own account) must not take the facility (the rule of
+      ``_stored_on_a_barn``; independent money review);
+    - the account has no pointer and last let go THIS plan. That is the write's own condition (compare and set), so
+      a plan that took the pointer meanwhile is never displaced.
+    For any buyer. An account in this state from before this change is put right at the plan's next update (Stripe
+    sends one at each renewal). Returns whether the account was pointed."""
+    from core import barn_plan
+    if not stripe_subscription_id:
+        return False
+    row = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id}, {"_id": 0})
+    if not row or not row.get("barn_id") or (row.get("status") or "").strip().lower() not in _PAYING:
+        return False
+    account = await db.barns.find_one({"id": row["barn_id"]}, {"_id": 0, "id": 1, "billing_scope": 1, "account_type": 1})
+    if not account:
+        return False
+    if (not billing_workspace.is_personal_row(account)
+            and normalize_plan_code(row.get("plan_tier_code")) not in barn_plan.BARN_TIERS):
+        return False
+    limits = ({"subscription_entitlements": row["entitlements_snapshot"]}
+              if row.get("entitlements_snapshot") is not None else {})
+    written = await db.barns.update_one(
+        {"id": row["barn_id"], "subscription_id": None, "last_inactive_subscription_id": stripe_subscription_id},
+        {"$set": {"subscription_id": stripe_subscription_id, "subscription_updated_at": _now_iso(), **limits},
+         "$unset": {"last_inactive_subscription_id": ""}})
+    if not getattr(written, "modified_count", 0):
+        return False
+    # Events for one plan are not processed one at a time: the plan's end can land after the status was read above
+    # and before that write. The update and the deleted handlers store the plan's status first and let the account
+    # go after, so the plan is read again here, after the write: if it is no longer in force the account is let go
+    # again (a compare-and-set on the pointer just written). An end those handlers store after this read lets the
+    # account go itself (CodeRabbit on #1566).
+    again = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id}, {"_id": 0, "status": 1})
+    if ((again or {}).get("status") or "").strip().lower() not in _PAYING:
+        await _mirror_inactive_subscription_to_barn(db, barn_id=row["barn_id"], stripe_subscription_id=stripe_subscription_id)
+        return False
+    return True
 
 
 def _safe_stripe_retrieve(retriever_fn):
@@ -800,6 +937,13 @@ def _retrieve_stripe_payment_intent(stripe_payment_intent_id: str):
     return stripe_client().v1.payment_intents.retrieve(stripe_payment_intent_id)
 
 
+def _read_fee_payment_intent(stripe_payment_intent_id: str):
+    """A dispute's read of its payment intent, which most disputes reach (#960). The short client, on a thread: the app
+    is one process, so a hung Stripe would otherwise hold every request. A timeout is a blip: Stripe sends the event
+    again."""
+    return _debt_client().v1.payment_intents.retrieve(stripe_payment_intent_id)
+
+
 # ----------------------------------------------------------------------
 # Per-event handlers — each returns (barn_id, summary_parts_tuple)
 # ----------------------------------------------------------------------
@@ -812,6 +956,234 @@ async def _deleted_owner(db, owner_id: Optional[str]) -> Optional[dict]:
         return None
     owner = await db.users.find_one({"id": owner_id}, {"_id": 0, "id": 1, "account_status": 1, "deleted_at": 1})
     return owner if owner and (owner.get("account_status") or "").strip().lower() == "deleted" else None
+
+
+async def _stored_on_a_barn(db, owner: dict, stripe_subscription_id: Optional[str],
+                            row: Optional[dict] = None) -> bool:
+    """Whether this plan is already stored as a BARN's plan: not ended, a barn plan by its kind
+    (``core.barn_plan.BARN_TIERS``), on an account that is not its buyer's own workspace and whose record is a
+    barn's. Such a plan is never ended or re-filed by a later event: asked again at each renewal, the rule would end
+    a plan months later because the departed person's row had changed meanwhile, and nothing is stopped
+    automatically (independent review, 16 Nov 2026).
+
+    The kind matters (the re-read of that fix): before 27 Oct 2026 a person who did not manage a facility could
+    attach a plan of their OWN (an owner's, a trainer's, a provider's) to it. Such a row sits on a facility too, and
+    it is still theirs: it is re-filed and ended as before, never kept, and the facility is never pointed at it. A
+    barn plan could only ever be bought through Checkout by the barn's management. A known limit: the stored kind
+    follows the plan's price at Stripe (the updated handler rewrites it when the price changes), so such a row
+    switched to a barn price at Stripe, by support or in the customer portal if it allows plan changes (not
+    confirmed: founder item 21x), would read as a barn's.
+
+    Not stored as a barn's: a row whose cancel Stripe did not confirm (it carries
+    ``owner_deleted_cancel_failed_at`` and the cancel is retried), and a plan on a person's own account row,
+    whatever that row's id. ``row`` is the stored row when the caller has already read it."""
+    if not stripe_subscription_id:
+        return False
+    from core import barn_plan
+    if row is None:
+        row = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id}, {"_id": 0})
+    if not (row and (row.get("status") or "").strip().lower() not in barn_plan.STAYS
+            and isinstance(row.get("barn_id"), str) and row["barn_id"]
+            and row["barn_id"] != billing_workspace.personal_workspace_id(owner)
+            and not row.get("owner_deleted_cancel_failed_at")
+            and normalize_plan_code(row.get("plan_tier_code")) in barn_plan.BARN_TIERS):
+        return False
+    account = await db.barns.find_one({"id": row["barn_id"]}, {"_id": 0, "id": 1, "billing_scope": 1, "account_type": 1})
+    return bool(account) and not billing_workspace.is_personal_row(account)
+
+
+KEPT_AUDIT_ACTION = "billing.subscription_kept_owner_deleted"
+# In force for the question "may a kept plan take the barn's pointer": the statuses the plan alerts read as in force
+# (routes/subscriptions.TWO_PLANS_QUERY), a row with no status stored among them.
+_IN_FORCE = frozenset({"active", "trialing", "past_due", ""})
+
+
+async def _kept_plan_takes_pointer(db, owner: Optional[dict], barn_id: Optional[str],
+                                   stripe_subscription_id: Optional[str]) -> bool:
+    """Whether this plan may be made the plan its barn points at. A living buyer's plan (``owner`` is None: the
+    handlers pass the DELETED owner or nothing): yes, as always (for a living buyer the question is asked when the
+    plan is SOLD, not here). A KEPT plan, whose buyer's account is deleted, replaces what a paid plan may be sold
+    over, by the product's one rule for that (``core.store_subscriptions.active_source_conflict``: manual, comped
+    and free rows never conflict, any source may replace them; so does a plan that has ended). So it takes the
+    pointer when the barn points at nothing, at this plan, at a plan not in force, or at a comped, manual or free
+    row: left pointed at one of those, the barn would be billed for the kept plan and stay on the other's limits
+    (independent money review, 16 Nov 2026).
+    It never takes it from a plan in force that someone is paying for:
+    - a Stripe plan whose own buyer is a living account (a manager who bought the barn a plan while the departed
+      buyer's Checkout was still open keeps the barn on their plan, with its limits; lead's review of #1538);
+    - a store plan, whoever its row names: only the store can end it.
+    A Stripe plan whose own buyer is deleted too is replaced: the later of two kept plans wins, as two living
+    buyers' would. The kept plan is stored either way and ``barn_plan_buyer_deleted`` tells support; when both are
+    Stripe plans the two-plans alert lists the barn too."""
+    if not owner:
+        return True
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1}) or {}
+    pointer = barn.get("subscription_id")
+    if not pointer or pointer == stripe_subscription_id:
+        return True
+    # The whole row: its provider is inferred from several fields (core.store_subscriptions.subscription_provider).
+    current = await db.subscriptions.find_one(
+        {"$or": [{"stripe_subscription_id": pointer}, {"id": pointer}]}, {"_id": 0})
+    if not current or (current.get("status") or "").strip().lower() not in _IN_FORCE:
+        return True
+    from core.store_subscriptions import MANAGED_PROVIDERS, subscription_provider
+    provider = subscription_provider(current)
+    if provider not in MANAGED_PROVIDERS:
+        return True
+    if provider != "stripe":
+        return False
+    if not current.get("stripe_subscription_id"):
+        return True     # "stripe" inferred from a customer id alone: no Stripe plan is behind the row
+    return bool(await _deleted_owner(db, current.get("owner_user_id")))
+
+
+# A kept plan the barn is being billed for and may use: in force by a status Stripe reported.
+_PAYING = _IN_FORCE - {""}
+
+
+async def _kept_plan_takes_a_free_pointer(db, owner: Optional[dict], stripe_subscription_id: Optional[str]) -> bool:
+    """Lead's ruling, 17 Nov 2026 (money review of 621ae2d0). A kept plan that was rightly denied its barn's pointer
+    (a living buyer's plan held it, or a store plan) was never given it afterwards: when that plan ended the barn
+    dropped to the free limits with no pointer, the departed buyer's card went on being billed, the barn read as
+    unpaid, and its managers could not buy (a plan was in force on the account). A renewal never points a barn.
+
+    So at the kept plan's own ``customer.subscription.updated`` event, which Stripe sends at each renewal, the
+    barn is pointed at it, with its limits, when: the plan is a barn's kept plan (``_stored_on_a_barn``), it is
+    paying (``_PAYING``), the barn does not point at it already, and the pointer rule allows
+    (``_kept_plan_takes_pointer``: never from a living buyer's plan in force, never from a store plan in force).
+    Returns whether the barn was pointed. Nothing here is asked for a living buyer (``owner`` is None)."""
+    if not owner:
+        return False
+    row = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id}, {"_id": 0})
+    if not row or (row.get("status") or "").strip().lower() not in _PAYING:
+        return False
+    if not await _stored_on_a_barn(db, owner, stripe_subscription_id, row):
+        return False
+    barn = await db.barns.find_one({"id": row["barn_id"]}, {"_id": 0, "subscription_id": 1}) or {}
+    if barn.get("subscription_id") == stripe_subscription_id:
+        return False
+    if not await _kept_plan_takes_pointer(db, owner, row["barn_id"], stripe_subscription_id):
+        return False
+    limits = ({"subscription_entitlements": row["entitlements_snapshot"]}
+              if row.get("entitlements_snapshot") is not None else {})
+    await db.barns.update_one(
+        {"id": row["barn_id"]},
+        {"$set": {"subscription_id": stripe_subscription_id, "subscription_updated_at": _now_iso(), **limits}})
+    return True
+
+
+async def _keeps_barn_plan(db, owner: dict, barn_id: Optional[str],
+                           stripe_subscription_id: Optional[str] = None,
+                           plan_tier_code: Optional[str] = None,
+                           billing_cycle: Optional[str] = None) -> bool:
+    """Founder, 14 Nov 2026: "21g Keep Barn Plan" (lead's ruling, 15 Nov 2026). A plan whose buyer's account is
+    deleted stays with the BARN it was bought for: it is not cancelled, the barn is pointed at it as for a living
+    buyer, and it keeps billing the card that buyer entered until a manager replaces it or support acts (the
+    founder's "21g Alert only": nothing is stopped automatically). Support is told from the rows themselves, not
+    from this event (routes/subscriptions.barn_plans_whose_buyer_is_deleted; the admin alert
+    ``barn_plan_buyer_deleted``).
+
+    A plan first seen now is the barn's by the rule every handler files a plan by
+    (``billing_workspace.billing_barn_for``), so the two cannot disagree: the plan's account is not the buyer's own
+    workspace, the buyer could bill it, and that barn's record exists and is not a person's own account row.
+    Deletion leaves the role and barn on the person's row and ``may_bill_barn`` judges placement, not account
+    status, so a deleted manager whose home is the barn still reads as its buyer. One who managed it only through a
+    membership row does not (deletion ends those rows): a plan of theirs first seen after the deletion is ended as
+    before. So are a personal plan, a barn-tier plan bought before any barn existed (it is filed on the buyer's own
+    workspace), and a plan for a barn the buyer could not bill.
+
+    Only a BARN plan is ever the barn's (``core.barn_plan.BARN_TIERS``; the stored row's kind when there is one,
+    else the event's): a manager's own plan that sits on the facility, from before personal plans were filed on a
+    person's own account, is theirs and is ended (CodeRabbit on #1538, 16 Nov 2026).
+
+    The question is asked once: a barn plan already stored on a barn is kept whoever bought it and whatever has
+    changed since (``_stored_on_a_barn``). A plan the rule keeps after an earlier event tried to end it and Stripe
+    did not confirm is no longer being ended, so what that attempt marked on the row is cleared. Stripe is read
+    first: that attempt may have gone through with its reply lost, and a plan ended at Stripe is not kept. If
+    Stripe cannot be read the event is retried, so the plan is neither kept on a guess nor ended."""
+    from core import barn_plan
+    row, stripe_sub = None, None
+    if stripe_subscription_id:
+        row = await db.subscriptions.find_one({"stripe_subscription_id": stripe_subscription_id}, {"_id": 0})
+        # A plan already ended is never kept: an ended Stripe subscription cannot become active again, and its
+        # payment stays marked for support. Stripe has two ended states, cancelled and expired unpaid
+        # (core.barn_plan.STAYS); both are read (CodeRabbit on #1538).
+        if ((row or {}).get("status") or "").strip().lower() in barn_plan.STAYS:
+            return False
+        if row and await _stored_on_a_barn(db, owner, stripe_subscription_id, row):
+            return True
+    if not barn_id or barn_id == billing_workspace.personal_workspace_id(owner):
+        return False
+    tier = normalize_plan_code((row or {}).get("plan_tier_code") or plan_tier_code)
+    if tier not in barn_plan.BARN_TIERS:
+        return False
+    if await billing_workspace.billing_barn_for(db, barn_id, owner.get("id")) != barn_id:
+        return False
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1, "billing_scope": 1, "account_type": 1})
+    keep = bool(barn) and not billing_workspace.is_personal_row(barn)
+    if keep and row and row.get("owner_deleted_cancel_failed_at"):
+        try:
+            stripe_sub = _as_dict(_retrieve_stripe_subscription(stripe_subscription_id))
+            at_stripe = (stripe_sub.get("status") or "").strip().lower()
+        except Exception as error:
+            logger.exception("deleted-owner plan: %s has an unconfirmed cancel and Stripe could not be read",
+                             stripe_subscription_id)
+            raise _MetadataMissing(retryable=True, reason="stripe unreadable after an unconfirmed cancel") from error
+        if at_stripe in barn_plan.STAYS:
+            return False
+    if keep and stripe_subscription_id:
+        if stripe_sub is not None:
+            # That attempt also left the row holding only who, where and a status. It is the barn's plan now, so it is
+            # completed here from what Stripe just answered, whichever event keeps it: cycle, period, price, plan and
+            # limits, as the handlers store a plan they see whole (lead's review of #1538: S3).
+            plan = await _resolve_plan_for_snapshot(db, tier)
+            price = ((stripe_sub.get("items") or {}).get("data") or [{}])[0].get("price") or {}
+            whole = {"plan_id": (plan or {}).get("id") or tier, "plan_tier_code": tier,
+                     "stripe_price_id": price.get("id"),
+                     "status": stripe_sub.get("status"),
+                     "current_period_start": _period_bounds(stripe_sub)[0],
+                     "current_period_end": _period_bounds(stripe_sub)[1],
+                     **_cancel_state(stripe_sub), "trial_end": _ts_to_iso(stripe_sub.get("trial_end")),
+                     "entitlements_snapshot": (plan or {}).get("feature_limits") or {},
+                     "updated_at": _now_iso(), "last_event_at": _now_iso(), **_recurring_money_fields(stripe_sub)}
+            cycle = billing_cycle or (stripe_sub.get("metadata") or {}).get("billing_cycle") or row.get("billing_cycle")
+            if cycle:
+                whole["billing_cycle"] = cycle
+            if price.get("unit_amount") is not None:
+                whole["amount_cents"] = price["unit_amount"]
+            if "pending_emails" not in row:
+                whole["pending_emails"] = []
+            await db.subscriptions.update_one({"stripe_subscription_id": stripe_subscription_id}, {"$set": whole})
+            if await _kept_plan_takes_pointer(db, owner, barn_id, stripe_subscription_id):
+                # And the barn is pointed at it here, with its limits: of the three handlers only two point a barn
+                # at a plan they find already stored, so a plan kept on a retried subscription.updated event would
+                # have left the barn billed and pointed at nothing (independent money review).
+                await db.barns.update_one(
+                    {"id": barn_id},
+                    {"$set": {"subscription_id": stripe_subscription_id,
+                              "subscription_entitlements": whole["entitlements_snapshot"],
+                              "subscription_updated_at": _now_iso()}})
+    if keep:
+        # Ending a deleted owner's plan is audited (billing.subscription_cancelled_owner_deleted); so is keeping one,
+        # once, when it is first judged kept. A plan already stored on its barn returned above, so a renewal or a
+        # replay writes nothing more. No Stripe call is made to keep a plan.
+        from core import audit
+        if not await db.audit_log.find_one({"action": KEPT_AUDIT_ACTION, "resource_id": stripe_subscription_id}, {"_id": 1}):
+            await audit.record(action=KEPT_AUDIT_ACTION, user=None, request=None, barn_id=barn_id,
+                               resource_type="subscription", resource_id=stripe_subscription_id, outcome="success",
+                               metadata={"owner_user_id": owner["id"], "plan_tier_code": tier, "stripe_cancel": False},
+                               _db=db)
+    if keep and stripe_subscription_id:
+        # LAST: what an earlier attempt to end the plan left on the row, the "cancel failed" mark and the payment
+        # marked for a refund decision. The plan is kept, so the payment bought the barn its plan and neither alert
+        # is true of it. The mark is also what sends a retried event back through the completing, pointing and
+        # auditing above, so it is cleared only once they are done: cleared first, a failure after it left the plan
+        # billing with the barn pointed at nothing, and the retry skipped the repair (money review of 621ae2d0).
+        await db.subscriptions.update_one(
+            {"stripe_subscription_id": stripe_subscription_id},
+            {"$unset": {"owner_deleted_cancel_failed_at": "", "owner_deleted_payment_at": "",
+                        "owner_deleted_amount_cents": ""}})
+    return keep
 
 
 def _began_after_deletion(owner: dict, ts: Optional[int]) -> bool:
@@ -904,15 +1276,18 @@ async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_sub
     # first, and the paid event that later completes the cancel must still mark it; an earlier marker is kept
     # (review, 12 Nov 2026).
     marker = {"$min": {"owner_deleted_payment_at": now}} if paid_after else {}
-    if status != "canceled":
+    from core import barn_plan
+    # Ended at Stripe: cancelled, or expired unpaid (core.barn_plan.STAYS). An expired plan cannot be cancelled, so
+    # reading its expiry as a cancel that failed had Stripe retry the event for good (CodeRabbit on #1538).
+    if status not in barn_plan.STAYS:
         await db.subscriptions.update_one(
             {"stripe_subscription_id": stripe_subscription_id},
             {"$set": {**base, "owner_deleted_cancel_failed_at": now},
              "$setOnInsert": {"status": status or "active", "created_at": now}, **marker},
             upsert=True)
         raise _TransientStripeError(f"could not cancel {stripe_subscription_id} for a deleted owner")
-    canceled_at = now if ours else (_ts_to_iso(seen.get("canceled_at")) or now)
-    fields = {**base, "status": "canceled", "canceled_at": canceled_at,
+    canceled_at = now if ours else (_ts_to_iso(seen.get("canceled_at")) or _ts_to_iso(seen.get("ended_at")) or now)
+    fields = {**base, "status": status, "canceled_at": canceled_at,     # Stripe's own word for how it ended
               "ended_at": now if ours else (_ts_to_iso(seen.get("ended_at")) or canceled_at),
               "cancel_at_period_end": False}
     if ours:
@@ -943,6 +1318,24 @@ async def _h_checkout_session_completed(db, event):
     stripe_subscription_id = session.get("subscription")
     plan_tier_code = normalize_plan_code(metadata.get("plan_tier_code"))
     billing_cycle = metadata.get("billing_cycle")
+    if metadata.get("dunning_fee_for") and (session.get("mode") or "") == "payment":
+        # #960: a Checkout carrying only the reinstatement fee, for a barn with a live plan.
+        from core.dunning import record_fee_checkout_completed
+        pi_id = _ref_id(session.get("payment_intent"))
+        if pi_id:
+            # Ties a later refund or chargeback of this payment to its barn: it has no invoice to go by.
+            await db.payments.update_one(
+                {"stripe_payment_intent_id": pi_id},
+                {"$set": {"barn_id": barn_id, "dunning_fee_for": metadata["dunning_fee_for"],
+                          "amount_cents": session.get("amount_total") or 0, "currency": session.get("currency"),
+                          "status": "succeeded", "updated_at": _now_iso()},
+                 "$setOnInsert": {"id": pi_id, "stripe_payment_intent_id": pi_id, "created_at": _now_iso()}},
+                upsert=True,
+            )
+            await _record_fee_paid(db, pi_id, barn_id, metadata["dunning_fee_for"], session.get("amount_total"),
+                                   event.get("created"), stripe_checkout_session_id=session.get("id"))
+        await record_fee_checkout_completed(db, metadata["dunning_fee_for"])
+        return barn_id, ("dunning_fee_checkout_completed", metadata["dunning_fee_for"])
     if not stripe_subscription_id and (session.get("mode") or "") == "payment":
         raise _NotSubscriptionEvent("one-time checkout; handled by its own endpoint")
     if not (barn_id and stripe_subscription_id and plan_tier_code):
@@ -951,9 +1344,10 @@ async def _h_checkout_session_completed(db, event):
 
     # Lead, 12 Nov 2026: a Checkout session opened before the account was deleted and paid after it must never start a
     # plan that bills a deleted owner. Cancel it at once, record why, and leave the payment for support (whether it is
-    # refunded is the founder's call).
+    # refunded is the founder's call). A real barn's plan is kept instead (21g-a, _keeps_barn_plan) and takes the
+    # ordinary path below.
     owner = await _deleted_owner(db, metadata.get("owner_user_id"))
-    if owner:
+    if owner and not await _keeps_barn_plan(db, owner, barn_id, stripe_subscription_id, plan_tier_code, billing_cycle):
         return await _cancel_for_deleted_owner(
             db, owner=owner, barn_id=barn_id, stripe_subscription_id=stripe_subscription_id,
             plan_tier_code=plan_tier_code, customer=_ref_id(session.get("customer")),
@@ -972,19 +1366,28 @@ async def _h_checkout_session_completed(db, event):
         # non-manager attached to a facility before the fix.
         barn_id = await billing_workspace.billing_barn_for(
             db, existing.get("barn_id") or barn_id, existing.get("owner_user_id") or metadata.get("owner_user_id"))
+        await record_billing_barn(db, stripe_subscription_id, barn_id)  # #960: which barn it bills, once
         if barn_id != existing.get("barn_id"):
             return barn_id, ("checkout_replay_not_repointed", stripe_subscription_id)
-        await db.barns.update_one(
-            {"id": barn_id},
-            {
-                "$set": {
-                    "subscription_id": stripe_subscription_id,
-                    "subscription_updated_at": _now_iso(),
+        if await _kept_plan_takes_pointer(db, owner, barn_id, stripe_subscription_id):
+            # A kept plan (its buyer's account is deleted) brings its limits with its pointer. It may take the
+            # pointer only now: stored earlier while a living buyer's plan held it, and that plan has since ended
+            # and left the barn on the free limits. (This write was removed at 621ae2d0 because no test failed
+            # without it; the test was what was missing.) A living buyer's replay repairs the pointer, as before.
+            kept_limits = ({"subscription_entitlements": existing["entitlements_snapshot"]}
+                           if owner and existing.get("entitlements_snapshot") is not None else {})
+            await db.barns.update_one(
+                {"id": barn_id},
+                {
+                    "$set": {
+                        "subscription_id": stripe_subscription_id,
+                        "subscription_updated_at": _now_iso(),
+                        **kept_limits,
+                    },
+                    "$setOnInsert": {"id": barn_id, "created_at": _now_iso()},
                 },
-                "$setOnInsert": {"id": barn_id, "created_at": _now_iso()},
-            },
-            upsert=True,
-        )
+                upsert=True,
+            )
         await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
         return barn_id, ("checkout_replay", stripe_subscription_id)
 
@@ -1023,18 +1426,20 @@ async def _h_checkout_session_completed(db, event):
         **_recurring_money_fields(stripe_sub),
     }
     await db.subscriptions.insert_one(sub_doc)
-    await db.barns.update_one(
-        {"id": barn_id},
-        {
-            "$set": {
-                "subscription_id": stripe_subscription_id,
-                "subscription_entitlements": snapshot,
-                "subscription_updated_at": _now_iso(),
+    await record_billing_barn(db, stripe_subscription_id, barn_id)  # #960: which barn it bills, once
+    if await _kept_plan_takes_pointer(db, owner, barn_id, stripe_subscription_id):
+        await db.barns.update_one(
+            {"id": barn_id},
+            {
+                "$set": {
+                    "subscription_id": stripe_subscription_id,
+                    "subscription_entitlements": snapshot,
+                    "subscription_updated_at": _now_iso(),
+                },
+                "$setOnInsert": {"id": barn_id, "created_at": _now_iso()},
             },
-            "$setOnInsert": {"id": barn_id, "created_at": _now_iso()},
-        },
-        upsert=True,
-    )
+            upsert=True,
+        )
     await sync_account_subscription_records(db, sub_doc)
     return barn_id, ("checkout_created", stripe_subscription_id)
 
@@ -1066,22 +1471,33 @@ async def _h_subscription_created(db, event):
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="barn_id not resolvable yet")
     owner = await _deleted_owner(db, (existing or {}).get("owner_user_id") or metadata.get("owner_user_id"))
-    # A deleted owner's plan already cancelled here (by the deletion itself or this handler) stays cancelled: a
-    # cancelled Stripe subscription cannot become active again, so a later "active" event is a stale snapshot (Stripe
-    # does not order events) and must never rewrite the row or repoint a barn (review, 12 Nov 2026).
-    if owner and ((existing or {}).get("status") or "").strip().lower() == "canceled":
+    # A deleted owner's plan already ended here (cancelled by the deletion itself or this handler, or expired unpaid)
+    # stays ended: an ended Stripe subscription cannot become active again, so a later event is a stale snapshot
+    # (Stripe does not order events) and must never rewrite the row or repoint a barn (review, 12 Nov 2026). Both of
+    # Stripe's ended states are read (core.barn_plan.STAYS; money review and CodeRabbit on #1557).
+    from core import barn_plan
+    if owner and ((existing or {}).get("status") or "").strip().lower() in barn_plan.STAYS:
         return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
+    # 21g-a: a deleted buyer's BARN plan already stored on a barn stays filed there. The re-check above files a stored row
+    # by what its buyer's row says today; for a departed person that row is not theirs to change any more, and
+    # re-filed to their own account the barn's plan would be ended at its next event (_stored_on_a_barn: asked once).
+    if owner and existing and await _stored_on_a_barn(db, owner, stripe_subscription_id, existing):
+        barn_id = existing["barn_id"]
     # Only a plan that began after the deletion (a checkout paid after it): an older plan of a deleted owner, such as
     # a facility's plan bought before 12 Nov by a manager since deleted, is never ended by a renewal event (money
     # review, 12 Nov 2026: another person never changes someone's billing).
     # Or a barn's plan this handler has never recorded (its checkout webhook was delayed past the buyer's deletion,
     # which therefore never saw it): ended and alerted like a late checkout (lead, 12 Nov 2026). A barn plan already
-    # recorded here is an older plan and keeps main's path.
+    # recorded here is an older plan and keeps main's path. Since 21g-a a REAL barn's plan is never ended here
+    # (_keeps_barn_plan): what is still ended is a plan for a barn with no record, or one the buyer could not bill.
     session_barn = (existing or {}).get("barn_id") or metadata.get("barn_id")
     unseen_barn_plan = owner and not existing and session_barn and \
         session_barn != billing_workspace.personal_workspace_id(owner)
     if owner and (obj.get("status") or "").strip().lower() in _DELETED_OWNER_CHARGING and \
-            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan):
+            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan) and \
+            not await _keeps_barn_plan(db, owner, session_barn if unseen_barn_plan else barn_id,
+                                       stripe_subscription_id, metadata.get("plan_tier_code"),
+                                       metadata.get("billing_cycle")):
         return await _cancel_for_deleted_owner(
             db, owner=owner, barn_id=session_barn if unseen_barn_plan else barn_id,
             stripe_subscription_id=stripe_subscription_id,
@@ -1121,35 +1537,63 @@ async def _h_subscription_created(db, event):
     if raw_amount is not None:
         set_doc["amount_cents"] = raw_amount
     set_doc.update(_recurring_money_fields(obj))  # P01-F
-    await db.subscriptions.update_one(
-        {"stripe_subscription_id": stripe_subscription_id},
-        {
-            "$set": set_doc,
-            "$setOnInsert": {
-                "id": stripe_subscription_id,
-                "owner_user_id": metadata.get("owner_user_id"),
-                "billing_cycle": metadata.get("billing_cycle"),
-                "pending_emails": [],
-                "created_at": _now_iso(),
-            },
-        },
-        upsert=True,
-    )
+    # Stripe's ended statuses are terminal and its events are not ordered: a "created" that arrives after the end
+    # is an old snapshot (#960 finding 1), as a late update is. It must not bring the plan back, repoint the barn,
+    # or touch the dunning of a debt that ended owing. The rule is in the write, not in a check on the row read at
+    # the top of this handler, because the plan can end between that read and this write.
+    incoming_status = (obj.get("status") or "").strip().lower()
+    still_open = ({} if incoming_status in _ENDED_SUBSCRIPTION_STATUSES
+                  else {"status": {"$nin": sorted(_ENDED_SUBSCRIPTION_STATUSES)}})
+    row_filter = {"stripe_subscription_id": stripe_subscription_id, **still_open}
+    if existing:
+        # A row was read: update it, never insert. No match means it ended meanwhile.
+        landed = (await db.subscriptions.update_one(row_filter, {"$set": set_doc})).matched_count == 1
+    else:
+        try:
+            await db.subscriptions.update_one(
+                row_filter,
+                {
+                    "$set": set_doc,
+                    "$setOnInsert": {
+                        "id": stripe_subscription_id,
+                        "owner_user_id": metadata.get("owner_user_id"),
+                        "billing_cycle": metadata.get("billing_cycle"),
+                        "pending_emails": [],
+                        "created_at": _now_iso(),
+                    },
+                },
+                upsert=True,
+            )
+            landed = True
+        except DuplicateKeyError:
+            # No row was read and one is there now: the unique index on stripe_subscription_id (core/lifespan.py)
+            # turned the insert away. Either the plan was stored and ended in between, which the filter refused; or
+            # another first delivery for this plan (its "updated" often arrives with its "created") inserted the
+            # row at the same moment, and it is live. MongoDB retries such an insert itself only for a filter that
+            # is the key alone, which this one is not. So the write is made again as a plain update under the same
+            # rule: it lands on a live row and not on an ended one (independent review, 13 Nov 2026).
+            landed = (await db.subscriptions.update_one(row_filter, {"$set": set_doc})).matched_count == 1
+    if not landed:
+        logger.warning("subscription %s has ended; a late %r created event is ignored",
+                       stripe_subscription_id, incoming_status)
+        return barn_id, ("subscription_created_after_end_ignored", stripe_subscription_id)
+    await record_billing_barn(db, stripe_subscription_id, barn_id)  # #960: which barn it bills, once
     # Codex round-3 #4: also stamp barn pointer + entitlements snapshot so an
     # out-of-order `customer.subscription.created` (arrived before our
     # checkout.session.completed) still produces a consistent barn record.
-    await db.barns.update_one(
-        {"id": barn_id},
-        {
-            "$set": {
-                "subscription_id": stripe_subscription_id,
-                "subscription_entitlements": snapshot,
-                "subscription_updated_at": _now_iso(),
+    if await _kept_plan_takes_pointer(db, owner, barn_id, stripe_subscription_id):
+        await db.barns.update_one(
+            {"id": barn_id},
+            {
+                "$set": {
+                    "subscription_id": stripe_subscription_id,
+                    "subscription_entitlements": snapshot,
+                    "subscription_updated_at": _now_iso(),
+                },
+                "$setOnInsert": {"id": barn_id, "created_at": _now_iso()},
             },
-            "$setOnInsert": {"id": barn_id, "created_at": _now_iso()},
-        },
-        upsert=True,
-    )
+            upsert=True,
+        )
     await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
     # FF-35-R006: a new subscription lifts a read-only state the barn's old one left behind.
     await sync_dunning_state(db, subscription_id=stripe_subscription_id, status=obj.get("status"))
@@ -1166,22 +1610,31 @@ async def _h_subscription_updated(db, event):
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="barn_id not resolvable yet")
     owner = await _deleted_owner(db, (local or {}).get("owner_user_id") or metadata.get("owner_user_id"))
-    # A deleted owner's plan already cancelled here (by the deletion itself or this handler) stays cancelled: a
-    # cancelled Stripe subscription cannot become active again, so a later "active" event is a stale snapshot (Stripe
-    # does not order events) and must never rewrite the row or repoint a barn (review, 12 Nov 2026).
-    if owner and ((local or {}).get("status") or "").strip().lower() == "canceled":
+    # A deleted owner's plan already ended here (cancelled by the deletion itself or this handler, or expired unpaid)
+    # stays ended: an ended Stripe subscription cannot become active again, so a later event is a stale snapshot
+    # (Stripe does not order events) and must never rewrite the row or repoint a barn (review, 12 Nov 2026). Both of
+    # Stripe's ended states are read (core.barn_plan.STAYS).
+    from core import barn_plan
+    ended_here = ((local or {}).get("status") or "").strip().lower() in barn_plan.STAYS
+    if owner and ended_here:
         return barn_id, ("deleted_owner_plan_already_ended", stripe_subscription_id)
+    # The same holds for a buyer whose account is not deleted, for an event that is not itself an end: the row's
+    # own write below refuses it (``plan_already_ended``).
     # Only a plan that began after the deletion (a checkout paid after it): an older plan of a deleted owner, such as
     # a facility's plan bought before 12 Nov by a manager since deleted, is never ended by a renewal event (money
     # review, 12 Nov 2026: another person never changes someone's billing).
     # Or a barn's plan this handler has never recorded (its checkout webhook was delayed past the buyer's deletion,
     # which therefore never saw it): ended and alerted like a late checkout (lead, 12 Nov 2026). A barn plan already
-    # recorded here is an older plan and keeps main's path.
+    # recorded here is an older plan and keeps main's path. Since 21g-a a REAL barn's plan is never ended here
+    # (_keeps_barn_plan): what is still ended is a plan for a barn with no record, or one the buyer could not bill.
     session_barn = (local or {}).get("barn_id") or metadata.get("barn_id")
     unseen_barn_plan = owner and not local and session_barn and \
         session_barn != billing_workspace.personal_workspace_id(owner)
     if owner and (obj.get("status") or "").strip().lower() in _DELETED_OWNER_CHARGING and \
-            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan):
+            (_began_after_deletion(owner, obj.get("created")) or unseen_barn_plan) and \
+            not await _keeps_barn_plan(db, owner, session_barn if unseen_barn_plan else barn_id,
+                                       stripe_subscription_id, metadata.get("plan_tier_code"),
+                                       metadata.get("billing_cycle")):
         return await _cancel_for_deleted_owner(
             db, owner=owner, barn_id=session_barn if unseen_barn_plan else barn_id,
             stripe_subscription_id=stripe_subscription_id,
@@ -1201,15 +1654,15 @@ async def _h_subscription_updated(db, event):
         if not plan_tier_code:
             # Try resolving via the price id against our local plan catalog.
             if new_price_id:
-                plan_by_price = await db.plans.find_one(
-                    {"$or": [
-                        {"stripe_price_id_monthly": new_price_id},
-                        {"stripe_price_id_annual": new_price_id},
-                    ]},
-                    {"_id": 0},
-                )
-                if plan_by_price:
-                    plan_tier_code = plan_by_price.get("tier_code")
+                # The price step's rule: the code is read through its aliases, and only a code the app's own list
+                # of plans has is recorded. A price found on a row under any other code cannot be resolved here, and
+                # the event goes back to Stripe to retry, as it did before six-month ids were read. Recorded under
+                # such a code, the plan made the account sync fail on every later event (independent money review).
+                plan_by_price = await _plan_for_price(db, new_price_id)
+                found_code = (plan_by_price or {}).get("tier_code")
+                found_code = normalize_plan_code(found_code) if found_code else None
+                if found_code in CANONICAL_PLAN_CODES:
+                    plan_tier_code = found_code
         if not plan_tier_code:
             raise _MetadataMissing(
                 retryable=True,
@@ -1251,23 +1704,26 @@ async def _h_subscription_updated(db, event):
             },
             upsert=True,
         )
-        await db.barns.update_one(
-            {"id": barn_id},
-            {
-                "$set": {
-                    "subscription_id": stripe_subscription_id,
-                    "subscription_entitlements": snapshot,
-                    "subscription_updated_at": _now_iso(),
+        if await _kept_plan_takes_pointer(db, owner, barn_id, stripe_subscription_id):
+            await db.barns.update_one(
+                {"id": barn_id},
+                {
+                    "$set": {
+                        "subscription_id": stripe_subscription_id,
+                        "subscription_entitlements": snapshot,
+                        "subscription_updated_at": _now_iso(),
+                    },
+                    "$setOnInsert": {"id": barn_id, "created_at": _now_iso()},
                 },
-                "$setOnInsert": {"id": barn_id, "created_at": _now_iso()},
-            },
-            upsert=True,
-        )
+                upsert=True,
+            )
+        await record_billing_barn(db, stripe_subscription_id, barn_id)  # #960: which barn it bills, once
         await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
         await sync_dunning_state(db, subscription_id=stripe_subscription_id, status=obj.get("status"))
         return barn_id, ("subscription_updated_bootstrapped", stripe_subscription_id, plan_tier_code)
 
     # ---------- Existing local row: standard update path ----------
+    incoming_status = (obj.get("status") or "").strip().lower()
     new_raw_amount = (items[0].get("price") or {}).get("unit_amount")
     set_doc = {
         "barn_id": barn_id,
@@ -1285,30 +1741,74 @@ async def _h_subscription_updated(db, event):
     if new_raw_amount is not None:
         set_doc["amount_cents"] = new_raw_amount
     set_doc.update(_recurring_money_fields(obj))  # P01-F
-    await db.subscriptions.update_one(
-        {"stripe_subscription_id": stripe_subscription_id}, {"$set": set_doc},
+    # An ended plan stays ended, whoever bought it: an event that is not itself an end is stored only on a row that
+    # has not ended, and nothing after this write runs when it did not apply. Such an event used to rewrite the
+    # ended row as in force (its account mirrors with it), and a second one then found a plan that no longer read
+    # as ended. The condition is the write's own, not a read before it: the plan's end (Stripe's deleted event,
+    # handled meanwhile) can land after this handler read the row, and must not be written over. An event that
+    # reports the end again is still stored, as before (independent money review of the re-point change, 17 Nov
+    # 2026; CodeRabbit, #960). Stripe's ended statuses are terminal, so such an update is a stale event; stored, it
+    # would also restart the dunning clock of a settled or ended-owing debt (#960 review). The ended states are
+    # this handler's own set, which reads both spellings of cancelled and so covers ``core.barn_plan.STAYS``. This
+    # write is the only place the rule is asked, so it has one answer.
+    still_open = ({} if incoming_status in _ENDED_SUBSCRIPTION_STATUSES
+                  else {"status": {"$nin": sorted(_ENDED_SUBSCRIPTION_STATUSES)}})
+    if not still_open:
+        # #960: an end stored here owes its end check until it has run (core.dunning.mark_end_check_pending).
+        from core.dunning import mark_end_check_pending
+        await mark_end_check_pending(db, stripe_subscription_id)
+    stored = await db.subscriptions.update_one(
+        {"stripe_subscription_id": stripe_subscription_id, **still_open}, {"$set": set_doc},
     )
+    if still_open and not getattr(stored, "matched_count", 1):
+        logger.warning("subscription %s has ended; a %r update for it is ignored",
+                       stripe_subscription_id, incoming_status)
+        return barn_id, ("plan_already_ended", stripe_subscription_id)
     summary_parts = ["subscription_updated", stripe_subscription_id]
-    # Entitlements refresh on price change.
+    # Entitlements refresh on price change. The event's price is already stored (above), so if this step fails
+    # part-way Stripe's redelivery sees no change of price and does not come here again: it takes the ``elif``
+    # below, which puts right whatever this step left undone. Before that repair existed nothing did, and the
+    # limits stayed the old plan's until another change of price (recorded on #1557; the lead's ruling on #1566).
     if local and new_price_id and new_price_id != local.get("stripe_price_id"):
-        # Resolve the new tier code from the plan whose monthly OR annual price matches.
-        new_plan = await db.plans.find_one(
-            {"$or": [
-                {"stripe_price_id_monthly": new_price_id},
-                {"stripe_price_id_annual": new_price_id},
-            ]},
-            {"_id": 0},
-        )
-        new_tier_code = (new_plan or {}).get("tier_code")
-        if new_tier_code:
+        # The plan this price sells, by any of its periods' price ids. The catalog is written by today's plan codes
+        # and nothing is removed from it, so the price may be found on a leftover row. The plan kind is read through
+        # the code's aliases, and the change is applied only for a code the app's own list of plans has: stored on a
+        # plan, any other code makes the account sync below fail on this event and on every later one of the plan.
+        # Such a row is treated as a price the catalog does not know. The plan id and the limits come from the
+        # catalog's own row for the kind, as the repair reads them, so the two leave the same values on the row
+        # (CodeRabbit on #1572: with six-month ids read, a six-month price on such a row would now be matched).
+        new_plan = await _plan_for_price(db, new_price_id)
+        found_code = (new_plan or {}).get("tier_code")
+        new_tier_code = normalize_plan_code(found_code) if found_code else None
+        if found_code and new_tier_code not in CANONICAL_PLAN_CODES:
+            logger.warning("subscription %s moved to price %s, found on a catalog row under a code the app does not "
+                           "know (%r): the price is stored and the plan kind is left as it is",
+                           stripe_subscription_id, new_price_id, found_code)
+        if new_tier_code in CANONICAL_PLAN_CODES:
             updated_sub = await _resolve_subscription_local(db, stripe_subscription_id)
+            own_plan = await _resolve_plan_for_snapshot(db, new_tier_code)
             await db.subscriptions.update_one(
                 {"stripe_subscription_id": stripe_subscription_id},
-                {"$set": {"plan_tier_code": new_tier_code, "plan_id": (new_plan or {}).get("id") or new_tier_code}},
+                {"$set": {"plan_tier_code": new_tier_code, "plan_id": (own_plan or {}).get("id") or new_tier_code}},
             )
             updated_sub["plan_tier_code"] = new_tier_code
             await _refresh_entitlements(db, updated_sub, new_tier_code)
             summary_parts.append(f"price_changed:{new_tier_code}")
+    elif local and await _repair_plan_values(db, local, stripe_subscription_id, new_price_id):
+        summary_parts.append("plan_values_repaired")
+    # A kept plan that was denied its barn's pointer takes it here once the rule allows. AFTER a price change in
+    # this event is stored and its limits refreshed (CodeRabbit on #1557, twice): the question is asked of the plan
+    # as it now is, so a kept barn plan switched to a person's own price here is never pointed at; and the pointer
+    # is taken with the limits already stored on the row, so a failure here leaves nothing for a retry to lose (the
+    # retried event sees no price change, and the repair above finds nothing stale). Before the account sync, which
+    # follows the pointer.
+    if await _kept_plan_takes_a_free_pointer(db, owner, stripe_subscription_id):
+        summary_parts.append("kept_plan_pointed")
+    # An account that let this plan go when it went unpaid is pointed back at it once it is in force again
+    # (``_point_back_at_recovered_plan``). After the price step, so the limits are the plan's as it now is; before
+    # the account sync, which follows the pointer.
+    if await _point_back_at_recovered_plan(db, stripe_subscription_id):
+        summary_parts.append("plan_pointed_back")
     await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
     if (obj.get("status") or "").strip().lower() in {"canceled", "cancelled", "unpaid", "incomplete_expired"}:
         await _mirror_inactive_subscription_to_barn(
@@ -1329,6 +1829,8 @@ async def _h_subscription_deleted(db, event):
         raise _MetadataMissing(retryable=False, reason="no local subscription to cancel")
     barn_id = local.get("barn_id")
     from core.barn_plan import LEFT_FIELD
+    from core.dunning import mark_end_check_pending
+    await mark_end_check_pending(db, stripe_subscription_id)   # #960: before the ended write, cleared by the check
     await db.subscriptions.update_one(
         {"stripe_subscription_id": stripe_subscription_id},
         {"$set": {
@@ -1356,6 +1858,9 @@ async def _h_subscription_deleted(db, event):
     await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
     # FF-35-R006: an ended subscription no longer holds its barn read-only.
     await sync_dunning_state(db, subscription_id=stripe_subscription_id, status="canceled")
+    # #960: a past-due subscription that ends still owes unless its invoices and fee are already settled.
+    from core.dunning import record_subscription_ended
+    await record_subscription_ended(db, stripe_subscription_id)
     if barn_id:
         await ledger.record(db, key=f"stripe:cancel:{stripe_subscription_id}:deleted", account_id=barn_id,
                             source=ledger.SOURCE_STRIPE, kind=ledger.KIND_CANCELED,
@@ -1499,6 +2004,9 @@ async def _h_invoice_paid(db, event):
             {"$addToSet": {"pending_emails": "payment_succeeded"},
              "$set": {"last_event_at": _now_iso()}},
         )
+    # #960: paying an ended subscription's balance or its reinstatement fee is the way out of its debt.
+    from core.dunning import record_invoice_paid
+    await record_invoice_paid(db, obj, subscription_id=sub_id)
     return barn_id, ("invoice_paid", iid)
 
 
@@ -1661,6 +2169,78 @@ async def _subscription_account_for_payment(db, payment_intent_id: Optional[str]
     return None
 
 
+_STRIPE_BLIPS = (stripe.error.APIConnectionError, stripe.error.RateLimitError, stripe.error.APIError)
+
+
+async def _record_fee_paid(db, pi_id: Optional[str], barn_id: Optional[str], fee_for: str, amount: Optional[int],
+                           created: Optional[int], **refs) -> None:
+    """A fee-only payment's fact, once under its payment intent. Called on the session, and again from its refund
+    or chargeback in case that webhook was lost, so a reversal always has a payment to reverse."""
+    if pi_id and barn_id and amount:
+        await ledger.record(db, key=f"stripe:fee_paid:{pi_id}", account_id=barn_id, source=ledger.SOURCE_STRIPE,
+                            kind=ledger.KIND_FEE_PAID, at=_ts_to_iso(created), amount_cents=amount,
+                            refs={"stripe_payment_intent_id": pi_id, "dunning_fee_for": fee_for, **refs})
+
+
+async def _fee_payment_figures(db, pi_id: Optional[str]) -> Optional[dict]:
+    """What a fee payment was, for recovering its fact from a dispute when the Checkout's webhook was lost: the
+    payment intent's amount received and its time. None when the fact is already recorded (nothing to recover, and
+    Stripe is not asked), or the intent has no amount received. A blip is raised for Stripe to send the event again;
+    any other failure is logged and nothing is recovered, so the dispute's figures are never recorded as the
+    payment's."""
+    if not pi_id:
+        return None
+    if await getattr(db, ledger.COLLECTION).find_one({"_id": f"stripe:fee_paid:{pi_id}"}, {"_id": 1}) is not None:
+        return None
+    try:
+        intent = _as_dict(await asyncio.to_thread(_read_fee_payment_intent, pi_id))
+    except _STRIPE_BLIPS as error:
+        raise _TransientStripeError(type(error).__name__) from error
+    except Exception as error:
+        logger.warning("a disputed fee payment's figures could not be read (%s); its payment fact is not recovered "
+                       "from the dispute", type(error).__name__)
+        return None
+    amount = intent.get("amount_received")
+    if not amount:
+        return None
+    return {"amount": amount, "created": intent.get("created")}
+
+
+# What the log line starts with when Stripe refuses our key while a disputed payment is looked up. The dispute is then
+# acknowledged without its fee record (see _reinstatement_fee_payment), so this code, with the dispute and the payment
+# intent beside it, is what a person searches the logs for to enter that record by hand once the key works.
+DISPUTE_FEE_LOOKUP_AUTH_REFUSED = "dispute_fee_lookup_auth_refused"
+
+
+async def _reinstatement_fee_payment(db, pi_id: Optional[str], metadata: Optional[dict], *,
+                                     dispute_id: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
+    """The (barn, ended subscription) a fee-only Checkout's payment belongs to, or (None, None) for any other
+    charge. #960: it has no invoice to tie it back. Our payment row says so, else a charge's own metadata, which
+    Stripe copies from the payment intent; a dispute has none of its own (``metadata`` None), so that is read
+    from the payment intent. A blip (``_STRIPE_BLIPS``) is raised for Stripe to send the event again, or the dispute
+    would be lost. Anything else goes on as a dispute that isn't a fee: Stripe having no such intent is a charge from
+    elsewhere, and a key it refuses needs fixing before any retry could help, so that one is logged as an error under
+    ``DISPUTE_FEE_LOOKUP_AUTH_REFUSED`` with the dispute (``dispute_id``) and the payment intent (lead, 22 Nov 2026:
+    raising here would have Stripe resend every such event for days)."""
+    row = await db.payments.find_one({"stripe_payment_intent_id": pi_id}, {"_id": 0, "barn_id": 1, "dunning_fee_for": 1}) if pi_id else None
+    if row and row.get("dunning_fee_for"):
+        return row.get("barn_id"), row["dunning_fee_for"]
+    if metadata is None and pi_id:
+        try:
+            metadata = _as_dict(await asyncio.to_thread(_read_fee_payment_intent, pi_id)).get("metadata") or {}
+        except _STRIPE_BLIPS as error:
+            raise _TransientStripeError(type(error).__name__) from error
+        except (stripe.error.AuthenticationError, stripe.error.PermissionError) as error:
+            logger.error("%s: Stripe refused our key on a disputed payment (%s); handled as another charge. "
+                         "dispute=%s payment_intent=%s", DISPUTE_FEE_LOOKUP_AUTH_REFUSED, type(error).__name__, dispute_id, pi_id)
+        except Exception as error:
+            logger.warning("a disputed payment could not be read (%s); handled as another charge", type(error).__name__)
+    metadata = metadata or {}
+    if metadata.get("dunning_fee_for") and metadata.get("barn_id"):
+        return metadata["barn_id"], metadata["dunning_fee_for"]
+    return None, None
+
+
 async def _h_invoice_payment_paid(db, event):
     """From basil onward a charge no longer names its invoice; this event is
     the link from a subscription invoice to the payment intent that paid it."""
@@ -1686,13 +2266,18 @@ async def _h_invoice_payment_paid(db, event):
 async def _h_charge_refunded(db, event):
     obj = (event.get("data") or {}).get("object") or {}
     pi_id = _ref_id(obj.get("payment_intent"))
-    barn_id = await _subscription_account_for_payment(db, pi_id, _ref_id(obj.get("invoice")))
+    barn_id, fee_for = await _subscription_account_for_payment(db, pi_id, _ref_id(obj.get("invoice"))), None
+    if not barn_id:
+        barn_id, fee_for = await _reinstatement_fee_payment(db, pi_id, obj.get("metadata") or {})
     if not barn_id:
         raise _NotSubscriptionEvent("refund of a charge that did not pay a subscription")
+    if fee_for:
+        await _record_fee_paid(db, pi_id, barn_id, fee_for, obj.get("amount"), obj.get("created"))
     refunded = obj.get("amount_refunded") or 0
     await ledger.record(db, key=f"stripe:refund:{obj.get('id')}:{refunded}", account_id=barn_id,
                         source=ledger.SOURCE_STRIPE, kind=ledger.KIND_REFUNDED, at=_ts_to_iso(event.get("created")),
-                        amount_cents=refunded, refs={"stripe_charge_id": obj.get("id"), "stripe_payment_intent_id": pi_id})
+                        amount_cents=refunded, refs={"stripe_charge_id": obj.get("id"), "stripe_payment_intent_id": pi_id,
+                                                     **({"dunning_fee_for": fee_for} if fee_for else {})})
     if pi_id:
         # Stripe's running total in its own field: refunded_amount_cents is the
         # admin refund path's $inc-guarded total (admin_billing_actions.py).
@@ -1704,7 +2289,9 @@ async def _h_charge_refunded(db, event):
 async def _h_charge_dispute(db, event):
     obj = (event.get("data") or {}).get("object") or {}
     pi_id = _ref_id(obj.get("payment_intent"))
-    barn_id = await _subscription_account_for_payment(db, pi_id, None)
+    barn_id, fee_for = await _subscription_account_for_payment(db, pi_id, None), None
+    if not barn_id:
+        barn_id, fee_for = await _reinstatement_fee_payment(db, pi_id, None, dispute_id=obj.get("id"))
     if not barn_id:
         # FF-34-R005: a chargeback on an invoice, package or provider payment is Finance's case,
         # matched to our own recorded payment (core/chargeback_intake.py); off, acknowledged as before.
@@ -1712,30 +2299,49 @@ async def _h_charge_dispute(db, event):
         if chargeback_intake.enabled() and obj.get("object") == "dispute":
             return await chargeback_intake.handle(db, event)
         raise _NotSubscriptionEvent("dispute on a charge that did not pay a subscription")
+    if fee_for:
+        # The payment's own figures, never the dispute's: a Dispute's amount is what is disputed (it can be part of
+        # the payment) and its created is when it was opened (CodeRabbit, 15 Nov 2026).
+        paid = await _fee_payment_figures(db, pi_id)
+        if paid:
+            await _record_fee_paid(db, pi_id, barn_id, fee_for, paid["amount"], paid["created"])
     closed = (event.get("type") or "").endswith(".closed")
     kind = ledger.KIND_DISPUTE_CLOSED if closed else ledger.KIND_DISPUTED
     await ledger.record(db, key=f"stripe:dispute:{obj.get('id')}:{'closed' if closed else 'created'}", account_id=barn_id,
                         source=ledger.SOURCE_STRIPE, kind=kind, at=_ts_to_iso(event.get("created")),
                         amount_cents=obj.get("amount"),
                         # The payment it disputes, so the fact can follow a plan that moves to its barn
-                        # (core.barn_plan): a dispute names no subscription or invoice of its own.
+                        # (core.barn_plan): a dispute names no subscription or invoice of its own. And, when the
+                        # payment was a reinstatement fee, the subscription the fee was for (#960).
                         refs={"stripe_dispute_id": obj.get("id"), "status": obj.get("status"), "reason": obj.get("reason"),
-                              **({"stripe_payment_intent_id": pi_id} if pi_id else {})})
+                              **({"stripe_payment_intent_id": pi_id} if pi_id else {}),
+                              **({"dunning_fee_for": fee_for} if fee_for else {})})
     if pi_id:
         await db.payments.update_one({"stripe_payment_intent_id": pi_id},
                                      {"$set": {"stripe_dispute_status": obj.get("status"), "stripe_disputed_at": _now_iso()}})
     return barn_id, (kind, obj.get("id"), obj.get("status"))
 
 
-async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> dict:
+_STRIPE_UNCONFIRMED = "Stripe did not confirm a step of this resync. Check the object at Stripe and here."
+
+
+async def resync_subscription_from_stripe(db, stripe_subscription_id: str, *, started=None) -> dict:
     """Operator repair path (Directive 23, 24 Sep 2026): read the subscription
     from Stripe now and write the local row through the same code a
     `customer.subscription.updated` webhook uses, bypassing the event
     dedupe. Needed when an event processed successfully but an older handler
     mapped it wrongly: Stripe's resend is (correctly) answered as already
-    handled, so the row never changes. Raises HTTPException: 404 when Stripe
-    has no such subscription or it cannot be tied to a barn, 502 on a Stripe
-    failure.
+    handled, so the row never changes.
+
+    It only reads Stripe, with one exception the webhook has too: a plan whose
+    owner deleted their account is cancelled there.
+
+    ``started`` is awaited once the object is read, just before the handler runs.
+    Before it, nothing was written: HTTPException 404 when Stripe has no such
+    subscription, 502 when it cannot be read. After it, some of the work may be
+    done whatever is raised: 409 when the subscription cannot be tied to a barn,
+    or Stripe cannot be read after an earlier cancel that was not confirmed, and
+    502 when a cancel made here cannot be confirmed.
     """
     if not stripe_subscription_id:
         raise HTTPException(status_code=404, detail="Subscription not found.")
@@ -1746,10 +2352,24 @@ async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> di
     if not obj or obj.get("id") != stripe_subscription_id:
         raise HTTPException(status_code=404, detail="Subscription not found at Stripe.")
     synthetic = {"type": "customer.subscription.updated", "data": {"object": obj}}
+    before = await _resolve_subscription_local(db, stripe_subscription_id) or {}
+    if started is not None:
+        await started()
     try:
         barn_id, summary = await _h_subscription_updated(db, synthetic)
     except _MetadataMissing as ex:
         raise HTTPException(status_code=409, detail=f"Subscription cannot be tied to a barn: {ex.reason}")
+    except _TransientStripeError as ex:
+        raise HTTPException(status_code=502, detail=_STRIPE_UNCONFIRMED) from ex
+    # #960: an ended subscription resynced (its deleted webhook lost) gets the same invoice-facts check, but
+    # only a cancel this resync is first to see (or one already marked): forward-only, a row cancelled
+    # locally before #960 stays legacy.
+    # A row whose end was stored and whose check has not run (a check that failed after the ended write) runs it
+    # too: core.dunning.END_CHECK_PENDING, which a legacy row never carries (CodeRabbit, 15 Nov 2026).
+    if ((before.get("status") or "").strip().lower() not in _ENDED_SUBSCRIPTION_STATUSES
+            or before.get("dunning_ended_owing") or before.get("dunning_end_check_pending")):
+        from core.dunning import record_subscription_ended
+        await record_subscription_ended(db, stripe_subscription_id)
     row = await _resolve_subscription_local(db, stripe_subscription_id) or {}
     return {
         "barn_id": barn_id,
@@ -1765,16 +2385,21 @@ async def resync_subscription_from_stripe(db, stripe_subscription_id: str) -> di
 RESYNC_KINDS = ("subscription", "invoice", "payment_intent")
 
 
-async def resync_from_stripe(db, kind: str, stripe_id: str) -> dict:
+async def resync_from_stripe(db, kind: str, stripe_id: str, *, started=None) -> dict:
     """Operator repair path, generalised (FD-2026-09-24-33): read one Stripe
     object now and write the local row through the same handler its webhook
     would run, bypassing the event dedupe. `kind` is subscription, invoice or
-    payment_intent. Stripe is only read. Raises HTTPException: 422 for an
-    unknown kind, 404 when Stripe has no such object, 409 when it cannot be
-    tied to a barn or is not in a settled state, 502 on a Stripe failure.
+    payment_intent. Stripe is only read, except that a subscription can be
+    cancelled there (see resync_subscription_from_stripe).
+
+    ``started`` is awaited just before the handler runs. Before it, nothing was
+    written: HTTPException 422 for an unknown kind, 404 when Stripe has no such
+    object, 409 for a payment intent that is not settled, 502 when Stripe cannot
+    be read. After it, some of the work may be done whatever is raised: 409 when
+    the object cannot be tied to a barn or is not a subscription's, 502 when Stripe stops answering part way.
     """
     if kind == "subscription":
-        return await resync_subscription_from_stripe(db, stripe_id)
+        return await resync_subscription_from_stripe(db, stripe_id, started=started)
     if kind not in RESYNC_KINDS:
         raise HTTPException(status_code=422, detail=f"kind must be one of {', '.join(RESYNC_KINDS)}.")
     if not stripe_id:
@@ -1798,10 +2423,16 @@ async def resync_from_stripe(db, kind: str, stripe_id: str) -> dict:
         else:
             raise HTTPException(status_code=409, detail=f"Payment intent is {status or 'unsettled'}; only a succeeded or failed intent can be resynced.")
     synthetic = {"type": event_type, "data": {"object": obj}}
+    if started is not None:
+        await started()
     try:
         barn_id, summary = await _HANDLERS[event_type](db, synthetic)
     except _MetadataMissing as ex:
         raise HTTPException(status_code=409, detail=f"{kind.replace('_', ' ').capitalize()} cannot be tied to a barn: {ex.reason}")
+    except _NotSubscriptionEvent as ex:
+        raise HTTPException(status_code=409, detail=f"{kind.replace('_', ' ').capitalize()} is not a subscription's: {ex}")
+    except _TransientStripeError as ex:
+        raise HTTPException(status_code=502, detail=_STRIPE_UNCONFIRMED) from ex
     if kind == "invoice":
         row = await db.subscription_invoices.find_one({"stripe_invoice_id": stripe_id}, {"_id": 0}) or {}
         fields = {k: row.get(k) for k in ("status", "amount_cents", "paid_at", "period_end", "subscription_id")}

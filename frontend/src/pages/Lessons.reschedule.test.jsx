@@ -43,6 +43,15 @@ test("a move that could not confirm availability goes ahead with a warning", asy
   await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("could not be confirmed")));
 });
 
+// Founder 18 Nov 2026 ("Q4 warn"): a staff move whose horse or rider has an active safety stop goes ahead, with a warning.
+test("a move whose horse has an active safety stop goes ahead and says so", async () => {
+  api.post.mockImplementation((url, body) => Promise.resolve({ data: { request_id: body.request_id, adapter: "lesson_action", action: "reschedule",
+    state: "completed", result: { ok: true, id: "l1", status: "scheduled", safety_stop_warnings: [{ subject: "horse", state: "stopped" }] } } }));
+  await reschedule();
+  await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(
+    "Lesson moved, but its horse has an active safety stop. Check the stop before the lesson."));
+});
+
 test("a clear move shows no warning", async () => {
   api.post.mockImplementation((url, body) => Promise.resolve({ data: { request_id: body.request_id, adapter: "lesson_action", action: "reschedule",
     state: "completed", result: { ok: true, id: "l1", status: "scheduled" } } }));

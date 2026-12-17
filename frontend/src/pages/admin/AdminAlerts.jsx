@@ -8,6 +8,7 @@
 import React, { useEffect, useState } from "react";
 import { AlertTriangle, RefreshCcw } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
+import { adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
 
 const ALERT_LABEL = {
@@ -18,6 +19,8 @@ const ALERT_LABEL = {
   denied_admin_access_pattern: "Denied admin access spike",
   rider_health_purge_failed: "Rider health purge failed (deleted account)",
   deleted_owner_payment: "A deleted account's plan needs support",
+  paid_barn_still_restricted: "A barn that has paid is still restricted",
+  reinstatement_fee_not_assessed: "A reinstatement fee could not be added in Stripe. The debt cannot be settled until it is, or until the fee is marked paid",
   // "Completed checkout", not "paid": a Checkout that starts a trial charges nothing (lead's review of #1477).
   paid_checkout_not_confirmed: "A person completed checkout and their plan is not confirmed. Resend the checkout event from Stripe",
   // A barn plan that was not moved to the barn its buyer created, one label for each reason (core/barn_plan.py).
@@ -30,6 +33,11 @@ const ALERT_LABEL = {
   // Two or more paid plans in force on one account: they bill and the app shows one. Never cancelled
   // automatically (21g). A comped plan left behind is listed too, hence "if this plan is billed" above.
   two_paid_plans_in_force: "Two or more paid plans are in force for one account and may all be billing. None is cancelled automatically: decide with the customer which to keep",
+  // 21g-a (founder's "21g Keep Barn Plan" and "21g Alert only"): the plan stays with the barn and keeps billing
+  // the card its buyer entered. The steps are in the order support takes them (lead's ruling, 15 Nov 2026). The
+  // first is worded to be true whatever Stripe's portal allows (lead's review, 16 Nov 2026; lib/subscriptionBilling.js
+  // says the same of the page's sentence): a plan set to end with no further charge is not listed at all.
+  barn_plan_buyer_deleted: "A barn's plan is still billing a card entered by a person whose account has been deleted. Nothing is cancelled automatically. In order: ask one of the barn's managers to open Manage in Stripe on the Subscription page of the website and replace the card there, if Stripe's portal offers that (whether it does is a Stripe setting not yet confirmed, item 21x; if it does not, the card cannot be replaced from the app); then change the barn customer's email at Stripe if it is the departed person's. The plan's buyer on record stays the departed person. Critical means the barn has no manager left",
   gmail_held_revoke_failed: "Gmail access not ended (deleted account under a legal hold)",
 };
 
@@ -62,7 +70,7 @@ export default function AdminAlerts() {
       })
       .catch((e) => {
         if (cancelled) return;
-        setErr(e?.response?.data?.detail || "Failed to load alerts.");
+        setErr(adminReadError(e, "Failed to load alerts."));
         setLoading(false);
       });
     return () => { cancelled = true; };
@@ -135,6 +143,12 @@ export default function AdminAlerts() {
                       <span className="text-equinesync-graphite">
                         {a.facility_name || a.facility_id || a.actor_email || "—"}
                       </span>
+                      {/* A debt left on a person's own account restricts the barn they created: both are named. */}
+                      {a.debt_account_id && (
+                        <span className="text-equinesync-graphite/55 text-[11.5px]">
+                          debt filed on {a.debt_account_id}
+                        </span>
+                      )}
                       {new Set(rows.map((r) => r.severity)).size > 1 && <UserStatusBadge value={a.severity || "info"} />}
                       <span className="text-equinesync-graphite/55 text-[11.5px]">
                         {a.count} item{a.count === 1 ? "" : "s"} · oldest {formatTs(a.oldest_at)}

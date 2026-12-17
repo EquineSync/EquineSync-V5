@@ -21,9 +21,12 @@ import os
 import secrets
 from typing import Mapping, Optional
 
+from pydantic import HttpUrl
+
 logger = logging.getLogger("equinesync.config")
 
 JWT_ALG = "HS256"
+REVENUECAT_WEBHOOK_SECRET_ENV = "REVENUECAT_WEBHOOK_SECRET"
 
 # Required in every environment — the app cannot function without these.
 REQUIRED_VARS = ("MONGO_URL", "DB_NAME")
@@ -80,6 +83,34 @@ def resolve_jwt_secret(env: Optional[Mapping[str, str]] = None) -> str:
     return secrets.token_urlsafe(48)
 
 
+def revenuecat_credential(value: Optional[str]) -> str:
+    """RevenueCat sends the dashboard value verbatim, with an optional Bearer scheme."""
+    token = (value or "").strip()
+    parts = token.split(maxsplit=1)
+    if parts and parts[0].lower() == "bearer":
+        token = parts[1] if len(parts) == 2 else ""
+    return token if token.lower() != "bearer" else ""
+
+
+def revenuecat_webhook_secret(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """Return the configured header value, or None for an unused integration."""
+    e = _env(env)
+    secret = e.get(REVENUECAT_WEBHOOK_SECRET_ENV)
+    enabled = e.get("REVENUECAT_WEBHOOK_ENABLED")
+    if enabled is None:
+        if not secret:  # Existing installations enable the receiver by setting the secret.
+            return None
+    else:
+        enabled = enabled.strip().lower()
+        if enabled == "false":
+            return None
+        if enabled != "true":
+            raise ConfigError("REVENUECAT_WEBHOOK_ENABLED must be true or false.")
+    if not revenuecat_credential(secret):
+        raise ConfigError("Enabled RevenueCat webhooks require a usable REVENUECAT_WEBHOOK_SECRET.")
+    return secret
+
+
 def validate_config(env: Optional[Mapping[str, str]] = None) -> None:
     """Validate required configuration; raise :class:`ConfigError` on fatal issues.
 
@@ -93,6 +124,9 @@ def validate_config(env: Optional[Mapping[str, str]] = None) -> None:
         raise ConfigError(
             f"Missing required environment variables: {', '.join(missing)}"
         )
+    revenuecat_webhook_secret(e)
+    if public_auth_service(e) and not rate_limit_enabled(e):
+        raise ConfigError("RATE_LIMIT_ENABLED must be enabled on public services.")
     if is_production(e):
         prod_missing = [
             v for v in PRODUCTION_REQUIRED_VARS if not (e.get(v) or "").strip()
@@ -158,6 +192,12 @@ def get_cors_origins(env: Optional[Mapping[str, str]] = None) -> list[str]:
 
 # ---------------- Rate limiting ----------------
 
+def public_auth_service(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Apply public auth defaults to Render services independently of feature mode."""
+    e = _env(env)
+    return is_production(e) or (e.get("RENDER") or "").strip().lower() == "true"
+
+
 def rate_limit_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     """Whether request rate limiting is active (default: enabled)."""
     e = _env(env)
@@ -177,7 +217,7 @@ def auth_rate_limit(env: Optional[Mapping[str, str]] = None) -> str:
     explicit = (e.get("AUTH_RATE_LIMIT") or "").strip()
     if explicit:
         return explicit
-    return "5/minute" if is_production(e) else "1000/minute"
+    return "5/minute" if public_auth_service(e) else "1000/minute"
 
 
 # ---------------- Destructive seed guards (Security Patch 2E + 2E hardening) ----------------
@@ -223,6 +263,7 @@ def evaluate_seed_access(
     authenticated: bool,
     role: Optional[str],
     confirm_ok: bool,
+    platform_ok: Optional[bool] = None,
 ):
     """Pure decision function for the POST /api/seed route.
 
@@ -236,6 +277,11 @@ def evaluate_seed_access(
     - Authenticated non-admin: 403.
     - Admin without the explicit confirmation token: 400.
     - Admin + confirmation: allowed.
+
+    "Admin" is the barn role ``admin`` unless the route passes ``platform_ok``
+    (FF-42-R001 H1, ``IDENTITY_FEATURES=platform_role_matrix``): then it is
+    whether the caller holds the APG-01 matrix's platform role (super_admin),
+    and the barn role plays no part.
     """
     if is_prod:
         return (False, 404, "Not found")
@@ -243,8 +289,10 @@ def evaluate_seed_access(
         return (False, 404, "Not found")
     if not authenticated:
         return (False, 401, "Not authenticated")
-    if role != "admin":
+    if platform_ok is None and role != "admin":
         return (False, 403, "Admin access required")
+    if platform_ok is not None and not platform_ok:
+        return (False, 403, "Super admin access required")
     if not confirm_ok:
         return (False, 400, f'Confirmation required (send confirm="{SEED_CONFIRM_TOKEN}")')
     return (True, None, "")
@@ -283,6 +331,66 @@ def app_base_url(env: Optional[Mapping[str, str]] = None) -> str:
     """Public base URL used to build email links (no trailing slash)."""
     e = _env(env)
     return (e.get("APP_BASE_URL") or e.get("PUBLIC_APP_URL") or "").strip().rstrip("/")
+
+
+# Canonical web builds and their issuing APIs, from V5_PRODUCTION_CUTOVER_PLAN
+# section 1 and CUTOVER_DAY_RECORD step 10. Render injects the service ID. One origin
+# pairs one service: the main-branch web origin is keyed to the Gate D API (the pair
+# core/google_calendar_sync.py uses for its callback) and to no other.
+_RECOVERY_FRONTENDS = {
+    "srv-d8uc4eraml3c73dd2mng": "https://www.equine-sync.com",
+    "srv-dac5ttp5efls73flnsgg": "https://equine-sync-v5-git-main-equine-sync.vercel.app",
+}
+# Use the canonical web host for production, including when an operator supplies a custom pair.
+_RECOVERY_ALIASES = {"equine-sync.com", "app.equine-sync.com", "app.equinesync.com", "equine-sync-v5.vercel.app"}
+
+
+def _paired_recovery_origin(e: Mapping[str, str]) -> str:
+    """The origin recovery links may use on this service, or "" when it has none. Decides only: nothing is logged."""
+    service = e.get("RENDER_SERVICE_ID", "")
+    attested_service = (e.get("RECOVERY_FRONTEND_SERVICE_ID") or "").strip()
+    origin = (e.get("RECOVERY_FRONTEND_ORIGIN") or "").strip().rstrip("/")
+    if origin or attested_service:
+        eligible = bool(service) and service == attested_service
+    else:
+        origin = app_base_url(e)
+        eligible = not (service or public_auth_service(e)) or _RECOVERY_FRONTENDS.get(service) == origin
+
+    if eligible and origin:
+        try:
+            url = HttpUrl(origin)
+        except ValueError:
+            pass
+        else:
+            # Accept a canonical bare HTTPS origin. Credentials, paths, queries,
+            # fragments, redirect aliases and alternative spellings cannot carry proofs.
+            host = url.host or ""
+            https_origin = f"https://{host}"
+            port = f":{url.port}" if url.port != 443 else ""
+            other_service = any(verified == https_origin and issuer != service
+                                for issuer, verified in _RECOVERY_FRONTENDS.items())
+            if (host and not host.endswith(".") and host not in _RECOVERY_ALIASES and not other_service
+                    and origin == https_origin + port):
+                return origin
+    return ""
+
+
+def recovery_frontend_url(env: Optional[Mapping[str, str]] = None) -> str:
+    """Resolve a recovery-only origin. An explicit pair records a deployment owner's verified bundle/API binding."""
+    origin = _paired_recovery_origin(_env(env))
+    if not origin:
+        logger.warning("Recovery email withheld: no paired HTTPS frontend configured")
+    return origin
+
+
+def recovery_mail_paired(env: Optional[Mapping[str, str]] = None) -> bool:
+    """Whether this service has a paired frontend for recovery links: the decision ``recovery_frontend_url`` makes
+    before every send, as a boolean for the readiness answer. False always means verification and password-reset
+    mail is withheld. True means only that the pair is set, not that mail leaves: without a mail provider key the
+    message is logged and not sent, and a provider can refuse it (``mailer.send``; readiness reports the key as
+    ``mailer_configured``). It carries no origin, service ID or other value, and reading it logs nothing (a probe
+    withholds no mail)."""
+    return bool(_paired_recovery_origin(_env(env)))
 
 
 def enforce_email_verification(env: Optional[Mapping[str, str]] = None) -> bool:

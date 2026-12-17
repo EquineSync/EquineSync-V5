@@ -28,6 +28,8 @@ from core import invite_holds
 from core.invitation_operations import RESPONSE_PROJECTION
 from core.config import is_production
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
+from core import invite_acceptance
+import anyio
 
 
 class InviteCreate(BaseModel):
@@ -45,6 +47,12 @@ class InviteAccept(BaseModel):
     # FF-04-R008: a rider invite records the rider's date of birth, as rider
     # sign-up does, so the account never reaches messaging without an age.
     birthdate: Optional[str] = None
+    # #1587 PR 3: the agreement on the invitation form, as on sign-up: each document's yes and the two versions the form
+    # showed. Typed Any so the model doesn't read "true" or 1 as a yes; only an exact true is one.
+    accept_terms: Any = None
+    accept_privacy: Any = None
+    terms_version: Any = None
+    privacy_version: Any = None
 
 
 def _now_utc() -> datetime:
@@ -123,6 +131,7 @@ def build_router(
             else:
                 require_setup_role(user)
                 scope = barn_filter(user)
+            await invite_acceptance.release_lapsed(db, scope)   # FF-04-R001: settle claims left by a stopped process
             rows = [invite_holds.public_invite(r) for r in
                     await db.invites.find(scope, RESPONSE_PROJECTION).sort("created_at", -1).to_list(500)]
             # R1: when the barn can next mail each pending row's address (None: now); the screen shows it on Resend.
@@ -260,9 +269,12 @@ def build_router(
         @router.post("/{invite_id}/resend")
         async def resend_invite(invite_id: str, request: Request, user=Depends(get_current_user)):
             scope = _invite_scope(user, invite_id)
+            await invite_acceptance.release_lapsed(db, scope)   # FF-04-R001: settle claims left by a stopped process
             inv = await db.invites.find_one(scope)
             if not inv:
                 raise HTTPException(404, "Invite not found")
+            if inv.get("status") == invite_acceptance.ACCEPTING:   # FF-04-R001: an acceptance holds it
+                await invite_acceptance.refuse_change(db, scope, HTTPException(409, "The invitation changed. Refresh and try again."))
             if inv.get("status") != "pending":
                 raise HTTPException(400, f"Invite is {inv.get('status')}")
             raw_token, token_hash = new_token_pair()
@@ -278,8 +290,10 @@ def build_router(
                     "expires_at": _iso(expires_at), "updated_at": _iso(_now_utc())})
                 barn = await find_barn_doc(db, inv.get("barn_id", "primary"), {"_id": 0, "name": 1}) or {}
                 accept_url = f"{base_url_from_request(request)}/accept-invite?token={raw_token}"
-            except BaseException:
+            except BaseException as failure:
                 await outbound_invites.release(db, claim)
+                if isinstance(failure, HTTPException) and failure.status_code == 409:   # FF-04-R001: lost to a claim?
+                    await invite_acceptance.refuse_change(db, scope, failure)   # or the change it lost to, as before
                 raise
             async def send_reminder_mail(send_id: Optional[str] = None) -> Dict[str, Any]:
                 mail = await mailer_send(
@@ -347,8 +361,11 @@ def build_router(
 
         @router.post("/{invite_id}/revoke")
         async def revoke_invite(invite_id: str, request: Request, user=Depends(get_current_user)):
+            await invite_acceptance.release_lapsed(db, _invite_scope(user, invite_id))   # FF-04-R001, as resend
             current_invite = await db.invites.find_one({**_invite_scope(user, invite_id), "status": "pending"})
-            if not current_invite: raise HTTPException(404, "No pending invite found")
+            if not current_invite:   # FF-04-R001: an invitation an acceptance holds is refused, never revoked half done
+                await invite_acceptance.refuse_change(db, _invite_scope(user, invite_id),
+                                                      HTTPException(404, "No pending invite found"))
             expected = getattr(request.state, "editor_invite_version", None)
             if expected and commands.version(invite_holds.public_invite({k: v for k, v in current_invite.items() if k not in RESPONSE_PROJECTION})) != expected:
                 raise HTTPException(409, "The invitation changed before withdrawal.")
@@ -359,7 +376,8 @@ def build_router(
                           "revoked_by": user["full_name"]}},
             )
             if res.matched_count == 0:
-                raise HTTPException(404, "No pending invite found")
+                await invite_acceptance.refuse_change(db, _invite_scope(user, invite_id),
+                                                      HTTPException(404, "No pending invite found"))
             await track("invite.revoked", {"invite_id": invite_id}, user["id"])
             await audit.record(
                 action="invite.revoked", user=user, request=request,
@@ -370,18 +388,33 @@ def build_router(
     if include_public:
         @router.get("/verify")
         async def verify_invite(token: str):
-            inv = await db.invites.find_one({"token_hash": hash_token(token)}, RESPONSE_PROJECTION)
-            if not inv:
+            # FF-04-R001: one read of the row, claim included; what the response must not show is dropped after.
+            row = await db.invites.find_one({"token_hash": hash_token(token)}, {"_id": 0})
+            if not row:
                 raise HTTPException(404, "Invalid invitation link")
+            row = await invite_acceptance.settle_lapsed(db, row)   # a claim left by a stopped process is settled first
+            if not row:   # a resend replaced this link meanwhile
+                raise HTTPException(404, "Invalid invitation link")
+            inv = {k: v for k, v in row.items() if RESPONSE_PROJECTION.get(k, 1) != 0}
             if inv.get("status") != "pending":
-                raise HTTPException(410, f"This invitation is {inv.get('status')}")
+                raise invite_acceptance.closed_answer(inv.get("status"))
             try:
                 exp = datetime.fromisoformat(inv["expires_at"])
                 if exp.tzinfo is None:
                     exp = exp.replace(tzinfo=timezone.utc)
-                if exp < _now_utc():
-                    await db.invites.update_one({"id": inv["id"]}, {"$set": {"status": "expired"}})
-                    raise HTTPException(410, "This invitation has expired")
+                if exp < _now_utc():   # FF-04-R001: never over a revoke or a resend
+                    await invite_acceptance.expire(db, inv["id"], inv["expires_at"])
+                    # Whatever the expiry write did, answer this link as it now stands, if it still is one: its status
+                    # after a lost write may be another link's (a resend's replacement, being accepted or expired).
+                    same = await db.invites.find_one({"id": inv["id"], "token_hash": row.get("token_hash")},
+                                                     {"_id": 0, "status": 1})
+                    if not same:   # gone, or a resend replaced this link (a new link, a new deadline)
+                        raise HTTPException(404, "Invalid invitation link")
+                    # its own link: expired if still pending (its deadline passed), else as it now is
+                    status = "expired" if same.get("status") == "pending" else same.get("status")
+                    if status == "expired":
+                        raise HTTPException(410, "This invitation has expired")
+                    raise invite_acceptance.closed_answer(status)   # revoked, accepted, or claimed meanwhile
             except KeyError:
                 pass
             barn = await find_barn_doc(
@@ -394,20 +427,34 @@ def build_router(
             from core import signup_birthdate
             inv["birthdate_required"] = signup_birthdate.enabled() and not await db.users.find_one(
                 {"email": inv.get("email")}, {"_id": 0, "id": 1})
+            # #1587 PR 3 (IDENTITY_FEATURES=account_terms): the form asks for the agreement, new account or existing.
+            from core import signup_requirements as signup_rules
+            inv["terms_required"] = signup_rules.account_terms_enabled()
             return inv
 
         @router.post("/accept")
         async def accept_invite(body: InviteAccept, request: Request):
+            # FF-04-R001: the claim taken below is settled on every way out (given back, or accepted incomplete).
+            async with invite_acceptance.Acceptance(db) as acceptance:
+                with anyio.fail_after(invite_acceptance.REQUEST_SECONDS):   # never outlives its claim
+                    return await _accept_invite(body, request, acceptance)
+
+        async def _accept_invite(body: InviteAccept, request: Request, acceptance):
             inv = await db.invites.find_one({"token_hash": hash_token(body.token)})
             if not inv:
                 raise HTTPException(404, "Invalid invitation")
-            if inv.get("status") != "pending":
-                raise HTTPException(410, f"Invitation is {inv.get('status')}")
+            inv = await invite_acceptance.settle_lapsed(db, inv)   # FF-04-R001: a stopped process's claim, first
+            if not inv:   # a resend replaced this link meanwhile
+                raise HTTPException(404, "Invalid invitation")
+            if inv.get("status") != "pending":   # one answer for every link that can't be accepted
+                raise HTTPException(410, invite_acceptance.NO_LONGER_VALID)
+            # FF-04-R001: before the account, the membership or any grant is written; every check below reads the claim.
+            inv = await acceptance.claim(inv)
             exp = datetime.fromisoformat(inv["expires_at"])
             if exp.tzinfo is None:
                 exp = exp.replace(tzinfo=timezone.utc)
-            if exp < _now_utc():
-                await db.invites.update_one({"id": inv["id"]}, {"$set": {"status": "expired"}})
+            if exp < _now_utc():   # under this request's claim: nothing is granted, and no revoke can land meanwhile
+                await invite_acceptance.expire(db, inv["id"], inv["expires_at"], acceptance.claim_id)
                 raise HTTPException(410, "Invitation expired")
             # Phase 4D: bind the new user to the INVITE's barn. An invite with no
             # barn at all (legacy) binds to the primary barn. An invite that names
@@ -434,6 +481,36 @@ def build_router(
             # otherwise asked at its next sign-in. A recorded age is never replaced.
             from core import signup_birthdate
             birthdate_required = signup_birthdate.enabled()
+            # #1587 PR 3: the agreement on the invitation form, checked as sign-up checks it (IDENTITY_FEATURES=
+            # account_terms): the versions shown first (a stale page reloads before anything else), then each
+            # document's own yes. A new account is checked before the age gate, an existing one after its password, so
+            # the link alone learns nothing; a child's own login isn't asked here. Nothing is written before either
+            # refusal, so the invitation can still be accepted.
+            from core import signup_requirements as signup_rules
+            from core import terms_prompt
+            agreement = body.model_dump()
+            terms_required = signup_rules.account_terms_enabled()
+
+            async def agreement_gate(account=None):
+                if not terms_required:
+                    return
+                refusal = signup_rules.versions_refusal(agreement, required=True)
+                missing = [] if refusal else signup_rules.missing_agreements(agreement)
+                if not refusal and not missing:
+                    return
+                code = "legal_versions_changed" if refusal else "agreements_required"
+                # Under the platform's own audit barn, never the inviting barn or the person's home barn. An existing
+                # account's refusal (after its password) is the person's own row, so their export reads it, as
+                # _record_accept_blocked's is.
+                await audit.record(
+                    action="invite.accept_blocked", request=request, barn_id=audit.PLATFORM_AUDIT_BARN_ID,
+                    **({"user": account} if account else {"actor_email": inv["email"]}),
+                    resource_type="invite", resource_id=inv["id"], outcome="denied", status_code=409 if refusal else 422,
+                    metadata={"reason_code": code, "role": inv.get("role")},
+                )
+                if refusal:
+                    raise HTTPException(409, refusal)
+                raise HTTPException(422, signup_rules.agreements_refusal(missing))
 
             async def rider_age_gate(account):
                 becomes_rider = inv.get("role") == "rider" and (
@@ -464,6 +541,8 @@ def build_router(
                                         else {"code": gate["reason_code"], "message": gate["message"]})
                 return {"birthdate": body.birthdate, "minor_status": rider_minor_status}
 
+            if not existing_user:
+                await agreement_gate()
             rider_age = None if existing_user else await rider_age_gate(None)
             if existing_user:
                 if not verify_pwd(body.password, existing_user.get("password_hash", "")):
@@ -475,6 +554,10 @@ def build_router(
                     if await guardian_managed(db, existing_user):
                         await _record_accept_blocked(existing_user, request, inv["id"])
                         raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
+                # A login whose own row records no age takes its linked profile's age (#1587, point 9).
+                await terms_prompt.load_linked_age(db, existing_user, always=True)
+                if terms_prompt.asked_or_not_when_unreadable(existing_user):
+                    await agreement_gate(existing_user)
                 accepted_user = existing_user
                 accepted_existing_user = True
             else:
@@ -493,6 +576,13 @@ def build_router(
                     "via_invite_id": inv["id"],
                     **(rider_age or {}),
                 }
+                # #1587 PR 3: the versions shown, kept as sign-up keeps them, whatever the switch (nothing without both
+                # yeses). USER_SECRET_FIELDS keeps it out of every response.
+                consent = signup_rules.consent_record(agreement, now_iso=accepted_user["created_at"],
+                                                      ip=(await client_meta(request))[1], source="invitation")
+                if consent:
+                    accepted_user["signup_consent"] = consent
+                await acceptance.granting(accepted_user["id"])   # FF-04-R001: a new account in the barn is access
                 await db.users.insert_one(accepted_user)
                 accepted_existing_user = False
             if accepted_existing_user:
@@ -505,6 +595,27 @@ def build_router(
                         raise HTTPException(409, "Your age was recorded meanwhile. Accept the invitation again.")
                     accepted_user = {**accepted_user, **rider_age}
 
+            await acceptance.granting(accepted_user["id"])   # FF-04-R001: from here a failure is settled on what it wrote
+            # #1587 PR 3: an existing account that agreed on this form, to the current pair, keeps it as the agreement at
+            # sign-in keeps one, whatever the switch. A pair that isn't current isn't recorded: that record names the
+            # current pair. A child's own login isn't asked, so nothing is recorded for it.
+            if (accepted_existing_user and terms_prompt.asked_or_not_when_unreadable(accepted_user)
+                    and not signup_rules.missing_agreements(agreement)
+                    and signup_rules.versions_refusal(agreement, required=True) is None):
+                prior_state = terms_prompt.status_for(accepted_user)["state"]
+                record = terms_prompt.acceptance_record(now_iso=_iso(_now_utc()), ip=(await client_meta(request))[1],
+                                                        prior_state=prior_state, source="invitation")
+                await db.users.update_one({"id": accepted_user["id"]}, {"$set": {"terms_acceptance": record}})
+                accepted_user = {**accepted_user, "terms_acceptance": record}
+                # Filed under the platform's own audit barn, as a refused accept is (_record_accept_blocked): under the
+                # person's home barn it would tell those managers their member accepted an invitation elsewhere (the
+                # lead's ruling A, 13 Nov 2026). The person's own export still reads it.
+                await audit.record(
+                    action="auth.terms_accepted", user=accepted_user, request=request,
+                    barn_id=audit.PLATFORM_AUDIT_BARN_ID, resource_type="user", resource_id=accepted_user["id"],
+                    metadata={"terms_version": record["terms_version"], "privacy_version": record["privacy_version"],
+                              "prior_state": prior_state, "source": "invitation"},
+                )
             # FD-2026-10-05-47: an account added by a barn belongs to that barn.
             # An existing account already in a barn is never overwritten (the
             # BN4 rule above stands). One that signed up on its own and is
@@ -536,14 +647,15 @@ def build_router(
             await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
             await horse_ledger_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
             await provider_client_requests.attach_pending_requests(db, accepted_user, via_invite=True)  # FD-2026-09-28-38 item 3, Phase B
-            await db.invites.update_one(
-                {"id": inv["id"]},
+            acceptance.finish(await db.invites.update_one(
+                acceptance.held(),   # FF-04-R001: marked accepted only under this request's own claim
                 {"$set": {"status": "accepted",
                           "accepted_at": _iso(_now_utc()),
                           "accepted_user_id": accepted_user["id"],
                           "accepted_existing_user": accepted_existing_user,
-                          "accepted_membership_id": membership["id"]}},
-            )
+                          "accepted_membership_id": membership["id"]},
+                 "$unset": {invite_acceptance.CLAIM_FIELD: ""}},
+            ))
 
             has_setup_role = inv["role"] in ("admin", "barn_manager")
             # FF-05-R001: progress is per person and barn; joining this barn starts this barn's.
@@ -628,6 +740,7 @@ def build_router(
                 response.headers["Cache-Control"] = "no-store"
                 context = {"adapter": adapter, "subject_id": subject_id, "record_id": None, "source_version": workspace.SOURCE_VERSION}
                 await workspace.authorize(db,user,context)
+                await invite_acceptance.release_lapsed(db, barn_filter(user))   # FF-04-R001: as the barn's list does
                 rows=await workspace.invitation_source(db,user)
                 result={"source_version":commands.version(rows)}
                 if review:result['review']=[{'label':'invitation','values':{k:row[k] for k in ('id','email','full_name','role','status','created_at','updated_at') if k in row}} for row in rows]
@@ -643,7 +756,9 @@ def build_router(
                     await outbound_invites.check(db, actor=user, barn_id=resolve_barn_id(user), address=parsed.email.lower(), kind="invite")
                 else:
                     target = await db.invites.find_one({**_invite_scope(user, parsed.target_id), "status": "pending"}, {"_id": 0, "email": 1, "barn_id": 1})
-                    if not target: raise HTTPException(404, "No current pending invitation found.")
+                    if not target:   # FF-04-R001: an invitation an acceptance holds is answered as the direct routes do
+                        await invite_acceptance.refuse_change(db, _invite_scope(user, parsed.target_id),
+                                                              HTTPException(404, "No current pending invitation found."))
                     if action == "resend":   # R1: an ordinary refusal comes back as the receipt's fixed words
                         await outbound_invites.check(db, actor=user, barn_id=target.get("barn_id"), address=target.get("email") or "", kind="invite_resend")
             async def execute(parsed, request, user, context, base, request_id):

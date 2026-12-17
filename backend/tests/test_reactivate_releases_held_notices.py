@@ -96,3 +96,23 @@ def test_a_deleted_account_cannot_be_reactivated(client, db):  # noqa: F811
                     headers={**operator, "Idempotency-Key": "reactivate-" + uuid.uuid4().hex[:12]})
     assert (r.status_code, r.json()["detail"]) == (409, "This account was deleted, so it can't be reactivated.")
     assert db.users.find_one({"id": "gone_ra"})["account_status"] == "deleted"
+
+
+def test_registered_reactivation_delivers_parked_notice_once(client, family):
+    from test_admin_editor_recovery import cmd
+
+    fixed = _parked_correction(client, family)
+    headers = _operator(family)
+    target = "guardian_ra"
+    adapter = "admin_user_action_editor"
+    source = client.get(f"/api/editor-sources/{adapter}", params={"subject_id": target}, headers=headers)
+    body = cmd(target, {}, ok(source)["source_version"], key="restore-guardian-notices")
+    body["context"]["record_id"] = "reactivate"
+
+    url = f"/api/editor-commands/{adapter}/reactivate"
+    first = ok(client.post(url, json=body, headers=headers))
+    assert family.users.find_one({"id": target})["account_status"] == "active"
+    assert _held(family)[0]["outcome"] == "sent"
+    assert ok(client.post(url, json=body, headers=headers)) == first
+    notices = [n for n in _notices(family) if n["event_id"] == fixed["id"]]
+    assert [n["user_id"] for n in notices] == [target]

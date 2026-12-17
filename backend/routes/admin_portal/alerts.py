@@ -62,12 +62,15 @@ _ALERTS_TAB_ROLES = {
 _BILLING_ADMIN_ALERT_KEYS = {
     "billing_webhook_retry", "payment_failure",
     "pending_subscription_email_stale", "deleted_owner_payment",
+    "paid_barn_still_restricted", "reinstatement_fee_not_assessed",
     "paid_checkout_not_confirmed",
     # A plan a barn-plan move left on its buyer's own account, one kind for each reason (core/barn_plan.py).
     "barn_plan_left_barn_has_plan", "barn_plan_left_account_holds_another",
     "barn_plan_left_barn_has_store_plan", "barn_plan_left_barn_has_comp",
     # Two Stripe-billed paid plans in force for one account (routes/subscriptions.accounts_with_two_plans_in_force).
     "two_paid_plans_in_force",
+    # A barn's plan in force whose buyer's account is deleted (routes/subscriptions.barn_plans_whose_buyer_is_deleted).
+    "barn_plan_buyer_deleted",
 }
 
 
@@ -241,6 +244,53 @@ def register(router, ctx) -> None:
                     "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
                 })
 
+        # 5c) paid_barn_still_restricted: a debt was settled and the lift of its barn has failed at least twice
+        # (core/dunning._lift_owed; #960, lead 13 Nov 2026). The barn has paid and may still be restricted; every tick
+        # retries the lift and clears the stamp when it works, so the alert ends by itself or needs a person.
+        # The barn named is the one still restricted: the barn the debt holds (core.dunning.held_account). A debt
+        # left on a person's own account holds the barn they created, so the account its row is filed on is named
+        # beside it (``debt_account_id``), for finding the debt (the group lead's ruling, 18 Nov 2026).
+        if (not scoped) or "paid_barn_still_restricted" in _BILLING_ADMIN_ALERT_KEYS:
+            from core.dunning import HOLDS_BARN_FIELD, held_account
+            rows = await db.subscriptions.find(
+                {"dunning_lift_pending": True, "dunning_lift_failed_at": {"$ne": None}},
+                {"_id": 1, "barn_id": 1, HOLDS_BARN_FIELD: 1, "dunning_lift_failed_at": 1, "dunning_lift_failures": 1},
+            ).sort("dunning_lift_failed_at", 1).to_list(length=500)
+            for r in rows:
+                held = held_account(r)
+                alerts.append({
+                    "alert_ref": _alert_ref("paid_barn_still_restricted", [str(r["_id"])]),
+                    "key": "paid_barn_still_restricted",
+                    "severity": "critical",
+                    "facility_id": held, "facility_name": None,
+                    "debt_account_id": r.get("barn_id") if held != r.get("barn_id") else None,
+                    "count": int(r.get("dunning_lift_failures") or 0),
+                    "oldest_at": r.get("dunning_lift_failed_at"), "newest_at": r.get("dunning_lift_failed_at"),
+                    "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
+                })
+
+        # 5d) reinstatement_fee_not_assessed: the $50 fee of a debt could not be created in Stripe at least twice
+        # (core/dunning._record_reserved_fee; #960, lead 13 Nov 2026). Until it is assessed the debt cannot be settled,
+        # so a barn that pays its invoices would stay restricted. Every tick tries again and clears the stamp when
+        # it works. The way out when it never can (the customer was deleted in Stripe, say) is to mark the fee paid
+        # (``dunning_fee_paid_at``): the settle then goes through, and the row leaves this list at once.
+        if (not scoped) or "reinstatement_fee_not_assessed" in _BILLING_ADMIN_ALERT_KEYS:
+            rows = await db.subscriptions.find(
+                {"dunning_fee_assess_failed_at": {"$ne": None}, "dunning_fee_paid_at": {"$in": [None]},
+                 "dunning_fee_cents": {"$in": [None, 0]}, "dunning_stage": {"$nin": [None, "none"]}},
+                {"_id": 1, "barn_id": 1, "dunning_fee_assess_failed_at": 1, "dunning_fee_assess_failures": 1},
+            ).sort("dunning_fee_assess_failed_at", 1).to_list(length=500)
+            for r in rows:
+                alerts.append({
+                    "alert_ref": _alert_ref("reinstatement_fee_not_assessed", [str(r["_id"])]),
+                    "key": "reinstatement_fee_not_assessed",
+                    "severity": "critical",
+                    "facility_id": r.get("barn_id"), "facility_name": None,
+                    "count": int(r.get("dunning_fee_assess_failures") or 0),
+                    "oldest_at": r.get("dunning_fee_assess_failed_at"), "newest_at": r.get("dunning_fee_assess_failed_at"),
+                    "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", r["_id"])},
+                })
+
         # 5e) paid_checkout_not_confirmed: a person completed Checkout and, ten minutes after this app first saw the
         # session complete, no subscription is stored for it: its webhook has not been processed (lead, 13 Nov 2026;
         # core/checkout_in_flight). They have paid, or started their trial, and cannot get in, and the checkout route
@@ -329,6 +379,26 @@ def register(router, ctx) -> None:
                     "count": found["count"],
                     "oldest_at": found["since"], "newest_at": found["latest"],
                     "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", found["row_ids"][-1])},
+                })
+
+        # 5h) barn_plan_buyer_deleted: a barn's paid plan in force whose recorded buyer's account is deleted. The
+        # plan stays with the barn and keeps billing the card that person entered (founder's "21g Keep Barn Plan"
+        # and "21g Alert only", 14 Nov 2026): nothing is cancelled automatically. Read from the rows as they are
+        # (lead's ruling, 15 Nov 2026), so one plan is one alert whatever events arrived, and it ends when the
+        # buyer on the row is a living account or the plan ends. Critical when the barn has no manager left:
+        # nobody there can open its billing. deleted_owner_payment above stays for a person's own plan, which is
+        # still cancelled.
+        if (not scoped) or "barn_plan_buyer_deleted" in _BILLING_ADMIN_ALERT_KEYS:
+            from routes.subscriptions import barn_plans_whose_buyer_is_deleted
+            for found in await barn_plans_whose_buyer_is_deleted(db):
+                alerts.append({
+                    "alert_ref": _alert_ref("barn_plan_buyer_deleted", [str(found["row_id"])]),
+                    "key": "barn_plan_buyer_deleted",
+                    "severity": "warning" if found["has_manager"] else "critical",
+                    "facility_id": found["account_id"], "facility_name": None,
+                    "count": 1,
+                    "oldest_at": found["since"], "newest_at": found["since"],
+                    "drill_in": {"kind": "subscription", "admin_ref": _admin_ref("as", found["row_id"])},
                 })
 
         # 6) rider_health_purge_failed (NOT in billing_admin scope): a deleted account whose rider-health readings

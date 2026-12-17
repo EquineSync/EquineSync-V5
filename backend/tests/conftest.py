@@ -127,12 +127,18 @@ TEST_ENV_DEFAULTS = {
     "DISABLE_HORSE_MERGE_SWEEP": "true",
     "DISABLE_RIDER_HEALTH_PURGE_RETRY": "true",  # same: it would change deleted test accounts mid-run
     "DISABLE_DELETION_REMOVAL_RETRY": "true",    # same
+    "DISABLE_DOCUSIGN_SIGNED_COPY_RETRY": "true",  # same: it would check test agreements mid-run
+    # Same: 13 minutes after boot, then hourly, it would write provider credential queue notices mid-shard.
+    "DISABLE_PROVIDER_CREDENTIAL_QUEUE_NOTICES": "true",
     # Same: the notice retries first run 7 (lesson) and 8 (hand-over) minutes after the session's app boots, then every
     # 15, so in a long shard a pass can land between a test's failed delivery and its next step and send what the test
     # means its route to send. It failed #1482's gate (run 43669124863,
     # test_a_side_that_agreed_before_a_late_delivery_is_not_asked). Tests that need a pass run the sweep themselves.
     "DISABLE_HANDOVER_NOTICE_RETRY": "true",
     "DISABLE_LESSON_NOTICE_RETRY": "true",
+    "DISABLE_SAFEGUARDING_DECISION_RETRY": "true",  # recovery tests drive each pass explicitly
+    "DISABLE_GROUP_WAITLIST_RETRY": "true",
+    "DISABLE_CALENDAR_LINK_EXPIRY": "true",  # tests drive expiry with their own clock
     # Inline AI originals now require explicit encrypted custody before dispatch.
     # Synthetic fixtures only: never a generated or production fallback key.
     "INPUT_RECOVERY_ENABLED": "true",
@@ -442,9 +448,16 @@ def app_client(app):
     later tests reuse a closed handle. Per-test data isolation still comes from
     the function-scoped ``isolated_app_database`` fixture below.
     """
+    from contextlib import ExitStack
+
     from fastapi.testclient import TestClient
 
-    with TestClient(app) as test_client:
+    with ExitStack() as lifespan:
+        # Starting the assembled app provisions the development catalog. An empty
+        # key seeds its local plans without a request to the real Stripe API.
+        with pytest.MonkeyPatch.context() as startup:
+            startup.setenv("STRIPE_API_KEY", "")
+            test_client = lifespan.enter_context(TestClient(app))
         yield test_client
 
 
@@ -473,3 +486,31 @@ def client(app_client, isolated_app_database):
     yielded; ``mongo_db`` alone does not isolate application behavior.
     """
     yield app_client
+
+
+@pytest.fixture
+def recovery_inbox(monkeypatch):
+    """Capture links from rendered auth messages in this test process only."""
+    import re
+    from urllib.parse import parse_qs, urlsplit
+    import mailer
+    from routes import auth
+
+    messages = []
+
+    async def deliver(*, to, template, variables, base, **kwargs):
+        messages.append((to, mailer.render(template, variables, base=base)))
+        return {"status": "sent"}
+
+    def latest(address, path):
+        for recipient, html in reversed(messages):
+            if recipient == address:
+                for href in re.findall(r'href="([^"]+)"', html):
+                    url = urlsplit(href)
+                    if url.path == path:
+                        return parse_qs(url.query)["token"][0]
+        pytest.fail("Expected link was absent from the synthetic inbox")
+
+    monkeypatch.setenv("APP_BASE_URL", "https://inbox.example.test")
+    monkeypatch.setattr(auth, "send_email", deliver)
+    return latest

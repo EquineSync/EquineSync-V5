@@ -77,6 +77,17 @@ def test_every_route_is_404_while_the_switch_is_off(client, isolated_app_databas
     assert client.get("/api/service-provider/temporary-requests", headers=h(VET)).status_code == 404
 
 
+def test_the_capabilities_read_tells_off_from_a_horse_that_is_not_there(client, isolated_app_database, monkeypatch):
+    seed(isolated_app_database)
+    for names, on in (("", False), ("service_openings", False), ("service_openings,temporary_requests", True)):
+        monkeypatch.setenv("PROVIDER_FEATURES", names)
+        for who in (OWNER, MANAGER, GROOM, VET):
+            r = client.get("/api/temporary-requests/capabilities", headers=h(who))
+            assert (r.status_code, r.json()) == (200, {"available": on}), (names, who)
+        # The horse's own read cannot say: it is 404 for a horse that isn't there, switched on or off.
+        assert client.get("/api/horses/no-such-horse/temporary-requests", headers=h(OWNER)).status_code == 404
+
+
 def test_the_owner_asks_and_the_manager_makes_the_arrangement_clear(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     r = create(client, provider_user_id=VET, document_ids=["tr-doc"])
@@ -300,3 +311,170 @@ def test_a_badly_formed_stored_decision_is_not_a_500(client, isolated_app_databa
     db.temporary_requests.update_one({"id": rid}, {"$set": {"status": "approved", "decision": "junk"}})
     r = client.get("/api/horses/tr-h1/temporary-requests", headers=h(OWNER))
     assert r.status_code == 200 and r.json()["items"][0]["phase"] is None
+
+
+# --- what the owner's form may offer (GET .../temporary-requests/options) -------------------------------------------
+
+def options(client, uid=OWNER, horse="tr-h1"):
+    return client.get(f"/api/horses/{horse}/temporary-requests/options", headers=h(uid))
+
+
+def person(db, uid, role, **extra):
+    db.users.insert_one({"id": uid, "barn_id": BARN, "role": role, "full_name": uid.title(), "email_verified": True,
+                         "email": uid + "@example.invalid", "account_status": "active", "role_status": "active",
+                         **extra})
+
+
+def test_the_form_is_offered_only_while_on_and_only_to_the_owner(client, isolated_app_database, monkeypatch):
+    seed(isolated_app_database)
+    monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
+    assert options(client).status_code == 404
+    monkeypatch.setenv("PROVIDER_FEATURES", "temporary_requests")
+    assert {who: options(client, who).status_code for who in (OWNER, MANAGER, GROOM, OUTSIDER, VET)} == {
+        OWNER: 200, MANAGER: 403, GROOM: 403, OUTSIDER: 403, VET: 403}
+    assert options(client, horse="no-such-horse").status_code == 404
+
+
+def test_every_provider_the_form_offers_is_one_a_request_may_name_and_no_other(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    for uid in ("tr-practice", "tr-directory", "tr-unproven", "tr-ledger", "tr-ended", "tr-suspended", "tr-removed",
+                "tr-old-barn"):
+        person(db, uid, "veterinarian")
+    person(db, "tr-nameless", "farrier", full_name="")
+    db.users.update_one({"id": "tr-unproven"}, {"$set": {"email_verified": False}})
+    db.users.update_one({"id": "tr-suspended"}, {"$set": {"account_status": "suspended"}})
+    db.horses.update_one({"id": "tr-h1"}, {"$set": {"removed_custodian_user_ids": ["tr-removed"]}})
+    db.service_providers.insert_many([
+        {"id": sp, "barn_id": BARN, "name": sp, "email": uid + "@example.invalid", "status": "active"}
+        for sp, uid in (("sp-1", "tr-directory"), ("sp-2", "tr-unproven"))])
+    on_horse = {"horse_id": "tr-h1", "barn_id": BARN, "category": "vet", "status": "active"}
+    db.horse_provider_assignments.insert_many([
+        {**on_horse, "id": "a1", "provider_user_ids": ["tr-practice", GROOM]},       # a groom is no provider
+        {**on_horse, "id": "a2", "provider_id": "sp-1"}, {**on_horse, "id": "a3", "provider_id": "sp-2"},
+        {**on_horse, "id": "a4", "provider_user_id": "tr-ended", "status": "archived"},
+        {**on_horse, "id": "a5", "provider_user_id": "tr-suspended"},
+        {**on_horse, "id": "a6", "provider_user_id": "tr-removed"},
+        {**on_horse, "id": "a7", "provider_user_id": "tr-nameless", "category": "farrier"},
+        {**on_horse, "id": "a8", "provider_user_id": "tr-old-barn", "barn_id": "elsewhere"}])   # left by a move
+    db.horse_access_grants.insert_one({"id": "g1", "horse_id": "tr-h1", "barn_id": BARN, "grant_type": "ledger_view",
+                                       "category": "provider", "grantee_user_id": "tr-ledger", "status": "active"})
+    offered = options(client).json()["providers"]
+    assert offered == [{"id": "tr-nameless", "name": "A provider with no name"}] + [
+        {"id": uid, "name": uid.title()} for uid in ("tr-directory", "tr-ledger", "tr-practice", VET)]
+    made = [create(client, provider_user_id=p["id"]) for p in offered]
+    assert [r.status_code for r in made] == [201] * 5
+    assert [r.json()["provider_name"] for r in made] == [p["name"] for p in offered]
+    for uid in (GROOM, "tr-unproven", "tr-ended", "tr-suspended", "tr-removed", "tr-old-barn"):
+        assert create(client, provider_user_id=uid).status_code == 422, uid
+
+
+def test_the_form_offers_the_horses_own_uploaded_documents(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horse_documents.insert_many([
+        {"id": "tr-doc-waiting", "horse_id": "tr-h1", "barn_id": BARN, "status": "upload_pending", "title": "Waiting"},
+        {"id": "tr-doc-old-barn", "horse_id": "tr-h1", "barn_id": "elsewhere", "status": "uploaded",
+         "title": "Before"}])
+    out = options(client).json()
+    assert out["documents"] == [{"id": "tr-doc", "title": "Rehab plan"}]
+    assert (out["max_documents"], out["more_documents"]) == (10, False)
+    assert create(client, document_ids=["tr-doc"]).status_code == 201
+    for doc in ("tr-doc-waiting", "tr-doc-old-barn", "tr-doc-archived", "tr-doc-other"):
+        assert create(client, document_ids=[doc]).status_code == 422, doc
+
+
+def test_a_long_document_list_is_cut_to_the_newest_and_says_so(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horse_documents.insert_many([
+        {"id": f"tr-many-{i:03}", "horse_id": "tr-h1", "barn_id": BARN, "status": "uploaded", "title": f"Doc {i}",
+         "created_at": f"2030-01-01T00:{i // 60:02}:{i % 60:02}+00:00"} for i in range(100)])
+    out = options(client).json()     # these, and the seeded one with no date, which sorts last
+    assert out["more_documents"] is True and len(out["documents"]) == 100
+    assert out["documents"][0]["id"] == "tr-many-099" and "tr-doc" not in {d["id"] for d in out["documents"]}
+
+
+def test_after_a_move_the_old_barns_provider_reads_nothing_of_the_horse(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+
+    def read():
+        return [x["id"] for x in client.get("/api/service-provider/temporary-requests", headers=h(VET)).json()["items"]]
+
+    rid = create(client, provider_user_id=VET).json()["id"]
+    decide(client, MANAGER, rid, decision="approve", approved_arrangement="ok")
+    assert read() == [rid]
+    db.horses.update_one({"id": "tr-h1"}, {"$set": {"barn_id": "tr-new-barn"}})   # the assignment stays, as in a move
+    assert read() == []
+    db.horse_provider_assignments.insert_one({"id": "tr-hpa-2", "horse_id": "tr-h1", "barn_id": "tr-new-barn",
+                                              "provider_user_id": VET, "status": "active", "category": "vet"})
+    assert read() == []          # the new barn has them too, but the request was the old barn's
+    db.temporary_requests.update_one({"id": rid}, {"$set": {"barn_id": "tr-new-barn"}})
+    assert read() == [rid]
+    # A request the new barn approved can name them while their only assignment left is the old barn's.
+    db.horse_provider_assignments.delete_one({"id": "tr-hpa-2"})
+    assert read() == []
+
+
+def test_a_provider_the_owner_removes_stops_reading_an_approved_request(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    rid = create(client, provider_user_id=VET).json()["id"]
+    decide(client, MANAGER, rid, decision="approve", approved_arrangement="ok")
+
+    def read():
+        return [x["id"] for x in client.get("/api/service-provider/temporary-requests", headers=h(VET)).json()["items"]]
+
+    assert read() == [rid]
+    db.horses.update_one({"id": "tr-h1"}, {"$set": {"removed_custodian_user_ids": [VET]}})   # the assignment stays
+    assert read() == []
+    assert create(client, provider_user_id=VET).status_code == 422
+    db.horses.update_one({"id": "tr-h1"}, {"$set": {"secondary_owner_ids": [VET]}})   # an owner is never fenced out
+    assert read() == [rid]
+
+
+def test_someone_who_would_be_refused_is_told_why_and_offered_nothing(client, isolated_app_database, enabled,
+                                                                      monkeypatch):
+    db = seed(isolated_app_database)
+    person(db, "tr-rider", "rider")                                        # no age on record anywhere
+    person(db, "tr-unsaid", "horse_owner", minor_status="unknown")
+    person(db, "tr-band", "rider", minor_status="unknown")                 # only the barn's profile says 13 to 17
+    db.student_profiles.insert_one({"id": "sp-band", "barn_id": BARN, "linked_user_id": "tr-band", "status": "active",
+                                    "display_name": "Band", "minor_status": "minor_13_to_17"})
+    for uid, role in (("tr-rider", "rider"), ("tr-unsaid", "horse_owner"), ("tr-band", "rider")):
+        db.horses.insert_one({"id": f"h-{uid}", "barn_id": BARN, "name": "Dot", "owner_id": uid})
+        monkeypatch.setitem(ROLES, uid, role)
+    for horse in ("tr-h-kid", "h-tr-rider", "h-tr-unsaid", "h-tr-band"):   # each has a provider and a document to offer
+        db.horse_provider_assignments.insert_one({"id": f"a-{horse}", "horse_id": horse, "barn_id": BARN,
+                                                  "provider_user_id": VET, "status": "active", "category": "vet"})
+        db.horse_documents.insert_one({"id": f"d-{horse}", "horse_id": horse, "barn_id": BARN, "status": "uploaded",
+                                       "title": "Rehab plan"})
+    nothing = {"providers": [], "documents": [], "more_documents": False, "max_documents": 10}
+    for uid, horse, why in ((KID, "tr-h-kid", "minor"), ("tr-rider", "h-tr-rider", "age_unknown"),
+                            ("tr-unsaid", "h-tr-unsaid", "age_unknown"), ("tr-band", "h-tr-band", "minor")):
+        assert options(client, uid, horse).json() == {"horse_id": horse, "may_ask": False, "why_not": why, **nothing}
+        assert create(client, uid, horse).status_code == 403, uid
+    # An owner with no age on record, and nothing that says they're a minor, is an adult to the server.
+    assert options(client).json()["may_ask"] is True
+
+
+def test_where_only_known_minors_are_stopped_no_age_may_ask(client, isolated_app_database, enabled, monkeypatch):
+    from core import hlc_features
+    db = seed(isolated_app_database)
+    person(db, "tr-rider", "rider")
+    db.horses.insert_one({"id": "h-rider", "barn_id": BARN, "name": "Dot", "owner_id": "tr-rider"})
+    monkeypatch.setitem(ROLES, "tr-rider", "rider")
+    monkeypatch.setattr(hlc_features, "known_minors_only", lambda: True)
+    out = options(client, "tr-rider", "h-rider").json()
+    assert (out["may_ask"], out["why_not"]) == (True, None)
+    assert create(client, "tr-rider", "h-rider").status_code == 201
+    assert options(client, KID, "tr-h-kid").json()["why_not"] == "minor"
+    assert create(client, KID, "tr-h-kid").status_code == 403
+
+
+def test_the_named_providers_name_is_read_while_that_account_is_current(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    assert create(client, provider_user_id=VET).json()["provider_name"] == "Tr-Vet"
+    assert "provider_name" not in create(client).json()
+    for who in (OWNER, MANAGER, GROOM):
+        rows = client.get("/api/horses/tr-h1/temporary-requests", headers=h(who)).json()["items"]
+        assert [r.get("provider_name") for r in rows] == [None, "Tr-Vet"], who
+    db.users.update_one({"id": VET}, {"$set": {"account_status": "suspended"}})
+    rows = client.get("/api/horses/tr-h1/temporary-requests", headers=h(OWNER)).json()["items"]
+    assert [(r["provider_user_id"], r.get("provider_name")) for r in rows] == [(None, None), (VET, None)]
