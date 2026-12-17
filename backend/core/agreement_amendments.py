@@ -41,6 +41,7 @@ from urllib.parse import quote
 import logging
 
 from fastapi import HTTPException
+from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from core import agreement_lifecycle as al
@@ -382,8 +383,7 @@ async def void_draft(db, *, request: Dict[str, Any], user: Dict[str, Any], numbe
     intended = envelope and (draft.get(VOID_INTENT) or {}).get("envelope") == envelope
     if envelope and (draft.get("local_status") == ATTENTION or draft.get("provider_attention") is True or intended):
         _require_same_account(draft)
-        return await _void_sent_draft(db, request, record, scope, envelope, voiding, user, now,
-                                      earlier_intent=bool(intended))
+        return await _void_sent_draft(db, request, record, scope, envelope, voiding, user, now)
     # Not while a send of it may have reached DocuSign: a send that may post records its attempt as uncertain in the
     # same write that claims the draft (core/docusign_envelopes.send), and that claim refuses a voided draft, so
     # whichever comes first, the other is refused.
@@ -397,9 +397,10 @@ async def void_draft(db, *, request: Dict[str, Any], user: Dict[str, Any], numbe
     return await _settle_after_void(db, request, record), "not_sent"
 
 
+# Ends as the account screens do (the lead on #2077, 7792701322): staff can't settle it here, so they know where to turn.
 OTHER_ACCOUNT = ("This draft's envelope was sent from another DocuSign account than the one this app uses now, so "
                  "it can't be checked or voided here, and that account's updates don't reach this app while it uses "
-                 "another.")
+                 "another. Please contact support.")
 NOT_VOIDABLE = ("DocuSign says this envelope can no longer be voided: it may already be signed or declined there. Its "
                 "status will arrive from DocuSign.")
 
@@ -415,8 +416,7 @@ def _require_same_account(draft: Dict[str, Any]) -> None:
 
 
 async def _void_sent_draft(db, request: Dict[str, Any], record: Dict[str, Any], scope: Dict[str, Any], envelope: str,
-                           voiding: Dict[str, Any], user: Dict[str, Any], now: str, *,
-                           earlier_intent: bool = False) -> Tuple[Dict[str, Any], str]:
+                           voiding: Dict[str, Any], user: Dict[str, Any], now: str) -> Tuple[Dict[str, Any], str]:
     """Its envelope exists and DocuSign may still report on it, so it is voided there first; voided only here, the
     approval could lapse while the envelope is signed.
 
@@ -426,23 +426,26 @@ async def _void_sent_draft(db, request: Dict[str, Any], record: Dict[str, Any], 
     (VOID_INTENT), kept until the void commits here or DocuSign clearly didn't void, so a retry after an unknown
     outcome or a failed local write still asks DocuSign. When an earlier void left an intent, only DocuSign saying the
     envelope is signed or declined clears it: a refused sign-in says nothing of that earlier void (CodeRabbit on
-    #2077). The claim checks again that the draft qualifies, so a void that read an intent another void
-    has since cleared never asks DocuSign."""
+    #2077). That earlier intent is read from the row the claim takes, so a void that started and ended after this one
+    read the draft still counts (the lead on #2077, 7792701322). The claim checks again that the draft qualifies, so a
+    void that read an intent another void has since cleared never asks DocuSign."""
     requests = db[DOCUMENT_REQUESTS_COLLECTION]
     stale = (datetime.now(timezone.utc) - timedelta(seconds=VOID_CLAIM_SECONDS)).isoformat()
     claim_id = uuid.uuid4().hex
-    claimed = await requests.update_one(
+    before = await requests.find_one_and_update(
         {**scope, "provider_envelope_id": envelope, "local_status": {"$nin": list(FINAL_HERE)},
          "$and": [{"$or": [{"local_status": ATTENTION}, {"provider_attention": True},
                            {f"{VOID_INTENT}.envelope": envelope}]},
                   {"$or": [{VOID_CLAIM: {"$exists": False}}, {f"{VOID_CLAIM}.at": {"$lt": stale}}]}]},
         {"$set": {VOID_CLAIM: {"id": claim_id, "at": now, "by_user_id": user.get("id")},
-                  VOID_INTENT: {"envelope": envelope, "at": now, "by_user_id": user.get("id")}}})
-    if claimed.matched_count != 1:
+                  VOID_INTENT: {"envelope": envelope, "at": now, "by_user_id": user.get("id")}}},
+        projection={"_id": 0, VOID_INTENT: 1}, return_document=ReturnDocument.BEFORE)
+    if before is None:
         held = await requests.find_one({**scope, f"{VOID_CLAIM}.at": {"$gte": stale}}, {"_id": 0, "id": 1})
         if held:
             raise HTTPException(409, "This draft is already being voided. Reload it in a moment.")
         raise HTTPException(409, "This draft's status changed while it was being voided. Reload it.")
+    earlier_intent = (before.get(VOID_INTENT) or {}).get("envelope") == envelope
     mine = {**scope, f"{VOID_CLAIM}.id": claim_id}
     try:
         how = await _void_at_docusign(envelope)
