@@ -144,13 +144,21 @@ HOLDS_UNREAD_CHECK_MESSAGE = "We could not check your account just now. Please t
 
 
 # #1587 (the lead on #2081, 17 Dec 2026): every Stripe call here runs in a worker thread (_stripe), so a slow one never
-# holds the event loop, and the client ends a call at the socket after this long (core.stripe_client: no retries with a
-# timeout). A call that times out raises, and is read as any unreadable Stripe is: StripeReadFailed, the same words.
+# holds the event loop. Reads, and the expiry of an open checkout (which carries its idempotency key), use a client that
+# ends a call at the socket after this long (core.stripe_client: no retries with a timeout); a call that times out
+# raises and is read as any unreadable Stripe is: StripeReadFailed, the same words.
 STRIPE_CALL_TIMEOUT_SECONDS = 10
 
 
 def _stripe_client_bounded():
     return stripe_client(os.environ.get("STRIPE_API_KEY"), timeout=STRIPE_CALL_TIMEOUT_SECONDS)
+
+
+def _stripe_client_for_writes():
+    """The client the two irreversible writes (a cancel, a pending item's delete) had before: its own wait and retries.
+    A reply cut off after Stripe made the change would be read as a failure, and a deleted fee would go unrecorded as
+    waived. Off the event loop all the same."""
+    return stripe_client(os.environ.get("STRIPE_API_KEY"))
 
 
 async def _stripe(call, *args, **kwargs):
@@ -435,6 +443,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return removed
         try:
             client = _stripe_client_bounded()
+            writer = _stripe_client_for_writes()
         except Exception as exc:
             raise StripeUnresolved(str(exc)) from exc
         for customer in customers:
@@ -446,7 +455,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     for item in data:
                         iid = stripe_value(item, "id")
                         try:
-                            done = await _stripe(client.v1.invoice_items.delete, iid)
+                            done = await _stripe(writer.v1.invoice_items.delete, iid)
                         except Exception as exc:
                             if _stripe_says_missing(exc):
                                 continue   # this item is already gone; the list is read again until it is empty
@@ -510,7 +519,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                       "message": CANCEL_UNAVAILABLE_MESSAGE, "plans_cancelled": already_cancelled})
         client = None
         try:
-            client = _stripe_client_bounded()
+            client = _stripe_client_for_writes()
             # invoice_now and prorate false: nothing is billed or credited for the time left (founder, 12 Nov 2026).
             # Stripe also stops collecting the plan's open invoices once it is cancelled.
             # No idempotency key: a cancel is a DELETE, where Stripe ignores one. A repeat on a cancelled plan errors,
