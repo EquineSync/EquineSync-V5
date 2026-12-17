@@ -58,14 +58,14 @@ export default function MarkAllRead({ request, show, asOf, onMarked, focusAfter,
       {offered && (
         <button type="button" onClick={mark} aria-disabled={state === "busy" ? "true" : undefined}
           onFocus={() => { focused.current = true; }} onBlur={() => { focused.current = false; }}
-          className="btn-secondary min-h-[44px] text-[12px] !py-1.5 !px-3 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed">
+          className="btn-secondary min-h-[44px] text-sm !py-1.5 !px-3 aria-disabled:opacity-50 aria-disabled:cursor-not-allowed">
           {state === "busy" ? "Marking as read…" : "Mark all as read"}
         </button>
       )}
       {/* Always on the page, so what is written into it is announced. */}
-      <p role="status" className="text-[13px] text-equine-ink mt-2 empty:mt-0">{state === "marked" ? MARKED : ""}</p>
+      <p role="status" className="text-sm text-equine-ink mt-2 empty:mt-0">{state === "marked" ? MARKED : ""}</p>
       {["failed", "unavailable", "not_here"].includes(state) && (
-        <p role="alert" className="text-[13px] text-equine-ink mt-2">
+        <p role="alert" className="text-sm text-equine-ink mt-2">
           {{ failed: NOT_MARKED, unavailable: UNAVAILABLE, not_here: NOT_HERE }[state]}
         </p>
       )}

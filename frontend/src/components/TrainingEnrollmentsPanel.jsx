@@ -56,7 +56,7 @@ function Terms({ terms }) {
   const commitment = terms?.commitment || {};
   const days = (commitment.days || []).map((d) => DAYS[d] || d).join(", ");
   return (
-    <dl className="mt-2 grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 text-[12px]" data-testid="training-enrollment-terms">
+    <dl className="mt-2 grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 text-sm" data-testid="training-enrollment-terms">
       {terms?.discipline && <><dt className="text-equine-inkMuted">Discipline</dt><dd>{terms.discipline}</dd></>}
       <dt className="text-equine-inkMuted">Sessions</dt>
       <dd>{commitment.sessions_per_week} a week{days ? ` · ${days}` : ""}</dd>
@@ -201,24 +201,24 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
     // someone with no Decline there (the trainer who sent a hand-over, or who proposed it).
     const waiting = item.state === "proposed";
     return (
-      <li key={item.id} className="rounded border border-equine-hairline p-3 text-[13px]" data-testid={`training-enrollment-${item.id}`}>
+      <li key={item.id} className="rounded border border-equine-hairline p-3 text-sm" data-testid={`training-enrollment-${item.id}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-medium">{name}{item.trainer_name ? ` · ${item.trainer_name}` : ""}</span>
           <StatusPill tone={state.tone}>{state.label}</StatusPill>
         </div>
-        <div className="text-[12px] text-equine-inkMuted mt-1">{period(item)}</div>
+        <div className="text-sm text-equine-inkMuted mt-1">{period(item)}</div>
         {item.handover_from_enrollment_id && (
-          <div className="text-[12px] mt-1" data-testid={`training-enrollment-handover-${item.id}`}>
+          <div className="text-sm mt-1" data-testid={`training-enrollment-handover-${item.id}`}>
             Hand-over from {from?.terms?.name || "the current training"}.
             {item.handover_reason ? ` Reason: ${item.handover_reason}` : ""}
           </div>
         )}
-        {item.state === "ended" && item.end_reason && <div className="text-[12px] mt-1">Ended: {item.end_reason}</div>}
+        {item.state === "ended" && item.end_reason && <div className="text-sm mt-1">Ended: {item.end_reason}</div>}
         {item.state === "proposed" ? <Terms terms={item.terms} /> : (
-          <details className="mt-1 text-[12px]"><summary className="min-h-[44px] py-3 cursor-pointer">Terms</summary>
+          <details className="mt-1 text-sm"><summary className="min-h-[44px] py-3 cursor-pointer">Terms</summary>
             <Terms terms={item.terms} /></details>
         )}
-        <div className="mt-2 flex flex-wrap gap-4 text-[13px]">
+        <div className="mt-2 flex flex-wrap gap-4 text-sm">
           {can.accept && (
             <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => decide(item, "accept")}
               data-testid={`training-enrollment-accept-${item.id}`} aria-label={`Accept these terms: ${name}`}>Accept these terms</button>
@@ -250,16 +250,16 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
           )}
         </div>
         {handing === item.id && (
-          <form onSubmit={(event) => handOver(event, item)} className="mt-2 flex flex-col gap-2 text-[13px]"
+          <form onSubmit={(event) => handOver(event, item)} className="mt-2 flex flex-col gap-2 text-sm"
             data-testid={`training-enrollment-handover-form-${item.id}`}>
-            {options === null && <p className="text-[12px] text-equine-inkMuted">Loading the programs it could move to…</p>}
+            {options === null && <p className="text-sm text-equine-inkMuted">Loading the programs it could move to…</p>}
             {options !== null && options.length === 0 && (
-              <p className="text-[12px] text-equine-inkMuted" data-testid="training-enrollment-handover-none">
+              <p className="text-sm text-equine-inkMuted" data-testid="training-enrollment-handover-none">
                 There is no other program in this barn it could move to now.</p>
             )}
             {options !== null && options.length > 0 && (
               <fieldset disabled={busy} className="flex flex-col gap-2">
-                <legend className="text-[12px]">Move to</legend>
+                <legend className="text-sm">Move to</legend>
                 {options.map((option) => (
                   <label key={option.id} className="flex items-start gap-2 rounded border border-equine-hairline p-2">
                     <input type="radio" name={`handover-program-${item.id}`} value={option.id}
@@ -277,19 +277,19 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
             )}
             <div className="flex flex-wrap items-end gap-2">
               <label className="flex flex-col">
-                <span className="text-[12px]">Starts</span>
+                <span className="text-sm">Starts</span>
                 <input type="date" value={handForm.effective_from} min={dayAfter(item.effective_from)} disabled={busy}
                   onChange={(e) => setHandForm((f) => ({ ...f, effective_from: e.target.value }))}
                   className="border rounded px-2 py-1 min-h-[44px]" data-testid="training-enrollment-handover-from" />
               </label>
               <label className="flex flex-col">
-                <span className="text-[12px]">Ends (optional)</span>
+                <span className="text-sm">Ends (optional)</span>
                 <input type="date" value={handForm.effective_to} min={handForm.effective_from || undefined} disabled={busy}
                   onChange={(e) => setHandForm((f) => ({ ...f, effective_to: e.target.value }))}
                   className="border rounded px-2 py-1 min-h-[44px]" data-testid="training-enrollment-handover-to" />
               </label>
               <label className="flex flex-col flex-1 min-w-[180px]">
-                <span className="text-[12px]">Reason</span>
+                <span className="text-sm">Reason</span>
                 <input value={handForm.reason} maxLength={500} disabled={busy}
                   onChange={(e) => setHandForm((f) => ({ ...f, reason: e.target.value }))}
                   className="border rounded px-2 py-1 min-h-[44px]" data-testid="training-enrollment-handover-reason" />
@@ -303,16 +303,16 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
           </form>
         )}
         {ending === item.id && (
-          <form onSubmit={(event) => end(event, item)} className="mt-2 flex flex-wrap items-end gap-2 text-[13px]"
+          <form onSubmit={(event) => end(event, item)} className="mt-2 flex flex-wrap items-end gap-2 text-sm"
             data-testid={`training-enrollment-end-form-${item.id}`}>
             <label className="flex flex-col">
-              <span className="text-[12px]">Last day</span>
+              <span className="text-sm">Last day</span>
               <input type="date" value={endForm.effective_to} min={item.effective_from} max={item.effective_to || undefined}
                 disabled={busy} onChange={(e) => setEndForm((f) => ({ ...f, effective_to: e.target.value }))}
                 className="border rounded px-2 py-1 min-h-[44px]" data-testid="training-enrollment-end-date" />
             </label>
             <label className="flex flex-col flex-1 min-w-[180px]">
-              <span className="text-[12px]">Reason</span>
+              <span className="text-sm">Reason</span>
               <input value={endForm.reason} maxLength={500} disabled={busy}
                 onChange={(e) => setEndForm((f) => ({ ...f, reason: e.target.value }))}
                 className="border rounded px-2 py-1 min-h-[44px]" data-testid="training-enrollment-end-reason" />
@@ -333,22 +333,22 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
     <div className={className} data-testid="training-enrollments-panel">
       <div className="label-eyebrow mb-2">Training programs</div>
       {notice && (
-        <p role={notice.ok ? "status" : "alert"} className={`text-[12px] mb-2 ${notice.ok ? "" : "text-equine-clay"}`}
+        <p role={notice.ok ? "status" : "alert"} className={`text-sm mb-2 ${notice.ok ? "" : "text-equine-clay"}`}
           data-testid="training-enrollments-notice">{notice.text}</p>
       )}
       {failed && (
-        <p role="alert" className="text-[12px] mb-2">Training programs could not be loaded.{" "}
+        <p role="alert" className="text-sm mb-2">Training programs could not be loaded.{" "}
           <button type="button" className="underline min-h-[44px]" onClick={load}>Try again</button></p>
       )}
-      {!failed && items.length === 0 && <p className="text-[12px] text-equine-inkMuted">No training programs for this horse yet.</p>}
+      {!failed && items.length === 0 && <p className="text-sm text-equine-inkMuted">No training programs for this horse yet.</p>}
       {live.length > 0 && <ul className="space-y-2" data-testid="training-enrollments-live">{live.map(row)}</ul>}
       {earlier.length > 0 && (
-        <details className="mt-3 text-[12px]">
+        <details className="mt-3 text-sm">
           <summary className="min-h-[44px] py-3 cursor-pointer">Earlier training ({earlier.length})</summary>
           <ul className="space-y-2 mt-2" data-testid="training-enrollments-earlier">{earlier.map(row)}</ul>
         </details>
       )}
-      {note && items.length > 0 && <p className="text-[12px] text-equine-inkMuted mt-3">{note}</p>}
+      {note && items.length > 0 && <p className="text-sm text-equine-inkMuted mt-3">{note}</p>}
     </div>
   );
 }

@@ -122,7 +122,7 @@ function AskedLine({ request, onChanged }) {
     } finally { setBusy(false); }
   };
   return (
-    <div className="mt-1.5 text-[12px] text-equine-inkMuted" data-testid={`correction-asked-${request.record_id}`}>
+    <div className="mt-1.5 text-sm text-equine-inkMuted" data-testid={`correction-asked-${request.record_id}`}>
       <span>Correction asked · {request.words}</span>
       {request.status === "pending" && (
         <button type="button" className="ml-2 text-equine-navy underline min-h-11 px-1" disabled={busy} onClick={withdraw}
@@ -170,7 +170,7 @@ function AskForm({ row: current, collection, resultVersion, horseId, onDone, onC
     } finally { setBusy(false); }
   };
   return (
-    <form onSubmit={submit} className="mt-2 space-y-2 text-[12px]" data-testid={`correction-ask-form-${row.id}`}>
+    <form onSubmit={submit} className="mt-2 space-y-2 text-sm" data-testid={`correction-ask-form-${row.id}`}>
       {!provider && (
         <label className="block text-equine-inkMuted">What's wrong with it?
           <select className="input-field mt-1 w-full" value={kind} onChange={(e) => setKind(e.target.value)} data-testid="correction-ask-kind">
@@ -226,7 +226,7 @@ export function AskForCorrection({ row, collection, resultVersion }) {
       {open
         ? <AskForm row={row} collection={collection} resultVersion={resultVersion} horseId={ctx.horseId}
           onDone={() => { setOpen(false); ctx.reload(); }} onCancel={() => setOpen(false)} />
-        : <button type="button" className="mt-1.5 text-[12px] text-equine-navy underline min-h-11 px-1" onClick={() => setOpen(true)}
+        : <button type="button" className="mt-1.5 text-sm text-equine-navy underline min-h-11 px-1" onClick={() => setOpen(true)}
           data-testid={`correction-ask-${row.id}`}>{unresolved ? "Ask for another correction" : "Ask for a correction"}</button>}
     </>
   );
@@ -338,7 +338,7 @@ export function RowCorrectionRequests({ row, kind, fields, replacements, onSaved
   if (!items.length) return null;
   const saved = () => { ctx.reload(); onSaved?.(); };
   return (
-    <ul className="mt-1.5 space-y-2 text-[12px] text-equine-inkMuted" data-testid={`correction-requests-${row.id}`}>
+    <ul className="mt-1.5 space-y-2 text-sm text-equine-inkMuted" data-testid={`correction-requests-${row.id}`}>
       {items.map((request) => <StaffRequest key={request.id} request={request} row={row} kind={kind} fields={fields}
         replacements={replacements} onSaved={saved} />)}
     </ul>

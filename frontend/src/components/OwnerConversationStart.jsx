@@ -63,10 +63,10 @@ function Compose({ onStarted }) {
       <fieldset disabled={held} className="space-y-3">
         <MessageCareRecipients root={ROOT} horseRequired form={form} onChange={change => setForm(current => ({ ...current, ...change }))}
           requestContext={draft.requestContext} disabled={held} onReady={setReady} enabled={draft.recovery.ready} refreshKey={recipientRefresh} />
-        <label className="block text-[13px]">Subject
+        <label className="block text-sm">Subject
           <input value={form.subject} maxLength={160} className={FIELD} onChange={e => setForm(current => ({ ...current, subject: e.target.value }))} />
         </label>
-        <label className="block text-[13px]">Message
+        <label className="block text-sm">Message
           <textarea value={form.body} maxLength={4000} rows={5} className={FIELD} onChange={e => setForm(current => ({ ...current, body: e.target.value }))} />
         </label>
       </fieldset>

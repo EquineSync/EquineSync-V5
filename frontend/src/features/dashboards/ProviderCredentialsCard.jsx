@@ -174,29 +174,29 @@ export default function ProviderCredentialsCard() {
                 <div className="text-sm text-equine-ink break-words min-w-0">{row.credential_label}</div>
                 <StatusPill tone={tone}>{label}</StatusPill>
               </div>
-              <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">
+              <div className="text-sm text-equine-inkMuted mt-1 break-words">
                 {[KIND_LABEL[row.kind] || row.kind, row.issuer, row.jurisdiction].filter(Boolean).join(" · ")}
               </div>
               {row.effective_status === "pending" && (row.waiting_since || row.created_at) && (
-                <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid={`provider-credential-waiting-${row.id}`}>
+                <div className="text-sm text-equine-inkMuted mt-1" data-testid={`provider-credential-waiting-${row.id}`}>
                   Waiting for review since {fmtDate(row.waiting_since || row.created_at)}{row.decline_state === "answered" ? " (your answer)" : ""}
                 </div>
               )}
-              {row.expires_at && <div className="text-[12.5px] text-equine-inkMuted mt-1">Expires {fmtDate(row.expires_at)}</div>}
+              {row.expires_at && <div className="text-sm text-equine-inkMuted mt-1">Expires {fmtDate(row.expires_at)}</div>}
               {(row.restrictions || []).length > 0 && (
-                <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Restrictions: {row.restrictions.join(", ")}</div>
+                <div className="text-sm text-equine-inkMuted mt-1 break-words">Restrictions: {row.restrictions.join(", ")}</div>
               )}
-              {reasonOf(row) && <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">Reason: {reasonOf(row)}</div>}
+              {reasonOf(row) && <div className="text-sm text-equine-inkMuted mt-1 break-words">Reason: {reasonOf(row)}</div>}
               {row.decline_state === "final" && (
-                <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid={`provider-credential-final-${row.id}`}>
+                <div className="text-sm text-equine-inkMuted mt-1" data-testid={`provider-credential-final-${row.id}`}>
                   Declined after your answer. This decision is final.
                 </div>
               )}
               {row.decline_state === "answerable" && (
                 <div className="mt-2" data-testid={`provider-credential-answerable-${row.id}`}>
-                  <div className="text-[12.5px] text-equine-inkMuted">Declined. You can answer this once with new evidence.</div>
+                  <div className="text-sm text-equine-inkMuted">Declined. You can answer this once with new evidence.</div>
                   {answering !== row.id && (
-                    <button type="button" className="text-[12.5px] underline text-equine-inkMuted mt-1" disabled={answerBusy} onClick={() => openAnswer(row.id)} data-testid={`provider-credential-answer-open-${row.id}`}>
+                    <button type="button" className="text-sm underline text-equine-inkMuted mt-1" disabled={answerBusy} onClick={() => openAnswer(row.id)} data-testid={`provider-credential-answer-open-${row.id}`}>
                       Answer with new evidence
                     </button>
                   )}
@@ -204,18 +204,18 @@ export default function ProviderCredentialsCard() {
               )}
               {answering === row.id && row.decline_state === "answerable" && (
                 <form onSubmit={(event) => sendAnswer(event, row.id)} className="grid gap-2 mt-2" data-testid={`provider-credential-answer-form-${row.id}`}>
-                  <label className="text-[12.5px] text-equine-inkMuted">What is the new evidence?
+                  <label className="text-sm text-equine-inkMuted">What is the new evidence?
                     <textarea className={FIELD} rows={3} maxLength={2000} disabled={answerBusy} value={answer.evidence} onChange={(event) => setAnswer((before) => ({ ...before, evidence: event.target.value }))} />
                   </label>
-                  <label className="text-[12.5px] text-equine-inkMuted">Where a reviewer can check it (optional)
+                  <label className="text-sm text-equine-inkMuted">Where a reviewer can check it (optional)
                     <input className={FIELD} maxLength={500} disabled={answerBusy} value={answer.source} onChange={(event) => setAnswer((before) => ({ ...before, source: event.target.value }))} />
                   </label>
-                  <p className="text-[12.5px] text-equine-inkMuted">You can answer once. A different reviewer decides it, and you can't withdraw the claim afterwards.</p>
+                  <p className="text-sm text-equine-inkMuted">You can answer once. A different reviewer decides it, and you can't withdraw the claim afterwards.</p>
                   <div className="flex gap-3 items-center">
                     <button type="submit" className="btn-primary" disabled={!answer.evidence.trim() || answerBusy} data-testid={`provider-credential-answer-send-${row.id}`}>
                       {answerBusy ? "Sending..." : "Send my answer"}
                     </button>
-                    <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={answerBusy} onClick={() => setAnswering(null)}>Cancel</button>
+                    <button type="button" className="text-sm underline text-equine-inkMuted" disabled={answerBusy} onClick={() => setAnswering(null)}>Cancel</button>
                   </div>
                 </form>
               )}
@@ -223,7 +223,7 @@ export default function ProviderCredentialsCard() {
                 <p className="text-sm text-equine-clay mt-2" data-testid="provider-credential-answer-notice">{answerNotice}</p>
               )}
               {row.status === "pending_review" && !wasAnswered(row) && (
-                <button type="button" className="text-[12.5px] underline text-equine-inkMuted mt-2" disabled={Boolean(withdrawing)} onClick={() => withdraw(row.id)} data-testid={`provider-credential-withdraw-${row.id}`}>
+                <button type="button" className="text-sm underline text-equine-inkMuted mt-2" disabled={Boolean(withdrawing)} onClick={() => withdraw(row.id)} data-testid={`provider-credential-withdraw-${row.id}`}>
                   Withdraw
                 </button>
               )}
@@ -232,24 +232,24 @@ export default function ProviderCredentialsCard() {
         })}
       </ul>
       <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2" data-testid="provider-credential-form">
-        <label className="text-[12.5px] text-equine-inkMuted">Type
+        <label className="text-sm text-equine-inkMuted">Type
           <select className={FIELD} value={form.kind} onChange={set("kind")}>
             {KINDS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
-        <label className="text-[12.5px] text-equine-inkMuted">Name of the credential
+        <label className="text-sm text-equine-inkMuted">Name of the credential
           <input className={FIELD} maxLength={120} value={form.credential_label} onChange={set("credential_label")} />
         </label>
-        <label className="text-[12.5px] text-equine-inkMuted">Licensing authority
+        <label className="text-sm text-equine-inkMuted">Licensing authority
           <input className={FIELD} maxLength={200} value={form.issuer} onChange={set("issuer")} />
         </label>
-        <label className="text-[12.5px] text-equine-inkMuted">State or jurisdiction
+        <label className="text-sm text-equine-inkMuted">State or jurisdiction
           <input className={FIELD} maxLength={40} value={form.jurisdiction} onChange={set("jurisdiction")} />
         </label>
-        <label className="text-[12.5px] text-equine-inkMuted">License or certificate number
+        <label className="text-sm text-equine-inkMuted">License or certificate number
           <input className={FIELD} maxLength={80} autoComplete="off" value={form.license_number} onChange={set("license_number")} />
         </label>
-        <label className="text-[12.5px] text-equine-inkMuted">Expiry date (optional)
+        <label className="text-sm text-equine-inkMuted">Expiry date (optional)
           <input className={FIELD} type="date" max="9999-12-31" value={form.claimed_expires_at} onChange={set("claimed_expires_at")} />
         </label>
         {notice && <p className="text-sm text-equine-clay sm:col-span-2" data-testid="provider-credential-notice">{notice}</p>}

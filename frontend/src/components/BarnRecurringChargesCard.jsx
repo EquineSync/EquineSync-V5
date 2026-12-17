@@ -135,8 +135,8 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
     } catch (err) { fail(err, "Could not generate this month's invoices."); } finally { setBusy(false); }
   };
 
-  const input = "w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none text-[14px] min-h-[44px]";
-  const label = "text-[10.5px] uppercase tracking-[0.22em] text-equine-inkMuted mb-1 block";
+  const input = "w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none text-[15px] min-h-[44px]";
+  const label = "text-sm uppercase tracking-[0.06em] text-equine-inkMuted mb-1 block";
   if (editor.locked) return <p>Protected monthly billing inputs are locked. Reopen after signing in.</p>;
   return (
     <Card className="mb-8" data-testid="barn-recurring">
@@ -145,18 +145,18 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
       <div className="flex items-center justify-between gap-3 flex-wrap mb-1">
         <h2 className="font-display text-2xl">Monthly charges</h2>
         <div className="flex items-center gap-2">
-          <button type="button" className="btn-secondary text-[12.5px]" onClick={() => open ? editor.guardLeave(() => setOpen(false)) : setOpen(true)} data-testid="recurring-toggle">{open ? "Close" : "New monthly charge"}</button>
-          <button type="button" className="btn-secondary text-[12.5px]" onClick={() => moveOpen ? editor.guardLeave(() => { setMoveOpen(false); setMovePreview(null); }) : setMoveOpen(true)} data-testid="board-move-toggle">{moveOpen ? "Close" : "Move board level"}</button>
-          <button type="button" disabled={busy} className="btn-primary text-[12.5px] disabled:opacity-50" onClick={generate} data-testid="recurring-generate">Generate this month&apos;s invoices</button>
+          <button type="button" className="btn-secondary text-sm" onClick={() => open ? editor.guardLeave(() => setOpen(false)) : setOpen(true)} data-testid="recurring-toggle">{open ? "Close" : "New monthly charge"}</button>
+          <button type="button" className="btn-secondary text-sm" onClick={() => moveOpen ? editor.guardLeave(() => { setMoveOpen(false); setMovePreview(null); }) : setMoveOpen(true)} data-testid="board-move-toggle">{moveOpen ? "Close" : "Move board level"}</button>
+          <button type="button" disabled={busy} className="btn-primary text-sm disabled:opacity-50" onClick={generate} data-testid="recurring-generate">Generate this month&apos;s invoices</button>
         </div>
       </div>
-      <div className="text-[12.5px] text-equine-inkMuted mb-4">Each charge bills its catalogue items at their current price. Generating twice in a month creates nothing new.</div>
+      <div className="text-sm text-equine-inkMuted mb-4">Each charge bills its catalogue items at their current price. Generating twice in a month creates nothing new.</div>
       {settings?.zone_missing && <BarnZoneMissing />}
       {settings && (
-        <label className="flex items-start gap-2 text-[13px] text-equine-ink mb-4 cursor-pointer" data-testid="recurring-auto">
+        <label className="flex items-start gap-2 text-sm text-equine-ink mb-4 cursor-pointer" data-testid="recurring-auto">
           <input type="checkbox" className="mt-1" checked={!!settings.auto_generate_monthly} onChange={(e) => setAuto(e.target.checked)} data-testid="recurring-auto-toggle" />
           <span>Generate and send automatically on each charge&apos;s bill day
-            <span className="block text-[12px] text-equine-inkMuted">{settings.last_auto_run ? `Last automatic run ${String(settings.last_auto_run.at).slice(0, 10)}: ${settings.last_auto_run.generated_count} generated for ${settings.last_auto_run.period}` : "Off unless ticked. Owners are notified as each invoice is generated."}</span>
+            <span className="block text-sm text-equine-inkMuted">{settings.last_auto_run ? `Last automatic run ${String(settings.last_auto_run.at).slice(0, 10)}: ${settings.last_auto_run.generated_count} generated for ${settings.last_auto_run.period}` : "Off unless ticked. Owners are notified as each invoice is generated."}</span>
           </span>
         </label>
       )}
@@ -173,16 +173,16 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
               <option value="">Board level…</option>
               {boardLevels.map((c) => <option key={c.id} value={c.id}>{c.description} · {money(c.unit_amount)}</option>)}
             </select>
-            {boardLevels.length === 0 && <div className="text-[12px] text-equine-inkMuted mt-1">Mark a Monthly item as a board level under Services &amp; prices first.</div>}</div>
+            {boardLevels.length === 0 && <div className="text-sm text-equine-inkMuted mt-1">Mark a Monthly item as a board level under Services &amp; prices first.</div>}</div>
           <div><span className={label}>Moved on</span>
             <input type="date" max={todayIso()} value={move.effective_date} onChange={(e) => { setMove({ ...move, effective_date: e.target.value }); setMovePreview(null); }} className={input} aria-label="Move date" data-testid="board-move-date" /></div>
           <div className="flex items-end gap-2">
-            <button type="button" className="btn-secondary text-[12.5px]" onClick={previewMove} data-testid="board-move-preview">Preview</button>
+            <button type="button" className="btn-secondary text-sm" onClick={previewMove} data-testid="board-move-preview">Preview</button>
           </div>
           {movePreview && (
             <div className="md:col-span-4 rounded-lg bg-equine-soft/60 border border-equine-hairline px-4 py-3 flex items-center gap-3 flex-wrap" data-testid="board-move-preview-result">
-              <div className="flex-1 min-w-[220px] text-[13.5px] text-equine-ink">{movePreview.message}</div>
-              <button type="button" disabled={busy} className="btn-primary text-[12.5px] disabled:opacity-50" onClick={recordMove} data-testid="board-move-confirm">Record the move</button>
+              <div className="flex-1 min-w-[220px] text-[15px] text-equine-ink">{movePreview.message}</div>
+              <button type="button" disabled={busy} className="btn-primary text-sm disabled:opacity-50" onClick={recordMove} data-testid="board-move-confirm">Record the move</button>
             </div>
           )}
         </div>
@@ -201,10 +201,10 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
               {ownerHorses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </select></div>
           <div className="md:col-span-4"><span className={label}>Monthly items</span>
-            {monthly.length === 0 && <div className="text-[12.5px] text-equine-inkMuted">Add a Monthly item under Services &amp; prices first.</div>}
+            {monthly.length === 0 && <div className="text-sm text-equine-inkMuted">Add a Monthly item under Services &amp; prices first.</div>}
             <div className="flex flex-wrap gap-x-5 gap-y-2">
               {monthly.map((c) => (
-                <label key={c.id} className="flex items-center gap-2 text-[13.5px] text-equine-ink cursor-pointer">
+                <label key={c.id} className="flex items-center gap-2 text-[15px] text-equine-ink cursor-pointer">
                   <input type="checkbox" checked={picked.includes(c.id)} onChange={() => setPicked((p) => (p.includes(c.id) ? p.filter((x) => x !== c.id) : [...p, c.id]))} data-testid={`recurring-item-${c.id}`} />
                   {c.description} <span className="text-equine-inkMuted">{money(c.unit_amount)}</span>
                 </label>
@@ -213,12 +213,12 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
           <div><span className={label}>Bill on day</span><input type="text" inputMode="decimal" min="1" max="28" value={form.day_of_month} onChange={(e) => setForm({ ...form, day_of_month: e.target.value })} className={input} aria-label="Day of month" data-testid="recurring-day" /></div>
           <div><span className={label}>Starts</span><input type="date" value={form.start_date} onChange={(e) => setForm({ ...form, start_date: e.target.value })} className={input} aria-label="Start date" data-testid="recurring-start" /></div>
           <div><span className={label}>Due after (days)</span><input type="text" inputMode="decimal" min="0" value={form.due_days} onChange={(e) => setForm({ ...form, due_days: e.target.value })} className={input} aria-label="Due days" data-testid="recurring-due" /></div>
-          <div className="flex items-end"><button type="submit" disabled={busy} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="recurring-submit">Set up monthly charge</button></div>
+          <div className="flex items-end"><button type="submit" disabled={busy} className="btn-primary text-sm disabled:opacity-50" data-testid="recurring-submit">Set up monthly charge</button></div>
         </form>
       )}
 
-      {charges === null && <div className="text-[13px] text-equine-inkMuted py-4">Loading…</div>}
-      {charges !== null && charges.length === 0 && <div className="text-[13px] text-equine-inkMuted py-4" data-testid="recurring-empty">No monthly charges yet.</div>}
+      {charges === null && <div className="text-sm text-equine-inkMuted py-4">Loading…</div>}
+      {charges !== null && charges.length === 0 && <div className="text-sm text-equine-inkMuted py-4" data-testid="recurring-empty">No monthly charges yet.</div>}
       {(charges || []).map((rc) => {
         const lines = (rc.items || []).map(lineNow);
         const total = lines.reduce((a, l) => a + l.amount, 0);
@@ -226,11 +226,11 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
           <div key={rc.id} className="hairline py-3 flex items-center gap-3 flex-wrap" data-testid={`recurring-row-${rc.id}`}>
             <div className="flex-1 min-w-[200px]">
               <div className="text-equine-ink">{names.owner[rc.owner_id] || rc.owner_id}{rc.horse_id ? ` (${names.horse[rc.horse_id] || rc.horse_id})` : ""}</div>
-              <div className="text-[12.5px] text-equine-inkMuted">{lines.map((l) => l.description).join(", ")} · billed on day {rc.day_of_month}{rc.last_run_period ? ` · last generated ${rc.last_run_period}` : ""}</div>
+              <div className="text-sm text-equine-inkMuted">{lines.map((l) => l.description).join(", ")} · billed on day {rc.day_of_month}{rc.last_run_period ? ` · last generated ${rc.last_run_period}` : ""}</div>
             </div>
             <div className="font-display text-xl w-24 text-right">{money(total)}</div>
             <StatusPill tone={rc.active ? "success" : "info"}>{rc.active ? "Active" : "Stopped"}</StatusPill>
-            {rc.active && <button type="button" className="text-[12.5px] text-equine-inkMuted underline" onClick={() => stop(rc)} data-testid={`recurring-stop-${rc.id}`}>Stop</button>}
+            {rc.active && <button type="button" className="text-sm text-equine-inkMuted underline" onClick={() => stop(rc)} data-testid={`recurring-stop-${rc.id}`}>Stop</button>}
           </div>
         );
       })}

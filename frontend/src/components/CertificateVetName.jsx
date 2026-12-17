@@ -24,7 +24,7 @@ export default function CertificateVetName({ job, earlierName = "" }) {
 
   if (!asksVetName(job)) return null;
   const testid = `certificate-vet-name-${job.id}`;
-  if (job.certificate_filed) return <p className="mb-4 text-[13px]" data-testid={testid}>This certificate's vet's name, {job.certificate_filed.veterinarian_name}, is on the horse's documents as you typed it. Correct it there.</p>;
+  if (job.certificate_filed) return <p className="mb-4 text-sm" data-testid={testid}>This certificate's vet's name, {job.certificate_filed.veterinarian_name}, is on the horse's documents as you typed it. Correct it there.</p>;
   const question = (job.draft_result.review_questions || []).find(isVetNameQuestion) || "What is the veterinarian's name on this certificate?";
   const save = async () => {
     setBusy(true); setError("");
@@ -37,12 +37,12 @@ export default function CertificateVetName({ job, earlierName = "" }) {
   };
 
   return <div className="mb-4 rounded-lg border border-equine-icy/25 bg-equine-icy/5 p-3 space-y-2" data-testid={testid}>
-    <label className="block text-[13px]">{question}
+    <label className="block text-sm">{question}
       <input className="input-luxe mt-1 w-full" maxLength={160} value={name} onChange={(event) => setName(event.target.value)} data-testid={`${testid}-input`} />
     </label>
-    <button type="button" className="btn-primary text-[12px] min-h-11 disabled:opacity-50" disabled={busy || !name.trim() || name.trim() === saved} onClick={save} data-testid={`${testid}-save`}>Save name</button>
-    {error && <p role="alert" className="text-[12.5px] text-equine-clay">{error}</p>}
-    {!saved && earlierName && name === earlierName && <p className="text-[12.5px]">This is the name you gave before. Save it to keep it with this draft.</p>}
-    {saved && <p role="status" className="text-[12.5px]">Saved as you typed it. It is not sent to AI. When you add this certificate to one of your horses' documents, the name is offered there for 30 days. If you can't add it, because a horse's owner or their provider does that, the name stays with this draft.</p>}
+    <button type="button" className="btn-primary text-sm min-h-11 disabled:opacity-50" disabled={busy || !name.trim() || name.trim() === saved} onClick={save} data-testid={`${testid}-save`}>Save name</button>
+    {error && <p role="alert" className="text-sm text-equine-clay">{error}</p>}
+    {!saved && earlierName && name === earlierName && <p className="text-sm">This is the name you gave before. Save it to keep it with this draft.</p>}
+    {saved && <p role="status" className="text-sm">Saved as you typed it. It is not sent to AI. When you add this certificate to one of your horses' documents, the name is offered there for 30 days. If you can't add it, because a horse's owner or their provider does that, the name stays with this draft.</p>}
   </div>;
 }

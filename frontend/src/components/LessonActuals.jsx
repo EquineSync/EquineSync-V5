@@ -12,7 +12,7 @@ import { ATTENDANCE, attendanceLabel, eligibleAt, latestStartAt, newRequestId, r
 import { staffNameById } from "../lib/staffDirectory";
 import { barnTime } from "../lib/barnTime";
 
-const field = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-[13.5px] min-h-[40px]";
+const field = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-[15px] min-h-[40px]";
 
 // Whether the lesson may have started. A stored time with no zone is the barn's wall clock (the API reads it so):
 // lib/lessonReview.eligibleAt reads its digits on no viewer's clock and allows the widest zone gap; the API decides
@@ -124,7 +124,7 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
   };
 
   return (
-    <div className="basis-full mt-1 rounded-lg border border-equine-hairline px-3 py-2 text-[12.5px]" data-testid={`lesson-actuals-${lesson.id}`}>
+    <div className="basis-full mt-1 rounded-lg border border-equine-hairline px-3 py-2 text-sm" data-testid={`lesson-actuals-${lesson.id}`}>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <span className="text-equine-inkMuted">
           Planned horse: {lesson.horse_id ? horseName(lesson.horse_id) : "none recorded"}
@@ -133,7 +133,7 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
         <span className="text-equine-ink">{recorded ? `Recorded: ${describe(lesson.attendance, lesson.actual_horse_id)}` : "Not recorded yet."}</span>
         {!form && (
           // Not while a save is in flight: its end would close a new form (CodeRabbit, 17 Nov).
-          <button type="button" onClick={open} disabled={saving} className="btn-secondary text-[12px] !py-1.5 !px-3 disabled:opacity-40"
+          <button type="button" onClick={open} disabled={saving} className="btn-secondary text-sm !py-1.5 !px-3 disabled:opacity-40"
                   data-testid={`lesson-actuals-open-${lesson.id}`}>
             {recorded ? "Correct" : "Record what happened"}
           </button>
@@ -159,9 +159,9 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
             <input className={field} value={form.reason} maxLength={500} data-testid={`lesson-actuals-reason-${lesson.id}`}
                    onChange={(e) => setForm({ ...form, reason: e.target.value })} />
           </label>
-          <button type="button" onClick={save} disabled={saving || needsReason} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40"
+          <button type="button" onClick={save} disabled={saving || needsReason} className="btn-primary text-sm !py-2 !px-3 disabled:opacity-40"
                   data-testid={`lesson-actuals-save-${lesson.id}`}>Save</button>
-          <button type="button" onClick={() => setForm(null)} className="btn-secondary text-[12px] !py-2 !px-3"
+          <button type="button" onClick={() => setForm(null)} className="btn-secondary text-sm !py-2 !px-3"
                   data-testid={`lesson-actuals-cancel-${lesson.id}`}>Cancel</button>
         </fieldset>
       )}

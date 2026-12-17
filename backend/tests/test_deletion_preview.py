@@ -14,7 +14,7 @@ import pytest
 from _signup_fixtures import signup_fields
 from test_care_editor_recovery import run_db
 from core import account_lifecycle as al
-from core import background_jobs, barn_grants, retention, trainer_billing_authority
+from core import background_jobs, barn_grants, retention, terms_prompt, trainer_billing_authority
 from core.account_lifecycle import DELETION_PREVIEW
 from core.signup_requirements import PRIVACY_VERSION, TERMS_VERSION
 
@@ -423,7 +423,8 @@ def test_a_legal_hold_stops_the_deletion_and_the_later_clean_up(monkeypatch):
 
 
 def test_the_later_clean_up_of_a_deleted_account_keeps_the_agreement(monkeypatch):
-    """The 90-day clean-up stamps the account row and leaves its signup_consent, which is kept for seven years."""
+    """The 90-day clean-up stamps the account row and leaves both records of an agreement, kept for seven years: the
+    one given when the account was made and the one given later."""
     async def quiet(**kwargs):
         return None
     monkeypatch.setattr("core.audit.record", quiet)
@@ -434,16 +435,19 @@ def test_the_later_clean_up_of_a_deleted_account_keeps_the_agreement(monkeypatch
     past = (datetime.now(timezone.utc) - timedelta(days=retention.DELETED_ACCOUNT_PURGE_DAYS + 1)).isoformat()
     agreed = {"terms_version": TERMS_VERSION, "privacy_version": PRIVACY_VERSION, "terms_accepted_at": past,
               "privacy_accepted_at": past, "ip": "203.0.113.9"}
+    later = terms_prompt.acceptance_record(now_iso=past, ip="203.0.113.10", prior_state="older")
+    records = {"signup_consent": agreed, "terms_acceptance": later}
+    assert set(records) == set(terms_prompt.RECORD_FIELDS)   # every place an agreement is kept
 
     async def check(db):
         user = await _deleted_person(db, "dp-agreed")
-        await db.users.update_one({"id": "dp-agreed"}, {"$set": {"signup_consent": agreed}})
+        await db.users.update_one({"id": "dp-agreed"}, {"$set": records})
         await al.anonymize_and_deactivate_user(db, user, performed_by=user)
         await db.users.update_one({"id": "dp-agreed"}, {"$set": {"deleted_at": past}})
         await retention.run_retention_job(db, apply=True, trigger="admin",
                                           actor={"id": "support-1", "role": "super_admin", "full_name": "Support"})
         row = await db.users.find_one({"id": "dp-agreed"})
-        assert row["retention_purged_at"] and row["signup_consent"] == agreed
+        assert row["retention_purged_at"] and {name: row.get(name) for name in records} == records
     run_db(check)
 
 

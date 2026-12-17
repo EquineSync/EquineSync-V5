@@ -95,36 +95,36 @@ function Received({ horseId, testid = "document-handoffs-received", className = 
   return (
     <section className={`rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4 ${className}`} data-testid={testid}>
       <div className="label-eyebrow">Documents handed to you</div>
-      <p className="text-[12.5px] text-equine-inkMuted mt-1">
+      <p className="text-sm text-equine-inkMuted mt-1">
         Documents a provider chose to hand to you, with what they are for. A handoff stays here only while the provider
         keeps it, the horse is still at the barn it was at when the handoff was made, and you are still the horse's
         owner, its trainer or an admin or manager of that barn. A document the provider archives can no longer be opened.
       </p>
       {stale ? (
-        <p role="status" className="text-[12.5px] text-equine-inkMuted mt-2" data-testid={`${testid}-stale`}>
+        <p role="status" className="text-sm text-equine-inkMuted mt-2" data-testid={`${testid}-stale`}>
           This may be out of date: it could not be read again.
         </p>
       ) : null}
       <ul className="mt-3 grid gap-3">
         {shown.map((handoff) => (
           <li key={handoff.id} data-testid={`${testid}-${handoff.id}`}>
-            <div className="text-equine-ink text-[13.5px]">
+            <div className="text-equine-ink text-[15px]">
               {PURPOSE_LABEL[handoff.purpose] || "Documents"}
               {handoff.purpose_note ? `: ${handoff.purpose_note}` : ""}
             </div>
-            <div className="text-[12.5px] text-equine-inkMuted">
+            <div className="text-sm text-equine-inkMuted">
               From {handoff.provider_name || "a provider"}
               {horseId ? "" : ` · ${handoff.horse_name || "a horse"}`} · {fmtDate(handoff.created_at)}
             </div>
             {handoff.documents?.length ? (
               <ul className="mt-1 grid gap-1">
                 {handoff.documents.map((doc) => (
-                  <li key={doc.id} className="flex items-center justify-between gap-3 text-[13px]">
+                  <li key={doc.id} className="flex items-center justify-between gap-3 text-sm">
                     <span className="text-equine-ink min-w-0 truncate">
                       {doc.title || doc.filename || "Document"}
                       <span className="text-equine-inkMuted"> · {KIND_LABEL[doc.kind] || "Document"}</span>
                     </span>
-                    <button type="button" className="btn-secondary text-[12px] shrink-0" onClick={() => open(handoff, doc)}
+                    <button type="button" className="btn-secondary text-sm shrink-0" onClick={() => open(handoff, doc)}
                       disabled={opening !== null} data-testid={`${testid}-open-${handoff.id}-${doc.id}`}>
                       {opening === `${handoff.id}:${doc.id}` ? "Opening…" : "Open"}
                     </button>
@@ -132,7 +132,7 @@ function Received({ horseId, testid = "document-handoffs-received", className = 
                 ))}
               </ul>
             ) : (
-              <p className="text-[12.5px] text-equine-inkMuted mt-1" data-testid={`${testid}-none-${handoff.id}`}>
+              <p className="text-sm text-equine-inkMuted mt-1" data-testid={`${testid}-none-${handoff.id}`}>
                 The documents in this handoff can no longer be opened.
               </p>
             )}

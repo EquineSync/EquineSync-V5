@@ -3,6 +3,7 @@ import { sealRecovery } from "./recoveryLifecycle";
 import { redirectToLoginAfterExpiry } from "./loginReturn";
 import { GUARDIAN_MANAGED_MESSAGE } from "./guardianManaged";
 import { allowedWhilePaymentRequired } from "./paymentGatePaths";
+import { TERMS_HOLD_EVENT, isTermsHoldRefusal } from "./termsHold";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 export const API = `${BACKEND_URL}/api`;
@@ -224,6 +225,9 @@ api.interceptors.response.use(
       if (typeof window !== "undefined") window.location.reload();
       return Promise.reject(error);
     }
+    // #1587 PR 5b: the server holds a person with no Terms agreement on record. Say so to the app (TermsGate re-reads
+    // the account and shows the agreement in place); the caller still gets the refusal, and nothing reloads.
+    if (isTermsHoldRefusal(error) && typeof window !== "undefined") window.dispatchEvent(new Event(TERMS_HOLD_EVENT));
     // Founder, 10 Nov 2026: the server refuses a self-serve owner with no paid plan in force (core/paywall_gate.py).
     // The pages it may still use (lib/paymentGatePaths.js) keep it there: a shell fetch refused there is left alone.
     if (status === 402 && error?.response?.data?.detail?.code === "payment_required" && typeof window !== "undefined"

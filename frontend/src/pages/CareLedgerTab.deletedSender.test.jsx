@@ -119,4 +119,7 @@ test("a care message says it was removed, or keeps its service type line, and it
   expect(screen.getByTestId("staff-owner-request-row-srq_3")).toHaveTextContent("Service type: grooming");
   expect(screen.getByTestId("staff-owner-request-row-srq_1")).toHaveTextContent("Any update on her coat?");
   await waitFor(() => expect(screen.getAllByText(REMOVED)).toHaveLength(1));
+  // The sentence wraps, so it is read whole; a message someone wrote stays on one line.
+  expect(screen.getByText(REMOVED)).not.toHaveClass("truncate");
+  expect(screen.getByText("Any update on her coat?")).toHaveClass("truncate");
 });

@@ -430,7 +430,9 @@ def test_a_barn_plan_the_person_paid_for_is_never_cancelled_and_stops_the_deleti
     sid = _plan(db, stripe, user, barn_id="barn_facility_paid_by_this_person", customer="cus_barn")
     check = _check(client, headers)
     assert check["decision"] == "block" and check["reason_code"] == "facility_plan_payer"
-    assert check["facility_plans"] == [{"plan_tier_code": "individual_owner", "status": "active"}]
+    # Standing in their own account, the portal opens nothing of that barn's for them (#1587's held screen reads this).
+    assert check["facility_plans"] == [{"plan_tier_code": "individual_owner", "status": "active",
+                                        "portal_opens_here": False}]
     assert check["plans_to_cancel"] == []                    # never offered for cancellation as the person's own
     assert check["message"].startswith("You pay for your barn's EquineSync plan, so your account can't be deleted yet.")
     r = _delete(client, headers)
@@ -465,7 +467,7 @@ def test_the_check_tells_the_page_what_deleting_would_do(client, isolated_app_da
     user, headers = _owner(client)
     assert _check(client, headers) == {
         "decision": "allow", "reason_code": "ok", "message": None, "plans_to_cancel": [], "facility_plans": [],
-        "store_subscriptions": []}
+        "store_subscriptions": [], "portal_available": True}
     _plan(db, stripe, user)
     _plan(db, stripe, user, provider="google")
     body = _check(client, headers)

@@ -98,20 +98,20 @@ export default function StaffTasks() {
       />
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading staff tasks...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading staff tasks...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Staff tasks unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <ClipboardList strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No staff tasks</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Create a task with an assignee, due time, and handoff note.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Create a task with an assignee, due time, and handoff note.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="staff-tasks-empty-add">
             <Plus className="w-4 h-4" /> Add first task
           </button>
@@ -130,25 +130,25 @@ export default function StaffTasks() {
                   return (
                     <div key={record.id} className={`rounded-xl border border-equine-hairline bg-equine-soft/55 p-4 ${savingId === record.id ? "opacity-60" : ""}`} data-testid={`staff-task-card-${record.id}`}>
                       <div className="font-display text-xl leading-none text-equine-ink">{data.title}</div>
-                      <div className="text-[12px] text-equine-inkMuted mt-2">{data.assigned_to || "Unassigned"} - Due {fmtDateTime(data.due_at)}</div>
-                      {data.handoff_notes && <div className="text-[12.5px] text-equine-inkMuted mt-2 leading-relaxed">{data.handoff_notes}</div>}
+                      <div className="text-sm text-equine-inkMuted mt-2">{data.assigned_to || "Unassigned"} - Due {fmtDateTime(data.due_at)}</div>
+                      {data.handoff_notes && <div className="text-sm text-equine-inkMuted mt-2 leading-relaxed">{data.handoff_notes}</div>}
                       <div className="hairline mt-3 pt-3 flex flex-wrap items-center gap-2">
                         {status !== "in_progress" && (
-                          <button type="button" onClick={() => setStatus(record, "in_progress")} className="text-[12px] text-equine-navy underline inline-flex items-center gap-1">
+                          <button type="button" onClick={() => setStatus(record, "in_progress")} className="text-sm text-equine-navy underline inline-flex items-center gap-1">
                             <PlayCircle className="w-3.5 h-3.5" /> Start
                           </button>
                         )}
                         {status !== "complete" && (
-                          <button type="button" onClick={() => setStatus(record, "complete")} className="text-[12px] text-equine-navy underline inline-flex items-center gap-1">
+                          <button type="button" onClick={() => setStatus(record, "complete")} className="text-sm text-equine-navy underline inline-flex items-center gap-1">
                             <CheckCircle2 className="w-3.5 h-3.5" /> Complete
                           </button>
                         )}
                         {status !== "blocked" && (
-                          <button type="button" onClick={() => setStatus(record, "blocked")} className="text-[12px] text-equine-navy underline inline-flex items-center gap-1">
+                          <button type="button" onClick={() => setStatus(record, "blocked")} className="text-sm text-equine-navy underline inline-flex items-center gap-1">
                             <PauseCircle className="w-3.5 h-3.5" /> Block
                           </button>
                         )}
-                        <button type="button" onClick={() => archiveRecord(record)} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">
+                        <button type="button" onClick={() => archiveRecord(record)} className="ml-auto text-sm text-equine-clay hover:text-equine-ink">
                           Archive
                         </button>
                       </div>

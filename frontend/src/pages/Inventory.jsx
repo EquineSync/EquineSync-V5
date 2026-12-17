@@ -62,7 +62,7 @@ function CountForm({ item, onSaved, onCancel, onStale }) {
     }
   };
   return (
-    <form onSubmit={submit} aria-label={`Record count for ${item.name}`} className="mt-2 space-y-1 text-[12.5px]" data-testid={`inventory-count-form-${item.id}`}>
+    <form onSubmit={submit} aria-label={`Record count for ${item.name}`} className="mt-2 space-y-1 text-sm" data-testid={`inventory-count-form-${item.id}`}>
       <label className="block">Counted quantity ({item.unit || "units"})
         <input type="number" min="0" step="any" value={form.quantity} disabled={form.unknown} onChange={(e) => setForm((f) => ({ ...f, quantity: e.target.value }))} />
       </label>
@@ -161,13 +161,13 @@ export default function Inventory() {
         action={
           <div className="flex items-center gap-3">
             {lowStockCount > 0 && (
-              <div className="hidden sm:flex items-center gap-2 px-3 py-2 rounded-full bg-equine-amber/10 border border-equine-amber/30 text-equine-ink text-[12px]" data-testid="inventory-low-stock-badge">
+              <div className="hidden sm:flex items-center gap-2 px-3 py-2 rounded-full bg-equine-amber/10 border border-equine-amber/30 text-equine-ink text-sm" data-testid="inventory-low-stock-badge">
                 <AlertTriangle className="w-3.5 h-3.5" />
                 {lowStockCount} low stock
               </div>
             )}
             {unknownStockCount > 0 && (
-              <div className="text-[12px] text-equine-inkMuted" data-testid="inventory-unknown-stock-badge">
+              <div className="text-sm text-equine-inkMuted" data-testid="inventory-unknown-stock-badge">
                 {unknownStockCount} {unknownStockCount === 1 ? "quantity unknown" : "quantities unknown"}
               </div>
             )}
@@ -189,7 +189,7 @@ export default function Inventory() {
           <div className="py-8 text-center" role="alert" data-testid="inventory-load-error">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ivory mb-2">Inventory unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted mb-3">{String(loadError)}</div>
+            <div className="text-sm text-equine-inkMuted mb-3">{String(loadError)}</div>
             <button type="button" onClick={load} className="btn-secondary">Try again</button>
           </div>
         </Card>
@@ -197,7 +197,7 @@ export default function Inventory() {
         <Empty>
           <Package strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No inventory yet</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add your first item to start tracking stock + reorder alerts.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add your first item to start tracking stock + reorder alerts.</div>
           <button onClick={openAdd} data-testid="inventory-empty-add" className="btn-primary inline-flex items-center gap-2">
             <Plus className="w-4 h-4" /> Add first item
           </button>
@@ -208,7 +208,7 @@ export default function Inventory() {
             <Card key={cat} hover={false}>
               <div className="flex items-center justify-between mb-3">
                 <div className="label-eyebrow capitalize">{cat}</div>
-                <div className="text-[11px] text-equine-inkMuted">{rows.length} item{rows.length > 1 ? "s" : ""}</div>
+                <div className="text-sm text-equine-inkMuted">{rows.length} item{rows.length > 1 ? "s" : ""}</div>
               </div>
               <div className="divide-y divide-white/[0.05]">
                 {rows.map((it) => (
@@ -218,26 +218,26 @@ export default function Inventory() {
                     className="py-3 flex items-center gap-4"
                   >
                     <div className="flex-1 min-w-0">
-                      <div className="text-equine-ivory text-[14px] truncate">{it.name}</div>
-                      <div className="text-[11.5px] text-equine-inkMuted mt-0.5 truncate">
+                      <div className="text-equine-ivory text-[15px] truncate">{it.name}</div>
+                      <div className="text-sm text-equine-inkMuted mt-0.5 truncate">
                         {it.vendor ? `${it.vendor} · ` : ""}
                         {it.reorder_at > 0 ? `Reorder at ${fmtQuantity(it.reorder_at, it.unit)}` : "No reorder threshold"}
                         {(it.location || it.storage_location) ? ` · Stored: ${it.location || it.storage_location}` : ""}
                       </div>
                       {it.quantity_observed_at && (
-                        <div className="text-[11px] text-equine-inkMuted" data-testid={`inventory-counted-${it.id}`}>
+                        <div className="text-sm text-equine-inkMuted" data-testid={`inventory-counted-${it.id}`}>
                           Counted {new Date(it.quantity_observed_at).toLocaleString()}
                         </div>
                       )}
                       {caps.counts && (counting === it.id
                         ? <CountForm item={it} onCancel={() => setCounting(null)} onStale={() => load({ quiet: true })} onSaved={() => { setCounting(null); load(); }} />
-                        : <button type="button" className="text-[11.5px] underline" onClick={() => setCounting(it.id)} data-testid={`inventory-count-${it.id}`}>Record count</button>)}
+                        : <button type="button" className="text-sm underline" onClick={() => setCounting(it.id)} data-testid={`inventory-count-${it.id}`}>Record count</button>)}
                     </div>
                     <div className="text-right">
                       <div className="font-display text-xl text-equine-ivory leading-none">
                         {stockQuantityParts(it.quantity, it.unit).quantity}
                         {" "}
-                        <span className="text-[11px] text-equine-inkMuted ml-1" data-testid={`inventory-unit-${it.id}`}>{stockQuantityParts(it.quantity, it.unit).unit}</span>
+                        <span className="text-sm text-equine-inkMuted ml-1" data-testid={`inventory-unit-${it.id}`}>{stockQuantityParts(it.quantity, it.unit).unit}</span>
                       </div>
                       {it.ai_assisted && (
                         <div className="mt-1" title={`Saved from AI draft ${it.source_draft_job_id || ""} after ${String(it.reviewer_role || "staff").replace(/_/g, " ")} review`}>
@@ -271,7 +271,7 @@ export default function Inventory() {
       <InventoryOperationsCard items={items} onStockChanged={() => load({ quiet: true })} />
 
       {Object.keys(caps.unavailable).length > 0 && (
-        <section aria-label="Not available yet" className="mt-6 text-[12.5px] text-equine-inkMuted" data-testid="inventory-unavailable">
+        <section aria-label="Not available yet" className="mt-6 text-sm text-equine-inkMuted" data-testid="inventory-unavailable">
           <div className="label-eyebrow mb-1">Not available yet</div>
           <ul className="list-disc ml-5">{Object.entries(caps.unavailable).map(([k, v]) => <li key={k}>{v}</li>)}</ul>
         </section>

@@ -344,7 +344,7 @@ function QuickAddEditor({
                           placeholder={f.placeholder}
                           onChange={(e) => update(f.key, e.target.value)}
                           data-testid={`${prefix}-${f.key}`}
-                          className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[14px] transition-colors resize-y"
+                          className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] transition-colors resize-y"
                         />
                       </label>
                     );
@@ -362,7 +362,7 @@ function QuickAddEditor({
                           onChange={(e) => update(f.key, e.target.value)}
                           placeholder={f.placeholder}
                           data-testid={`${prefix}-${f.key}`}
-                          className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[14px] transition-colors min-h-[44px]"
+                          className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] transition-colors min-h-[44px]"
                         />
                       </label>
                     </div>
@@ -376,7 +376,7 @@ function QuickAddEditor({
                   <div
                     id={errorId}
                     data-testid={`${prefix}-error`}
-                    className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-amber/10 border border-equine-amber/25 text-equine-ink text-[12.5px] leading-relaxed"
+                    className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-amber/10 border border-equine-amber/25 text-equine-ink text-sm leading-relaxed"
                   >
                     <AlertCircle strokeWidth={1.6} className="w-4 h-4 mt-px shrink-0" />
                     <span>{typeof error === "string" ? error : error.message}</span>

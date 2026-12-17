@@ -60,7 +60,7 @@ export default function Owners() {
       {owners.length === 0 ? (
         <Empty>
           <div className="font-display text-2xl text-equine-ivory mb-1">No owners yet</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add your first client to start associating horses & invoices.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add your first client to start associating horses & invoices.</div>
           <button onClick={() => setAddOpen(true)} data-testid="owners-empty-add" className="btn-primary inline-flex items-center gap-2">
             <Plus className="w-4 h-4" /> Add first owner
           </button>
@@ -70,8 +70,8 @@ export default function Owners() {
           {filtered.map((o) => (
             <Card key={o.id} data-testid={`owner-${o.id}`}>
               <div className="font-display text-2xl text-equine-ivory">{o.full_name}</div>
-              <div className="text-[13px] text-equine-silver/80 mt-1">{o.email}</div>
-              <div className="text-[12.5px] text-equine-inkMuted mt-0.5">{o.phone}</div>
+              <div className="text-sm text-equine-silver/80 mt-1">{o.email}</div>
+              <div className="text-sm text-equine-inkMuted mt-0.5">{o.phone}</div>
               {manages && <OwnerAccountLink ownerId={o.id} />}
             </Card>
           ))}

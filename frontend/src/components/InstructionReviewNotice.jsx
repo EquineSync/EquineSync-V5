@@ -10,7 +10,7 @@ export function InstructionReviewNotice({ horseId, review, label }) {
   const text = review.urgent
     ? `Urgent: instructions changed${label}. Review before marking done`
     : `Instructions changed${label}. Review version ${review.version}`;
-  const props = { className: `min-h-[44px] inline-flex items-center text-[12.5px] underline mr-3 ${review.urgent ? "text-equine-clay" : ""}`,
+  const props = { className: `min-h-[44px] inline-flex items-center text-sm underline mr-3 ${review.urgent ? "text-equine-clay" : ""}`,
                   "data-testid": `task-instruction-review-${horseId}` };
   return routed ? <Link to={REVIEWS_HOME} {...props}>{text}</Link> : <a href={REVIEWS_HOME} {...props}>{text}</a>;
 }

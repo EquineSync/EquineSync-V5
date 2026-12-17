@@ -19,16 +19,16 @@ const UpcomingRow = ({ task, horseLookup, icon: Icon }) => {
         <Icon strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
       </div>
       <div className="flex-1 min-w-0">
-        <div className="text-[14px] text-equine-ink truncate">{task.title}</div>
-        <div className="text-[12px] text-equine-inkMuted truncate">
+        <div className="text-[15px] text-equine-ink break-words">{task.title}</div>
+        <div className="text-sm text-equine-inkMuted break-words">
           {horseNames.join(", ") || "All horses"}
           {p.vet_name && ` · ${p.vet_name}`}
           {p.farrier_name && ` · ${p.farrier_name}`}
         </div>
       </div>
       <div className="text-right flex-shrink-0">
-        <div className="text-[12px] text-equine-ink">{fmtDate(task.scheduled_at)}</div>
-        <div className="text-[11px] text-equine-inkMuted">{fmtTime(task.scheduled_at)}</div>
+        <div className="text-sm text-equine-ink">{fmtDate(task.scheduled_at)}</div>
+        <div className="text-sm text-equine-inkMuted">{fmtTime(task.scheduled_at)}</div>
       </div>
     </div>
   );
@@ -38,7 +38,7 @@ const UpcomingRow = ({ task, horseLookup, icon: Icon }) => {
 // there is nothing. A failed read is never shown as "No vet records yet."
 const Listed = ({ items, failed, what, empty, onRetry, children }) => {
   if (failed === "refused") return (
-    <div role="status" className="text-equine-inkMuted text-[13px] py-4" data-testid={`health-refused-${what.replace(/ /g, "-")}`}>
+    <div role="status" className="text-equine-inkMuted text-sm py-4" data-testid={`health-refused-${what.replace(/ /g, "-")}`}>
       These {what} aren't available to you.
     </div>
   );
@@ -46,12 +46,12 @@ const Listed = ({ items, failed, what, empty, onRetry, children }) => {
   // again, with no "could not be loaded" and no Try again.
   if (failed === "signedOut") return <SignInAgain testid={`health-${what.replace(/ /g, "-")}`} />;
   if (failed) return (
-    <div role="alert" className="text-equine-clay text-[13px] py-4 flex items-center gap-3 flex-wrap" data-testid={`health-failed-${what.replace(/ /g, "-")}`}>
+    <div role="alert" className="text-equine-clay text-sm py-4 flex items-center gap-3 flex-wrap" data-testid={`health-failed-${what.replace(/ /g, "-")}`}>
       These {what} could not be loaded. Check your connection before assuming there are none.
       <button type="button" className="btn-secondary min-h-[44px]" onClick={onRetry}>Try again</button>
     </div>
   );
-  if (items === undefined) return <div role="status" className="text-equine-inkMuted text-[13px] py-6 text-center">Loading…</div>;
+  if (items === undefined) return <div role="status" className="text-equine-inkMuted text-sm py-6 text-center">Loading…</div>;
   if (items.length === 0) return empty;
   return children;
 };
@@ -136,18 +136,18 @@ export default function Health() {
             Only the drawing: the two reads' states stay their own. */}
         {failed.horses === "signedOut" && failed.upcoming !== "signedOut" && <SignInAgain testid="health-horses" />}
         {failed.horses === "refused" && (
-          <p role="status" className="text-[12.5px] text-equine-inkMuted mb-2" data-testid="health-refused-horses">
+          <p role="status" className="text-sm text-equine-inkMuted mb-2" data-testid="health-refused-horses">
             Horse names aren't available to you, so records below may say "Horse".
           </p>
         )}
         {failed.horses === "failed" && (
-          <p role="status" className="text-[12.5px] text-equine-clay mb-2" data-testid="health-failed-horses">
+          <p role="status" className="text-sm text-equine-clay mb-2" data-testid="health-failed-horses">
             Horse names could not be loaded, so records below may say "Horse".
             <button type="button" className="btn-secondary min-h-[44px] ml-3" onClick={retry}>Try again</button>
           </p>
         )}
         <Listed items={upcoming} failed={failed.upcoming} what="visits" onRetry={retry} empty={
-          <div className="text-equine-inkMuted text-[13px] py-6 text-center italic">
+          <div className="text-equine-inkMuted text-sm py-6 text-center italic">
             No vet or farrier visits scheduled in the next 30 days.
           </div>
         }>
@@ -166,9 +166,9 @@ export default function Health() {
         <Card>
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Recent vet records</h2>
           <Listed items={vet} failed={failed.vet} what="vet records" onRetry={retry}
-            empty={<div className="text-equine-inkMuted text-[13px] py-6 text-center">No vet records yet.</div>}>
+            empty={<div className="text-equine-inkMuted text-sm py-6 text-center">No vet records yet.</div>}>
           {(vet || []).slice(0, 12).map((v) => isRemoved(v) ? (
-            <div key={v.id} className="py-3 hairline text-[12.5px] text-equine-inkMuted">{REMOVED_LINE}</div>
+            <div key={v.id} className="py-3 hairline text-sm text-equine-inkMuted">{REMOVED_LINE}</div>
           ) : (
             <div key={v.id} className="py-3 hairline">
               <div className="flex items-center justify-between">
@@ -177,18 +177,18 @@ export default function Health() {
                     {(horses[v.horse_id]?.name) || v.horse_name || "Horse"} — {v.title}
                     <CorrectionLabel row={v} />
                   </div>
-                  <div className="text-[12.5px] text-equine-inkMuted">
+                  <div className="text-sm text-equine-inkMuted">
                     {fmtDate(v.date)}{v.vet_name ? ` · ${v.vet_name}` : ""}
-                    {v.source === "task_engine" && <span className="ml-2 text-equine-inkMuted text-[10.5px] uppercase tracking-[0.18em]">via engine</span>}
+                    {v.source === "task_engine" && <span className="ml-2 text-equine-inkMuted text-sm uppercase tracking-[0.06em]">via engine</span>}
                   </div>
                 </div>
                 <div className="text-right">
-                  <div className="text-equine-inkMuted text-[13px]">{money(v.cost)}</div>
+                  <div className="text-equine-inkMuted text-sm">{money(v.cost)}</div>
                   {v.type && <StatusPill tone="neutral">{v.type}</StatusPill>}
                 </div>
               </div>
               {v.follow_up_due && (
-                <div className="text-[11.5px] text-equine-navy mt-1.5">
+                <div className="text-sm text-equine-navy mt-1.5">
                   Follow-up scheduled · {fmtDate(v.follow_up_due)}
                 </div>
               )}
@@ -206,7 +206,7 @@ export default function Health() {
             <Hammer className="w-4 h-4 text-equine-navy" /> Farrier history
           </h2>
           <Listed items={farrier} failed={failed.farrier} what="farrier visits" onRetry={retry} empty={
-            <div className="text-equine-inkMuted text-[13px] py-6 text-center italic">
+            <div className="text-equine-inkMuted text-sm py-6 text-center italic">
               Farrier visits will appear here automatically when completed.
             </div>
           }>
@@ -218,19 +218,19 @@ export default function Health() {
                       {(horses[f.horse_id]?.name) || "Horse"}
                       {f.farrier_name && ` · ${f.farrier_name}`}
                     </div>
-                    <div className="text-[12.5px] text-equine-inkMuted">
+                    <div className="text-sm text-equine-inkMuted">
                       {fmtDate(f.date)}
                       {f.shoes_on?.length > 0 && ` · ${f.shoes_on.join("/")}`}
                     </div>
                   </div>
                   <div className="text-right">
-                    {f.cost > 0 && <div className="text-equine-inkMuted text-[13px]">{money(f.cost)}</div>}
+                    {f.cost > 0 && <div className="text-equine-inkMuted text-sm">{money(f.cost)}</div>}
                     {f.next_visit_due && (
-                      <div className="text-[11px] text-equine-navy">next {fmtDate(f.next_visit_due)}</div>
+                      <div className="text-sm text-equine-navy">next {fmtDate(f.next_visit_due)}</div>
                     )}
                   </div>
                 </div>
-                {f.trim_notes && <div className="text-[12px] text-equine-inkMuted mt-1 italic">{f.trim_notes}</div>}
+                {f.trim_notes && <div className="text-sm text-equine-inkMuted mt-1 italic">{f.trim_notes}</div>}
               </div>
             ))}
           </Listed>
@@ -241,9 +241,9 @@ export default function Health() {
             <Activity className="w-4 h-4 text-equine-navy" /> Injuries & rehab
           </h2>
           <Listed items={injuries} failed={failed.injuries} what="injuries" onRetry={retry}
-            empty={<div className="text-equine-inkMuted text-[13px] py-6 text-center">No active injuries.</div>}>
+            empty={<div className="text-equine-inkMuted text-sm py-6 text-center">No active injuries.</div>}>
           {(injuries || []).map((i) => isRemoved(i) ? (
-            <div key={i.id} className="py-3 hairline text-[12.5px] text-equine-inkMuted">{REMOVED_LINE}</div>
+            <div key={i.id} className="py-3 hairline text-sm text-equine-inkMuted">{REMOVED_LINE}</div>
           ) : (
             <div key={i.id} className="py-3 hairline">
               <div className="flex items-center justify-between mb-1">
@@ -252,9 +252,9 @@ export default function Health() {
                   {i.status}
                 </StatusPill>
               </div>
-              <div className="text-[12.5px] text-equine-inkMuted">{i.description}</div>
+              <div className="text-sm text-equine-inkMuted">{i.description}</div>
               {i.rehab_plan && (
-                <div className="text-[12.5px] text-equine-inkMuted mt-1.5">Plan: {i.rehab_plan}</div>
+                <div className="text-sm text-equine-inkMuted mt-1.5">Plan: {i.rehab_plan}</div>
               )}
               <CorrectionHistory row={i} fields={INJURY_FIELDS} />
               <CorrectionActions row={i} kind="injuries" fields={INJURY_FIELDS} replacements={injuries} onSaved={retry} />
