@@ -851,6 +851,8 @@ def test_a_void_confirmed_by_webhook_meanwhile_is_still_answered_as_done(amend, 
         if answer == 200:
             # This void is done: its intent is gone, and how DocuSign had it is on the draft (the follow-up to #2068).
             assert "amendment_void_intent" not in draft and draft.get("amendment_void_outcome") == "voided"
+            # It is voided here, as the direct commit marks it, so no later event moves it (CodeRabbit on #2077).
+            assert draft.get("voided_reason") == "amendment_draft_voided"
     amend(scenario)
 
 
@@ -1913,20 +1915,24 @@ def test_two_voids_at_once_make_one_docusign_call_and_one_audit(amend, monkeypat
         asked = []
         started, release = threading.Event(), threading.Event()
 
+        expired = []
+
         def held_void(env, envelope_id, *, reason, timeout=15):
             asked.append(envelope_id)
             started.set()
-            release.wait(10)
+            if not release.wait(10):    # CodeRabbit on #2077: a hold that ran out tests no overlap
+                expired.append(envelope_id)
             return "voided"
         monkeypatch.setattr(envelopes, "void_envelope", held_void)
         first, second = await as_("mgr"), await as_("mgr")
         first_call = asyncio.ensure_future(first.post(VOID))
         assert await asyncio.to_thread(started.wait, 10)   # the first void holds the claim now
         try:
-            second_answer = await second.post(VOID)
+            second_answer = await asyncio.wait_for(second.post(VOID), 10)
         finally:
             release.set()
         answers = [await first_call, second_answer]
+        assert expired == [], "the first void's hold ran out before the second answered"
         assert [a.status_code for a in answers] == [200, 409], [a.text for a in answers]
         assert "already being voided" in second_answer.text
         assert asked == ["env-x"] and await _voided_audit(db) == ["voided"]
@@ -2626,4 +2632,132 @@ def test_an_event_read_before_a_void_committed_never_moves_the_draft(amend, monk
         again = await _sent_event(db)
         assert again.status_code == 200 and again.json().get("outcome") == "voided_here", again.text
         assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
+    amend(scenario)
+
+
+def test_a_void_whose_draft_changed_after_the_webhook_voided_it_is_not_answered_as_done(amend, monkeypatch):
+    # CodeRabbit on #2077 (Major): the webhook voided the draft before this void's write, and a late event moved it
+    # back before the write that takes it as this void. That write must match the voided draft, or nothing is done.
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from core import agreement_amendments as amendments
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+
+        async def voided_by_webhook(envelope_id):
+            await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "voided", "local_status": "voided"}})
+            return "voided"
+        monkeypatch.setattr(amendments, "_void_at_docusign", voided_by_webhook)
+        real = AsyncIOMotorCollection.find_one
+        moved = []
+
+        def find_one(self, filter=None, projection=None, *args, **kwargs):
+            read = real(self, filter, projection, *args, **kwargs)
+            if self.name != REQUESTS or CLAIM not in (projection or {}) or moved:
+                return read
+
+            async def read_then_late_sent():
+                row = await read
+                moved.append(True)
+                await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "sent", "local_status": "sent"}})
+                return row
+            return read_then_late_sent()
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
+        r = await (await as_("mgr")).post(VOID)
+        assert moved == [True]
+        assert r.status_code == 409, r.text
+        assert await _voided_audit(db) == []
+    amend(scenario)
+
+
+def test_a_void_that_no_longer_qualifies_when_it_claims_never_asks_docusign(amend, monkeypatch):
+    # CodeRabbit on #2077: the void read an intent that another void then cleared. The claim checks again, so an
+    # ordinary sent draft is refused without DocuSign, as a fresh request would be.
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, status="sent", local_status="sent", provider_attention=False,
+                                       **{INTENT: {"envelope": "env-x", "at": "2026-12-16T00:00:00+00:00"}})
+        asked = []
+        monkeypatch.setattr(envelopes, "void_envelope",
+                            lambda env, envelope_id, *, reason, timeout=15: asked.append(envelope_id) or "voided")
+        real = AsyncIOMotorCollection.find_one
+        cleared = []
+
+        def find_one(self, filter=None, projection=None, *args, **kwargs):
+            read = real(self, filter, projection, *args, **kwargs)
+            if self.name != REQUESTS or INTENT not in (projection or {}) or cleared:
+                return read
+
+            async def read_then_cleared():
+                row = await read
+                cleared.append(True)
+                await db[REQUESTS].update_one({"id": new_id}, {"$unset": {INTENT: ""}})
+                return row
+            return read_then_cleared()
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
+        r = await (await as_("mgr")).post(VOID)
+        assert cleared == [True]
+        assert r.status_code == 409, r.text
+        assert asked == [] and await _voided_audit(db) == []
+    amend(scenario)
+
+
+def test_a_refused_sign_in_never_erases_an_earlier_voids_intent(amend, monkeypatch):
+    # CodeRabbit on #2077: a refused sign-in says only that this attempt didn't reach DocuSign. An earlier void that
+    # may have voided the envelope keeps its intent, so a later void still asks DocuSign.
+    from pymongo.errors import AutoReconnect
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+        answers = iter(["voided", "sign-in", "not_voidable"])
+        asked = []
+
+        def void(env, envelope_id, *, reason, timeout=15):
+            asked.append(envelope_id)
+            answer = next(answers)
+            if answer == "sign-in":
+                raise envelopes.DocuSignSignInFailed("invalid_grant")
+            return answer
+        monkeypatch.setattr(envelopes, "void_envelope", void)
+        monkeypatch.setattr(envelopes, "envelope_status", lambda env, envelope_id, *, timeout=15: "voided")
+        _fail_the_void_write_once(monkeypatch)
+        with pytest.raises(AutoReconnect):
+            await (await as_("mgr")).post(VOID)            # DocuSign voided it; the local write was lost
+        refused = await (await as_("mgr")).post(VOID)      # this attempt's sign-in is refused
+        assert refused.status_code == 502, refused.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert (draft.get(INTENT) or {}).get("envelope") == "env-x", "the earlier void's intent was erased"
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "sent", "local_status": "sent",
+                                                                "provider_attention": False}})
+        again = await (await as_("mgr")).post(VOID)
+        assert again.status_code == 200, again.text
+        assert asked == ["env-x", "env-x", "env-x"]
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
+    amend(scenario)
+
+
+def test_an_event_for_a_draft_voided_here_still_lets_unfinished_guardian_voids_retry(amend, monkeypatch):
+    # CodeRabbit on #2077: the event a draft voided here answers early still runs the sweep that retries unfinished
+    # guardian voids, as every other delivery does.
+    from core import docusign_envelopes as envelopes
+    from core import guardian_envelopes
+    _webhook_on(monkeypatch, "off")
+
+    async def scenario(db, as_):
+        await _approved_draft(as_, db, **ATTENTION)
+        monkeypatch.setattr(envelopes, "void_envelope", lambda env, envelope_id, *, reason, timeout=15: "voided")
+        assert (await (await as_("mgr")).post(VOID)).status_code == 200
+        swept = []
+        real = guardian_envelopes.settle_after_status
+
+        async def counted(database, doc):
+            swept.append(doc.get("id"))
+            return await real(database, doc)
+        monkeypatch.setattr(guardian_envelopes, "settle_after_status", counted)
+        r = await _sent_event(db)
+        assert r.status_code == 200 and r.json().get("outcome") == "voided_here", r.text
+        assert swept != [], "no sweep of unfinished guardian voids ran"
     amend(scenario)

@@ -1336,6 +1336,8 @@ def build_webhook_router(*, db=None) -> APIRouter:
         # moves it, whichever way the webhook gate is set (the lead on #2068, 7787249496).
         from core.agreement_amendments import VOIDED_HERE
         if doc.get("amends_request_id") and doc.get("voided_reason") == VOIDED_HERE:
+            # Unfinished guardian voids are still retried, as every other delivery retries them (CodeRabbit on #2077).
+            await guardian_envelopes.settle_after_status(database, {})
             return {"accepted": True, "matched": True, "status": "voided", "outcome": "voided_here"}
         dated = doc.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE and bool(doc.get("boarding_term"))
         if dated:

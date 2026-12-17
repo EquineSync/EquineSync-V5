@@ -267,10 +267,10 @@ export default function OwnerDocuments() {
 // checked: whether the list read this card's barn for changes waiting (only the active one is): a card from another
 // barn isn't said to have none (CodeRabbit on #2068).
 function DocumentCard({ doc, liveSigningEnabled, contexts, onChanged, linked, checked }) {
-  // A decision made on this card (answered or refused) is what the card says; "No change is waiting" never shows
-  // beside it, though the list read after it no longer marks the card (the lead on #2068).
-  const [decided, setDecided] = useState(false);
-  const decidedHere = () => { setDecided(true); return onChanged?.(); };
+  // An outcome shown on this card (approved, declined or gone) is what the card says; "No change is waiting" never
+  // shows beside it, though the list read after it no longer marks the card (the lead on #2068). A decision that
+  // wasn't saved shows no outcome, so the line still says why nothing is waiting (CodeRabbit on #2077).
+  const [showsOutcome, setShowsOutcome] = useState(false);
   return (
     <Card hover={false} id={`owner-document-${doc.id}`} data-testid={`owner-document-card-${doc.id}`}>
       <div className="flex items-start justify-between gap-3 mb-4">
@@ -305,9 +305,9 @@ function DocumentCard({ doc, liveSigningEnabled, contexts, onChanged, linked, ch
       {/* FF-30-R002 PR B (acknowledgement_receipts): an acknowledgement offered to this person in the app. */}
       {doc.acknowledgement && <AcknowledgementPane doc={doc} onDecided={onChanged} />}
       {/* FF-30-R009 PR B: a change proposed to an agreement this person signed, waiting for their decision. */}
-      <AmendmentDecision doc={doc} onDecided={decidedHere} />
+      <AmendmentDecision doc={doc} onDecided={onChanged} onOutcome={setShowsOutcome} />
       {/* Reached by a notice's link (only the amendment notice writes one) with nothing waiting: it says so. */}
-      {linked && checked && !decided && doc.kind === "document_request" && !doc.amendment_waiting && (
+      {linked && checked && !showsOutcome && doc.kind === "document_request" && !doc.amendment_waiting && (
         <p className="mt-3 text-[14px] text-equine-ink">
           No change is waiting for your decision on this agreement now. It may have been withdrawn or already decided.
         </p>

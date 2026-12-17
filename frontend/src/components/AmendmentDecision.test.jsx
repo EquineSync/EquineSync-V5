@@ -390,7 +390,12 @@ test("a decision answered after the list names a newer change gives way to it", 
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review the proposed change: Boarding agreement" })); });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Decline the change" })); });
   await act(async () => { rerender(<AmendmentDecision doc={{ ...doc, amendment_waiting: { number: 3 } }} onDecided={onDecided} />); });
+  // The person moved focus to a control in the card meanwhile; the outcome takes it with it, then gives it to Review
+  // (CodeRabbit on #2077).
+  act(() => { screen.getByRole("button", { name: /Hide the proposed change/ }).focus(); });
   await act(async () => { answer({ data: { accepted: false } }); });
   expect(screen.queryByText(/You declined this change/)).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /Review the proposed change|Hide the proposed change/ })).toBeInTheDocument();
+  const review = screen.getByRole("button", { name: /Review the proposed change|Hide the proposed change/ });
+  expect(review).toBeInTheDocument();
+  expect(review).toHaveFocus();
 });

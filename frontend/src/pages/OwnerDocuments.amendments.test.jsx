@@ -335,6 +335,40 @@ test("after a decision on a linked card, it never says no change is waiting besi
   }
 });
 
+test("a decision on a linked card that wasn't saved, and shows no outcome, still says why nothing is waiting", async () => {
+  // CodeRabbit on #2077: only an outcome shown on the card keeps the line away, not a decision that failed.
+  let withdrawn = false;
+  api.get.mockImplementation(async url => {
+    if (url === "/owner-portal/documents") {
+      return { data: { documents: [doc("waiting", withdrawn ? {} : { amendment_waiting: { number: 2 } }), doc("plain")],
+        live_signing_enabled: false } };
+    }
+    if (url === "/owner-portal/documents/waiting/amendment") {
+      if (withdrawn) throw Object.assign(new Error("unavailable"), { response: { status: 503 } });
+      return { data: PROPOSAL };
+    }
+    throw new Error(`unexpected ${url}`);
+  });
+  api.post.mockImplementation(async () => {
+    withdrawn = true;
+    throw Object.assign(new Error("withdrawn"), { response: { status: 409, data: { detail: "This change was withdrawn." } } });
+  });
+  window.history.pushState({}, "", "/owner-documents?document=waiting");
+  try {
+    await act(async () => { render(<OwnerDocuments />); });
+    await act(async () => {
+      fireEvent.click(within(card("waiting")).getByRole("button", { name: "Review the proposed change: Agreement waiting" }));
+    });
+    await act(async () => { fireEvent.click(within(card("waiting")).getByRole("button", { name: "Decline the change" })); });
+    expect(within(card("waiting")).queryByText(/You declined this change/)).not.toBeInTheDocument();
+    expect(within(card("waiting")).getByText(
+      "No change is waiting for your decision on this agreement now. It may have been withdrawn or already decided.",
+    )).toBeInTheDocument();
+  } finally {
+    window.history.pushState({}, "", "/");
+  }
+});
+
 test("a notice's link whose read fails keeps its target, and says nothing until a read lands", async () => {
   // CodeRabbit (4942951964): the failed read could have been the one that brought a new change.
   let fail = false;
