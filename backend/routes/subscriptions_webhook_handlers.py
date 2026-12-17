@@ -814,14 +814,16 @@ async def _resolve_plan_for_snapshot(db, plan_tier_code: Optional[str]) -> dict:
         ) from ex
 
 
-async def _mirror_inactive_subscription_to_barn(db, *, barn_id: Optional[str], stripe_subscription_id: str) -> None:
+async def _mirror_inactive_subscription_to_barn(db, *, barn_id: Optional[str], stripe_subscription_id: str,
+                                                session=None) -> None:
+    """``session``: the caller's transaction, when the release is part of it (core/comped_plans' end)."""
     if not barn_id:
         return
     free_plan = await _resolve_plan_for_snapshot(db, "free")
     # Only a barn that points at this subscription (or at none) drops to free:
     # an ending subscription never clears a pointer it does not hold. The
     # update is conditional on the pointer just read (compare and set).
-    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1})
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1}, session=session)
     if not barn:
         return
     pointer = barn.get("subscription_id")
@@ -835,6 +837,7 @@ async def _mirror_inactive_subscription_to_barn(db, *, barn_id: Optional[str], s
             "subscription_updated_at": _now_iso(),
             "last_inactive_subscription_id": stripe_subscription_id,
         }},
+        session=session,
     )
 
 

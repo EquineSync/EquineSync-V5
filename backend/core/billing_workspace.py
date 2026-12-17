@@ -78,7 +78,8 @@ async def billing_barn_for(db, barn_id: Optional[str], owner_user_id: Optional[s
     return barn_id if await may_bill_barn(db, user, barn_id) else personal_workspace_id(user)
 
 
-async def subscription_holds_barn(db, barn_id: Optional[str], subscription_ids: Iterable[Optional[str]]) -> bool:
+async def subscription_holds_barn(db, barn_id: Optional[str], subscription_ids: Iterable[Optional[str]], *,
+                                  session=None) -> bool:
     """Whether a subscription may write a barn's billing mirrors (dunning,
     entitlements, usage limits, its pointer on a replay): the barn points at
     it, or it is the subscription the barn last let go. A row attached to a
@@ -87,7 +88,8 @@ async def subscription_holds_barn(db, barn_id: Optional[str], subscription_ids: 
     ids = {i for i in subscription_ids if i}
     if not barn_id or not ids:
         return False
-    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1, "last_inactive_subscription_id": 1})
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "subscription_id": 1, "last_inactive_subscription_id": 1},
+                                   session=session)
     if not barn:
         return True
     pointer = barn.get("subscription_id")

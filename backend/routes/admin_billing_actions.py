@@ -3486,14 +3486,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "reason": body.reason},
         ) as act:
             act.effect_started()  # R-420-02: the writes below are the effect
-            if not await comped_plans.apply_grant(db, target=target, row=row):
-                # The barn's plan changed between the check and the write (a checkout landed):
-                # nothing was pointed or written; refused, not uncertain.
-                act.outcome_override, act.status_override = "refused", 409
-                act.note(reason_code="comp_pointer_moved")
-                return JSONResponse(status_code=409, content={"detail": {
-                    "code": "comp_pointer_moved",
-                    "message": "This workspace's plan changed while the comp was being granted; check it and try again."}})
             entry = {
                 "id": f"billing_action_{uuid.uuid4().hex[:12]}", "action": "comp.grant", "tier": "platform",
                 "subscription_id": row["id"], "barn_id": target["barn_id"], "owner_user_id": target["owner_user_id"],
@@ -3501,7 +3493,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "reason": body.reason, "audit_action_id": act.action_id,
                 "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"), "created_at": now,
             }
-            await db.billing_actions.insert_one(dict(entry))
+
+            async def grant_and_record(session):
+                # One transaction (PR D): the row, the pointer, the account records and the ledger row, or none.
+                await comped_plans.apply_grant(db, target=target, row=row, session=session)
+                await db.billing_actions.insert_one(dict(entry), session=session)
+
+            try:
+                await comped_plans.in_transaction(db, grant_and_record)
+            except comped_plans.PointerMoved:
+                # The barn's plan changed between the check and the write (a checkout landed, or the plan moved to
+                # the barn its holder created): nothing was pointed or written; refused, not uncertain.
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(reason_code="comp_pointer_moved")
+                return JSONResponse(status_code=409, content={"detail": {
+                    "code": "comp_pointer_moved",
+                    "message": "This workspace's plan changed while the comp was being granted; check it and try again."}})
             act.note(plan_tier_code=tier, barn_id=target["barn_id"])
         return {"ok": True, "comp": _comp_view(row), "action": entry, **act.summary()}
 
@@ -3522,14 +3529,30 @@ def build_router(*, db, get_current_user) -> APIRouter:
             metadata={"plan_tier_code": row.get("plan_tier_code"), "barn_id": row.get("barn_id"), "reason": body.reason},
         ) as act:
             act.effect_started()
-            ended = await comped_plans.apply_end(db, row=row, admin=user, reason=body.reason, now=now)
             entry = {
                 "id": f"billing_action_{uuid.uuid4().hex[:12]}", "action": "comp.end", "tier": "platform",
                 "subscription_id": subscription_id, "barn_id": row.get("barn_id"), "plan_tier_code": row.get("plan_tier_code"),
                 "reason": body.reason, "audit_action_id": act.action_id,
                 "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"), "created_at": now,
             }
-            await db.billing_actions.insert_one(dict(entry))
+
+            async def end_and_record(session):
+                # One transaction (PR D): the cancel, the release, the account records and the ledger row, or none.
+                # Only the plan that was read is ended: a new grant on the same record (its id is the workspace's)
+                # landed meanwhile keeps its plan and its pointer.
+                ended = await comped_plans.apply_end(db, row=row, admin=user, reason=body.reason, now=now,
+                                                     only_if_unchanged=True, session=session)
+                if ended is not None:
+                    await db.billing_actions.insert_one(dict(entry), session=session)
+                return ended
+
+            ended = await comped_plans.in_transaction(db, end_and_record)
+            if ended is None:
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(reason_code="comp_changed")
+                return JSONResponse(status_code=409, content={"detail": {
+                    "code": "comp_changed",
+                    "message": "This comp changed while it was being ended; read it again and retry."}})
         return {"ok": True, "comp": _comp_view(ended), "action": entry, **act.summary()}
 
     # ---- a free period: a comp with an end (core/free_periods.py), behind FINANCE_FEATURES=free_period -------------
@@ -3730,16 +3753,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "ends_at": ends_at, "reason": body.reason},
         ) as act:
             act.effect_started()  # R-420-02: the writes below are the effect
-            if not await comped_plans.apply_grant(db, target=target, row=row):
+            entry = _ledger("free_period.grant", row, previous=None, ends_at=ends_at, reason=body.reason, act=act,
+                            user=user, now=now)
+
+            async def grant_and_record(session):
+                # One transaction (PR D): the row, the pointer, the account records and the ledger row, or none.
+                await comped_plans.apply_grant(db, target=target, row=row, session=session)
+                await db.billing_actions.insert_one(dict(entry), session=session)
+
+            try:
+                await comped_plans.in_transaction(db, grant_and_record)
+            except comped_plans.PointerMoved:
                 act.outcome_override, act.status_override = "refused", 409
                 act.note(reason_code="comp_pointer_moved")
                 return JSONResponse(status_code=409, content={"detail": {
                     "code": "comp_pointer_moved",
                     "message": "This workspace's plan changed while the free period was being given; check it and "
                                "try again."}})
-            entry = _ledger("free_period.grant", row, previous=None, ends_at=ends_at, reason=body.reason, act=act,
-                            user=user, now=now)
-            await db.billing_actions.insert_one(dict(entry))
             act.note(plan_tier_code=tier, barn_id=target["barn_id"], ends_at=ends_at)
         return {"ok": True, "free_period": await _free_period_answer(row, at), "action": entry, **act.summary()}
 
@@ -3781,12 +3811,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "previous_ends_at": previous, "ends_at": ends_at, "reason": body.reason},
         ) as act:
             act.effect_started()
-            moved = await db.subscriptions.update_one(
-                {"id": row["id"], "billing_provider": comped_plans.PROVIDER, "status": "active",
-                 "comped_at": row.get("comped_at"), free_periods.FIELD: previous},
-                {"$set": {free_periods.FIELD: ends_at, "current_period_end": ends_at, "updated_at": now,
-                          "last_event_at": now}})
-            if not moved.matched_count:
+            updated = {**row, free_periods.FIELD: ends_at, "current_period_end": ends_at, "updated_at": now,
+                       "last_event_at": now}
+            entry = _ledger(f"free_period.{change}", row, previous=previous, ends_at=ends_at, reason=body.reason,
+                            act=act, user=user, now=now)
+
+            async def move_and_record(session):
+                # One transaction (PR D): the new end, the account records and the ledger row, or none.
+                from core.subscription_records import sync_account_subscription_records
+                moved = await db.subscriptions.update_one(
+                    {"id": row["id"], "billing_provider": comped_plans.PROVIDER, "status": "active",
+                     "comped_at": row.get("comped_at"), free_periods.FIELD: previous},
+                    {"$set": {free_periods.FIELD: ends_at, "current_period_end": ends_at, "updated_at": now,
+                              "last_event_at": now}}, session=session)
+                if not moved.matched_count:
+                    return False
+                await sync_account_subscription_records(db, updated, session=session)
+                await db.billing_actions.insert_one(dict(entry), session=session)
+                return True
+
+            if not await comped_plans.in_transaction(db, move_and_record):
                 # Ended, its end moved, or ended and followed by another free period on the same record, between
                 # the read and the write: nothing was written.
                 act.outcome_override, act.status_override = "refused", 409
@@ -3794,13 +3838,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return JSONResponse(status_code=409, content={"detail": {
                     "code": "free_period_changed",
                     "message": "This free period changed while its end was being moved; read it again and retry."}})
-            updated = {**row, free_periods.FIELD: ends_at, "current_period_end": ends_at, "updated_at": now,
-                       "last_event_at": now}
-            from core.subscription_records import sync_account_subscription_records
-            await sync_account_subscription_records(db, updated)
-            entry = _ledger(f"free_period.{change}", row, previous=previous, ends_at=ends_at, reason=body.reason,
-                            act=act, user=user, now=now)
-            await db.billing_actions.insert_one(dict(entry))
             act.note(change=change, ends_at=ends_at)
         return {"ok": True, "change": change, "free_period": await _free_period_answer(updated, at), "action": entry,
                 **act.summary()}
@@ -3825,19 +3862,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
                       "ends_at": row.get(free_periods.FIELD), "reason": body.reason},
         ) as act:
             act.effect_started()
-            ended = await comped_plans.apply_end(db, row=row, admin=user, reason=body.reason, now=now,
-                                                 only_if_unchanged=True)
+            entry = _ledger("free_period.end", row, previous=row.get(free_periods.FIELD),
+                            ends_at=row.get(free_periods.FIELD), reason=body.reason, act=act, user=user, now=now)
+
+            async def end_and_record(session):
+                # One transaction (PR D): the cancel, the release, the account records and the ledger row, or none.
+                ended = await comped_plans.apply_end(db, row=row, admin=user, reason=body.reason, now=now,
+                                                     only_if_unchanged=True, session=session)
+                if ended is not None:
+                    await db.billing_actions.insert_one(dict(entry), session=session)
+                return ended
+
+            ended = await comped_plans.in_transaction(db, end_and_record)
             if ended is None:
                 # Ended, moved to its holder's new barn under a new id, or ended and followed by another plan on
-                # the same record, between the read and the write.
+                # the same record, between the read and the write: nothing was written.
                 act.outcome_override, act.status_override = "refused", 409
                 act.note(reason_code="free_period_changed")
                 return JSONResponse(status_code=409, content={"detail": {
                     "code": "free_period_changed",
                     "message": "This free period changed while it was being ended; read it again and retry."}})
-            entry = _ledger("free_period.end", row, previous=row.get(free_periods.FIELD),
-                            ends_at=row.get(free_periods.FIELD), reason=body.reason, act=act, user=user, now=now)
-            await db.billing_actions.insert_one(dict(entry))
         return {"ok": True, "free_period": await _free_period_answer(ended, at), "action": entry, **act.summary()}
 
     @router.get("/admin/billing/free-periods/{subscription_id}")
