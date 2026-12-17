@@ -313,6 +313,9 @@ async def user_safe_with_context(db, user: dict) -> dict:
                 safe["birthdate_required"] = True
     elif rider_age_missing(user):
         safe["needs_birthdate"] = True
+    # Founder, 17 Dec 2026: a person who has not chosen the app's colours is offered the choice when the app opens.
+    if not safe.get("app_look"):
+        safe["choose_look"] = True
     # #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where the person stands on the Terms of Service and Privacy Policy.
     # It reads the records on the user row, which the safe copy leaves out. PR 5b: with terms_hold on it also says
     # whether the hold applies; status that can't be read is left out (logged) rather than failing the sign-in.

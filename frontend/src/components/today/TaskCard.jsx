@@ -152,7 +152,7 @@ const TaskCard = ({
               onClick={() => onSelectToggle(task.id)}
               data-testid={`bulk-toggle-${task.id}`}
               className={`flex-shrink-0 w-6 h-6 rounded-md border-2 flex items-center justify-center transition-colors
-                ${selected ? "bg-equine-navy border-equine-navy text-white" : "border-equine-graphite hover:border-equine-navy"}`}
+                ${selected ? "bg-equine-chosen border-equine-chosen text-white" : "border-equine-graphite hover:border-equine-navy"}`}
               aria-label={selected ? "Deselect" : "Select"}
             >
               {selected && <Check className="w-3.5 h-3.5" strokeWidth={3} />}
@@ -222,7 +222,7 @@ const TaskCard = ({
                   onClick={startComplete}
                   disabled={files.busy || editor.locked || !feedReview.ready}
                   data-testid={`complete-btn-${task.id}`}
-                  className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-equine-navy text-white shadow-sm hover:bg-equine-navyLift active:scale-95 transition-all"
+                  className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-equine-action text-equine-onAction shadow-sm hover:bg-equine-actionHover active:scale-95 transition-all"
                   aria-label="Complete task"
                 >
                   <Check className="w-5 h-5" strokeWidth={2.2} />

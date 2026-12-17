@@ -94,6 +94,137 @@
     --radius: 0.875rem;
   }
 
+  /* ============ Looks (founder, 17 Dec 2026) ============
+     The person's own choice of colours for the signed-in app: lib/looks.js puts data-look on <html> while the app shell
+     is on screen, so the public site, sign-in and the admin portal, which never set it, keep the fallbacks written in
+     tailwind.config.js. Channels, not hex, so `/55` opacity classes still work. Every look sets the same names, and
+     lib/looks.test.js holds the words and controls in each to their contrast. Meanings never change with the look: text
+     inks, status labels, sage, amber and clay are not here. A night look would be another block, but it also needs the
+     inks, white surfaces, charts and icons this list leaves alone (NAV-REQ-014), so there isn't one. */
+  /* Glacier Silver Blue, Ice Steel, Ice Mist, Ice Blue, Deep Ice */
+  html[data-look="blue-grey"] {
+    --look-black: 247 248 250;
+    --look-soft: 236 239 244;
+    --look-tertiary: 238 244 249;
+    --look-hairline: 227 230 235;
+    --look-lilac: 142 173 194;
+    --look-lavender: 188 201 214;
+    --look-lavenderSoft: 188 201 214;
+    --look-lavenderDeep: 142 173 194;
+    --look-icy: 142 173 194;
+    --look-icyLight: 188 201 214;
+    --look-steel: 142 173 194;
+    --look-brass: 142 173 194;
+    --look-brassLight: 188 201 214;
+    --look-saddle: 188 201 214;
+    --look-saddleDeep: 142 173 194;
+    --look-champagne: 142 173 194;
+    --look-ice: 220 234 244;
+    --look-deepIce: 58 103 136;
+    --look-action: 188 201 214;
+    --look-actionHover: 142 173 194;
+    --look-onAction: 30 33 40;
+    --look-chosen: 58 103 136;
+    --look-menu: 238 244 249;
+    --look-menuEdge: 227 230 235;
+    --look-menuPanel: 255 255 255;
+    --look-menuActive: 220 234 244;
+    --es-lilac: #8EADC2;
+    --es-lavender: #BCC9D6;
+    --es-ice: #DCEAF4;
+    --es-mist: #E3E6EB;
+    --icy: #8EADC2;
+    --secondary: 217.5 26.7% 94.1%;
+    --muted: 217.5 26.7% 94.1%;
+    --primary: 205.4 40.2% 38.0%;
+    --accent: 205.0 52.2% 91.0%;
+    --border: 217.5 16.7% 90.6%;
+    --input: 217.5 16.7% 90.6%;
+    --ring: 205.4 40.2% 38.0%;
+  }
+  /* Lagoon, Lagoon Mist, Deep Lagoon; #9DC9CB and #CEE4E5 are Lagoon at 70% and 35% on white */
+  html[data-look="lagoon"] {
+    --look-black: 247 248 250;
+    --look-soft: 233 246 247;
+    --look-tertiary: 233 246 247;
+    --look-hairline: 227 230 235;
+    --look-lilac: 115 178 180;
+    --look-lavender: 157 201 203;
+    --look-lavenderSoft: 157 201 203;
+    --look-lavenderDeep: 115 178 180;
+    --look-icy: 115 178 180;
+    --look-icyLight: 157 201 203;
+    --look-steel: 115 178 180;
+    --look-brass: 115 178 180;
+    --look-brassLight: 157 201 203;
+    --look-saddle: 157 201 203;
+    --look-saddleDeep: 115 178 180;
+    --look-champagne: 115 178 180;
+    --look-ice: 206 228 229;
+    --look-deepIce: 58 107 108;
+    --look-action: 115 178 180;
+    --look-actionHover: 157 201 203;
+    --look-onAction: 30 33 40;
+    --look-chosen: 58 107 108;
+    --look-menu: 233 246 247;
+    --look-menuEdge: 227 230 235;
+    --look-menuPanel: 255 255 255;
+    --look-menuActive: 206 228 229;
+    --es-lilac: #73B2B4;
+    --es-lavender: #9DC9CB;
+    --es-ice: #CEE4E5;
+    --es-mist: #E3E6EB;
+    --icy: #73B2B4;
+    --secondary: 184.3 46.7% 94.1%;
+    --muted: 184.3 46.7% 94.1%;
+    --primary: 181.2 30.1% 32.5%;
+    --accent: 182.6 30.7% 85.3%;
+    --border: 217.5 16.7% 90.6%;
+    --input: 217.5 16.7% 90.6%;
+    --ring: 181.2 30.1% 32.5%;
+  }
+  /* the app's own lilac palette, with Deep Lilac for links and chosen items */
+  html[data-look="lilac"] {
+    --look-black: 247 245 250;
+    --look-soft: 234 231 242;
+    --look-tertiary: 240 237 245;
+    --look-hairline: 224 220 236;
+    --look-lilac: 184 174 207;
+    --look-lavender: 216 210 227;
+    --look-lavenderSoft: 216 210 227;
+    --look-lavenderDeep: 165 147 192;
+    --look-icy: 165 147 192;
+    --look-icyLight: 216 210 227;
+    --look-steel: 165 147 192;
+    --look-brass: 165 147 192;
+    --look-brassLight: 216 210 227;
+    --look-saddle: 216 210 227;
+    --look-saddleDeep: 165 147 192;
+    --look-champagne: 184 174 207;
+    --look-ice: 232 227 239;
+    --look-deepIce: 110 90 153;
+    --look-action: 184 174 207;
+    --look-actionHover: 216 210 227;
+    --look-onAction: 30 33 40;
+    --look-chosen: 110 90 153;
+    --look-menu: 240 237 245;
+    --look-menuEdge: 224 220 236;
+    --look-menuPanel: 255 255 255;
+    --look-menuActive: 232 227 239;
+    --es-lilac: #B8AECF;
+    --es-lavender: #D8D2E3;
+    --es-ice: #E8E3EF;
+    --es-mist: #E0DCEC;
+    --icy: #A593C0;
+    --secondary: 256.4 29.7% 92.7%;
+    --muted: 256.4 29.7% 92.7%;
+    --primary: 259.0 25.9% 47.6%;
+    --accent: 265.0 27.3% 91.4%;
+    --border: 255.0 29.6% 89.4%;
+    --input: 255.0 29.6% 89.4%;
+    --ring: 259.0 25.9% 47.6%;
+  }
+
   /* ============ DARK MODE (optional, opt-in via .dark on <html>) ============ */
   .dark {
     --bg:              var(--es-graphite);
@@ -178,6 +309,10 @@
       --font-size-display: 3rem;
       --font-size-wordmark: 1.75rem;
     }
+  }
+  html[data-look] body {
+    background-color: rgb(var(--look-black));
+    background-image: none;
   }
   ::selection { background: var(--icy); color: var(--navy); }
   button, [role="button"], a { -webkit-tap-highlight-color: transparent; }
@@ -473,6 +608,24 @@
       inset 0 1px 0 rgba(255,255,255,0.22),
       0 10px 22px -8px rgba(46,52,72,0.45);
   }
+  /* In a look the main button is the look's pale action colour with dark words, flat rather than navy. */
+  html[data-look] .fab { --fab-edge: var(--es-lilac); }
+  html[data-look] .btn-primary {
+    background: rgb(var(--look-action));
+    color: rgb(var(--look-onAction));
+    box-shadow: 0 1px 2px rgba(30,33,40,0.14);
+  }
+  html[data-look] .btn-primary:hover { background: rgb(var(--look-actionHover)); }
+  /* The chosen one of a set of buttons (tabs, File / Private link): deep with white words, so it stands apart from a pale
+     .btn-secondary in every look. Never .btn-primary, which is pale in a look. */
+  .btn-chosen {
+    @apply rounded-full px-5 py-2.5 font-medium transition-all duration-200 active:scale-[0.97];
+    background: rgb(var(--look-chosen, 46 52 72));
+    color: #FFFFFF;
+    border: 1px solid transparent;
+    min-height: 44px;
+  }
+  .btn-chosen:disabled { opacity: 0.5; cursor: not-allowed; }
   .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
 
   .btn-secondary {
@@ -520,13 +673,18 @@
     background: linear-gradient(180deg, var(--es-lavender), var(--es-lilac));
     box-shadow: 0 0 14px rgba(184,174,207,0.42);
   }
-  /* Inside a header's options panel (alternate approved colour) the lilac rail
-     would be 1.8:1; there it is Slate Navy (10.4:1 on Ice Blue). */
+  /* Inside a section's options panel a pale rail would not show; there it is the look's deep colour. */
   .nav-active-rail.nav-active-rail-on-submenu::before {
     left: 0;
-    background: #2E3448;
+    background: rgb(var(--look-chosen, 46 52 72));
     box-shadow: none;
   }
+
+  /* The three choices in Settings show their own colours, whichever look is on. */
+  .look-swatch { width: 2.25rem; height: 2.25rem; flex-shrink: 0; border-radius: 9999px; border: 1px solid var(--es-silver-blue); }
+  .look-swatch-blue-grey { background: linear-gradient(135deg, #BCC9D6 50%, #3A6788 50%); }
+  .look-swatch-lagoon { background: linear-gradient(135deg, #73B2B4 50%, #3A6B6C 50%); }
+  .look-swatch-lilac { background: linear-gradient(135deg, #B8AECF 50%, #6E5A99 50%); }
 
   /* ============ Pills ============ */
   .pill {
@@ -574,7 +732,7 @@
   .fab {
     @apply fixed bottom-20 right-5 z-30 rounded-full flex items-center justify-center transition-all duration-200 active:scale-95 lg:bottom-6 lg:right-6;
     width: 60px; height: 60px;
-    background: linear-gradient(135deg, var(--es-lavender), var(--es-lilac) 62%, #9F93BD);
+    background: linear-gradient(135deg, var(--es-lavender), var(--es-lilac) 62%, var(--fab-edge, #9F93BD));
     color: var(--navy);
     box-shadow:
       inset 0 1px 0 rgba(255,255,255,0.6),

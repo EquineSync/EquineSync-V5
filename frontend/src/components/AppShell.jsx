@@ -11,6 +11,7 @@ import { activeBarn, api, sessionIdentity, subscribeAuthorityChanges, tokens } f
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { activeNavigationItem, mobileNavigationShortcuts } from "../lib/navigationItems";
 import { isNativeShell } from "../lib/nativeShell";
+import { applyLook, clearLook, lookFor, LookContext } from "../lib/looks";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
 import { keepSearchForReturn, noteSearchLocation, recheckSearchForReturn, takeSearchForReturn } from "../lib/searchReturn";
 import { ROLE_GROUPS, STAFF_ROLES, canAccessRole } from "../lib/permissions";
@@ -22,6 +23,7 @@ import ConnectionBanner from "./ConnectionBanner";
 import RiderBirthdatePrompt from "./RiderBirthdatePrompt";
 import MissingAgesPrompt from "./MissingAgesPrompt";
 import GuardianTermsPrompt from "./GuardianTermsPrompt";
+import LookFirstChoice, { holdsLookChoice } from "./LookFirstChoice";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./ui/sheet";
 
 const MIN_SEARCH_LENGTH = 2;
@@ -250,6 +252,12 @@ const categoryNouns = (sources) => {
 };
 
 export default function AppShell() {
+  const account = useAuth().user;
+  const [trying, setTrying] = useState(null);   // the look picked in LookFirstChoice, until the account answers with one
+  useEffect(() => setTrying(null), [account?.app_look]);
+  const look = trying || lookFor(account);
+  // Before paint, so a page never draws in another look first. It goes with the shell, so sign-in keeps its own colours.
+  useLayoutEffect(() => { applyLook(look); return clearLook; }, [look]);
   const [open, setOpen] = useState(false);
   const [drawerFromMore, setDrawerFromMore] = useState(false);
   const moreRef = useRef(null);
@@ -277,7 +285,10 @@ export default function AppShell() {
     if (desktop) return undefined;
     return attachEdgeSwipe(document, {
       isOpen: () => openRef.current,
-      onOpen: () => { setDrawerFromMore(false); setOpen(true); },
+      onOpen: () => {
+        if (document.querySelector('[role="dialog"][data-state="open"]')) return;   // the menu would cover an open dialog
+        setDrawerFromMore(false); setOpen(true);
+      },
       onClose: () => setOpen(false),
     });
   }, [desktop]);
@@ -514,6 +525,7 @@ export default function AppShell() {
 
 
   return (
+    <LookContext.Provider value={look}>
     <Sheet open={open && !desktop} onOpenChange={setOpen}>
     <div className="flex h-screen bg-equine-black text-equine-ivory">
       {desktop ? <Sidebar /> : (
@@ -523,12 +535,12 @@ export default function AppShell() {
             event.preventDefault();
             moreRef.current.focus();
           }}
-          className="flex flex-col gap-0 w-[290px] max-w-[calc(100vw-1rem)] p-0 bg-equine-navy text-equine-lavender">
+          className="flex flex-col gap-0 w-[290px] max-w-[calc(100vw-1rem)] p-0 bg-equine-menu text-equine-ink">
           <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2">
-            <SheetTitle className="text-equine-lavender">{drawerFromMore ? "More" : "Navigation"}</SheetTitle>
+            <SheetTitle className="text-equine-ink">{drawerFromMore ? "More" : "Navigation"}</SheetTitle>
             <SheetClose asChild>
               <button type="button" aria-label="Close menu"
-                className="size-11 shrink-0 flex items-center justify-center rounded-lg hover:bg-white/[0.04] focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-lavender">
+                className="size-11 shrink-0 flex items-center justify-center rounded-lg hover:bg-equine-menuActive focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy">
                 <X aria-hidden="true" />
               </button>
             </SheetClose>
@@ -646,6 +658,8 @@ export default function AppShell() {
         {!user?.payment_required && <MissingAgesPrompt />}
         {/* #1587 PR 4: a guardian agrees to the Terms for each child with a login (IDENTITY_FEATURES=guardian_terms). */}
         {!user?.payment_required && <GuardianTermsPrompt />}
+        {/* After the required steps: terms and date of birth come before the shell, payment is here. */}
+        {user?.choose_look && !user.payment_required && !holdsLookChoice(location.pathname) && <LookFirstChoice key={user.id} onTry={setTrying} />}
         <ConnectionBanner />
 
         <main className="flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
@@ -675,6 +689,7 @@ export default function AppShell() {
       </div>
     </div>
     </Sheet>
+    </LookContext.Provider>
   );
 }
 
@@ -695,7 +710,7 @@ function MembershipBanners({ user }) {
       body: (
         <>
           {termsState === "older" ? "Please read and agree to the current versions. " : ""}
-          <a href="/agree" className="underline text-white" data-testid="terms-banner-agree">Read and agree</a>
+          <a href="/agree" className="underline" data-testid="terms-banner-agree">Read and agree</a>
         </>
       ),
     });
@@ -741,7 +756,7 @@ function MembershipBanners({ user }) {
             : "Activate your membership to keep your tools and connections."}{" "}
           {/* FD-2026-09-11-03: inside the native shell the membership page sells
               through store billing, so the banner leads there. */}
-          <a href={isNativeShell() ? "/billing/subscription" : "/dashboard?upgrade=1"} className="underline text-white" data-testid="trial-banner-upgrade">
+          <a href={isNativeShell() ? "/billing/subscription" : "/dashboard?upgrade=1"} className="underline" data-testid="trial-banner-upgrade">
             Activate membership
           </a>
         </>
@@ -757,7 +772,7 @@ function MembershipBanners({ user }) {
       body: (
         <>
           You&apos;re back on the Free tier. You can resume your paid plan anytime.{" "}
-          <a href={isNativeShell() ? "/billing/subscription" : "/dashboard?upgrade=1"} className="underline text-white" data-testid="cancelled-banner-resume">Resume membership</a>
+          <a href={isNativeShell() ? "/billing/subscription" : "/dashboard?upgrade=1"} className="underline" data-testid="cancelled-banner-resume">Resume membership</a>
         </>
       ),
     });
@@ -816,7 +831,7 @@ function MembershipBanners({ user }) {
         body: (
           <>
             {copy.body}{" "}
-            <a href="/billing/subscription" className="underline text-white" data-testid="dunning-banner-resolve">
+            <a href="/billing/subscription" className="underline" data-testid="dunning-banner-resolve">
               Resolve billing
             </a>
           </>
@@ -838,7 +853,7 @@ function MembershipBanners({ user }) {
       body: canChoose ? (
         <>
           You can still view and export records.{" "}
-          <a href="/billing/subscription" className="underline text-white" data-testid="free-period-choose-plan">
+          <a href="/billing/subscription" className="underline" data-testid="free-period-choose-plan">
             Choose a plan
           </a>
         </>
@@ -852,13 +867,13 @@ function MembershipBanners({ user }) {
       {banners.map((b) => (
         <div
           key={b.key}
-          className="bg-brand-slate border-l-4 border-brand-lilac p-4 flex items-start gap-3 text-equine-lavender text-sm tracking-wide rounded-r-md"
+          className="bg-equine-menu border-l-4 border-equine-chosen p-4 flex items-start gap-3 text-equine-ink text-sm tracking-wide rounded-r-md"
           data-testid={b.testId}
         >
-          <span className="inline-block mt-0.5 w-2 h-2 rounded-full bg-brand-lilac" />
+          <span className="inline-block mt-0.5 w-2 h-2 rounded-full bg-equine-chosen" />
           <div>
-            <div className="font-medium text-white mb-0.5">{b.title}</div>
-            <div className="text-equine-lavender text-sm">{b.body}</div>
+            <div className="font-medium mb-0.5">{b.title}</div>
+            <div className="text-sm">{b.body}</div>
           </div>
         </div>
       ))}

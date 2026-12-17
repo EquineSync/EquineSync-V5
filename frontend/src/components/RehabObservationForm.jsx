@@ -30,7 +30,7 @@ export default function RehabObservationForm({ value, onChange, onRecord, onCanc
       <input aria-label="Notes" value={value.notes} placeholder="Notes"
         onChange={(e) => onChange({ ...value, notes: e.target.value })} data-testid={`${testPrefix}-notes-${taskId}`} className={`${field} flex-1 min-w-[8rem]`} />
       <button type="submit" disabled={disabled} data-testid={`${testPrefix}-save-${taskId}`}
-        className="min-h-[44px] px-3 rounded-lg bg-equine-navy text-white text-sm disabled:opacity-40">Record</button>
+        className="min-h-[44px] px-3 rounded-lg bg-equine-action text-equine-onAction text-sm disabled:opacity-40">Record</button>
       <button type="button" onClick={onCancel} className="min-h-[44px] px-2 text-sm text-equine-inkMuted">Cancel</button>
       {shown && problem && <div role="alert" id={`${testPrefix}-problem-${taskId}`} className="w-full text-sm text-equine-clay"
         data-testid={`${testPrefix}-problem-${taskId}`}>{problem}</div>}

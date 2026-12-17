@@ -20,7 +20,7 @@ import asyncio
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -54,6 +54,11 @@ from core.stripe_client import stripe_client, stripe_key_mode, stripe_live_sessi
 from core.tenancy import resolve_barn_id
 
 logger = logging.getLogger("equinesync.account")
+
+
+class AccountLookBody(BaseModel):
+    # The app's colour choices (founder, 17 Dec 2026), the ids in frontend/src/lib/looks.js.
+    look: Literal["blue-grey", "lagoon", "lilac"]
 
 
 class AccountDeleteBody(BaseModel):
@@ -639,6 +644,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def deletion_preview(user=Depends(get_current_user)):
         """What deleting an account removes, ends, keeps and holds (core.account_lifecycle.DELETION_PREVIEW)."""
         return {"sections": DELETION_PREVIEW}
+
+    @router.put("/account/look")
+    async def choose_look(body: AccountLookBody, user=Depends(get_current_user)):
+        """The person's own colours for the app, on their account so every device they sign in on uses them. /auth/me
+        returns the choice as ``app_look``; an account without one shows the app's starting look."""
+        await db.users.update_one({"id": user["id"]}, {"$set": {"app_look": body.look}})
+        return {"app_look": body.look}
 
     @router.get("/account/export")
     async def export_my_data(request: Request, user=Depends(get_current_user)):
