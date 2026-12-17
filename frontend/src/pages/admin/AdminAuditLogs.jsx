@@ -15,6 +15,7 @@ import React, { useEffect, useState } from "react";
 import { api, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
+import AdminTableScroll from "./AdminTableScroll";
 import AdminAuditLogDrawer from "./AdminAuditLogDrawer";
 
 // The outcomes admin actions are stored with, each shown in the words its rows show.
@@ -134,8 +135,7 @@ export default function AdminAuditLogs() {
           </div>
         )}
         {items && items.length > 0 && (
-          <div className="overflow-x-auto focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-equinesync-slate"
-               tabIndex={0} role="region" aria-label="Audit log table">
+          <AdminTableScroll label="Audit log table">
           <table className="w-full text-[13px]" data-testid="admin-audit-logs-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
@@ -175,7 +175,7 @@ export default function AdminAuditLogs() {
               ))}
             </tbody>
           </table>
-          </div>
+          </AdminTableScroll>
         )}
         {items && items.length > 0 && (
           <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
