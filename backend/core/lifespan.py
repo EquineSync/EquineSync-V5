@@ -406,6 +406,11 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     partialFilterExpression={"unresolved": {"$gt": ""}})
             except Exception:
                 logger.exception("admin action claims index creation failed; the runner stays correct, only slower")
+            # An admin editor command finds its action by its receipt's id (core/admin_editor_commands). As above.
+            try:
+                await db[ADMIN_ACTION_CLAIMS].create_index("proof_key", name="proof_key_1")
+            except Exception:
+                logger.exception("admin action claims proof index creation failed; receipts stay correct, only slower")
             # FF-01-R010: one open pending purchase per buyer, package and rider, so
             # two clicks that race reuse one row and one Checkout Session.
             await db.trainer_package_purchases.create_index(

@@ -214,6 +214,13 @@ _D08A_ACTION_SUBTYPE = {
     ("POST", "/api/admin/billing/payouts/backfill"): "financial_reconciliation",
     ("POST", "/api/admin/billing/resync"): "financial_reconciliation",
     ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"): "financial_reconciliation",
+    # G4: the three support ticket writes and their editor commands, which run the same handlers.
+    ("POST", "/api/admin/portal/support/{ticket_ref}/status"): "administrative_mutation",
+    ("POST", "/api/admin/portal/support/{ticket_ref}/assign"): "administrative_mutation",
+    ("POST", "/api/admin/portal/support/{ticket_ref}/notes"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_support_editor/status"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_support_editor/assign"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_support_editor/notes"): "administrative_mutation",
 }
 FAIL_CLOSED_ACTIONS = _P01E_FAIL_CLOSED_ACTIONS | frozenset(_D08A_ACTION_SUBTYPE)
 ACTION_CLASS = {**_P01E_ACTION_CLASS, **_D08A_ACTION_SUBTYPE}
@@ -245,9 +252,6 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/portal/users/{user_id}/reactivate"),
     ("PATCH", "/api/admin/portal/facilities/{barn_id}"),
     ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"),
-    ("POST", "/api/admin/portal/support/{ticket_ref}/status"),
-    ("POST", "/api/admin/portal/support/{ticket_ref}/assign"),
-    ("POST", "/api/admin/portal/support/{ticket_ref}/notes"),
     # outside the portal: reads F-06-5 names, and mutations that are neither money, messaging nor critical
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
     # FF-33-R001: barn invoices (PR 1, FINANCE_FEATURES=checkout_lookup) and provider invoices (PR 3, its own switch,
@@ -281,9 +285,6 @@ UNRESOLVED = frozenset({
     # unresolved (not money, messaging or critical).
     ("POST", "/api/editor-commands/admin_facility_editor/edit"),
     ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"),
-    ("POST", "/api/editor-commands/admin_support_editor/status"),
-    ("POST", "/api/editor-commands/admin_support_editor/assign"),
-    ("POST", "/api/editor-commands/admin_support_editor/notes"),
     ("POST", "/api/editor-commands/admin_user_action_editor/approve"),
     ("POST", "/api/editor-commands/admin_user_action_editor/reject"),
     ("POST", "/api/editor-commands/admin_user_action_editor/request-info"),
