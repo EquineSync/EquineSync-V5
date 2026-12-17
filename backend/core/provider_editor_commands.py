@@ -38,7 +38,7 @@ async def find_command_row(db,collection,user,adapter,action,receipt,extra):
     if len(others)>50:return None   # too many to check: held
     for other in others:
         if not other.get('barn_id'):return None   # a barn-less receipt: never cleared by another barn's row
-        if other.get('state')=='rejected':continue   # refused before any write
+        if other.get('state') in ('rejected','withdrawn'):continue   # refused before any write, or never arrived
         # Its own id is computed only by that receipt, so a row under it, whatever its state, is that receipt's write.
         own=command_id({'id':user['id'],'barn_id':other.get('barn_id')},adapter,receipt['request_id'])
         if not await db[collection].find_one({'id':own},{'_id':1}):return None   # it may have written the old row

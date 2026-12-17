@@ -1024,7 +1024,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
         # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders, saved report settings or a Gmail
         # connection that a deletion could not remove is finished on the next hourly pass, and so is an interest in a
-        # barn's opening linked to the person meanwhile, a request of theirs to a provider or a barn, or their name
+        # barn's opening linked to the person meanwhile, a request of theirs to a provider or a barn, or their details
         # on the profile for their role.
         async def _deletion_removal_retry_loop():
             await asyncio.sleep(11 * 60)

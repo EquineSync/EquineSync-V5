@@ -20,6 +20,7 @@ Per barn, adapter and action, each receipt counts in exactly one of:
 - ``pending_future`` (a start time ahead of now: clock skew) and ``pending_no_time`` (none readable);
 - ``released``: rejected by #1213/#1222 as nothing saved (``module_action_not_applied``);
 - ``rejected_other``: rejected with another proof; ``rejected_codes`` names the known codes, anything else as "other";
+- ``withdrawn``: closed by the person who sent it, because it never reached the server; nothing is held;
 - ``completed``; ``other_state``.
 ``can_recover`` classifies the adapter, never a receipt: it says the adapter has a recovery path, not that a given
 pending receipt will settle. A care-plan save's receipt read only reports what its change shows, and even its identical
@@ -42,6 +43,7 @@ from datetime import datetime, timezone
 
 COLLECTION = "registered_editor_command_receipts"
 RELEASED_CODE = "module_action_not_applied"
+WITHDRAWN_STATE = "withdrawn"
 NO_RECOVERY = frozenset({
     "workspace_module", "workspace_invite", "workspace_invite_action", "notification_sms_proof",
     *("care_editor_" + name for name in (
@@ -51,7 +53,7 @@ NO_RECOVERY = frozenset({
 })
 PENDING = ("pending_under_5m", "pending_5m_to_1d", "pending_1d_or_more", "pending_future", "pending_no_time")
 STALE = ("pending_5m_to_1d", "pending_1d_or_more", "pending_future", "pending_no_time")  # all but under five minutes
-COUNTS = ("receipts", *PENDING, "released", "rejected_other", "completed", "other_state")
+COUNTS = ("receipts", *PENDING, "released", "rejected_other", "withdrawn", "completed", "other_state")
 CODES = frozenset({"command_not_applied", "invoice_claim_not_acquired", "lesson_completion_not_applied",
                    RELEASED_CODE})  # the codes core/editor_commands writes; anything else prints as "other"
 PROJECTION = {"_id": 0, "barn_id": 1, "adapter": 1, "action": 1, "state": 1, "rejection_code": 1, "started_at": 1,
@@ -83,6 +85,8 @@ def outcome(row, now):
         return _age_band(row.get("started_at"), now)
     if state == "rejected":
         return "released" if row.get("rejection_code") == RELEASED_CODE else "rejected_other"
+    if state == WITHDRAWN_STATE:
+        return "withdrawn"
     return "completed" if state == "completed" else "other_state"
 
 

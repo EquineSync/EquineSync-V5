@@ -94,6 +94,7 @@ SHARING = [
     ("get", "/api/editor-sources/care_editor_access_sharing?subject_id=h_probe", None, 404),
     ("post", "/api/editor-commands/care_editor_access_sharing/save", {}, 422),
     ("get", "/api/editor-commands/care_editor_access_sharing/save/req_probe", None, 404),
+    ("post", "/api/editor-commands/care_editor_access_sharing/save/withdraw", {}, 422),
 ]
 OPEN = [
     "/api/auth/me",
