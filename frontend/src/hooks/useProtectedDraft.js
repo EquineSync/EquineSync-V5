@@ -6,6 +6,9 @@ import { ProtectedDraftSession, recoveryError } from "../lib/protectedDraftJourn
 import { createParticipantPreparation, inspectParticipantPreparation, admitParticipantDispatch, bindParticipantCompletion } from "../lib/participantReplyDispatch";
 import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 
+// The statuses in which a draft is never ready, whatever else holds.
+const NOT_READY = ["preparing", "unavailable", "error", "conflict", "locked", "completed"];
+
 // value contains only the adapter's registered raw fields. onSubmit must
 // return true only after its own validation/confirmation and known outcome.
 // isEmptyCopy(saved), optional: whether a kept copy holds nothing to bring back. Such a copy is not restored or
@@ -18,6 +21,12 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   if (!registrationId.current) registrationId.current = `draft-hook-${Math.random().toString(36).slice(2)}`;
   const session = useRef(null);
   const opened = useRef(null);
+  // The session whose retained copy is being chosen (chooseConflict): until it resolves the draft is not ready and keeps
+  // no save, so a save can't be sent from one copy and answered after the form holds another (the lead on #2074).
+  const choosing = useRef(null);
+  // How many choices each session has started: keep notes it when it begins and compares it once before it hands a save
+  // back, so a choice that started (or started and finished) during any of keep's waits refuses the save (the lead).
+  const choicesStarted = useRef(new WeakMap());
   const callbacks = useRef({ value, onRestore, onSubmit, canSubmit, onDiscard, dirtyOverride, isEmptyCopy, onLock });
   callbacks.current = { value, onRestore, onSubmit, canSubmit, onDiscard, dirtyOverride, isEmptyCopy, onLock };
   const baseline = useRef(JSON.stringify(value));
@@ -71,7 +80,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     if (!adapter || !userId) { setState({ status: "unavailable", error: "Private recovery is not available for this form in the current session.", restored: false, ready: false }); return undefined; }
     const current = new ProtectedDraftSession({ api, onState: (change) => {
       if (alive && change.status === "locked") { participantHandoff.current = null; setConflicts(null); callbacks.current.onLock?.(); }
-      if (alive) setState((old) => ({ ...old, ...change, ready: opened.current === current && !["preparing", "unavailable", "error", "conflict", "locked", "completed"].includes(change.status) }));
+      if (alive) setState((old) => ({ ...old, ...change, ready: opened.current === current && choosing.current !== current && !NOT_READY.includes(change.status) }));
     } });
     session.current = current;
     setState({ status: "preparing", error: null, restored: false, ready: false });
@@ -130,7 +139,8 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   }, [update]);
   const keep = useCallback(async (next, { accountAcknowledgement = false, participantPreparation = false } = {}) => {
     const current = session.current;
-    if (opened.current !== current || !current?.key || current.locked || current.sealing || current.conflicted) throw new Error("Private recovery is unavailable. Keep this page open; the action has not been submitted.");
+    if (opened.current !== current || !current?.key || current.locked || current.sealing || current.conflicted || choosing.current === current) throw new Error("Private recovery is unavailable. Keep this page open; the action has not been submitted.");
+    const choices = choicesStarted.current.get(current) || 0;
     dirty.current = true;
     if (participantPreparation) {
       if (adapter !== "participant_reply") throw new Error("This preparation is not registered for this form.");
@@ -151,6 +161,8 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
         throw new Error("Private account preservation was not confirmed. Keep this draft; the action has not been submitted.");
       }
     }
+    // A choice of a retained copy began meanwhile, whether or not it has finished: the save is from the old copy.
+    if (choosing.current === current || (choicesStarted.current.get(current) || 0) !== choices) throw new Error("Private recovery is unavailable. Keep this page open; the action has not been submitted.");
     lastWritten.current = JSON.stringify(next);
     return true;
   }, [adapter]);
@@ -210,14 +222,22 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const chooseConflict = useCallback(async (id) => {
     const current = session.current;
     const available = () => current && current === session.current && !current.locked && !current.sealing;
-    if (!available()) return;
+    if (!available() || choosing.current === current) return;   // a second click can't end the first choice's hold
+    choosing.current = current;
+    choicesStarted.current.set(current, (choicesStarted.current.get(current) || 0) + 1);
+    setState((old) => ({ ...old, ready: false }));
     try {
       const restored = await current.resolveConflict(id);
       if (!available()) return;
       opened.current = current; holding.current = null;
       callbacks.current.onRestore?.(restored); lastWritten.current = JSON.stringify(restored); dirty.current = true;
       setConflicts(null); setState((old) => ({ ...old, restored: true, ready: true, retainedCopies: true }));
-    } catch (error) { if (available()) setState((old) => ({ ...old, error: error.message || "The retained copy could not be selected." })); }
+    } catch (error) {
+      if (available()) setState((old) => ({ ...old, error: error.message || "The retained copy could not be selected.",
+        ready: opened.current === current && !current.conflicted && !NOT_READY.includes(old.status) }));
+    } finally {
+      if (choosing.current === current) choosing.current = null;
+    }
   }, []);
   return { ...state, update, preserve, flush, discard, complete, guardLeave, guardLocalLeave, leaveDialogOpen, registerLeaveDialogContainer, inspectPreparedReply, dispatchPreparedReply, conflicts, loadConflicts, chooseConflict, dirty: dirty.current };
 }
