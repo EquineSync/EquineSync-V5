@@ -28,7 +28,6 @@ and display ads. Nothing here is laid out yet; the builder reads this file once 
 - **Placeholders, never invented values:**
   - `[Name]`, `[Title]`, `[Phone]`, `[Email]`, `[Mailing address]`;
   - `[Barn or client name]`, `[Prepared by]`, `[Presentation title]`, `[Date]`, `[Your words]`;
-  - `[QR code: address to come]`;
   - `[Customer quote]` and `[Customer name, role]`, used only for a real, approved quote;
   - `[Number]` and `[What it counts]`, used only for a real figure.
 - **Sample screens** in app-store frames come from the staging sample barn. The people and
@@ -37,7 +36,8 @@ and display ads. Nothing here is laid out yet; the builder reads this file once 
   feature behind it, and dropped otherwise.
 - **Character limits** are counted, and the tagline counts too.
 
-Web address on every piece: **www.equine-sync.com**. Tagline: **Every Horse. Every Task. In Sync.**
+Web address on every piece: **www.equine-sync.com**. Every QR code opens https://www.equine-sync.com
+(the founder, 17 Dec 2026; drawn by `scripts/brand_qr.py`). Tagline: **Every Horse. Every Task. In Sync.**
 
 ---
 
@@ -104,7 +104,7 @@ the example fills appear only on the overview sheet.
   2. Invite your staff and your owners.
   3. Record the day's work; owners see what is theirs.
 - **Call to action:** See plans and pricing at www.equine-sync.com/#pricing
-- **Footer:** EquineSync · Every Horse. Every Task. In Sync. · `[QR code: address to come]`
+- **Footer:** EquineSync · Every Horse. Every Task. In Sync. · QR code to https://www.equine-sync.com
 
 ### 2b. For horse owners and trainers
 - **Headline:** Everyone who cares for your horse, on the same page.
@@ -120,7 +120,7 @@ the example fills appear only on the overview sheet.
   - Lesson booking, packages and credits clients can see
   - Shows and clinics: entries, ride times, hauling and costs
 - **Call to action:** Join at www.equine-sync.com
-- **Footer:** EquineSync · Every Horse. Every Task. In Sync. · `[QR code: address to come]`
+- **Footer:** EquineSync · Every Horse. Every Task. In Sync. · QR code to https://www.equine-sync.com
 
 ### 2c. For vets, farriers and other service providers
 - **Headline:** Every visit prepared before you arrive.
@@ -135,7 +135,7 @@ the example fills appear only on the overview sheet.
 - **Access lasts as long as the work:** a barn or owner can end your access to a horse when
   the work is done.
 - **Call to action:** See plans and pricing at www.equine-sync.com/#pricing
-- **Footer:** EquineSync · Every Horse. Every Task. In Sync. · `[QR code: address to come]`
+- **Footer:** EquineSync · Every Horse. Every Task. In Sync. · QR code to https://www.equine-sync.com
 
 ---
 
@@ -176,7 +176,7 @@ the example fills appear only on the overview sheet.
   - One shared record for owners, barns, trainers, vets and farriers
   - The horse's care history goes with it when it moves barns or changes hands
   - Works in the barn aisle, even with no signal
-- **Call to action:** Scan to learn more · `[QR code: address to come]`
+- **Call to action:** Scan to learn more · QR code to https://www.equine-sync.com
 - **Footer:** www.equine-sync.com · Every Horse. Every Task. In Sync.
 
 ---

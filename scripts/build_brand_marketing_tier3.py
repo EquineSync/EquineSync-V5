@@ -40,7 +40,7 @@ ROOT = logo.ROOT
 OUT = logo.DOCS / "marketing" / "tier3"
 URL = t2.URL
 TAGLINE = t2.TAGLINE
-QR = t2.QR
+QR_TARGET = t2.QR_TARGET
 INK, MUTED, LAVENDER = t2.INK, t2.MUTED, t2.LAVENDER
 BLEED_IN = 0.125
 APPAREL_PAD_IN = 0.06  # clear margin inside each clothing file, so a printer never trims the art
@@ -78,7 +78,7 @@ COPY = {
     },
 }
 # Drawn outside COPY: also checked against the approved copy by the tests.
-ALSO_DRAWN = (TAGLINE, URL, "EquineSync", QR)
+ALSO_DRAWN = (TAGLINE, URL, "EquineSync")
 
 
 class Tier3:
@@ -175,7 +175,7 @@ class Tier3:
         # The foot first (above the stand's base), then the three lines centred between the sync line and it.
         base = H - B - 6 * D
         q = 6 * D
-        qr = self.t.qr_box(W - M - q, base - 1.5 * D - q, q, logo.ICE, 0.45 * D)
+        qr = self.t.qr_box(W - M - q, base - 1.5 * D - q, q)
         lock, box = self.m.put("lockup-stacked", "ice-on-dark", 9.5 * D, M + 0.2 * D, base - 1.5 * D, 0, 1, shown=1)
         paths, ubox = self.k.text(self.k.label, URL, 1.3 * D, M, box[1] - 1.6 * D, logo.FROST)
         lines, height = self.bullets(c["lines"], 1.9 * D, M, W - 2 * M, logo.FROST, logo.ICE, 2.4 * D)
@@ -284,7 +284,7 @@ class Tier3:
         lock, _ = self.m.put("lockup-horizontal", "on-light", 0.58 * D, M, foot + 0.35 * D, 0, 0, shown=1)
         tag, _ = self.k.text(self.k.tagline, TAGLINE, 0.18 * D, M, foot + 1.35 * D, MUTED)
         q = 1.15 * D
-        body += divider + lock + logo.path_markup(tag) + self.t.qr_box(w - M - q, foot + 0.3 * D, q, MUTED, 0.078 * D)
+        body += divider + lock + logo.path_markup(tag) + self.t.qr_box(w - M - q, foot + 0.3 * D, q)
         for colour in (logo.FROST, LAVENDER):
             self.t.check(colour, band_ends, "full-page ad band")
         for colour in (INK, MUTED, logo.DEEP_ICE):
@@ -302,7 +302,7 @@ class Tier3:
         w_in, h_in = 7.5, 4.875
         W, H, M = round(w_in * D), round(h_in * D), 0.4 * D
         q = 0.95 * D
-        qr = self.t.qr_box(W - M - q, H - M - q, q, LAVENDER, 0.065 * D)
+        qr = self.t.qr_box(W - M - q, H - M - q, q)
         lock, box = self.m.put("lockup-horizontal", "on-dark", 0.5 * D, M, H - M - q / 2, 0, 0.5, shown=1)
         if box[2] > W - M - q - 0.3 * D:
             raise ValueError("half-page ad: the logo runs into the QR code")
