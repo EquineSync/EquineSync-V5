@@ -458,7 +458,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             done = await _stripe(writer.v1.invoice_items.delete, iid)
                         except Exception as exc:
                             if _stripe_says_missing(exc):
-                                continue   # this item is already gone; the list is read again until it is empty
+                                # Just read as pending, now gone: a delete whose first reply was lost and whose retry
+                                # Stripe answered "missing" (the lead on #2086, 17 Dec). The fee is waived all the
+                                # same, so it is named, with its amount, as not confirmed by Stripe; once only, however
+                                # often it is listed. The list is read again until it is empty.
+                                if all(r.get("id") != iid for r in removed):
+                                    removed.append({"id": iid, "amount": stripe_value(item, "amount"),
+                                                    "currency": stripe_value(item, "currency"),
+                                                    "description": stripe_value(item, "description"),
+                                                    "stripe_confirmed": False})
+                                continue
                             logger.exception("account deletion: pending invoice item %s could not be deleted", iid)
                             raise StripeReadFailed(str(exc)) from exc
                         if not stripe_value(done, "deleted", False):
@@ -715,7 +724,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ours, waived, deleted = [], [], False
 
         def _waived_record():
-            return [{k: w[k] for k in ("amount", "currency", "description")} for w in waived]
+            # A fee Stripe didn't confirm deleting (it answered "missing") says so; one it confirmed is as before.
+            return [{**{k: w[k] for k in ("amount", "currency", "description")},
+                     **({"stripe_confirmed": False} if w.get("stripe_confirmed") is False else {})} for w in waived]
 
         try:
             # Each confirmed cancel is recorded before the next plan is tried, so a later plan's failure (whose 409
