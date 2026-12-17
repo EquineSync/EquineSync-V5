@@ -22,15 +22,16 @@ const context={selection,context_version:'c'.repeat(64),output_version:'a'.repea
 const receipt=body=>({id:'proposal',request_id:body.request_id,lesson_id:'lesson',state:'held_for_agreement',messages_sent:false,calendar_changed:false,reviewed_context:context});
 function deferred(){let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});return {promise,resolve,reject};}
 function mount(){return render(<ScheduleChangeProposalPanel lessons={[lesson]} />);}
-async function fill(overrides={}){
+// Fills the review and asks for the current source and agreements; fill also waits for the answer.
+async function ask(overrides={}){
   fireEvent.click(screen.getByText('Open schedule proposal review'));
   fireEvent.click(screen.getByText('Load sources and retained proposals'));
   await screen.findByText('Schedule extraction 1');
   const fields={'Schedule extraction':'job','Source candidate':'0','Current lesson':'lesson','Proposed local date':'2026-11-02','Proposed arena local time':'11:15','Duration in minutes':'30','Arena name':'Indoor','Reviewed reason':'Review proposed time.',...overrides};
   for(const [label,value] of Object.entries(fields)) fireEvent.change(screen.getByLabelText(label),{target:{value}});
   fireEvent.click(screen.getByText('Check current source and agreements'));
-  await screen.findByText('Current agreement requirements');
 }
+async function fill(overrides={}){await ask(overrides);await screen.findByText('Current agreement requirements');}
 async function approve(){await fill();fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByText('Confirm reviewed proposal for agreement'));}
 beforeEach(()=>{
  mockUser={id:'trainer',barn_id:'barn',role:'trainer'};mockLocked=false;mockPreserve=jest.fn().mockResolvedValue(true);jest.clearAllMocks();
@@ -111,12 +112,11 @@ test('late source response cannot cross an actor context change',async()=>{
 
 test('unmount during context request produces no confirmation or preserve',async()=>{
  const pending=deferred();api.post.mockReturnValue(pending.promise);
- const rendered=mount();const filling=fill();
+ // Only asks: the answer's text can't appear once the panel is gone, so waiting for it would only wait out the limit.
+ const rendered=mount();await ask();
  await waitFor(()=>expect(api.post).toHaveBeenCalled());rendered.unmount();
  await act(async()=>pending.resolve({data:context}));
  expect(mockPreserve).not.toHaveBeenCalled();expect(api.post).toHaveBeenCalledTimes(1);
- // fill waits for UI deliberately removed; do not treat that query as a request.
- await filling.catch(()=>{});
 });
 
 test.each(['horse_owner','parent','groom','working_student','barn_owner'])('denied %s has no panel or request',role=>{
