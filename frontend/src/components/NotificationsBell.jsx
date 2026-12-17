@@ -352,7 +352,7 @@ function NotificationsWorkspace() {
                             data-testid={`pending-approve-${sr.id}`}
                             onClick={() => approve(sr.id)}
                             disabled={isBusy}
-                            className="inline-flex items-center gap-1 text-sm px-3 py-1.5 rounded-full bg-equine-navy text-white hover:bg-equine-navy/90 tap-44 disabled:opacity-50"
+                            className="inline-flex items-center gap-1 text-sm px-3 py-1.5 rounded-full bg-equine-action text-equine-onAction hover:bg-equine-actionHover tap-44 disabled:opacity-50"
                           >
                             <Check className="w-3 h-3" strokeWidth={2.2} /> Approve
                           </button>
@@ -389,7 +389,7 @@ function NotificationsWorkspace() {
                               data-testid={`pending-decline-submit-${sr.id}`}
                               onClick={submitDecline}
                               disabled={isBusy}
-                              className="text-sm px-3 py-1.5 rounded-full bg-equine-navy text-white hover:bg-equine-navy/90 tap-44 disabled:opacity-50"
+                              className="text-sm px-3 py-1.5 rounded-full bg-equine-action text-equine-onAction hover:bg-equine-actionHover tap-44 disabled:opacity-50"
                             >
                               {isBusy ? "Sending…" : "Send"}
                             </button>

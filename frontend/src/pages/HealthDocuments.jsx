@@ -121,7 +121,7 @@ export default function HealthDocuments() {
                 type="button"
                 onClick={() => setType(t)}
                 className={`px-3 py-2 rounded-full text-sm border whitespace-nowrap ${
-                  type === t ? "bg-equine-navy text-white border-equine-navy" : "bg-equine-soft text-equine-inkMuted border-equine-hairline hover:text-equine-ink"
+                  type === t ? "bg-equine-chosen text-white border-equine-chosen" : "bg-equine-soft text-equine-inkMuted border-equine-hairline hover:text-equine-ink"
                 }`}
                 data-testid={`health-documents-filter-${t}`}
               >

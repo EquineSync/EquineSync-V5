@@ -108,16 +108,16 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
           data-testid={compact ? "mobile-profile-menu-trigger" : "profile-menu-trigger"}
           className={compact
             ? "flex h-11 w-11 shrink-0 items-center justify-center rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy"
-            : "w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-white/[0.04] border border-white/[0.08] hover:bg-white/[0.08] text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-lavender"}>
+            : "w-full flex items-center gap-3 px-3 py-2.5 rounded-xl bg-equine-menuPanel border border-equine-menuEdge hover:bg-equine-menuActive text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy"}>
           <span aria-hidden="true" className="w-9 h-9 shrink-0 rounded-full bg-gradient-to-br from-equine-lavender to-equine-lilac flex items-center justify-center font-display text-lg text-equine-navy">
             {user.full_name?.trim()?.[0] || <UserCircle2 className="w-5 h-5" />}
           </span>
           {!compact && <>
             <span className="flex-1 min-w-0">
-              <span className="block text-sm text-white truncate">{user.full_name || "My profile"}</span>
-              <span className="block text-sm text-equine-lavender/80 capitalize leading-snug break-words">{currentRole} · {currentName}</span>
+              <span className="block text-sm text-equine-ink truncate">{user.full_name || "My profile"}</span>
+              <span className="block text-sm text-equine-ink capitalize leading-snug break-words">{currentRole} · {currentName}</span>
             </span>
-            <ChevronUp aria-hidden="true" className="h-4 w-4 shrink-0 text-equine-lavender" />
+            <ChevronUp aria-hidden="true" className="h-4 w-4 shrink-0 text-equine-ink" />
           </>}
         </button>
       </DropdownMenuTrigger>

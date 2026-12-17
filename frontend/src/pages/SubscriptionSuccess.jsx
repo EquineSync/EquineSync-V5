@@ -135,7 +135,7 @@ export default function SubscriptionSuccess() {
           <Link
             to="/billing/subscription"
             data-testid="success-go-billing"
-            className="inline-flex items-center gap-1.5 text-sm tracking-wide font-medium px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift transition-colors"
+            className="inline-flex items-center gap-1.5 text-sm tracking-wide font-medium px-4 py-2 rounded-full bg-equine-action text-equine-onAction hover:bg-equine-actionHover transition-colors"
           >
             Manage subscription <ArrowRight className="w-3.5 h-3.5" />
           </Link>
