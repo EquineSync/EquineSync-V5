@@ -19,7 +19,7 @@ import docusign_sending_account_count as counter  # noqa: E402
 IN_USE = "acct-now-secret"
 
 
-def request(status, account=IN_USE, *, local=True, sent=True, **extra):
+def request(status, account=IN_USE, *, local=True, sent=True, uncertain=0, **extra):
     row = {"id": "request-secret", "barn_id": "barn-secret", "title": "Boarding agreement secret",
            "provider_envelope_id": "envelope-secret", "signers": [{"name": "Person Secret", "email": "secret@x.invalid"}]}
     if local:
@@ -29,6 +29,10 @@ def request(status, account=IN_USE, *, local=True, sent=True, **extra):
     if sent:
         row["docusign_send"] = {"state": "sent", "sent": {"mode": "sandbox", "text": "ref-secret",
                                                           **({} if account is ... else {"account_id": account})}}
+    if uncertain:
+        attempts = [{"attempt_id": f"attempt-secret-{n}", "claimed_at": "2026-12-16T09:00:00+00:00",
+                     "contents": {"account_id": "acct-attempt-secret", "text": "ref-secret"}} for n in range(uncertain)]
+        row.setdefault("docusign_send", {"state": "unresolved"})["uncertain"] = attempts
     return {**row, **extra}
 
 
@@ -51,6 +55,12 @@ ROWS = [
     # Never sent: not counted.
     request("draft", sent=False), request("sent", sent=False),
     {"docusign_send": {"state": "sending"}, "local_status": "draft"},
+    request("draft", sent=False, docusign_send={"state": "failed", "uncertain": []}),   # attempts settled as absent
+    # The lead (7793093316): a send that may have reached DocuSign, unconfirmed, with no envelope recorded.
+    request("draft", sent=False, uncertain=1), request("draft", sent=False, uncertain=2),
+    request("voided", sent=False, uncertain=1),                     # final: not counted
+    # An envelope recorded, with an attempt still listed: counted once, by the account it was sent from.
+    request("sent", uncertain=1),
 ]
 
 
@@ -62,17 +72,19 @@ def db(isolated_app_database):
 
 def test_unfinished_sent_requests_are_counted_by_sending_account_and_status(db):
     result = counter.count(db, IN_USE)
-    assert result["this_account"] == {"sent": 2, "viewed": 1, "provider_attention": 1}
+    assert result["this_account"] == {"sent": 3, "viewed": 1, "provider_attention": 1}
     assert result["another_account"] == {"sent": 2, "viewed": 2, "draft": 1, "other": 1}
     assert result["no_account_on_record"] == {"sent": 1, "viewed": 1, "draft": 1}
-    assert result["totals"] == {"this_account": 4, "another_account": 6, "no_account_on_record": 3}
+    assert result["outcome_unknown"] == {"draft": 2}
+    assert result["totals"] == {"this_account": 5, "another_account": 6, "no_account_on_record": 3, "outcome_unknown": 2}
 
 
 def test_a_request_counts_against_the_account_given_not_one_it_was_sent_from(db):
     # Run with the account about to be used: what was sent from the current one shows as another account's.
     result = counter.count(db, "acct-before-secret")
     assert result["this_account"] == {"sent": 1, "viewed": 2, "draft": 1, "other": 1}
-    assert result["totals"]["another_account"] == 4 + 1
+    # The five sent from the account in use now, and the upper-case one.
+    assert result["totals"]["another_account"] == 5 + 1 and result["outcome_unknown"] == {"draft": 2}
 
 
 def test_the_output_is_statuses_and_counts_only(db):
@@ -91,12 +103,17 @@ def test_the_statuses_it_names_are_the_apps_and_final_is_the_webhooks():
 def test_the_setup_line_beside_the_account_setting_says_to_run_this_first():
     lines = (SCRIPT.parents[1] / ".env.example").read_text(encoding="utf-8").splitlines()
     at = lines.index("DOCUSIGN_ACCOUNT_ID=")
-    note = " ".join(line.lstrip("# ") for line in lines[max(0, at - 3):at] if line.startswith("#"))
+    start = at
+    while start and lines[start - 1].startswith("#"):          # the comment block right above the setting
+        start -= 1
+    note = " ".join(line.lstrip("# ") for line in lines[start:at])
     assert "backend/scripts/docusign_sending_account_count.py" in note and "Before changing the account" in note, note
+    assert "this_account" in note and "outcome_unknown" in note, note
 
 
 def test_the_projection_reads_only_what_is_counted():
-    assert set(counter.PROJECTION) == {"_id", "local_status", "status", "docusign_send.sent.account_id"}
+    assert set(counter.PROJECTION) == {"_id", "local_status", "status", "docusign_send.sent.account_id",
+                                       "docusign_send.uncertain.attempt_id"}
 
 
 def test_the_script_writes_nothing_and_imports_no_app_code():

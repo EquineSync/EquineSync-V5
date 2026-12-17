@@ -2238,6 +2238,26 @@ def test_every_refusal_looks_for_an_earlier_unconfirmed_envelope_first(amend, ds
     amend(scenario)
 
 
+def test_a_refused_send_never_settles_an_attempt_tried_from_another_account(amend, ds):  # noqa: F811
+    # The lead on #2079 (7794555008): a refusal made before send() looks the attempt up, but in the account in use, which
+    # has no such envelope; it would settle the attempt as absent, so the draft could be voided while its envelope may
+    # still be signable in the old account. Refused before any lookup instead: the attempt stays, and the void waits.
+    async def scenario(db, as_):
+        new_id, _attempt = await _uncertain_draft(as_, db, ds)
+        await db[REQUESTS].update_one({"id": new_id},
+                                      {"$set": {"docusign_send.uncertain.0.contents.account_id": "acct-before"}})
+        earlier = (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["docusign_send"]["uncertain"]
+        asked = (len(ds.lookups), len(ds.created))
+        r = await _refusal_before_send(as_, db, "signer_left")
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "earlier_attempt_other_account", r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["docusign_send"]["uncertain"] == earlier and draft["provider_envelope_id"] is None
+        assert (len(ds.lookups), len(ds.created)) == asked                   # DocuSign was never asked
+        voided = await (await as_("mgr")).post(VOID_PATH)
+        assert voided.status_code == 409 and "ends through its envelope" in voided.text, voided.text
+    amend(scenario)
+
+
 def test_a_lookup_that_fails_keeps_the_earlier_attempt(amend, ds):  # noqa: F811
     # A failed lookup is never "none there": the attempt stays uncertain, so the draft is not voided over it.
     async def scenario(db, as_):

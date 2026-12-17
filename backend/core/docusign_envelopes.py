@@ -78,6 +78,10 @@ ATTEMPT_ID_FIELD = "equinesync_attempt_id"
 MAX_TEXT_BYTES = 400_000
 
 
+EARLIER_ATTEMPT_OTHER_ACCOUNT = ("An earlier send of this agreement was tried from another DocuSign account, so it "
+                                 "can't be checked here. Nothing was sent. Please contact support.")
+
+
 class SendRefused(Exception):
     """A send that must not go ahead, with the HTTP status and a stable code
     (and DocuSign's own error code, when DocuSign gave one)."""
@@ -1004,6 +1008,16 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
             await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": "unresolved"}})
             raise SendRefused(409, "boarding_attempt_account_changed",
                               "The earlier boarding envelope must be checked in its original account.")
+        in_use = (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip()
+        if any(str((u.get("contents") or {}).get("account_id") or "").strip() not in ("", in_use) for u in uncertain):
+            # An attempt tried from another account can be checked only there (the lead on #2079, 7794555008): the
+            # account in use has no such envelope, so its lookup would come back empty, and this send would make a
+            # second envelope or settle that attempt as absent. Nothing is posted, the earlier attempts stay recorded,
+            # and this attempt's own write-ahead entry is taken back. An attempt with no account on record is looked
+            # up as before.
+            await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": "unresolved"},
+                                                   "$pull": {f"{SEND_FIELD}.uncertain": {"attempt_id": attempt_id}}})
+            raise SendRefused(409, "earlier_attempt_other_account", EARLIER_ATTEMPT_OTHER_ACCOUNT)
         since = min(datetime.fromisoformat(u["claimed_at"]) for u in uncertain) - timedelta(days=1)
         account = (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip()
         undated_attempt_ids = {u["attempt_id"] for u in uncertain if u.get("attempt_id") and account
