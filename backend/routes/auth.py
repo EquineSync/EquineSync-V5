@@ -320,6 +320,7 @@ async def user_safe_with_context(db, user: dict) -> dict:
     # It reads the records on the user row, which the safe copy leaves out. PR 5b: with terms_hold on it also says
     # whether the hold applies; status that can't be read is left out (logged) rather than failing the sign-in.
     if terms_prompt.enabled():
+        await terms_prompt.load_linked_age(db, user)      # a login whose own row records no age: its profile's age
         terms_status = terms_prompt.me_status(user)
         if terms_status is not None:
             safe["terms_status"] = terms_status
@@ -1424,7 +1425,16 @@ def build_router(db) -> APIRouter:
         # else), then each document's own yes, exactly true. A held person reaches it (all of /api/auth is allowed).
         if not terms_prompt.enabled():
             raise HTTPException(404, "Not Found")
-        if not terms_prompt.asked(user):
+        await terms_prompt.load_linked_age(db, user)
+        try:
+            asked = terms_prompt.asked(user)
+        except terms_prompt.LinkedAgeUnreadable:
+            # The account records no age, and the profile behind it couldn't be read: an adult's agreement isn't
+            # recorded for what may be a child's login. Nobody is held meanwhile (core.terms_prompt.held).
+            raise HTTPException(503, {"code": "terms_status_unavailable",
+                                      "message": "We couldn't check your account just now. Please try again in a few "
+                                                 "minutes."})
+        if not asked:
             raise HTTPException(403, {"code": "terms_not_asked", "message": (
                 "A parent or guardian agrees to the Terms of Service and Privacy Policy for a child's account.")})
         refusal = signup_rules.versions_refusal(payload, required=True)

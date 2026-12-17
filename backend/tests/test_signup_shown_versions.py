@@ -135,7 +135,7 @@ NOT_A_PAIR = [
 # Every version each document has been published at, oldest first, as of this test. A later version change appends to
 # the lists in core/signup_requirements.py; these stay a prefix of them.
 TERMS_HISTORY = ("2026-09-14",)
-PRIVACY_HISTORY = ("2026-09-14", "2026-12-15")  # #2018 published 2026-12-15
+PRIVACY_HISTORY = ("2026-09-14", "2026-12-15", "2026-12-17")  # #2018 published 2026-12-15
 
 
 @pytest.mark.parametrize(("published", "history", "current"), [

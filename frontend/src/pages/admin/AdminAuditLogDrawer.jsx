@@ -9,6 +9,7 @@ import { X, History } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
+import useAdminPanelFocus from "./useAdminPanelFocus";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
@@ -17,6 +18,7 @@ const formatTs = (iso) => {
 };
 
 export default function AdminAuditLogDrawer({ auditRef, open, onClose }) {
+  const panelTitle = useAdminPanelFocus(auditRef);
   const [row, setRow] = useState(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
@@ -42,7 +44,7 @@ export default function AdminAuditLogDrawer({ auditRef, open, onClose }) {
             <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               Audit row · read-only
             </div>
-            <div className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
+            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
               {row?.action || auditRef}
             </div>
           </div>

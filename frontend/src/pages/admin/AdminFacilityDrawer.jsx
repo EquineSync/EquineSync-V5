@@ -30,6 +30,7 @@ import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import { requestRecoveryLeave } from "../../lib/recoveryLifecycle";
 import AuditOutcomePill from "./AuditOutcomePill";
 import UserStatusBadge from "./UserStatusBadge";
+import useAdminPanelFocus from "./useAdminPanelFocus";
 
 const REASON_CATEGORIES = [
   { value: "billing_dispute",  label: "Billing dispute" },
@@ -327,6 +328,7 @@ function ConfirmReenable({ barnId, onCancel, onDone }) {
 
 export default function AdminFacilityDrawer(props) { return props.open ? <AdminFacilityBody key={props.barnId} {...props}/> : null; }
 function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
+  const panelTitle = useAdminPanelFocus(barnId);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
@@ -390,8 +392,8 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
             <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               Facility detail
             </div>
-            <div className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate flex items-center gap-2">
-              {b?.name || b?.id || "—"}
+            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate flex items-center gap-2">
+              {b?.name || barnId}
               {isDisabled && <DisabledBadge />}
             </div>
           </div>
