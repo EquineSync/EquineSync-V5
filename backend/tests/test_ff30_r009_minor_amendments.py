@@ -10,7 +10,7 @@ text, the signing date and the consent are read from the counted copy.
 Real Mongo; DocuSign HTTP is faked (see test_docusign_sending.py)."""
 import asyncio
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -516,4 +516,251 @@ def test_a_guardian_the_request_doesnt_name_finds_the_change_waiting_on_my_docum
         assert all(d["id"] != "req-1" for d in other)
         await revoke(db, "aunt")
         assert await listed() is None
+    minor(scenario)
+
+
+# ------------------------------------------------------------------ CodeRabbit on #2095 (f96790ae)
+
+def test_a_guardian_whose_account_isnt_current_neither_decides_nor_is_told(minor):
+    # Q2 dropped the role check, never the account check: a guardian decides only while they could sign in to this
+    # barn to answer (core/acknowledgement_receipts._role_here), whatever their role here.
+    async def scenario(db, as_):
+        for gid in ("mom", "dad"):
+            await db.users.update_one({"id": gid}, {"$set": {"account_status": "suspended"}})
+        staff = (await (await as_("mgr")).get(STAFF)).json()
+        assert staff["may_propose"] is False and "can sign in" in staff["cannot_propose_because"], staff
+        r = await propose(as_, db)
+        assert r.status_code == 422 and "can sign in" in r.text, r.text
+        await db.users.update_one({"id": "dad"}, {"$set": {"account_status": "active"}})
+        assert (await propose(as_, db)).status_code == 200
+        told = sorted(n["user_id"] for n in await db.notifications.find(
+            {"event_type": "document_request.amendment_proposed"}, {"_id": 0}).to_list(None))
+        assert told == ["dad"]
+        assert (await (await as_("mom")).get(SIGNER)).status_code == 404
+        assert (await (await as_("mgr")).get(STAFF)).json()["pending"]["signer_can_open"] is True
+        await db.users.update_one({"id": "dad"}, {"$set": {"account_status": "suspended"}})
+        assert (await (await as_("mgr")).get(STAFF)).json()["pending"]["signer_can_open"] is False
+    minor(scenario)
+
+
+def test_the_baseline_day_is_the_utc_day_of_the_counted_copys_completion(minor):
+    async def scenario(db, as_):
+        await db[REQUESTS].update_one({"id": "req-1"},
+                                      {"$set": {"guardian_consent.completed_at": "2026-12-24T23:30:00-07:00"}})
+        assert (await propose(as_, db)).status_code == 200
+        record = await db[AMENDMENTS].find_one({}, {"_id": 0})
+        assert record["versions"][0]["effective_from"] == "2026-12-25"
+    minor(scenario)
+
+
+def test_the_effective_date_follows_the_copy_that_counts_when_an_earlier_one_is_heard_later(minor):
+    # Dad's copy is heard first and counts; mom's, which completed earlier, is heard after and counts instead
+    # (guardian_envelopes.settle moves the consent only towards an earlier completion). The amendment takes effect
+    # from the day of the copy that counts now, not the one read first.
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        assert (await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                                json={})).status_code == 200
+        base = date.fromisoformat(LATER)
+        dad_at, mom_at = [(base + timedelta(days=d)).isoformat() + "T09:00:00+00:00" for d in (5, 2)]
+        await sign_copy(db, new_id, "dad", dad_at)
+        staff = (await (await as_("mgr")).get(STAFF)).json()
+        assert staff["versions"][1]["effective_from_actual"] == dad_at[:10]
+        await sign_copy(db, new_id, "mom", mom_at)
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["guardian_consent"]["guardian_user_id"] == "mom"
+        staff = (await (await as_("mgr")).get(STAFF)).json()
+        assert staff["versions"][1]["effective_from_actual"] == mom_at[:10]
+        assert staff["versions"][1]["signed_at"] == mom_at
+    minor(scenario)
+
+
+def test_a_guardian_drafts_end_is_written_once(minor, monkeypatch):
+    # A void that ended the draft but couldn't save the lapse, tried again: the draft is already ended, so the retry
+    # changes nothing (no second actor, time or audit entry), and the next read lapses the approval.
+    async def scenario(db, as_):
+        from fastapi import HTTPException
+        from pymongo.errors import PyMongoError
+        from core import agreement_amendments as amendments
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        assert (await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                                json={})).status_code == 200
+        # As test_a_draft_whose_copies_all_ended_with_none_counted_is_ended_by_staff: every copy ended, none counted.
+        await revoke(db, "mom")
+        await sign_copy(db, new_id, "mom", "2026-12-16T09:00:00+00:00")
+        dad_copy = fanout.child_id(new_id, "dad")
+        await db[REQUESTS].update_one({"id": dad_copy}, {"$set": {"status": "declined", "local_status": "declined"}})
+        await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad_copy}, {"_id": 0}))
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})).get("guardian_attention")
+        request = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        settle = amendments._settle_after_void
+
+        async def lapse_not_saved(*args, **kwargs):
+            raise PyMongoError("the lapse wasn't saved")
+        monkeypatch.setattr(amendments, "_settle_after_void", lapse_not_saved)
+        with pytest.raises(PyMongoError):
+            await amendments.void_draft(db, request=request, user={"id": "mgr"}, number=2)
+        ended = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert ended["local_status"] == "voided" and ended["voided_by_user_id"] == "mgr"
+        monkeypatch.setattr(amendments, "_settle_after_void", settle)
+        with pytest.raises(HTTPException) as again:
+            await amendments.void_draft(db, request=request, user={"id": "mgr2"}, number=2)
+        assert again.value.status_code == 409, again.value.detail
+        after = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert (after["voided_by_user_id"], after["voided_at"]) == ("mgr", ended["voided_at"])
+        staff = (await (await as_("mgr")).get(STAFF)).json()
+        assert [v["status"] for v in staff["versions"]] == ["accepted", "lapsed"]
+    minor(scenario)
+
+
+def test_the_cover_gives_no_signing_day_when_docusign_gave_none_for_the_counted_copy(minor):
+    # The lead's review of #2009, point 4: the cover's date is DocuSign's own completion time, never the time the
+    # callback was heard. A minor's: that of the copy that counted.
+    async def scenario(db, as_):
+        mom_copy = fanout.child_id("req-1", "mom")
+        heard = "2026-11-03T01:00:00+00:00"
+        await db[REQUESTS].update_one({"id": mom_copy}, {"$set": {
+            "webhook_last_applied": {"status": "completed", "changed_at": None, "at": heard},
+            "provider_event_at": heard, "provider_status_changed_at": None}})
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"guardian_consent.completed_at": heard}})
+        assert (await propose(as_, db)).status_code == 200
+        approved = await decide(as_, "mom")
+        draft = await db[REQUESTS].find_one({"id": approved.json()["new_request_id"]}, {"_id": 0})
+        assert draft["amendment"]["amends"]["signed_on"] is None
+    minor(scenario)
+
+
+def test_only_a_guardian_hears_that_the_student_now_reads_as_an_adult(minor):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        terms_hash = (await (await as_("mom")).get(SIGNER)).json()["terms_hash"]
+        await db.student_profiles.update_one({"id": "sp-teen"}, {"$set": {"minor_status": "adult"}})
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"minor_status": "adult"}})
+        body = {"accept": True, "terms_hash": terms_hash}
+        other = await (await as_("other")).post(f"{SIGNER}/2/decision", json=body)
+        assert other.status_code == 404 and "adult" not in other.text, other.text
+        mom = await (await as_("mom")).post(f"{SIGNER}/2/decision", json=body)
+        assert mom.status_code == 409 and "adult" in mom.text, mom.text
+    minor(scenario)
+
+
+def test_a_guardian_finds_their_change_however_many_others_wait_in_the_barn(minor):
+    async def scenario(db, as_):
+        from core import agreement_amendments as amendments
+        await db[AMENDMENTS].insert_many([{"id": f"other-{i}", "barn_id": BARN, "subject_id": f"other-req-{i}",
+                                           "versions": [{"number": 2, "status": "proposed"}]}
+                                          for i in range(amendments.GUARDIAN_WAITING_MAX + 1)])
+        await link(db, "aunt")
+        assert (await propose(as_, db)).status_code == 200
+        docs = (await (await as_("aunt")).get("/api/owner-portal/documents?document=req-1")).json()["documents"]
+        row = next((d for d in docs if d["id"] == "req-1"), None)
+        assert row is not None and row["amendment_waiting"] == {"number": 2}, docs
+    minor(scenario)
+
+
+def test_a_change_its_guardians_decided_goes_to_them_whatever_roles_the_request_stored(minor, ds):  # noqa: F811
+    # A minor's agreement sent through its guardians, whose stored signer roles don't name a guardian: its change was
+    # decided by a guardian, so its draft goes to the guardians, never refused as if its adult signer had approved it.
+    async def scenario(db, as_):
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"signer_roles": ["subject", "facility_countersigner"]}})
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert r.status_code == 200, r.text
+        assert r.json()["docusign_send"]["state"] == "sent_to_guardians"
+    minor(scenario)
+
+
+def test_a_voided_guardian_draft_is_never_sent(minor, ds):  # noqa: F811
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        assert (await (await as_("mgr")).post(f"{STAFF}/2/void-draft")).status_code == 200
+        created = len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "request_voided", r.text
+        assert len(ds.created) == created
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
+        assert await db[REQUESTS].count_documents({fanout.PARENT_FIELD: new_id}) == 0
+    minor(scenario)
+
+
+def test_a_guardian_drafts_send_and_void_never_both_go_ahead(minor, ds):  # noqa: F811
+    # While a send of its copies runs, the draft isn't voided; while a void of it runs, no copy is sent. Each holds
+    # the draft for the other's check, so a void never reads "no copy out" just before a copy goes.
+    async def scenario(db, as_):
+        from core import agreement_amendments as amendments
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        now = datetime.now(timezone.utc).isoformat()
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"guardian_send_claim": {"id": "s-1", "at": now}}})
+        r = await (await as_("mgr")).post(f"{STAFF}/2/void-draft")
+        assert r.status_code == 409, r.text
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "draft"
+        await db[REQUESTS].update_one({"id": new_id}, {"$unset": {"guardian_send_claim": ""}, "$set": {
+            amendments.VOID_CLAIM: {"id": "v-1", "at": now, "by_user_id": "mgr2"}}})
+        created = len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert r.status_code == 409, r.text
+        assert len(ds.created) == created and await db[REQUESTS].count_documents({fanout.PARENT_FIELD: new_id}) == 0
+    minor(scenario)
+
+
+@pytest.mark.parametrize("found", [True, False], ids=["found", "none-there"])
+def test_a_refused_send_of_a_guardian_draft_looks_for_its_unconfirmed_copies_first(minor, ds, found):  # noqa: F811
+    # The lead's reviews of #2012 (point 1) and #2028 (point 2), for a guardian draft: a copy's send timed out, and
+    # the template's text has moved on since, so a send is refused before any copy goes. Each unconfirmed copy is
+    # looked up first. Found, it is recorded; none there, the attempt is settled and the refusal stands, so the draft
+    # can be voided. Nothing new is posted either way.
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        ds.create_result = RuntimeError("timed out")
+        sent = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert sent.status_code == 502, sent.text
+        copies = await db[REQUESTS].find({fanout.PARENT_FIELD: new_id}, {"_id": 0}).to_list(None)
+        assert copies and all(c["docusign_send"]["uncertain"] for c in copies), copies
+        ds.create_result = None
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+        await db[REQUESTS].update_many({fanout.PARENT_FIELD: new_id}, {"$set": {"docusign_send.claimed_at": stale}})
+        template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER + "3. New.\n", created_by="mgr",
+                                expected_latest_version=2)
+        if found:
+            attempt = copies[0]["docusign_send"]["uncertain"][0]["attempt_id"]
+            ds.existing = [{"envelope_id": "env-first-attempt", "status": "sent", "attempt_id": attempt,
+                            "created": "2026-12-15T09:00:00Z"}]
+        created = len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert len(ds.created) == created   # nothing new was posted
+        after = {c["id"]: c for c in await db[REQUESTS].find({fanout.PARENT_FIELD: new_id}, {"_id": 0}).to_list(None)}
+        if found:
+            assert after[copies[0]["id"]]["provider_envelope_id"] == "env-first-attempt", after
+        else:
+            # Answered as it was raised, with what it carries (REFUSED_BEFORE_SEND in the amendments tests).
+            detail = r.json()["detail"]
+            assert r.status_code == 409 and {"code": "amendment_text_changed", "approved_version": 2,
+                                              "current_version": 3}.items() <= detail.items(), r.text
+            assert all(not c["docusign_send"]["uncertain"] and not c["provider_envelope_id"] for c in after.values())
+            assert (await (await as_("mgr")).post(f"{STAFF}/2/void-draft")).status_code == 200
+    minor(scenario)
+
+
+def test_a_refused_void_lets_the_draft_go_so_its_missing_copies_can_still_be_sent(minor, ds):  # noqa: F811
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        assert (await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                                json={})).status_code == 200
+        # Dad's copy never went (its row is gone); mom's is out, so the void is refused.
+        await db[REQUESTS].delete_one({"id": fanout.child_id(new_id, "dad")})
+        await db[REQUESTS].update_one({"id": new_id}, {"$pull": {f"{fanout.FANOUT_FIELD}.sent_user_ids": "dad"},
+                                                        "$set": {"status": "draft", "local_status": "draft"}})
+        refused = await (await as_("mgr")).post(f"{STAFF}/2/void-draft")
+        assert refused.status_code == 409, refused.text
+        created = len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert r.status_code == 200, r.text
+        assert len(ds.created) == created + 1
     minor(scenario)

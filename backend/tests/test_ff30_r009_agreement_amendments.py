@@ -135,6 +135,8 @@ def test_approval_makes_a_new_draft_for_signature_linked_to_the_agreement_it_ame
         assert new["amendment"] == {"agreement_id": r.json()["agreement_id"], "number": 2, "text_version": 2,
                                     "text_version_id": (await newer(db))["id"], "effective_from": LATER,
                                     "original_request_id": "req-1", "effects": EFFECTS,
+                                    # who approved it (CodeRabbit on #2095): send reads it, never the copied roles
+                                    "decided_by": "signer",
                                     "amends": {"request_id": "req-1", "display_name": "Boarding agreement",
                                                "text_version": 1,
                                                "signed_on": _utc_day(signed.get("provider_event_at")

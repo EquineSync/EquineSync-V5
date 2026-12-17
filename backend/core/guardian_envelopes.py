@@ -60,6 +60,9 @@ log = logging.getLogger(__name__)
 PARENT_FIELD = "guardian_envelope_of"
 FANOUT_FIELD = "guardian_fanout"
 CONSENT_FIELD = "guardian_consent"
+# Held on the request while a send of its copies runs (routes/docusign_sending._send_to_guardians), so an amendment
+# draft's void (core/agreement_amendments._void_guardian_draft) never reads "no copy out" just before one goes.
+SEND_CLAIM = "guardian_send_claim"
 ROLE_FIELD = "guardian_copy"          # counted | superseded | voided | open
 VOID_FIELD = "guardian_void"
 COUNTED, SUPERSEDED, VOIDED, OPEN, NOT_COUNTED = "counted", "superseded", "voided", "open", "not_counted"
@@ -216,8 +219,12 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             raced.append(gid)
             continue
         try:
+            # With no text to send (a send refused before any copy goes, while a copy's earlier attempt may have
+            # reached DocuSign), a copy is only looked up: found, it is recorded; none there, its attempt is settled
+            # and the refusal stands (docusign_envelopes.send, ``refused``; CodeRabbit on #2095).
             await envelopes.send(db, collection=collection, doc=child, title=title, text_row=text_row, signers=signers,
-                                 send_mode=send_mode, extra_update={}, env=env, new_envelope_refused=new_envelope_refused)
+                                 send_mode=send_mode, extra_update={}, env=env, new_envelope_refused=new_envelope_refused,
+                                 refused=new_envelope_refused if text_row is None else None)
             sent.append(gid)
             new.append(gid)
         except envelopes.SendRefused as refusal:
