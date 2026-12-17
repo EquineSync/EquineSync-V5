@@ -250,7 +250,7 @@ async def _opens_my_documents(db, request: Dict[str, Any], user_id: str) -> bool
 
 async def signer_can_open(db, request: Dict[str, Any]) -> bool:
     """Whether whoever decides can open My Documents in the request's barn now, where a change waits for them: the
-    signer, or for a minor's agreement any guardian who decides (deciders keeps only those who can)."""
+    signer, or for a minor's agreement any verified guardian (each opens it as the student's parent, Q2)."""
     if by_guardians(request):
         try:
             return bool((await deciders(db, request))["deciders"])
@@ -263,8 +263,7 @@ GUARDIAN_NOT_ADULT = ("The student now reads as an adult, so a change can't be m
                       "new agreement instead.")
 GUARDIAN_NOT_ADULT_AT_DECISION = ("This change can't be decided here any more: the student now reads as an adult. The "
                                   "barn will send a fresh agreement instead.")
-NO_DECIDER = ("None of the student's guardians can decide a change here now: none passes the guardian check and can "
-              "open My Documents in this barn.")
+NO_DECIDER = "None of the student's guardians can decide a change here now: none passes the guardian check."
 DECIDER_PROPOSES = "You're one of this student's guardians, so another manager proposes its changes."
 
 
@@ -293,8 +292,10 @@ async def _student_today(db, request: Dict[str, Any]) -> Tuple[Optional[Dict[str
 async def deciders(db, request: Dict[str, Any], *, deciding: bool = False) -> Dict[str, List[str]]:
     """Who decides a change to a minor's agreement, worked out now, never from the stored acceptors (the lead's option
     A): every guardian send would use today (guardian_envelopes.verified_guardians: the student's active links and
-    those the request names, each passing the guard alone, never the minor), of whom those who can open My Documents
-    here, where the change waits. ``verified`` is every one the guard accepts, so a manager among them never proposes.
+    those the request names, each passing the guard alone, never the minor). Each decides as the student's parent,
+    whatever else their role in this barn (the owner's answer to Q2 on #1701, 7804555541: "Guardians and parents should
+    be one in the same"); My Documents opens for them on the change that waits for them. ``verified`` is the same set,
+    so a manager among them never proposes.
 
     Refused as request create refuses: a student who now reads as an adult (the barn sends a fresh agreement), unknown
     age with no student profile, or a missing profile."""
@@ -308,8 +309,7 @@ async def deciders(db, request: Dict[str, Any], *, deciding: bool = False) -> Di
         raise HTTPException(422, SUBJECT_AGE_UNKNOWN if status == MINOR_STATUS_UNKNOWN else STUDENT_PROFILE_REQUIRED)
     # No state token: someone verified since the agreement was sent decides too, and one who has lost standing doesn't.
     found = await fanout.verified_guardians(db, doc=request, student=student, action="document_request.amendment")
-    can = [g for g in found["verified"] if await _opens_my_documents(db, request, g)]
-    return {"verified": found["verified"], "deciders": can}
+    return {"verified": found["verified"], "deciders": list(found["verified"])}
 
 
 async def _deciders_or_none(db, request: Dict[str, Any]) -> List[str]:

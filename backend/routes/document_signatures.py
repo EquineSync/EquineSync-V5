@@ -463,7 +463,10 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                                      user=Depends(get_current_user)):
         role = (user or {}).get("role")
         if role not in OWNER_DOCUMENT_ROLES:
-            raise HTTPException(status_code=403, detail="Permission denied")
+            from core import agreement_amendments  # call time: harnesses stub core modules
+            if not agreement_amendments.enabled():
+                raise HTTPException(status_code=403, detail="Permission denied")
+            return await _guardian_changes_only(user)
 
         request_clauses = _owner_document_access_clauses(user)
         form_clauses = _owner_form_access_clauses(user)
@@ -581,6 +584,21 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             "live_signing_enabled": False,
             "provider_live_activation": "disabled",
         }
+
+    async def _guardian_changes_only(user: Dict[str, Any]) -> Dict[str, Any]:
+        """FF-30-R009 PR C2b, the owner's answer to Q2 on #1701 (7804555541): "Guardians and parents should be one in
+        the same". A verified guardian decides a change to their child's agreement as its parent, whatever else their
+        role in this barn, so an account whose role My Documents doesn't otherwise open for (a manager, a groom) finds
+        here the changes waiting for them as a guardian in the active barn, and nothing else."""
+        from core import agreement_amendments  # call time: harnesses stub core modules
+        rows = await agreement_amendments.guardian_waiting_requests(
+            database, user=user, barn_id=resolve_barn_id(user), listed_ids=[])
+        waiting = await agreement_amendments.waiting_for(database, user=user, requests=rows)
+        documents = []
+        for row in rows:
+            if row.get("id") in waiting:
+                documents.append({**_owner_document_projection(row), "amendment_waiting": waiting[row["id"]]})
+        return {"documents": documents, "live_signing_enabled": False, "provider_live_activation": "disabled"}
 
     async def _offered_to(request_id: str, barn_id: Optional[str], user: Dict[str, Any],
                           write: Optional[Request] = None) -> Tuple[Dict[str, Any], Optional[str]]:

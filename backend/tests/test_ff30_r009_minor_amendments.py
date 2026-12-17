@@ -220,16 +220,40 @@ def test_a_manager_who_is_one_of_the_deciders_cant_propose_the_change(minor):
     minor(scenario)
 
 
-def test_a_verified_guardian_who_cant_open_my_documents_here_neither_decides_nor_is_told(minor):
-    # Q2 on #1701 (7763191191): a guardian whose role in this barn isn't one My Documents opens for (a manager here)
-    # can't reach the change, so they aren't one of its deciders.
+def test_a_guardian_whose_role_in_this_barn_is_staff_decides_as_the_students_parent(minor):
+    # The owner's answer to Q2 on #1701 (7804555541): "Guardians and parents should be one in the same and refer to the
+    # same type of account". A verified guardian decides as the student's parent whatever else their role here (a
+    # manager here): told, finding the change on My Documents through the notice's link, and deciding it.
     async def scenario(db, as_):
         await link(db, "mgr2")
         assert (await propose(as_, db)).status_code == 200
         told = sorted(n["user_id"] for n in await db.notifications.find(
             {"event_type": "document_request.amendment_proposed"}, {"_id": 0}).to_list(None))
-        assert told == ["dad", "mom"]
-        assert (await (await as_("mgr2")).get(SIGNER)).status_code == 404
+        assert told == ["dad", "mgr2", "mom"]
+        mgr2 = await as_("mgr2")
+        listed = await mgr2.get("/api/owner-portal/documents?document=req-1")
+        assert listed.status_code == 200, listed.text
+        rows = [d for d in listed.json()["documents"] if d["id"] == "req-1"]
+        assert len(rows) == 1 and rows[0]["amendment_waiting"] == {"number": 2}, listed.text
+        assert (await mgr2.get(SIGNER)).status_code == 200
+        decided = await decide(as_, "mgr2")
+        assert decided.status_code == 200, decided.text
+    minor(scenario)
+
+
+def test_my_documents_opens_for_a_staff_account_only_on_a_change_waiting_for_them_as_a_guardian(minor, monkeypatch):
+    # Q2: a staff account reaches My Documents only for that; a manager who is nobody's guardian finds nothing there,
+    # and with the switch off My Documents stays the owner's, parent's and rider's alone, as before.
+    async def scenario(db, as_):
+        mgr = await as_("mgr")
+        await link(db, "mgr2")
+        assert (await propose(as_, db)).status_code == 200
+        for path in ("/api/owner-portal/documents", "/api/owner-portal/documents?document=req-1"):
+            r = await mgr.get(path)
+            assert r.status_code == 200 and r.json()["documents"] == [], r.text
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
+        for who in ("mgr", "mgr2"):
+            assert (await (await as_(who)).get("/api/owner-portal/documents")).status_code == 403
     minor(scenario)
 
 
@@ -239,6 +263,7 @@ def test_with_no_verified_guardian_no_change_is_proposed(minor):
         await revoke(db, "dad")
         r = await propose(as_, db)
         assert r.status_code == 422 and "passes the guardian check" in r.text, r.text
+        assert "My Documents" not in r.text   # Q2: every verified guardian decides, whatever their role here
         assert await db[AMENDMENTS].count_documents({}) == 0 and await db.notifications.count_documents(
             {"event_type": "document_request.amendment_proposed"}) == 0
     minor(scenario)
