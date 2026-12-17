@@ -37,14 +37,16 @@ _LOGGED: set = set()
 _LOGGED_LIMIT = 10_000
 
 
-def _log_once(kind: str, user: Dict[str, Any], message: str, *args, exc_info: bool = False) -> None:
+def _first_time(kind: str, user: Dict[str, Any]) -> bool:
+    """True the first time this process meets this kind of fault on this account. Each caller logs its own fixed
+    template (test_sentry_no_record_content: a template is never built from values)."""
     key = (kind, user.get("id"))
     if key in _LOGGED:
-        return
+        return False
     if len(_LOGGED) >= _LOGGED_LIMIT:
         _LOGGED.clear()
     _LOGGED.add(key)
-    logger.warning(message, *args, exc_info=exc_info)
+    return True
 
 SWITCH = "terms_prompt"
 HOLD_SWITCH = "terms_hold"
@@ -140,8 +142,9 @@ def readable_status(user: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     try:
         return status_for(user)
     except Exception:
-        _log_once("me", user, "terms_status for account %s can't be read; left out of /auth/me", user.get("id"),
-                  exc_info=True)
+        if _first_time("me", user):
+            logger.warning("terms_status for account %s can't be read; left out of /auth/me", user.get("id"),
+                           exc_info=True)
         return None
 
 
@@ -166,12 +169,14 @@ def held(user: Dict[str, Any]) -> bool:
             return False
         unreadable = [key for key in RECORD_FIELDS if user.get(key) is not None]
     except Exception:
-        _log_once("hold-status", user, "terms hold: agreement status for account %s can't be read; not held",
-                  user.get("id"), exc_info=True)
+        if _first_time("hold-status", user):
+            logger.warning("terms hold: agreement status for account %s can't be read; not held", user.get("id"),
+                           exc_info=True)
         return False
     if unreadable:
-        _log_once("hold-record", user, "terms hold: %s on account %s can't be read as an agreement; not held",
-                  ", ".join(unreadable), user.get("id"))
+        if _first_time("hold-record", user):
+            logger.warning("terms hold: %s on account %s can't be read as an agreement; not held",
+                           ", ".join(unreadable), user.get("id"))
         return False
     return True
 
