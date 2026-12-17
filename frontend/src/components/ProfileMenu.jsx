@@ -115,7 +115,7 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
           {!compact && <>
             <span className="flex-1 min-w-0">
               <span className="block text-sm text-equine-ink truncate">{user.full_name || "My profile"}</span>
-              <span className="block text-sm text-equine-inkMuted capitalize leading-snug break-words">{currentRole} · {currentName}</span>
+              <span className="block text-sm text-equine-ink capitalize leading-snug break-words">{currentRole} · {currentName}</span>
             </span>
             <ChevronUp aria-hidden="true" className="h-4 w-4 shrink-0 text-equine-ink" />
           </>}

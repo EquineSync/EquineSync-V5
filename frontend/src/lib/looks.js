@@ -1,9 +1,10 @@
 // The signed-in app's colours, chosen by each person (founder, 17 Dec 2026). The server keeps the choice on the account
-// (routes/account.py APP_LOOKS) and /auth/me returns it as app_look; index.css holds each look's colours.
+// (routes/account.py AccountLookBody) and /auth/me returns it as app_look; index.css holds each look's colours.
+// The swatch class is written out in full: Tailwind drops a component class whose whole name is in no source file.
 export const LOOKS = [
-  { id: "blue-grey", name: "Blue-grey", about: "Calm and neutral" },
-  { id: "lagoon", name: "Lagoon", about: "Clear teal" },
-  { id: "lilac", name: "Lilac", about: "Soft purple, like our website" },
+  { id: "blue-grey", name: "Blue-grey", about: "Calm and neutral", swatch: "look-swatch-blue-grey" },
+  { id: "lagoon", name: "Lagoon", about: "Clear teal", swatch: "look-swatch-lagoon" },
+  { id: "lilac", name: "Lilac", about: "Soft purple, like our website", swatch: "look-swatch-lilac" },
 ];
 export const DEFAULT_LOOK = "blue-grey";
 

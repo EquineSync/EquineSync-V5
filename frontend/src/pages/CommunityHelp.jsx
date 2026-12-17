@@ -418,7 +418,7 @@ const ViewTabs = ({ view, setView }) => (
   <div className="flex gap-2 mb-4" role="tablist" aria-label="Community help views">
     {Object.entries(VIEW_LABELS).map(([key, label]) => (
       <button key={key} type="button" role="tab" aria-selected={view === key} onClick={() => setView(key)}
-        className={view === key ? "btn-primary text-sm py-1.5 px-3" : "btn-secondary text-sm py-1.5 px-3"}
+        className={view === key ? "btn-chosen text-sm py-1.5 px-3" : "btn-secondary text-sm py-1.5 px-3"}
         data-testid={`community-help-tab-${key}`}>{label}</button>
     ))}
   </div>

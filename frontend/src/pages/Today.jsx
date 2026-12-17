@@ -506,7 +506,7 @@ export default function Today() {
             }`}
           >
             {/* FF-01-R006 (R006-1b): no count before the first answer, so never "All 0" for a day that was not read. */}
-            {grouped ? <>All <span className="ml-1 opacity-70">{totalActionable}</span></> : "All: Unavailable"}
+            {grouped ? <>All <span className="ml-1">{totalActionable}</span></> : "All: Unavailable"}
           </button>
           {categoriesPresent.map((cat) => {
             const m = CATEGORY_META[cat] || CATEGORY_META.custom;
@@ -637,7 +637,7 @@ export default function Today() {
           {selectedFeedHeld && <span className="text-sm">Review selected feed instructions first.</span>}
           <button
             onClick={() => setSelected(new Set())}
-            className="text-sm text-white/70 hover:text-white px-2"
+            className="text-sm text-white underline underline-offset-2 px-2"
           >
             Clear
           </button>

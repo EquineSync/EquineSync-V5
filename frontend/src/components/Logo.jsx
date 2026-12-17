@@ -60,7 +60,8 @@ export const Logo = ({
   const equineColor = dark ? "#F7F8FA" : "#2A2A32";
   const version = dark || variant !== "horizontal" ? undefined : CIRCUITS[circuits];
   const syncColor = dark ? "#B8AECF" : version?.sync || "#6E5A99";
-  const taglineColor = dark ? "#BCC9D6" : "#667085";
+  // The signed-in menu is tinted, so the tagline there is a step darker to stay at 4.5:1 in every look.
+  const taglineColor = dark ? "#BCC9D6" : circuits ? "#566074" : "#667085";
 
   const iconSrc = variant === "icon"
     ? (dark ? horseFrostSquare : horseDarkSquare)

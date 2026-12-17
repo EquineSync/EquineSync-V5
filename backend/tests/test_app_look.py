@@ -54,3 +54,13 @@ def test_deleting_the_account_removes_the_choice(app_client, isolated_app_databa
     assert gone.status_code == 200, gone.text
     row = isolated_app_database.users.find_one({"id": "look_deleted"})
     assert row["account_status"] == "deleted" and "app_look" not in row
+
+
+@pytest.mark.parametrize("change", [{"barn": {"dunning_restricted": True}}, {"user": {"role_status": "pending_review"}}])
+def test_a_read_only_barn_or_a_pending_person_can_still_choose(app_client, isolated_app_database, change):
+    db = isolated_app_database
+    headers = _person(db, "look_held")
+    db.barns.update_one({"id": BARN}, {"$set": change.get("barn", {"name": "Look Barn"})})
+    db.users.update_one({"id": "look_held"}, {"$set": change.get("user", {"full_name": "Held"})})
+    assert app_client.put("/api/account/look", json={"look": "lagoon"}, headers=headers).status_code == 200
+    assert db.users.find_one({"id": "look_held"})["app_look"] == "lagoon"

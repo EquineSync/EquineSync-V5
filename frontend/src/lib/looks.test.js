@@ -21,6 +21,7 @@ const WHITE = [255, 255, 255];
 const INK = hex(colors.equine.ink);
 const MUTED = hex(colors.equine.inkMuted);
 const NAVY = hex(colors.equine.navy);
+const TAGLINE = hex(fs.readFileSync(path.resolve(__dirname, "../components/Logo.jsx"), "utf8").match(/circuits \? "(#\w{6})"/)[1]);
 
 test("the stylesheet has exactly the looks a person can choose, and the server takes the same ones", () => {
   const ids = LOOKS.map((look) => look.id);
@@ -43,13 +44,35 @@ test.each(LOOKS.map((look) => look.id))("%s: words read at 4.5:1 and on/off cont
     "white on a chosen item": [WHITE, c.chosen],
     "link on white": [c.deepIce, WHITE], "link on the page": [c.deepIce, c.black], "link on a soft panel": [c.deepIce, c.soft],
     "ink on the page": [INK, c.black], "ink on a soft panel": [INK, c.soft], "ink in the menu": [INK, c.menu],
-    "ink on an open section": [INK, c.menuActive], "navy on the current page": [NAVY, c.menuActive], "navy on a pale badge": [NAVY, c.lavender],
+    "ink on an open section": [INK, c.menuActive], "navy on the current page": [NAVY, c.menuActive], "tagline in the menu": [TAGLINE, c.menu], "navy on a pale badge": [NAVY, c.lavender],
     "grey on the page": [MUTED, c.black], "grey on a soft panel": [MUTED, c.soft], "grey on white": [MUTED, WHITE],
     "grey on the open menu profile": [MUTED, c.menuPanel],
   };
   const faint = Object.entries(words).filter(([, pair]) => contrast(...pair) < 4.5).map(([name, pair]) => `${name} ${contrast(...pair).toFixed(2)}`);
   expect(faint).toEqual([]);
   for (const ground of [WHITE, c.black, c.soft, c.menuActive]) expect(contrast(c.chosen, ground)).toBeGreaterThanOrEqual(3);
+});
+
+test("a chosen tab, switch or option is never drawn as the main button, which is as pale as the others in a look", () => {
+  const read = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) return read(full);
+    return /\.jsx$/.test(entry.name) && !/\.test\.jsx$/.test(entry.name) ? [[entry.name, fs.readFileSync(full, "utf8")]] : [];
+  });
+  // One button's opening tag: from its name to the next tag, so an arrow function's ">" does not end it early.
+  const buttons = read(path.resolve(__dirname, "..")).flatMap(([name, text]) => (text.match(/<button\b[^<]*/g) || []).map((tag) => [name, tag]));
+  const chosen = buttons.filter(([, tag]) => /aria-(?:selected|pressed|checked|current)=/.test(tag));
+  expect(chosen.length).toBeGreaterThan(10);
+  expect(chosen.filter(([, tag]) => tag.includes("btn-primary")).map(([name]) => name)).toEqual([]);
+});
+
+test("each choice in Settings shows its own two colours, under a class name the build can find", () => {
+  const source = fs.readFileSync(path.resolve(__dirname, "./looks.js"), "utf8");
+  for (const { id, swatch } of LOOKS) {
+    expect(source).toContain(`"${swatch}"`);
+    const shown = css.match(new RegExp(`\\.${swatch} \\{ background: linear-gradient\\(135deg, (#\\w{6}) 50%, (#\\w{6}) 50%\\)`));
+    expect([hex(shown[1]), hex(shown[2])]).toEqual([blocks[id].action, blocks[id].chosen]);
+  }
 });
 
 test("without a look the colours are the ones the public site has always had", () => {

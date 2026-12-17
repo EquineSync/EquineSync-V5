@@ -7,8 +7,8 @@ import { Check, CloudOff, RotateCw } from "lucide-react";
 export const SyncDot = ({ state }) => {
   const map = {
     synced:  { cls: "bg-equine-sage", label: "Synced", pulse: false },
-    queued:  { cls: "bg-equine-lavender", label: "Queued", pulse: true },
-    syncing: { cls: "bg-equine-lavender", label: "Syncing", pulse: true },
+    queued:  { cls: "bg-equine-graphite", label: "Queued", pulse: true },
+    syncing: { cls: "bg-equine-graphite", label: "Syncing", pulse: true },
     retry:   { cls: "bg-equine-amber", label: "Retrying", pulse: true },
     failed:  { cls: "bg-equine-clay", label: "Sync failed", pulse: false, ring: true },
     held:    { cls: "bg-equine-amber", label: "Held for review", pulse: false, ring: true },

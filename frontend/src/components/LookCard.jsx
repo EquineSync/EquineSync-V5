@@ -48,7 +48,7 @@ export default function LookCard({ className = "" }) {
                   <span className="block text-[15px] font-medium text-equine-ink">{look.name}</span>
                   <span className="block text-sm text-equine-inkMuted">{look.about}</span>
                 </span>
-                <span aria-hidden="true" className={`look-swatch look-swatch-${look.id}`} />
+                <span aria-hidden="true" className={`look-swatch ${look.swatch}`} />
               </label>
             );
           })}

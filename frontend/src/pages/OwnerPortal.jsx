@@ -21,6 +21,7 @@ import OwnerUpcomingCard from "../components/OwnerUpcomingCard";
 import { MyLeaseeAccessCard } from "../components/LeaseeGrantsPanel";
 import { MyLedgerAccessCard } from "../components/HorseLedgerAccessPanel";
 import { useAuth } from "../context/AuthContext";
+import { lookFor } from "../lib/looks";
 import { CalendarDays, Heart, X, Check } from "lucide-react";
 import { toast } from "sonner";
 import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
@@ -130,7 +131,7 @@ function OwnerPortalWorkspace() {
 
   return (
     <div data-testid="owner-portal-page">
-      <div className="mb-5"><Logo size={68} /></div>
+      <div className="mb-5"><Logo size={68} circuits={lookFor(user)} /></div>
       <PageHeader
         eyebrow="Concierge"
         title="Owner Portal"

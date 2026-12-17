@@ -82,7 +82,7 @@ the rest.
 
 The founder approved the extended palette (Ice, Lagoon, Eucalyptus and Pearl) and these logo
 variations on 15 Nov 2026. They are in `docs/brand/kit/logo-variations/<name>/`, not in the
-logo folder, because nothing in the app uses them yet: each has `mark.svg`,
+logo folder. The app uses two of the marks (see "Colours in the app"). Each has `mark.svg`,
 `lockup-horizontal.svg`, `lockup-stacked.svg` and `wordmark.svg`, cropped tight, and in `png/`
 the mark at 512px and the other pieces 1200px wide, clear space included. `overview.png` shows
 every variation on every background it is for. The horse outline and "Equine" stay in the
@@ -104,6 +104,27 @@ The approved light logo (`-on-light`, deep lilac) is also approved on Pearl. Eve
 is in `docs/brand/kit/contrast.json` on each of its backgrounds; minimum sizes are under
 "Minimum sizes". The colours are defined in `VARIATIONS` in `scripts/build_brand_logo_set.py`
 and are the extended palette's tokens in `docs/brand/brand-colors.json`.
+
+### Colours in the app
+
+Each person picks their own colours for the signed-in app, in Settings (approved 17 Dec 2026). The
+choice is kept on their account, so every device they sign in on shows it.
+
+| Look | Main button | Chosen items and links | Menu | Logo in the menu |
+|---|---|---|---|---|
+| Blue-grey (everyone starts here) | `#BCC9D6` | Deep Ice `#3A6788` | Ice Mist `#EEF4F9` | `deep-ice` |
+| Lagoon | Lagoon `#73B2B4` | Deep Lagoon `#3A6B6C` | Lagoon Mist `#E9F6F7` | `deep-lagoon` |
+| Lilac | Smoky Lilac `#B8AECF` | Deep Lilac `#6E5A99` | `#F0EDF5` | the approved light logo |
+
+- There is no green look: green means "done" in the app. Done, warning and problem colours are the
+  same in every look.
+- The app's menu is light in every look. This replaces the dark menu in `NAV-FD-006`.
+- In the menu the tagline is `#566074`, a step darker than Muted Slate, to read at 4.5:1 on the tint.
+- The website, sign-in pages and admin portal keep their own colours.
+- A dark or night look is not part of this and must not be offered yet: `NAV-REQ-014` still applies.
+- The colours are in `frontend/src/index.css` (`html[data-look="..."]`); `frontend/src/lib/looks.test.js`
+  checks that each look sets every colour and measures its contrast. The marks in
+  `frontend/src/assets/brand/` are the two kit marks on the same canvas as the lilac one.
 
 ## Which file goes where
 

@@ -23,6 +23,7 @@ import AiInvoiceDraftPanel from "../components/AiInvoiceDraftPanel";
 import { invoiceDraftSubtotal, validateInvoiceDraftLine } from "../lib/invoiceDraftLines";
 import { invoiceFinancialProjection, invoiceMoney, recordedPaymentSummary } from "../lib/invoiceFinancialProjection";
 import { useAuth } from "../context/AuthContext";
+import { lookFor } from "../lib/looks";
 import { isMinorAccount } from "../lib/billingAccess";
 import InvoiceDraftAttachments from "../components/InvoiceDraftAttachments";
 import InvoiceAttachments, { InvoiceAttachmentReview, invoiceAttachmentList } from "../components/InvoiceAttachments";
@@ -925,7 +926,7 @@ function BillingWorkspace({ user }) {
 
   return (
     <div data-testid="billing-page">
-      <div className="mb-4"><Logo size={68} /></div>
+      <div className="mb-4"><Logo size={68} circuits={lookFor(user)} /></div>
       <PageHeader eyebrow="Finance" title="Billing & Revenue" subtitle="Invoice status, overdue alerts and revenue per owner and horse." />
       <Link className="btn-secondary inline-block my-3" to="/billing/trainer-agreements">Trainer agreements</Link>
 
@@ -972,7 +973,7 @@ function BillingWorkspace({ user }) {
           <div className="flex items-center gap-2 text-sm" role="radiogroup" aria-label="Group invoices">
             <span className="text-equine-inkMuted">Group by</span>
             {["owner", "horse"].map((by) => (
-              <button key={by} type="button" role="radio" aria-checked={groupBy === by} onClick={() => setGroupBy(by)} className={groupBy === by ? "btn-primary !py-1 !px-3 text-sm" : "btn-secondary !py-1 !px-3 text-sm"} data-testid={`group-by-${by}`}>{by === "owner" ? "Owner" : "Horse"}</button>
+              <button key={by} type="button" role="radio" aria-checked={groupBy === by} onClick={() => setGroupBy(by)} className={groupBy === by ? "btn-chosen !py-1 !px-3 text-sm" : "btn-secondary !py-1 !px-3 text-sm"} data-testid={`group-by-${by}`}>{by === "owner" ? "Owner" : "Horse"}</button>
             ))}
           </div>
         </div>

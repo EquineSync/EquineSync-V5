@@ -251,7 +251,7 @@ const categoryNouns = (sources) => {
 
 export default function AppShell() {
   const look = lookFor(useAuth().user);
-  // Before paint, so the app never shows one look and then another; gone with the shell, so sign-in keeps its own colours.
+  // Before paint, so a page never draws in another look first. It goes with the shell, so sign-in keeps its own colours.
   useLayoutEffect(() => { applyLook(look); return clearLook; }, [look]);
   const [open, setOpen] = useState(false);
   const [drawerFromMore, setDrawerFromMore] = useState(false);
